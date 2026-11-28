@@ -111,6 +111,7 @@ pub(crate) fn inspection_products(
         locator: None,
         locator_blocked: false,
         scene: scene,
+        landlord_medallion_draws: 0..0,
         detail_visibility: DetailVisibility::default(),
         prepared: PreparedScene::default(),
         markers: PreparedScene::default(),

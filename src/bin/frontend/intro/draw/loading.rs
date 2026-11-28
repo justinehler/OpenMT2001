@@ -366,6 +366,7 @@ impl Intro {
                         return_camera: None,
                         reframe_pending: false,
                         scene,
+                        landlord_medallion_draws: loaded.landlord_medallion_draws,
                         prepared,
                         markers,
                         camera: inspection_camera,

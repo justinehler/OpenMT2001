@@ -1,5 +1,6 @@
-//! Original 4b3230 owned-block corner quads in the result city.
-use openmt2001::session::result::ResultPresentation;
+//! Original 4b3230 landlord corner medallions. The normal city pass 4b3870
+//! and the result city pass 4b3c70 both call it on every frame, so the quads
+//! always follow the current category landlords.
 use openmt2001::{
     archive::ArchiveIndex,
     board::Block,
@@ -7,7 +8,7 @@ use openmt2001::{
     render::SurfaceMode,
     render_scene::OwnedDraw,
     scene_assets::{self, SceneryRegion, SceneryTexture},
-    texture::{self, TextureSet},
+    texture::TextureSet,
 };
 use std::sync::Arc;
 
@@ -24,7 +25,6 @@ struct Texture {
     width: u32,
     height: u32,
     rgba: Arc<[u8]>,
-    mode: SurfaceMode,
 }
 
 pub struct Assets {
@@ -38,17 +38,17 @@ impl Assets {
     pub fn load(image: &PeImage<'_>, index: &ArchiveIndex, archive: &[u8]) -> Result<Self, String> {
         let entry = index
             .find(GENERIC_PATH)
-            .ok_or("result generic textures missing")?;
+            .ok_or("medallion generic textures missing")?;
         let bytes = archive
             .get(entry.offset as usize..(entry.offset + entry.length) as usize)
-            .ok_or("result generic textures range")?;
+            .ok_or("medallion generic textures range")?;
         let set = TextureSet::parse(bytes).map_err(|e| e.to_string())?;
         let mut texture_for_character = [0; 10];
         for (kind, selected) in texture_for_character.iter_mut().enumerate() {
             let address = 0x541af4 + kind as u32 * 0x28;
             *selected = u32::from_le_bytes(image.at(address, 4)?.try_into().unwrap()) as usize;
             if *selected >= set.textures.len() {
-                return Err("result character medallion texture outside generic set".into());
+                return Err("character medallion texture outside generic set".into());
             }
         }
         // 4c0e70 registers this GTD under group 12 with two pixels of page
@@ -71,11 +71,6 @@ impl Assets {
                 width: page.side,
                 height: page.side,
                 rgba: page.rgba.into(),
-                mode: if texture::uploaded_page_flags(page.flags) & 0x8000 != 0 {
-                    SurfaceMode::StaticOpaque
-                } else {
-                    SurfaceMode::StaticLit
-                },
             })
             .collect();
         Ok(Self {
@@ -92,26 +87,26 @@ impl Assets {
     pub fn draws(
         &self,
         blocks: &[Block],
-        result: &ResultPresentation,
+        characters: &[Option<u8>; 52],
     ) -> Result<Vec<OwnedDraw>, String> {
         let mut batches: Vec<Option<OwnedDraw>> = vec![None; self.textures.len()];
         for block in blocks {
-            let Some(character) = result.medallion_characters.get(block.id).copied().flatten()
-            else {
+            let Some(character) = characters.get(block.id).copied().flatten() else {
                 continue;
             };
             let texture_index = *self
                 .texture_for_character
                 .get(character as usize)
-                .ok_or("result medallion character outside original table")?;
+                .ok_or("medallion character outside original table")?;
             let region = self
                 .regions
                 .get(texture_index)
-                .ok_or("result medallion atlas region missing")?;
+                .ok_or("medallion atlas region missing")?;
             let batch = batches[region.page].get_or_insert_with(|| {
                 let texture = &self.textures[region.page];
+                // 4b3870 and 4b3c70 select renderer state 9 before 4b3230.
                 OwnedDraw::texture_page(
-                    texture.mode,
+                    SurfaceMode::LandlordMedallion,
                     texture.width,
                     texture.height,
                     Arc::clone(&texture.rgba),
@@ -150,7 +145,6 @@ impl Assets {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use openmt2001::outcome_notice::Sequence;
     #[cfg(feature = "capture")]
     use openmt2001::{
         flyby::CameraSample,
@@ -167,6 +161,85 @@ mod tests {
         let archive = read("OPENMT2001_ARCHIVE_BIN");
         let index = ArchiveIndex::parse(&directory, archive.len() as u64).unwrap();
         (exe, directory, archive, index)
+    }
+
+    fn synthetic_block(id: usize, center: [f32; 2]) -> Block {
+        Block {
+            id,
+            name: String::new(),
+            text_id: 0,
+            kind: 0,
+            center,
+            size: [80.; 2],
+            pavement_color: 0xffffffff,
+            flags: 0,
+            street_sides: 0,
+        }
+    }
+
+    #[test]
+    fn landlord_block_gets_four_corner_medallions_and_city_block_none() {
+        // One opaque page with two token slots; character 3 uses the second.
+        let mut texture_for_character = [0; 10];
+        texture_for_character[3] = 1;
+        let assets = Assets {
+            texture_for_character,
+            regions: vec![
+                SceneryRegion {
+                    page: 0,
+                    uv: [0.5, 1., 0., 0.],
+                },
+                SceneryRegion {
+                    page: 0,
+                    uv: [0.5, 1., 0.5, 0.],
+                },
+            ],
+            textures: vec![Texture {
+                width: 2,
+                height: 1,
+                rgba: Arc::from([255u8; 8]),
+            }],
+        };
+        let landlord = synthetic_block(4, [100., -200.]);
+        let city = synthetic_block(9, [-300., 50.]);
+        let mut characters = [None; 52];
+        characters[landlord.id] = Some(3);
+        let draws = assets
+            .draws(&[landlord.clone(), city.clone()], &characters)
+            .unwrap();
+        assert_eq!(draws.len(), 1, "one texture page holds every token");
+        assert_eq!(draws[0].mode, SurfaceMode::LandlordMedallion);
+        let vertices = &draws[0].vertices;
+        assert_eq!(
+            vertices.len(),
+            4 * 6,
+            "four corner quads, two triangles each"
+        );
+        for (quad, offsets) in QUAD_OFFSETS.iter().enumerate() {
+            for (slot, corner) in [0, 1, 2, 0, 2, 3].into_iter().enumerate() {
+                let vertex = vertices[quad * 6 + slot];
+                let [x, z] = offsets[corner];
+                assert_eq!(
+                    vertex[..3],
+                    [landlord.center[0] + x, 0.5, landlord.center[1] + z]
+                );
+                assert_eq!(vertex[3..6], [1., 1., 1.]);
+                assert_eq!(
+                    vertex[6..8],
+                    [0.5 * UV[corner][0] + 0.5, UV[corner][1]],
+                    "the landlord's token slot"
+                );
+            }
+        }
+
+        // The block returns to the city: no medallion draw at all.
+        characters[landlord.id] = None;
+        assert!(
+            assets
+                .draws(&[landlord, city], &characters)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -190,8 +263,8 @@ mod tests {
             let center = [f32_at(at), f32_at(at + 4)];
             assert_eq!(word(at + 8), 4);
             at += 12;
-            let mut result = ResultPresentation::new(Sequence::Win, (0, 1));
-            result.medallion_characters[0] = Some(0);
+            let mut characters = [None; 52];
+            characters[0] = Some(0);
             let block = Block {
                 id: 0,
                 name: String::new(),
@@ -203,7 +276,7 @@ mod tests {
                 flags: 0,
                 street_sides: 0,
             };
-            let draws = assets.draws(&[block], &result).unwrap();
+            let draws = assets.draws(&[block], &characters).unwrap();
             assert_eq!(draws.len(), 1, "case {case}");
             let vertices = &draws[0].vertices;
             assert_eq!(vertices.len(), 24);
@@ -275,9 +348,9 @@ mod tests {
             animated: true,
         })
         .unwrap();
-        let mut result = ResultPresentation::new(Sequence::Win, (0, 1));
-        result.medallion_characters[block.id] = Some(0);
-        let draws = assets.draws(&board.blocks, &result).unwrap();
+        let mut characters = [None; 52];
+        characters[block.id] = Some(0);
+        let draws = assets.draws(&board.blocks, &characters).unwrap();
         assert_eq!(
             draws.iter().map(|draw| draw.vertices.len()).sum::<usize>(),
             24
@@ -306,7 +379,9 @@ mod tests {
         let frame = reader.next_frame(&mut pixels).unwrap();
         assert!(
             pixels[..frame.buffer_size()]
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .any(|pixel| pixel[..3] != [6, 9, 13]),
             "result medallion vertices produced no GPU pixels"
         );

@@ -124,7 +124,7 @@ impl Intro {
                     let medallions = self
                         .assets
                         .result_medallions
-                        .draws(&self.assets.selection.blocks, &state)?;
+                        .draws(&self.assets.selection.blocks, &state.medallion_characters)?;
                     let fireworks = match (state.fireworks, state.fireworks_seed) {
                         (Some(setting), Some(seed)) => {
                             let image =
@@ -139,7 +139,20 @@ impl Intro {
                     let fireworks_draw = fireworks
                         .as_ref()
                         .map(|_| view.scene.draws.len() + medallions.len());
-                    if !medallions.is_empty() || fireworks.is_some() {
+                    // The retained city already carries the normal-play
+                    // medallions from its last snapshot. 4b3c70 calls 4b3230
+                    // once, so collapse those to degenerate triangles; later
+                    // layers keep their draw indices.
+                    let retired = view.landlord_medallion_draws.clone();
+                    for draw in view
+                        .scene
+                        .draws
+                        .get_mut(retired.clone())
+                        .ok_or("landlord medallion draws left the result city")?
+                    {
+                        draw.vertices.fill([0.; 8]);
+                    }
+                    if !medallions.is_empty() || fireworks.is_some() || !retired.is_empty() {
                         view.scene.draws.extend(medallions);
                         if fireworks.is_some() {
                             view.scene

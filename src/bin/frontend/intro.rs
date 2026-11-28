@@ -163,7 +163,7 @@ pub struct Assets {
     result_actors: crate::auction_scene::Assets,
     result_text: crate::result_presentation::text::Assets,
     result_firework_texture: crate::result_presentation::particles_gpu::FireworkTexture,
-    result_medallions: crate::result_presentation::medallions::Assets,
+    result_medallions: crate::landlord_medallions::Assets,
     result_audio: crate::result_presentation::audio::Assets,
     auction_audio: crate::auction_audio::Assets,
     transport_audio: crate::transport_audio::Assets,
@@ -297,7 +297,7 @@ impl Assets {
             &paths.language,
             &ui_text,
         )?;
-        let result_medallions = crate::result_presentation::medallions::Assets::load(
+        let result_medallions = crate::landlord_medallions::Assets::load(
             &openmt2001::pe::PeImage::parse(&executable)?,
             &index,
             &archive,
@@ -928,6 +928,8 @@ struct LoadedInspection {
     detail_visibility: DetailVisibility,
     /// Retained material draws whose initialized building pose changed.
     updated_city_draws: Vec<usize>,
+    /// Scene draws holding the 4b3230 landlord corner medallions.
+    landlord_medallion_draws: std::ops::Range<usize>,
     status: Option<(String, u32, u32)>,
 }
 #[derive(Default)]
@@ -955,6 +957,7 @@ struct SnapshotCache {
     transport: Option<crate::transport_scene::Resources>,
     scaffolds: Option<construction_scaffold::Resources>,
     scaffolds_active: bool,
+    landlord_medallions: Option<crate::landlord_medallions::Assets>,
 }
 enum WorkerStart {
     Connected(Box<connected_start::Prepared>),
@@ -1285,6 +1288,8 @@ struct Inspection {
     locator: Option<crate::locator::Locator>,
     locator_blocked: bool,
     scene: Scene,
+    /// Scene draws holding the normal-city 4b3230 landlord medallions.
+    landlord_medallion_draws: std::ops::Range<usize>,
     detail_visibility: DetailVisibility,
     prepared: PreparedScene,
     markers: PreparedScene,

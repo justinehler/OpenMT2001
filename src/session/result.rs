@@ -134,24 +134,7 @@ impl Session<'_> {
         };
         let path = self.script_directory.join(folder).join("hub.lua");
         let source = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let mut medallions = [None; 52];
-        for (index, category) in self.world.categories.iter().enumerate() {
-            let owner = usize::from(category[5]);
-            if owner == 0 {
-                continue;
-            }
-            let player = self
-                .roster
-                .manager
-                .players
-                .get(owner - 1)
-                .ok_or("result category owner leaves roster")?;
-            let character = u32::from_le_bytes(player.bytes[0x150..0x154].try_into().unwrap());
-            if character >= 10 {
-                return Err("result medallion character leaves original table".into());
-            }
-            medallions[index] = Some(character as u8);
-        }
+        let medallions = self.landlord_medallion_characters()?;
         let mut presentation = ResultPresentation::new(sequence, characters);
         presentation.medallion_characters = medallions;
         self.result_presentation = Some(presentation);

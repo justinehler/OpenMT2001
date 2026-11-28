@@ -87,6 +87,12 @@ pub enum SurfaceMode {
     FacadeBlend,
     /// Original state 9 and constant diffuse 0xfffffffe used by 004c5510.
     WaterBase,
+    /// Original state 9 for the 4b3230 landlord corner medallions: blended,
+    /// with no depth test or writes, drawn straight after the block plates so
+    /// later city geometry covers them. The retained scene submits them after
+    /// the whole city, so they keep the depth test with a bias that lifts
+    /// them over the coplanar block outline, and still write no depth.
+    LandlordMedallion,
     /// Original fallback state20: multiply destination by textured vertex color.
     WaterFallback,
     /// Original mode 16: two modulated textures, ZERO / SRCCOLOR.
@@ -170,6 +176,7 @@ pub struct Renderer {
     cloud_pipeline: wgpu::RenderPipeline,
     static_opaque_pipeline: wgpu::RenderPipeline,
     facade_pipeline: wgpu::RenderPipeline,
+    landlord_medallion_pipeline: wgpu::RenderPipeline,
     water_pipeline: wgpu::RenderPipeline,
     water_fallback_pipeline: wgpu::RenderPipeline,
     water_first_pipeline: wgpu::RenderPipeline,
@@ -237,6 +244,7 @@ impl Renderer {
                     | SurfaceMode::StaticLit
                     | SurfaceMode::StaticOpaque
                     | SurfaceMode::FacadeBlend
+                    | SurfaceMode::LandlordMedallion
             );
             let blend = if let Some(material) = water_material {
                 let factor = |offset| match material.field(offset).unwrap() {
@@ -345,6 +353,7 @@ impl Renderer {
                             | SurfaceMode::ChimneySmoke
                             | SurfaceMode::Celestial
                             | SurfaceMode::Overlay
+                            | SurfaceMode::LandlordMedallion
                     )),
                     depth_compare: Some(
                         if water
@@ -375,7 +384,15 @@ impl Renderer {
                         },
                     ),
                     stencil: Default::default(),
-                    bias: Default::default(),
+                    bias: if mode == SurfaceMode::LandlordMedallion {
+                        wgpu::DepthBiasState {
+                            constant: -4,
+                            slope_scale: -2.,
+                            clamp: 0.,
+                        }
+                    } else {
+                        Default::default()
+                    },
                 }),
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
@@ -390,7 +407,8 @@ impl Renderer {
                         SurfaceMode::Sky
                         | SurfaceMode::Celestial
                         | SurfaceMode::StaticLit
-                        | SurfaceMode::StaticOpaque => "static_fragment",
+                        | SurfaceMode::StaticOpaque
+                        | SurfaceMode::LandlordMedallion => "static_fragment",
                         SurfaceMode::TreeFoliage => "tree_fragment",
                         SurfaceMode::ChimneySmoke => "smoke_fragment",
                         SurfaceMode::FacadeBlend => "facade_fragment",
@@ -436,6 +454,7 @@ impl Renderer {
         let cloud_pipeline = make_pipeline(SurfaceMode::Clouds);
         let static_opaque_pipeline = make_pipeline(SurfaceMode::StaticOpaque);
         let facade_pipeline = make_pipeline(SurfaceMode::FacadeBlend);
+        let landlord_medallion_pipeline = make_pipeline(SurfaceMode::LandlordMedallion);
         let surface_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("repeat surface sampler"),
             address_mode_u: wgpu::AddressMode::Repeat,
@@ -468,6 +487,7 @@ impl Renderer {
             static_pipeline,
             static_opaque_pipeline,
             facade_pipeline,
+            landlord_medallion_pipeline,
             water_fallback_pipeline,
             water_first_pipeline,
             water_quality_pipeline,
@@ -1269,6 +1289,7 @@ impl Renderer {
             SurfaceMode::StaticLit => &self.static_pipeline,
             SurfaceMode::StaticOpaque => &self.static_opaque_pipeline,
             SurfaceMode::FacadeBlend => &self.facade_pipeline,
+            SurfaceMode::LandlordMedallion => &self.landlord_medallion_pipeline,
             SurfaceMode::WaterBase => &self.water_pipeline,
             SurfaceMode::WaterFallback => &self.water_fallback_pipeline,
             SurfaceMode::WaterFirst => &self.water_first_pipeline,

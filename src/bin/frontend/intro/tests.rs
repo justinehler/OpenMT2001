@@ -4749,6 +4749,222 @@ fn starting_out_early_controls_and_options_remain_live() {
     worker.join().unwrap();
 }
 
+/// Normal city pass 4b3870 calls 4b3230 on every frame, so each block with a
+/// player landlord carries four corner medallions and a city block none.
+#[test]
+#[ignore = "requires supplied original saves, scripts and assets"]
+fn normal_city_draws_landlord_corner_medallions() {
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(|| {
+            let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
+            let map = openmt2001::fixtures::path("MAP");
+            let parameter = openmt2001::fixtures::path("PARAMETERS");
+            let executable = read("OPENMT2001_EXE");
+            let exe_path = openmt2001::fixtures::path("EXE");
+            let language = exe_path
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join("US/language/usa");
+            let inputs = SceneInputs {
+                process_runtime: None,
+                compatibility: crate::compatibility::Mode::Modern,
+                style: test_board_style(&executable),
+                time_runtime: Default::default(),
+                profile_root: std::env::temp_dir().join("landlord-medallion-profiles"),
+                character_names: crate::fresh_city::character_names(
+                    &openmt2001::pe::PeImage::parse(&executable).unwrap(),
+                    &language,
+                )
+                .unwrap(),
+                installer: parameter.parent().unwrap().parent().unwrap().to_path_buf(),
+                language,
+                maps: map.parent().unwrap().to_path_buf(),
+                build_file: read("OPENMT2001_BUILD_FILE"),
+                executable,
+                directory: read("OPENMT2001_ARCHIVE_DIR"),
+                archive: read("OPENMT2001_ARCHIVE_BIN"),
+                suncols: read("OPENMT2001_SUNCOLS"),
+            };
+            let board = inputs
+                .styled_board(&openmt2001::pe::PeImage::parse(&inputs.executable).unwrap())
+                .unwrap();
+            let camera = CameraSample {
+                eye: [0., 180., 220.],
+                target: [0.; 3],
+                up: [0., 1., 0.],
+                vertical_fov: 45.,
+            };
+            let medallion_vertices = |loaded: &LoadedInspection| {
+                loaded.scene.draws[loaded.landlord_medallion_draws.clone()]
+                    .iter()
+                    .map(|draw| draw.vertices.len())
+                    .sum::<usize>()
+            };
+            for key in ["OPENMT2001_SAVE_ONE", "OPENMT2001_SAVE_TWO"] {
+                let mut cache = SnapshotCache::default();
+                let (loaded, mut session) = inputs
+                    .saved_preview(&openmt2001::fixtures::path(key), camera, &mut cache)
+                    .unwrap();
+                let landlord_blocks = |session: &crate::fresh_city::Session<'_>| {
+                    let characters = session.landlord_medallion_characters().unwrap();
+                    board
+                        .blocks
+                        .iter()
+                        .filter(|block| characters[block.id].is_some())
+                        .map(|block| block.id)
+                        .collect::<Vec<_>>()
+                };
+                let owned = landlord_blocks(&session);
+                assert_eq!(
+                    medallion_vertices(&loaded),
+                    owned.len() * 4 * 6,
+                    "{key} saved landlords"
+                );
+                // The block returns to the city: its four medallions go.
+                if let Some(&category) = owned.first() {
+                    let landlord = session.world.categories[category][5];
+                    session.world.categories[category][5] = 0;
+                    let returned = inputs
+                        .inspect_fresh(&mut session, camera, &mut cache)
+                        .unwrap();
+                    assert_eq!(
+                        medallion_vertices(&returned),
+                        (owned.len() - 1) * 4 * 6,
+                        "{key} returned block keeps no medallion"
+                    );
+                    session.world.categories[category][5] = landlord;
+                }
+                // A city block gains a player landlord: four medallions appear.
+                let city = board
+                    .blocks
+                    .iter()
+                    .map(|block| block.id)
+                    .find(|id| !owned.contains(id))
+                    .unwrap();
+                session.world.categories[city][5] = 1;
+                let bought = inputs
+                    .inspect_fresh(&mut session, camera, &mut cache)
+                    .unwrap();
+                assert_eq!(landlord_blocks(&session).len(), owned.len() + 1);
+                assert_eq!(
+                    medallion_vertices(&bought),
+                    (owned.len() + 1) * 4 * 6,
+                    "{key} new landlord block gains four medallions"
+                );
+                // A buy-out back to the city removes them again.
+                session.world.categories[city][5] = 0;
+                let returned = inputs
+                    .inspect_fresh(&mut session, camera, &mut cache)
+                    .unwrap();
+                assert_eq!(
+                    medallion_vertices(&returned),
+                    owned.len() * 4 * 6,
+                    "{key} block returned to the city keeps no medallion"
+                );
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// Captures a save with a player landlord at its saved camera, with and
+/// without the 4b3230 corner medallions. `LANDLORD_SAVE` names the save; the
+/// test does nothing when it is not configured.
+#[cfg(feature = "capture")]
+#[test]
+#[ignore = "requires a supplied save with a player landlord, original assets and GPU"]
+fn capture_landlord_medallions_at_saved_camera() {
+    let Some(save) = openmt2001::fixtures::optional("LANDLORD_SAVE") else {
+        return;
+    };
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(move || {
+            let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
+            let map = openmt2001::fixtures::path("MAP");
+            let parameter = openmt2001::fixtures::path("PARAMETERS");
+            let executable = read("OPENMT2001_EXE");
+            let exe_path = openmt2001::fixtures::path("EXE");
+            let language = exe_path
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join("US/language/usa");
+            let inputs = SceneInputs {
+                process_runtime: None,
+                compatibility: crate::compatibility::Mode::Modern,
+                style: test_board_style(&executable),
+                time_runtime: Default::default(),
+                profile_root: openmt2001::fixtures::scratch("LANDLORD_PROFILES"),
+                character_names: crate::fresh_city::character_names(
+                    &openmt2001::pe::PeImage::parse(&executable).unwrap(),
+                    &language,
+                )
+                .unwrap(),
+                installer: parameter.parent().unwrap().parent().unwrap().to_path_buf(),
+                language,
+                maps: map.parent().unwrap().to_path_buf(),
+                build_file: read("OPENMT2001_BUILD_FILE"),
+                executable,
+                directory: read("OPENMT2001_ARCHIVE_DIR"),
+                archive: read("OPENMT2001_ARCHIVE_BIN"),
+                suncols: read("OPENMT2001_SUNCOLS"),
+            };
+            let camera = CameraSample {
+                eye: [0., 180., 220.],
+                target: [0.; 3],
+                up: [0., 1., 0.],
+                vertical_fov: 45.,
+            };
+            let mut cache = SnapshotCache::default();
+            let (loaded, mut session) = inputs.saved_preview(&save, camera, &mut cache).unwrap();
+            let viewpoint = loaded.saved_viewpoint.unwrap().0;
+            let characters = session.landlord_medallion_characters().unwrap();
+            eprintln!("landlord medallion characters {characters:?}");
+            let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+            if cfg!(windows) {
+                descriptor.backends = wgpu::Backends::DX12;
+            }
+            let renderer = pollster::block_on(Renderer::new(descriptor)).unwrap();
+            let mut with = inputs
+                .inspect_fresh(&mut session, viewpoint, &mut cache)
+                .unwrap();
+            assert!(
+                !with.landlord_medallion_draws.is_empty(),
+                "save has no player landlord"
+            );
+            with.scene.reframe(viewpoint).unwrap();
+            crate::capture_test::capture(
+                &renderer,
+                None,
+                &with.scene,
+                "landlord/with-medallions.png",
+            );
+            for category in &mut session.world.categories {
+                category[5] = 0;
+            }
+            let mut without = inputs
+                .inspect_fresh(&mut session, viewpoint, &mut cache)
+                .unwrap();
+            assert!(without.landlord_medallion_draws.is_empty());
+            without.scene.reframe(viewpoint).unwrap();
+            crate::capture_test::capture(
+                &renderer,
+                None,
+                &without.scene,
+                "landlord/without-medallions.png",
+            );
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
 mod announcement_save_test {
     include!("../intro_announcement_save_test.rs");
 }
