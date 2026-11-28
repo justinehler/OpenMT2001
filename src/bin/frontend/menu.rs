@@ -537,7 +537,6 @@ impl Menu {
             || self.profile.visible && self.profile.modal_open()
             || self.load.visible && self.load.prompt_pending()
             || self.multiplayer.visible && self.multiplayer.notice.is_some()
-            || self.skirmish.error.is_some()
     }
     fn desktop_reply(&mut self, button: usize) {
         let exit = &mut self.desktop_exit_requested;
@@ -747,7 +746,7 @@ impl Menu {
             self.select(self.multiplayer.hit(p), self.pressed);
             return;
         }
-        if self.skirmish.error.is_none() && self.skirmish.visible() {
+        if self.skirmish.visible() {
             self.skirmish.pointer(p);
         }
         if self.settings.page.is_some() {
@@ -847,9 +846,6 @@ impl Menu {
         if self.multiplayer.visible {
             return self.multiplayer.hit(p).is_some();
         }
-        if self.skirmish.error.is_some() {
-            return self.hit(p).is_some();
-        }
         if let Some(page) = self.settings.page {
             return !self.desktop_quit.blocked_by_right()
                 && self
@@ -890,10 +886,6 @@ impl Menu {
         }
         if self.multiplayer.visible {
             return self.multiplayer.hit(p);
-        }
-        if self.skirmish.error.is_some() {
-            let [l, t, r, b] = self.assets.prompts.button_at([0.; 2]);
-            return (p[0] >= l && p[0] <= r && p[1] >= t && p[1] <= b).then_some(0);
         }
         if self.skirmish.visible() {
             return self.skirmish.hit(p);
@@ -977,7 +969,7 @@ impl Menu {
             self.dirty = true;
             return;
         }
-        if self.skirmish.error.is_none() && self.skirmish.visible() {
+        if self.skirmish.visible() {
             self.skirmish.mouse(self.pointer_position, pressed);
             self.pressed = pressed;
             self.dirty = true;
@@ -994,7 +986,7 @@ impl Menu {
                 && let Some(name) = self.profile.store.current_code_page()
                 && let Err(error) = preferred_token::reset(&self.assets.profile_root, &name)
             {
-                self.skirmish.error = Some(error);
+                eprintln!("Preferred token reset failed: {error}");
             }
             return;
         }
@@ -1004,7 +996,6 @@ impl Menu {
             && !self.profile.visible
             && !self.load.visible
             && self.pending.is_none()
-            && self.skirmish.error.is_none()
             && !self.skirmish.visible()
             && let Some(point) = self.pointer_position
             && self
@@ -1054,11 +1045,6 @@ impl Menu {
         if self.multiplayer.visible {
             return;
         }
-        if self.skirmish.error.is_some() {
-            self.skirmish.error = None;
-            self.dirty = true;
-            return;
-        }
         if self.skirmish.visible() || self.settings.page.is_some() {
             return;
         }
@@ -1102,7 +1088,7 @@ impl Menu {
                                 )
                             });
                         if let Err(error) = result {
-                            self.skirmish.error = Some(error);
+                            skirmish_route::fail(error);
                         }
                     } else {
                         self.single_mode = false;
@@ -1222,7 +1208,7 @@ impl Menu {
                         self.multiplayer
                             .open(self.assets.catalog.clone(), name, token.index())
                     }
-                    Err(error) => self.skirmish.error = Some(error),
+                    Err(error) => eprintln!("Multi-Player token lookup failed: {error}"),
                 }
             } else {
                 self.profile.open_selection();
@@ -1301,9 +1287,6 @@ impl Menu {
             self.dirty = true;
             return;
         }
-        if self.skirmish.error.is_some() {
-            return;
-        }
         if self.skirmish.visible() {
             self.skirmish.text(text);
             self.dirty = true;
@@ -1323,9 +1306,6 @@ impl Menu {
             self.dirty = true;
             return;
         }
-        if self.skirmish.error.is_some() {
-            return;
-        }
         if self.skirmish.visible() {
             self.skirmish.erase();
             self.dirty = true;
@@ -1343,9 +1323,6 @@ impl Menu {
         if self.multiplayer.visible {
             self.multiplayer.scroll(self.pointer_position, delta);
             self.dirty = true;
-            return;
-        }
-        if self.skirmish.error.is_some() {
             return;
         }
         if self.skirmish.visible() {
@@ -1399,20 +1376,6 @@ impl Menu {
                     .prepare_notice(renderer, 1600, message)?;
                 renderer.draw_overlay(color, depth, &modal);
             }
-            return Ok(());
-        }
-        if let Some(error) = &self.skirmish.error {
-            if self.skirmish.visible() {
-                let panel = self.skirmish.draw(
-                    renderer,
-                    self.pointer_position,
-                    false,
-                    self.modal_fade.alpha(),
-                )?;
-                renderer.draw_overlay(color, depth, &panel);
-            }
-            let panel = self.assets.prompts.prepare_error(renderer, error)?;
-            renderer.draw_overlay(color, depth, &panel);
             return Ok(());
         }
         if self.settings.page.is_some() {

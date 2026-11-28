@@ -236,8 +236,10 @@ const RETAIL_CAMERA: [f32; 16] = [
     1.,
 ];
 const RETAIL_HEADERS: [usize; 7] = [1421, 1470, 1471, 1472, 1473, 1474, 1475];
-// 417830's OK control initialization passes language ID 0x59b ("Ok").
-const RETAIL_CONFIRM: usize = 0x59b;
+// The OK control's caption: language ID 0x59b ("Ok"). The retail (417830)
+// and apartment (40b760) builders create it with the same style-3 button
+// call and textures 0x4f..0x51.
+const CONFIRM_LABEL: usize = 0x59b;
 // The Apply button's caption: language ID 0x59e (pushed at 40c1d5 and 418974).
 const APPLY_LABEL: usize = 0x59e;
 fn retail_panel_frame(
@@ -266,14 +268,14 @@ fn retail_header_text(
     }
     Ok(())
 }
-fn retail_confirm_text(
+fn confirm_text(
     fonts: &mut [Surface],
     tab: &[u8],
     strings: &[Vec<u8>],
     bounds: [f32; 4],
 ) -> Result<(), String> {
     let text = strings
-        .get(RETAIL_CONFIRM)
+        .get(CONFIRM_LABEL)
         .ok_or("adjustment confirm language ID")?;
     ui::text(
         fonts,
@@ -1401,7 +1403,7 @@ impl Assets {
             [0xffffffff; 4],
         );
         surfaces.push(button);
-        retail_confirm_text(&mut fonts, &self.tab, &self.strings, b)?;
+        confirm_text(&mut fonts, &self.tab, &self.strings, b)?;
         self.prepare_edits(state, &mut surfaces, &mut fonts)?;
         surfaces.extend(fonts);
         renderer.prepare(
@@ -1585,14 +1587,7 @@ impl Assets {
             [0xffffffff; 4],
         );
         surfaces.push(button);
-        ui::text(
-            &mut fonts,
-            &self.tab,
-            &[b'O' - 32, b'K' - 32],
-            [b[0], b[1] + 7., b[2], b[3]],
-            true,
-            0xffffffff,
-        )?;
+        confirm_text(&mut fonts, &self.tab, &self.strings, b)?;
         self.prepare_edits(state, &mut surfaces, &mut fonts)?;
         surfaces.extend(fonts);
         renderer.prepare(
@@ -1848,7 +1843,7 @@ mod tests {
         ]) {
             strings[id] = text.bytes().map(|b| b - 32).collect();
         }
-        strings[RETAIL_CONFIRM] = vec![b'O' - 32, b'k' - 32];
+        strings[CONFIRM_LABEL] = vec![b'O' - 32, b'k' - 32];
         strings
     }
 
@@ -1979,21 +1974,21 @@ mod tests {
     }
 
     #[test]
-    fn retail_confirm_uses_original_localized_string_id() {
+    fn confirm_caption_uses_original_localized_string_id() {
         let mut strings = header_strings();
-        assert_eq!(RETAIL_CONFIRM, 1435);
+        assert_eq!(CONFIRM_LABEL, 1435);
         let mut tab = ui::synthetic_text_font(7, 10);
         // Give k and K different UVs so the emitted quads identify the string.
         let k = 4 + usize::from(b'k' - 32) * 44;
         tab[k..k + 4].copy_from_slice(&0.75f32.to_le_bytes());
         let mut fonts = [Surface::solid(), Surface::solid()];
-        retail_confirm_text(&mut fonts, &tab, &strings, [10., 10., 60., 34.]).unwrap();
+        confirm_text(&mut fonts, &tab, &strings, [10., 10., 60., 34.]).unwrap();
         assert_eq!(fonts[0].vertices.len(), 12);
         assert_eq!(fonts[0].vertices[6][6], 0.75);
         // A localization change must reach the actual button glyphs.
         strings[1435] = vec![b'k' - 32];
         let mut fonts = [Surface::solid(), Surface::solid()];
-        retail_confirm_text(&mut fonts, &tab, &strings, [10., 10., 60., 34.]).unwrap();
+        confirm_text(&mut fonts, &tab, &strings, [10., 10., 60., 34.]).unwrap();
         assert_eq!(fonts[0].vertices.len(), 6);
         assert_eq!(fonts[0].vertices[0][6], 0.75);
     }
@@ -2062,7 +2057,7 @@ mod tests {
                 text
             })
             .collect::<Vec<_>>();
-        assert_eq!(strings[RETAIL_CONFIRM], vec![b'O' - 32, b'k' - 32]);
+        assert_eq!(strings[CONFIRM_LABEL], vec![b'O' - 32, b'k' - 32]);
         check_header_lines(&tab, &strings, &regions);
     }
 

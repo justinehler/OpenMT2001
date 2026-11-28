@@ -31,7 +31,6 @@ pub struct Route {
     metadata: [Vec<u8>; 2],
     pub request: Option<Request>,
     pub busy: bool,
-    pub error: Option<String>,
 }
 // Original language row0 maps code-page byte32 onward to glyph indices.
 pub(super) fn encode(map: &[u8], bytes: &[u8]) -> Result<Vec<u8>, String> {
@@ -113,7 +112,6 @@ impl Route {
             metadata: [vec![], vec![]],
             request: None,
             busy: false,
-            error: None,
         })
     }
     pub fn open(
@@ -143,7 +141,6 @@ impl Route {
         self.roster = None;
         self.keyboard = None;
         self.press = None;
-        self.error = None;
         Ok(())
     }
     pub fn advance_highlight(&mut self) {
@@ -197,7 +194,7 @@ impl Route {
                     .setup_panel
                     .activate(state, action, p, &mut |l| objective(exe, scripts, l))
                 {
-                    self.error = Some(e);
+                    fail(e);
                 }
             }
         }
@@ -223,7 +220,7 @@ impl Route {
     }
     pub fn click(&mut self, p: Option<[f32; 2]>) {
         if let Err(e) = self.click_inner(p) {
-            self.error = Some(e);
+            fail(e);
         }
     }
     fn click_inner(&mut self, p: Option<[f32; 2]>) -> Result<(), String> {
@@ -235,7 +232,7 @@ impl Route {
         target: Option<PointerTarget>,
         p: Option<[f32; 2]>,
     ) -> Result<(), String> {
-        if self.busy || self.error.is_some() {
+        if self.busy {
             return Ok(());
         }
         if let Some(r) = self.roster.as_mut().filter(|r| r.visible) {
@@ -322,7 +319,6 @@ impl Route {
     }
     pub fn is_editing(&self) -> bool {
         !self.busy
-            && self.error.is_none()
             && (self
                 .roster
                 .as_ref()
@@ -347,7 +343,7 @@ impl Route {
             return;
         }
         if !supported_text(text) {
-            self.error = Some("Only printable ASCII player text is supported".into());
+            fail(format!("unsupported player text {text:?}"));
             return;
         }
         let result = if let Some(r) = self.roster.as_mut().filter(|r| r.visible) {
@@ -359,7 +355,7 @@ impl Route {
             Ok(())
         };
         if let Err(e) = result {
-            self.error = Some(e)
+            fail(e)
         }
     }
     pub fn erase(&mut self) {
@@ -368,19 +364,22 @@ impl Route {
         }
         if let Some(r) = self.roster.as_mut().filter(|r| r.visible) {
             if let Err(e) = r.backspace() {
-                self.error = Some(e)
+                fail(e)
             }
         } else if let Some(s) = self.setup.as_mut() {
             s.backspace()
         }
     }
+    /// A failed start returns to the roster; a successful one hides it.
     pub fn finish(&mut self, error: Option<String>) {
         self.busy = false;
-        self.error = error;
         self.press = None;
         if let Some(r) = self.roster.as_mut() {
             r.busy = false;
-            r.visible = self.error.is_some();
+            r.visible = error.is_some();
+        }
+        if let Some(error) = error {
+            fail(error);
         }
     }
     pub fn scroll(&mut self, p: Option<[f32; 2]>, delta: i32) {
@@ -389,7 +388,7 @@ impl Route {
         }
         if let (Some(s), Some(p)) = (self.setup.as_mut().filter(|s| s.visible), p) {
             if let Err(e) = self.setup_panel.scroll(s, p, delta) {
-                self.error = Some(e)
+                fail(e)
             }
         }
     }
@@ -532,6 +531,12 @@ mod pointer_tests {
     }
 }
 
+/// Engine-side Skirmish and menu failures have no original text (tycoon.bin
+/// has no row for them), so they are logged and not drawn, like the other
+/// menu routes' failures.
+pub fn fail(error: impl std::fmt::Display) {
+    eprintln!("Skirmish: {error}");
+}
 fn supported_text(text: &str) -> bool {
     text.is_ascii() && text.bytes().all(|b| (32..127).contains(&b))
 }
@@ -583,13 +588,15 @@ mod failure_tests {
             metadata: [vec![], vec![]],
             request: None,
             busy: false,
-            error: None,
         }
     }
-    fn click(route: &mut Route, target: PointerTarget) {
+    fn try_click(route: &mut Route, target: PointerTarget) -> Result<(), String> {
         route.keyboard = Some(target);
-        if let Err(error) = route.activate_target(Some(target), None) {
-            route.error = Some(error);
+        route.activate_target(Some(target), None)
+    }
+    fn click(route: &mut Route, target: PointerTarget) {
+        if let Err(error) = try_click(route, target) {
+            fail(error);
         }
     }
     #[test]
@@ -612,19 +619,20 @@ mod failure_tests {
         assert_eq!(before.session_name, b"Justin Smith");
         assert_eq!(before.difficulty, 2);
         let ok = PointerTarget::Setup(setup::Action::Ok);
-        click(&mut route, ok); // unmappable token glyph255 in real initial_roster
-        assert_eq!(route.error.as_deref(), Some("unmapped token glyph"));
+        // unmappable token glyph255 in real initial_roster
+        assert_eq!(
+            try_click(&mut route, ok).unwrap_err(),
+            "unmapped token glyph"
+        );
         assert!(route.visible());
         assert!(route.roster.is_none());
-        route.error = None; // modal dismissal
         let setup::Outcome::Roster(after) = route.setup.as_mut().unwrap().confirm() else {
             panic!("retry");
         };
         assert_eq!(before, after); // level, difficulty, target, map and name
         // Repair only the injected faulty resource and retry OK.
         route.roster_panel = roster::RosterPanel::inert(vec![vec![1]; 1754]);
-        click(&mut route, ok);
-        assert!(route.error.is_none());
+        try_click(&mut route, ok).unwrap();
         assert!(!route.setup.as_ref().unwrap().visible);
         assert!(route.roster.as_ref().unwrap().visible);
         click(&mut route, PointerTarget::Name);
