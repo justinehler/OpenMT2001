@@ -2,7 +2,9 @@
 //! loopback worker. A kind-35 offer (0x48a640) travels as a player message,
 //! the owner answers it (0x48b350), and the answer is either a kind-29
 //! acceptance the authority schedules for every peer (0x451720 -> 0x465330)
-//! or a kind-38 reply (0x48cb70) that keeps the offer's terms.
+//! or a kind-38 reply (0x48cb70) that keeps the offer's terms. A landlord's
+//! building-rights activation (0x4050d0) is a kind-25 request the authority
+//! schedules for every peer the same way.
 use super::*;
 use crate::{
     human_reply,
@@ -355,6 +357,60 @@ impl Pair {
         );
         assert_eq!(h.categories, c.categories);
     }
+    /// The landlord's building-rights activation (0x4050d0), routed as
+    /// `Session::activate_property_rights` routes it: the kind-25 descriptor
+    /// goes to the adapter, then the requesting peer marks the row pending.
+    fn activate_rights(&mut self, landlord: u8) -> std::result::Result<(), String> {
+        let (session, adapter, worker) = if landlord == 0 {
+            (&mut self.host, &mut self.host_adapter, &self.host_worker)
+        } else {
+            (
+                &mut self.client,
+                &mut self.client_adapter,
+                &self.client_worker,
+            )
+        };
+        let tick = session.world.clock.timing[0];
+        let city = &mut session.world.city;
+        let mut selected = Some(CATEGORY);
+        crate::property_rights::activate(
+            &mut city.categories,
+            &mut selected,
+            [0; 24],
+            |packet, categories, _| {
+                let mut descriptor = [0; 52];
+                descriptor[..24].copy_from_slice(&packet);
+                let targets = Targets::new(&city.buildings, &city.ledgers.businesses, categories);
+                adapter.submit_rights_request(
+                    worker,
+                    descriptor,
+                    landlord,
+                    &mut session.queue,
+                    categories,
+                    targets,
+                    tick,
+                )
+            },
+        )
+        .map(|_| ())
+    }
+    /// The admission due of the queued kind-25 command, if any.
+    fn rights_due(&self, slot: u8) -> Option<u32> {
+        let session = if slot == 0 { &self.host } else { &self.client };
+        session
+            .queue
+            .snapshot()
+            .unwrap()
+            .into_iter()
+            .find_map(|(_, _, due, _, command)| match command {
+                live_commands::Command::Auction { descriptor }
+                    if player_manager::word(descriptor, 4) == 0x19 =>
+                {
+                    Some(due)
+                }
+                _ => None,
+            })
+    }
     fn close(self) {
         self.host_worker.cancellation().cancel();
         self.client_worker.cancellation().cancel();
@@ -650,4 +706,149 @@ fn only_the_accepting_owners_peer_may_send_its_acceptance() {
     assert_eq!(authority.authorize(peer, &forged), Err(Error::Peer));
     host.cancellation().cancel();
     client.cancellation().cancel();
+}
+
+fn rights(session: &TestSession) -> (u32, u8, u32) {
+    let row = &session.world.city.categories[CATEGORY as usize];
+    (
+        player_manager::word(row, 0x78),
+        row[0x6d],
+        player_manager::word(row, 0x80),
+    )
+}
+
+fn landlord_rights_apply_on_both_peers_at_one_tick(landlord: u8) {
+    let bytes = image_bytes();
+    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let board = crate::board::Board::from_v14(&image).unwrap();
+    let mut pair = Pair::new(&image, &board, landlord + 1);
+    // Let the connected clock run before the request.
+    pair.frames_until(&image, &board, "connected start", |p| {
+        p.host.world.clock.timing[0] >= 110 && p.client.world.clock.timing[0] >= 110
+    });
+    let other = 1 - landlord;
+    let session = pair.session(landlord);
+    let row = &session.world.city.categories[CATEGORY as usize];
+    let gate = crate::property_rights::inspect(
+        Some(row),
+        session.roster.manager.players[landlord as usize].reference,
+        session.roster.status.current_player,
+        0,
+    );
+    assert!(gate.activate_visible, "{gate:?}");
+    let requested = session.world.clock.timing[0];
+    pair.activate_rights(landlord).unwrap();
+    // 4050d0 marks the request pending on the requesting peer only.
+    assert_eq!(rights(pair.session(landlord)), (0, 1, 0));
+    assert_eq!(rights(pair.session(other)), (0, 0, 0));
+    let mut dues = [None; 2];
+    pair.frames_until(&image, &board, "rights commit on both peers", |p| {
+        for (slot, due) in (0..).zip(&mut dues) {
+            *due = due.or(p.rights_due(slot));
+        }
+        dues.iter().all(Option::is_some)
+    });
+    let due = dues[0].unwrap();
+    assert_eq!(dues[1], Some(due), "both peers share one due");
+    // The authority schedules it at its own Total+25.
+    assert!(
+        due >= requested + 25,
+        "due {due} for a request at {requested}"
+    );
+    pair.frames_until(&image, &board, "rights on both peers", |p| {
+        for s in [&p.host, &p.client] {
+            let tick = s.world.clock.timing[0];
+            let granted = rights(s).0 == 1;
+            assert_eq!(granted, tick >= due, "rights at tick {tick}, due {due}");
+        }
+        rights(&p.host).0 == 1 && rights(&p.client).0 == 1
+    });
+    // 0x450a30 case 25: owner-only rights, pending cleared, 24-hour countdown.
+    for s in [&pair.host, &pair.client] {
+        assert_eq!(rights(s), (1, 0, 24));
+    }
+    assert_eq!(
+        pair.host.world.city.categories,
+        pair.client.world.city.categories
+    );
+    pair.close();
+}
+
+#[test]
+fn client_building_rights_apply_on_both_peers_at_one_tick() {
+    landlord_rights_apply_on_both_peers_at_one_tick(1);
+}
+
+#[test]
+fn host_building_rights_apply_on_both_peers_at_one_tick() {
+    landlord_rights_apply_on_both_peers_at_one_tick(0);
+}
+
+#[test]
+fn building_rights_for_another_players_row_are_refused() {
+    let bytes = image_bytes();
+    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let board = crate::board::Board::from_v14(&image).unwrap();
+    // The host's human (row 0) owns the category.
+    let mut pair = Pair::new(&image, &board, 1);
+    // The client's own adapter refuses before anything is sent.
+    assert!(pair.activate_rights(1).is_err());
+    let mut descriptor = [0; 52];
+    descriptor[..24].copy_from_slice(
+        &crate::ai_messages::offers::auction::inbox::wait_descriptor(
+            &pair.client.world.city.categories[CATEGORY as usize],
+            [0; 24],
+        ),
+    );
+    // Forged requests reach the authority: one in the client's own name for
+    // the host's category, one in the host's name.
+    let binding = pair.client_adapter.binding;
+    for (serial, owner) in [(0, 2), (1, 1)] {
+        pair.client_worker
+            .send_gameplay(
+                binding,
+                None,
+                Message::CommandRequest(Request::auction(serial, owner, descriptor, 0)),
+            )
+            .unwrap();
+    }
+    let until = Instant::now() + Duration::from_secs(60);
+    let mut rejected = Vec::new();
+    while rejected.len() < 2 {
+        assert!(Instant::now() < until, "refusals never arrived");
+        pair.host.auction_frame(
+            &image,
+            &board,
+            &mut pair.host_adapter,
+            &mut pair.host_sync,
+            &pair.host_worker,
+            true,
+        );
+        while let Some(Gameplay::Frame(ingress)) = pair.client_worker.poll_gameplay() {
+            match ingress.message {
+                Message::CommandRejected {
+                    serial,
+                    unsupported,
+                } => rejected.push((serial, unsupported)),
+                Message::CommandCommit(commit) => panic!("authority committed {commit:?}"),
+                _ => (),
+            }
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(rejected, [(0, false), (1, false)]);
+    for _ in 0..40 {
+        pair.host.auction_frame(
+            &image,
+            &board,
+            &mut pair.host_adapter,
+            &mut pair.host_sync,
+            &pair.host_worker,
+            true,
+        );
+    }
+    assert_eq!(pair.rights_due(0), None);
+    assert_eq!(rights(&pair.host), (0, 0, 0));
+    assert_eq!(rights(&pair.client), (0, 0, 0));
+    pair.close();
 }

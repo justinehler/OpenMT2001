@@ -84,31 +84,56 @@ impl Session<'_> {
         ))
     }
     /// The caller supplies the original property panel+509 mode byte. Admission
-    /// uses404eb0's visible button; the command consumer retains its25-tick delay.
+    /// uses 404eb0's visible button; the command consumer retains its 25-tick
+    /// delay. In a connected game the kind-25 command goes to the authority,
+    /// which schedules it for every peer; the pending byte is set only on the
+    /// requesting peer, as 4050d0 sets it after queueing.
     pub fn activate_property_rights(
         &mut self,
         category: u32,
         panel_mode: u8,
     ) -> Result<crate::property_rights::Inspection, String> {
-        if self.connected.is_some() {
-            return Err(crate::network::Error::Unsupported.to_string());
-        }
         let inspection = self.inspect_property_rights(category, panel_mode)?;
         if !inspection.activate_visible {
             return Ok(inspection);
         }
+        let tick = self.world.clock.timing[0];
+        let landlord = self
+            .roster
+            .manager
+            .players
+            .iter()
+            .position(|p| p.reference == self.roster.status.current_player)
+            .and_then(|row| u8::try_from(row).ok())
+            .ok_or("rights current player outside roster")?;
         let mut selected = Some(category);
         crate::property_rights::activate(
             &mut self.world.city.categories,
             &mut selected,
             [0; 24],
-            |packet, _, _| {
+            |packet, categories, _| {
                 let mut descriptor = [0; 52];
                 descriptor[..24].copy_from_slice(&packet);
+                if let Some(connection) = &mut self.connected {
+                    let targets = crate::network::commands::Targets::new(
+                        &self.world.city.buildings,
+                        &self.world.city.ledgers.businesses,
+                        categories,
+                    );
+                    return connection.commands.submit_rights_request(
+                        &connection.worker,
+                        descriptor,
+                        landlord,
+                        &mut self.live_commands,
+                        categories,
+                        targets,
+                        tick,
+                    );
+                }
                 self.live_commands
                     .submit(
                         live_commands::Command::Auction { descriptor },
-                        self.world.clock.timing[0],
+                        tick,
                         true,
                         |_| Err("rights delay wrapped into immediate dispatch".into()),
                     )
