@@ -105,7 +105,6 @@ impl Intro {
                                         // caption for an occupied lot, a missing model
                                         // or an unaffordable build (Accept queues the
                                         // "Not enough money" modal on the worker).
-                                        planning.diagnostic = None;
                                         if quote.preview.is_none() {
                                             eprintln!("Build planner: no building model matches");
                                         }
