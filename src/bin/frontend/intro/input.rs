@@ -94,10 +94,16 @@ impl Intro {
                 // Physical Return/Backspace edges are sampled by dialog_keys.
                 return Ok(());
             }
+            // The worker's pause latch, 0x8b22d8. Its status counts every
+            // held reason, so it reads the same while the window has focus.
+            let pause_active = view
+                .live_status
+                .as_ref()
+                .is_some_and(|status| status.script_paused);
             if view.save_visible() {
                 match key {
                     NamedKey::Escape => {
-                        view.save_dialog.escape();
+                        escape_in_city(view, city_keys::EscapePanel::SavePage, pause_active)?;
                     }
                     NamedKey::Backspace => view.save_dialog.erase(),
                     NamedKey::Enter => {
@@ -109,12 +115,6 @@ impl Intro {
                 }
                 return Ok(());
             }
-            // The worker's pause latch, 0x8b22d8. Its status counts every
-            // held reason, so it reads the same while the window has focus.
-            let pause_active = view
-                .live_status
-                .as_ref()
-                .is_some_and(|status| status.script_paused);
             match city_keys::modal_key(
                 key,
                 view.options_visible(),
@@ -143,7 +143,10 @@ impl Intro {
             }
             if view.chat_panel.open {
                 match key {
-                    NamedKey::Escape => view.chat_panel.close(),
+                    // Chat stays open under Options.
+                    NamedKey::Escape => {
+                        escape_in_city(view, city_keys::EscapePanel::Chat, pause_active)?;
+                    }
                     NamedKey::Backspace => {
                         view.chat_panel.input.pop();
                     }
@@ -160,15 +163,17 @@ impl Intro {
                 }
                 return Ok(());
             }
-            if key == NamedKey::Escape
-                && view._fresh_session.is_some()
-                && view.planning.is_none()
-                && view.planning_pending.is_none()
-                && view.adjustment.is_none()
-            {
-                if city_keys::escape_opens_options(pause_active) {
-                    view.open_options()?;
-                }
+            if key == NamedKey::Escape && view._fresh_session.is_some() {
+                // Construction planning and Business Adjustment stay open
+                // under Options, keeping their state.
+                let panel = if view.planning.is_some() || view.planning_pending.is_some() {
+                    city_keys::EscapePanel::Planning
+                } else if view.adjustment.is_some() {
+                    city_keys::EscapePanel::Adjustment
+                } else {
+                    city_keys::EscapePanel::None
+                };
+                escape_in_city(view, panel, pause_active)?;
                 return Ok(());
             }
             if view
@@ -2219,4 +2224,18 @@ impl Intro {
             view.cursor = None;
         }
     }
+}
+
+/// A new Escape press in a live city that In-Game Options and the prompt
+/// queue passed on: the central check opens Options or ignores it, and no
+/// city panel closes (see `city_keys::city_escape`).
+fn escape_in_city(
+    view: &mut Inspection,
+    panel: city_keys::EscapePanel,
+    pause_active: bool,
+) -> Result<(), String> {
+    if view._fresh_session.is_some() && city_keys::city_escape(panel, pause_active) {
+        view.open_options()?;
+    }
+    Ok(())
 }
