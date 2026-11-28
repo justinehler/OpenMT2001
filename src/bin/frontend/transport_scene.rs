@@ -486,6 +486,46 @@ mod tests {
     }
 
     #[test]
+    fn crane_parts_skip_the_early_depth_gate() {
+        // The crane base's origin is the city origin; with the camera past it,
+        // that origin is behind the eye while the crane itself is in view.
+        let sample = sample();
+        let policy = Policy::new();
+        let view = camera::scene_view_with_up(sample.eye, sample.target, sample.up);
+        let projection = policy.projection(sample).unwrap().unwrap();
+        let shifted = |reference| {
+            let mut auxiliary = descriptor(reference, [0., 6000., -10.]);
+            for corner in 0..9 {
+                let at = 0x44 + corner * 12 + 8;
+                let z = f32::from_le_bytes(auxiliary[at..at + 4].try_into().unwrap());
+                let z = if corner == 8 { 1010. } else { z + 1010. };
+                auxiliary[at..at + 4].copy_from_slice(&f32::to_le_bytes(z));
+            }
+            auxiliary
+        };
+        for reference in [
+            transport::CRANE_BASE,
+            transport::CRANE_ARM,
+            transport::CRANE_HOOK,
+            transport::CRANE_CARGO + 0x20,
+            transport::CRANE_ROPE,
+        ] {
+            assert!(submitted_model(reference));
+            let matrix = policy.pose(&shifted(reference), view, &projection).unwrap();
+            assert_eq!(matrix.unwrap()[3], [0., 6000., -10.]);
+        }
+        // Aircraft keep the gate on their matrix translation.
+        assert!(
+            policy
+                .pose(&shifted(0x6887e0), view, &projection)
+                .unwrap()
+                .is_none()
+        );
+        // Locators are never drawn.
+        assert!(!submitted_model(transport::CRANE_HOOK_LOCATOR));
+    }
+
+    #[test]
     #[ignore = "requires original v1.4 executable and archive"]
     fn loads_original_group10_transport_materials() {
         let read = |name| std::fs::read(openmt2001::fixtures::path(name)).unwrap();
@@ -535,8 +575,15 @@ mod tests {
         assert_eq!(resources.models.len(), 21);
         let rope = &resources.models[&transport::CRANE_ROPE];
         assert_eq!(
-            resources.rope_sources.iter().map(Vec::len).collect::<Vec<_>>(),
-            rope.parts.iter().map(|part| part.vertices.len()).collect::<Vec<_>>()
+            resources
+                .rope_sources
+                .iter()
+                .map(Vec::len)
+                .collect::<Vec<_>>(),
+            rope.parts
+                .iter()
+                .map(|part| part.vertices.len())
+                .collect::<Vec<_>>()
         );
         assert!(!resources.surfaces.is_empty());
         // Derive ship coverage from the actual scheduler table, independently
