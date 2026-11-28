@@ -91,6 +91,10 @@ pub struct Assets {
     people_selector: [f32; 4],
     /// Generic images 13..=17, the tab-row backings of `ui::TabState`.
     tab_backings: [Surface; 5],
+    /// Generic images 195 (raised) and 196, the tab strip behind each row.
+    strip_tabs: [Surface; 2],
+    /// P_MAIN_MAIN_WINDOW, where the tab strips start.
+    main_window: [f32; 4],
     prestige_star: Surface,
     people_dot: Surface,
     rights_icon: Surface,
@@ -684,6 +688,9 @@ impl Assets {
             star_bias: f64::from_le_bytes(image.at(0x525050, 8)?.try_into().unwrap()),
             category_centers,
             tab_backings: std::array::from_fn(|i| Surface::new(&generic.textures[13 + i])),
+            strip_tabs: [ui::SELECTED_TAB_IMAGE, ui::TAB_IMAGE]
+                .map(|i| Surface::new(&generic.textures[i])),
+            main_window: regions[9],
             // Original40d807..40d859: normal191, pressed192, hover193.
             icon_backgrounds: [191, 192, 193].map(|i| Surface::new(&generic.textures[i])),
             fonts,
@@ -1308,12 +1315,20 @@ impl Assets {
     fn tab_backing(&self, state: ui::TabState) -> Surface {
         self.tab_backings[state.backing_image() - 13].clone()
     }
+    /// The grey tab strip behind a tab row. The city panel's pages draw it
+    /// with 0x412660; the block and building panels with 0x41f990, which also
+    /// lays the translucent band under it.
+    fn tab_strip(&self, count: usize, selected: Option<usize>, band: bool) -> Vec<Surface> {
+        ui::tab_strip_surfaces(&self.strip_tabs, self.main_window, count, selected, band)
+    }
     fn property_buttons(
         &self,
         surfaces: &mut Vec<Surface>,
         icons: &[Surface],
         state: &crate::utility_report::View,
     ) {
+        // 0x401250 draws the strip with 0x41f990 for the tab count in use.
+        surfaces.extend(self.tab_strip(icons.len(), Some(state.property_tab), true));
         for (i, icon) in icons.iter().enumerate() {
             let selected = state.property_tab == i;
             let mut background = self.tab_backing(ui::TabState::of(
@@ -2591,20 +2606,23 @@ impl Assets {
                     self.people_report(state, &mut fonts, &mut solid)?;
                 }
                 if state.ownership.is_some() {
+                    // 0x40fe50 page 0: four tabs, whichever buttons show.
+                    let raised = if state.rights_mode {
+                        2
+                    } else if state.ownership_mode {
+                        3
+                    } else if state.prestige_mode {
+                        1
+                    } else {
+                        0
+                    };
+                    surfaces.extend(self.tab_strip(4, Some(raised), false));
                     for i in 0..4 {
                         if i == 2 && state.rights.is_none() {
                             continue;
                         }
                         let action = Action::CityMode(i as u8);
-                        let selected = if state.rights_mode {
-                            i == 2
-                        } else if state.ownership_mode {
-                            i == 3
-                        } else if state.prestige_mode {
-                            i == 1
-                        } else {
-                            i == 0
-                        };
+                        let selected = i == raised;
                         let mut background = self.tab_backing(ui::TabState::of(
                             selected,
                             false,
@@ -2639,6 +2657,8 @@ impl Assets {
                 } else {
                     1
                 };
+                // 0x40fe50 page 2: three tabs.
+                surfaces.extend(self.tab_strip(3, Some(mode), false));
                 for index in 0..3 {
                     let action = Action::Mode(index);
                     let mut background = self.tab_backing(ui::TabState::of(
@@ -3033,6 +3053,12 @@ impl Assets {
         );
         let mut surfaces = vec![backing];
         let ordered = state.player_display_order();
+        // 0x40fe50 page 1: one tab per active player, the shown player's
+        // raised.
+        let raised = ordered
+            .iter()
+            .position(|p| state.player.players.get(state.player.selected) == Some(p));
+        surfaces.extend(self.tab_strip(ordered.len(), raised, false));
         for (position, player) in ordered.iter().enumerate() {
             let character = u32::from_le_bytes(
                 state.player.records[*player][0x14c..0x150]

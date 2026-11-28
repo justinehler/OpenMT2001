@@ -345,6 +345,14 @@ impl Assets {
                 let mut heading_fill = Surface::solid();
                 heading_fill.rect(self.information.header, [0xff01762f; 4]);
                 surfaces.push(heading_fill);
+                // 0x409d00 draws the two-tab strip and its band with 0x41f990.
+                surfaces.extend(ui::tab_strip_surfaces(
+                    &[ui::SELECTED_TAB_IMAGE, ui::TAB_IMAGE].map(|i| self.textures[i].clone()),
+                    self.bounds,
+                    2,
+                    Some(state.info),
+                    true,
+                ));
                 for (i, icon) in [292, 67].into_iter().enumerate() {
                     // The same 0x41dcf0 info tabs as the block panel's row.
                     let phase = ui::TabState::of(

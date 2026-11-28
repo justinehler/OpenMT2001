@@ -229,6 +229,82 @@ impl TabState {
     }
 }
 
+/// Generic image of the raised (selected) tab in a panel's tab strip.
+pub const SELECTED_TAB_IMAGE: usize = 195;
+/// Generic image of every other tab in the strip.
+pub const TAB_IMAGE: usize = 196;
+/// The translucent grey band 0x41f990 lays under the block, building and
+/// business panels' tab rows (the city panel's 0x412660 has none).
+pub const TAB_BAND_COLOR: u32 = 0x40909090;
+
+/// The grey tab strip behind a panel's tab row: one tab sprite per button,
+/// drawn under the button. 0x412660 (city panel pages, from 0x40fe50) and
+/// 0x41f990 (block, building and business panels, from 0x401250 and 0x409d00)
+/// both start at the main window's corner moved by (+1, +2) and truncated,
+/// then step by the width of image 195. Each tab keeps its image's size, so it
+/// frames its button with a one-pixel margin above and to the left.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TabStrip {
+    pub tabs: Vec<[f32; 4]>,
+    /// The 0x41f990 band: the main window's width, from its top to one pixel
+    /// below the tab height.
+    pub band: [f32; 4],
+}
+
+pub fn tab_strip(window: [f32; 4], tab: [u32; 2], count: usize) -> TabStrip {
+    let left = (f64::from(window[0]) + 1.).trunc() as i32;
+    let top = (f64::from(window[1]) + 2.).trunc() as i32;
+    let [width, height] = tab.map(|v| v as i32);
+    let tabs = (0..count as i32)
+        .map(|i| {
+            let x = left + i * width;
+            [
+                x as f32,
+                top as f32,
+                (x + width) as f32,
+                (top + height) as f32,
+            ]
+        })
+        .collect();
+    TabStrip {
+        tabs,
+        band: [
+            window[0],
+            window[1],
+            window[2],
+            window[1] + height as f32 + 1.,
+        ],
+    }
+}
+
+/// The tab strip's surfaces, to be drawn before the row's buttons. `images`
+/// holds images 195 and 196; `selected` is the raised tab's position, if any.
+pub fn tab_strip_surfaces(
+    images: &[Surface; 2],
+    window: [f32; 4],
+    count: usize,
+    selected: Option<usize>,
+    band: bool,
+) -> Vec<Surface> {
+    let strip = tab_strip(window, [images[0].width, images[0].height], count);
+    let mut surfaces = Vec::with_capacity(count + 1);
+    if band {
+        let mut fill = Surface::solid();
+        fill.rect(strip.band, [TAB_BAND_COLOR; 4]);
+        surfaces.push(fill);
+    }
+    for (i, [l, t, r, b]) in strip.tabs.into_iter().enumerate() {
+        let mut tab = images[usize::from(selected != Some(i))].clone();
+        tab.quad(
+            [[l, t], [l, b], [r, b], [r, t]],
+            [[0., 0.], [0., 1.], [1., 1.], [1., 0.]],
+            [0xffffffff; 4],
+        );
+        surfaces.push(tab);
+    }
+    surfaces
+}
+
 pub struct MppModes {
     pub buttons: [[f32; 4]; 6],
     pub icons: [[f32; 4]; 4],
@@ -1177,6 +1253,52 @@ impl Slider {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tab_strip_frames_each_button_and_raises_the_selected_tab() {
+        use super::{Surface, TAB_BAND_COLOR, mpp_modes, tab_strip, tab_strip_surfaces};
+        let window = [30., 29.6, 190., 300.];
+        let strip = tab_strip(window, [25, 25], 4);
+        // 0x412660/0x41f990: trunc(left + 1), trunc(top + 2), stepping by
+        // image 195's width.
+        assert_eq!(
+            strip.tabs,
+            vec![
+                [31., 31., 56., 56.],
+                [56., 31., 81., 56.],
+                [81., 31., 106., 56.],
+                [106., 31., 131., 56.],
+            ]
+        );
+        assert_eq!(strip.band, [30., 29.6, 190., 29.6 + 26.]);
+        // Every tab sits one pixel above and left of its 0x40d080 button.
+        let buttons = mpp_modes(window, [25, 25]).unwrap().buttons;
+        for (tab, button) in strip.tabs.iter().zip(buttons) {
+            assert_eq!([tab[0] + 1., tab[1] + 1.], [button[0], button[1]]);
+            assert!(tab[2] >= button[2] && tab[3] >= button[3]);
+        }
+
+        let image = |shade: u8| Surface {
+            vertices: vec![],
+            alpha: vec![],
+            width: 25,
+            height: 25,
+            pixels: vec![shade; 25 * 25 * 4],
+        };
+        let images = [image(149), image(100)];
+        let shades =
+            |surfaces: &[Surface]| -> Vec<u8> { surfaces.iter().map(|s| s.pixels[0]).collect() };
+        let player_tabs = tab_strip_surfaces(&images, window, 4, Some(1), false);
+        assert_eq!(shades(&player_tabs), [100, 149, 100, 100]);
+        assert!(player_tabs.iter().all(|s| s.vertices.len() == 6));
+        let none_raised = tab_strip_surfaces(&images, window, 3, None, false);
+        assert_eq!(shades(&none_raised), [100, 100, 100]);
+        // The block and business panels' strips start with the grey band.
+        let block_tabs = tab_strip_surfaces(&images, window, 5, Some(0), true);
+        assert_eq!(block_tabs.len(), 6);
+        assert_eq!(block_tabs[0].alpha, vec![(TAB_BAND_COLOR >> 24) as u8; 6]);
+        assert_eq!(shades(&block_tabs[1..]), [149, 100, 100, 100, 100]);
+    }
+
     #[test]
     fn tab_backings_follow_the_original_button_states() {
         use super::TabState;
