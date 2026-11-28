@@ -1,8 +1,13 @@
 # Host human requests city auctions for two unowned blocks (Daily Profit,
 # empty.lua), then builds on one. Run with daily-profit-client.txt or alone:
 #   tools/mp-soak GAME --days 1 --host-actions tools/mp-soak-actions/auction-request-host.txt \
+#     --client-actions 1:tools/mp-soak-actions/daily-profit-client.txt \
 #     -- --fixtures --dialogs last --auctions pass
+# The request for block 1 opens an auction with the host as high bidder.
+# Activation (0x464aa0) gives the first turn to the client; when it leaves,
+# the host wins the block uncontested (owner byte 1 on both peers), and the
+# client's 4000 `offer 1` then goes to the host as the block's owner.
 200   buy 1
-200   buy 6
+200   buy 6               # answered with kind 38: another auction is active
 200   buy 3               # refused: the panel shows no offer action
-5000  build 1 0
+5000  build 1 0           # refused with message 1202: the host owns block 1 but has no building rights

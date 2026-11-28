@@ -333,6 +333,118 @@ fn loopback_auction_prepared_barrier_bid_closure_and_city_resume() {
     }
 }
 
+/// The host's request for an unowned block (kind 29 with the host as the
+/// initiating bidder) that the client leaves without bidding. Activation
+/// (0x464aa0) rotates the opening turn past the requester to the client, and
+/// the client's leave hands the turn back to the requester as the last bidder
+/// with one eligible participant, so 0x464820 declares it the winner.
+#[test]
+fn uncontested_host_request_is_awarded_to_the_host_on_both_peers() {
+    let bytes = image_bytes();
+    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let board = crate::board::Board::from_v14(&image).unwrap();
+    let mut left = TestSession::new(&image, &board);
+    let mut right = TestSession::new(&image, &board);
+    let (host, client, peer) = worker::tests::playing_pair(false);
+    let hb = host
+        .bind_world(left.world.topology.epoch().serial())
+        .unwrap();
+    let cb = client
+        .bind_world(right.world.topology.epoch().serial())
+        .unwrap();
+    let peers = vec![Some(0), Some(peer)];
+    let mut ha = Adapter::new(hb, true, 0, peers.clone()).unwrap();
+    let mut ca = Adapter::new(cb, false, peer, peers.clone()).unwrap();
+    let mut hs = Synchronization::new(hb, true, 0, peers.clone()).unwrap();
+    let mut cs = Synchronization::new(cb, false, peer, peers).unwrap();
+    right.roster.status.current_player = right.roster.manager.players[1].reference;
+    for (s, sync) in [(&mut left, &mut hs), (&mut right, &mut cs)] {
+        s.world.clock.timing[5] = 1;
+        sync.enable(&mut s.tasks).unwrap();
+    }
+    let cash = left.world.city.ledgers.players[0].cash;
+    ha.submit_auction(
+        &host,
+        descriptor(0x1d, false, &[(20, 7), (24, 0), (28, 100)]),
+        0,
+        &mut left.queue,
+        &mut left.world.city.categories,
+        100,
+    )
+    .unwrap();
+    let until = Instant::now() + Duration::from_secs(180);
+    let mut left_auction = false;
+    let mut opened = false;
+    let mut closed = None;
+    loop {
+        left.auction_frame(&image, &board, &mut ha, &mut hs, &host, true);
+        right.auction_frame(&image, &board, &mut ca, &mut cs, &client, true);
+        let phase = |s: &TestSession| {
+            crate::player_manager::word(&s.world.city.auction.controller.record, 0x74)
+        };
+        if !opened && phase(&left) == 2 && phase(&right) == 2 {
+            opened = true;
+            // The opening turn is the client's, not the requester's.
+            for s in [&left, &right] {
+                let record = &s.world.city.auction.controller.record;
+                assert_eq!(crate::player_manager::word(record, 0x58), 1);
+                assert_eq!(crate::player_manager::word(record, 0x5c), 0);
+                assert_eq!(crate::player_manager::word(record, 0x6c), 100);
+            }
+        }
+        if opened && !left_auction && !hs.barrier.active && !cs.barrier.active {
+            // The client's leave button (0x414730 button 3, action 2).
+            ca.submit_auction(
+                &client,
+                descriptor(0x1f, false, &[(20, 2), (24, 1)]),
+                0,
+                &mut right.queue,
+                &mut right.world.city.categories,
+                right.world.clock.timing[0],
+            )
+            .unwrap();
+            left_auction = true;
+        }
+        let owner = |s: &TestSession| s.world.city.categories[7][5];
+        if left_auction && closed.is_none() && (owner(&left) != 0 || owner(&right) != 0) {
+            closed = Some((left.world.clock.timing[0], right.world.clock.timing[0]));
+        }
+        if closed.is_some()
+            && owner(&left) != 0
+            && owner(&right) != 0
+            && left.world.city.auction.controller.active_count == 0
+            && right.world.city.auction.controller.active_count == 0
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < until,
+            "uncontested auction stalled: ticks {:?}, left {left_auction}, phases {:?}, winners {:?}",
+            (left.world.clock.timing[0], right.world.clock.timing[0]),
+            (phase(&left), phase(&right)),
+            (
+                crate::player_manager::word(&left.world.city.auction.controller.record, 0x60),
+                crate::player_manager::word(&right.world.city.auction.controller.record, 0x60)
+            ),
+        );
+        thread::sleep(Duration::from_millis(2));
+    }
+    for s in [&left, &right] {
+        // Kind 22 carries owner byte winner + 1: the host's row.
+        assert_eq!(s.world.city.categories[7][5], 1);
+        assert_eq!(s.world.city.ledgers.players[0].cash, cash - 100.);
+        assert_eq!(s.applied.iter().filter(|k| **k == 0x20).count(), 1);
+    }
+    assert_eq!(
+        left.world.city.categories[7],
+        right.world.city.categories[7]
+    );
+    assert_eq!(
+        left.world.city.auction.controller.record[..0x78],
+        right.world.city.auction.controller.record[..0x78]
+    );
+}
+
 #[test]
 fn auction_commands_require_authority_or_the_bound_participant_and_keep_native_timing() {
     let (owner, binding, peer) = owner();
