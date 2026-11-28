@@ -137,6 +137,41 @@ pub struct PreviewFiles<'a> {
 fn plate_size_label([x0, y0, x1, y1]: [i32; 4]) -> String {
     format!("{} x {}", x1 - x0 + 1, y1 - y0 + 1)
 }
+/// The base-plate drag's start and current lot cells (original 0x920c94 and
+/// 0x920c98). Step 3 opens with both at cell 0 (0x423a2a), so its size row
+/// reads "1 x 1". A press sets both and holding the button moves the current
+/// cell (0x4c372b/0x4c3730). The planner rewrites the row from these cells on
+/// every message while step 3 is open (0x4247f4 -> 0x424350). A release
+/// leaves them alone, so an illegal release keeps the last size.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct PlateCells {
+    first: u8,
+    last: u8,
+}
+impl PlateCells {
+    fn press(&mut self, cell: u8) {
+        *self = Self {
+            first: cell,
+            last: cell,
+        };
+    }
+    fn track(&mut self, cell: u8) {
+        self.last = cell;
+    }
+    /// The cells' x-major rectangle, normalized as 0x424350 does.
+    fn rectangle(self) -> [i32; 4] {
+        let [a, b] = [self.first, self.last].map(|cell| [i32::from(cell / 7), i32::from(cell % 7)]);
+        [
+            a[0].min(b[0]),
+            a[1].min(b[1]),
+            a[0].max(b[0]),
+            a[1].max(b[1]),
+        ]
+    }
+    fn label(self) -> String {
+        plate_size_label(self.rectangle())
+    }
+}
 fn hit(rect: [f32; 4], p: [f32; 2]) -> bool {
     p[0] >= rect[0] && p[0] <= rect[2] && p[1] >= rect[1] && p[1] <= rect[3]
 }
@@ -336,6 +371,7 @@ impl Assets {
             click_latch: None,
             slider_capture: None,
             drag: None,
+            plate_cells: PlateCells::default(),
             plate_alpha: 0x80,
             plate_delta: 0x20,
             grid: None,
@@ -596,6 +632,12 @@ impl Assets {
                         word(row, 4),
                         STEP_CHOICES[1],
                         self.text_colors[0],
+                    )?;
+                    ascii(
+                        &mut body,
+                        &self.tabs[1],
+                        &state.plate_cells.label(),
+                        STEP_CHOICES[2],
                     )?;
                 }
                 _ => {
@@ -988,6 +1030,7 @@ pub struct State {
     // samples outside its track. A release does not sample a new value.
     slider_capture: Option<usize>,
     drag: Option<u8>,
+    plate_cells: PlateCells,
     plate_alpha: i32,
     plate_delta: i32,
     pub grid: Option<[[f32; 2]; 64]>,
@@ -1353,10 +1396,30 @@ impl State {
             None,
         )?))
     }
+    /// Original 0x4c3730 moves the current drag cell to the lot cell nearest
+    /// the pointer while the button is held, so the step-3 row follows the
+    /// plate. Like the plate, it holds still while the pointer is on the panel.
+    fn track_plate(&mut self) {
+        if self.step != 2 || self.drag.is_none() {
+            return;
+        }
+        let (Some(grid), Some(p)) = (&self.grid, self.pointer) else {
+            return;
+        };
+        if self.parent_hit(p) {
+            return;
+        }
+        if let Ok(Some(cell)) =
+            build_panel::nearest_cell(&build_panel::cell_centers(grid), p.map(|v| (v * 2.) as i32))
+        {
+            self.plate_cells.track(cell);
+        }
+    }
     pub fn pointer(&mut self, point: Option<[i32; 2]>) {
         let p = point.map(|p| p.map(|v| v as f32 * 0.5));
         if p != self.pointer {
             self.pointer = p;
+            self.track_plate();
             if self.step == 1
                 && let Some(id) = self.hovered_business()
             {
@@ -1575,6 +1638,9 @@ impl State {
                 )
                 .ok()
                 .flatten();
+                if let Some(cell) = self.drag {
+                    self.plate_cells.press(cell);
+                }
                 self.plate_alpha = 0x80;
                 self.plate_delta = 0x20;
             }
@@ -1607,6 +1673,10 @@ impl State {
             && step < self.step
         {
             self.step = step;
+            if step == 2 {
+                // 0x423a2a: re-entering step 3 resets the drag cells.
+                self.plate_cells = PlateCells::default();
+            }
             self.quote = None;
             self.reset_preview();
             // Both native drag-back children return to footprint selection;
@@ -1644,6 +1714,7 @@ impl State {
                             // 422c2d auto-selects the only listed business.
                             self.business = self.businesses.first().copied();
                             self.step = 2;
+                            self.plate_cells = PlateCells::default();
                         } else {
                             self.step = 1;
                         }
@@ -1676,6 +1747,7 @@ impl State {
                     self.business = Some(id);
                     self.preview_business = Some(id);
                     self.step = 2;
+                    self.plate_cells = PlateCells::default();
                     self.rectangle = None;
                     return true;
                 }
@@ -1688,7 +1760,8 @@ impl State {
                         p.map(|v| (v * 2.) as i32),
                     )
                 {
-                    let rectangle = build_panel::rectangle_from_cells(first, last).unwrap();
+                    self.plate_cells = PlateCells { first, last };
+                    let rectangle = self.plate_cells.rectangle();
                     if self.footprint_allowed(rectangle) {
                         self.rectangle = Some(rectangle);
                         self.height = word(
@@ -1705,7 +1778,14 @@ impl State {
                         // design choices before event88 and the stage3 switch.
                         self.placement_choices_pending = true;
                     } else {
-                        self.diagnostic = Some("Footprint outside business limits".into());
+                        // The original clears the plate and stays at step 3
+                        // with no message (0x4c3748); the row keeps the size.
+                        let [x0, y0, x1, y1] = rectangle;
+                        eprintln!(
+                            "Build planner: {} x {} footprint outside business limits",
+                            x1 - x0 + 1,
+                            y1 - y0 + 1
+                        );
                     }
                 }
             }
@@ -3412,5 +3492,158 @@ mod plate_size_label_tests {
     fn plate_size_uses_the_original_lower_case_x_format() {
         assert_eq!(super::plate_size_label([4, 7, 6, 9]), "3 x 3");
         assert_eq!(super::plate_size_label([0, 0, 0, 1]), "1 x 2");
+    }
+}
+
+#[cfg(test)]
+mod plate_readout_tests {
+    use super::*;
+
+    const BAKERY: u32 = 7;
+
+    /// A planner at step 3 for a business limited to a 2 x 2 plate (area
+    /// 4..=4, longest side 2), over an empty lot projected as a regular
+    /// 40-unit grid well clear of the panel.
+    fn planner() -> State {
+        let mut rows = [[0u8; openmt2001::business_pool::BUSINESS_INFO_SIZE];
+            openmt2001::business_pool::BUSINESS_INFO_COUNT];
+        let row = &mut rows[BAKERY as usize];
+        for (offset, value) in [(0x38, 4u32), (0x3c, 4), (0x40, 2), (0x48, 1)] {
+            row[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        let context = Context {
+            category: 0,
+            category_record: [0; 0x17c],
+            catalog: openmt2001::business_pool::BusinessCatalog::from_rows(rows),
+            products: [[[0; 2]; 6]; 45],
+            commodities: [[0; 0x1c]; 32],
+            current_owner: 0,
+            player_active: true,
+            category_owners: [0; 52],
+            players: Vec::new(),
+            era: 0,
+        };
+        State {
+            input_bounds: [0., 0., 10., 10.],
+            context,
+            styles: Styles::default(),
+            businesses: vec![BAKERY],
+            display_rows: Vec::new(),
+            type_businesses: [vec![BAKERY], Vec::new(), Vec::new()],
+            kind: 1,
+            tutorial_build_type: -1,
+            tutorial_build_use: 999,
+            tutorial_activated: None,
+            model_variants: 0,
+            model_query_key: None,
+            step: 2,
+            business: Some(BAKERY),
+            preview_business: Some(BAKERY),
+            rectangle: None,
+            height: 1,
+            quality: 0,
+            choices: [0; 3],
+            scroll: 0,
+            pointer: None,
+            pressed: None,
+            button_down: false,
+            click_latch: None,
+            slider_capture: None,
+            drag: None,
+            plate_cells: PlateCells::default(),
+            plate_alpha: 0x80,
+            plate_delta: 0x20,
+            grid: Some(std::array::from_fn(|i| {
+                [100. + 40. * (i / 8) as f32, 100. + 40. * (i % 8) as f32]
+            })),
+            quote: None,
+            preview_cache: None,
+            preview_marker_cache: None,
+            preview_draws: 0,
+            preview_failure: None,
+            preview_phase: None,
+            pending: None,
+            placement_choices_pending: false,
+            placement_pending: None,
+            quote_request: None,
+            needs_quote: false,
+            submit: false,
+            close: false,
+            message: None,
+            diagnostic: None,
+            dirty: true,
+            prepared: None,
+        }
+    }
+
+    /// Pointer over the centre of lot cell (x, y) of the synthetic grid.
+    fn over(state: &mut State, x: i32, y: i32) {
+        state.pointer(Some([120 + 40 * x, 120 + 40 * y]));
+    }
+
+    #[test]
+    fn step_three_opens_at_one_by_one() {
+        assert_eq!(PlateCells::default().label(), "1 x 1");
+        assert_eq!(planner().plate_cells.label(), "1 x 1");
+    }
+
+    #[test]
+    fn drag_updates_the_size_live() {
+        let mut state = planner();
+        over(&mut state, 0, 0);
+        state.mouse(true);
+        assert_eq!(state.plate_cells.label(), "1 x 1");
+        over(&mut state, 1, 0);
+        assert_eq!(state.plate_cells.label(), "2 x 1");
+        over(&mut state, 2, 3);
+        assert_eq!(state.plate_cells.label(), "3 x 4");
+        // Without a held button the pointer no longer moves the plate.
+        let mut idle = planner();
+        over(&mut idle, 4, 4);
+        assert_eq!(idle.plate_cells.label(), "1 x 1");
+    }
+
+    #[test]
+    fn illegal_release_keeps_the_last_size_and_stays_at_step_three() {
+        let mut state = planner();
+        over(&mut state, 0, 0);
+        state.mouse(true);
+        over(&mut state, 2, 3);
+        assert!(!state.mouse(false));
+        assert_eq!(state.step, 2);
+        assert_eq!(state.rectangle, None);
+        assert!(!state.placement_choices_pending);
+        assert_eq!(state.diagnostic, None);
+        assert_eq!(state.plate_cells.label(), "3 x 4");
+        // The kept size stays put until the next press.
+        over(&mut state, 5, 5);
+        assert_eq!(state.plate_cells.label(), "3 x 4");
+    }
+
+    #[test]
+    fn legal_release_keeps_its_size_and_asks_for_the_design_choices() {
+        let mut state = planner();
+        over(&mut state, 0, 0);
+        state.mouse(true);
+        over(&mut state, 1, 1);
+        state.mouse(false);
+        assert_eq!(state.rectangle, Some([0, 0, 1, 1]));
+        assert!(state.placement_choices_pending);
+        assert_eq!(state.plate_cells.label(), "2 x 2");
+    }
+
+    #[test]
+    fn returning_to_step_three_resets_the_size() {
+        let mut state = planner();
+        state.plate_cells.press(8);
+        state.plate_cells.track(24);
+        state.step = 3;
+        // The drag-back arrow returns to the base-plate step.
+        let [left, top, ..] = STEP_BACK[2];
+        state.pointer(Some([left as i32 * 2 + 2, top as i32 * 2 + 2]));
+        state.mouse(true);
+        state.mouse(false);
+        assert_eq!(state.step, 2);
+        assert_eq!(state.plate_cells.label(), "1 x 1");
     }
 }
