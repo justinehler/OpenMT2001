@@ -133,7 +133,7 @@ fn original_portrait_layout_and_tutorial_one_three_lines() {
         .map(|r| String::from_utf8(r.iter().map(|b| b + 32).collect()).unwrap())
         .collect();
     assert_eq!(decoded, expected);
-    let quads = text_quads(&assets.tabs[0], &[text], assets.body, false, 4, 4, [0.; 2]).unwrap();
+    let quads = text_quads(&assets.tabs[0], &[text], assets.body, false, 4, 0, [0.; 2]).unwrap();
     // Compare the same glyph: different glyphs have different baselines/heights.
     let mut start = 0;
     let a_y: Vec<_> = rows
@@ -387,4 +387,39 @@ fn portrait_free_title_and_message_rows_centre_without_a_vertical_margin() {
     let row = std::slice::from_ref(&assets.strings[0x661]);
     let centred = text_quads(&assets.tabs[1], row, assets.title, true, 4, 0, offset).unwrap();
     assert_eq!(title_page.vertices[0][1], centred[0].positions[0][1]);
+}
+
+#[test]
+fn portrait_prompt_title_and_message_rows_have_no_vertical_margin() {
+    // The Mr. Monopoly prompt's text objects keep the constructed vertical
+    // offset of 0 too: 428fd0 configures them with (4,4,-999) and 429af0
+    // reconfigures the body with (3,4,-999), neither touching +0x19c. 4406a0
+    // then places each block at trunc(top) + trunc((height - rows) * 0.5).
+    let assets = synthetic_assets();
+    let mut state = State::default();
+    state.submit(Request {
+        script: None,
+        dialog: None,
+        title: 1763,
+        body: 1764,
+        dismissal_id: 1,
+        card: None,
+    });
+    let surfaces = assets
+        .message_surfaces(&state, true, [0.; 2], None)
+        .unwrap();
+    assert_eq!(portraits_drawn(&surfaces), [3]);
+    // Base, title bar, portrait and the Continue background; then the body
+    // page and the title page (429e30 draws the body first).
+    let body_page = &surfaces[assets.base.len() + 3];
+    let title_page = &surfaces[assets.base.len() + 4];
+    // Body [304, 158, 544, 253], one 12-unit row: 158 + trunc(83 * 0.5) = 199;
+    // the glyph's first corner sits 11.5 below the row top.
+    assert_eq!(body_page.vertices[0][1], 199. + 11.5);
+    // Title [225, 140, 544, 157]: 140 + trunc(5 * 0.5) = 142.
+    assert_eq!(title_page.vertices[0][1], 142. + 11.5);
+    // The 4-unit drop the engine used to add would move both blocks down.
+    let row = std::slice::from_ref(&assets.strings[1764]);
+    let dropped = text_quads(&assets.tabs[0], row, assets.body, false, 4, 4, [0.; 2]).unwrap();
+    assert_eq!(dropped[0].positions[0][1] - body_page.vertices[0][1], 4.);
 }
