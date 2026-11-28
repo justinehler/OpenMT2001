@@ -682,6 +682,14 @@ fn hours(log: &str) -> Vec<Hour<'_>> {
     log.lines().filter_map(hour).collect()
 }
 /// The `{"end":…}` reason, if the peer got that far.
+/// The Total ticks a peer ran, from its final `{"end":…,"ticks":N}` line.
+fn end_ticks(log: &str) -> Option<u32> {
+    log.lines()
+        .rev()
+        .find(|line| line.starts_with("{\"end\":"))
+        .and_then(|line| field(line, "ticks")?.parse().ok())
+}
+
 fn end_reason(log: &str) -> Option<&str> {
     log.lines()
         .rev()
@@ -776,10 +784,13 @@ pub fn compare_logs_with(host: &str, clients: &[&str], lost: &[usize]) -> Result
             Some(reason) => return Err(format!("{name} ended with {reason}")),
             None => return Err(format!("{name} did not finish")),
         }
-        ticks.push(format!(
-            "{name} tick {}",
-            client_hours.last().map_or(0, |h| h.tick)
-        ));
+        // A peer that finished reports the tick it reached; a client cut off
+        // on purpose, its last hour.
+        let reached = match end_ticks(client) {
+            Some(ran) if !cut => first.tick + ran,
+            _ => client_hours.last().map_or(0, |h| h.tick),
+        };
+        ticks.push(format!("{name} tick {reached}"));
     }
     let samples: Vec<_> = host
         .lines()
@@ -798,7 +809,8 @@ pub fn compare_logs_with(host: &str, clients: &[&str], lost: &[usize]) -> Result
         None => return Err("the host did not finish".into()),
     };
     let matched = samples.iter().filter(|l| l.contains("\"match\"")).count();
-    let days = (last.tick - first.tick) / super::TICKS_PER_DAY;
+    let reached = end_ticks(host).map_or(last.tick, |ran| first.tick + ran);
+    let days = (reached - first.tick) / super::TICKS_PER_DAY;
     let skipped = match skipped {
         0 => String::new(),
         n => format!(
@@ -809,7 +821,7 @@ pub fn compare_logs_with(host: &str, clients: &[&str], lost: &[usize]) -> Result
     Ok(format!(
         "{days} day{} in sync (host tick {}, {}; {matched} of {} samples compared and matched{skipped}{result})",
         if days == 1 { "" } else { "s" },
-        last.tick,
+        reached,
         ticks.join(", "),
         samples.len()
     ))
