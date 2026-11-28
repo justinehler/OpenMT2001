@@ -1009,6 +1009,7 @@ fn advance(
     let mut last_hour = session.world.clock.hour();
     let mut still = 0;
     let mut autosaves = 0;
+    let mut responder = Responder::default();
     let end = loop {
         let tick = session.world.clock.timing[0];
         if tick >= target {
@@ -1024,7 +1025,7 @@ fn advance(
         {
             break end;
         }
-        if let Some(end) = respond(host, session, assets, options, out)? {
+        if let Some(end) = respond(host, session, assets, options, &mut responder, out)? {
             break end;
         }
         if tick == last_tick {
@@ -1122,12 +1123,24 @@ fn collect_autosave(
         .map(|count| End::Autosaves { count }))
 }
 
+/// What the fixed human policy remembers between frames.
+#[derive(Default)]
+pub(crate) struct Responder {
+    /// The auction state when the pass policy last pressed its button. In a
+    /// connected game the action goes to the authority and back before it
+    /// applies, and meanwhile the original controls (0x414730) show the
+    /// buttons again because the turn is still the local player's. A person
+    /// clicks once and waits for the auction to move; so does the policy.
+    pressed: Option<[u8; 0x78]>,
+}
+
 /// Apply the fixed human policy to what the host is presenting.
 fn respond(
     host: &mut crate::live_host::Host,
     session: &mut crate::fresh_city::Session<'_>,
     assets: &crate::fresh_city::CommandAssets<'_, '_>,
     options: &Options,
+    responder: &mut Responder,
     out: &mut dyn Write,
 ) -> Result<Option<End>, String> {
     let status = host.status(session);
@@ -1135,10 +1148,20 @@ fn respond(
         && auction.visible
         && auction.controls.buttons_enabled & 8 != 0
     {
+        let mut record = [0; 0x78];
+        record.copy_from_slice(&session.world.city.auction.controller.record[..0x78]);
+        // A connected room waits at its barrier until every peer has
+        // prepared it; a press then is not sent (`Session::apply_auction_action`).
+        let held = session
+            .connected
+            .as_ref()
+            .is_some_and(|link| link.synchronization.barrier.active);
         match options.auctions {
             AuctionPolicy::Stop => return Ok(Some(End::Auction)),
             AuctionPolicy::Wait => {}
+            AuctionPolicy::Pass if held || responder.pressed == Some(record) => {}
             AuctionPolicy::Pass => {
+                responder.pressed = Some(record);
                 line(
                     out,
                     &format!(

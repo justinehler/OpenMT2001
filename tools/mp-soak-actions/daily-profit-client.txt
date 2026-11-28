@@ -3,6 +3,7 @@
 2200  build 11 0
 2200  build 13 42
 2200  build 13 0
+4000  offer 1             # the host's block after auction-request-host.txt; refused with daily-profit-host.txt
 6200  price 11 0 -2
 6200  stock 11 0 +2
 6200  rent 13 -1

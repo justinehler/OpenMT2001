@@ -498,6 +498,7 @@ pub fn advance(
     let mut last_hour = session.world.clock.hour();
     let mut moved = Instant::now();
     let mut still = 0;
+    let mut responder = super::Responder::default();
     let end = loop {
         if session.world.clock.timing[0] >= target {
             break finish(host, session, peer, target, &mut samples, out)?;
@@ -517,7 +518,7 @@ pub fn advance(
         if let Some(error) = &host.failure {
             break End::Failure(error.clone());
         }
-        match respond(host, session, assets, options, out)? {
+        match respond(host, session, assets, options, &mut responder, out)? {
             Some(End::Result { context }) => {
                 break play_result(host, session, assets, peer, context, &mut samples, out)?;
             }
