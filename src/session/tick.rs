@@ -1342,7 +1342,7 @@ impl Session<'_> {
                                                         true
                                                     }else{
                                                         let profile=profiles.get(u32::from_le_bytes(player.bytes[0x150..0x154].try_into().unwrap()) as usize).ok_or("AI rent profile missing")?;
-                                                        let rent=crate::ai_rent::Inputs::from_profile(&inputs,context.utilities,profile,u32::from_le_bytes(player.bytes[0x13f4..0x13f8].try_into().unwrap()) as i32)?;
+                                                        let rent=crate::ai_rent::Inputs::from_profile(&inputs,context.utilities.enabled,profile,u32::from_le_bytes(player.bytes[0x13f4..0x13f8].try_into().unwrap()) as i32)?;
                                                         crate::ai_rent::adjust_owned(&ownership.lists[0],world.businesses,&rent)?
                                                     };
                                                     if submit {

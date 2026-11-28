@@ -6,18 +6,25 @@ use crate::economy::{
 
 pub struct Inputs<'a, 'b> {
     pub business: &'a BusinessDayInputs<'b>,
-    pub utilities: &'a Utilities,
+    pub utilities: Utilities,
     /// Integer result from original47d9f0, after its native conversion.
     pub increase: i32,
 }
 
 impl<'a, 'b> Inputs<'a, 'b> {
+    /// `enabled` is the session's utility service state. The utility owners
+    /// come from the live category table: the cost estimate (original4720f0)
+    /// reads the owner byte of categories 2, 35, 39 and 42 directly, so it sees
+    /// an owner from a loaded save or a purchase before any daily settlement
+    /// has refreshed the session's utility owners.
     pub fn from_profile(
         business: &'a BusinessDayInputs<'b>,
-        utilities: &'a Utilities,
+        enabled: [bool; 4],
         profile: &[u8; 0x650],
         difficulty: i32,
     ) -> Result<Self, String> {
+        let mut utilities = Utilities::new(UTILITY_CATEGORIES.map(|i| business.category_owners[i]));
+        utilities.enabled = enabled;
         Ok(Self {
             business,
             utilities,
@@ -25,6 +32,9 @@ impl<'a, 'b> Inputs<'a, 'b> {
         })
     }
 }
+
+/// Telecom, gas, water and electrical categories, in `Utilities` order.
+const UTILITY_CATEGORIES: [usize; 4] = [2, 35, 39, 42];
 
 /// Snapshot residential candidates before adjusting any settings. Duplicate
 /// ownership entries remain duplicate visits, as in original46b270.
@@ -60,7 +70,7 @@ pub fn adjust_owned(
             record[0x1dc..0x1e0].try_into().unwrap(),
         )));
         let cost =
-            crate::ai_business::estimate_cost_extended(record, inputs.business, inputs.utilities)?
+            crate::ai_business::estimate_cost_extended(record, inputs.business, &inputs.utilities)?
                 .ftol_low_word();
         let minimum = cost
             .checked_div(capacity)
@@ -99,6 +109,66 @@ pub fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An apartment whose proprietor already owns the telecom category when
+    /// the game is loaded skips that utility in its cost floor, even though
+    /// no daily settlement has refreshed the session's utility owners yet.
+    #[test]
+    fn rent_floor_skips_utilities_the_proprietor_owns_in_the_category_table() {
+        let mut building = [0; 64];
+        // A 1x7 footprint, 6 floors high: utility scalar 42.
+        building[4..9].copy_from_slice(&[0, 0, 6, 0, 6]);
+        let buildings = [building];
+        let kind = 3;
+        let mut settings = crate::economy::BusinessDaySettings {
+            capacity_rates: [0.; 45],
+            utility_rates: [[0.; 4]; 45],
+            catalog_masks: [0; 45],
+        };
+        settings.utility_rates[kind] = [0.7, 0.3, 0.4, 0.3];
+        let catalogs = crate::shopping::Catalogs {
+            commodities: std::array::from_fn(|_| vec![]),
+            fractions: std::array::from_fn(|_| vec![]),
+        };
+        let proprietor = 5;
+        let mut category_owners = [0; 52];
+        category_owners[UTILITY_CATEGORIES[0]] = proprietor;
+        let business = BusinessDayInputs {
+            buildings: &buildings,
+            building_categories: &[],
+            category_owners: &category_owners,
+            catalogs: &catalogs,
+            unit_prices: &[0.; 32],
+            settings: &settings,
+        };
+        let mut record = [0; 544];
+        record[..4].copy_from_slice(&1_u32.to_le_bytes());
+        record[4..8].copy_from_slice(&(kind as u32).to_le_bytes());
+        record[10] = proprietor;
+        record[14..16].copy_from_slice(&21_u16.to_le_bytes());
+        record[16..18].copy_from_slice(&12_u16.to_le_bytes());
+        record[0x18..0x1a].copy_from_slice(&181_u16.to_le_bytes());
+        record[0x1dc..0x1e0].copy_from_slice(&12_f32.to_le_bytes());
+        let mut businesses = vec![record];
+        let mut entry = [0; 28];
+        entry[0] = 1;
+        let list = crate::ai_ownership::BusinessList {
+            entries: vec![entry],
+            active_count: 1,
+        };
+        let mut profile = [0; 0x650];
+        let mut parameters = [0.; 16];
+        parameters[4] = 1.;
+        crate::ai_parameters::set_difficulty(&mut profile, parameters).unwrap();
+        let inputs = Inputs::from_profile(&business, [true; 4], &profile, 0).unwrap();
+        assert_eq!(inputs.utilities.owners, [proprietor, 0, 0, 0]);
+        // Cost 42 * (0.3 + 0.4 + 0.3) + 181 = 223, so the floor is 223 / 21 = 10,
+        // above 12 - (9 / 21) * 5. Counting the owned telecom would give 252
+        // and a floor of 12, leaving the rent unchanged.
+        assert!(adjust_owned(&list, &mut businesses, &inputs).unwrap());
+        assert_eq!(&businesses[0][0x204..0x208], &10_f32.to_le_bytes());
+        assert_eq!(businesses[0][0x208], 1);
+    }
 
     #[test]
     #[ignore = "requires original rent decision observations"]
@@ -141,11 +211,11 @@ mod tests {
                     std::array::from_fn(|i| f32::from_bits(word(at + i * 4)));
                 at += 16;
             }
-            let utilities = Utilities {
-                owners: bytes[at..at + 4].try_into().unwrap(),
-                enabled: std::array::from_fn(|i| bytes[at + 4 + i] != 0),
-                totals: [0.; 4],
-            };
+            let mut category_owners = [0; 52];
+            for (service, category) in UTILITY_CATEGORIES.into_iter().enumerate() {
+                category_owners[category] = bytes[at + service];
+            }
+            let enabled = std::array::from_fn(|i| bytes[at + 4 + i] != 0);
             at += 8;
             assert_eq!([word(at), word(at + 4)], [600, 544]);
             at += 8;
@@ -176,7 +246,7 @@ mod tests {
             let business = BusinessDayInputs {
                 buildings: &buildings,
                 building_categories: &[],
-                category_owners: &[0; 52],
+                category_owners: &category_owners,
                 catalogs: &catalogs,
                 unit_prices: &[0.; 32],
                 settings: &settings,
@@ -185,7 +255,7 @@ mod tests {
             let mut parameters = [0.; 16];
             parameters[4] = f64::from(increase);
             crate::ai_parameters::set_difficulty(&mut profile, parameters).unwrap();
-            let inputs = Inputs::from_profile(&business, &utilities, &profile, 0).unwrap();
+            let inputs = Inputs::from_profile(&business, enabled, &profile, 0).unwrap();
             let mut commands = LocalBusinessCommands::default();
             // Feed the rent stage through the original timetable setter,
             // primary queue and producer rather than injecting its request bit.

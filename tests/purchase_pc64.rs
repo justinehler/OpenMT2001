@@ -338,7 +338,7 @@ fn ai_rent_truncates_retained_cost_before_minimum_comparison() {
             &mut businesses,
             &ai_rent::Inputs {
                 business: &business_inputs,
-                utilities: &utilities,
+                utilities,
                 increase: 0,
             }
         )
