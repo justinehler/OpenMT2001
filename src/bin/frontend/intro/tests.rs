@@ -4803,7 +4803,6 @@ fn normal_city_draws_landlord_corner_medallions() {
                     .map(|draw| draw.vertices.len())
                     .sum::<usize>()
             };
-            let mut landlord_saves = 0;
             for key in ["OPENMT2001_SAVE_ONE", "OPENMT2001_SAVE_TWO"] {
                 let mut cache = SnapshotCache::default();
                 let (loaded, mut session) = inputs
@@ -4824,7 +4823,6 @@ fn normal_city_draws_landlord_corner_medallions() {
                     owned.len() * 4 * 6,
                     "{key} saved landlords"
                 );
-                landlord_saves += usize::from(!owned.is_empty());
                 // The block returns to the city: its four medallions go.
                 if let Some(&category) = owned.first() {
                     let landlord = session.world.categories[category][5];
@@ -4856,10 +4854,110 @@ fn normal_city_draws_landlord_corner_medallions() {
                     (owned.len() + 1) * 4 * 6,
                     "{key} new landlord block gains four medallions"
                 );
+                // A buy-out back to the city removes them again.
+                session.world.categories[city][5] = 0;
+                let returned = inputs
+                    .inspect_fresh(&mut session, camera, &mut cache)
+                    .unwrap();
+                assert_eq!(
+                    medallion_vertices(&returned),
+                    owned.len() * 4 * 6,
+                    "{key} block returned to the city keeps no medallion"
+                );
             }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// Captures a save with a player landlord at its saved camera, with and
+/// without the 4b3230 corner medallions. `LANDLORD_SAVE` names the save; the
+/// test does nothing when it is not configured.
+#[cfg(feature = "capture")]
+#[test]
+#[ignore = "requires a supplied save with a player landlord, original assets and GPU"]
+fn capture_landlord_medallions_at_saved_camera() {
+    let Some(save) = openmt2001::fixtures::optional("LANDLORD_SAVE") else {
+        return;
+    };
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(move || {
+            let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
+            let map = openmt2001::fixtures::path("MAP");
+            let parameter = openmt2001::fixtures::path("PARAMETERS");
+            let executable = read("OPENMT2001_EXE");
+            let exe_path = openmt2001::fixtures::path("EXE");
+            let language = exe_path
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join("US/language/usa");
+            let inputs = SceneInputs {
+                process_runtime: None,
+                compatibility: crate::compatibility::Mode::Modern,
+                style: test_board_style(&executable),
+                time_runtime: Default::default(),
+                profile_root: openmt2001::fixtures::scratch("LANDLORD_PROFILES"),
+                character_names: crate::fresh_city::character_names(
+                    &openmt2001::pe::PeImage::parse(&executable).unwrap(),
+                    &language,
+                )
+                .unwrap(),
+                installer: parameter.parent().unwrap().parent().unwrap().to_path_buf(),
+                language,
+                maps: map.parent().unwrap().to_path_buf(),
+                build_file: read("OPENMT2001_BUILD_FILE"),
+                executable,
+                directory: read("OPENMT2001_ARCHIVE_DIR"),
+                archive: read("OPENMT2001_ARCHIVE_BIN"),
+                suncols: read("OPENMT2001_SUNCOLS"),
+            };
+            let camera = CameraSample {
+                eye: [0., 180., 220.],
+                target: [0.; 3],
+                up: [0., 1., 0.],
+                vertical_fov: 45.,
+            };
+            let mut cache = SnapshotCache::default();
+            let (loaded, mut session) = inputs.saved_preview(&save, camera, &mut cache).unwrap();
+            let viewpoint = loaded.saved_viewpoint.unwrap().0;
+            let characters = session.landlord_medallion_characters().unwrap();
+            eprintln!("landlord medallion characters {characters:?}");
+            let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+            if cfg!(windows) {
+                descriptor.backends = wgpu::Backends::DX12;
+            }
+            let renderer = pollster::block_on(Renderer::new(descriptor)).unwrap();
+            let mut with = inputs
+                .inspect_fresh(&mut session, viewpoint, &mut cache)
+                .unwrap();
             assert!(
-                landlord_saves > 0,
-                "a supplied save must have a player landlord"
+                !with.landlord_medallion_draws.is_empty(),
+                "save has no player landlord"
+            );
+            with.scene.reframe(viewpoint).unwrap();
+            crate::capture_test::capture(
+                &renderer,
+                None,
+                &with.scene,
+                "landlord/with-medallions.png",
+            );
+            for category in &mut session.world.categories {
+                category[5] = 0;
+            }
+            let mut without = inputs
+                .inspect_fresh(&mut session, viewpoint, &mut cache)
+                .unwrap();
+            assert!(without.landlord_medallion_draws.is_empty());
+            without.scene.reframe(viewpoint).unwrap();
+            crate::capture_test::capture(
+                &renderer,
+                None,
+                &without.scene,
+                "landlord/without-medallions.png",
             );
         })
         .unwrap()
