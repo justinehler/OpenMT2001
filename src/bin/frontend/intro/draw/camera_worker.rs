@@ -25,8 +25,7 @@ impl Intro {
                     eprintln!("City worker failed; replacement startup blocked: {error}");
                     if let Some(menu) = &mut self.menu {
                         menu.load.message = Some(error.clone());
-                        menu.single.message = Some(error.clone());
-                        menu.skirmish.error = Some(error);
+                        menu.single.message = Some(error);
                         menu.load.busy = false;
                         menu.single.busy = false;
                         menu.invalidate();
