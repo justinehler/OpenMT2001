@@ -15,6 +15,7 @@ pub mod chat_ring;
 pub mod codec;
 pub mod commands;
 pub mod lobby;
+pub mod map_transfer;
 pub mod stream;
 pub mod synchronization;
 #[cfg(test)]
@@ -196,7 +197,9 @@ impl State {
             | Message::Start(_)
             | Message::Lobby(_)
             | Message::LobbyRequest(_)
-            | Message::LobbyDenied => self.phase(Phase::Lobby)?,
+            | Message::LobbyDenied
+            | Message::MapRequest(_)
+            | Message::MapChunk(_) => self.phase(Phase::Lobby)?,
             Message::StartReady(_) | Message::StartCommit | Message::StartFailure => {
                 if !matches!(self.phase, Phase::Lobby | Phase::Starting | Phase::Playing) {
                     return Err(Error::Phase);
@@ -227,7 +230,10 @@ impl State {
         );
         let request = matches!(
             frame.message,
-            Message::LobbyRequest(_) | Message::StartReady(_) | Message::CommandRequest(_)
+            Message::LobbyRequest(_)
+                | Message::StartReady(_)
+                | Message::CommandRequest(_)
+                | Message::MapRequest(_)
         ) || (matches!(frame.message, Message::StartFailure) && !peer.authority);
         if peer.identity != connection.identity
             || (!synchronization
@@ -394,6 +400,10 @@ pub struct Content {
     pub level: u32,
     pub parameter_bits: u32,
     pub difficulty: u8,
+    /// Additive byte checksum of the selected map, as the advertisement
+    /// publishes it (0x48d8e0). A joining player compares it with its own
+    /// copy before validating the rest (0x450a30 kind 4).
+    pub map_checksum: u32,
     /// Identity of locally verified scripts/map/parameters, not a file path.
     pub fingerprint: [u8; 32],
 }
@@ -504,6 +514,11 @@ pub enum Message {
     /// it to the authority (0x450490); the authority forwards it only to the
     /// recipient's peer (0x4e2590). It is not a timed world command.
     PlayerMessage(crate::player_messages::Packet),
+    /// Original kind 13 (0x4509c0): a joining player asks the authority for
+    /// the named multiplayer map. The adopted connection names the requester.
+    MapRequest(Vec<u8>),
+    /// Original kind 14 (0x450870): one piece of the requested map file.
+    MapChunk(map_transfer::Chunk),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Frame {

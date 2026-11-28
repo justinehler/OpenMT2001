@@ -5,6 +5,7 @@ fn content() -> Content {
         level: 300001,
         parameter_bits: 10000f32.to_bits(),
         difficulty: 1,
+        map_checksum: 0,
         fingerprint: [9; 32],
     }
 }
@@ -295,14 +296,14 @@ fn all_invalid_frame_classes_and_replay_are_rejected_before_effects() {
         (0, 0),
         (4, 2),
         (6, 99),
-        (77, 4),
-        (78, 10),
-        (79, 2),
-        (80, 32),
-        (81, 0),
-        (83, 0),
-        (88, 0),
-        (89, 1),
+        (81, 4),
+        (82, 10),
+        (83, 2),
+        (84, 32),
+        (85, 0),
+        (87, 0),
+        (92, 0),
+        (93, 1),
     ] {
         let mut bad = valid.clone();
         bad[offset] = value;
@@ -323,8 +324,8 @@ fn all_invalid_frame_classes_and_replay_are_rejected_before_effects() {
     invalid.push(vec![0; codec::MAX_FRAME + 1]);
     // Empty human name, with lengths adjusted so rejection is semantic.
     let mut bad = valid.clone();
-    bad.remove(81);
-    bad[80] = 0;
+    bad.remove(85);
+    bad[84] = 0;
     let length = (bad.len() - codec::HEADER) as u32;
     bad[8..12].copy_from_slice(&length.to_le_bytes());
     invalid.push(bad);
@@ -332,7 +333,7 @@ fn all_invalid_frame_classes_and_replay_are_rejected_before_effects() {
         (36..40, vec![0; 4]),
         (40..44, f32::NAN.to_bits().to_le_bytes().to_vec()),
         (44..45, vec![3]),
-        (45..77, vec![0; 32]),
+        (49..81, vec![0; 32]),
     ] {
         let mut bad = valid.clone();
         bad[range].copy_from_slice(&replacement);

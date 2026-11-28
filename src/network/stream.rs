@@ -9,12 +9,12 @@ use std::{
     net::TcpStream,
 };
 
-/// Per link: at most 16 queued frames, occupying at most 8 KiB (including sent
+/// Per link: at most 16 queued frames, occupying at most 16 maximum frames (including sent
 /// prefixes until their frame completes). Queue rejection never consumes a sequence.
 pub const MAX_OUTPUT_FRAMES: usize = 16;
 pub const MAX_OUTPUT_BYTES: usize = MAX_OUTPUT_FRAMES * MAX_FRAME;
 /// Each pump makes at most 32 reads and 32 writes per link, and returns at most
-/// 16 frames. Interrupted calls count too. A partial input uses at most 512 bytes.
+/// 16 frames. Interrupted calls count too. A partial input uses at most one maximum frame.
 pub const MAX_IO_CALLS: usize = 32;
 pub const MAX_INPUT_FRAMES: usize = 16;
 

@@ -69,6 +69,14 @@ impl Intro {
                 menu.multiplayer.finish(Some(error));
             }
         }
+        if let Some(status) = self
+            .pending_connected
+            .as_mut()
+            .and_then(connected_start::Pending::take_map_notice)
+            && let Some(menu) = &mut self.menu
+        {
+            menu.multiplayer.map_notice(status);
+        }
         if self.process_start_ready()
             && self.loading.is_none()
             && let Some(request) = self

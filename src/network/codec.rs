@@ -6,7 +6,8 @@
 //! 6=lobby snapshot, 7=client lobby request, 8=denied, 9=read-only probe,
 //! 10=validated startup content, 11=start commit, 12=start content failure,
 //! 13=command request, 14=ordered command commit, 15=kind8 deadline, 16=command rejected, 17=barrier, 18=state sample, 19=chat (payload sender, recipient mask, text),
-//! 20=player inbox message (the 48 descriptor bytes).
+//! 20=player inbox message (the 48 descriptor bytes), 21=map request (name),
+//! 22=map piece (name, final u8, data length u16, data).
 //! Hello and Probe have a zero session and no payload; Welcome has the host's session and
 //! one assigned-slot byte (1 through 5). Both use sequence zero, outside the application
 //! sequence. Payloads are field encodings,
@@ -15,7 +16,8 @@ use super::lobby::{Request, Settings, Slot, Snapshot};
 use super::{Content, Error, Frame, Message, Result, Row, RowKind, SLOTS, Start, Transfer};
 
 pub const HEADER: usize = 36;
-pub const MAX_FRAME: usize = 512;
+/// Large enough for one map piece: 2048 data bytes plus a 255-byte name.
+pub const MAX_FRAME: usize = 2560;
 
 /// Per-connection session/sequence validation. Advance only after full decoding.
 pub struct Decoder {
@@ -55,6 +57,8 @@ impl Decoder {
 fn validate(message: &Message) -> Result<()> {
     match message {
         Message::Chat(packet) => packet.validate()?,
+        Message::MapRequest(name) => super::map_transfer::validate_name(name)?,
+        Message::MapChunk(chunk) => chunk.validate()?,
         Message::Barrier { sender, .. } => {
             if usize::from(*sender) >= SLOTS {
                 return Err(Error::Peer);
@@ -123,6 +127,7 @@ fn content(out: &mut Vec<u8>, content: Content) {
     out.extend_from_slice(&content.level.to_le_bytes());
     out.extend_from_slice(&content.parameter_bits.to_le_bytes());
     out.push(content.difficulty);
+    out.extend_from_slice(&content.map_checksum.to_le_bytes());
     out.extend_from_slice(&content.fingerprint);
 }
 fn blob(out: &mut Vec<u8>, bytes: &[u8]) {
@@ -139,6 +144,17 @@ pub fn encode(frame: &Frame) -> Result<Vec<u8>> {
             payload.push(packet.recipients);
             blob(&mut payload, &packet.text);
             19
+        }
+        Message::MapRequest(name) => {
+            blob(&mut payload, name);
+            21
+        }
+        Message::MapChunk(chunk) => {
+            blob(&mut payload, &chunk.name);
+            payload.push(u8::from(chunk.last));
+            payload.extend_from_slice(&(chunk.data.len() as u16).to_le_bytes());
+            payload.extend_from_slice(&chunk.data);
+            22
         }
         Message::Lobby(snapshot) => {
             let settings = &snapshot.settings;
@@ -211,7 +227,7 @@ pub fn encode(frame: &Frame) -> Result<Vec<u8>> {
         }
         Message::Start(start) => {
             // Content: level u32, parameter f32 bits u32, difficulty u8,
-            // fingerprint [u8;32]. Start appends seed u32.
+            // map checksum u32, fingerprint [u8;32]. Start appends seed u32.
             content(&mut payload, start.content);
             payload.extend_from_slice(&start.seed.to_le_bytes());
             2
@@ -325,6 +341,7 @@ impl<'a> Reader<'a> {
             level: self.word()?,
             parameter_bits: self.word()?,
             difficulty: self.byte()?,
+            map_checksum: self.word()?,
             fingerprint: self.take()?,
         })
     }
@@ -398,6 +415,20 @@ pub fn decode(bytes: &[u8]) -> Result<Frame> {
             recipients: reader.byte()?,
             text: reader.blob()?,
         }),
+        21 => Message::MapRequest(reader.blob()?),
+        22 => {
+            let name = reader.blob()?;
+            let last = reader.boolean()?;
+            let length = usize::from(u16::from_le_bytes(reader.take()?));
+            let end = reader.at + length;
+            let data = reader
+                .bytes
+                .get(reader.at..end)
+                .ok_or(Error::Truncated)?
+                .to_vec();
+            reader.at = end;
+            Message::MapChunk(super::map_transfer::Chunk { name, data, last })
+        }
         13 => Message::CommandRequest(super::commands::Request {
             serial: u64::from_le_bytes(reader.take()?),
             owner: reader.byte()?,

@@ -90,6 +90,10 @@ files. The selected layout is applied when starting a new game; loading a save
 restores its materialized city without applying the layout again. Existing
 standard-layout saves remain supported. New selected-layout saves require a
 build with this feature; see [compatibility notes](COMPATIBILITY.md).
+In a connected game, a joining player without the host's map downloads it at
+start, and one with a different copy is asked before it is replaced. The
+downloaded map is written to both `scripts/MAPS/multiplayer/` and
+`scripts/MAPS/` of that player's own scripts folder.
 
 Windows, Linux and macOS are the target native platforms. Fresh platform
 verification is in progress; this source import is not a tested binary release.

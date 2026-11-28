@@ -8,7 +8,7 @@ use openmt2001::{
         RowKind,
         lobby::{
             Action, Settings, Snapshot,
-            worker::{Handle, Open, Selection, Update, View},
+            worker::{Handle, MapStatus, Open, Selection, Update, View},
         },
     },
     render::{PreparedScene, Renderer},
@@ -76,6 +76,32 @@ pub struct Route {
     /// The lobby's Chat Window input (0x4a0ff0). It is the lobby's only text field, so
     /// typing always goes here and Return sends it.
     chat_input: Vec<u8>,
+    /// The map popup a joining player sees at Start (0x49f1e0): downloading
+    /// with Cancel, or the overwrite question with two answers.
+    map_prompt: Option<MapStatus>,
+}
+/// Executable literals of the map popup and its notices; the popup title and
+/// buttons are language text IDs.
+const MAP_DOWNLOADING_TEXT: u32 = 0x543af0;
+const MAP_OVERWRITE_TEXT: u32 = 0x543b10;
+const MAP_MISSING_TEXT: u32 = 0x539e00;
+const MAP_WRITE_FAILED_TEXT: u32 = 0x539ed4;
+const MAP_POPUP_TITLE: usize = 0x8bb;
+const MAP_CANCEL: usize = 0x59c;
+const MAP_OVERWRITE_YES: usize = 0x664;
+const MAP_OVERWRITE_NO: usize = 0x665;
+/// One NUL-terminated executable literal, with line breaks as spaces.
+fn original_text(executable: &[u8], address: u32) -> Result<Vec<u8>, String> {
+    let image = openmt2001::pe::PeImage::parse(executable)?;
+    let mut text = Vec::new();
+    for offset in 0..512 {
+        match image.at(address + offset, 1)?[0] {
+            0 => return Ok(text),
+            byte if byte < 32 => text.push(b' '),
+            byte => text.push(byte),
+        }
+    }
+    Err("map notice text is not terminated".into())
 }
 fn inside(b: [f32; 4], p: [f32; 2]) -> bool {
     p[0] >= b[0] && p[0] <= b[2] && p[1] >= b[1] && p[1] <= b[3]
@@ -130,6 +156,7 @@ impl Route {
             press: None,
             status: String::new(),
             chat_input: vec![],
+            map_prompt: None,
         })
     }
     pub fn open(&mut self, catalog: Catalog, name: &[u8], token: usize) {
@@ -150,6 +177,46 @@ impl Route {
         self.browser.invalidate();
         self.press = None;
         self.status.clear();
+        self.map_prompt = None;
+    }
+    /// Show a map download step. The downloading status and overwrite question
+    /// hold the waiting page; the two error notices are modal (0x450870, 0x450a30).
+    pub fn map_notice(&mut self, status: MapStatus) {
+        let text = match status {
+            MapStatus::Downloading | MapStatus::Overwrite => {
+                self.map_prompt = Some(status);
+                self.page = Page::Waiting;
+                return;
+            }
+            MapStatus::AuthorityMissing => MAP_MISSING_TEXT,
+            MapStatus::WriteFailed => MAP_WRITE_FAILED_TEXT,
+        };
+        self.notice = Some(match original_text(&self.executable, text) {
+            Ok(text) => text.iter().map(|&b| char::from(b)).collect(),
+            Err(error) => error,
+        });
+    }
+    fn map_label(&self, id: usize) -> Vec<u8> {
+        self.strings
+            .get(id)
+            .and_then(|text| decode(&self.map, text).ok())
+            .unwrap_or_default()
+    }
+    fn waiting_controls(&self) -> Vec<(usize, [f32; 4], Vec<u8>, bool)> {
+        let cancel = [55., 395., 190., 430.];
+        match self.map_prompt {
+            Some(MapStatus::Overwrite) => vec![
+                (7, cancel, self.map_label(MAP_OVERWRITE_YES), true),
+                (
+                    5,
+                    [210., 395., 345., 430.],
+                    self.map_label(MAP_OVERWRITE_NO),
+                    true,
+                ),
+            ],
+            Some(_) => vec![(5, cancel, self.map_label(MAP_CANCEL), true)],
+            None => vec![(5, cancel, b"Cancel".to_vec(), true)],
+        }
     }
     pub fn finish(&mut self, error: Option<String>) {
         self.cancellation = None;
@@ -178,8 +245,10 @@ impl Route {
                     });
                     self.busy = true;
                     self.page = Page::Waiting;
+                    self.map_prompt = None;
                     self.status = "Validating connected content...".into();
                 }
+                Update::Map(status) => self.map_notice(status),
                 Update::Validated => (),
                 Update::Probed(selection) => {
                     self.browser.result = Some(selection);
@@ -285,7 +354,11 @@ impl Route {
                 .hit(self.setup.as_ref()?, p)
                 .ok()?
                 .map(Target::Setup),
-            Page::Waiting => inside([55., 395., 190., 430.], p).then_some(Target::Browser(5)),
+            Page::Waiting => self
+                .waiting_controls()
+                .iter()
+                .find(|(_, b, ..)| inside(*b, p))
+                .map(|(id, ..)| Target::Browser(*id)),
             Page::Lobby => {
                 if inside(self.roster_panel.chat_bounds().ok()?, p) {
                     return Some(Target::Chat);
@@ -392,15 +465,23 @@ impl Route {
                     .selection()
                     .ok_or("Select a probed session with an open slot.")?
                     .clone();
-                self.worker = Some(Handle::open(Open::Join {
-                    selection,
-                    name: self.name.clone(),
-                    token: self.token,
-                })?);
+                self.worker = Some(Handle::open_with_scripts(
+                    Open::Join {
+                        selection,
+                        name: self.name.clone(),
+                        token: self.token,
+                    },
+                    self.scripts.clone(),
+                )?);
                 self.page = Page::Waiting;
                 self.status = "Joining...".into();
             }
+            // No to the overwrite question, or Cancel while downloading, leaves
+            // the session and keeps the local map (0x49f130, 0x49f190).
             Some(Target::Browser(5)) => self.back(),
+            Some(Target::Browser(7)) => {
+                self.worker.as_ref().ok_or("Lobby closed")?.download_map()?
+            }
             Some(Target::Setup(action)) => {
                 let state = self.setup.as_mut().ok_or("Setup missing")?;
                 let outcome = if let Some(p) = p {
@@ -423,12 +504,15 @@ impl Route {
                             difficulty: h.difficulty as u8,
                             map: h.map,
                         };
-                        self.worker = Some(Handle::open(Open::Host {
-                            address: "0.0.0.0:2300".parse().unwrap(),
-                            snapshot: Snapshot::host(settings, self.name.clone(), self.token)
-                                .map_err(|e| e.to_string())?,
-                            token_names: self.token_names.clone(),
-                        })?);
+                        self.worker = Some(Handle::open_with_scripts(
+                            Open::Host {
+                                address: "0.0.0.0:2300".parse().unwrap(),
+                                snapshot: Snapshot::host(settings, self.name.clone(), self.token)
+                                    .map_err(|e| e.to_string())?,
+                                token_names: self.token_names.clone(),
+                            },
+                            self.scripts.clone(),
+                        )?);
                         self.page = Page::Waiting;
                         self.status = "Opening host...".into();
                     }
@@ -546,6 +630,7 @@ impl Route {
         self.worker = None;
         self.view = None;
         self.press = None;
+        self.map_prompt = None;
         self.browser.invalidate();
         self.browser.editing = false;
         self.status.clear();
@@ -632,7 +717,7 @@ impl Route {
             );
         }
         let controls = if self.page == Page::Waiting {
-            vec![(5, [55., 395., 190., 430.], b"Cancel".to_vec(), true)]
+            self.waiting_controls()
         } else {
             self.browser_controls()
         };
@@ -640,6 +725,16 @@ impl Route {
             b"Direct IP: enter an IP address and port.".to_vec(),
             self.status.as_bytes().to_vec(),
         ];
+        let mut heading = b"Multi-Player".to_vec();
+        if let Some(status) = self.map_prompt.filter(|_| self.page == Page::Waiting) {
+            let text = if status == MapStatus::Overwrite {
+                MAP_OVERWRITE_TEXT
+            } else {
+                MAP_DOWNLOADING_TEXT
+            };
+            lines = vec![original_text(&self.executable, text)?];
+            heading = self.map_label(MAP_POPUP_TITLE);
+        }
         if let Some(result) = &self.browser.result {
             // Scenario title uses the local language, as in the existing setup panel.
             let title = self.title(result.snapshot.settings.level)?;
@@ -660,7 +755,7 @@ impl Route {
         };
         self.roster_panel.browser(
             renderer,
-            b"Multi-Player",
+            &heading,
             &lines,
             &controls,
             selected,
@@ -735,6 +830,7 @@ mod tests {
             press: None,
             status: String::new(),
             chat_input: vec![],
+            map_prompt: None,
         };
         route.worker = Some(
             Handle::open(Open::Host {

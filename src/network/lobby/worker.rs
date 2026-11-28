@@ -6,6 +6,7 @@ use super::{Action, Request, Snapshot};
 use crate::network::{self, Attempt, Connection, Message, Owner, SLOTS, transport::Event};
 use std::{
     net::SocketAddr,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, SyncSender, TrySendError},
@@ -33,7 +34,28 @@ pub enum Update {
     Probed(Selection),
     Lobby(View),
     Notice(String),
+    /// A step of the map download before a connected start (0x49f1e0).
+    Map(MapStatus),
     Failed(String),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MapStatus {
+    /// The map was requested; the start waits for its final piece.
+    Downloading,
+    /// This player's copy differs from the authority's. Answer with
+    /// `Handle::download_map`, or leave the session to keep the local copy.
+    Overwrite,
+    /// Authority only: the requested map is missing, so `empty.lua` was sent.
+    AuthorityMissing,
+    /// The received map could not be written into this player's map folder.
+    WriteFailed,
+}
+/// The joining player's side of the map check at Start (0x450a30 kind 4).
+enum MapState {
+    Idle,
+    Prompt,
+    Downloading(Option<crate::skirmish_maps::Download>),
+    Failed,
 }
 /// Frozen admitted lobby and the authority seed. Only the worker mints this.
 #[derive(Clone, Debug)]
@@ -50,6 +72,7 @@ enum Command {
     Stage(Box<dyn FnOnce() -> Result<network::Content, String> + Send>),
     Edit(Action),
     Prepared(std::result::Result<network::Content, String>),
+    DownloadMap,
 }
 pub enum Open {
     Host {
@@ -88,22 +111,28 @@ pub struct Handle {
 }
 impl Handle {
     pub fn open(open: Open) -> Result<Self, String> {
-        Self::spawn(network::process(), open)
+        Self::spawn(network::process(), open, None)
+    }
+    /// Open with this player's scripts folder, whose `MAPS` folder serves map
+    /// requests as the authority and receives a missing map as a client.
+    pub fn open_with_scripts(open: Open, scripts: PathBuf) -> Result<Self, String> {
+        Self::spawn(network::process(), open, Some(scripts))
     }
     /// Open on a transport owner of its own rather than the process owner,
     /// so several peers can share one process (in-process soak tests). Each
     /// call leaks one small owner.
-    pub fn open_isolated(open: Open) -> Result<Self, String> {
+    pub fn open_isolated(open: Open, scripts: Option<PathBuf>) -> Result<Self, String> {
         let owner = Owner::new().map_err(|e| e.to_string())?;
-        Self::spawn(Box::leak(Box::new(owner)), open)
+        Self::spawn(Box::leak(Box::new(owner)), open, scripts)
     }
-    fn spawn(owner: &'static Owner, open: Open) -> Result<Self, String> {
-        Self::spawn_with_timeout(owner, open, Duration::from_secs(3))
+    fn spawn(owner: &'static Owner, open: Open, scripts: Option<PathBuf>) -> Result<Self, String> {
+        Self::spawn_with_timeout(owner, open, Duration::from_secs(3), scripts)
     }
     fn spawn_with_timeout(
         owner: &'static Owner,
         open: Open,
         network_timeout: Duration,
+        scripts: Option<PathBuf>,
     ) -> Result<Self, String> {
         let chat = std::sync::Arc::new(std::sync::Mutex::new(network::chat::Display::new()));
         let worker_chat = chat.clone();
@@ -133,7 +162,10 @@ impl Handle {
                         host_lost: &worker_host_lost,
                     },
                     &stopped,
-                    network_timeout,
+                    Local {
+                        network_timeout,
+                        scripts: scripts.as_deref(),
+                    },
                 ) {
                     // Bounded error delivery also remains off the UI thread.
                     while !stopped.load(Ordering::Relaxed) {
@@ -205,6 +237,13 @@ impl Handle {
         if let Ok(mut chat) = self.chat.lock() {
             chat.ring.tick452110();
         }
+    }
+    /// Answer the overwrite prompt with yes: request the authority's map
+    /// and show the downloading status (0x49f130 answer 0).
+    pub fn download_map(&self) -> Result<(), String> {
+        self.commands
+            .try_send(Command::DownloadMap)
+            .map_err(|_| "Lobby is busy; try again.".into())
     }
     pub fn action(&self, action: Action) -> Result<(), String> {
         self.commands
@@ -382,6 +421,12 @@ struct Publications<'a> {
     chat: &'a std::sync::Mutex<network::chat::Display>,
     host_lost: &'a AtomicBool,
 }
+/// This peer's own limits and files.
+struct Local<'a> {
+    network_timeout: Duration,
+    /// The scripts folder whose `MAPS` serves or receives a map download.
+    scripts: Option<&'a Path>,
+}
 fn run(
     owner: &Owner,
     attempt: Attempt,
@@ -389,7 +434,7 @@ fn run(
     actions: Receiver<Command>,
     publications: Publications<'_>,
     cancel: &AtomicBool,
-    network_timeout: Duration,
+    local: Local<'_>,
 ) -> Result<(), String> {
     let Publications {
         lobby: publish,
@@ -398,6 +443,10 @@ fn run(
         chat,
         host_lost,
     } = publications;
+    let Local {
+        network_timeout,
+        scripts,
+    } = local;
     if let Open::Probe(address) = &open {
         let (session, snapshot) =
             network::transport::probe(*address, network_timeout).map_err(|e| e.to_string())?;
@@ -468,6 +517,8 @@ fn run(
     let mut ready = [false; SLOTS];
     let mut committed = false;
     let mut start_deadline = None;
+    let mut map = MapState::Idle;
+    let mut uploads: Vec<(Connection, network::map_transfer::Source)> = Vec::new();
     while !cancel.load(Ordering::Relaxed) {
         if start_deadline.is_some_and(|d| !committed && Instant::now() > d) {
             return Err("Timed out validating connected startup content.".into());
@@ -651,7 +702,85 @@ fn run(
                         };
                         starting = Some(ticket.clone());
                         start_deadline = Some(Instant::now() + Duration::from_secs(60));
-                        pending = Some(Update::Prepare(ticket));
+                        // Compare this player's copy of the map before staging (0x450a30 kind 4).
+                        let local = match scripts {
+                            Some(scripts) => {
+                                std::str::from_utf8(&ticket.view.snapshot.settings.map)
+                                    .map_err(|_| {
+                                        "unsafe or excluded Skirmish map basename".to_string()
+                                    })
+                                    .and_then(|name| {
+                                        crate::skirmish_maps::local_checksum(scripts, name)
+                                    })
+                                    .map(Some)
+                            }
+                            None => Ok(None),
+                        };
+                        match local {
+                            Err(error) => {
+                                abandon_start(owner, attempt, &peers);
+                                return Err(format!("Refused the connected map: {error}"));
+                            }
+                            Ok(Some(None)) => {
+                                request_map(owner, &peers, &ticket)?;
+                                map = MapState::Downloading(None);
+                                pending = Some(Update::Map(MapStatus::Downloading));
+                            }
+                            Ok(Some(Some(checksum))) if checksum != start.content.map_checksum => {
+                                map = MapState::Prompt;
+                                pending = Some(Update::Map(MapStatus::Overwrite));
+                            }
+                            // Equal, or no map folder to check: stage directly.
+                            Ok(_) => pending = Some(Update::Prepare(ticket)),
+                        }
+                    }
+                    // The write-failure notice already shows; later pieces have nowhere to go.
+                    Message::MapChunk(_) if !host && matches!(map, MapState::Failed) => {}
+                    Message::MapChunk(chunk)
+                        if !host && matches!(map, MapState::Downloading(_)) =>
+                    {
+                        let ticket = starting.as_ref().ok_or("Map transfer without Start")?;
+                        if chunk.name != ticket.view.snapshot.settings.map {
+                            return Err("Unexpected map transfer.".into());
+                        }
+                        let MapState::Downloading(download) = &mut map else {
+                            continue;
+                        };
+                        match receive_map_piece(scripts, download, &chunk) {
+                            Ok(false) => (),
+                            Ok(true) => {
+                                map = MapState::Idle;
+                                pending = Some(Update::Prepare(ticket.clone()));
+                            }
+                            Err(error) => {
+                                eprintln!("Cannot write the downloaded map: {error}");
+                                map = MapState::Failed;
+                                pending = Some(Update::Map(MapStatus::WriteFailed));
+                            }
+                        }
+                    }
+                    Message::MapRequest(name) if host && prepared && !committed => {
+                        let ticket = starting.as_ref().ok_or("Map request without Start")?;
+                        // Only the selected map is served, once per admitted peer.
+                        if ticket.view.snapshot.local_row(connection.slot()).is_none()
+                            || name != ticket.view.snapshot.settings.map
+                            || uploads.iter().any(|(c, _)| *c == connection)
+                        {
+                            return Err("Unexpected map request.".into());
+                        }
+                        let scripts = scripts.ok_or("Map request without a map folder")?;
+                        let text = std::str::from_utf8(&name)
+                            .map_err(|_| "unsafe or excluded Skirmish map basename")?;
+                        let (bytes, fallback) =
+                            crate::skirmish_maps::transfer_source(scripts, text)?;
+                        if fallback {
+                            pending = Some(Update::Map(MapStatus::AuthorityMissing));
+                        }
+                        uploads.push((
+                            connection,
+                            network::map_transfer::Source::new(name, bytes)
+                                .map_err(|e| e.to_string())?,
+                        ));
                     }
                     Message::StartReady(content) if host && prepared && !committed => {
                         let ticket = starting.as_ref().ok_or("Unexpected startup readiness")?;
@@ -832,10 +961,7 @@ fn run(
                     let content = match result {
                         Ok(content) => content,
                         Err(error) => {
-                            for connection in peers.iter().flatten() {
-                                let _ = owner.send(*connection, Message::StartFailure);
-                            }
-                            let _ = owner.pump(attempt, None);
+                            abandon_start(owner, attempt, &peers);
                             return Err(error);
                         }
                     };
@@ -888,6 +1014,18 @@ fn run(
                     }
                     continue;
                 }
+                Command::DownloadMap => {
+                    if matches!(map, MapState::Prompt) {
+                        request_map(
+                            owner,
+                            &peers,
+                            starting.as_ref().ok_or("Map download without Start")?,
+                        )?;
+                        map = MapState::Downloading(None);
+                        pending = Some(Update::Map(MapStatus::Downloading));
+                    }
+                    continue;
+                }
                 Command::Edit(action) => action,
                 Command::Stage(_) => unreachable!(),
             };
@@ -937,6 +1075,18 @@ fn run(
                     .map_err(|e| e.to_string())?;
             }
         }
+        // The authority sends each requested map as fast as the link drains;
+        // a full queue keeps the next piece for the following pass.
+        for (connection, source) in &mut uploads {
+            while let Some(chunk) = source.peek() {
+                match owner.send(*connection, Message::MapChunk(chunk)) {
+                    Ok(()) => source.advance(),
+                    Err(network::transport::Error::QueueFull) => break,
+                    Err(error) => return Err(error.to_string()),
+                }
+            }
+        }
+        uploads.retain(|(_, source)| !source.finished());
         if changed && starting.is_none() {
             let roster = snapshot.as_ref().unwrap();
             if host {
@@ -1024,6 +1174,53 @@ fn run(
 }
 #[cfg(test)]
 pub(crate) mod tests;
+
+/// Tell every connected peer this player cannot start, and flush it.
+fn abandon_start(owner: &Owner, attempt: Attempt, peers: &[Option<Connection>; SLOTS]) {
+    for connection in peers.iter().flatten() {
+        let _ = owner.send(*connection, Message::StartFailure);
+    }
+    let _ = owner.pump(attempt, None);
+}
+/// Kind 13 to the authority for the admitted lobby's map (0x4509c0).
+fn request_map(
+    owner: &Owner,
+    peers: &[Option<Connection>; SLOTS],
+    ticket: &Ticket,
+) -> Result<(), String> {
+    owner
+        .send(
+            peers[0].ok_or("Host connection missing")?,
+            Message::MapRequest(ticket.view.snapshot.settings.map.clone()),
+        )
+        .map_err(|e| e.to_string())
+}
+/// Write one received piece, opening the file on the first (0x450a30 kind 14).
+/// Returns true once the final piece has been written and the map installed.
+fn receive_map_piece(
+    scripts: Option<&Path>,
+    download: &mut Option<crate::skirmish_maps::Download>,
+    chunk: &network::map_transfer::Chunk,
+) -> Result<bool, String> {
+    let file = match download {
+        Some(file) => file,
+        None => {
+            let scripts = scripts.ok_or("Map transfer without a map folder")?;
+            let name = std::str::from_utf8(&chunk.name)
+                .map_err(|_| "unsafe or excluded Skirmish map basename")?;
+            download.insert(crate::skirmish_maps::Download::create(scripts, name)?)
+        }
+    };
+    file.write(&chunk.data)?;
+    if !chunk.last {
+        return Ok(false);
+    }
+    download
+        .take()
+        .ok_or("Map transfer file missing")?
+        .finish()?;
+    Ok(true)
+}
 
 /// Host relay: sends `packet` to the connected peer of every row it reaches, except the
 /// host itself and `exclude` (the originating peer).

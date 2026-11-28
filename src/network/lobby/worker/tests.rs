@@ -7,7 +7,7 @@ use crate::network::lobby::{
 const WAIT: Duration = Duration::from_secs(60);
 
 fn spawn_worker(owner: &'static Owner, open: Open) -> Result<Handle, String> {
-    Handle::spawn_with_timeout(owner, open, WAIT)
+    Handle::spawn_with_timeout(owner, open, WAIT, None)
 }
 fn owner() -> &'static Owner {
     Box::leak(Box::new(Owner::new().unwrap()))
@@ -89,6 +89,7 @@ fn loopback_probe_join_edit_revision_start_and_leave_over_real_transport() {
         level: ticket.view.snapshot.settings.level,
         parameter_bits: ticket.view.snapshot.settings.parameter_bits,
         difficulty: ticket.view.snapshot.settings.difficulty,
+        map_checksum: 0,
         fingerprint: [4; 32],
     };
     host.prepared(Ok(content)).unwrap();
@@ -293,6 +294,7 @@ fn mismatched_content_never_releases_construction() {
         level: ticket.view.snapshot.settings.level,
         parameter_bits: ticket.view.snapshot.settings.parameter_bits,
         difficulty: ticket.view.snapshot.settings.difficulty,
+        map_checksum: 0,
         fingerprint: [3; 32],
     };
     host.prepared(Ok(content)).unwrap();
@@ -336,6 +338,7 @@ fn cancelling_content_staging_cannot_release_or_retire_a_replacement() {
             level: ticket.view.snapshot.settings.level,
             parameter_bits: ticket.view.snapshot.settings.parameter_bits,
             difficulty: ticket.view.snapshot.settings.difficulty,
+            map_checksum: 0,
             fingerprint: [8; 32],
         })
     })
@@ -395,6 +398,7 @@ pub(crate) fn playing_pair(with_ai: bool) -> (Handle, Handle, u8) {
         level: ticket.view.snapshot.settings.level,
         parameter_bits: ticket.view.snapshot.settings.parameter_bits,
         difficulty: ticket.view.snapshot.settings.difficulty,
+        map_checksum: 0,
         fingerprint: [5; 32],
     };
     host.prepared(Ok(content)).unwrap();
@@ -445,6 +449,7 @@ pub(crate) fn playing_peers(count: usize) -> (Handle, Vec<(Handle, u8)>) {
         level: ticket.view.snapshot.settings.level,
         parameter_bits: ticket.view.snapshot.settings.parameter_bits,
         difficulty: ticket.view.snapshot.settings.difficulty,
+        map_checksum: 0,
         fingerprint: [6; 32],
     };
     host.prepared(Ok(content)).unwrap();
@@ -901,6 +906,7 @@ fn chat_submit_transport_receive_ring_group_selected_and_admitted_identity() {
         level: settings().level,
         parameter_bits: settings().parameter_bits,
         difficulty: settings().difficulty,
+        map_checksum: 0,
         fingerprint: [7; 32],
     };
     host.prepared(Ok(content)).unwrap();
@@ -957,3 +963,5 @@ fn chat_submit_transport_receive_ring_group_selected_and_admitted_identity() {
     thread::sleep(Duration::from_millis(200));
     assert_eq!(first.chat_view().unwrap().lines.len(), 4);
 }
+#[path = "map_download_tests.rs"]
+mod map_download;

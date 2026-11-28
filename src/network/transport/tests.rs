@@ -19,6 +19,7 @@ fn start(seed: u32) -> Message {
             level: 300001,
             parameter_bits: 10000f32.to_bits(),
             difficulty: 1,
+            map_checksum: 0,
             fingerprint: [9; 32],
         },
         seed,
