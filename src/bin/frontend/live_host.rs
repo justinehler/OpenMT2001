@@ -2868,11 +2868,25 @@ impl Host {
         reply: openmt2001::human_dialog::Reply,
     ) -> Result<(), String> {
         if reply.callback == openmt2001::human_dialog::quit::CITY_CALLBACK {
+            let (connected, timer, timers) = (
+                &mut session.connected,
+                session.network_command_timer,
+                &mut session.hooks.timers,
+            );
             return self.reply_options_quit(
                 &mut session.catalog,
                 session.campaign_profile.as_deref(),
                 session.session_option_word,
                 reply.button,
+                |policy| {
+                    openmt2001::session::tick::end_connected(
+                        connected,
+                        timer,
+                        timers,
+                        &mut policy.scheduler,
+                        &mut policy.hourly,
+                    )
+                },
             );
         }
         if reply.callback == 0x48b490 {
@@ -3001,12 +3015,17 @@ impl Host {
     }
     /// Original 49e940 releases the modal for either answer. Only Yes calls
     /// 4ba1d0 with completed=0, won=0; it skips results and final statistics.
+    /// That finish first settles the network (0x4e10c0, then 0x450470):
+    /// `end_network` closes a connected peer's transport before anything is
+    /// written, so the authority removes a quitting client like a lost one
+    /// and a host that quits leaves its clients without a host.
     pub fn reply_options_quit(
         &mut self,
         catalog: &mut openmt2001::level_catalog::Catalog,
         profile: Option<&std::path::Path>,
         session_option_word: u32,
         button: u32,
+        end_network: impl FnOnce(&mut openmt2001::session::tick::Policy) -> Result<(), String>,
     ) -> Result<(), String> {
         if button != 0 || self.result_completed {
             return Ok(());
@@ -3018,6 +3037,7 @@ impl Host {
             .selected_level()
             .ok_or("Abandonment has no selected level")?;
         let menu = ResultMenu::after_abandonment(level, session_option_word);
+        end_network(&mut self.policy)?;
         catalog.finish(false, 0)?;
         if let Some(path) = profile {
             openmt2001::campaign_store::save_progress(catalog, path)?;
@@ -3962,8 +3982,20 @@ mod tests {
                             button: button as u32,
                         }]
                     );
-                    host.reply_options_quit(&mut catalog, None, option_word, replies[0].button)
-                        .unwrap();
+                    // Yes settles a connected game's network (0x4ba1d0), once.
+                    let mut settled = 0;
+                    host.reply_options_quit(
+                        &mut catalog,
+                        None,
+                        option_word,
+                        replies[0].button,
+                        |_| {
+                            settled += 1;
+                            Ok(())
+                        },
+                    )
+                    .unwrap();
+                    assert_eq!(settled, usize::from(button == 0));
                     menu.quit_prompt.finish_dismiss(vec![]);
                     assert!(menu.quit_prompt.request().is_none());
                     assert_eq!(catalog.levels, before_levels);
@@ -3995,6 +4027,7 @@ mod tests {
                             Some(std::path::Path::new("")),
                             option_word,
                             0,
+                            |_| Err("the network was already settled".into()),
                         )
                         .unwrap();
                         assert_eq!(catalog.levels, before_levels);

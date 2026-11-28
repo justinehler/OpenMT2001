@@ -1105,3 +1105,118 @@ fn client_lost_mid_game_is_removed_at_the_same_tick_and_the_host_plays_on() {
         .join()
         .unwrap();
 }
+
+/// Options > Quit > Yes (0x49e940 -> 0x4ba1d0 with completed=0) on a peer of
+/// a connected game, through the real dialog reply.
+fn options_quit(
+    frame: &mut crate::live_host::Host,
+    session: &mut crate::fresh_city::Session<'_>,
+    assets: &crate::fresh_city::CommandAssets<'_, '_>,
+) {
+    frame
+        .options(&mut session.world.pause, &mut session.hooks.timers, true)
+        .unwrap();
+    frame
+        .human_dialog_reply(
+            session,
+            assets,
+            openmt2001::human_dialog::Reply {
+                callback: openmt2001::human_dialog::quit::CITY_CALLBACK,
+                context: 0,
+                button: 0,
+            },
+        )
+        .unwrap();
+    // The finish settled the network before anything else (0x4e10c0,
+    // 0x450470): no link, and this peer's city goes to the menu.
+    assert!(session.connected.is_none(), "Options > Quit kept the link");
+    assert!(!frame.policy.scheduler.network_enabled);
+    assert_eq!(
+        frame.status(session).result_review,
+        Some(crate::live_host::ResultReview::Menu(
+            crate::live_host::ResultMenu::Main
+        ))
+    );
+}
+
+/// A client quits from Options mid-game: the authority removes its player
+/// exactly as for a lost connection (0x4e2740 -> 0x450670), at one Total+25
+/// tick on the host and the remaining client. The quitting peer's city is
+/// still alive, so it is the quit, not a dropped process, that closed the
+/// link. Then the host quits, and the remaining client's city ends to the
+/// main menu as with a lost host.
+#[test]
+#[ignore = "requires original assets; three connected Sessions over the real loopback lobby"]
+fn options_quit_removes_a_client_at_one_tick_and_a_host_quit_ends_its_clients() {
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(|| {
+            with_linked_peers(|sessions: [_; 3], assets, _| {
+                use openmt2001::live_commands::Command;
+                let mut sessions = Vec::from(sessions);
+                let mut frames: Vec<_> = (0..3)
+                    .map(|_| {
+                        let mut frame = crate::live_host::Host::new([100., 120., 100.]);
+                        frame.running = true;
+                        frame
+                    })
+                    .collect();
+                run_connected(&mut sessions, &mut frames, assets, "start", |sessions, _| {
+                    sessions.iter().all(|s| s.world.clock.timing[0] > 200)
+                });
+                const QUITTER: usize = 1;
+                options_quit(&mut frames[QUITTER], &mut sessions[QUITTER], assets);
+                let mut quitter = (sessions.remove(QUITTER), frames.remove(QUITTER));
+                let mut removal = [None; 2];
+                run_connected(&mut sessions, &mut frames, assets, "removal", |sessions, _| {
+                    for (peer, session) in sessions.iter().enumerate() {
+                        for (_, due, _, _, command) in session.live_commands.snapshot().unwrap() {
+                            if matches!(command, Command::Eliminate { slot } if *slot == QUITTER) {
+                                removal[peer] = Some(due);
+                            }
+                        }
+                    }
+                    sessions
+                        .iter()
+                        .all(|s| s.roster.manager.players[QUITTER].bytes[0x10] == 0)
+                });
+                assert!(removal[0].is_some(), "the host never queued the removal");
+                assert_eq!(removal[0], removal[1]);
+                for session in &sessions {
+                    let player = &session.roster.manager.players[QUITTER];
+                    assert_eq!(player.bytes[0x10], 0);
+                    assert_eq!(
+                        u32::from_le_bytes(player.bytes[0x154..0x158].try_into().unwrap()),
+                        2
+                    );
+                }
+                // The quitting peer's city stays stopped; its frames do nothing.
+                let stopped = quitter.0.world.clock.timing[0];
+                quitter.1.frame(&mut quitter.0, assets, 40);
+                assert_eq!(quitter.0.world.clock.timing[0], stopped);
+
+                options_quit(&mut frames[0], &mut sessions[0], assets);
+                let start = std::time::Instant::now();
+                let (frame, session) = (&mut frames[1], &mut sessions[1]);
+                while frame.status(session).result_review.is_none() {
+                    assert!(
+                        start.elapsed() < std::time::Duration::from_secs(120),
+                        "the client never left for the menu"
+                    );
+                    frame.frame(session, assets, 40);
+                    assert!(frame.failure.is_none(), "{:?}", frame.failure);
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                assert!(session.connected_host_lost());
+                assert_eq!(
+                    frame.status(session).result_review,
+                    Some(crate::live_host::ResultReview::Menu(
+                        crate::live_host::ResultMenu::Main
+                    ))
+                );
+            });
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

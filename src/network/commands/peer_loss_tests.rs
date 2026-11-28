@@ -271,3 +271,140 @@ fn loss_of_an_inactive_player_schedules_nothing() {
     assert!(authority.departures.is_empty());
     assert!(left.queue.snapshot().unwrap().is_empty());
 }
+
+/// Link a started peer's worker as a connected start does, with the 0x450410
+/// network task enabled in the session's timers.
+fn session_link(
+    worker: crate::network::lobby::worker::Handle,
+    host: bool,
+    peer: u8,
+    owners: Vec<Option<u8>>,
+    session: &mut TestSession,
+) -> (crate::network::SessionLink, usize) {
+    let binding = worker.bind_world(u64::from(peer) + 1).unwrap();
+    let mut synchronization =
+        crate::network::synchronization::Synchronization::new(binding, host, peer, owners.clone())
+            .unwrap();
+    let timer = synchronization.enable(&mut session.tasks).unwrap();
+    session.controls.network_enabled = true;
+    session.controls.network_override = host;
+    let link = crate::network::SessionLink {
+        binding,
+        commands: Adapter::new(binding, host, peer, owners).unwrap(),
+        synchronization,
+        worker,
+    };
+    (link, timer)
+}
+
+/// End `link` the way every quit path does (Options > Quit, Game.End) and
+/// check that this peer is now a local game: no link, network and host flags
+/// clear, and its network task disabled (0x4e10c0, 0x450470).
+fn quit(link: crate::network::SessionLink, timer: usize, session: &mut TestSession) {
+    let mut hourly = crate::hourly::Controls {
+        suppressed: false,
+        world_mode: 1,
+        before_six_sound: 0,
+        network_enabled: true,
+        network_override: link.commands.is_host(),
+    };
+    let mut connected = Some(link);
+    crate::session::tick::end_connected(
+        &mut connected,
+        Some(timer),
+        &mut session.tasks,
+        &mut session.controls,
+        &mut hourly,
+    )
+    .unwrap();
+    assert!(connected.is_none());
+    assert!(!session.controls.network_enabled && !session.controls.network_override);
+    assert!(!hourly.network_enabled && !hourly.network_override);
+    assert_eq!(session.tasks[timer][0], 0, "the network task still runs");
+}
+
+/// A client that quits from Options ends its own link; the authority sees a
+/// lost connection and removes that player exactly as for a dropped one:
+/// status (player, 3) and removal at one Total+25 on itself and on the
+/// remaining client, which both apply them there.
+#[test]
+fn a_client_that_quits_is_removed_on_every_remaining_peer_at_one_tick() {
+    let bytes = image_bytes();
+    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let board = crate::board::Board::from_v14(&image).unwrap();
+    let mut left = three_humans(&image, &board);
+    let mut right = three_humans(&image, &board);
+    let mut gone = three_humans(&image, &board);
+    let (host, mut clients) = crate::network::lobby::worker::tests::playing_peers(2);
+    let (remaining, remaining_peer) = clients.pop().unwrap();
+    let (departing, departing_peer) = clients.pop().unwrap();
+    let hb = host.bind_world(1).unwrap();
+    let rb = remaining.bind_world(3).unwrap();
+    let owners = vec![Some(0), Some(departing_peer), Some(remaining_peer)];
+    let mut authority = Adapter::new(hb, true, 0, owners.clone()).unwrap();
+    let mut replica = Adapter::new(rb, false, remaining_peer, owners.clone()).unwrap();
+    let (link, timer) = session_link(departing, false, departing_peer, owners, &mut gone);
+
+    quit(link, timer, &mut gone);
+
+    let expected = vec![
+        ("status 1 3".to_string(), TICK + 25),
+        ("removal 1".to_string(), TICK + 25),
+    ];
+    let limit = Instant::now() + WAIT;
+    while queued(&left) != expected || queued(&right) != expected {
+        pump(&mut authority, &host, &mut left);
+        pump(&mut replica, &remaining, &mut right);
+        assert!(
+            queued(&left).len() <= 2 && queued(&right).len() <= 2,
+            "{:?} {:?}",
+            queued(&left),
+            queued(&right)
+        );
+        assert!(
+            Instant::now() < limit,
+            "{:?} {:?}",
+            queued(&left),
+            queued(&right)
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    for session in [&mut left, &mut right] {
+        while session.world.clock.timing[0] < TICK + 24 {
+            session.tick(&image, &board);
+        }
+        assert_eq!(session.roster.manager.players[1].bytes[0x10], 1);
+        session.tick(&image, &board);
+        assert_eq!(session.world.clock.timing[0], TICK + 25);
+        assert!(session.queue.snapshot().unwrap().is_empty());
+        let departed = &session.roster.manager.players[1].bytes;
+        assert_eq!(departed[0x10], 0);
+        assert_eq!(player_manager::word(departed, 0x154), 2);
+        assert_eq!(session.roster.manager.players[0].bytes[0x10], 1);
+        assert_eq!(session.roster.manager.players[2].bytes[0x10], 1);
+    }
+    assert_eq!(left.roster.manager.bytes, right.roster.manager.bytes);
+}
+
+/// A host that quits ends the authority's link; each client loses its host
+/// (0x4e2740 self/host cancellation), which returns its city to the menu.
+#[test]
+fn a_host_that_quits_leaves_its_client_without_a_host() {
+    let bytes = image_bytes();
+    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let board = crate::board::Board::from_v14(&image).unwrap();
+    let mut session = TestSession::new(&image, &board);
+    let (host, client, peer) = crate::network::lobby::worker::tests::playing_pair(false);
+    client.bind_world(2).unwrap();
+    let (link, timer) = session_link(host, true, 0, vec![Some(0), Some(peer)], &mut session);
+    assert!(!client.host_lost());
+
+    quit(link, timer, &mut session);
+
+    let limit = Instant::now() + WAIT;
+    while !client.host_lost() {
+        while client.poll().is_some() {}
+        assert!(Instant::now() < limit, "the client never lost its host");
+        thread::sleep(Duration::from_millis(5));
+    }
+}

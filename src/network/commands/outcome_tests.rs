@@ -19,10 +19,26 @@ fn sales_race(
     board: &crate::board::Board,
     current: usize,
 ) -> TestSession {
+    sales(image, board, current, [600, 0])
+}
+
+/// The sales objective with each player's sales.
+fn sales(
+    image: &crate::pe::PeImage<'_>,
+    board: &crate::board::Board,
+    current: usize,
+    sold: [u32; 2],
+) -> TestSession {
     let mut session = TestSession::new(image, board);
     session.world.city.objective.kind = 6;
     session.world.city.objective.target = 500.;
-    put(&mut session.roster.manager.players[0].bytes, 0x1b4, 600);
+    for (player, sold) in sold.into_iter().enumerate() {
+        put(
+            &mut session.roster.manager.players[player].bytes,
+            0x1b4,
+            sold,
+        );
+    }
     session
         .roster
         .collect_accounts(&mut session.world.city)
@@ -228,4 +244,86 @@ fn every_status_the_authority_sends_has_a_network_form() {
         Request::player_status(7, 2, 5).player_status_payload(),
         Err(Error::Row)
     );
+    // A tie is objective status 2 for participant -1, with no owner row.
+    let tie = Request::player_status(7, TIE, 2);
+    assert_eq!(tie.owner, 0);
+    assert_eq!(tie.player_status_payload(), Ok((TIE, 2)));
+    for status in [0, 1, 3, 4] {
+        assert_eq!(
+            Request::player_status(7, TIE, status).player_status_payload(),
+            Err(Error::Row)
+        );
+    }
+    assert_eq!(
+        Request::player_status(7, 6, 2).player_status_payload(),
+        Err(Error::Row)
+    );
+}
+
+/// A tie: both players sold 600 of a 500 target, so their excess is equal
+/// and 0x489df0 resolves winner -1. The authority still sends status (-1, 2)
+/// and removes nobody. Every peer applies it at Total+25, where the original
+/// presenter (0x48b560) faults reading players[-1]: the city stops there on
+/// both peers, and no one is removed or wins.
+#[test]
+fn a_tie_reaches_every_peer_and_stops_each_at_the_result_dialog() {
+    let bytes = image_bytes();
+    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let board = crate::board::Board::from_v14(&image).unwrap();
+    let mut left = sales(&image, &board, 0, [600, 600]);
+    let mut right = sales(&image, &board, 1, [600, 600]);
+    let (host, client, peer) = crate::network::lobby::worker::tests::playing_pair(false);
+    let hb = host.bind_world(1).unwrap();
+    let cb = client.bind_world(2).unwrap();
+    let owners = vec![Some(0), Some(peer)];
+    let mut authority = Adapter::new(hb, true, 0, owners.clone()).unwrap();
+    let mut replica = Adapter::new(cb, false, peer, owners).unwrap();
+
+    let (commands, routes) = evaluate(&mut left, &image, true);
+    assert_eq!(
+        commands.iter().map(name).collect::<Vec<_>>(),
+        ["status -1 2"]
+    );
+    assert!(routes.is_empty(), "a tie sends no removal notice");
+    assert_eq!(left.world.city.objective.reached[..2], [1, 1]);
+    for command in commands {
+        authority
+            .submit(
+                &host,
+                command,
+                &mut left.queue,
+                &mut left.world.city.categories,
+                Targets::default(),
+                EVALUATED,
+            )
+            .unwrap();
+    }
+    let expected = vec![("status -1 2".to_string(), DUE)];
+    assert_eq!(queued(&left), expected);
+    let limit = Instant::now() + WAIT;
+    while queued(&right) != expected {
+        replica
+            .pump(
+                &client,
+                EVALUATED,
+                &mut right.queue,
+                &mut right.world.city.categories,
+                Targets::default(),
+                &mut right.world.city.pause,
+                &mut right.tasks,
+            )
+            .unwrap();
+        assert!(Instant::now() < limit, "{:?}", queued(&right));
+        thread::sleep(Duration::from_millis(5));
+    }
+    for session in [&mut left, &mut right] {
+        while session.world.clock.timing[0] < DUE - 1 {
+            session.tick(&image, &board);
+        }
+        let error = session.try_tick(&image, &board).unwrap_err();
+        assert!(error.contains("winner -1"), "{error}");
+        for player in &session.roster.manager.players {
+            assert_eq!(player.bytes[0x10], 1, "a tie removes no one");
+        }
+    }
 }

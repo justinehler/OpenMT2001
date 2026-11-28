@@ -48,31 +48,50 @@ pub const DEPARTED: u32 = 3;
 /// (0x4899e0), objective winner 2 (0x489df0), departed 3 (0x450670) and last
 /// survivor 4 (0x4896e0). The presenter 0x48b560 shows each one.
 pub const STATUSES: std::ops::RangeInclusive<u32> = 0..=4;
+/// Status 2 of kind 9 for a tie. 0x489df0 resolves equal best excess (or a
+/// single reached row that is inactive) to winner -1 and still sends it; its
+/// participant word is an i32, so -1 crosses the network like any winner.
+pub const TIE: i32 = -1;
 impl Request {
-    /// Kind 9 status `(player, status)` (0x489500, 28 native bytes).
-    pub fn player_status(serial: u64, player: u8, status: u32) -> Self {
-        let mut payload = u32::from(player).to_le_bytes().to_vec();
+    /// Kind 9 status `(participant, status)` (0x489500, 28 native bytes). The
+    /// owner is the participant's compact owner, or 0 for a tie.
+    pub fn player_status(serial: u64, participant: i32, status: u32) -> Self {
+        let mut payload = participant.to_le_bytes().to_vec();
         payload.extend_from_slice(&status.to_le_bytes());
         Self {
             serial,
-            owner: player.wrapping_add(1),
+            owner: (participant as u8).wrapping_add(1),
             kind: 0x09,
             payload,
         }
     }
-    pub fn player_status_payload(&self) -> Result<(usize, u32)> {
+    pub fn player_status_payload(&self) -> Result<(i32, u32)> {
         if self.kind != 0x09 || self.payload.len() != 8 {
             return Err(Error::Unsupported);
         }
-        let player = crate::player_manager::word(&self.payload, 0);
+        let participant = crate::player_manager::word(&self.payload, 0) as i32;
         let status = crate::player_manager::word(&self.payload, 4);
-        if player >= SLOTS as u32
-            || u32::from(self.owner) != player + 1
-            || !STATUSES.contains(&status)
-        {
+        let named = (0..SLOTS as i32).contains(&participant)
+            && i32::from(self.owner) == participant + 1
+            && STATUSES.contains(&status);
+        if !named && !self.is_tie() {
             return Err(Error::Row);
         }
-        Ok((player as usize, status))
+        Ok((participant, status))
+    }
+    /// A kind 9 objective result with no winner (see `TIE`).
+    fn is_tie(&self) -> bool {
+        self.kind == 0x09
+            && self.owner == 0
+            && self.payload == [TIE.to_le_bytes(), 2u32.to_le_bytes()].concat()
+    }
+    /// The compact owner row a non-auction request acts for is admitted. A
+    /// tie names no player.
+    fn owner_admitted(&self, owners: &[Option<u8>]) -> bool {
+        self.is_tie()
+            || owners
+                .get(usize::from(self.owner).wrapping_sub(1))
+                .is_some()
     }
     /// Kind 10 removal of one player (0x48cc50, 24 native bytes).
     pub fn player_removal(serial: u64, player: u8) -> Self {
@@ -851,7 +870,7 @@ impl Adapter {
                 let status = self.next_serial().map_err(|e| e.to_string())?;
                 let removal = self.next_serial().map_err(|e| e.to_string())?;
                 for request in [
-                    Request::player_status(status, player as u8, DEPARTED),
+                    Request::player_status(status, player as i32, DEPARTED),
                     Request::player_removal(removal, player as u8),
                 ] {
                     let message = self
@@ -933,8 +952,6 @@ impl Adapter {
             // committed at Total+25 and applied on every peer at that tick.
             // A client never evaluates objectives, so it never gets here.
             crate::live_commands::Command::OutcomeNotice { player, reason } => {
-                let player = u8::try_from(player)
-                    .map_err(|_| format!("Status {reason} names no player ({player})"))?;
                 let serial = self.next_serial().map_err(|e| e.to_string())?;
                 let request = Request::player_status(serial, player, reason);
                 return self
@@ -1068,11 +1085,7 @@ impl Adapter {
             return Err(Error::Peer);
         }
         request.validate()?;
-        if self
-            .owners
-            .get(usize::from(request.owner).wrapping_sub(1))
-            .is_none()
-        {
+        if !request.owner_admitted(&self.owners) {
             return Err(Error::Row);
         }
         if self.requests[0].is_some_and(|last| request.serial <= last) {
@@ -1360,12 +1373,7 @@ impl Adapter {
                 return Err(Error::Row);
             }
         }
-        if !request.is_auction()
-            && self
-                .owners
-                .get(usize::from(request.owner).wrapping_sub(1))
-                .is_none()
-        {
+        if !request.is_auction() && !request.owner_admitted(&self.owners) {
             return Err(Error::Row);
         }
         let next = self.next_enqueued.checked_add(1).ok_or(Error::Exhausted)?;
@@ -1375,10 +1383,7 @@ impl Adapter {
             match request.kind {
                 0x09 => {
                     let (player, reason) = request.player_status_payload()?;
-                    crate::live_commands::Command::OutcomeNotice {
-                        player: player as i32,
-                        reason,
-                    }
+                    crate::live_commands::Command::OutcomeNotice { player, reason }
                 }
                 0x0a => crate::live_commands::Command::Eliminate {
                     slot: request.player_removal_payload()?,

@@ -115,6 +115,14 @@ pub fn present(
     call(Call::Timeout(30))?;
     call(Call::Clear(Title))?;
     call(Call::Clear(Body))?;
+    // A tie (0x489df0 winner -1) has no presentation: 0x48b560 reads
+    // players[-1], the manager's remaining count at +0x0c, as a player and
+    // faults on its character. Every peer stops here at the same tick.
+    if player as i32 == -1 {
+        return Err(
+            "Tied result (winner -1): the original outcome dialog (0x48b560) faults on it".into(),
+        );
+    }
     let character = word(&actor(world, player)?.bytes, 0x150);
     call(Call::Portrait(word(
         world.image.at(0x541afc + character * 40, 4)?,

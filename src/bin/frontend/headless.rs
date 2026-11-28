@@ -51,6 +51,8 @@ connected options (--host only):
                         frame (default 0: as fast as the CPU allows). The host
                         keeps its last 10 samples (2000 ticks), so peers that
                         drift further apart skip comparisons
+  --quit-at TICK        (any connected peer) quit through Options > Quit > Yes
+                        once Total reaches TICK; it ends with quit
 `game headless --compare HOST_LOG CLIENT_LOG...` checks connected outputs
 hour by hour (tools/mp-soak runs a whole soak).
 A connected peer prints one line per game hour with a digest of each shared
@@ -164,6 +166,9 @@ pub struct Options {
     pub shared_dir: Option<PathBuf>,
     /// Connected runs: minimum wall milliseconds per frame (0: no pacing).
     pub pace_ms: u32,
+    /// Connected runs: quit through Options > Quit > Yes once Total reaches
+    /// this tick.
+    pub quit_at: Option<u32>,
 }
 
 impl Paths {
@@ -260,6 +265,7 @@ impl Options {
             checkpoint_saves: None,
             shared_dir: None,
             pace_ms: 0,
+            quit_at: None,
         };
         while let Some(arg) = args.next() {
             let mut value = || args.next().ok_or(format!("{arg} requires a value"));
@@ -319,6 +325,7 @@ impl Options {
                 "--map" => map = Some(value()?),
                 "--shared-dir" => options.shared_dir = Some(PathBuf::from(value()?)),
                 "--pace-ms" => options.pace_ms = number(&value()?)?,
+                "--quit-at" => options.quit_at = Some(number(&value()?)?),
                 "--target" => target = Some(number(&value()?)?),
                 "--frame-ms" => {
                     options.frame_ms = i32::try_from(number(&value()?)?)
@@ -418,8 +425,10 @@ impl Options {
         } else {
             250
         });
-        if (options.shared_dir.is_some() || options.pace_ms != 0) && !connected {
-            return Err("--shared-dir and --pace-ms need --host or --join".into());
+        if (options.shared_dir.is_some() || options.pace_ms != 0 || options.quit_at.is_some())
+            && !connected
+        {
+            return Err("--shared-dir, --pace-ms and --quit-at need --host or --join".into());
         }
         if connected {
             if seeded {
@@ -488,6 +497,8 @@ pub enum End {
     Stalled {
         frames: u32,
     },
+    /// A connected peer quit through Options (`--quit-at`).
+    Quit,
     /// A connected run reached its end, but the host reported `count`
     /// desync differences on the way.
     Desync {
@@ -1037,6 +1048,7 @@ fn end_line(out: &mut dyn Write, end: &End, ticks: u32) -> Result<(), String> {
                 End::Auction => "auction".to_owned(),
                 End::Autosaves { count } => format!("autosaves {count}"),
                 End::Stalled { frames } => format!("stalled {frames} frames"),
+                End::Quit => "quit".to_owned(),
                 End::Desync { count } => format!("desync {count} differences"),
                 End::Failure(error) => format!("failure: {}", error.escape_debug()),
             },
@@ -1155,8 +1167,8 @@ fn respond(
 }
 
 /// Entry point for `game headless …`. Returns the process exit status: 0 when
-/// the tick budget or a result is reached, 1 on a failure or a policy stop,
-/// 2 on bad arguments.
+/// the tick budget, a result or a requested quit is reached, 1 on a failure
+/// or a policy stop, 2 on bad arguments.
 pub fn main(args: impl IntoIterator<Item = String>) -> i32 {
     let args: Vec<String> = args.into_iter().collect();
     if let Some(("--compare", logs)) = args.split_first().map(|(a, rest)| (a.as_str(), rest)) {
@@ -1180,7 +1192,7 @@ pub fn main(args: impl IntoIterator<Item = String>) -> i32 {
                 .unwrap_or_else(|_| Err("headless runner panicked".into()))
         });
     match result {
-        Ok(End::Ticks | End::Result { .. } | End::Autosaves { .. }) => 0,
+        Ok(End::Ticks | End::Result { .. } | End::Autosaves { .. } | End::Quit) => 0,
         Ok(_) => 1,
         Err(error) => {
             eprintln!("{error}");
@@ -1489,6 +1501,7 @@ mod tests {
             checkpoint_saves: None,
             shared_dir: None,
             pace_ms: 0,
+            quit_at: None,
         }
     }
 
