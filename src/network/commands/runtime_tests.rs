@@ -248,7 +248,7 @@ impl TestSession {
         &mut self,
         image: &crate::pe::PeImage<'_>,
         board: &crate::board::Board,
-        mut observe: impl FnMut(
+        observe: impl FnMut(
             scheduler::Event,
             &crate::clock::Clock,
             &mut level_startup::City,
@@ -257,8 +257,31 @@ impl TestSession {
             &mut [[u8; 20]],
         ) -> std::result::Result<(), String>,
     ) {
+        self.try_tick_with(image, board, observe).unwrap();
+    }
+    /// `tick`, returning the pass's error instead of failing the test.
+    fn try_tick(
+        &mut self,
+        image: &crate::pe::PeImage<'_>,
+        board: &crate::board::Board,
+    ) -> std::result::Result<(), String> {
+        self.try_tick_with(image, board, |_, _, _, _, _, _| Ok(()))
+    }
+    fn try_tick_with(
+        &mut self,
+        image: &crate::pe::PeImage<'_>,
+        board: &crate::board::Board,
+        mut observe: impl FnMut(
+            scheduler::Event,
+            &crate::clock::Clock,
+            &mut level_startup::City,
+            &[player_manager::Player],
+            &mut scheduler::Controls,
+            &mut [[u8; 20]],
+        ) -> std::result::Result<(), String>,
+    ) -> std::result::Result<(), String> {
         if self.world.pause.has_reason() {
-            return;
+            return Ok(());
         }
         let mut messages = crate::player_messages::Context {
             arena: crate::player_messages::Arena { next: 0x10000 },
@@ -337,8 +360,8 @@ impl TestSession {
                 }
                 Ok(0)
             },
-        )
-        .unwrap();
+        )?;
+        Ok(())
     }
 }
 #[test]

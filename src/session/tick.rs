@@ -72,6 +72,25 @@ fn end_network(
     }
 }
 
+/// `Session::end_connected` over the fields it uses, for a caller that holds
+/// other parts of the session (Options > Quit borrows the level catalog).
+/// Every quit path settles the network this way, so the other peers see this
+/// player leave as a lost connection (0x4e2740 -> 0x450670), and a client
+/// whose host quit loses its host.
+pub fn end_connected(
+    connected: &mut Option<crate::network::SessionLink>,
+    network_command_timer: Option<usize>,
+    timers: &mut [crate::timers::Task],
+    scheduler: &mut scheduler::Controls,
+    hourly: &mut hourly::Controls,
+) -> Result<(), String> {
+    if connected.is_none() {
+        return Ok(());
+    }
+    end_network(connected, scheduler, hourly);
+    crate::player_elimination::finish_local(network_command_timer, timers)
+}
+
 pub struct Policy {
     pub scheduler: scheduler::Controls,
     pub calendar: crate::clock::Controls,
@@ -176,15 +195,13 @@ impl Session<'_> {
     /// 0x450470 disables the network task. A peer whose own player was
     /// removed already left at that removal (0x48ca40 -> 0x4e1db0, 0x450470).
     pub fn end_connected(&mut self, policy: &mut Policy) -> Result<(), String> {
-        if self.connected.is_none() {
-            return Ok(());
-        }
-        end_network(
+        end_connected(
             &mut self.connected,
+            self.network_command_timer,
+            &mut self.hooks.timers,
             &mut policy.scheduler,
             &mut policy.hourly,
-        );
-        crate::player_elimination::finish_local(self.network_command_timer, &mut self.hooks.timers)
+        )
     }
     /// A client whose host left can still simulate the ticks it was granted,
     /// applying the commits it already admitted. Only once it reaches that

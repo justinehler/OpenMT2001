@@ -488,6 +488,12 @@ pub fn advance(
         if session.world.clock.timing[0] >= target {
             break finish(host, session, peer, target, &mut samples, out)?;
         }
+        if options
+            .quit_at
+            .is_some_and(|tick| session.world.clock.timing[0] >= tick)
+        {
+            break quit(host, session, assets);
+        }
         let frame_started = Instant::now();
         host.frame(session, assets, options.frame_ms);
         // A closed barrier asks the session worker to resynchronize its
@@ -541,6 +547,32 @@ pub fn advance(
     };
     super::end_line(out, &end, session.world.clock.timing[0] - start)?;
     Ok(end)
+}
+
+/// Options > Quit > Yes, as the windowed game answers it (0x49e940 ->
+/// 0x4ba1d0 with completed=0). The finish closes this peer's transport, so
+/// the other peers see it leave: the authority removes a client that quits,
+/// and the clients of a host that quits lose their host.
+fn quit(
+    host: &mut crate::live_host::Host,
+    session: &mut crate::fresh_city::Session<'_>,
+    assets: &crate::fresh_city::CommandAssets<'_, '_>,
+) -> End {
+    let reply = openmt2001::human_dialog::Reply {
+        callback: openmt2001::human_dialog::quit::CITY_CALLBACK,
+        context: 0,
+        button: 0,
+    };
+    let quit = host
+        .options(&mut session.world.pause, &mut session.hooks.timers, true)
+        .and_then(|()| host.human_dialog_reply(session, assets, reply));
+    match quit {
+        Err(error) => End::Failure(error),
+        Ok(()) if session.connected.is_some() => {
+            End::Failure("Options > Quit left the game connected".into())
+        }
+        Ok(()) => End::Quit,
+    }
 }
 
 /// A result reached every peer at the same tick (kind 9 then kind 10 at
@@ -1129,6 +1161,7 @@ mod tests {
             checkpoint_saves: None,
             shared_dir: None,
             pace_ms: 0,
+            quit_at: None,
         };
         let host = options(Start::Host {
             port,
