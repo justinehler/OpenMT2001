@@ -7,6 +7,71 @@ use crate::{
     level_startup, live_commands, scheduler,
 };
 
+/// 0x450490 for an evaluator's status or removal. A single-player game
+/// queues it for Total+25 here; a connected game collects it for
+/// `commit_outcomes`, once the evaluator has returned its borrows.
+fn outcome(
+    connected: bool,
+    queue: &mut live_commands::Queue,
+    outcomes: &mut Vec<live_commands::Command>,
+    command: live_commands::Command,
+    tick: u32,
+) -> Result<(), String> {
+    if connected {
+        outcomes.push(command);
+        return Ok(());
+    }
+    queue.submit(command, tick, true, |_| {
+        Err("outcome delay wrapped into immediate dispatch".into())
+    })
+}
+/// The authority commits an evaluator's statuses and removals in the order it
+/// sent them, at Total+25 (0x451720), applies them locally and broadcasts
+/// them, so every peer applies them at the same tick. Only the authority
+/// evaluates (0x4896e0, 0x4895b0 and 0x4899e0 test the network flags), so a
+/// client has none; the adapter refuses one from a client.
+fn commit_outcomes(
+    connection: Option<&mut crate::network::SessionLink>,
+    outcomes: Vec<live_commands::Command>,
+    queue: &mut live_commands::Queue,
+    buildings: &[[u8; 0x394]],
+    businesses: &[[u8; 0x220]],
+    categories: &mut [[u8; 0x17c]; 52],
+    tick: u32,
+) -> Result<(), String> {
+    let Some(connection) = connection else {
+        return Ok(());
+    };
+    for command in outcomes {
+        let targets = crate::network::commands::Targets::new(buildings, businesses, categories);
+        connection.commands.submit(
+            &connection.worker,
+            command,
+            queue,
+            categories,
+            targets,
+            tick,
+        )?;
+    }
+    Ok(())
+}
+
+/// 0x4e1db0 and 0x4e10c0 close this peer's transport and clear networking:
+/// the game carries on as a local one (0x93bbb9 and the host flag cleared).
+/// Dropping the link ends its worker and transport.
+fn end_network(
+    connected: &mut Option<crate::network::SessionLink>,
+    scheduler: &mut scheduler::Controls,
+    hourly: &mut hourly::Controls,
+) {
+    if connected.take().is_some() {
+        scheduler.network_enabled = false;
+        scheduler.network_override = false;
+        hourly.network_enabled = false;
+        hourly.network_override = false;
+    }
+}
+
 pub struct Policy {
     pub scheduler: scheduler::Controls,
     pub calendar: crate::clock::Controls,
@@ -105,6 +170,30 @@ impl Session<'_> {
         connection.commands.configure_hourly(&mut policy.hourly);
         policy.scheduler.deadline = connection.commands.deadline();
         Ok(())
+    }
+    /// Original 0x4ba1d0's network settlement when a result ends the game on
+    /// a peer that is still connected: 0x4e10c0 closes the transport, then
+    /// 0x450470 disables the network task. A peer whose own player was
+    /// removed already left at that removal (0x48ca40 -> 0x4e1db0, 0x450470).
+    pub fn end_connected(&mut self, policy: &mut Policy) -> Result<(), String> {
+        if self.connected.is_none() {
+            return Ok(());
+        }
+        end_network(
+            &mut self.connected,
+            &mut policy.scheduler,
+            &mut policy.hourly,
+        );
+        crate::player_elimination::finish_local(self.network_command_timer, &mut self.hooks.timers)
+    }
+    /// A client whose host left can still simulate the ticks it was granted,
+    /// applying the commits it already admitted. Only once it reaches that
+    /// ceiling is it stranded.
+    pub fn connected_host_lost_at_ceiling(&self) -> bool {
+        self.connected.as_ref().is_some_and(|connection| {
+            connection.worker.host_lost()
+                && self.world.clock.timing[0] >= connection.commands.deadline()
+        })
     }
     /// A connected client's authority connection ended (0x4e2740 self/host
     /// cancellation): its city must stop and return to the menu.
@@ -567,6 +656,7 @@ impl Session<'_> {
                                         }
                                         CalendarEvent::Hourly(hourly::Event::Helper(0x4895b0)) => {
                                             messages.borrow_mut().current_player=self.roster.status.current_player;
+                                            let mut outcomes=Vec::new();
                                             self.roster.update_cash_status(
                                                 city,
                                                 clock.hour(),
@@ -575,10 +665,12 @@ impl Session<'_> {
                                                     network_override: scheduler.network_override,
                                                 },
                                                 |event, manager, _, _| {
-                                                    live_commands::queue_cash_status(event,&mut self.live_commands,clock.timing[0],manager,&mut messages.borrow_mut(),
-                                                        |call|boundary(Event::Command(call),clock).map(|_|()))
+                                                    live_commands::send_cash_status(event,manager,&mut messages.borrow_mut(),
+                                                        |call|boundary(Event::Command(call),clock).map(|_|()),
+                                                        |command|outcome(self.connected.is_some(),&mut self.live_commands,&mut outcomes,command,clock.timing[0]))
                                                 },
                                             )?;
+                                            commit_outcomes(self.connected.as_mut(),std::mem::take(&mut outcomes),&mut self.live_commands,&city.buildings,&city.ledgers.businesses,&mut city.categories,clock.timing[0])?;
                                         }
                                         CalendarEvent::Hourly(
                                             hourly::Event::CurrentPlayerUpdate | hourly::Event::PlayerUpdate(_),
@@ -609,6 +701,8 @@ impl Session<'_> {
                                                 [scheduler.network_enabled, scheduler.network_override]);
                                             let boundary = std::cell::RefCell::new(&mut boundary);
                                             let queue = std::cell::RefCell::new(&mut self.live_commands);
+                                            let outcomes = std::cell::RefCell::new(Vec::new());
+                                            let connected = self.connected.is_some();
                                             messages.borrow_mut().current_player = self.roster.status.current_player;
                                             self.roster.advance_market_share(
                                                 city, clock.calendar[4],
@@ -621,8 +715,9 @@ impl Session<'_> {
                                                             let event = if matches!(call,Call::CommandProducer{..}) {
                                                                 crate::objective_tick::Event::Outcome{winner:slot as i32,reason:1}
                                                             } else {crate::objective_tick::Event::RemovePlayer(slot as usize)};
-                                                            live_commands::queue_outcome(event, &mut queue.borrow_mut(), clock.timing[0], manager, &mut messages.borrow_mut(),
-                                                                |call| boundary.borrow_mut()(Event::Command(call), clock).map(|_|()))?;
+                                                            live_commands::send_outcome(event, manager, &mut messages.borrow_mut(),
+                                                                |call| boundary.borrow_mut()(Event::Command(call), clock).map(|_|()),
+                                                                |command| outcome(connected, &mut queue.borrow_mut(), &mut outcomes.borrow_mut(), command, clock.timing[0]))?;
                                                             Ok(Default::default())
                                                         }
                                                         Call::Command {args} => {
@@ -638,11 +733,13 @@ impl Session<'_> {
                                                     }
                                                 },
                                                 |event, _, manager, _| {
-                                                    live_commands::queue_outcome(event, &mut queue.borrow_mut(), clock.timing[0], manager, &mut messages.borrow_mut(),
-                                                        |call| boundary.borrow_mut()(Event::Command(call), clock).map(|_|()))?;
+                                                    live_commands::send_outcome(event, manager, &mut messages.borrow_mut(),
+                                                        |call| boundary.borrow_mut()(Event::Command(call), clock).map(|_|()),
+                                                        |command| outcome(connected, &mut queue.borrow_mut(), &mut outcomes.borrow_mut(), command, clock.timing[0]))?;
                                                     Ok(crate::x87::Sum::from_i32(0))
                                                 },
                                             )?;
+                                            commit_outcomes(self.connected.as_mut(),outcomes.into_inner(),&mut self.live_commands,&city.buildings,&city.ledgers.businesses,&mut city.categories,clock.timing[0])?;
                                             crate::player_share::observer::after(
                                                 &self.roster.manager, city);
                                         }
@@ -882,6 +979,7 @@ impl Session<'_> {
                             };
                             let mut outgoing_auctions=Vec::new();
                             let mut prepared_room=false;
+                            let mut network_ended=false;
                             self.live_commands.drain_scheduling(&mut clocks, |command,enqueue| {
                                 if self.connected.is_some() && !matches!(command,live_commands::Command::Auction{..}|live_commands::Command::CategoryReady{..}|live_commands::Command::PropertyTransfer {..}|live_commands::Command::Build(_)|live_commands::Command::Demolish(_)|live_commands::Command::Open(_)|live_commands::Command::Convert(_)|live_commands::Command::SellBusiness(_)|live_commands::Command::Takeover(_)|live_commands::Command::Terms(_)|live_commands::Command::EventCard(_)
                                     // Kind 9 status and kind 10 removal of a departed player (0x450670).
@@ -932,6 +1030,10 @@ impl Session<'_> {
                                         enqueue(live_commands::Command::CategoryReady{category},crate::local_commands::Schedule::Normal{due:normal_tick})
                                     }else if let live_commands::Event::Outcome(crate::outcome_notice::Call::Timers(timers))=event {
                                         timers.apply(&mut hooks.borrow_mut().timers);Ok(())
+                                    }else if matches!(event,live_commands::Event::Elimination(crate::player_elimination::Call::NetworkFinalize)) {
+                                        // 0x48ca40 removing this peer's own player: 0x4e1db0 ends
+                                        // the network with keep-transport 0, after this drain.
+                                        network_ended=true;Ok(())
                                     }else if matches!(event,live_commands::Event::Elimination(crate::player_elimination::Call::FinishLocal)) {
                                         crate::player_elimination::finish_local(self.network_command_timer,&mut hooks.borrow_mut().timers)?;
                                         boundary(Event::Command(event),clock).map(|_|())
@@ -950,6 +1052,9 @@ impl Session<'_> {
                                 for (descriptor,additional) in outgoing_auctions {
                                     connection.commands.submit_auction(&connection.worker,descriptor,additional,&mut self.live_commands,&mut runtime.city.categories,clock.timing[0])?;
                                 }
+                            }
+                            if network_ended {
+                                end_network(&mut self.connected, scheduler, &mut context.hourly);
                             }
                             // 0x481680 tests the pause latch 0x8b22d8 right after
                             // this drain. A pause raised earlier in the batch (a
@@ -1247,6 +1352,7 @@ impl Session<'_> {
                         }
                         scheduler::Event::Helper(0x4896e0) => {
                             messages.borrow_mut().current_player = self.roster.status.current_player;
+                            let mut outcomes = Vec::new();
                             let mode = u32::from_le_bytes(
                                 self.roster.manager.bytes[0xc..0x10].try_into().unwrap(),
                             );
@@ -1262,11 +1368,14 @@ impl Session<'_> {
                                     day: clock.calendar[1],
                                 },
                                 |event, _, manager, _| {
-                                    live_commands::queue_outcome(event, &mut self.live_commands,
-                                        clock.timing[0], manager, &mut messages.borrow_mut(),
-                                        |call| boundary(Event::Command(call), clock).map(|_| ()))
+                                    live_commands::send_outcome(event, manager, &mut messages.borrow_mut(),
+                                        |call| boundary(Event::Command(call), clock).map(|_| ()),
+                                        |command| outcome(self.connected.is_some(), &mut self.live_commands,
+                                            &mut outcomes, command, clock.timing[0]))
                                 },
                             )?;
+                            commit_outcomes(self.connected.as_mut(), outcomes, &mut self.live_commands,
+                                &city.buildings, &city.ledgers.businesses, &mut city.categories, clock.timing[0])?;
                         }
                         other => return boundary(Event::Tick(other), clock),
                     }

@@ -2951,8 +2951,21 @@ impl Host {
     /// transport; stop the city and present the main menu, skipping results.
     /// Host migration (0x451ce0/0x451ba0) is not available. Returns true once
     /// the city has stopped for this reason.
+    ///
+    /// The client first plays out the ticks it was granted, so commits the
+    /// host sent before leaving still apply: a host that loses a game leaves
+    /// at its own removal (0x48ca40 -> 0x4e1db0), the tick the client applies
+    /// the same result. A result already on screen runs to its end.
     fn end_lost_connected_city(&mut self, session: &Session<'_>) -> bool {
         if !session.connected_host_lost() {
+            return false;
+        }
+        if !self.result_completed
+            && (!session.connected_host_lost_at_ceiling()
+                || self.outcome_callback_seen
+                || self.result_request.is_some()
+                || self.result_context.is_some())
+        {
             return false;
         }
         if !self.result_completed {
@@ -3035,6 +3048,11 @@ impl Host {
         let end_requested = session
             .result_presentation()
             .and_then(|result| result.end_requested);
+        // Game.End's finish (0x4ba1d0) settles the network before it presents
+        // results: a peer still connected closes its transport now.
+        if end_requested.is_some() {
+            session.end_connected(&mut self.policy)?;
+        }
         self.collect_script_prompts(session);
         let stats = openmt2001::stats_panel::State::show(
             session.world.objective.kind,

@@ -476,8 +476,15 @@ pub fn advance(
         if let Some(error) = &host.failure {
             break End::Failure(error.clone());
         }
-        if let Some(end) = respond(host, session, assets, options, out)? {
-            break end;
+        match respond(host, session, assets, options, out)? {
+            Some(End::Result { context }) => {
+                break play_result(host, session, assets, peer, context, &mut samples, out)?;
+            }
+            Some(end) => break end,
+            None => (),
+        }
+        if !peer.host && session.connected_host_lost_at_ceiling() {
+            break End::Failure("the host left before the end".into());
         }
         let tick = session.world.clock.timing[0];
         if tick == last_tick {
@@ -506,13 +513,77 @@ pub fn advance(
         }
     };
     let end = match end {
-        End::Ticks if samples.differences > 0 => End::Desync {
+        End::Ticks | End::Result { .. } if samples.differences > 0 => End::Desync {
             count: samples.differences,
         },
         end => end,
     };
     super::end_line(out, &end, session.world.clock.timing[0] - start)?;
     Ok(end)
+}
+
+/// A result reached every peer at the same tick (kind 9 then kind 10 at
+/// Total+25). Play it out as the windowed game does: answer the 0x48b490
+/// modal, run the win or lose sequence to its `Game.End`, and finish
+/// (0x4ba1d0) through final statistics, which closes a still-connected
+/// peer's transport. The host closes last: it first waits until each
+/// client's connection has ended, either at that client's own removal
+/// (0x48ca40 -> 0x4e1db0) or at its own `Game.End`.
+fn play_result(
+    host: &mut crate::live_host::Host,
+    session: &mut crate::fresh_city::Session<'_>,
+    assets: &crate::fresh_city::CommandAssets<'_, '_>,
+    peer: &Peer,
+    context: u32,
+    samples: &mut Samples,
+    out: &mut dyn Write,
+) -> Result<End, String> {
+    let tick = session.world.clock.timing[0];
+    let deadline = Instant::now() + STALL;
+    while peer.host
+        && session.connected.as_ref().is_some_and(|link| {
+            !peer
+                .remote
+                .iter()
+                .all(|slot| link.commands.connection_ended(usize::from(*slot)))
+        })
+    {
+        if let Err(error) = session.pump_connected_synchronization(&mut host.policy) {
+            return Ok(End::Failure(error));
+        }
+        samples.report(session, tick, out)?;
+        if Instant::now() > deadline {
+            return Ok(End::Failure(
+                "a client stayed connected after the result".into(),
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let reply = openmt2001::human_dialog::Reply {
+        callback: 0x48b490,
+        context,
+        button: 0,
+    };
+    let sequence = host
+        .human_dialog_reply(session, assets, reply)
+        .and_then(|()| host.dispatch_result_event(session, assets, "FlybyEnded"))
+        .and_then(|()| host.dispatch_result_event(session, assets, "CutSceneEnded"))
+        .and_then(|()| host.complete_result_sequence(session));
+    let sequence = match sequence {
+        Ok(sequence) => sequence,
+        Err(error) => return Ok(End::Failure(error)),
+    };
+    if session.connected.is_some() {
+        return Ok(End::Failure("the result left the game connected".into()));
+    }
+    line(
+        out,
+        &format!(
+            "{{\"tick\":{tick},\"result\":{context},\"sequence\":\"{sequence:?}\",\"statistics\":{}}}",
+            host.status(session).stats.is_some()
+        ),
+    )?;
+    Ok(End::Result { context })
 }
 
 /// Keep the link serviced without advancing the city until both sides are
@@ -618,6 +689,14 @@ fn end_reason(log: &str) -> Option<&str> {
         .and_then(|line| field(line, "end"))
 }
 
+/// The tick of the `{"tick":…,"result":…}` line a peer prints once it has
+/// played a result out (`play_result`).
+fn result_tick(log: &str) -> Option<u32> {
+    log.lines()
+        .find(|line| line.starts_with("{\"tick\":") && line.contains("\"result\":"))
+        .and_then(|line| field(line, "tick")?.parse().ok())
+}
+
 /// Compare a host's output with each client's, hour by hour: the same hours
 /// at the same Total tick with the same digest for every shared tag, no
 /// desync sample on the host, and a clean end on every peer. Returns the
@@ -684,7 +763,16 @@ pub fn compare_logs_with(host: &str, clients: &[&str], lost: &[usize]) -> Result
         }
         match end_reason(client) {
             _ if cut => (),
-            Some("ticks") => (),
+            Some("ticks") if !end_reason(host).is_some_and(|r| r.starts_with("result ")) => (),
+            // A result must reach every peer at the host's tick.
+            Some(reason) if reason.starts_with("result ") && end_reason(host) == Some(reason) => {
+                let (expected, actual) = (result_tick(host), result_tick(client));
+                if expected.is_none() || actual != expected {
+                    return Err(format!(
+                        "{name} played the result out at tick {actual:?}, the host at {expected:?}"
+                    ));
+                }
+            }
             Some(reason) => return Err(format!("{name} ended with {reason}")),
             None => return Err(format!("{name} did not finish")),
         }
@@ -700,11 +788,15 @@ pub fn compare_logs_with(host: &str, clients: &[&str], lost: &[usize]) -> Result
     if let Some(desync) = samples.iter().find(|line| line.contains("\"desync\"")) {
         return Err(format!("the host reported a desync: {desync}"));
     }
-    match end_reason(host) {
-        Some("ticks") => (),
+    let result = match end_reason(host) {
+        Some("ticks") => String::new(),
+        Some(reason) if reason.starts_with("result ") => format!(
+            "; {reason} at tick {} on every peer",
+            result_tick(host).unwrap_or_default()
+        ),
         Some(reason) => return Err(format!("the host ended with {reason}")),
         None => return Err("the host did not finish".into()),
-    }
+    };
     let matched = samples.iter().filter(|l| l.contains("\"match\"")).count();
     let days = (last.tick - first.tick) / super::TICKS_PER_DAY;
     let skipped = match skipped {
@@ -715,7 +807,7 @@ pub fn compare_logs_with(host: &str, clients: &[&str], lost: &[usize]) -> Result
         ),
     };
     Ok(format!(
-        "{days} day{} in sync (host tick {}, {}; {matched} of {} samples compared and matched{skipped})",
+        "{days} day{} in sync (host tick {}, {}; {matched} of {} samples compared and matched{skipped}{result})",
         if days == 1 { "" } else { "s" },
         last.tick,
         ticks.join(", "),
@@ -936,6 +1028,34 @@ mod tests {
             compare_logs_with(&host, &[&cut_divergent], &[1])
                 .unwrap_err()
                 .ends_with("shared tag 3")
+        );
+    }
+
+    #[test]
+    fn a_result_must_reach_every_peer_at_the_same_tick() {
+        let result = |tick: u32, sequence: &str| {
+            let mut lines = day(None);
+            lines.push(format!(
+                "{{\"tick\":{tick},\"result\":0,\"sequence\":\"{sequence}\",\"statistics\":true}}"
+            ));
+            log(&lines, "result 0")
+        };
+        let host = result(15025, "Win");
+        assert_eq!(
+            compare_logs(&host, &[&result(15025, "Lose")]),
+            Ok("1 day in sync (host tick 15000, client 1 tick 15000; 0 of 0 samples compared and matched; result 0 at tick 15025 on every peer)".into())
+        );
+        assert_eq!(
+            compare_logs(&host, &[&result(15050, "Lose")]),
+            Err(
+                "client 1 played the result out at tick Some(15050), the host at Some(15025)"
+                    .into()
+            )
+        );
+        // A client that ran on to its tick budget missed the result.
+        assert_eq!(
+            compare_logs(&host, &[&log(&day(None), "ticks")]),
+            Err("client 1 ended with ticks".into())
         );
     }
 
