@@ -84,3 +84,22 @@ An imported materialized city whose source map is unknown retains that unknown
 identity instead of being labeled as the empty layout. Loading restores the
 saved city and does not execute the selected map script again. These extensions
 do not establish save compatibility with the original executable.
+
+## Tied results
+
+The original can end a game with no winner. Its objective check (0x489df0)
+reports winner -1 when several players reach the target with the same best
+margin, or when the only player who reached it is no longer active. The v1.4
+result dialog (0x48b560) has no branch for that case: it reads the player
+before the start of the roster and faults on its character, so a tie crashes
+the original. In a connected game the result reaches every peer at the same
+tick, so every peer crashes there.
+
+The engine carries the tie to every peer at the same tick, exactly as the
+original schedules it, and then stops at the result dialog with an explicit
+"Tied result (winner -1)" error instead of crashing. It does not invent a draw
+screen, statistics or a winner, because the original has none to follow.
+
+This is a documented-blocker difference. Strict mode behaves the same way:
+reproducing a crash would not show anything more about v1.4, so `--strict-v14`
+also stops cleanly with the same message at the same point.
