@@ -69,9 +69,15 @@ fn card_body(request: &Request, strings: &[Vec<u8>]) -> Result<Vec<Vec<u8>>, Str
     Ok(body)
 }
 
-/// Original4406a0 styles3/4 and4419f0: retain W's measured line height,
-/// independent integer origins/offsets, and complete glyphs. Prompt text does
-/// not enable the optional renderer clipping rectangle (+1b0 remains zero).
+/// Original4406a0 styles3/4 and4419f0: independent integer origins/offsets
+/// and complete glyphs. Prompt text does not enable the optional renderer
+/// clipping rectangle (+1b0 remains zero).
+///
+/// The line pitch (+0x140) is the height of "W" (0x5365b0) in the field's own
+/// font, which render/measure select just before 4406a0 runs, plus the signed
+/// line gap byte at +0x144. Alignments 3..5 centre the block as
+/// `rows * height + (rows - 1) * gap`.
+#[allow(clippy::too_many_arguments)]
 fn text_quads(
     tab: &[u8],
     paragraphs: &[Vec<u8>],
@@ -79,6 +85,7 @@ fn text_quads(
     center: bool,
     x_margin: i32,
     y_margin: i32,
+    line_gap: i32,
     parent_offset: [f32; 2],
 ) -> Result<Vec<openmt2001::font::GlyphQuad>, String> {
     let font = openmt2001::font::Font::parse(tab)?;
@@ -90,10 +97,12 @@ fn text_quads(
             .unwrap(),
     );
     let rows = text_rows(tab, paragraphs, bounds, x_margin)?;
+    let count = rows.len().max(1) as f64;
+    let pitch = height + line_gap;
     let top = (f64::from(bounds[1]) + f64::from(y_margin)).trunc() as f32
         + ((f64::from(bounds[3])
             - f64::from(bounds[1])
-            - rows.len().max(1) as f64 * f64::from(height))
+            - (count * f64::from(height) + (count - 1.) * f64::from(line_gap)))
             * 0.5)
             .trunc() as f32;
     let mut quads = Vec::new();
@@ -114,7 +123,7 @@ fn text_quads(
             openmt2001::font::Layout {
                 origin: [
                     left + parent_offset[0].trunc(),
-                    top + index as f32 * height as f32 + parent_offset[1].trunc(),
+                    top + index as f32 * pitch as f32 + parent_offset[1].trunc(),
                 ],
                 depth: 0.5,
                 scale: 1.,
@@ -125,6 +134,9 @@ fn text_quads(
     }
     Ok(quads)
 }
+
+/// 429b50 stores this line gap in the activated prompt body field.
+const BODY_LINE_GAP: i32 = 2;
 
 fn text_rows(
     tab: &[u8],
@@ -631,6 +643,12 @@ impl Assets {
         // them with (4,4,-999), and the portrait path's 429af0 reconfigures
         // the body with (3,4,-999). Both leave +0x19c alone, so 4406a0 places
         // the rows in their bounds with no extra vertical drop.
+        //
+        // Line gap (+0x144): 440540 clears it on construction. 429b50 writes
+        // 2 to the activated slot's body field (+0x1cc +0x144 at 429ca4) on
+        // every activation, portrait or not; 428fd0's own gap store at 429229
+        // indexes past the slot's two fields, so the title and the button
+        // labels keep gap 0. With font0's W height of 8 the body pitch is 10.
         let mut text_fields = vec![
             (
                 1,
@@ -638,6 +656,7 @@ impl Assets {
                 self.title,
                 true,
                 4,
+                0,
             ),
             (
                 0,
@@ -655,6 +674,7 @@ impl Assets {
                 },
                 desktop.is_some(), // original no-portrait format(4,4); portrait path unchanged
                 4,
+                BODY_LINE_GAP,
             ),
         ];
         for (i, bounds) in buttons.into_iter().enumerate() {
@@ -668,6 +688,7 @@ impl Assets {
                 bounds,
                 true,
                 0,
+                0,
             ));
         }
         //429e30 traverses the two retained prompt fields in reverse order:
@@ -675,7 +696,7 @@ impl Assets {
         let mut text_fields = text_fields.into_iter().enumerate().collect::<Vec<_>>();
         text_fields.swap(0, 1);
         let text_surface_start = surfaces.len();
-        for (field_index, (font, id, bounds, center, margin)) in text_fields {
+        for (field_index, (font, id, bounds, center, margin, line_gap)) in text_fields {
             let scripted = if field_index < 2 {
                 script_field(&request, field_index, &self.strings)?
             } else {
@@ -717,6 +738,7 @@ impl Assets {
                 center,
                 margin,
                 0,
+                line_gap,
                 offset,
             )? {
                 pages
@@ -974,6 +996,7 @@ mod tests {
                 style == 4,
                 x_margin,
                 y_margin,
+                0,
                 parent_offset,
             )
             .unwrap();
@@ -1676,6 +1699,7 @@ mod resource_format_tests {
             false,
             0,
             0,
+            0,
             [0., 0.],
         )
         .unwrap();
@@ -1684,6 +1708,7 @@ mod resource_format_tests {
             &script_field(&r, 0, &[row]).unwrap().unwrap(),
             [0., 0., 100., 24.],
             true,
+            0,
             0,
             0,
             [0., 0.],
@@ -1817,6 +1842,7 @@ mod desktop_quit_assets_tests {
             true,
             4,
             4,
+            BODY_LINE_GAP,
             [-40., 0.],
         )
         .unwrap();
