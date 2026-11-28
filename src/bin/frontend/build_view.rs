@@ -389,7 +389,6 @@ impl Assets {
             submit: false,
             close,
             message,
-            diagnostic: None,
             dirty: true,
             prepared: None,
         })
@@ -876,9 +875,6 @@ impl Assets {
                 },
             )?;
         }
-        if let Some(message) = &state.diagnostic {
-            ascii(&mut body, &self.tabs[1], message, [30.4, 292., 190., 320.])?;
-        }
         surfaces.push(panel);
         surfaces.extend(controls);
         surfaces.extend(title);
@@ -1048,7 +1044,6 @@ pub struct State {
     pub submit: bool,
     pub close: bool,
     message: Option<u32>,
-    pub diagnostic: Option<String>,
     pub dirty: bool,
     pub prepared: Option<PreparedScene>,
 }
@@ -1057,7 +1052,6 @@ impl State {
     /// these, so it is logged rather than drawn.
     pub fn fail(&mut self, error: String) {
         eprintln!("Build planner: {error}");
-        self.diagnostic = None;
     }
     fn parent_hit(&self, pointer: [f32; 2]) -> bool {
         openmt2001::ui_mesh::parent_hit(self.input_bounds, pointer, [0., 0.])
@@ -1869,7 +1863,6 @@ impl State {
         self.needs_quote = true;
         self.quote = None;
         self.reset_preview();
-        self.diagnostic = None;
     }
 }
 
@@ -3570,7 +3563,6 @@ mod plate_readout_tests {
             submit: false,
             close: false,
             message: None,
-            diagnostic: None,
             dirty: true,
             prepared: None,
         }
@@ -3613,7 +3605,6 @@ mod plate_readout_tests {
         assert_eq!(state.step, 2);
         assert_eq!(state.rectangle, None);
         assert!(!state.placement_choices_pending);
-        assert_eq!(state.diagnostic, None);
         assert_eq!(state.plate_cells.label(), "3 x 4");
         // The kept size stays put until the next press.
         over(&mut state, 5, 5);
