@@ -750,17 +750,6 @@ impl View {
             self.name.pop();
         }
     }
-    /// Returns true only when the outer page closed. A modal Cancel leaves
-    /// the Save Game page open, as in the supplied named-save frame.
-    pub fn escape(&mut self) -> bool {
-        if self.modal.take().is_some() {
-            self.modal_pressed = None;
-            false
-        } else {
-            self.close();
-            true
-        }
-    }
     /// The Save As pop-up's Save is disabled while the name is empty and
     /// enabled once a character is typed; Cancel is always enabled (0x4965c0,
     /// text-change event 1).

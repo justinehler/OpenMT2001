@@ -90,6 +90,42 @@ pub(super) fn escape_opens_options(pause_active: bool) -> bool {
     !pause_active
 }
 
+/// The city panel shown when a new Escape press gets past In-Game Options
+/// and the prompt queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum EscapePanel {
+    /// No panel that touches Escape.
+    None,
+    /// The player chat panel (0x41a920). Opening it only clears the world
+    /// selection byte 0x920888, and its text field 0x443aa0 ignores
+    /// character 0x1b.
+    Chat,
+    /// The construction panel, or a construction request still waiting for
+    /// its quote. Neither changes the UI mode or holds a pause reason.
+    Planning,
+    /// The Business Adjustment panel (0x40c890). It changes neither.
+    Adjustment,
+    /// The Save Game page (0x889020) or one of its pop-ups: Save As
+    /// (0x88bc24), Overwrite or Delete (0x88c0d4).
+    SavePage,
+}
+
+/// What a new Escape press does in a live city. Only three places read
+/// scan 0x01: the central check (0x4ba6bc), the camera sequence skip
+/// (0x4b1990) and the editor keyboard (0x4c9cc8), and no panel has an
+/// Escape branch of its own.
+///
+/// Chat, construction planning and Business Adjustment leave the UI mode
+/// alone, so Escape reaches 0x491720 there. With In-Game Options hidden,
+/// 0x491720 presents Options (0x86d6a8) and leaves the panel open under
+/// it. On the Save page, Options' show (0x49e860) has set UI mode 4. Its
+/// Save button (0x49e970) hides Options without restoring the mode, and
+/// the Save page and its pop-ups never change it, so the central check
+/// skips 0x491720 and Escape does nothing.
+pub(super) fn city_escape(panel: EscapePanel, pause_active: bool) -> bool {
+    panel != EscapePanel::SavePage && escape_opens_options(pause_active)
+}
+
 /// Route a key press past an open Options panel, then past a prompt that
 /// holds the controls. Options is checked first: once it is open over a
 /// prompt, the prompt underneath gets no keys until Continue.
@@ -180,6 +216,34 @@ mod tests {
             modal_key(NamedKey::Escape, false, false, false, false),
             ModalKey::Pass
         );
+    }
+
+    #[test]
+    fn escape_over_chat_planning_and_adjustment_opens_options() {
+        for panel in [
+            EscapePanel::None,
+            EscapePanel::Chat,
+            EscapePanel::Planning,
+            EscapePanel::Adjustment,
+        ] {
+            assert!(
+                city_escape(panel, false),
+                "{panel:?}: 0x491720 opens Options"
+            );
+            assert!(
+                !city_escape(panel, true),
+                "{panel:?}: 0x8b22d8 stops Escape"
+            );
+        }
+    }
+
+    #[test]
+    fn escape_on_the_save_page_does_nothing() {
+        // UI mode 4 from Options' show stays set under the Save page and its
+        // pop-ups, so 0x4ba6e9 skips 0x491720 whatever the pause state.
+        for pause_active in [false, true] {
+            assert!(!city_escape(EscapePanel::SavePage, pause_active));
+        }
     }
 
     /// One window key event: logical key, pressed, OS repeat, synthetic.
