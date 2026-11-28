@@ -221,13 +221,29 @@ impl Layer {
         resources: &Resources,
         auxiliaries: Vec<[u8; 284]>,
     ) -> Result<Self, String> {
+        Self::from_parts(
+            suncols,
+            session.world.clock.hour(),
+            resources,
+            auxiliaries,
+            session.transport.environment.rope.positions.clone(),
+        )
+    }
+
+    fn from_parts(
+        suncols: &[u8],
+        hour: u32,
+        resources: &Resources,
+        auxiliaries: Vec<[u8; 284]>,
+        rope_positions: Vec<[f32; 3]>,
+    ) -> Result<Self, String> {
         let suncolors = openmt2001::lighting::SunColors::parse(suncols)?;
-        suncolors.sample(session.world.clock.hour(), 0)?;
+        suncolors.sample(hour, 0)?;
         Ok(Self {
             auxiliaries,
             models: Arc::clone(&resources.models),
             rope_sources: Arc::clone(&resources.rope_sources),
-            rope_positions: session.transport.environment.rope.positions.clone(),
+            rope_positions,
             suncolors,
             surfaces: resources.surfaces.clone(),
             range: 0..0,
@@ -606,6 +622,112 @@ mod tests {
                     .iter()
                     .any(|part| !part.vertices.is_empty())
             );
+        }
+    }
+
+    /// Harbour crane capture in the original city: base only, mid-sequence
+    /// with each cargo, and the hook lowered near the end of the sequence.
+    #[test]
+    #[cfg(feature = "capture")]
+    #[ignore = "requires original city assets and GPU capture path"]
+    fn captures_harbour_crane_in_original_city() {
+        use openmt2001::render_scene::{self, OriginalAssets, Request, Source};
+        let read = |key| std::fs::read(openmt2001::fixtures::path(key)).unwrap();
+        let exe = read("OPENMT2001_EXE");
+        let directory = read("OPENMT2001_ARCHIVE_DIR");
+        let archive = read("OPENMT2001_ARCHIVE_BIN");
+        let index =
+            openmt2001::archive::ArchiveIndex::parse(&directory, archive.len() as u64).unwrap();
+        let image = openmt2001::pe::PeImage::parse(&exe).unwrap();
+        let build_file = read("BUILD_FILE");
+        let map = read("MAP");
+        let suncols = read("SUNCOLS");
+        let models = transport::Models::from_original(&image, &index, &archive).unwrap();
+        let resources = Resources::new(&models, &image, &index, &archive).unwrap();
+        let hook = models
+            .locator_matrix(transport::CRANE_HOOK_LOCATOR, 1)
+            .unwrap();
+        let camera = openmt2001::flyby::CameraSample {
+            eye: [hook[9] + 70., hook[10] + 25., hook[11] + 70.],
+            target: [hook[9] - 10., hook[10] - 35., hook[11] - 10.],
+            up: [0., 1., 0.],
+            vertical_fov: 45.,
+        };
+        let city = render_scene::assemble(Request {
+            build_file: &build_file,
+            source: Source::Map(std::str::from_utf8(&map).unwrap()),
+            original: Some(OriginalAssets {
+                executable: &exe,
+                directory: &directory,
+                archive: &archive,
+            }),
+            suncols: Some(&suncols),
+            phase: Some(12),
+            camera: Some(camera),
+            width: 1280,
+            height: 960,
+            animated: true,
+        })
+        .unwrap();
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        if cfg!(windows) {
+            descriptor.backends = wgpu::Backends::DX12;
+        }
+        let renderer = pollster::block_on(openmt2001::render::Renderer::new(descriptor)).unwrap();
+        let out = openmt2001::fixtures::scratch("harbour-crane");
+        let mut transport = openmt2001::traffic::scene::Scene::fresh(&image, [0; 3]).unwrap();
+        for (name, tick, active, cargo) in [
+            ("base-only", 1, 0, 0),
+            ("mid-sequence-crate", 800, 1, 0),
+            ("mid-sequence-elephant", 800, 1, 1),
+            ("mid-sequence-shark", 800, 1, 2),
+            ("late-sequence-crate", 1400, 1, 0),
+        ] {
+            transport.hourly.model_choice = 1;
+            transport.hourly.variant = cargo;
+            transport.environment.sequence_tick = tick;
+            transport.environment.sequence_active = active;
+            let mut auxiliaries = Vec::new();
+            transport
+                .crane_frame(&models, [0; 284], |auxiliary| {
+                    auxiliaries.push(*auxiliary);
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(auxiliaries.len(), 4 + usize::from(active));
+            let mut layer = Layer::from_parts(
+                &suncols,
+                12,
+                &resources,
+                auxiliaries,
+                transport.environment.rope.positions.clone(),
+            )
+            .unwrap();
+            let mut scene = city.clone();
+            layer.attach(&mut scene);
+            scene.reframe(camera).unwrap();
+            let range = layer.reframe(&mut scene, camera, 35).unwrap();
+            let drawn: usize = scene.draws[range].iter().map(|d| d.vertices.len()).sum();
+            assert!(drawn > 0, "{name}: no crane vertices in view");
+            let prepared = renderer
+                .prepare(
+                    &scene
+                        .draws
+                        .iter()
+                        .map(OwnedDraw::borrowed)
+                        .collect::<Vec<_>>(),
+                    scene.camera,
+                    scene.fog,
+                )
+                .unwrap();
+            let path = out.join(format!("{name}.png"));
+            crate::capture_test::capture_prepared(
+                &renderer,
+                &scene,
+                &prepared,
+                &path.to_string_lossy(),
+            );
+            eprintln!("{name}: {drawn} crane vertices, {}", path.display());
         }
     }
 }
