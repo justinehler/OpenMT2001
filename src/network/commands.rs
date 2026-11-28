@@ -14,7 +14,7 @@
 //! | 13 business sale | +0 business u32, +4 zero-based player u8, +5 padding[3] (8 bytes) | supported; business owner authorizes |
 //! | 15 takeover | +0 building u32 (4 bytes) | supported; category landlord authorizes as buyer |
 //! | 16 property transfer | amount i32, category i16, new owner u8 | supported |
-//! | 16/19/1d/1e/1f/20 auction | native descriptor plus announcement delay | supported; host control, participant-owned actions, and a human owner's kind-1d offer acceptance for its own row |
+//! | 16/19/1d/1e/1f/20 auction | native descriptor plus announcement delay | supported; host control, participant-owned actions, a human owner's kind-1d offer acceptance for its own row, and a landlord's kind-19 building-rights request for its own category |
 //! | 27..2a auction notifications | addressed 48-byte inbox descriptor | supported; authority only |
 //! | 18 terms | +0 business u32, +4 stock i16[6], +16 prices f32[6], +40 rent f32 (44 bytes) | supported; business owner authorizes |
 //! | 1a event card | +0 card u32, +4 zero-based player u32, +8 target i32 (12 bytes) | supported; local human or authority-owned AI |
@@ -541,6 +541,14 @@ impl<'a> Targets<'a> {
             0x18 => {
                 let command = request.terms_payload()?;
                 if self.business(command.business_index)?[0xa] != request.owner {
+                    return Err(Error::Peer);
+                }
+            }
+            // A landlord may request building rights only for its own row.
+            0x19 if request.owner != 0 => {
+                let (descriptor, _) = request.auction_payload()?;
+                let category = crate::player_manager::word(&descriptor, 20) as usize;
+                if self.category_owners.get(category) != Some(&request.owner) {
                     return Err(Error::Peer);
                 }
             }

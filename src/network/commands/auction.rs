@@ -38,7 +38,10 @@ impl Request {
             {
                 return Err(Error::Row);
             }
-            0x19 if word(&d, 20) >= 52 => return Err(Error::Row),
+            // A landlord's request is always the producer's delayed +25 form.
+            0x19 if word(&d, 20) >= 52 || (self.owner != 0 && (d[16] != 1 || additional != 0)) => {
+                return Err(Error::Row);
+            }
             0x1d if word(&d, 20) >= 52 || (word(&d, 24) != u32::MAX && word(&d, 24) >= 6) => {
                 return Err(Error::Row);
             }
@@ -59,19 +62,22 @@ impl Request {
         }
         Ok((d, additional))
     }
-    /// Only the authority emits these. Participant bid/pass/leave actions and
-    /// a human owner's offer acceptance (kind 29 for that owner's row) are the
-    /// exceptions.
+    /// Only the authority emits these. Participant bid/pass/leave actions, a
+    /// human owner's offer acceptance (kind 29 for that owner's row) and a
+    /// landlord's building-rights request (kind 25 for its own category) are
+    /// the exceptions.
     pub(super) fn auction_authority(&self) -> bool {
         self.is_auction()
             && (self.kind != 0x1f || self.payload.get(20).is_some_and(|action| *action >= 3))
-            && !self.is_offer_acceptance()
+            && !self.names_owner_row()
     }
-    /// 0x48b350 choice 0: the owner who accepts an offer sends the kind-29
-    /// admission. Its bidder word is the proposer, so the request names the
-    /// accepting owner's row instead.
-    fn is_offer_acceptance(&self) -> bool {
-        self.kind == 0x1d && self.owner != 0
+    /// The request names the acting owner's row rather than a descriptor
+    /// word. 0x48b350 choice 0: the owner who accepts an offer sends the
+    /// kind-29 admission, whose bidder word is the proposer. 0x4050d0: the
+    /// landlord activating building rights sends kind 25, which carries only
+    /// the category.
+    fn names_owner_row(&self) -> bool {
+        matches!(self.kind, 0x19 | 0x1d) && self.owner != 0
     }
     pub(super) fn command_due(&self, tick: u32) -> Result<u32> {
         if self.is_auction() {
@@ -103,7 +109,7 @@ impl Adapter {
                 Err(Error::Peer)
             };
         }
-        let player = if request.is_offer_acceptance() {
+        let player = if request.names_owner_row() {
             usize::from(request.owner) - 1
         } else {
             word(&d, 24) as usize
@@ -170,24 +176,62 @@ impl Adapter {
         categories: &mut [[u8; 380]; 52],
         tick: u32,
     ) -> std::result::Result<(), String> {
-        if word(&descriptor, 4) != 0x1d || descriptor[16] != 1 {
-            return Err(Error::Row.to_string());
-        }
-        let owner = acceptor
-            .checked_add(1)
-            .filter(|owner| usize::from(*owner) <= SLOTS)
-            .ok_or_else(|| Error::Row.to_string())?;
-        let serial = self.next_serial().map_err(|e| e.to_string())?;
-        let request = Request::auction(serial, owner, descriptor, 0);
-        self.submit_request(
+        self.submit_for_row(
             worker,
-            request,
-            false,
+            0x1d,
+            descriptor,
+            acceptor,
             queue,
             categories,
             Targets::default(),
             tick,
         )
+    }
+    /// A landlord activating building rights (0x4050d0 queues 0x445cc0): the
+    /// delayed kind-25 command for one category. A client sends it to the
+    /// authority, which accepts it only from the peer owning `landlord`'s row
+    /// and only for a category that row owns, and schedules it at Total+25
+    /// (0x451720); every peer then grants the rights at that tick (0x450a30
+    /// case 25). `landlord` is the requesting owner's zero-based row.
+    #[cfg(feature = "lua4")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn submit_rights_request(
+        &mut self,
+        worker: &super::super::lobby::worker::Handle,
+        descriptor: [u8; 52],
+        landlord: u8,
+        queue: &mut crate::live_commands::Queue,
+        categories: &mut [[u8; 380]; 52],
+        targets: Targets<'_>,
+        tick: u32,
+    ) -> std::result::Result<(), String> {
+        self.submit_for_row(
+            worker, 0x19, descriptor, landlord, queue, categories, targets, tick,
+        )
+    }
+    #[cfg(feature = "lua4")]
+    #[allow(clippy::too_many_arguments)]
+    fn submit_for_row(
+        &mut self,
+        worker: &super::super::lobby::worker::Handle,
+        kind: u32,
+        descriptor: [u8; 52],
+        row: u8,
+        queue: &mut crate::live_commands::Queue,
+        categories: &mut [[u8; 380]; 52],
+        targets: Targets<'_>,
+        tick: u32,
+    ) -> std::result::Result<(), String> {
+        if word(&descriptor, 4) != kind || descriptor[16] != 1 {
+            return Err(Error::Row.to_string());
+        }
+        let owner = row
+            .checked_add(1)
+            .filter(|owner| usize::from(*owner) <= SLOTS)
+            .ok_or_else(|| Error::Row.to_string())?;
+        let serial = self.next_serial().map_err(|e| e.to_string())?;
+        let request = Request::auction(serial, owner, descriptor, 0);
+        self.submit_request(worker, request, false, queue, categories, targets, tick)
     }
     #[cfg(feature = "lua4")]
     pub(super) fn enqueue_auction(

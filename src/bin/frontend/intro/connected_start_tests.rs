@@ -881,6 +881,88 @@ fn human_to_human_offers_accepted_and_rejected_match_on_both_peers() {
         .unwrap();
 }
 
+/// 0x41ffef -> 0x4050d0 in a connected game: each human activates building
+/// rights for a property it owns through the live frame. The kind-25 request
+/// goes to the authority, which schedules it at Total+25 (0x451720); both
+/// Sessions' drains grant owner-only rights at that tick (0x450a30 case 25).
+/// A human cannot activate them for the other human's property.
+#[test]
+#[ignore = "requires original assets; two connected Sessions over the real loopback lobby"]
+fn building_rights_activated_by_either_peer_match_on_both_peers() {
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(|| {
+            with_linked_pair(|pair| {
+                let word = |b: &[u8], at| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+                let mut started = 0;
+                while pair.sessions.iter().any(|s| s.world.clock.timing[0] < 50) {
+                    pair.step();
+                    started += 1;
+                    assert!(started < 2000, "connected start never ran");
+                }
+                // Two ownable properties without building rights.
+                let categories = &pair.sessions[0].world.categories;
+                let free: Vec<u32> = (0..52u32)
+                    .filter(|&c| {
+                        let row = &categories[c as usize];
+                        row[0x74] != 0 && word(row, 0x78) == 0 && row[0x6d] == 0
+                    })
+                    .take(2)
+                    .collect();
+                let [first, second] = free[..] else {
+                    panic!("ownable properties without rights: {free:?}");
+                };
+                for (landlord, category) in [(1, first), (0, second)] {
+                    let label = format!("{} rights for {category}", ["host", "client"][landlord]);
+                    for s in &mut pair.sessions {
+                        s.world.categories[category as usize][5] = landlord as u8 + 1;
+                    }
+                    pair.sample(&format!("before {label}"));
+                    // The other human sees no activation button and changes nothing.
+                    let other = 1 - landlord;
+                    let refused = pair.frames[other]
+                        .property_rights(&mut pair.sessions[other], pair.assets, category, 0, true)
+                        .unwrap();
+                    assert!(!refused.activate_visible, "{label}: {refused:?}");
+                    let (frame, session) =
+                        (&mut pair.frames[landlord], &mut pair.sessions[landlord]);
+                    let offered = frame
+                        .property_rights(session, pair.assets, category, 0, false)
+                        .unwrap();
+                    assert!(offered.activate_visible, "{label}: {offered:?}");
+                    let requested = session.world.clock.timing[0];
+                    frame
+                        .property_rights(session, pair.assets, category, 0, true)
+                        .unwrap();
+                    assert_eq!(session.world.categories[category as usize][0x6d], 1);
+                    let mut granted = [None; 2];
+                    let mut frames = 0;
+                    while granted.iter().any(Option::is_none) {
+                        pair.step();
+                        for (peer, s) in pair.sessions.iter().enumerate() {
+                            if granted[peer].is_none()
+                                && word(&s.world.categories[category as usize], 0x78) == 1
+                            {
+                                granted[peer] = Some(s.world.clock.timing[0]);
+                            }
+                        }
+                        frames += 1;
+                        assert!(frames < 2000, "{label}: rights never granted {granted:?}");
+                    }
+                    println!("{label}: requested at {requested}, granted by {granted:?}");
+                    for s in &pair.sessions {
+                        let row = &s.world.categories[category as usize];
+                        assert_eq!((word(row, 0x78), row[0x6d], word(row, 0x80)), (1, 0, 24));
+                    }
+                    pair.sample(&label);
+                }
+            });
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
 /// Frame every peer by the same 40 ms until `done` holds; any simulation
 /// failure ends the test.
 fn run_connected(
