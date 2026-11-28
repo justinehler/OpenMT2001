@@ -644,14 +644,17 @@ mod tests {
         let suncols = read("SUNCOLS");
         let models = transport::Models::from_original(&image, &index, &archive).unwrap();
         let resources = Resources::new(&models, &image, &index, &archive).unwrap();
-        let hook = models
-            .locator_matrix(transport::CRANE_HOOK_LOCATOR, 1)
-            .unwrap();
-        let camera = openmt2001::flyby::CameraSample {
-            eye: [hook[9] + 70., hook[10] + 25., hook[11] + 70.],
-            target: [hook[9] - 10., hook[10] - 35., hook[11] - 10.],
-            up: [0., 1., 0.],
-            vertical_fov: 45.,
+        // Look at the hook from the harbour side at each sequence tick.
+        let camera = |tick| {
+            let hook = models
+                .locator_matrix(transport::CRANE_HOOK_LOCATOR, tick)
+                .unwrap();
+            openmt2001::flyby::CameraSample {
+                eye: [hook[9] + 55., hook[10] + 15., hook[11] + 55.],
+                target: [hook[9], hook[10] - 10., hook[11]],
+                up: [0., 1., 0.],
+                vertical_fov: 45.,
+            }
         };
         let city = render_scene::assemble(Request {
             build_file: &build_file,
@@ -663,7 +666,7 @@ mod tests {
             }),
             suncols: Some(&suncols),
             phase: Some(12),
-            camera: Some(camera),
+            camera: Some(camera(1)),
             width: 1280,
             height: 960,
             animated: true,
@@ -705,8 +708,8 @@ mod tests {
             .unwrap();
             let mut scene = city.clone();
             layer.attach(&mut scene);
-            scene.reframe(camera).unwrap();
-            let range = layer.reframe(&mut scene, camera, 35).unwrap();
+            scene.reframe(camera(tick)).unwrap();
+            let range = layer.reframe(&mut scene, camera(tick), 35).unwrap();
             let drawn: usize = scene.draws[range].iter().map(|d| d.vertices.len()).sum();
             assert!(drawn > 0, "{name}: no crane vertices in view");
             let prepared = renderer
