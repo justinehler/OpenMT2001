@@ -2240,7 +2240,7 @@ impl<'data> Session<'data> {
         Ok(Self {
             building_styles: input
                 .era_styles
-                .get(world.clock.calendar[2] as usize)
+                .get(crate::building_styles::bank(world.clock.calendar[2]))
                 .ok_or("fresh era leaves original style banks")?
                 .clone(),
             era_styles: input.era_styles,

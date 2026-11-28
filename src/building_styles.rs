@@ -1,3 +1,12 @@
+/// The style bank in force at a clock decade (0 = 1930s). The original's load
+/// path 0x4806b0 reads 19x0.prm for every decade up to the saved one, and its
+/// reader 0x4bc860 returns silently when a file is missing. Every file starts
+/// with RESET, so from 2010 on (decade 8+) the 2000.prm bank stays in force.
+/// The clock's rollover fires no era event past decade 7 either.
+pub fn bank(decade: u32) -> usize {
+    decade.min(7) as usize
+}
+
 /// Ordered original437320 TexturePrestigeRanking options from an era parameter file.
 #[derive(Clone, Debug, Default)]
 pub struct Styles {
@@ -58,6 +67,17 @@ impl Styles {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn decades_past_2000_keep_the_2000_bank() {
+        // 1930.prm..2000.prm are banks 0..=7; 2010 onwards has no file.
+        assert_eq!(
+            (0..=7).map(bank).collect::<Vec<_>>(),
+            (0..=7).collect::<Vec<_>>()
+        );
+        for decade in [8, 9, 15, u32::MAX] {
+            assert_eq!(bank(decade), 7);
+        }
+    }
     #[test]
     #[ignore = "private original eight-era style registration oracle"]
     fn original_era_styles() {

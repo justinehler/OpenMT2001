@@ -1520,7 +1520,7 @@ impl<'data> Session<'data> {
         self.world.clock = saved_clock;
         self.building_styles = self
             .era_styles
-            .get(saved_clock.calendar[2] as usize)
+            .get(crate::building_styles::bank(saved_clock.calendar[2]))
             .ok_or("saved era leaves original style bank")?
             .clone();
         restore::pending_references(

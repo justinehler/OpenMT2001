@@ -431,7 +431,9 @@ impl Host {
         }
         let styles = session
             .era_styles
-            .get(session.world.clock.calendar[2] as usize)
+            .get(openmt2001::building_styles::bank(
+                session.world.clock.calendar[2],
+            ))
             .ok_or("build era outside original parameter banks")?;
         let choices = openmt2001::build_panel::placement_choices(
             &mut session.build_random_state,
