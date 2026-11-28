@@ -311,7 +311,7 @@ fn build(
     };
     // BuildDrag: the completed footprint draws the placement choices.
     let choices = host.complete_build_drag(session, assets)?;
-    let era = session.world.clock.calendar[2] as usize;
+    let era = openmt2001::building_styles::bank(session.world.clock.calendar[2]);
     let variants = session
         .era_styles
         .get(era)
