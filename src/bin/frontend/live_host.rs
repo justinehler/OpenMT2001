@@ -1357,6 +1357,26 @@ impl Host {
         }
         Ok(())
     }
+    /// Queue 48a6d0's refusal modal: Blake's portrait, "Not enough money",
+    /// one Ok button. Outside network play its 43be20 also ends the current
+    /// scheduler batch, as for a property offer.
+    pub fn refuse_insufficient_cash(&mut self) -> Result<(), String> {
+        for &(address, args) in &openmt2001::construction::INSUFFICIENT_CASH_CALLS {
+            if address == 0x43be20 && !self.policy.scheduler.network_enabled {
+                self.policy.scheduler.iterations = 1;
+            }
+            let mut arguments = [0; 4];
+            arguments[..args.len()].copy_from_slice(args);
+            human_dialog_ui(
+                &mut self.pending_prompts,
+                address,
+                arguments,
+                args.len(),
+                None,
+            )?;
+        }
+        Ok(())
+    }
     pub fn dismiss_market_share(&mut self) {
         self.market_share.dismiss();
     }
@@ -3849,6 +3869,22 @@ fn human_dialog_ui(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn insufficient_cash_refusal_queues_the_not_enough_money_modal() {
+        // 48a6d0: Blake's portrait 0x12e, title 0x6b6 "Not enough money",
+        // body 0x6c2, one Ok (0x59b), and 43be20 ends a local scheduler batch.
+        let mut host = Host::new([0.; 3]);
+        host.policy.scheduler.iterations = 4;
+        host.refuse_insufficient_cash().unwrap();
+        assert_eq!(host.policy.scheduler.iterations, 1);
+        assert_eq!(host.pending_prompts.len(), 1);
+        let dialog = host.pending_prompts[0].dialog.as_ref().unwrap();
+        assert_eq!(
+            (dialog.portrait, dialog.title, dialog.body),
+            (0x12e, 0x6b6, 0x6c2)
+        );
+        assert_eq!((dialog.button_count, dialog.buttons[0]), (1, 0x59b));
+    }
     #[test]
     fn options_quit_menu_replies_preserve_pause_or_abandon_once() {
         use crate::{game_options, human_dialog};

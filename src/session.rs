@@ -207,8 +207,28 @@ pub struct BuildInspection {
 pub type BuildReply = Result<Option<BuildInspection>, String>;
 impl BuildInspection {
     pub fn allowed(&self) -> bool {
-        !self.category_locked && self.placement_allowed && self.affordable && self.preview.is_some()
+        self.acceptable() && self.affordable
     }
+    /// The planner's Accept stays live for an unaffordable build: 424600
+    /// asks 48a6d0 only when it is clicked, and that check queues the
+    /// "Not enough money" modal instead of building.
+    pub fn acceptable(&self) -> bool {
+        accept_live(
+            self.category_locked,
+            self.placement_allowed,
+            self.preview.is_some(),
+        )
+    }
+    /// The planner submitted an otherwise acceptable build that 48a6d0 refused.
+    pub fn refused_for_cash(&self) -> bool {
+        refused_for_cash(self.submitted, self.acceptable(), self.affordable)
+    }
+}
+fn accept_live(category_locked: bool, placement_allowed: bool, has_preview: bool) -> bool {
+    !category_locked && placement_allowed && has_preview
+}
+fn refused_for_cash(submitted: bool, acceptable: bool, affordable: bool) -> bool {
+    !submitted && acceptable && !affordable
 }
 impl<'data> Session<'data> {
     /// Native 4b3230 asks 445ca0 for each category's landlord account and
@@ -2538,5 +2558,23 @@ impl level_script::Hooks for Hooks {
 impl crate::process_runtime::SequenceSession for Session<'_> {
     fn clock_mut(&mut self) -> &mut crate::clock::Clock {
         &mut self.world.clock
+    }
+}
+
+#[cfg(test)]
+mod build_acceptance_tests {
+    use super::{accept_live, refused_for_cash};
+    #[test]
+    fn unaffordable_build_keeps_accept_live_and_is_refused_on_submit() {
+        // Accept ignores cash; only a lock, an illegal plate or no model disable it.
+        assert!(accept_live(false, true, true));
+        assert!(!accept_live(true, true, true));
+        assert!(!accept_live(false, false, true));
+        assert!(!accept_live(false, true, false));
+        // A submitted reply that 48a6d0 refused carries submitted=false.
+        assert!(refused_for_cash(false, true, false));
+        assert!(!refused_for_cash(true, true, true));
+        assert!(!refused_for_cash(false, true, true));
+        assert!(!refused_for_cash(false, false, false));
     }
 }

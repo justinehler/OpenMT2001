@@ -985,8 +985,16 @@ impl SceneInputs {
                                         board: &board,
                                         file: &file,
                                     };
-                                    session.plan_build(&form, &assets, submit, |event|
-                                        Err(format!("paused worker received immediate command effect {event:?}")))
+                                    let reply = session.plan_build(&form, &assets, submit, |event|
+                                        Err(format!("paused worker received immediate command effect {event:?}")))?;
+                                    // 424600's Accept asks 48a6d0, which shows the
+                                    // refusal modal and leaves the planner open.
+                                    if submit
+                                        && reply.as_ref().is_some_and(|q| q.refused_for_cash())
+                                    {
+                                        host.refuse_insufficient_cash()?;
+                                    }
+                                    Ok(reply)
                                 })();
                                 let _ = reply.send(result);
                             }

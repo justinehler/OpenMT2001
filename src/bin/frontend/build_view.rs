@@ -1514,7 +1514,7 @@ impl State {
         self.step == 3
             && !self.needs_quote
             && self.pending.is_none()
-            && self.quote.as_ref().is_some_and(BuildInspection::allowed)
+            && self.quote.as_ref().is_some_and(BuildInspection::acceptable)
             && self.quote_matches_request()
     }
     pub fn quote_matches_request(&self) -> bool {
