@@ -57,6 +57,22 @@ pub fn special_count(
 fn largest_vacant_area(footprint: &[i32; 2]) -> i32 {
     footprint[1]
 }
+#[cfg(test)]
+/// The native observations dump the footprint cache from its first gate
+/// word, 7fd22c: each category's largest area, then the next category's
+/// smallest. Rebuild the [smallest, largest] pairs the cache stores from
+/// 7fd228. Category 0's smallest area precedes the dump; nothing reads it.
+fn gate_footprints(dump: &[u8]) -> [[i32; 2]; 52] {
+    assert_eq!(dump.len(), 52 * 8);
+    std::array::from_fn(|i| {
+        let smallest = if i == 0 {
+            0
+        } else {
+            word(dump, i * 8 - 4) as i32
+        };
+        [smallest, word(dump, i * 8) as i32]
+    })
+}
 pub fn clear_space(
     player: &mut Player,
     footprints: &[[i32; 2]; 52],
@@ -260,12 +276,7 @@ mod tests {
                     .try_into()
                     .unwrap(),
             );
-            let footprints = b[5]
-                .chunks_exact(8)
-                .map(|b| [word(b, 0) as i32, word(b, 4) as i32])
-                .collect::<Vec<_>>()
-                .try_into()
-                .unwrap();
+            let footprints = gate_footprints(b[5]);
             let mut counts = b[6]
                 .chunks_exact(4)
                 .map(|b| word(b, 0))
@@ -633,8 +644,7 @@ mod build_tests {
             let buildings = rows::<916>(b[8]);
             let mut counts = std::array::from_fn(|i| word(b[9], i * 4));
             let mut components = std::array::from_fn(|i| f32::from_bits(word(b[10], i * 4)));
-            let footprints =
-                std::array::from_fn(|i| [word(b[11], i * 8) as i32, word(b[11], i * 8 + 4) as i32]);
+            let footprints = gate_footprints(b[11]);
             let mut identity = 9;
             let mut world = super::super::retained::World {
                 building_parameters: crate::building_parameters::BuildingKinds::from_image(&image)
