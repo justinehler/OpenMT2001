@@ -706,7 +706,9 @@ fn playing_worker_orders_real_commits_before_deadlines_and_resumes_retained_task
             }),
         )
         .unwrap();
-    let error = loop {
+    // Only a modified peer sends an unsupported schema: the authority rejects
+    // it and the client leaves the game rather than failing mid-tick.
+    while !client.host_lost() {
         authority
             .pump(
                 &host,
@@ -718,21 +720,20 @@ fn playing_worker_orders_real_commits_before_deadlines_and_resumes_retained_task
                 &mut lt,
             )
             .unwrap();
-        if let Err(error) = replica.pump(
-            &client,
-            125,
-            &mut right,
-            &mut [[0; 0x17c]; 52],
-            crate::network::commands::Targets::default(),
-            &mut rp,
-            &mut rt,
-        ) {
-            break error;
-        }
+        replica
+            .pump(
+                &client,
+                125,
+                &mut right,
+                &mut [[0; 0x17c]; 52],
+                crate::network::commands::Targets::default(),
+                &mut rp,
+                &mut rt,
+            )
+            .unwrap();
         assert!(Instant::now() < deadline);
         thread::sleep(Duration::from_millis(5));
-    };
-    assert!(error.contains("unsupported family/schema"));
+    }
     assert_eq!(left.snapshot().unwrap().len(), 3);
     // Bare legacy commits have no global command order and are not an escape
     // hatch into the qualified command schema.

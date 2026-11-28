@@ -489,6 +489,7 @@ fn gameplay_wire_schemas_round_trip_and_are_bounded() {
             serial: 27,
             unsupported: true,
         },
+        Message::CommandDropped(Request::transfer(28, transfer())),
     ];
     for message in messages {
         let frame = Frame {

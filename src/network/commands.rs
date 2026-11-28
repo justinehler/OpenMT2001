@@ -14,7 +14,7 @@
 //! | 13 business sale | +0 business u32, +4 zero-based player u8, +5 padding[3] (8 bytes) | supported; business owner authorizes |
 //! | 15 takeover | +0 building u32 (4 bytes) | supported; category landlord authorizes as buyer |
 //! | 16 property transfer | amount i32, category i16, new owner u8 | supported |
-//! | 16/19/1d/1e/1f/20 auction | native descriptor plus announcement delay | supported; host control, participant-owned actions, a human owner's kind-1d offer acceptance for its own row, and a landlord's kind-19 building-rights request for its own category |
+//! | 16/19/1d/1e/1f/20 auction | native descriptor plus announcement delay | supported; host control, participant-owned actions, a human owner's kind-1d offer acceptance for its own row, and a landlord's kind-19 building-rights request from its own row |
 //! | 27..2a auction notifications | addressed 48-byte inbox descriptor | supported; authority only |
 //! | 18 terms | +0 business u32, +4 stock i16[6], +16 prices f32[6], +40 rent f32 (44 bytes) | supported; business owner authorizes |
 //! | 1a event card | +0 card u32, +4 zero-based player u32, +8 target i32 (12 bytes) | supported; local human or authority-owned AI |
@@ -516,6 +516,17 @@ impl<'a> Targets<'a> {
         }
         Ok(business[0xa])
     }
+    /// An authorized request whose target no longer matches it: the business
+    /// changed hands or closed, the building was removed or rebuilt, the
+    /// category's landlord changed. An honest peer meets this when another
+    /// commit lands in the 25-tick window between its request and admission.
+    /// Building rights are the exception: 0x451720 routes kind 25 through its
+    /// default arm and 0x450a30 case 25 starts the wait without testing the
+    /// landlord, so a raced request still applies on every peer, clearing the
+    /// requester's pending +0x6d like any other.
+    fn stale(&self, request: &Request) -> bool {
+        request.kind != 0x19 && self.check(request).is_err()
+    }
     fn check(&self, request: &Request) -> Result<()> {
         match request.kind {
             0x10 => {
@@ -596,6 +607,9 @@ pub struct Adapter {
     departed: [bool; SLOTS],
     /// Departed peers whose players still await their status and removal.
     departures: std::collections::VecDeque<u8>,
+    /// This peer's own requests the authority dropped, whose producers' local
+    /// pending flags still await release (`release_dropped`).
+    dropped: std::collections::VecDeque<Request>,
 }
 impl Adapter {
     pub fn new(
@@ -638,6 +652,7 @@ impl Adapter {
             received_messages: Default::default(),
             departed: [false; SLOTS],
             departures: Default::default(),
+            dropped: Default::default(),
         })
     }
     pub fn deadline(&self) -> u32 {
@@ -757,12 +772,23 @@ impl Adapter {
         owner.validate_connection(self.binding, ingress.connection, !self.host)?;
         match ingress.message {
             Message::CommandRequest(request) if self.host => {
-                targets.check(&request)?;
-                self.commit(ingress.connection.slot(), request, tick)
+                // Row, serial and payload shape first: only a modified or
+                // broken peer fails these, and the caller rejects it.
+                let peer = ingress.connection.slot();
+                self.authorize(peer, &request)?;
+                // 0x451720 has no refusal: it applies and broadcasts. Here a
+                // target that changed in flight drops the request instead,
+                // and only its sender is told.
+                if targets.stale(&request) {
+                    self.requests[usize::from(peer)] = Some(request.serial);
+                    return Ok(Message::CommandDropped(request));
+                }
+                self.commit_authorized(peer, request, tick)
             }
             message @ (Message::CommandCommit(_)
             | Message::CommandDeadline { .. }
-            | Message::CommandRejected { .. })
+            | Message::CommandRejected { .. }
+            | Message::CommandDropped(_))
                 if !self.host =>
             {
                 Ok(message)
@@ -787,6 +813,44 @@ impl Adapter {
     /// Session routes it (0x451720) or applies it (0x450a30).
     pub fn next_player_message(&mut self) -> Option<crate::player_messages::Packet> {
         self.received_messages.pop_front()
+    }
+    fn drop_own(&mut self, request: Request) -> std::result::Result<(), String> {
+        if self.dropped.len() >= 64 {
+            return Err("Dropped command queue is full".into());
+        }
+        self.dropped.push_back(request);
+        Ok(())
+    }
+    /// Release the local pending flag each dropped request's producer set on
+    /// this peer: demolition +0x3c (0x4075e0 clears it), conversion +0x3d
+    /// (0x407520), sale +0x3e (0x407660) and takeover +0x3e (0x451264), all
+    /// on the target building. The original applies every such request, and its apply clears
+    /// the flag; a dropped one leaves the same flag and no world change. A
+    /// building-rights request is never dropped (`Targets::stale`).
+    pub fn release_dropped(&mut self, buildings: &mut [[u8; 0x394]], businesses: &[[u8; 0x220]]) {
+        while let Some(request) = self.dropped.pop_front() {
+            let target = match request.kind {
+                0x10 => request
+                    .demolition_payload()
+                    .map(|c| (usize::from(c.building), 0x3c)),
+                0x12 => request
+                    .conversion_payload()
+                    .map(|c| (c.building as usize, 0x3d)),
+                0x13 => request.business_sale_payload().and_then(|c| {
+                    let row = businesses.get(c.business as usize).ok_or(Error::Row)?;
+                    Ok((usize::from(u16::from_le_bytes([row[8], row[9]])), 0x3e))
+                }),
+                0x15 => request
+                    .takeover_payload()
+                    .map(|c| (c.building as usize, 0x3e)),
+                _ => continue,
+            };
+            if let Ok((building, flag)) = target
+                && let Some(row) = buildings.get_mut(building)
+            {
+                row[flag] = 0;
+            }
+        }
     }
     /// Carry one network-routed player message. A client sends every message
     /// to the authority (0x450490 client arm); the authority forwards a message
@@ -1161,7 +1225,11 @@ impl Adapter {
         while let Some((request, completion)) = self.pending_local.pop_front() {
             self.authorize_local(&request, completion)
                 .map_err(|e| e.to_string())?;
-            targets.check(&request).map_err(|e| e.to_string())?;
+            // Commits applied since submission may have moved its target.
+            if targets.stale(&request) {
+                self.drop_own(request)?;
+                continue;
+            }
             // A deferred construction was admitted (and reserved) when it was
             // submitted; only its commit waited for this tick.
             let message = self
@@ -1216,6 +1284,16 @@ impl Adapter {
                 Err(error) => return Err(error.to_string()),
             };
             match message {
+                Message::CommandDropped(request) if self.is_host() => {
+                    if let Some((target, _)) = rejection {
+                        worker.send_gameplay(
+                            self.binding,
+                            Some(target),
+                            Message::CommandDropped(request),
+                        )?;
+                    }
+                }
+                Message::CommandDropped(request) => self.drop_own(request)?,
                 Message::CommandCommit(commit) => {
                     self.enqueue_received(&commit, queue, categories, tick)?;
                     if self.is_host() {
@@ -1234,18 +1312,23 @@ impl Adapter {
                     }
                     self.received_messages.push_back(packet);
                 }
+                // Only a modified or broken peer is rejected. It leaves the
+                // game: the authority removes its players when the connection
+                // ends, and this city returns to the menu.
                 Message::CommandRejected {
                     serial,
                     unsupported,
                 } => {
-                    return Err(format!(
-                        "Remote command {serial} rejected: {}",
+                    eprintln!(
+                        "[multiplayer] The host rejected command {serial} ({}); leaving the game.",
                         if unsupported {
                             "unsupported family/schema"
                         } else {
                             "owner or sequence"
                         }
-                    ));
+                    );
+                    worker.leave();
+                    return Ok(());
                 }
                 _ => return Err(Error::Unsupported.to_string()),
             }

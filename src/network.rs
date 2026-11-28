@@ -210,6 +210,7 @@ impl State {
             | Message::CommandCommit(_)
             | Message::CommandDeadline { .. }
             | Message::CommandRejected { .. }
+            | Message::CommandDropped(_)
             | Message::PlayerMessage(_)
             | Message::Barrier { .. }
             | Message::StateSample(_) => self.binding(binding.ok_or(Error::World)?)?,
@@ -506,10 +507,18 @@ pub enum Message {
         after: u64,
         tick: u32,
     },
+    /// The authority refused a request no honest peer produces (a row it
+    /// does not own, a malformed payload, a serial out of order). The client
+    /// leaves the game.
     CommandRejected {
         serial: u64,
         unsupported: bool,
     },
+    /// The authority dropped the requester's own request because its target
+    /// changed while it was in flight (an ownership or building change in the
+    /// 25-tick window). Nothing is applied on any peer; only the requester
+    /// hears of it, to release the pending flag its producer set.
+    CommandDropped(commands::Request),
     /// One 48-byte player inbox descriptor (size leaf 0x48a350). A client sends
     /// it to the authority (0x450490); the authority forwards it only to the
     /// recipient's peer (0x4e2590). It is not a timed world command.

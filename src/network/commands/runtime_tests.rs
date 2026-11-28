@@ -1612,19 +1612,27 @@ fn business_family_applies_once_at_125(kind: u8) {
         stale.serial = 3;
     }
     let stale = ingress(&owner, binding, peer, Message::CommandRequest(stale), 5).unwrap();
-    assert!(
-        host.receive(
-            &owner,
-            stale,
-            126,
-            Targets {
-                buildings: &left.world.city.buildings,
-                businesses: &left.world.city.ledgers.businesses,
-                category_owners: left.world.city.categories.map(|row| row[5])
-            }
-        )
-        .is_err()
+    let repeated = host.receive(
+        &owner,
+        stale,
+        126,
+        Targets {
+            buildings: &left.world.city.buildings,
+            businesses: &left.world.city.ledgers.businesses,
+            category_owners: left.world.city.categories.map(|row| row[5]),
+        },
     );
+    // A replayed serial is a protocol error. The same action under a fresh
+    // serial targets a building or business the first one already changed:
+    // the authority drops it for its sender without committing anything.
+    if kind == 0x18 {
+        assert_eq!(repeated, Err(Error::Sequence));
+    } else {
+        assert!(
+            matches!(&repeated, Ok(Message::CommandDropped(r)) if r.serial == 3),
+            "{repeated:?}"
+        );
+    }
     assert_eq!(host.next_commit, 3);
     assert_eq!(left.world.buildings, right.world.buildings);
     assert_eq!(

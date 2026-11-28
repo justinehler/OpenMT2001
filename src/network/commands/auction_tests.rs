@@ -65,6 +65,10 @@ impl TestSession {
                 &mut self.tasks,
             )
             .unwrap();
+        adapter.release_dropped(
+            &mut self.world.city.buildings,
+            &self.world.city.ledgers.businesses,
+        );
         self.controls.deadline = adapter.deadline();
         self.controls.network_override = adapter.is_host();
         if acknowledge {
