@@ -1,0 +1,8 @@
+# Host human requests city auctions for two unowned blocks (Daily Profit,
+# empty.lua), then builds on one. Run with daily-profit-client.txt or alone:
+#   tools/mp-soak GAME --days 1 --host-actions tools/mp-soak-actions/auction-request-host.txt \
+#     -- --fixtures --dialogs last --auctions pass
+200   buy 1
+200   buy 6
+200   buy 3               # refused: the panel shows no offer action
+5000  build 1 0

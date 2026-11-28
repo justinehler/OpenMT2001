@@ -1,0 +1,16 @@
+# Client human, Daily Profit (net0) on empty.lua; see daily-profit-host.txt.
+150   chat hello from the client
+2200  build 11 0
+2200  build 13 42
+2200  build 13 0
+6200  price 11 0 -2
+6200  stock 11 0 +2
+6200  rent 13 -1
+9500  card
+12000 build 11 0 2x2 q1   # paired with the host's 12000 build
+13000 convert 13 1        # refused: the panel offers no conversion here
+15100 sell 11             # off the hour tick: the click sets building pending bytes before the commit
+18000 demolish 13
+21000 card
+24000 build 11 0          # paired with the host's 24000 build
+25000 chat bye from the client

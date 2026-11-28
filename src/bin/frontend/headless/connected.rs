@@ -493,6 +493,7 @@ pub fn advance(
         out,
     )?;
     let mut samples = Samples::default();
+    let mut script = options.actions.clone().map(super::actions::Runner::new);
     let mut last_tick = start;
     let mut last_hour = session.world.clock.hour();
     let mut moved = Instant::now();
@@ -522,6 +523,19 @@ pub fn advance(
             }
             Some(end) => break end,
             None => (),
+        }
+        // The local human's scripted clicks, between frames as the session
+        // worker takes the interface's requests.
+        if let Some(script) = &mut script {
+            let tick = session.world.clock.timing[0];
+            let played = script.run_due(
+                tick,
+                |action| super::connected_actions::apply(host, session, assets, action),
+                |text| line(out, text),
+            );
+            if let Err(error) = played {
+                break End::Failure(error);
+            }
         }
         if !peer.host && session.connected_host_lost_at_ceiling() {
             break End::Failure("the host left before the end".into());
@@ -564,6 +578,9 @@ pub fn advance(
         },
         end => end,
     };
+    if let Some(script) = &script {
+        line(out, &script.summary_line())?;
+    }
     super::end_line(out, &end, session.world.clock.timing[0] - start)?;
     Ok(end)
 }
@@ -1181,6 +1198,7 @@ mod tests {
             shared_dir: None,
             pace_ms: 0,
             quit_at: None,
+            actions: None,
         };
         let host = options(Start::Host {
             port,

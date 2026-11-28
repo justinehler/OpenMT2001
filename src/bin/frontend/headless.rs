@@ -25,6 +25,12 @@ mod connected;
 #[cfg(not(feature = "native"))]
 #[path = "headless/connected_unavailable.rs"]
 mod connected;
+// `--actions FILE`: the script format; connected_actions.rs plays it.
+#[path = "headless/actions.rs"]
+mod actions;
+#[cfg(feature = "native")]
+#[path = "headless/connected_actions.rs"]
+mod connected_actions;
 
 const USAGE: &str = "\
 usage: game headless (--scenario TOKEN | --save FILE) [options]
@@ -53,6 +59,12 @@ connected options (--host only):
                         drift further apart skip comparisons
   --quit-at TICK        (any connected peer) quit through Options > Quit > Yes
                         once Total reaches TICK; it ends with quit
+  --actions FILE        (any connected peer) timed actions for this peer's
+                        human, one `TICK ACTION ARGS...` per line: buy,
+                        offer, build, price, stock, rent, sell, convert,
+                        demolish, card, chat (see headless/actions.rs). Each
+                        goes through the windowed game's entry point for the
+                        same clicks; a refused action prints a refusal line
 `game headless --compare HOST_LOG CLIENT_LOG...` checks connected outputs
 hour by hour (tools/mp-soak runs a whole soak).
 A connected peer prints one line per game hour with a digest of each shared
@@ -169,6 +181,8 @@ pub struct Options {
     /// Connected runs: quit through Options > Quit > Yes once Total reaches
     /// this tick.
     pub quit_at: Option<u32>,
+    /// Connected runs: timed actions for the local human (`--actions`).
+    pub actions: Option<actions::Script>,
 }
 
 impl Paths {
@@ -266,6 +280,7 @@ impl Options {
             shared_dir: None,
             pace_ms: 0,
             quit_at: None,
+            actions: None,
         };
         while let Some(arg) = args.next() {
             let mut value = || args.next().ok_or(format!("{arg} requires a value"));
@@ -326,6 +341,15 @@ impl Options {
                 "--shared-dir" => options.shared_dir = Some(PathBuf::from(value()?)),
                 "--pace-ms" => options.pace_ms = number(&value()?)?,
                 "--quit-at" => options.quit_at = Some(number(&value()?)?),
+                "--actions" => {
+                    let path = PathBuf::from(value()?);
+                    let text = std::fs::read_to_string(&path)
+                        .map_err(|e| format!("--actions {}: {e}", path.display()))?;
+                    options.actions = Some(
+                        actions::Script::parse(&text)
+                            .map_err(|e| format!("--actions {}: {e}", path.display()))?,
+                    );
+                }
                 "--target" => target = Some(number(&value()?)?),
                 "--frame-ms" => {
                     options.frame_ms = i32::try_from(number(&value()?)?)
@@ -425,10 +449,15 @@ impl Options {
         } else {
             250
         });
-        if (options.shared_dir.is_some() || options.pace_ms != 0 || options.quit_at.is_some())
+        if (options.shared_dir.is_some()
+            || options.pace_ms != 0
+            || options.quit_at.is_some()
+            || options.actions.is_some())
             && !connected
         {
-            return Err("--shared-dir, --pace-ms and --quit-at need --host or --join".into());
+            return Err(
+                "--shared-dir, --pace-ms, --quit-at and --actions need --host or --join".into(),
+            );
         }
         if connected {
             if seeded {
@@ -1502,6 +1531,7 @@ mod tests {
             shared_dir: None,
             pace_ms: 0,
             quit_at: None,
+            actions: None,
         }
     }
 
