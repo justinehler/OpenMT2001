@@ -53,7 +53,7 @@ fn portrait_layout_width_anchor_and_wrap_use_shared_geometry() {
         text_rows(&tab, &[longer], layout.body, 4).unwrap(),
         [vec![b'A' - 32; 32], vec![b'A' - 32]]
     );
-    let quads = text_quads(&tab, &[text], layout.body, false, 4, 4, [0., -100.]).unwrap();
+    let quads = text_quads(&tab, &[text], layout.body, false, 4, 4, 0, [0., -100.]).unwrap();
     assert_eq!(quads.len(), 33);
     assert_eq!(quads[0].positions[0][0], 309.5);
     assert_eq!(quads[32].positions[0][0], 533.5);
@@ -133,7 +133,17 @@ fn original_portrait_layout_and_tutorial_one_three_lines() {
         .map(|r| String::from_utf8(r.iter().map(|b| b + 32).collect()).unwrap())
         .collect();
     assert_eq!(decoded, expected);
-    let quads = text_quads(&assets.tabs[0], &[text], assets.body, false, 4, 0, [0.; 2]).unwrap();
+    let quads = text_quads(
+        &assets.tabs[0],
+        &[text],
+        assets.body,
+        false,
+        4,
+        0,
+        BODY_LINE_GAP,
+        [0.; 2],
+    )
+    .unwrap();
     // Compare the same glyph: different glyphs have different baselines/heights.
     let mut start = 0;
     let a_y: Vec<_> = rows
@@ -144,8 +154,10 @@ fn original_portrait_layout_and_tutorial_one_three_lines() {
             quads[a].positions[0][1]
         })
         .collect();
-    assert_eq!(a_y[1] - a_y[0], 8.);
-    assert_eq!(a_y[2] - a_y[0], 16.);
+    // font0 W height 8 plus 429b50's body line gap 2: rows 10 units apart,
+    // 16 px at 1024x768 as in the original's Tutorial 1 capture.
+    assert_eq!(a_y[1] - a_y[0], 10.);
+    assert_eq!(a_y[2] - a_y[0], 20.);
     let mut state = State::default();
     state.submit(Request {
         script: None,
@@ -380,12 +392,12 @@ fn portrait_free_title_and_message_rows_centre_without_a_vertical_margin() {
         ((3. * f64::from(main[3]) + f64::from(main[1])) * 0.25 + 2.) as f32,
     ];
     let row = std::slice::from_ref(&assets.strings[0x65f]);
-    let centred = text_quads(tab, row, body_bounds, true, 4, 0, offset).unwrap();
-    let dropped = text_quads(tab, row, body_bounds, true, 4, 4, offset).unwrap();
+    let centred = text_quads(tab, row, body_bounds, true, 4, 0, BODY_LINE_GAP, offset).unwrap();
+    let dropped = text_quads(tab, row, body_bounds, true, 4, 4, BODY_LINE_GAP, offset).unwrap();
     assert_eq!(body_page.vertices[0][1], centred[0].positions[0][1]);
     assert_eq!(dropped[0].positions[0][1] - centred[0].positions[0][1], 4.);
     let row = std::slice::from_ref(&assets.strings[0x661]);
-    let centred = text_quads(&assets.tabs[1], row, assets.title, true, 4, 0, offset).unwrap();
+    let centred = text_quads(&assets.tabs[1], row, assets.title, true, 4, 0, 0, offset).unwrap();
     assert_eq!(title_page.vertices[0][1], centred[0].positions[0][1]);
 }
 
@@ -420,6 +432,113 @@ fn portrait_prompt_title_and_message_rows_have_no_vertical_margin() {
     assert_eq!(title_page.vertices[0][1], 142. + 11.5);
     // The 4-unit drop the engine used to add would move both blocks down.
     let row = std::slice::from_ref(&assets.strings[1764]);
-    let dropped = text_quads(&assets.tabs[0], row, assets.body, false, 4, 4, [0.; 2]).unwrap();
+    let dropped = text_quads(
+        &assets.tabs[0],
+        row,
+        assets.body,
+        false,
+        4,
+        4,
+        BODY_LINE_GAP,
+        [0.; 2],
+    )
+    .unwrap();
     assert_eq!(dropped[0].positions[0][1] - body_page.vertices[0][1], 4.);
+}
+
+/// Three 30-glyph words separated by spaces: three rows in either body width.
+fn three_row_body() -> Vec<u8> {
+    let word = vec![b'D' - 32; 30];
+    [word.as_slice(), &[0], &word, &[0], &word].concat()
+}
+
+/// First-corner y of each row's first glyph on a body page (six vertices a
+/// glyph, thirty glyphs a row).
+fn row_tops(page: &Surface) -> Vec<f32> {
+    (0..3).map(|row| page.vertices[row * 30 * 6][1]).collect()
+}
+
+#[test]
+fn portrait_prompt_body_rows_are_w_height_plus_the_line_gap_apart() {
+    // 4406a0: pitch = W height (12 here) + the +0x144 gap that 429b50 sets
+    // to 2 on the body; the three-row block centres as 3*12 + 2*2 = 40.
+    let mut assets = synthetic_assets();
+    assets.strings[1764] = three_row_body();
+    let mut state = State::default();
+    state.submit(Request {
+        script: None,
+        dialog: None,
+        title: 1763,
+        body: 1764,
+        dismissal_id: 1,
+        card: None,
+    });
+    let surfaces = assets
+        .message_surfaces(&state, true, [0.; 2], None)
+        .unwrap();
+    let body_page = &surfaces[assets.base.len() + 3];
+    // Body [304, 158, 544, 253]: 158 + trunc((95 - 40) * 0.5) = 185.
+    assert_eq!(row_tops(body_page), [185. + 11.5, 199. + 11.5, 213. + 11.5]);
+}
+
+#[test]
+fn portrait_free_prompt_body_rows_are_w_height_plus_the_line_gap_apart() {
+    // The Quit-style 88c0d4 owner activates through the same 429b50, so its
+    // full-width body carries the same gap of 2.
+    let mut assets = synthetic_assets();
+    assets.strings[1764] = three_row_body();
+    let mut state = State::default();
+    state.submit(Request {
+        script: None,
+        dialog: None,
+        title: 1763,
+        body: 1764,
+        dismissal_id: 1,
+        card: None,
+    });
+    let surfaces = assets.frontend_prompt_surfaces(&state).unwrap();
+    let body_page = surfaces
+        .iter()
+        .find(|page| page.vertices.len() == 90 * 6)
+        .expect("three-row body page");
+    // Body [225, 158, 544, 253] (bottom from 428fd0), centred the same way,
+    // then moved by the owner's (-40, 0) position.
+    let y = crate::desktop_quit::OFFSET[1];
+    assert_eq!(
+        row_tops(body_page),
+        [185. + 11.5 + y, 199. + 11.5 + y, 213. + 11.5 + y]
+    );
+}
+
+#[test]
+fn prompt_title_and_button_labels_keep_no_line_gap() {
+    // 428fd0's gap store (429229) lands past the slot's two text fields, so
+    // only the body has a gap: a two-row title stays one W height per row.
+    let mut tab = vec![0; 4 + 224 * 44];
+    tab[..4].copy_from_slice(&224u32.to_le_bytes());
+    for glyph in tab[4..].as_chunks_mut::<44>().0 {
+        glyph[32..36].copy_from_slice(&8i32.to_le_bytes());
+        glyph[36..40].copy_from_slice(&12i32.to_le_bytes());
+    }
+    let word = vec![b'D' - 32; 30];
+    let text = [word.as_slice(), &[0], &word].concat();
+    let bounds = [304., 158., 544., 253.];
+    let tops = |gap| {
+        let quads = text_quads(
+            &tab,
+            std::slice::from_ref(&text),
+            bounds,
+            false,
+            4,
+            0,
+            gap,
+            [0.; 2],
+        )
+        .unwrap();
+        [quads[0].positions[0][1], quads[30].positions[0][1]]
+    };
+    // Untouched gap: 158 + trunc((95 - 24) * 0.5) = 193, rows 12 apart.
+    assert_eq!(tops(0), [193. + 11.5, 205. + 11.5]);
+    // Body gap: 158 + trunc((95 - 26) * 0.5) = 192, rows 14 apart.
+    assert_eq!(tops(BODY_LINE_GAP), [192. + 11.5, 206. + 11.5]);
 }
