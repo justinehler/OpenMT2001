@@ -211,6 +211,31 @@ impl BuildInspection {
     }
 }
 impl<'data> Session<'data> {
+    /// Native 4b3230 asks 445ca0 for each category's landlord account and
+    /// reads that player's +150 character kind to pick its corner medallion.
+    /// City-owned categories (owner byte zero) have no medallion.
+    pub fn landlord_medallion_characters(&self) -> Result<[Option<u8>; 52], String> {
+        let mut characters = [None; 52];
+        for (character, category) in characters.iter_mut().zip(&self.world.categories) {
+            let owner = usize::from(category[5]);
+            if owner == 0 {
+                continue;
+            }
+            let player = self
+                .roster
+                .manager
+                .players
+                .get(owner - 1)
+                .ok_or("landlord medallion owner leaves roster")?;
+            let kind = u32::from_le_bytes(player.bytes[0x150..0x154].try_into().unwrap());
+            if kind >= 10 {
+                return Err("landlord medallion character leaves original table".into());
+            }
+            *character = Some(kind as u8);
+        }
+        Ok(characters)
+    }
+
     pub fn planning_exits(&self, category: usize) -> Result<bool, String> {
         let row = self
             .world

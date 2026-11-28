@@ -67,6 +67,8 @@ pub mod event_list;
 pub mod game_options;
 #[path = "../../../src/bin/frontend/gameplay_sound.rs"]
 pub mod gameplay_sound;
+#[path = "../../../src/bin/frontend/landlord_medallions.rs"]
+pub mod landlord_medallions;
 #[path = "../../../src/bin/frontend/locator.rs"]
 pub mod locator;
 #[path = "../../../src/bin/frontend/market_share_panel.rs"]

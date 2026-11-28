@@ -142,6 +142,7 @@ fn inspection(assets: &Assets) -> Inspection {
         locator: None,
         locator_blocked: Default::default(),
         scene: assets.scene.clone(),
+        landlord_medallion_draws: 0..0,
         detail_visibility: Default::default(),
         prepared: Default::default(),
         markers: Default::default(),

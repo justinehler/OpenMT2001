@@ -2042,6 +2042,26 @@ impl SceneInputs {
                 updated_city_draws.extend(range);
             }
         }
+        // Normal city pass 4b3870 calls 4b3230 every frame right after the
+        // city hardware surfaces, so the medallions follow the current
+        // landlords: auctions, buy-outs and blocks returned to the city.
+        if cache.landlord_medallions.is_none() {
+            cache.landlord_medallions = Some(crate::landlord_medallions::Assets::load(
+                &image,
+                &index,
+                &self.archive,
+            )?);
+        }
+        let board = self.styled_board(&image)?;
+        let medallions_start = scene.draws.len();
+        scene.draws.extend(
+            cache
+                .landlord_medallions
+                .as_ref()
+                .ok_or("landlord medallion assets missing")?
+                .draws(&board.blocks, &session.landlord_medallion_characters()?)?,
+        );
+        let landlord_medallion_draws = medallions_start..scene.draws.len();
         let scaffold_elapsed = scaffold_started.elapsed();
         let city_elapsed = started.elapsed();
         if cache.trees.is_none() {
@@ -2151,7 +2171,6 @@ impl SceneInputs {
                 session.world.settings.selected_income().daily_freight,
             )?;
         }
-        let board = self.styled_board(&image)?;
         let runtime_locator = (session.saved_logic_mode.is_none())
             .then(|| crate::locator::RuntimeInputs::from_world(&session.world));
         let consumer_polls = Some(crate::consumer_polls::Poll::from_runtime(&session.world)?);
@@ -2207,6 +2226,7 @@ impl SceneInputs {
             restored_presentation: Vec::new(),
             reuse_city,
             updated_city_draws,
+            landlord_medallion_draws,
             auction_requests: None,
             auction_audio_requests: None,
             transport_audio_requests: None,
@@ -2299,6 +2319,7 @@ impl SceneInputs {
             restored_presentation: Vec::new(),
             reuse_city: false,
             updated_city_draws: Vec::new(),
+            landlord_medallion_draws: 0..0,
             auction_requests: None,
             auction_audio_requests: None,
             transport_audio_requests: None,
