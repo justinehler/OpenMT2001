@@ -19,8 +19,8 @@
 //! | 18 terms | +0 business u32, +4 stock i16[6], +16 prices f32[6], +40 rent f32 (44 bytes) | supported; business owner authorizes |
 //! | 1a event card | +0 card u32, +4 zero-based player u32, +8 target i32 (12 bytes) | supported; local human or authority-owned AI |
 //! | player messages | player_messages::Packet (48 bytes), recipient/sender/kind/args | supported; client sends to the authority, which routes it and forwards only to the recipient's peer |
-//! | 09 player status | +0 player u32, +4 status u32 (8 bytes) | authority only, status 3 for a departed player (0x450670, 0x489500) |
-//! | 0a player removal | +0 player u32 (4 bytes) | authority only, after a departure status (0x450670, 0x48cc50) |
+//! | 09 player status | +0 player u32, +4 status u32 (8 bytes) | authority only: bankrupt 0, weakest link 1, objective winner 2, departed 3, last survivor 4 (0x4895b0, 0x4899e0, 0x489df0, 0x450670, 0x4896e0; 0x489500) |
+//! | 0a player removal | +0 player u32 (4 bytes) | authority only, after a status (0x4895b0, 0x4899e0, 0x489df0, 0x450670; 0x48cc50) |
 //! | category-ready/other outcome | internal runtime events | unsupported |
 //! | other native IDs / shapes | no qualified decoder | unsupported |
 //!
@@ -44,6 +44,10 @@ pub struct Request {
 }
 /// Status 3 of kind 9: the player's connection ended (0x450670).
 pub const DEPARTED: u32 = 3;
+/// The statuses the authority sends: bankrupt 0 (0x4895b0), weakest link 1
+/// (0x4899e0), objective winner 2 (0x489df0), departed 3 (0x450670) and last
+/// survivor 4 (0x4896e0). The presenter 0x48b560 shows each one.
+pub const STATUSES: std::ops::RangeInclusive<u32> = 0..=4;
 impl Request {
     /// Kind 9 status `(player, status)` (0x489500, 28 native bytes).
     pub fn player_status(serial: u64, player: u8, status: u32) -> Self {
@@ -62,7 +66,10 @@ impl Request {
         }
         let player = crate::player_manager::word(&self.payload, 0);
         let status = crate::player_manager::word(&self.payload, 4);
-        if player >= SLOTS as u32 || u32::from(self.owner) != player + 1 || status != DEPARTED {
+        if player >= SLOTS as u32
+            || u32::from(self.owner) != player + 1
+            || !STATUSES.contains(&status)
+        {
             return Err(Error::Row);
         }
         Ok((player as usize, status))
@@ -612,6 +619,10 @@ impl Adapter {
     pub fn is_host(&self) -> bool {
         self.host
     }
+    /// The authority has seen the connection of this player's peer end.
+    pub fn connection_ended(&self, player: usize) -> bool {
+        matches!(self.owners.get(player), Some(Some(peer)) if self.departed[usize::from(*peer)])
+    }
     /// Original periodic dispatch skips kind1 AI when networked. Only the
     /// authority runs those controllers; outgoing commands still use the real
     /// network routing flags, independently of this controller-only gate.
@@ -909,6 +920,25 @@ impl Adapter {
             crate::live_commands::Command::Auction { descriptor } => {
                 return self.submit_auction(worker, descriptor, 0, queue, categories, tick);
             }
+            // 0x450490 from the authority's objective (0x489df0, 0x4896e0),
+            // cash status (0x4895b0) and market share (0x4899e0) evaluators:
+            // committed at Total+25 and applied on every peer at that tick.
+            // A client never evaluates objectives, so it never gets here.
+            crate::live_commands::Command::OutcomeNotice { player, reason } => {
+                let player = u8::try_from(player)
+                    .map_err(|_| format!("Status {reason} names no player ({player})"))?;
+                let serial = self.next_serial().map_err(|e| e.to_string())?;
+                let request = Request::player_status(serial, player, reason);
+                return self
+                    .submit_request(worker, request, true, queue, categories, targets, tick);
+            }
+            crate::live_commands::Command::Eliminate { slot } => {
+                let player = u8::try_from(slot).map_err(|_| "Removal names no player")?;
+                let serial = self.next_serial().map_err(|e| e.to_string())?;
+                let request = Request::player_removal(serial, player);
+                return self
+                    .submit_request(worker, request, true, queue, categories, targets, tick);
+            }
             crate::live_commands::Command::Build(command) => self.next_construction(&command),
             crate::live_commands::Command::Demolish(command) => {
                 let owner = targets
@@ -1024,7 +1054,9 @@ impl Adapter {
         if !completion {
             return self.authorize(self.local_peer, request);
         }
-        if !self.host || request.kind != 0x11 {
+        // Authority-minted commands: business completions from the pending
+        // world, and the status and removal its evaluators send.
+        if !self.host || !matches!(request.kind, 0x09 | 0x0a | 0x11) {
             return Err(Error::Peer);
         }
         request.validate()?;

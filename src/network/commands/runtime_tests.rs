@@ -74,6 +74,8 @@ struct TestSession {
     postings: Vec<economy::AccountPosting>,
     applied: Vec<u8>,
     deck: crate::event_cards::Deck,
+    /// Removals of the current player that ended the network (0x4e1db0).
+    network_ended: u32,
 }
 impl TestSession {
     fn new(image: &crate::pe::PeImage<'_>, board: &crate::board::Board) -> Self {
@@ -189,6 +191,7 @@ impl TestSession {
             postings: vec![],
             applied: vec![],
             deck: crate::event_cards::Deck::new([17, 214013, 2531011]),
+            network_ended: 0,
         }
     }
     fn tick(&mut self, image: &crate::pe::PeImage<'_>, board: &crate::board::Board) {
@@ -316,6 +319,13 @@ impl TestSession {
                             |event| {
                                 if let live_commands::Event::AccountPosted(posting) = event {
                                     self.postings.push(posting);
+                                }
+                                if event
+                                    == live_commands::Event::Elimination(
+                                        crate::player_elimination::Call::NetworkFinalize,
+                                    )
+                                {
+                                    self.network_ended += 1;
                                 }
                                 Ok(())
                             },
@@ -1798,6 +1808,8 @@ mod player_message_tests;
 
 #[path = "offer_tests.rs"]
 mod offer_tests;
+#[path = "outcome_tests.rs"]
+mod outcome_tests;
 #[path = "peer_loss_tests.rs"]
 mod peer_loss_tests;
 

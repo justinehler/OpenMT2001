@@ -2513,22 +2513,30 @@ pub fn queue_outcome(
     messages: &mut crate::player_messages::Context,
     event: impl FnMut(Event) -> Result<(), String>,
 ) -> Result<(), String> {
+    send_outcome(call, manager, messages, event, |command| {
+        queue.submit(command, tick, true, |_| {
+            Err("outcome delay wrapped into immediate dispatch".into())
+        })
+    })
+}
+/// Produce one evaluator outcome. Status (kind 9) and removal (kind 10) go
+/// to `send`, the 0x450490 delayed send: the local queue in a single-player
+/// game, the authority's Total+25 commit in a connected one. The removal
+/// notice (message 45) is a player message.
+pub fn send_outcome(
+    call: crate::objective_tick::Event,
+    manager: &mut crate::player_manager::Manager,
+    messages: &mut crate::player_messages::Context,
+    event: impl FnMut(Event) -> Result<(), String>,
+    mut send: impl FnMut(Command) -> Result<(), String>,
+) -> Result<(), String> {
     use crate::objective_tick::Event as Outcome;
     match call {
-        Outcome::Outcome { winner, reason } => queue.submit(
-            Command::OutcomeNotice {
-                player: winner,
-                reason,
-            },
-            tick,
-            true,
-            |_| Err("outcome delay wrapped into immediate dispatch".into()),
-        ),
-        Outcome::RemovePlayer(slot) => {
-            queue.submit(Command::Eliminate { slot }, tick, true, |_| {
-                Err("elimination delay wrapped into immediate dispatch".into())
-            })
-        }
+        Outcome::Outcome { winner, reason } => send(Command::OutcomeNotice {
+            player: winner,
+            reason,
+        }),
+        Outcome::RemovePlayer(slot) => send(Command::Eliminate { slot }),
         Outcome::RemovalCommand(slot) => player_message(
             [slot as i32, -1, 0x2d, 0, 0, 0, 0, -999],
             manager,
@@ -2564,6 +2572,20 @@ pub fn queue_cash_status(
     messages: &mut crate::player_messages::Context,
     event: impl FnMut(Event) -> Result<(), String>,
 ) -> Result<(), String> {
+    send_cash_status(call, manager, messages, event, |command| {
+        queue.submit(command, tick, true, |_| {
+            Err("outcome delay wrapped into immediate dispatch".into())
+        })
+    })
+}
+/// `queue_cash_status` with the status and removal handed to `send`.
+pub fn send_cash_status(
+    call: crate::player_manager::CashEvent,
+    manager: &mut crate::player_manager::Manager,
+    messages: &mut crate::player_messages::Context,
+    event: impl FnMut(Event) -> Result<(), String>,
+    send: impl FnMut(Command) -> Result<(), String>,
+) -> Result<(), String> {
     use crate::{objective_tick::Event as Outcome, player_manager::CashEvent};
     let outcome = match call {
         CashEvent::Command(args) => return player_message(args, manager, messages, event),
@@ -2573,5 +2595,5 @@ pub fn queue_cash_status(
         },
         CashEvent::RemovePlayer(slot) => Outcome::RemovePlayer(slot),
     };
-    queue_outcome(outcome, queue, tick, manager, messages, event)
+    send_outcome(outcome, manager, messages, event, send)
 }
