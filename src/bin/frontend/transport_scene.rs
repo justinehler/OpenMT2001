@@ -1,6 +1,9 @@
-//! Train, aircraft and scene-effect submission from the retained 44f0b0 frame.
+//! Train, aircraft and scene-effect submission from the retained 44f0b0 frame,
+//! followed by the harbour crane pass 44e8c0.
 use crate::{object_scene::Model, people_scene::DrawingDistances};
-use openmt2001::{camera, picking::QueryProjection, render_scene::OwnedDraw};
+use openmt2001::{
+    camera, picking::QueryProjection, render_scene::OwnedDraw, traffic::models as transport,
+};
 use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
 struct Policy {
@@ -46,22 +49,51 @@ impl Policy {
             return Err("transport callback lacks producer matrix".into());
         }
         let definition: [u8; 116] = auxiliary[0x44..0xb8].try_into().unwrap();
-        let matrix = std::array::from_fn(|row| {
-            std::array::from_fn(|axis| {
-                let at = 0xbc + row * 12 + axis * 4;
-                f32::from_le_bytes(auxiliary[at..at + 4].try_into().unwrap())
-            })
-        });
-        Ok(self
-            .distances
-            .pose_with_matrix(auxiliary, &definition, view, projection, matrix)?
-            .map(|_| matrix))
+        let matrix = submitted_matrix(auxiliary);
+        let visible = if is_crane_model(reference(auxiliary)) {
+            // The crane meshes lack mesh flag 8, so 4e0b50 skips its early
+            // depth gate for them (checked when the models are built).
+            if auxiliary[0xb8] & 1 == 0 {
+                return Ok(None);
+            }
+            self.distances
+                .visible_with_matrix(&definition, view, projection, matrix)?
+        } else {
+            self.distances
+                .pose_with_matrix(auxiliary, &definition, view, projection, matrix)?
+        };
+        Ok(visible.map(|_| matrix))
     }
+}
+
+fn reference(auxiliary: &[u8; 284]) -> u32 {
+    u32::from_le_bytes(auxiliary[..4].try_into().unwrap())
+}
+
+fn submitted_matrix(auxiliary: &[u8; 284]) -> [[f32; 3]; 4] {
+    std::array::from_fn(|row| {
+        std::array::from_fn(|axis| {
+            let at = 0xbc + row * 12 + axis * 4;
+            f32::from_le_bytes(auxiliary[at..at + 4].try_into().unwrap())
+        })
+    })
+}
+
+/// The models 44e8c0 draws: base, arm, hook, the three cargo models and rope.
+fn is_crane_model(reference: u32) -> bool {
+    matches!(
+        reference,
+        transport::CRANE_BASE
+            | transport::CRANE_ARM
+            | transport::CRANE_HOOK
+            | transport::CRANE_ROPE
+    ) || (transport::CRANE_CARGO..transport::CRANE_CARGO + 0x30).contains(&reference)
 }
 
 pub struct Resources {
     surfaces: Vec<OwnedDraw>,
     models: Arc<BTreeMap<u32, Model>>,
+    rope_sources: Arc<Vec<Vec<usize>>>,
 }
 
 fn submitted_model(reference: u32) -> bool {
@@ -81,7 +113,28 @@ fn submitted_model(reference: u32) -> bool {
             | 0x688b98
             | 0x6896e8
             | 0x687830
-    )
+    ) || is_crane_model(reference)
+}
+
+/// For each rope model part vertex, a rope mesh vertex with the same frame-0
+/// position. 44e8c0 applies the same scaling to every vertex, so vertices that
+/// start equal stay equal, and any matching one gives the live position.
+fn rope_sources(model: &Model, positions: &[[f32; 3]]) -> Result<Vec<Vec<usize>>, String> {
+    model
+        .parts
+        .iter()
+        .map(|part| {
+            part.vertices
+                .iter()
+                .map(|vertex| {
+                    positions
+                        .iter()
+                        .position(|p| (0..3).all(|i| p[i].to_bits() == vertex[i].to_bits()))
+                        .ok_or_else(|| "rope model vertex absent from its mesh".to_string())
+                })
+                .collect()
+        })
+        .collect()
 }
 
 impl Resources {
@@ -126,15 +179,26 @@ impl Resources {
             if !submitted_model(reference) {
                 continue;
             }
+            if is_crane_model(reference) && mesh.flags & 8 != 0 {
+                return Err(format!(
+                    "crane model {reference:08x} uses the unsupported early distance gate"
+                ));
+            }
             models.insert(
                 reference,
                 Model::from_mesh(mesh, &textures, &regions, Some(untextured_page))
                     .map_err(|error| format!("transport model {reference:08x}: {error}"))?,
             );
         }
+        let rope = models
+            .get(&transport::CRANE_ROPE)
+            .ok_or("crane rope model absent from group 10")?;
+        let rope_sources =
+            rope_sources(rope, &catalogue.mesh(transport::CRANE_ROPE)?.positions(0)?)?;
         Ok(Self {
             surfaces,
             models: Arc::new(models),
+            rope_sources: Arc::new(rope_sources),
         })
     }
 }
@@ -142,6 +206,9 @@ impl Resources {
 pub struct Layer {
     auxiliaries: Vec<[u8; 284]>,
     models: Arc<BTreeMap<u32, Model>>,
+    rope_sources: Arc<Vec<Vec<usize>>>,
+    /// The crane rope's live mesh positions after this frame's 44e8c0 rescale.
+    rope_positions: Vec<[f32; 3]>,
     suncolors: openmt2001::lighting::SunColors,
     surfaces: Vec<OwnedDraw>,
     range: Range<usize>,
@@ -154,11 +221,29 @@ impl Layer {
         resources: &Resources,
         auxiliaries: Vec<[u8; 284]>,
     ) -> Result<Self, String> {
+        Self::from_parts(
+            suncols,
+            session.world.clock.hour(),
+            resources,
+            auxiliaries,
+            session.transport.environment.rope.positions.clone(),
+        )
+    }
+
+    fn from_parts(
+        suncols: &[u8],
+        hour: u32,
+        resources: &Resources,
+        auxiliaries: Vec<[u8; 284]>,
+        rope_positions: Vec<[f32; 3]>,
+    ) -> Result<Self, String> {
         let suncolors = openmt2001::lighting::SunColors::parse(suncols)?;
-        suncolors.sample(session.world.clock.hour(), 0)?;
+        suncolors.sample(hour, 0)?;
         Ok(Self {
             auxiliaries,
             models: Arc::clone(&resources.models),
+            rope_sources: Arc::clone(&resources.rope_sources),
+            rope_positions,
             suncolors,
             surfaces: resources.surfaces.clone(),
             range: 0..0,
@@ -215,7 +300,7 @@ impl Layer {
         };
         let color = |value: u32| [16, 8, 0].map(|shift| ((value >> shift) & 255) as f32 / 255.);
         for auxiliary in &self.auxiliaries {
-            let reference = u32::from_le_bytes(auxiliary[..4].try_into().unwrap());
+            let reference = reference(auxiliary);
             let model = self
                 .models
                 .get(&reference)
@@ -225,6 +310,33 @@ impl Layer {
             };
             let transform = crate::people_scene::transform_from_matrix(matrix);
             let sun = crate::people_scene::sunlight(matrix, light.direction);
+            if is_crane_model(reference) {
+                // 4b7b40 turns the specular switch back off before 44e8c0, so
+                // the crane takes plain diffuse shading.
+                let rope = reference == transport::CRANE_ROPE;
+                for (index, part) in model.parts.iter().enumerate() {
+                    let draw = &mut draws[part.page];
+                    for (corner, (vertex, &normal)) in
+                        part.vertices.iter().zip(&part.normals).enumerate()
+                    {
+                        let mut vertex = *vertex;
+                        if rope {
+                            let source = self.rope_sources[index][corner];
+                            vertex[1] = self
+                                .rope_positions
+                                .get(source)
+                                .ok_or("crane rope state lacks a model vertex")?[1];
+                        }
+                        let position = transform.position([vertex[0], vertex[1], vertex[2]]);
+                        vertex[..3].copy_from_slice(&position);
+                        let shades = palette.shade_static(normal, sun)?;
+                        vertex[3..6].copy_from_slice(&color(shades[0]));
+                        draw.vertices.push(vertex);
+                        draw.specular.as_mut().unwrap().push(color(shades[1]));
+                    }
+                }
+                continue;
+            }
             // 0x4b3870 turns the specular switch (009701e0) on before the
             // 44f0b0 transport pass, so 004f2390 gives every train, aircraft
             // and boat a half-vector highlight. Its eye direction starts at
@@ -390,6 +502,46 @@ mod tests {
     }
 
     #[test]
+    fn crane_parts_skip_the_early_depth_gate() {
+        // The crane base's origin is the city origin; with the camera past it,
+        // that origin is behind the eye while the crane itself is in view.
+        let sample = sample();
+        let policy = Policy::new();
+        let view = camera::scene_view_with_up(sample.eye, sample.target, sample.up);
+        let projection = policy.projection(sample).unwrap().unwrap();
+        let shifted = |reference| {
+            let mut auxiliary = descriptor(reference, [0., 6000., -10.]);
+            for corner in 0..9 {
+                let at = 0x44 + corner * 12 + 8;
+                let z = f32::from_le_bytes(auxiliary[at..at + 4].try_into().unwrap());
+                let z = if corner == 8 { 1010. } else { z + 1010. };
+                auxiliary[at..at + 4].copy_from_slice(&f32::to_le_bytes(z));
+            }
+            auxiliary
+        };
+        for reference in [
+            transport::CRANE_BASE,
+            transport::CRANE_ARM,
+            transport::CRANE_HOOK,
+            transport::CRANE_CARGO + 0x20,
+            transport::CRANE_ROPE,
+        ] {
+            assert!(submitted_model(reference));
+            let matrix = policy.pose(&shifted(reference), view, &projection).unwrap();
+            assert_eq!(matrix.unwrap()[3], [0., 6000., -10.]);
+        }
+        // Aircraft keep the gate on their matrix translation.
+        assert!(
+            policy
+                .pose(&shifted(0x6887e0), view, &projection)
+                .unwrap()
+                .is_none()
+        );
+        // Locators are never drawn.
+        assert!(!submitted_model(transport::CRANE_HOOK_LOCATOR));
+    }
+
+    #[test]
     #[ignore = "requires original v1.4 executable and archive"]
     fn loads_original_group10_transport_materials() {
         let read = |name| std::fs::read(openmt2001::fixtures::path(name)).unwrap();
@@ -435,7 +587,20 @@ mod tests {
         }
         assert!(source_groups.is_subset(&[0, 4, 6, 9, 10].into()));
         let resources = Resources::new(&catalogue, &image, &index, &archive).unwrap();
-        assert_eq!(resources.models.len(), 14);
+        // 44f0b0's 14 transport models and 44e8c0's seven crane models.
+        assert_eq!(resources.models.len(), 21);
+        let rope = &resources.models[&transport::CRANE_ROPE];
+        assert_eq!(
+            resources
+                .rope_sources
+                .iter()
+                .map(Vec::len)
+                .collect::<Vec<_>>(),
+            rope.parts
+                .iter()
+                .map(|part| part.vertices.len())
+                .collect::<Vec<_>>()
+        );
         assert!(!resources.surfaces.is_empty());
         // Derive ship coverage from the actual scheduler table, independently
         // of the renderer admission list. Its fourth entry is the crash model.
@@ -457,6 +622,115 @@ mod tests {
                     .iter()
                     .any(|part| !part.vertices.is_empty())
             );
+        }
+    }
+
+    /// Harbour crane capture in the original city: base only, mid-sequence
+    /// with each cargo, and the hook lowered near the end of the sequence.
+    #[test]
+    #[cfg(feature = "capture")]
+    #[ignore = "requires original city assets and GPU capture path"]
+    fn captures_harbour_crane_in_original_city() {
+        use openmt2001::render_scene::{self, OriginalAssets, Request, Source};
+        let read = |key| std::fs::read(openmt2001::fixtures::path(key)).unwrap();
+        let exe = read("OPENMT2001_EXE");
+        let directory = read("OPENMT2001_ARCHIVE_DIR");
+        let archive = read("OPENMT2001_ARCHIVE_BIN");
+        let index =
+            openmt2001::archive::ArchiveIndex::parse(&directory, archive.len() as u64).unwrap();
+        let image = openmt2001::pe::PeImage::parse(&exe).unwrap();
+        let build_file = read("BUILD_FILE");
+        let map = read("MAP");
+        let suncols = read("SUNCOLS");
+        let models = transport::Models::from_original(&image, &index, &archive).unwrap();
+        let resources = Resources::new(&models, &image, &index, &archive).unwrap();
+        // Look at the hook from the harbour side at each sequence tick.
+        let camera = |tick| {
+            let hook = models
+                .locator_matrix(transport::CRANE_HOOK_LOCATOR, tick)
+                .unwrap();
+            openmt2001::flyby::CameraSample {
+                eye: [hook[9] + 55., hook[10] + 15., hook[11] + 55.],
+                target: [hook[9], hook[10] - 10., hook[11]],
+                up: [0., 1., 0.],
+                vertical_fov: 45.,
+            }
+        };
+        let city = render_scene::assemble(Request {
+            build_file: &build_file,
+            source: Source::Map(std::str::from_utf8(&map).unwrap()),
+            original: Some(OriginalAssets {
+                executable: &exe,
+                directory: &directory,
+                archive: &archive,
+            }),
+            suncols: Some(&suncols),
+            phase: Some(12),
+            camera: Some(camera(1)),
+            width: 1280,
+            height: 960,
+            animated: true,
+        })
+        .unwrap();
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        if cfg!(windows) {
+            descriptor.backends = wgpu::Backends::DX12;
+        }
+        let renderer = pollster::block_on(openmt2001::render::Renderer::new(descriptor)).unwrap();
+        let out = openmt2001::fixtures::scratch("harbour-crane");
+        let mut transport = openmt2001::traffic::scene::Scene::fresh(&image, [0; 3]).unwrap();
+        for (name, tick, active, cargo) in [
+            ("base-only", 1, 0, 0),
+            ("mid-sequence-crate", 800, 1, 0),
+            ("mid-sequence-elephant", 800, 1, 1),
+            ("mid-sequence-shark", 800, 1, 2),
+            ("late-sequence-crate", 1400, 1, 0),
+        ] {
+            transport.hourly.model_choice = 1;
+            transport.hourly.variant = cargo;
+            transport.environment.sequence_tick = tick;
+            transport.environment.sequence_active = active;
+            let mut auxiliaries = Vec::new();
+            transport
+                .crane_frame(&models, [0; 284], |auxiliary| {
+                    auxiliaries.push(*auxiliary);
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(auxiliaries.len(), 4 + usize::from(active));
+            let mut layer = Layer::from_parts(
+                &suncols,
+                12,
+                &resources,
+                auxiliaries,
+                transport.environment.rope.positions.clone(),
+            )
+            .unwrap();
+            let mut scene = city.clone();
+            layer.attach(&mut scene);
+            scene.reframe(camera(tick)).unwrap();
+            let range = layer.reframe(&mut scene, camera(tick), 35).unwrap();
+            let drawn: usize = scene.draws[range].iter().map(|d| d.vertices.len()).sum();
+            assert!(drawn > 0, "{name}: no crane vertices in view");
+            let prepared = renderer
+                .prepare(
+                    &scene
+                        .draws
+                        .iter()
+                        .map(OwnedDraw::borrowed)
+                        .collect::<Vec<_>>(),
+                    scene.camera,
+                    scene.fog,
+                )
+                .unwrap();
+            let path = out.join(format!("{name}.png"));
+            crate::capture_test::capture_prepared(
+                &renderer,
+                &scene,
+                &prepared,
+                &path.to_string_lossy(),
+            );
+            eprintln!("{name}: {drawn} crane vertices, {}", path.display());
         }
     }
 }

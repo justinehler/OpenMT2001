@@ -74,6 +74,7 @@ fn native_locator_and_aircraft_match() {
                     sequence_tick: 1,
                     sequence_active: 0,
                     frozen: 0,
+                    rope: Default::default(),
                 },
             };
             state.aircraft[0].copy_from_slice(before);

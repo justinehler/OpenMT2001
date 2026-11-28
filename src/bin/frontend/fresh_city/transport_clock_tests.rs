@@ -327,6 +327,10 @@ fn transport_state_does_not_depend_on_how_often_frames_are_drawn() {
         let mut history = Vec::new();
         with_session(|session, assets| {
             just_before_ten(session);
+            // The first drawn crane frame flips the unit rope from its stored
+            // -1 length (44e8c0), so its bounds settle after one draw. Draw
+            // once in both runs before comparing.
+            render(session);
             for _ in 0..250 {
                 iterate(session, assets, 1);
                 let mut last = Vec::new();

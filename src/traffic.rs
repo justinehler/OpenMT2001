@@ -3,6 +3,8 @@
 //! model lookup and audio remain explicit boundaries; lane occupancy is separate.
 
 #[cfg(test)]
+mod crane_tests;
+#[cfg(test)]
 mod environment_tests;
 #[cfg(test)]
 mod frame_tests;

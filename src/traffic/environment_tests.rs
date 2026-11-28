@@ -152,6 +152,7 @@ mod tests {
                     sequence_tick: before.5,
                     sequence_active: before.3,
                     frozen: before.4,
+                    rope: Default::default(),
                 },
                 first_frame: false,
             };
