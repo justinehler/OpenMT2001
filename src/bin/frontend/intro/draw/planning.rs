@@ -102,11 +102,10 @@ impl Intro {
                                         // A locked block is explained on the Build page
                                         // before the planner opens (1201/1202/1406,
                                         // 0x404eb0), and the original planner has no
-                                        // caption for an occupied lot or a missing model.
-                                        planning.diagnostic = (!quote.category_locked
-                                            && quote.placement_allowed
-                                            && !quote.affordable)
-                                            .then(|| "Insufficient funds".into());
+                                        // caption for an occupied lot, a missing model
+                                        // or an unaffordable build (Accept queues the
+                                        // "Not enough money" modal on the worker).
+                                        planning.diagnostic = None;
                                         if quote.preview.is_none() {
                                             eprintln!("Build planner: no building model matches");
                                         }
