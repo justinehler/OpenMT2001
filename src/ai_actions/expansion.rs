@@ -51,6 +51,28 @@ pub fn special_count(
     })?;
     Ok(count)
 }
+/// The AI footprint cache (`ai_space`, original 7fd228) holds each category's
+/// [smallest, largest] vacant perimeter area. 4687e0 and 468920 both test the
+/// largest one at 7fd22c.
+fn largest_vacant_area(footprint: &[i32; 2]) -> i32 {
+    footprint[1]
+}
+#[cfg(test)]
+/// The native observations dump the footprint cache from its first gate
+/// word, 7fd22c: each category's largest area, then the next category's
+/// smallest. Rebuild the [smallest, largest] pairs the cache stores from
+/// 7fd228. Category 0's smallest area precedes the dump; nothing reads it.
+fn gate_footprints(dump: &[u8]) -> [[i32; 2]; 52] {
+    assert_eq!(dump.len(), 52 * 8);
+    std::array::from_fn(|i| {
+        let smallest = if i == 0 {
+            0
+        } else {
+            word(dump, i * 8 - 4) as i32
+        };
+        [smallest, word(dump, i * 8) as i32]
+    })
+}
 pub fn clear_space(
     player: &mut Player,
     footprints: &[[i32; 2]; 52],
@@ -64,7 +86,8 @@ pub fn clear_space(
         if special_count(category, w.buildings, w.businesses)? > 0 {
             continue;
         }
-        if footprint[0] >= 6 {
+        //4687e0 reads the largest vacant perimeter area (7fd22c), not the smallest.
+        if largest_vacant_area(footprint) >= 6 {
             let (mut width, mut depth) = (3, 2);
             let mut position = [0; 2];
             if super::placement::place(player, &mut position, &mut width, &mut depth, |r| {
@@ -136,6 +159,83 @@ mod tests {
             self.take(n)
         }
     }
+    /// A PE32 image with one zeroed section over 0x530000..0x540000, which
+    /// holds the category definitions, group rows and building kinds.
+    fn synthetic_image(group: u8, category: usize, members: [i32; 4]) -> Vec<u8> {
+        const BASE: u32 = 0x400000;
+        const RVA: u32 = 0x130000;
+        const RAW: usize = 0x200;
+        let mut exe = vec![0u8; RAW + 0x10000];
+        exe[..2].copy_from_slice(b"MZ");
+        exe[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+        exe[0x40..0x44].copy_from_slice(b"PE\0\0");
+        exe[0x44..0x46].copy_from_slice(&0x14cu16.to_le_bytes());
+        exe[0x46..0x48].copy_from_slice(&1u16.to_le_bytes());
+        exe[0x54..0x56].copy_from_slice(&0xe0u16.to_le_bytes());
+        exe[0x58..0x5a].copy_from_slice(&0x10bu16.to_le_bytes());
+        exe[0x74..0x78].copy_from_slice(&BASE.to_le_bytes());
+        let section = 0x58 + 0xe0;
+        exe[section + 12..section + 16].copy_from_slice(&RVA.to_le_bytes());
+        exe[section + 16..section + 20].copy_from_slice(&0x10000u32.to_le_bytes());
+        exe[section + 20..section + 24].copy_from_slice(&(RAW as u32).to_le_bytes());
+        let file = |address: u32| RAW + (address - BASE - RVA) as usize;
+        exe[file(0x5385a4 + category as u32 * 88)] = group;
+        let row = file(0x5397ac + u32::from(group) * 60);
+        for (i, id) in members.iter().enumerate() {
+            exe[row + i * 4..row + i * 4 + 4].copy_from_slice(&id.to_le_bytes());
+        }
+        exe
+    }
+
+    /// 4687e0 gates on the largest vacant area of the 7fd228 [smallest,
+    /// largest] cache. A complete group whose block can still take a 6-square
+    /// building tries the 3x2 edge placement, which draws the starting edge.
+    #[test]
+    fn clear_space_gates_on_largest_vacant_area() {
+        const CATEGORY: usize = 29;
+        let exe = synthetic_image(3, CATEGORY, [CATEGORY as i32, -1, -1, -1]);
+        let image = crate::pe::PeImage::parse(&exe).unwrap();
+        let mut categories = [[0u8; 380]; 52];
+        categories[CATEGORY][5] = 1;
+        let catalog = crate::business_pool::BusinessCatalog::from_rows([[0; 0x74]; 45]);
+        let run = |footprint: [i32; 2]| {
+            let mut player = Player {
+                reference: 0x10010000,
+                bytes: vec![0; 0x1e50],
+                auxiliaries: vec![],
+            };
+            player.bytes[0x178 + CATEGORY] = 1;
+            for (at, value) in [(0x224, 12345u32), (0x228, 0x343fd), (0x22c, 0x269ec3)] {
+                crate::player_manager::put(&mut player.bytes, at, value);
+            }
+            let mut footprints = [[0; 2]; 52];
+            footprints[CATEGORY] = footprint;
+            let mut counts = [0; 52 * 45];
+            let mut identity = 0;
+            let mut w = ai_maintenance::World {
+                building_parameters: crate::building_parameters::BuildingKinds::from_image(&image)
+                    .unwrap(),
+                image: &image,
+                profiles: &[],
+                categories: &categories,
+                buildings: &[],
+                businesses: &[],
+                catalog: &catalog,
+                entries: &[],
+                counts: &mut counts,
+                identity: &mut identity,
+                prior: [0; 104],
+            };
+            clear_space(&mut player, &footprints, &mut w).unwrap();
+            (word(&player.bytes, 0x224), word(&player.bytes, 0x13fc))
+        };
+        let drawn = 12345u32.wrapping_mul(0x343fd).wrapping_add(0x269ec3);
+        let edge = ((drawn >> 16) & 0x7fff) % 4 + 1;
+        // Smallest vacant area 1, largest 36: the original places here.
+        assert_eq!(run([1, 36]), (drawn, edge));
+        // Largest 5: too small for 3x2, and no vacancy to clear in an empty chain.
+        assert_eq!(run([1, 5]), (12345, 0));
+    }
     #[test]
     #[ignore = "requires whole original expansion observations"]
     fn matches_native_expansion() {
@@ -176,12 +276,7 @@ mod tests {
                     .try_into()
                     .unwrap(),
             );
-            let footprints = b[5]
-                .chunks_exact(8)
-                .map(|b| [word(b, 0) as i32, word(b, 4) as i32])
-                .collect::<Vec<_>>()
-                .try_into()
-                .unwrap();
+            let footprints = gate_footprints(b[5]);
             let mut counts = b[6]
                 .chunks_exact(4)
                 .map(|b| word(b, 0))
@@ -291,7 +386,7 @@ pub fn build(
     for (id, footprint) in footprints.iter().enumerate() {
         if player.bytes[0x178 + id] == 0
             || !complete_group(id as u32, world.categories, image)?
-            || footprint[0] < 6
+            || largest_vacant_area(footprint) < 6
         {
             continue;
         }
@@ -549,8 +644,7 @@ mod build_tests {
             let buildings = rows::<916>(b[8]);
             let mut counts = std::array::from_fn(|i| word(b[9], i * 4));
             let mut components = std::array::from_fn(|i| f32::from_bits(word(b[10], i * 4)));
-            let footprints =
-                std::array::from_fn(|i| [word(b[11], i * 8) as i32, word(b[11], i * 8 + 4) as i32]);
+            let footprints = gate_footprints(b[11]);
             let mut identity = 9;
             let mut world = super::super::retained::World {
                 building_parameters: crate::building_parameters::BuildingKinds::from_image(&image)
