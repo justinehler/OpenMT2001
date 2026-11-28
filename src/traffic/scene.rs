@@ -1,5 +1,8 @@
 //! Retained non-road transport state shared by hourly and frame dispatch.
-use super::{HourlyEffects, HourlyInputs, RouteGeometry, RouteSound, models::Models};
+use super::{
+    HourlyEffects, HourlyInputs, RouteGeometry, RouteSound,
+    models::{self, Models},
+};
 
 pub struct Scene {
     pub hourly: HourlyEffects,
@@ -19,6 +22,49 @@ pub struct Environment {
     pub sequence_tick: u32,
     pub sequence_active: u8,
     pub frozen: u8,
+    pub rope: Rope,
+}
+/// The crane rope's live geometry. Original 44e8c0 rescales the rope mesh's
+/// vertices in place every drawn frame, so the scaled positions and the stored
+/// length at0539d48 carry over from frame to frame.
+#[derive(Clone, Debug, Default)]
+pub struct Rope {
+    /// Rope length the vertices are currently scaled to. The original word
+    /// starts at -1, so the first frame flips the upward unit-length rope mesh
+    /// to hang down from its locator.
+    pub length: f32,
+    /// Mesh-space positions (stored Z) of the rope's vertices; empty until the
+    /// first crane frame copies them from the registered mesh.
+    pub positions: Vec<[f32; 3]>,
+}
+impl Rope {
+    /// Original44e8c0 rope update: scale every vertex's Y by the new length
+    /// over the stored one (one f32 ratio, each product stored to f32), then
+    /// store the new length.
+    pub fn rescale(&mut self, length: f64) {
+        let ratio = (length / f64::from(self.length)) as f32;
+        for position in &mut self.positions {
+            position[1] = (f64::from(ratio) * f64::from(position[1])) as f32;
+        }
+        self.length = length as f32;
+    }
+    /// The 116-byte bounds definition of the rope's current positions, as
+    /// 4eb0d0's rebuild leaves it for the next frame's bind.
+    pub fn definition(&self) -> Result<[u8; 116], String> {
+        let samples: Vec<u8> = self
+            .positions
+            .iter()
+            .flatten()
+            .flat_map(|value| value.to_le_bytes())
+            .collect();
+        crate::mesh::model_definition(&samples)
+    }
+}
+/// Original 44e8c0's rope length: the distance between the hook and rope
+/// locator translations, in x87 precision before the f32 store.
+pub fn rope_length(hook: [f32; 3], rope: [f32; 3]) -> f64 {
+    let [x, y, z] = std::array::from_fn(|i| f64::from(rope[i]) - f64::from(hook[i]));
+    ((x * x + y * y) + z * z).sqrt()
 }
 #[derive(Clone, Copy, Debug)]
 pub enum EnvironmentCall {
@@ -105,6 +151,57 @@ impl Scene {
         }
         // The final44e0b0 loop is an original bare RET.
         Ok(())
+    }
+    /// Original0044e8c0, which4b3870 runs after the44f0b0 transport pass in
+    /// every normal city frame. One descriptor is reused for every part: the
+    /// crane base at the city origin, then the arm, hook, cargo and rope, each
+    /// placed by its locator at the current crane-sequence tick. The cargo
+    /// (crate, elephant or shark by the noon roll) is drawn only while the
+    /// crane sequence runs.
+    pub fn crane_frame(
+        &mut self,
+        models: &Models<'_>,
+        prior: [u8; 284],
+        mut submit: impl FnMut(&mut [u8; 284]) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let tick = self.environment.sequence_tick;
+        let mut auxiliary = prior;
+        crate::resident::initialize_auxiliary(&mut auxiliary);
+        // 4df9c0 leaves flag bit 3 set and the pose at zero position, zero
+        // angles and unit scale, so4e0b50 rebuilds the identity matrix that
+        // 4df9c0 also stored: the base mesh is placed in city coordinates.
+        models.bind(models::CRANE_BASE, &mut auxiliary)?;
+        auxiliary[0xb8] &= !8;
+        submit(&mut auxiliary)?;
+        let place = |auxiliary: &mut [u8; 284], locator: u32| -> Result<[f32; 3], String> {
+            let matrix = models.locator_matrix(locator, tick)?;
+            for (i, value) in matrix.iter().enumerate() {
+                super::put(auxiliary, 0xbc + i * 4, value.to_bits());
+            }
+            Ok([matrix[9], matrix[10], matrix[11]])
+        };
+        place(&mut auxiliary, models::CRANE_ARM_LOCATOR)?;
+        models.bind(models::CRANE_ARM, &mut auxiliary)?;
+        submit(&mut auxiliary)?;
+        let hook = place(&mut auxiliary, models::CRANE_HOOK_LOCATOR)?;
+        models.bind(models::CRANE_HOOK, &mut auxiliary)?;
+        submit(&mut auxiliary)?;
+        place(&mut auxiliary, models::CRANE_CARGO_LOCATOR)?;
+        models.bind(crane_cargo(self.hourly.variant), &mut auxiliary)?;
+        if self.environment.sequence_active == 1 {
+            submit(&mut auxiliary)?;
+        }
+        let rope = place(&mut auxiliary, models::CRANE_ROPE_LOCATOR)?;
+        let state = &mut self.environment.rope;
+        if state.positions.is_empty() {
+            state.positions = models.mesh(models::CRANE_ROPE)?.positions(0)?;
+        }
+        // 4dfa40 copies the bounds that the previous frame's 4eb0d0 rebuild
+        // left, before this frame's rescale.
+        let definition = state.definition()?;
+        crate::resident::bind_auxiliary_model(&mut auxiliary, models::CRANE_ROPE, &definition);
+        state.rescale(rope_length(hook, rope));
+        submit(&mut auxiliary)
     }
     pub fn advance_logic(
         &mut self,
@@ -272,6 +369,10 @@ impl Scene {
                 sequence_tick: u32::from_le_bytes(image.at(0x539b7c, 4)?.try_into().unwrap()),
                 sequence_active: 0,
                 frozen: 0,
+                rope: Rope {
+                    length: f32::from_le_bytes(image.at(0x539d48, 4)?.try_into().unwrap()),
+                    positions: Vec::new(),
+                },
             },
             first_frame: false,
         };
@@ -326,4 +427,10 @@ impl Scene {
             },
         )
     }
+}
+
+/// Cargo registration drawn by44e8c0: 0x6899c0 + cargo * 16, with the cargo
+/// (0 crate, 1 elephant, 2 shark) rolled with the noon ship by44f2a0.
+pub fn crane_cargo(cargo: u32) -> u32 {
+    models::CRANE_CARGO.wrapping_add(cargo.wrapping_mul(16))
 }

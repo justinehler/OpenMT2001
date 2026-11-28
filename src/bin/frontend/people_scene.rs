@@ -186,6 +186,26 @@ impl DrawingDistances {
         if depth.is_sign_negative() || !(depth - self.far_distance).is_sign_negative() {
             return Ok(None);
         }
+        self.visible_with_matrix(definition, view, projection, matrix)
+    }
+
+    /// 4e0b50 frustum and LOD test after the early depth gate, which that
+    /// function applies only to models with mesh flag 8.
+    pub fn visible_with_matrix(
+        &self,
+        definition: &[u8; 116],
+        view: [f32; 12],
+        projection: &QueryProjection,
+        matrix: [[f32; 3]; 4],
+    ) -> Result<Option<usize>, String> {
+        if !matrix
+            .iter()
+            .flatten()
+            .chain(view.iter())
+            .all(|v| v.is_finite())
+        {
+            return Err("non-finite moving-object pose".into());
+        }
         let object_view = object_view(view, matrix);
         let d = |at: usize| f32::from_le_bytes(definition[at..at + 4].try_into().unwrap());
         let bounds = std::array::from_fn(|i| {

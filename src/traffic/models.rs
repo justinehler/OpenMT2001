@@ -93,7 +93,7 @@ impl<'a> Models<'a> {
             .ok_or_else(|| format!("unknown transport registration {reference:08x}"))
     }
     pub fn crane_position(&self) -> Result<[f32; 3], String> {
-        let definition = &self.entry(0x6883b0)?.definition;
+        let definition = &self.entry(CRANE_BASE)?.definition;
         Ok(std::array::from_fn(|i| {
             f32::from_le_bytes(definition[0x60 + i * 4..0x64 + i * 4].try_into().unwrap())
         }))
@@ -145,7 +145,7 @@ pub fn locator_matrix(mesh: &CachedMesh<'_>, tick: u32) -> Result<[f32; 12], Str
 }
 
 // (registration identity, original filename operand), in004be960 call order.
-const REGISTRATIONS: [(u32, u32); 35] = [
+const REGISTRATIONS: [(u32, u32); 45] = [
     (0x6887e0, 0x54953c),
     (0x6887f0, 0x549520),
     (0x688800, 0x549504),
@@ -180,9 +180,34 @@ const REGISTRATIONS: [(u32, u32); 35] = [
     (0x687830, 0x5490e0),
     (0x687690, 0x5490b4),
     (0x6876a0, 0x549084),
-    // Crane base registered separately at4bdb11, read by44ec50 every tick.
-    (0x6883b0, 0x547668),
+    // Harbour crane, registered separately by4bda50: base (also read by
+    // 44ec50 every tick for the crane's audio position), arm, hook, the three
+    // cargo models at0x6899c0 + cargo * 16, the rope and the four locators
+    // that place them.
+    (CRANE_ARM, 0x547688),
+    (CRANE_BASE, 0x547668),
+    (CRANE_HOOK, 0x547648),
+    (CRANE_CARGO, 0x547628),
+    (CRANE_CARGO + 0x10, 0x547604),
+    (CRANE_CARGO + 0x20, 0x5475e4),
+    (CRANE_ROPE, 0x5475c8),
+    (CRANE_ARM_LOCATOR, 0x5475a0),
+    (CRANE_CARGO_LOCATOR, 0x547578),
+    (CRANE_HOOK_LOCATOR, 0x547550),
+    (CRANE_ROPE_LOCATOR, 0x547528),
 ];
+
+/// Harbour crane registrations from4bda50, drawn by44e8c0.
+pub const CRANE_BASE: u32 = 0x6883b0;
+pub const CRANE_ARM: u32 = 0x687c48;
+pub const CRANE_HOOK: u32 = 0x68a768;
+/// Crate; the elephant and shark follow at 16-byte steps.
+pub const CRANE_CARGO: u32 = 0x6899c0;
+pub const CRANE_ROPE: u32 = 0x687540;
+pub const CRANE_ARM_LOCATOR: u32 = 0x687888;
+pub const CRANE_CARGO_LOCATOR: u32 = 0x6885e0;
+pub const CRANE_HOOK_LOCATOR: u32 = 0x6871a0;
+pub const CRANE_ROPE_LOCATOR: u32 = 0x6885d0;
 
 #[cfg(test)]
 mod tests {

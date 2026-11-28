@@ -272,12 +272,18 @@ impl Session<'_> {
     /// aircraft keep flying through auctions. Nothing here moves with the
     /// render rate: trains and ships step only in the logic pass44ec50, and
     /// no transport pose is interpolated between ticks (44de30, 44e5e0).
+    /// The harbour crane pass44e8c0 follows later in the same4b3870 frame.
     pub fn advance_transport_frame(
         &mut self,
-        submit: impl FnMut(&mut [u8; 284]) -> Result<(), String>,
+        mut submit: impl FnMut(&mut [u8; 284]) -> Result<(), String>,
     ) -> Result<(), String> {
         self.transport.advance_frame(
             self.world.clock.timing[0],
+            &self.transport_models,
+            self.policy.auxiliary_prior_bytes,
+            &mut submit,
+        )?;
+        self.transport.crane_frame(
             &self.transport_models,
             self.policy.auxiliary_prior_bytes,
             submit,
