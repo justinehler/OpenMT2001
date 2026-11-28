@@ -1809,7 +1809,7 @@ fn assemble_with_style_internal(
         SurfaceMode::WaterFallback | SurfaceMode::WaterFirst => 5,
         SurfaceMode::WaterQuality => 6,
         SurfaceMode::Diagnostic | SurfaceMode::StaticOpaque => 7,
-        SurfaceMode::StaticLit => 8,
+        SurfaceMode::StaticLit | SurfaceMode::LandlordMedallion => 8,
         SurfaceMode::FacadeBlend => 9,
         SurfaceMode::TreeFoliage => 10,
         SurfaceMode::ResultParticles

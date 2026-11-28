@@ -8,7 +8,7 @@ use openmt2001::{
     render::SurfaceMode,
     render_scene::OwnedDraw,
     scene_assets::{self, SceneryRegion, SceneryTexture},
-    texture::{self, TextureSet},
+    texture::TextureSet,
 };
 use std::sync::Arc;
 
@@ -25,7 +25,6 @@ struct Texture {
     width: u32,
     height: u32,
     rgba: Arc<[u8]>,
-    mode: SurfaceMode,
 }
 
 pub struct Assets {
@@ -72,11 +71,6 @@ impl Assets {
                 width: page.side,
                 height: page.side,
                 rgba: page.rgba.into(),
-                mode: if texture::uploaded_page_flags(page.flags) & 0x8000 != 0 {
-                    SurfaceMode::StaticOpaque
-                } else {
-                    SurfaceMode::StaticLit
-                },
             })
             .collect();
         Ok(Self {
@@ -110,8 +104,9 @@ impl Assets {
                 .ok_or("medallion atlas region missing")?;
             let batch = batches[region.page].get_or_insert_with(|| {
                 let texture = &self.textures[region.page];
+                // 4b3870 and 4b3c70 select renderer state 9 before 4b3230.
                 OwnedDraw::texture_page(
-                    texture.mode,
+                    SurfaceMode::LandlordMedallion,
                     texture.width,
                     texture.height,
                     Arc::clone(&texture.rgba),
@@ -203,7 +198,6 @@ mod tests {
                 width: 2,
                 height: 1,
                 rgba: Arc::from([255u8; 8]),
-                mode: SurfaceMode::StaticOpaque,
             }],
         };
         let landlord = synthetic_block(4, [100., -200.]);
@@ -214,6 +208,7 @@ mod tests {
             .draws(&[landlord.clone(), city.clone()], &characters)
             .unwrap();
         assert_eq!(draws.len(), 1, "one texture page holds every token");
+        assert_eq!(draws[0].mode, SurfaceMode::LandlordMedallion);
         let vertices = &draws[0].vertices;
         assert_eq!(
             vertices.len(),
