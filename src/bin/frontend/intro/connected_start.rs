@@ -424,6 +424,18 @@ pub(crate) fn shared_state(
     session: &mut crate::fresh_city::Session<'_>,
     image: &openmt2001::pe::PeImage<'_>,
 ) -> Result<Vec<Vec<u8>>, String> {
+    shared_state_with(session, image, 1, None)
+}
+
+/// `shared_state` captured with the game mode and the Host's auction widgets,
+/// as the live save does (`save_v2_with_auction`), so it also works while
+/// an auction is open or after one has settled.
+pub(crate) fn shared_state_with(
+    session: &mut crate::fresh_city::Session<'_>,
+    image: &openmt2001::pe::PeImage<'_>,
+    game_mode: u32,
+    auction: Option<openmt2001::session_save::AuctionHostState>,
+) -> Result<Vec<Vec<u8>>, String> {
     let current = session.roster.status.current_player;
     let first = session
         .roster
@@ -447,7 +459,7 @@ pub(crate) fn shared_state(
     session.roster.status.current_player = first;
     let (camera, _) = fresh_city_camera();
     let bytes = crate::save_menu::cameras(None, camera)
-        .and_then(|cameras| session.save_v2(image, cameras, 1));
+        .and_then(|cameras| session.save_v2_with_auction(image, cameras, game_mode, auction));
     session.roster.status.current_player = current;
     for (player, cache) in session.roster.manager.players.iter_mut().zip(cash_display) {
         player.bytes[0x1c0..0x1c4].copy_from_slice(&cache);
@@ -500,6 +512,10 @@ pub(crate) fn shared_state(
                 // the commit arrives, so an hour can catch one in flight. Its
                 // effects are compared once it applies.
                 9 => record.clear(),
+                // The build planner's random state: a planner drag advances it
+                // on the clicking peer only; the construction command carries
+                // its result.
+                16 => record.clear(),
                 _ => {}
             }
             if tag == 12 {

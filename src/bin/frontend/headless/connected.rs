@@ -392,6 +392,7 @@ pub fn sample_line(comparison: &Comparison) -> String {
 }
 
 fn report_hour(
+    host: &crate::live_host::Host,
     session: &mut crate::fresh_city::Session<'_>,
     image: &openmt2001::pe::PeImage<'_>,
     shared_dir: Option<&std::path::Path>,
@@ -400,7 +401,13 @@ fn report_hour(
     // A V2 save, and so a capture, is refused while an auction's bidding
     // scene is being built. Both peers are then in the same auction phase;
     // the hour is printed without tags and the comparison skips it.
-    let tagged: Vec<_> = match crate::intro::connected_start::shared_state(session, image) {
+    let game_mode = session.world.clock.timing[5];
+    let tagged: Vec<_> = match crate::intro::connected_start::shared_state_with(
+        session,
+        image,
+        game_mode,
+        host.auction_save_state(),
+    ) {
         Ok(shared) => crate::intro::connected_start::SHARED_TAGS
             .into_iter()
             .zip(shared)
@@ -478,7 +485,13 @@ pub fn advance(
             peer.seed
         ),
     )?;
-    report_hour(session, assets.image, options.shared_dir.as_deref(), out)?;
+    report_hour(
+        host,
+        session,
+        assets.image,
+        options.shared_dir.as_deref(),
+        out,
+    )?;
     let mut samples = Samples::default();
     let mut last_tick = start;
     let mut last_hour = session.world.clock.hour();
@@ -536,7 +549,13 @@ pub fn advance(
         last_tick = tick;
         last_hour = session.world.clock.hour();
         if report {
-            report_hour(session, assets.image, options.shared_dir.as_deref(), out)?;
+            report_hour(
+                host,
+                session,
+                assets.image,
+                options.shared_dir.as_deref(),
+                out,
+            )?;
         }
     };
     let end = match end {
