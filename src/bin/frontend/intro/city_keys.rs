@@ -41,35 +41,20 @@ impl Input {
     }
 }
 
-/// What a key press does while In-Game Options is shown.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum OptionsKey {
-    /// Leave the settings page for the Options list.
-    Back,
-    /// Hide the Options panel and resume.
-    Close,
-}
-
-/// Only Escape acts on In-Game Options: its new press calls the menu
-/// dispatcher 0x491720, which hides an open resume panel. The original has no
-/// Return binding for the panel. The only readers of main Return (scan 0x1c)
-/// are the generic prompt 0x42a1f0, the debug console 0x434bc0 and the
-/// sequence skip 0x4b1980, and keypad Enter (scan 0x9c) is read only by the
-/// sequence skip.
-pub(super) fn options_key(key: NamedKey, settings_open: bool) -> Option<OptionsKey> {
-    match key {
-        NamedKey::Escape if settings_open => Some(OptionsKey::Back),
-        NamedKey::Escape => Some(OptionsKey::Close),
-        _ => None,
-    }
-}
-
+/// No key acts on In-Game Options or its Settings page. Showing Options
+/// (0x49e860) saves the frame mode and switches it to 4 (0x49e8b6), and the
+/// central Escape test skips the menu dispatcher 0x491720 in mode 4
+/// (0x4ba6e9). Options also holds pause reason 0, which sets 0x8b22d8. The
+/// original has no Return binding for the panel either: the only readers of
+/// main Return (scan 0x1c) are the generic prompt 0x42a1f0, the debug console
+/// 0x434bc0 and the sequence skip 0x4b1980, and keypad Enter (scan 0x9c) is
+/// read only by the sequence skip. Options closes through its buttons.
 /// Where an admitted key press goes while In-Game Options or a generic
 /// prompt is shown in a live city.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ModalKey {
-    /// In-Game Options is shown and owns the key.
-    Options(OptionsKey),
+    /// In-Game Options is shown: it swallows the key and does nothing.
+    Options,
     /// Escape opens In-Game Options over the prompt.
     OpenOptions,
     /// The prompt keeps the key; its Return and Backspace are read from the
@@ -132,12 +117,11 @@ pub(super) fn city_escape(panel: EscapePanel, pause_active: bool) -> bool {
 pub(super) fn modal_key(
     key: NamedKey,
     options_open: bool,
-    settings_open: bool,
     prompt_open: bool,
     pause_active: bool,
 ) -> ModalKey {
     if options_open {
-        return options_key(key, settings_open).map_or(ModalKey::Consumed, ModalKey::Options);
+        return ModalKey::Options;
     }
     if !prompt_open {
         return ModalKey::Pass;
@@ -164,7 +148,7 @@ mod tests {
             if !input.admit(escape, pressed, repeat, false) || !pressed {
                 continue;
             }
-            match modal_key(escape, options_open, false, true, false) {
+            match modal_key(escape, options_open, true, false) {
                 ModalKey::OpenOptions => {
                     options_open = true;
                     opened += 1;
@@ -175,29 +159,17 @@ mod tests {
         assert_eq!(opened, 1, "a held Escape opens Options once");
         // With Options open over the prompt, Options owns every key, and the
         // prompt's own Return never reaches it.
-        assert_eq!(
-            modal_key(NamedKey::Enter, true, false, true, true),
-            ModalKey::Consumed
-        );
-        assert_eq!(
-            modal_key(NamedKey::Backspace, true, false, true, true),
-            ModalKey::Consumed
-        );
-        assert_eq!(
-            modal_key(escape, true, false, true, true),
-            ModalKey::Options(OptionsKey::Close)
-        );
-        assert_eq!(
-            modal_key(escape, true, true, true, true),
-            ModalKey::Options(OptionsKey::Back)
-        );
+        // Options' UI mode 4 also keeps Escape from 0x491720 (#632).
+        for key in [NamedKey::Enter, NamedKey::Backspace, escape] {
+            assert_eq!(modal_key(key, true, true, true), ModalKey::Options);
+        }
     }
 
     #[test]
     fn a_held_pause_reason_stops_escape_but_not_the_prompt_keys() {
         // 0x8b22d8 set: Escape over a prompt does nothing.
         assert_eq!(
-            modal_key(NamedKey::Escape, false, false, true, true),
+            modal_key(NamedKey::Escape, false, true, true),
             ModalKey::Consumed
         );
         assert!(!escape_opens_options(true));
@@ -206,14 +178,14 @@ mod tests {
         for pause_active in [false, true] {
             for key in [NamedKey::Enter, NamedKey::ArrowLeft, NamedKey::Tab] {
                 assert_eq!(
-                    modal_key(key, false, false, true, pause_active),
+                    modal_key(key, false, true, pause_active),
                     ModalKey::Consumed
                 );
             }
         }
         // Without a prompt or Options the city's own handlers run.
         assert_eq!(
-            modal_key(NamedKey::Escape, false, false, false, false),
+            modal_key(NamedKey::Escape, false, false, false),
             ModalKey::Pass
         );
     }
@@ -246,57 +218,19 @@ mod tests {
         }
     }
 
-    /// One window key event: logical key, pressed, OS repeat, synthetic.
-    type Event = (NamedKey, bool, bool, bool);
-
-    /// Feed events through the filter and count what Options would do.
-    fn options_actions(events: &[Event], settings_open: bool) -> Vec<OptionsKey> {
-        let mut input = Input::default();
-        events
-            .iter()
-            .filter(|&&(key, pressed, repeat, synthetic)| {
-                input.admit(key, pressed, repeat, synthetic) && pressed
-            })
-            .filter_map(|&(key, ..)| options_key(key, settings_open))
-            .collect()
-    }
-
     #[test]
-    fn held_escape_closes_options_once() {
-        let escape = NamedKey::Escape;
-        // A held key: one press, OS auto-repeat, and a duplicate down without
-        // an up (as some platforms send), then the release.
-        let held = [
-            (escape, true, false, false),
-            (escape, true, true, false),
-            (escape, true, true, false),
-            (escape, true, false, false),
-            (escape, true, true, false),
-            (escape, false, false, false),
-        ];
-        for settings_open in [false, true] {
-            let expected = if settings_open {
-                OptionsKey::Back
-            } else {
-                OptionsKey::Close
-            };
-            assert_eq!(options_actions(&held, settings_open), vec![expected]);
-        }
-        // A second physical press after the release acts again.
-        let twice = [held.as_slice(), held.as_slice()].concat();
-        assert_eq!(options_actions(&twice, false).len(), 2);
-    }
-
-    #[test]
-    fn return_and_keypad_enter_do_nothing_to_options() {
-        // Winit reports main Return and keypad Enter alike as logical Enter.
-        let enter = [
-            (NamedKey::Enter, true, false, false),
-            (NamedKey::Enter, true, true, false),
-            (NamedKey::Enter, false, false, false),
-        ];
-        for settings_open in [false, true] {
-            assert!(options_actions(&enter, settings_open).is_empty());
+    fn escape_and_return_do_nothing_while_options_is_open() {
+        // 0x49e860 sets frame mode 4, so 0x4ba6e9 never reaches 0x491720 and
+        // Options (or its Settings page) stays up. It has no Return binding.
+        for key in [NamedKey::Escape, NamedKey::Enter] {
+            for prompt_open in [false, true] {
+                for pause_active in [false, true] {
+                    assert_eq!(
+                        modal_key(key, true, prompt_open, pause_active),
+                        ModalKey::Options
+                    );
+                }
+            }
         }
     }
 

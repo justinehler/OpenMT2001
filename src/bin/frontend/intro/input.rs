@@ -117,19 +117,14 @@ impl Intro {
             }
             match city_keys::modal_key(
                 key,
-                view.options_visible(),
-                view.settings_visible(),
+                // Options and its Settings page both keep UI mode 4.
+                view.options_visible() || view.settings_visible(),
                 view.prompts.blocks_controls(),
                 pause_active,
             ) {
-                city_keys::ModalKey::Options(city_keys::OptionsKey::Back) => {
-                    view.settings_menu.back();
-                    return Ok(());
-                }
-                city_keys::ModalKey::Options(city_keys::OptionsKey::Close) => {
-                    view.close_options()?;
-                    return Ok(());
-                }
+                // In-Game Options swallows every key; it closes through its
+                // buttons (city_keys::modal_key).
+                city_keys::ModalKey::Options => return Ok(()),
                 // The prompt stays queued underneath, keeping its state.
                 city_keys::ModalKey::OpenOptions => {
                     if view._fresh_session.is_some() {
