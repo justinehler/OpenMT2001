@@ -23,6 +23,8 @@ pub(super) struct Pending {
     staged: mpsc::Receiver<Staged>,
     ready: Option<Staged>,
     validated: bool,
+    /// An authority-side map notice for the lobby to show (0x450870).
+    map_notice: Option<network::lobby::worker::MapStatus>,
 }
 impl Pending {
     pub(super) fn start(request: Request, inputs: Arc<SceneInputs>) -> Result<Self, String> {
@@ -40,6 +42,7 @@ impl Pending {
             staged,
             ready: None,
             validated: false,
+            map_notice: None,
         })
     }
     pub(super) fn poll(&mut self) -> Result<(), String> {
@@ -51,6 +54,7 @@ impl Pending {
         while let Some(update) = worker.poll() {
             match update {
                 Update::Validated => self.validated = true,
+                Update::Map(status) => self.map_notice = Some(status),
                 Update::Failed(error) => return Err(error),
                 _ => (),
             }
@@ -60,6 +64,9 @@ impl Pending {
             self.ready = self.staged.try_recv().ok();
         }
         Ok(())
+    }
+    pub(super) fn take_map_notice(&mut self) -> Option<network::lobby::worker::MapStatus> {
+        self.map_notice.take()
     }
     pub(super) fn take_ready(&mut self) -> Option<Prepared> {
         if !self.validated {
@@ -261,6 +268,7 @@ impl SceneInputs {
             level: level.id(),
             parameter_bits: snapshot.settings.parameter_bits,
             difficulty: snapshot.settings.difficulty,
+            map_checksum: network::map_transfer::checksum(&map.bytes),
             fingerprint: hash.finalize().into(),
         };
         if ticket.expected.is_some_and(|expected| expected != content) {

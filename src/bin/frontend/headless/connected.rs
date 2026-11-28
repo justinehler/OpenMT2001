@@ -11,7 +11,7 @@ use openmt2001::network::{
     RowKind,
     lobby::{
         Action, Settings, Snapshot,
-        worker::{Handle, Open, Ticket, Update},
+        worker::{Handle, MapStatus, Open, Ticket, Update},
     },
     synchronization::Comparison,
 };
@@ -31,12 +31,17 @@ thread_local! {
     /// In-process soak tests run each peer on a transport owner of its own.
     static ISOLATED_OWNER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
-fn open_worker(open: Open) -> Result<Handle, String> {
+/// `scripts` is this peer's own scripts folder, which serves or receives the
+/// selected map when a joining peer lacks it.
+fn open_worker(open: Open, scripts: Option<&std::path::Path>) -> Result<Handle, String> {
     #[cfg(test)]
     if ISOLATED_OWNER.get() {
-        return Handle::open_isolated(open);
+        return Handle::open_isolated(open, scripts.map(Into::into));
     }
-    Handle::open(open)
+    match scripts {
+        Some(scripts) => Handle::open_with_scripts(open, scripts.into()),
+        None => Handle::open(open),
+    }
 }
 
 /// This process's place in the started game.
@@ -182,21 +187,27 @@ pub fn lobby(
             let settings = host_settings(image, &paths.scripts, level, map, *target, *difficulty)?;
             let snapshot = Snapshot::host(settings, b"Host".to_vec(), *character as i8)
                 .map_err(|e| e.to_string())?;
-            let worker = open_worker(Open::Host {
-                address: SocketAddr::from(([0, 0, 0, 0], *port)),
-                snapshot,
-                token_names: names.clone(),
-            })?;
+            let worker = open_worker(
+                Open::Host {
+                    address: SocketAddr::from(([0, 0, 0, 0], *port)),
+                    snapshot,
+                    token_names: names.clone(),
+                },
+                Some(&paths.scripts),
+            )?;
             let ticket = host_lobby(&worker, *players, *ai)?;
             (worker, ticket)
         }
         Start::Join { address, character } => {
             let selection = probe(*address)?;
-            let worker = open_worker(Open::Join {
-                selection,
-                name: b"Client".to_vec(),
-                token: *character as i8,
-            })?;
+            let worker = open_worker(
+                Open::Join {
+                    selection,
+                    name: b"Client".to_vec(),
+                    token: *character as i8,
+                },
+                Some(&paths.scripts),
+            )?;
             let ticket = client_lobby(&worker)?;
             (worker, ticket)
         }
@@ -262,6 +273,7 @@ fn host_lobby(worker: &Handle, players: usize, ai: usize) -> Result<Ticket, Stri
                 }
                 Update::Prepare(ticket) => return Ok(ticket),
                 Update::Notice(notice) => eprintln!("lobby: {notice}"),
+                Update::Map(status) => eprintln!("lobby: map {status:?}"),
                 Update::Failed(error) => return Err(error),
                 Update::Probed(_) | Update::Validated => (),
             }
@@ -277,7 +289,7 @@ fn host_lobby(worker: &Handle, players: usize, ai: usize) -> Result<Ticket, Stri
 fn probe(address: SocketAddr) -> Result<openmt2001::network::lobby::worker::Selection, String> {
     let deadline = Instant::now() + LOBBY_TIMEOUT;
     loop {
-        let probe = open_worker(Open::Probe(address))?;
+        let probe = open_worker(Open::Probe(address), None)?;
         let result = loop {
             match probe.poll() {
                 Some(Update::Probed(selection)) => break Ok(selection),
@@ -313,6 +325,15 @@ fn client_lobby(worker: &Handle) -> Result<Ticket, String> {
                 }
                 Update::Prepare(ticket) => return Ok(ticket),
                 Update::Notice(notice) => eprintln!("lobby: {notice}"),
+                // With no one to ask, a headless player accepts the overwrite.
+                Update::Map(MapStatus::Overwrite) => {
+                    eprintln!("lobby: local map differs from the host's; downloading it");
+                    worker.download_map()?;
+                }
+                Update::Map(MapStatus::WriteFailed) => {
+                    return Err("cannot write the downloaded map".into());
+                }
+                Update::Map(status) => eprintln!("lobby: map {status:?}"),
                 Update::Failed(error) => return Err(error),
                 Update::Probed(_) | Update::Validated => (),
             }

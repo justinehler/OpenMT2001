@@ -93,6 +93,13 @@ fn metadata(path: &Path, directory: bool) -> Result<Metadata, String> {
 }
 /// Windows logical component lookup, refusing case ambiguity and symlinks.
 fn child(parent: &Path, logical: &str, directory: bool) -> Result<PathBuf, String> {
+    let path =
+        find(parent, logical)?.ok_or_else(|| format!("missing map path component {logical}"))?;
+    metadata(&path, directory)?;
+    Ok(path)
+}
+/// The case-insensitive entry for `logical`, or `None` when there is none.
+fn find(parent: &Path, logical: &str) -> Result<Option<PathBuf>, String> {
     metadata(parent, true)?;
     let mut found = None;
     for entry in fs::read_dir(parent).map_err(|e| e.to_string())? {
@@ -108,9 +115,7 @@ fn child(parent: &Path, logical: &str, directory: bool) -> Result<PathBuf, Strin
             found = Some(entry.path());
         }
     }
-    let path = found.ok_or_else(|| format!("missing map path component {logical}"))?;
-    metadata(&path, directory)?;
-    Ok(path)
+    Ok(found)
 }
 fn maps_root(scripts: &Path) -> Result<PathBuf, String> {
     metadata(scripts, true)?;
@@ -162,6 +167,129 @@ fn read_launch(maps: &Path, name: &str) -> Result<Vec<u8>, String> {
         return Err("map source exceeds limit or changed during read".into());
     }
     Ok(bytes)
+}
+/// Refuses any map name that is not one plain `.lua` file name: no path
+/// separators, no leading dot (so no `..`), no drive or device names.
+pub fn check_name(name: &str) -> Result<(), String> {
+    basename(name)
+}
+/// The checksum of this player's copy of a multiplayer map, as the original
+/// computes it before joining (0x48d850), or `None` when the copy is missing.
+/// The launch copy `MAPS/<name>` is what is summed and later loaded, as in the
+/// original; a map is present only when the picker also lists it.
+pub fn local_checksum(scripts: &Path, name: &str) -> Result<Option<u32>, String> {
+    basename(name)?;
+    let maps = maps_root(scripts)?;
+    let picker = child(&maps, "Multiplayer", true)?;
+    if find(&picker, name)?.is_none() || find(&maps, name)?.is_none() {
+        return Ok(None);
+    }
+    let map = Catalog::discover(scripts)?.resolve(scripts, name)?;
+    Ok(Some(crate::network::map_transfer::checksum(&map.bytes)))
+}
+/// The bytes the authority sends for a map request: its own
+/// `MAPS/Multiplayer/<name>`, or `MAPS/Multiplayer/empty.lua` when that is
+/// missing (0x450870). The flag reports the fallback, which the original
+/// announces with an error notice.
+pub fn transfer_source(scripts: &Path, name: &str) -> Result<(Vec<u8>, bool), String> {
+    basename(name)?;
+    let maps = maps_root(scripts)?;
+    let picker = child(&maps, "Multiplayer", true)?;
+    match find(&picker, name)? {
+        Some(_) => Ok((read_launch(&picker, name)?, false)),
+        None => Ok((read_launch(&picker, "empty.lua")?, true)),
+    }
+}
+/// The existing file for `name` in `directory`, made writable as the original
+/// does before overwriting it (0x450a30 mode change), or the path to create.
+fn writable(directory: &Path, name: &str) -> Result<PathBuf, String> {
+    let Some(path) = find(directory, name)? else {
+        return Ok(directory.join(name));
+    };
+    let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err(format!(
+            "map download target is a symlink or wrong file type: {}",
+            path.display()
+        ));
+    }
+    let mut permissions = meta.permissions();
+    if permissions.readonly() {
+        // Owner read and write only, as the original's mode 0x180.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            permissions.set_mode(permissions.mode() | 0o600);
+        }
+        #[cfg(not(unix))]
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        fs::set_permissions(&path, permissions).map_err(|e| e.to_string())?;
+    }
+    Ok(path)
+}
+/// A map being received from the authority. Pieces are written to this
+/// player's `MAPS/Multiplayer/<name>` and flushed as they arrive (0x450a30);
+/// `finish` installs the map once the final piece is in.
+pub struct Download {
+    file: File,
+    received: PathBuf,
+    launch: PathBuf,
+    written: u64,
+    installed: bool,
+}
+impl Download {
+    /// Never writes outside this player's own map folder: the name must be one
+    /// plain file name, and an existing entry must be a regular file.
+    pub fn create(scripts: &Path, name: &str) -> Result<Self, String> {
+        basename(name)?;
+        let maps = maps_root(scripts)?;
+        let picker = child(&maps, "Multiplayer", true)?;
+        let received = writable(&picker, name)?;
+        let launch = writable(&maps, name)?;
+        let file = File::create(&received).map_err(|e| format!("{}: {e}", received.display()))?;
+        Ok(Self {
+            file,
+            received,
+            launch,
+            written: 0,
+            installed: false,
+        })
+    }
+    pub fn write(&mut self, data: &[u8]) -> Result<(), String> {
+        use std::io::Write;
+        self.written += data.len() as u64;
+        if self.written > u64::from(MAX_SOURCE_LEN) {
+            return Err("downloaded map exceeds bounded input limit".into());
+        }
+        self.file
+            .write_all(data)
+            .and_then(|()| self.file.flush())
+            .map_err(|e| format!("{}: {e}", self.received.display()))
+    }
+    /// Close the received file and install it. The original then re-reads the
+    /// launch copy `MAPS/<name>` for the map's identity (0x48d8e0), but writes
+    /// only the picker copy, so a download alone could never be the map it
+    /// loads; the received file is copied over the launch copy as well.
+    pub fn finish(mut self) -> Result<(), String> {
+        self.file
+            .sync_all()
+            .map_err(|e| format!("{}: {e}", self.received.display()))?;
+        fs::copy(&self.received, &self.launch)
+            .map_err(|e| format!("{}: {e}", self.launch.display()))?;
+        self.installed = true;
+        Ok(())
+    }
+}
+impl Drop for Download {
+    /// A cancelled download leaves its partial file, as the original does,
+    /// unless no launch copy stands beside it: the picker would then list a
+    /// map that cannot load, and the whole catalog would be refused.
+    fn drop(&mut self) {
+        if !self.installed && !self.launch.exists() {
+            let _ = fs::remove_file(&self.received);
+        }
+    }
 }
 impl Catalog {
     /// Dedicated flat class only. Portable ASCII case-folded sort + raw tie-break

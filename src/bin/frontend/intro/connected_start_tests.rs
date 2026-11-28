@@ -534,31 +534,37 @@ fn with_linked_peers<const PEERS: usize>(
         }
     }
     let names: [Vec<u8>; 10] = std::array::from_fn(|i| format!("Character {i}").into_bytes());
-    let host_worker = Handle::open_isolated(Open::Host {
-        address: "127.0.0.1:0".parse().unwrap(),
-        snapshot: Snapshot::host(settings(), b"Host".to_vec(), 4).unwrap(),
-        token_names: names,
-    })
+    let host_worker = Handle::open_isolated(
+        Open::Host {
+            address: "127.0.0.1:0".parse().unwrap(),
+            snapshot: Snapshot::host(settings(), b"Host".to_vec(), 4).unwrap(),
+            token_names: names,
+        },
+        None,
+    )
     .unwrap();
     let Update::Lobby(initial) = wait(&host_worker, |u| matches!(u, Update::Lobby(_))) else {
         unreachable!()
     };
     let mut workers = vec![host_worker];
     for client in 1..PEERS {
-        let probe = Handle::open_isolated(Open::Probe(initial.address)).unwrap();
+        let probe = Handle::open_isolated(Open::Probe(initial.address), None).unwrap();
         let Update::Probed(selection) = wait(&probe, |u| matches!(u, Update::Probed(_))) else {
             unreachable!()
         };
         drop(probe);
-        let worker = Handle::open_isolated(Open::Join {
-            selection,
-            name: if client == 1 {
-                b"Client".to_vec()
-            } else {
-                format!("Client {client}").into_bytes()
+        let worker = Handle::open_isolated(
+            Open::Join {
+                selection,
+                name: if client == 1 {
+                    b"Client".to_vec()
+                } else {
+                    format!("Client {client}").into_bytes()
+                },
+                token: 4 - client as i8,
             },
-            token: 4 - client as i8,
-        })
+            None,
+        )
         .unwrap();
         wait(&worker, |u| matches!(u, Update::Lobby(_)));
         worker.action(Action::Ready).unwrap();
