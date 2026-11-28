@@ -177,6 +177,10 @@ impl Session<'_> {
             &mut self.world.city.pause,
             &mut self.hooks.timers,
         )?;
+        connection.commands.release_dropped(
+            &mut self.world.city.buildings,
+            &self.world.city.ledgers.businesses,
+        );
         connection.commands.remove_departed(
             &connection.worker,
             &self.roster.manager.players,

@@ -98,6 +98,11 @@ fn validate(message: &Message) -> Result<()> {
                 return Err(Error::Oversized);
             }
         }
+        Message::CommandDropped(request) => {
+            if request.payload.len() > 128 {
+                return Err(Error::Oversized);
+            }
+        }
         Message::CommandRejected { .. } | Message::CommandDeadline { .. } => {}
         Message::PlayerMessage(packet) => {
             // 0x451720 and 0x450a30 treat only signed kinds >= 33 as inbox
@@ -260,6 +265,13 @@ pub fn encode(frame: &Frame) -> Result<Vec<u8>> {
             payload.extend_from_slice(&serial.to_le_bytes());
             payload.push(u8::from(*unsupported));
             16
+        }
+        Message::CommandDropped(request) => {
+            payload.extend_from_slice(&request.serial.to_le_bytes());
+            payload.push(request.owner);
+            payload.extend_from_slice(&request.kind.to_le_bytes());
+            blob(&mut payload, &request.payload);
+            23
         }
         Message::Barrier { sender, complete } => {
             payload.extend_from_slice(&[*sender, *complete]);
@@ -475,6 +487,12 @@ pub fn decode(bytes: &[u8]) -> Result<Frame> {
             serial: u64::from_le_bytes(reader.take()?),
             unsupported: reader.boolean()?,
         },
+        23 => Message::CommandDropped(super::commands::Request {
+            serial: u64::from_le_bytes(reader.take()?),
+            owner: reader.byte()?,
+            kind: reader.word()?,
+            payload: reader.blob()?,
+        }),
         10 => Message::StartReady(reader.content()?),
         11 => Message::StartCommit,
         12 => Message::StartFailure,

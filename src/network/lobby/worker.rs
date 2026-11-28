@@ -317,6 +317,7 @@ impl Handle {
                 | Message::CommandCommit(_)
                 | Message::CommandDeadline { .. }
                 | Message::CommandRejected { .. }
+                | Message::CommandDropped(_)
                 | Message::PlayerMessage(_)
         ) {
             return Err(network::Error::Unsupported.to_string());
@@ -392,6 +393,14 @@ impl Handle {
     }
     pub fn poll(&self) -> Option<Update> {
         self.updates.try_recv().ok()
+    }
+    /// A playing client leaves its authority: the worker ends this transport,
+    /// so the authority sees the connection end and removes the client's
+    /// players (0x450670), and the connected city returns to the menu through
+    /// the same path as a lost host once it reaches its granted ceiling.
+    pub fn leave(&self) {
+        self.host_lost.store(true, Ordering::Relaxed);
+        self.cancel.store(true, Ordering::Relaxed);
     }
 }
 impl Drop for Handle {
@@ -611,6 +620,7 @@ fn run(
                     | Message::CommandCommit(_)
                     | Message::CommandDeadline { .. }
                     | Message::CommandRejected { .. }
+                    | Message::CommandDropped(_)
                     | Message::PlayerMessage(_)) => {
                         gameplay
                             .try_send(network::commands::Gameplay::Frame(Box::new(

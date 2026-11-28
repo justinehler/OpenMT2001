@@ -785,7 +785,7 @@ fn host_building_rights_apply_on_both_peers_at_one_tick() {
 }
 
 #[test]
-fn building_rights_for_another_players_row_are_refused() {
+fn building_rights_in_another_players_name_are_rejected() {
     let bytes = image_bytes();
     let image = crate::pe::PeImage::parse(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
@@ -800,22 +800,18 @@ fn building_rights_for_another_players_row_are_refused() {
             [0; 24],
         ),
     );
-    // Forged requests reach the authority: one in the client's own name for
-    // the host's category, one in the host's name.
+    // Only a modified peer speaks for the host's row.
     let binding = pair.client_adapter.binding;
-    for (serial, owner) in [(0, 2), (1, 1)] {
-        pair.client_worker
-            .send_gameplay(
-                binding,
-                None,
-                Message::CommandRequest(Request::auction(serial, owner, descriptor, 0)),
-            )
-            .unwrap();
-    }
+    pair.client_worker
+        .send_gameplay(
+            binding,
+            None,
+            Message::CommandRequest(Request::auction(0, 1, descriptor, 0)),
+        )
+        .unwrap();
     let until = Instant::now() + Duration::from_secs(60);
-    let mut rejected = Vec::new();
-    while rejected.len() < 2 {
-        assert!(Instant::now() < until, "refusals never arrived");
+    let rejected = loop {
+        assert!(Instant::now() < until, "the refusal never arrived");
         pair.host.auction_frame(
             &image,
             &board,
@@ -824,19 +820,19 @@ fn building_rights_for_another_players_row_are_refused() {
             &pair.host_worker,
             true,
         );
-        while let Some(Gameplay::Frame(ingress)) = pair.client_worker.poll_gameplay() {
+        if let Some(Gameplay::Frame(ingress)) = pair.client_worker.poll_gameplay() {
             match ingress.message {
                 Message::CommandRejected {
                     serial,
                     unsupported,
-                } => rejected.push((serial, unsupported)),
+                } => break (serial, unsupported),
                 Message::CommandCommit(commit) => panic!("authority committed {commit:?}"),
                 _ => (),
             }
         }
         thread::sleep(Duration::from_millis(1));
-    }
-    assert_eq!(rejected, [(0, false), (1, false)]);
+    };
+    assert_eq!(rejected, (0, false));
     for _ in 0..40 {
         pair.host.auction_frame(
             &image,
@@ -850,5 +846,160 @@ fn building_rights_for_another_players_row_are_refused() {
     assert_eq!(pair.rights_due(0), None);
     assert_eq!(rights(&pair.host), (0, 0, 0));
     assert_eq!(rights(&pair.client), (0, 0, 0));
+    pair.close();
+}
+
+/// Run only the authority until `done`, as when a client lags up to the
+/// 25-tick window behind it.
+fn host_frames_until(
+    pair: &mut Pair,
+    image: &crate::pe::PeImage<'_>,
+    board: &crate::board::Board,
+    what: &str,
+    mut done: impl FnMut(&Pair) -> bool,
+) {
+    let until = Instant::now() + Duration::from_secs(60);
+    while !done(pair) {
+        assert!(Instant::now() < until, "{what} never happened");
+        pair.host.auction_frame(
+            image,
+            board,
+            &mut pair.host_adapter,
+            &mut pair.host_sync,
+            &pair.host_worker,
+            true,
+        );
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// The host takes the client's category (a kind-22 transfer) while the
+/// client, not yet at that commit's due, activates building rights on it.
+/// 0x451720 has no refusal for kind 25 and 0x450a30 case 25 starts the wait
+/// without testing the landlord, so the raced request applies on both peers
+/// at one tick and clears the client's pending flag. The client keeps playing.
+#[test]
+fn building_rights_raced_by_a_transfer_apply_on_both_peers() {
+    let bytes = image_bytes();
+    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let board = crate::board::Board::from_v14(&image).unwrap();
+    let mut pair = Pair::new(&image, &board, 2);
+    pair.frames_until(&image, &board, "connected start", |p| {
+        p.host.world.clock.timing[0] >= 110 && p.client.world.clock.timing[0] >= 110
+    });
+    let tick = pair.host.world.clock.timing[0];
+    let city = &mut pair.host.world.city;
+    let targets = Targets::new(&city.buildings, &city.ledgers.businesses, &city.categories);
+    pair.host_adapter
+        .submit(
+            &pair.host_worker,
+            live_commands::Command::PropertyTransfer {
+                category: CATEGORY as i16,
+                owner: 1,
+                amount: 0,
+            },
+            &mut pair.host.queue,
+            &mut city.categories,
+            targets,
+            tick,
+        )
+        .unwrap();
+    host_frames_until(&mut pair, &image, &board, "the host's transfer", |p| {
+        p.host.world.city.categories[CATEGORY as usize][5] == 1
+    });
+    // The client has not reached the transfer: to it the row is still its own.
+    assert_eq!(pair.client.world.city.categories[CATEGORY as usize][5], 2);
+    pair.activate_rights(1).unwrap();
+    assert_eq!(rights(&pair.client), (0, 1, 0));
+    pair.frames_until(&image, &board, "rights on both peers", |p| {
+        rights(&p.host).0 == 1 && rights(&p.client).0 == 1
+    });
+    pair.frames_until(&image, &board, "the transfer on the client", |p| {
+        p.client.world.city.categories[CATEGORY as usize][5] == 1
+    });
+    for s in [&pair.host, &pair.client] {
+        assert_eq!(rights(s), (1, 0, 24));
+        assert_eq!(s.world.city.categories[CATEGORY as usize][5], 1);
+    }
+    assert_eq!(
+        pair.host.world.city.categories,
+        pair.client.world.city.categories
+    );
+    assert!(!pair.client_worker.host_lost());
+    pair.close();
+}
+
+/// The client demolishes its building while the host's commit hands that
+/// building to the host's human. The authority drops the stale request; the
+/// client releases the +0x3c flag its demolition panel set (0x4075e0) and keeps
+/// playing, with nothing applied on either peer.
+#[test]
+fn demolition_raced_by_an_ownership_change_is_dropped_for_its_sender() {
+    use crate::player_manager::put;
+    const BUILDING: usize = 5;
+    let bytes = image_bytes();
+    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let board = crate::board::Board::from_v14(&image).unwrap();
+    let mut pair = Pair::new(&image, &board, 2);
+    pair.frames_until(&image, &board, "connected start", |p| {
+        p.host.world.clock.timing[0] >= 110 && p.client.world.clock.timing[0] >= 110
+    });
+    // A standing structure (state 4) with no business, owned by the client.
+    for s in [&mut pair.host, &mut pair.client] {
+        let row = &mut s.world.city.buildings[BUILDING];
+        put(row, 0, BUILDING as u32);
+        put(row, 0x14, 4);
+        put(row, 0x1c, u32::MAX);
+        put(row, 0x40, 0x617628 + CATEGORY * 380);
+        row[0x2d] = 2;
+        row[0x3f] = 1;
+    }
+    let command = crate::demolition::Command {
+        category: CATEGORY as i8,
+        building: BUILDING as u16,
+        amount: 100.,
+    };
+    let tick = pair.client.world.clock.timing[0];
+    let city = &mut pair.client.world.city;
+    let targets = Targets::new(&city.buildings, &city.ledgers.businesses, &city.categories);
+    pair.client_adapter
+        .submit(
+            &pair.client_worker,
+            live_commands::Command::Demolish(command),
+            &mut pair.client.queue,
+            &mut city.categories,
+            targets,
+            tick,
+        )
+        .unwrap();
+    // The panel marks the building pending on the requesting peer only.
+    pair.client.world.city.buildings[BUILDING][0x3c] = 1;
+    // Before the authority admits it, the building changes hands on both
+    // peers, as a commit due inside the window leaves it.
+    for s in [&mut pair.host, &mut pair.client] {
+        s.world.city.buildings[BUILDING][0x2d] = 1;
+    }
+    pair.frames_until(&image, &board, "the client's release", |p| {
+        p.client.world.city.buildings[BUILDING][0x3c] == 0
+    });
+    pair.frames_until(&image, &board, "40 more ticks on both peers", |p| {
+        p.host.world.clock.timing[0] >= tick + 40 && p.client.world.clock.timing[0] >= tick + 40
+    });
+    assert!(!pair.client_worker.host_lost());
+    for s in [&pair.host, &pair.client] {
+        assert!(
+            s.queue.snapshot().unwrap().is_empty(),
+            "nothing was committed"
+        );
+    }
+    assert_eq!(pair.host_adapter.next_commit, 0);
+    assert_eq!(
+        pair.host.world.city.buildings,
+        pair.client.world.city.buildings
+    );
+    assert_eq!(
+        pair.host.world.city.categories,
+        pair.client.world.city.categories
+    );
     pair.close();
 }

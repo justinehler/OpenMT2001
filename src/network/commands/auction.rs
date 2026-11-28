@@ -64,7 +64,7 @@ impl Request {
     }
     /// Only the authority emits these. Participant bid/pass/leave actions, a
     /// human owner's offer acceptance (kind 29 for that owner's row) and a
-    /// landlord's building-rights request (kind 25 for its own category) are
+    /// landlord's building-rights request (kind 25 from its own row) are
     /// the exceptions.
     pub(super) fn auction_authority(&self) -> bool {
         self.is_auction()
@@ -188,11 +188,12 @@ impl Adapter {
         )
     }
     /// A landlord activating building rights (0x4050d0 queues 0x445cc0): the
-    /// delayed kind-25 command for one category. A client sends it to the
-    /// authority, which accepts it only from the peer owning `landlord`'s row
-    /// and only for a category that row owns, and schedules it at Total+25
-    /// (0x451720); every peer then grants the rights at that tick (0x450a30
-    /// case 25). `landlord` is the requesting owner's zero-based row.
+    /// delayed kind-25 command for one category. This peer submits it only
+    /// for a category `landlord`'s row owns here. The authority accepts it
+    /// only from the peer owning that row and schedules it at Total+25
+    /// (0x451720) even if the category changed hands in flight; every peer
+    /// then grants the rights at that tick (0x450a30 case 25). `landlord` is
+    /// the requesting owner's zero-based row.
     #[cfg(feature = "lua4")]
     #[allow(clippy::too_many_arguments)]
     pub fn submit_rights_request(
