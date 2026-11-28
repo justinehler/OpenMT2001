@@ -1,0 +1,30 @@
+# Host human, Daily Profit (net0) on empty.lua, two game days (ticks 0-30000).
+# Pair with daily-profit-client.txt:
+#   tools/mp-soak GAME --days 2 --ai 0 \
+#     --host-actions tools/mp-soak-actions/daily-profit-host.txt \
+#     --client-actions 1:tools/mp-soak-actions/daily-profit-client.txt \
+#     -- --fixtures --dialogs last --auctions pass
+# (--ai 0 keeps every hour captured; a computer row's auction stops the
+# hourly capture for the rest of the run, see #626.)
+# No auction requests here (see auction-request-host.txt), so every hour's
+# shared tags are captured and compared.
+# Each completed planner drag draws the clicking peer's placement stream
+# (tag 16, 0x424010) only, so both scripts drag the same number of times
+# within each game hour (625 ticks); see #626.
+100   chat hello from the host
+2000  build 1 0
+2000  build 6 0
+2000  build 6 42
+2000  build 3 0           # refused before the drag: planner message for block 3
+6000  price 1 0 +3
+6000  stock 6 0 -2
+6000  rent 6 +2
+9000  card
+12000 build 6 0           # paired with the client's 12000 build
+11000 convert 1 1
+13000 offer 11 3000       # refused while block 11 has no landlord
+16000 sell 6
+19000 demolish 1
+22000 card
+24000 build 1 0 2x3 h3 q1 # paired with the client's 24000 build
+26000 chat second day for the host

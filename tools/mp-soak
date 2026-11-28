@@ -5,8 +5,8 @@ localhost and check that every peer stays in sync.
 usage: tools/mp-soak GAME [--days N | --ticks N] [--players N] [--ai N]
                      [--scenario NET] [--map NAME] [--target N]
                      [--difficulty 0|1|2] [--pace-ms N] [--out DIR]
-                     [--timeout SECONDS]
-                     -- PEER_OPTIONS...
+                     [--timeout SECONDS] [--host-actions FILE]
+                     [--client-actions N:FILE]... -- PEER_OPTIONS...
 
 GAME is the `game` binary (cargo build --release -p openmt-game --features
 native --bin game). Everything after `--` goes to every peer's
@@ -23,6 +23,11 @@ have exited, `game headless --compare` prints either
 "N days in sync (host tick X, client 1 tick Y; ...)" or the first divergent
 hour and tag. The exit status is 0 only when every peer ended cleanly and the
 outputs agree.
+
+--host-actions FILE and --client-actions N:FILE give that peer's human a
+timed action script (`game headless --actions`; examples in
+tools/mp-soak-actions/). After the comparison the script prints, per peer,
+how many of each action the game applied and refused.
 """
 import argparse
 import os
@@ -62,6 +67,21 @@ def first_byte(summary, out, names):
         f"(host {host[offset:offset + 8].hex()}, client {other[offset:offset + 8].hex()}; "
         f"lengths {len(host)} and {len(other)})"
     )
+
+
+def action_counts(log_path):
+    """Count a peer's action lines by action and outcome."""
+    counts = {}
+    try:
+        with open(log_path) as log:
+            for text in log:
+                action = re.match(r'\{"action":"(\w+)".*"outcome":"(\w+)"', text)
+                if action:
+                    name, outcome = action.groups()
+                    counts.setdefault(name, {"applied": 0, "refused": 0})[outcome] += 1
+    except OSError:
+        pass
+    return counts
 
 
 def drop_when_reached(drop, peers, out):
@@ -106,6 +126,11 @@ def main():
         help="kill client N (SIGKILL) once its log reaches Total tick TICK, to "
         "check peer loss: the others must stay in sync and finish",
     )
+    parser.add_argument("--host-actions", metavar="FILE", help="action script for the host's human")
+    parser.add_argument(
+        "--client-actions", metavar="N:FILE", action="append", default=[],
+        help="action script for client N's human (repeatable)",
+    )
     parser.add_argument("--out", help="directory for the peer logs")
     parser.add_argument("--timeout", type=float, help="stop the peers after SECONDS")
     argv = sys.argv[1:]
@@ -133,6 +158,18 @@ def main():
     commands = [("host", host)] + [
         (f"client{n}", common + ["--join", f"127.0.0.1:{port}"])
         for n in range(1, args.players)
+    ]
+    scripts = {}
+    if args.host_actions:
+        scripts["host"] = args.host_actions
+    for entry in args.client_actions:
+        client, _, path = entry.partition(":")
+        if not client.isdigit() or not 1 <= int(client) < args.players or not path:
+            parser.error("--client-actions takes N:FILE with N from 1 to players-1")
+        scripts[f"client{client}"] = path
+    commands = [
+        (name, command + (["--actions", os.path.abspath(scripts[name])] if name in scripts else []))
+        for name, command in commands
     ]
     # Each peer also keeps its hourly shared tag bytes, to locate a divergence.
     commands = [
@@ -207,6 +244,13 @@ def main():
     )
     print(compare.stdout, end="")
     first_byte(compare.stdout, out, [name for name, _ in commands])
+    for name in scripts:
+        counts = action_counts(os.path.join(out, f"{name}.log"))
+        summary = ", ".join(
+            f"{action} {c['applied']} applied/{c['refused']} refused"
+            for action, c in sorted(counts.items())
+        )
+        print(f"{name} actions: {summary or 'none run'}")
     print(f"logs: {out} ({time.monotonic() - started:.0f} s)", file=sys.stderr)
     if failed or compare.returncode != 0:
         for name, _ in commands:
