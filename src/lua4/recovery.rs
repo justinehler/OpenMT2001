@@ -28,7 +28,7 @@ impl Runtime {
     ) -> Result<Option<crate::script_events::Event>, String> {
         let name = CString::new(name).map_err(|_| "Lua event name contains NUL")?;
         let (reference, remaining, present) =
-            self.reference_operation(25, Some(&name), 0, f64::from(argument), handler)?;
+            self.reference_operation(27, Some(&name), 0, f64::from(argument), handler)?;
         Ok(present.then_some(crate::script_events::Event {
             reference,
             remaining: remaining as u32,
@@ -46,7 +46,7 @@ impl Runtime {
     ) -> Result<bool, String> {
         let name = CString::new(name).map_err(|_| "Lua catch name contains NUL")?;
         let (_, _, present) =
-            self.reference_operation(26, Some(&name), 0, f64::from(argument), handler)?;
+            self.reference_operation(28, Some(&name), 0, f64::from(argument), handler)?;
         Ok(present)
     }
 }
