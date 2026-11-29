@@ -364,7 +364,7 @@ fn actual_assets_startup_retained_handle_and_host_service_writers() {
     assert_ne!(session.roster.status.current_player, 0);
     assert!(
         session
-            .restore_source_timing400(&payload, &retained, missing_mode)
+            .restore_source_timing400(&payload, Some(&retained), missing_mode)
             .unwrap_err()
             .contains("mode callback")
     );

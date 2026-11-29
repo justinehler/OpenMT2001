@@ -511,37 +511,25 @@ impl Assets {
             })
         })
     }
-    /// Original action widgets request cursor1 only inside their enabled bounds.
-    /// Slider, radio and checkbox subclasses have separate cursor contracts.
+    /// All enabled Settings children inherit cursor state 1, including the
+    /// image-trigger radios/checks and the slider children (0x43e700/43e870).
     pub fn action_cursor_hover(
         &self,
         page: Page,
         pointer: Option<[f32; 2]>,
         reset_enabled: bool,
     ) -> bool {
-        let Some([x, y]) = pointer else {
+        let Some(point) = pointer else {
             return false;
         };
-        let buttons: &[Button] = if page == Page::Main {
-            &[
-                Button::Sound,
-                Button::Graphics,
-                Button::Gameplay,
-                Button::Board,
-                Button::Credits,
-                Button::Reset,
-                Button::Back,
-            ]
-        } else {
-            &[Button::Back]
+        let Some(button) = self.button(page, point) else {
+            return false;
         };
-        buttons.iter().any(|&button| {
-            if matches!(button, Button::Reset | Button::Board | Button::Credits) && !reset_enabled {
-                return false;
-            }
-            self.bounds(page, button)
-                .is_some_and(|[l, t, r, b]| x > l && x < r && y >= t && y <= b)
-        })
+        if matches!(button, Button::Reset | Button::Board | Button::Credits) && !reset_enabled {
+            return false;
+        }
+        self.bounds(page, button)
+            .is_some_and(|bounds| crate::cursor::control_hover(bounds, pointer))
     }
     fn label(&self, id: usize) -> &[u8] {
         &self.strings[id]
@@ -1577,8 +1565,7 @@ mod graphics_tests {
             .unwrap()
             .join("US/language/usa");
         let assets = Assets::load(&index, &archive, installer, &language).unwrap();
-        // Generic action hit4342c0 is strict X and inclusive Y. All other
-        // widget families retain their existing cursor policy in this slice.
+        // The shared widget hit4342c0 is strict X and inclusive Y.
         for (page, buttons) in [
             (
                 Page::Main,
@@ -1635,7 +1622,7 @@ mod graphics_tests {
             (Page::Gameplay, Button::InvertVertical),
         ] {
             let [l, t, r, b] = assets.bounds(page, button).unwrap();
-            assert!(!assets.action_cursor_hover(page, Some([(l + r) * 0.5, (t + b) * 0.5]), true));
+            assert!(assets.action_cursor_hover(page, Some([(l + r) * 0.5, (t + b) * 0.5]), true));
         }
         let [l, t, r, b] = assets.panel(Page::Sound).regions[25];
         assert_eq!(

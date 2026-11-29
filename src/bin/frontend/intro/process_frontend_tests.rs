@@ -320,7 +320,7 @@ fn gain_down_loss_before_receipt_never_reestablishes_app_camera_or_desktop_holds
                    desktop: &mut crate::menu::desktop_quit::Keys,
                    left: &mut crate::app::ParticipantLeft| {
         for sample in samples {
-            project_camera_sample(camera, None, sample);
+            project_camera_sample(camera, None, sample).unwrap();
             crate::app::apply_desktop_sample(desktop, left, sample);
         }
     };

@@ -45,6 +45,15 @@ pub fn floor_count_from_catalog(
     profiles: &[[u8; 0x650]],
     catalog: &BusinessCatalog,
 ) -> Result<u32, String> {
+    if let Some(tick) = crate::ai_trace::tick() {
+        eprintln!(
+            "FLOOR t={tick} slot={} b68={} b90={} st={} ch={character}",
+            player.bytes[0x1bc],
+            word(&player.bytes, 0xb68),
+            word(&player.bytes, 0xb90),
+            word(&player.bytes, 0x224),
+        );
+    }
     let weights = profiles
         .get(character as usize)
         .ok_or("AI floor profile missing")?

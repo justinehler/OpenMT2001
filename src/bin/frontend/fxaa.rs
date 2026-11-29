@@ -40,7 +40,7 @@ impl Fxaa {
             primitive: Default::default(),
             depth_stencil: None,
             multisample: wgpu::MultisampleState {
-                count: renderer.sample_count(),
+                count: 1,
                 ..Default::default()
             },
             fragment: Some(wgpu::FragmentState {
@@ -115,6 +115,9 @@ impl Fxaa {
             pass.set_bind_group(0, &self.binding, &[]);
             pass.draw(0..3, 0..1);
         }
-        renderer.queue.submit([encoder.finish()]);
+        {
+            let _stage = openmt2001::stall_stage!("queue submit");
+            renderer.queue.submit([encoder.finish()])
+        };
     }
 }
