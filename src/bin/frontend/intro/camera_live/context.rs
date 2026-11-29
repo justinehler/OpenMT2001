@@ -645,10 +645,9 @@ pub fn ui_cursor_pass(
                     .action_cursor_hover(page, pointer, false),
         )
     } else {
-        u32::from(menu.is_some_and(|menu| {
-            view.toolbar_target(menu, &assets.selection.blocks)
-                .is_some()
-        }))
+        u32::from(
+            menu.is_some_and(|menu| view.control_cursor_hover(menu, &assets.selection.blocks)),
+        )
     };
     let world_pass = requested == 0 && view.settings_menu.page.is_none();
     // Original 4c2f80 runs at the tail of the world pick. UI occupancy (a
