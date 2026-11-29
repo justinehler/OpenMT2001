@@ -18,6 +18,8 @@ struct OutputProbe<T> {
     lifetime: Option<Sender<()>>,
     attempted: bool,
     started: Option<Instant>,
+    /// Past the open timeout: cues are no longer held, but a late device still connects.
+    expired: bool,
 }
 impl<T> Default for OutputProbe<T> {
     fn default() -> Self {
@@ -26,7 +28,13 @@ impl<T> Default for OutputProbe<T> {
             lifetime: None,
             attempted: false,
             started: None,
+            expired: false,
         }
+    }
+}
+impl<T> OutputProbe<T> {
+    fn pending(&self) -> bool {
+        self.ready.is_some() && !self.expired
     }
 }
 impl<T: Send + 'static> OutputProbe<T> {
@@ -63,15 +71,17 @@ impl<T: Send + 'static> OutputProbe<T> {
                 Some(output)
             }
             Err(TryRecvError::Empty) => {
-                if self
-                    .started
-                    .is_some_and(|start| start.elapsed() >= OUTPUT_OPEN_TIMEOUT)
+                if !self.expired
+                    && self
+                        .started
+                        .is_some_and(|start| start.elapsed() >= OUTPUT_OPEN_TIMEOUT)
                 {
                     // A hung backend must not hold simulation audio replies
-                    // forever either. The worker may finish and close later.
-                    self.ready = None;
-                    self.lifetime = None;
-                    eprintln!("Audio output probe timed out; continuing without this output");
+                    // forever. Keep the probe so a slow device still connects.
+                    self.expired = true;
+                    eprintln!(
+                        "Audio output is slow to open; continuing silently until it is ready"
+                    );
                 }
                 None
             }
@@ -155,7 +165,7 @@ impl Bus {
     /// failure follows the existing unavailable-output path, without retries.
     pub fn output_pending(&mut self) -> bool {
         self.mixer();
-        self.output.ready.is_some()
+        self.output.pending()
     }
     /// Already-combined children share the existing stream and its cached
     /// failure. The output mixer adds samples at unity; no extra master gain.
@@ -272,6 +282,37 @@ mod tests {
         drop(probe);
         release_tx.send(()).unwrap();
         closed_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+    #[test]
+    fn late_output_stops_holding_cues_but_still_connects() {
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let mut probe = OutputProbe::default();
+        assert!(
+            probe
+                .poll_with(move || {
+                    release_rx.recv().unwrap();
+                    Some((7, ()))
+                })
+                .is_none()
+        );
+        assert!(probe.pending());
+        probe.started = Instant::now().checked_sub(OUTPUT_OPEN_TIMEOUT);
+        assert!(probe.started.is_some());
+        let reopen = || -> Option<(i32, ())> { panic!("slow output was reopened") };
+        assert!(probe.poll_with(reopen).is_none());
+        assert!(!probe.pending(), "an expired probe must not hold cues");
+        release_tx.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(output) = probe.poll_with(reopen) {
+                assert_eq!(output, 7);
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert!(!probe.pending());
+        assert!(probe.lifetime.is_some(), "the late stream must stay open");
     }
     #[test]
     fn successful_probe_retains_first_cue_and_native_mixer_configuration() {
