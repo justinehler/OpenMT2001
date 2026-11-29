@@ -3002,8 +3002,8 @@ impl Host {
     }
     /// 0x4e2740: a client whose authority connection ended has already lost its
     /// transport; stop the city and present the main menu, skipping results.
-    /// Sole survivors promote instead (0x451ba0). This path handles a client
-    /// with other humans remaining. Returns true once its city has stopped.
+    /// Successful migrations keep the city connected (0x451ba0). This path
+    /// handles an explicit leave or unrecoverable loss. Returns true once stopped.
     ///
     /// The client first plays out the ticks it was granted, so commits the
     /// host sent before leaving still apply: a host that loses a game leaves

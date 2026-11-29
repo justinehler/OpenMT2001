@@ -3,6 +3,7 @@
 //! Synchronization queues directly on the same reliable transport output.
 //! Drop retires the captured attempt immediately,
 //! so a slow connect completion cannot install into or retire its replacement.
+mod migration;
 use super::{Action, Request, Snapshot};
 use crate::network::{self, Attempt, Connection, Message, Owner, SLOTS, transport::Event};
 use std::{
@@ -111,6 +112,7 @@ pub struct Handle {
     gameplay: Receiver<network::commands::Gameplay>,
     synchronization: Receiver<network::synchronization::Ingress>,
     host_lost: std::sync::Arc<AtomicBool>,
+    failure: std::sync::Arc<std::sync::Mutex<Option<String>>>,
 }
 impl Handle {
     pub fn open(open: Open) -> Result<Self, String> {
@@ -144,6 +146,8 @@ impl Handle {
         let stopped = cancel.clone();
         let host_lost = std::sync::Arc::new(AtomicBool::new(false));
         let worker_host_lost = host_lost.clone();
+        let failure = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let worker_failure = failure.clone();
         let (commands, actions) = mpsc::sync_channel(32);
         let (publish, updates) = mpsc::sync_channel(16);
         let (gameplay_commands, outgoing) = mpsc::channel();
@@ -171,6 +175,9 @@ impl Handle {
                         scripts: scripts.as_deref(),
                     },
                 ) {
+                    if let Ok(mut failure) = worker_failure.lock() {
+                        *failure = Some(error.clone());
+                    }
                     // Bounded error delivery also remains off the UI thread.
                     while !stopped.load(Ordering::Relaxed) {
                         match publish.try_send(Update::Failed(error.clone())) {
@@ -195,11 +202,11 @@ impl Handle {
             gameplay,
             synchronization,
             host_lost,
+            failure,
         })
     }
-    /// A playing client's authority connection ended. The worker has ended this
-    /// transport; the connected city returns to the menu (0x4e2740 self/host
-    /// cancellation) when other humans prevent sole-survivor promotion.
+    /// The playing transport ended through an explicit leave or unrecoverable
+    /// authority loss. A successful promotion or resume keeps the city connected.
     pub fn host_lost(&self) -> bool {
         self.host_lost.load(Ordering::Relaxed)
     }
@@ -263,6 +270,14 @@ impl Handle {
         }
     }
     pub fn validate_binding(&self, binding: network::SessionBinding) -> Result<(), String> {
+        if let Some(error) = self
+            .failure
+            .lock()
+            .map_err(|_| "Gameplay failure lock poisoned")?
+            .as_ref()
+        {
+            return Err(error.clone());
+        }
         self.owner
             .validate_binding(binding)
             .map_err(|e| e.to_string())
@@ -556,7 +571,11 @@ fn run(
     let mut next_rank = 0u64;
     let mut standby_addresses = [None; SLOTS];
     let mut directory_received = false;
+    let mut stream = migration::History::default();
     let mut committed = false;
+    // New-peer synchronization stays unread until the Session has drained
+    // old-host synchronization as a client and acknowledged promotion.
+    let mut promoting = false;
     let mut start_deadline = None;
     let mut map = MapState::Idle;
     let mut uploads: Vec<(Connection, network::map_transfer::Source)> = Vec::new();
@@ -578,7 +597,7 @@ fn run(
         };
         // Preserve unread TCP ingress while this process constructs its world.
         // No committed gameplay message may be consumed with an absent binding.
-        let events = if constructing {
+        let events = if constructing || promoting {
             owner.flush(attempt).map_err(|e| e.to_string())?;
             Vec::new()
         } else {
@@ -638,6 +657,24 @@ fn run(
                                 .map_err(|e| e.to_string())?;
                         }
                     }
+                    Message::Authority { slot, deadline }
+                        if !host && slot == authority && connection.slot() == authority =>
+                    {
+                        stream.deadline = stream.deadline.max(deadline);
+                        gameplay
+                            .send(network::commands::Gameplay::Ceiling {
+                                binding: binding.ok_or("Resume without a world")?,
+                                tick: deadline,
+                            })
+                            .map_err(|_| "Gameplay ingress queue is closed")?;
+                    }
+                    Message::ResumeRejected { ahead } if !host => {
+                        return Err(if ahead {
+                            "Cannot resume: survivor commit prefix is ahead of the successor (prefix merge required)."
+                        } else {
+                            "Cannot resume: missing commits exceed the successor's retained history."
+                        }.into());
+                    }
                     message @ (Message::Barrier { .. } | Message::StateSample(_)) => {
                         synchronization
                             .try_send(network::synchronization::Ingress {
@@ -655,6 +692,9 @@ fn run(
                     | Message::CommandRejected { .. }
                     | Message::CommandDropped(_)
                     | Message::PlayerMessage(_)) => {
+                        if !host && connection.slot() == authority {
+                            stream.retain(&message)?;
+                        }
                         // A removal committed by the authority also retires that
                         // human's routing row on a client (the star has no direct
                         // connection whose EOF could report their departure).
@@ -925,29 +965,54 @@ fn run(
                         let lost_authority = connection.is_some_and(|c| {
                             c.slot() == authority && peers[usize::from(authority)] == Some(c)
                         });
-                        let other_human = snapshot.as_ref().is_some_and(|roster| {
-                            roster.rows.iter().filter_map(|row| row.peer).any(|peer| {
-                                peer != local_peer
-                                    && peer != authority
-                                    && !departed[usize::from(peer)]
-                            })
-                        });
-                        if !lost_authority || other_human {
+                        if !lost_authority {
                             host_lost.store(true, Ordering::Relaxed);
                             return Ok(());
                         }
+                        let old_authority = authority;
+                        peers[usize::from(old_authority)] = None;
+                        departed[usize::from(old_authority)] = true;
+                        let world = binding.ok_or("Migration without a world")?;
+                        authority = migration::Coordinator {
+                            owner,
+                            binding: world,
+                            local_peer,
+                            peers: &mut peers,
+                            departed: &mut departed,
+                            history: &mut stream,
+                            cancel,
+                            timeout: network_timeout,
+                            gameplay,
+                        }
+                        .resume()?;
+                        if authority != local_peer {
+                            continue;
+                        }
                         authority = local_peer;
                         host = true;
+                        promoting = true;
                         gameplay
                             .send(network::commands::Gameplay::Promoted {
                                 binding: binding.ok_or("Promotion without a world")?,
                             })
                             .map_err(|_| "Gameplay ingress queue is closed".to_string())?;
+                        for (slot, &absent) in departed.iter().enumerate() {
+                            if absent && slot as u8 != old_authority {
+                                gameplay
+                                    .send(network::commands::Gameplay::Absent {
+                                        binding: world,
+                                        slot: slot as u8,
+                                    })
+                                    .map_err(|_| "Gameplay ingress queue is closed")?;
+                            }
+                        }
                     }
                     // The authority schedules the departed player's removal
                     // after every frame this connection delivered.
                     if let Some(connection) = connection {
-                        retain_loss(connection, &mut peers, &mut departed, &mut losses);
+                        peers[usize::from(connection.slot())] = None;
+                        departed[usize::from(connection.slot())] = true;
+                        losses.push(connection);
                     }
                 }
                 Event::Failed { connection, error } => {
@@ -996,6 +1061,7 @@ fn run(
                     }
                     authority = peer;
                     host = local_peer == authority;
+                    promoting = false;
                     continue;
                 }
                 Command::Chat(text, recipients) => {
@@ -1074,6 +1140,9 @@ fn run(
                     } else {
                         vec![peers[usize::from(authority)].ok_or("Authority connection missing")?]
                     };
+                    if host && target.is_none() {
+                        stream.retain(&message)?;
+                    }
                     for connection in destinations {
                         owner
                             .send_reliable(connection, message.clone())
