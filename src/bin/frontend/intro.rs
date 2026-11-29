@@ -109,6 +109,7 @@ fn sync_graphics_options(
 ) -> Result<(), String> {
     let mut changed = scene.apply_water_options(graphics.water_effects, graphics.detail)?;
     changed.extend(scene.apply_halo_options(graphics.halos, graphics.detail)?);
+    changed.extend(scene.set_signal_distance(graphics.distance)?);
     let updates = changed
         .into_iter()
         .map(|i| (i, scene.draws[i].borrowed()))
