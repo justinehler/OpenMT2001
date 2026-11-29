@@ -1475,14 +1475,18 @@ impl Host {
         session: &mut Session<'_>,
         assets: &CommandAssets<'_, '_>,
     ) -> Result<(), String> {
-        let blocked = self
+        // This host never runs the media probe, so 8fca98 stays awaiting for
+        // the whole process (see intro/pause_keys.rs). No result means the
+        // media branch is not taken; it must not end the session.
+        let blocked = match self
             .process_runtime
             .as_ref()
             .map(|process| process.byte(process_runtime::Byte::Media8fca98))
-            .transpose()
-            .map_err(|e| e.to_string())?
-            .unwrap_or(0)
-            != 0;
+        {
+            None | Some(Err(process_runtime::Error::MediaProbeUnavailable)) => false,
+            Some(Ok(byte)) => byte != 0,
+            Some(Err(error)) => return Err(error.to_string()),
+        };
         if let Some(report) = &self.report_activity {
             let mut closed = false;
             let retained = report.tick(blocked, || {
