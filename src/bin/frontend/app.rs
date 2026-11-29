@@ -588,6 +588,12 @@ impl App {
             },
             _ => true,
         };
+        if let (Some(intro), Some(presenter)) = (&mut self.intro, &self.presenter) {
+            let size = presenter.window.inner_size();
+            if intro.engine_settings_event(&event, [size.width, size.height]) {
+                return;
+            }
+        }
         if let Some(intro) = &mut self.intro
             && intro.inspecting()
         {

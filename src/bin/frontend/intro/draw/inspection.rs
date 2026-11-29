@@ -1174,6 +1174,7 @@ impl Intro {
                     banner,
                 );
             }
+            self.draw_engine_page()?;
             self.frame_target.resolve(&self.renderer);
             // 0x458af0 captures the fully painted frame, interface included.
             if self.screenshot.take_pending() {
