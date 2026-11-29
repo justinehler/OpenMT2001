@@ -2693,14 +2693,10 @@ impl Intro {
         for layer in frontend_draw::layers(review) {
             match layer {
                 frontend_draw::Layer::Background => {
-                    self.renderer.draw_prepared(
+                    self.renderer.draw_prepared_with_pavement_labels(
                         &self.frame_target.color_view,
                         &self.frame_target.depth_view,
                         &self.prepared,
-                    );
-                    self.renderer.draw_world_overlay(
-                        &self.frame_target.color_view,
-                        &self.frame_target.depth_view,
                         &self.sidewalk_labels,
                     );
                     self.renderer.draw_world_overlay(
