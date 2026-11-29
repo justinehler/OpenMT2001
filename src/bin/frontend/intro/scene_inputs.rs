@@ -1648,6 +1648,35 @@ impl SceneInputs {
         Ok((class, payload))
     }
 
+    fn appearance_business_states(
+        session: &crate::fresh_city::Session<'_>,
+    ) -> Result<std::collections::BTreeMap<usize, u32>, String> {
+        let mut states = std::collections::BTreeMap::new();
+        for (slot, building) in session.world.buildings.iter().enumerate() {
+            if building[0x3f] == 0 {
+                continue;
+            }
+            let index = u32::from_le_bytes(building[0x1c..0x20].try_into().unwrap());
+            if index == u32::MAX {
+                continue;
+            }
+            let business = session
+                .world
+                .ledgers
+                .businesses
+                .get(index as usize)
+                .ok_or("appearance business leaves live pool")?;
+            if usize::from(u16::from_le_bytes(business[8..10].try_into().unwrap())) != slot {
+                return Err("appearance business/building linkage disagrees".into());
+            }
+            states.insert(
+                slot,
+                u32::from_le_bytes(business[0x6c..0x70].try_into().unwrap()),
+            );
+        }
+        Ok(states)
+    }
+
     pub(super) fn append_saved_appearance(
         &self,
         session: &crate::fresh_city::Session<'_>,
@@ -1715,13 +1744,16 @@ impl SceneInputs {
                 Ok(())
             },
         )?;
-        let (details, replacements, spans) = crate::save_appearance::restored_draws_with_spans(
-            &prepared,
-            &callbacks,
-            &image,
-            cache.appearance_assets.as_ref().unwrap(),
-            &labels,
-        )?;
+        let business_states = Self::appearance_business_states(session)?;
+        let (details, replacements, spans) =
+            crate::save_appearance::restored_draws_with_business_states(
+                &prepared,
+                &callbacks,
+                &image,
+                cache.appearance_assets.as_ref().unwrap(),
+                &labels,
+                &business_states,
+            )?;
         scene.vertex_count += details
             .iter()
             .map(|draw| draw.vertices.len())
@@ -1854,12 +1886,14 @@ impl SceneInputs {
             (Vec::new(), Vec::new())
         } else {
             self.ensure_appearance_assets(cache)?;
-            let (details, _, spans) = crate::save_appearance::restored_draws_with_spans(
+            let business_states = Self::appearance_business_states(session)?;
+            let (details, _, spans) = crate::save_appearance::restored_draws_with_business_states(
                 &prepared,
                 &callbacks,
                 &image,
                 cache.appearance_assets.as_ref().unwrap(),
                 &labels,
+                &business_states,
             )?;
             (details, spans)
         };
@@ -1940,6 +1974,7 @@ impl SceneInputs {
                 .map_err(|e| e.to_string())?;
         let input_elapsed = started.elapsed();
         let hour = session.world.clock.hour();
+        let business_states = Self::appearance_business_states(session)?;
         let profile_snapshot = std::env::var_os("OPENMT2001_PROFILE_SNAPSHOTS").is_some();
         let cache_observation = profile_snapshot.then(|| {
             (
@@ -1955,6 +1990,7 @@ impl SceneInputs {
         let mut appearance_elapsed = std::time::Duration::ZERO;
         let mut retained = None;
         if cache.hour == hour
+            && cache.appearance_business_states == business_states
             && let Some(mut city) = cache.city.take()
         {
             if cache.buildings.as_slice() == session.world.buildings.as_slice() {
@@ -2039,6 +2075,7 @@ impl SceneInputs {
             }
             appearance_elapsed = appearance_started.elapsed();
             cache.hour = hour;
+            cache.appearance_business_states = business_states;
             cache.buildings = session.world.buildings.to_vec();
             cache.detail_visibility = detail_visibility.clone();
             cache.city = Some(scene.clone());

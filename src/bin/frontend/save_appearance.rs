@@ -773,9 +773,8 @@ pub fn saved_detail_rotation_degrees(
     Ok(angle)
 }
 
-/// A renderer row is rotated in original model space, then the shared scene
-/// path reverses Z for V2. Original 4e0b50 stores the negated yaw as f32
-/// radians before 4e3380 builds the row-vector matrix.
+/// Original 4e0b50 stores the negated yaw as f32 radians before 4e3380
+/// builds the row-vector matrix. 4f24d0 then negates its source-Z basis.
 pub fn saved_detail_pose(building: &SceneBuilding, row: &RendererTemplate) -> Result<Mat4, String> {
     let [x, y, z] = saved_detail_origin(building, row)?;
     let degrees = saved_detail_rotation_degrees(building, row)?;
@@ -789,13 +788,12 @@ fn saved_detail_basis(degrees: f32) -> Mat4 {
     let (sine, cosine) = f64::from(native_radians).sin_cos();
     let sine = sine as f32;
     let cosine = cosine as f32;
-    // Native row-vector basis is [cos, 0, -sin], [0, 1, 0],
-    // [sin, 0, cos] for its negative-radians input. The output's Z flip
-    // maps its X and Z basis into these V2 column vectors.
+    // 4f24d0 negates matrix slots 6/7/8, before 4f1ec0 transforms raw
+    // mesh vertices. Flipping output Z instead rotates signs/awnings inward.
     Mat4::from_cols(
-        Vec4::new(cosine, 0., sine, 0.),
+        Vec4::new(cosine, 0., -sine, 0.),
         Vec4::Y,
-        Vec4::new(sine, 0., -cosine, 0.),
+        Vec4::new(-sine, 0., -cosine, 0.),
         Vec4::W,
     )
 }
@@ -1171,6 +1169,26 @@ pub fn restored_draws_with_spans(
     assets: &Assets,
     labels: &BTreeMap<usize, RefreshLabels>,
 ) -> Result<RestoredDrawsWithSpans, String> {
+    restored_draws_with_business_states(
+        buildings,
+        callbacks,
+        image,
+        assets,
+        labels,
+        &BTreeMap::new(),
+    )
+}
+
+/// 004b819f..004b8262 reads the linked business's operating state for detail
+/// rows whose +9 byte enables tinting. Awning rows retain their own colours.
+pub fn restored_draws_with_business_states(
+    buildings: &BTreeMap<usize, (SceneBuilding, ModelIdentity, u32)>,
+    callbacks: &[usize],
+    image: &PeImage<'_>,
+    assets: &Assets,
+    labels: &BTreeMap<usize, RefreshLabels>,
+    business_states: &BTreeMap<usize, u32>,
+) -> Result<RestoredDrawsWithSpans, String> {
     let adapter = std::cell::RefCell::new(Adapter::default());
     let mut registries = BTreeMap::new();
     for (&slot, (building, identity, _)) in buildings {
@@ -1228,8 +1246,12 @@ pub fn restored_draws_with_spans(
                 // 4b8228 adds the scene-Y correction after the 485200
                 // constructor generated these descriptor-local draw handles.
                 for draw in &mut draws[start..] {
+                    let tint = detail_tint(row.row[9] != 0, business_states.get(&slot).copied());
                     for vertex in &mut draw.vertices {
                         vertex[1] += crate::category_distance::PASS3_Y_OFFSET;
+                        for (channel, factor) in vertex[3..6].iter_mut().zip(tint) {
+                            *channel *= factor;
+                        }
                     }
                 }
                 let pivot_y = saved_detail_origin(building, row)?[1]
@@ -1241,9 +1263,308 @@ pub fn restored_draws_with_spans(
     Ok((draws, replacements, spans))
 }
 
+fn detail_tint(enabled: bool, state: Option<u32>) -> [f32; 3] {
+    let color: u32 = if enabled {
+        match state {
+            None => 0xffff_ffff,
+            Some(0) => 0xffff_fffe,
+            Some(_) => 0xff7f_7f7f,
+        }
+    } else {
+        0xffff_ffff
+    };
+    [16, 8, 0].map(|shift| ((color >> shift) & 255) as f32 / 255.)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_business_state_tints_signs_without_removing_striped_awnings() {
+        use openmt2001::{build_file::ModelMatch, scene::BuildingSpec};
+        // Authored PE containing only zero-valued material selectors. No game
+        // executable, profiles, textures, language or window is needed in CI.
+        let mut bytes = vec![0; 0x300];
+        bytes[..2].copy_from_slice(b"MZ");
+        bytes[0x3c..0x40].copy_from_slice(&64_u32.to_le_bytes());
+        bytes[64..68].copy_from_slice(b"PE\0\0");
+        for (at, value) in [(68, 0x14c_u16), (70, 1), (84, 32), (88, 0x10b)] {
+            bytes[at..at + 2].copy_from_slice(&value.to_le_bytes());
+        }
+        for (at, value) in [(116, 0x53a100_u32), (136, 0x200), (140, 0x100)] {
+            bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        let image = PeImage::parse(&bytes).unwrap();
+        let page = TexturePage {
+            width: 1,
+            height: 1,
+            rgba: Arc::from([255; 4]),
+        };
+        let assets = Assets {
+            generic: vec![page.clone()],
+            generic640: Vec::new(),
+            building: vec![page],
+            signs: Vec::new(),
+            font4: Vec::new(),
+            font4_tab: Vec::new(),
+            business_value: Vec::new(),
+            language_rows: Vec::new(),
+        };
+        let building = SceneBuilding {
+            spec: BuildingSpec {
+                block: "Retail".into(),
+                lot: [0, 0, 2, 2],
+                height: 2,
+                kind: 0,
+                variation: 0,
+                quality: 0,
+                businesses: Vec::new(),
+            },
+            block_id: 0,
+            center: [0.; 2],
+            selected: ModelMatch {
+                index: 0,
+                transposed: false,
+            },
+            model_variants: 1,
+            angle: 0.,
+            mirror: false,
+            canonical_size: [2, 2],
+            layers: Vec::new(),
+        };
+        let templates = [(0x0104_0201, true), (0x0200_0001, false)].map(|(descriptor, tint)| {
+            let mut row = RendererTemplate {
+                detail_slot: 0,
+                descriptor,
+                row: [0; 52],
+            };
+            row.row[..4].copy_from_slice(&1_u32.to_le_bytes());
+            row.row[9] = u8::from(tint);
+            for (at, value) in [(20, -70_f32), (44, 5.), (48, 2.)] {
+                row.row[at..at + 4].copy_from_slice(&value.to_le_bytes());
+            }
+            row
+        });
+        let buildings = BTreeMap::from([(
+            0,
+            (
+                building,
+                ModelIdentity {
+                    descriptor: 0,
+                    renderer_candidates: Vec::new(),
+                    renderer_templates: templates.to_vec(),
+                },
+                0,
+            ),
+        )]);
+        let draw = |state: Option<u32>| {
+            restored_draws_with_business_states(
+                &buildings,
+                &[],
+                &image,
+                &assets,
+                &BTreeMap::new(),
+                &state
+                    .map(|value| BTreeMap::from([(0, value)]))
+                    .unwrap_or_default(),
+            )
+            .unwrap()
+        };
+        let (open, _, spans) = draw(Some(0));
+        assert_eq!(spans.len(), 2);
+        for state in [None, Some(1), Some(2)] {
+            let (closed, _, closed_spans) = draw(state);
+            assert_eq!(spans, closed_spans);
+            for (index, (before, after)) in open.iter().zip(&closed).enumerate() {
+                assert_eq!(before.vertices.len(), after.vertices.len());
+                for (before, after) in before.vertices.iter().zip(&after.vertices) {
+                    assert_eq!(&before[..3], &after[..3]);
+                    let expected = if spans[1].1.contains(&index) || state.is_none() {
+                        [1.; 3]
+                    } else {
+                        [127. / 255.; 3]
+                    };
+                    assert_eq!(&after[3..6], &expected);
+                    if spans[1].1.contains(&index) {
+                        assert_eq!(&before[3..6], &after[3..6]);
+                    }
+                }
+            }
+        }
+        assert_eq!(&open[0].vertices[0][3..6], &[1., 1., 254. / 255.]);
+    }
+
+    #[test]
+    fn storefront_details_project_outward_after_building_rotation_and_mirror() {
+        use openmt2001::{build_file::ModelMatch, scene::BuildingSpec};
+        for mirror in [false, true] {
+            for angle in [0., 90., 180., 270.] {
+                let building = SceneBuilding {
+                    spec: BuildingSpec {
+                        block: "Synthetic retail".into(),
+                        lot: [0, 0, 2, 2],
+                        height: 2,
+                        kind: 0,
+                        variation: 0,
+                        quality: 0,
+                        businesses: Vec::new(),
+                    },
+                    block_id: 0,
+                    center: [0.; 2],
+                    selected: ModelMatch {
+                        index: 0,
+                        transposed: false,
+                    },
+                    model_variants: 1,
+                    angle,
+                    mirror,
+                    canonical_size: [2, 2],
+                    layers: Vec::new(),
+                };
+                let mut row = RendererTemplate {
+                    detail_slot: 0,
+                    descriptor: 0x0200_0001,
+                    row: [0; 52],
+                };
+                for (at, value) in [(12, 10_f32), (20, -70.), (36, 0.)] {
+                    row.row[at..at + 4].copy_from_slice(&value.to_le_bytes());
+                }
+                let pose = saved_detail_pose(&building, &row).unwrap();
+                let origin = pose.transform_point3(Vec3::ZERO);
+                let front = pose.transform_point3(Vec3::Z) - origin;
+                let wall = building.local_position([10., 0., 70.]);
+                let outside = building.local_position([10., 0., 71.]);
+                let expected = [outside[0] - wall[0], 0., wall[2] - outside[2]];
+                for (actual, expected) in front.to_array().into_iter().zip(expected) {
+                    assert!(
+                        (actual - expected).abs() < 1e-5,
+                        "angle {angle}, mirror {mirror}: {front:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    #[ignore = "requires original building profiles, language, textures and GPU"]
+    fn capture_retail_lot_parts() {
+        use openmt2001::{
+            board::Board,
+            build_file::BuildFile,
+            flyby::CameraSample,
+            render::{Renderer, SurfaceMode},
+            render_scene::{self, OriginalAssets, Request, Source},
+            save::appearance,
+            scene::BuildingSpec,
+        };
+        let read = |name| std::fs::read(openmt2001::fixtures::path(name)).unwrap();
+        let executable = read("EXE");
+        let directory = read("ARCHIVE_DIR");
+        let archive = read("ARCHIVE_BIN");
+        let build = read("BUILD_FILE");
+        let sun = read("SUNCOLS");
+        let image = PeImage::parse(&executable).unwrap();
+        let file = BuildFile::parse(&build).unwrap();
+        let board = Board::from_v14(&image).unwrap();
+        let selection = crate::selection::Assets::load(
+            &executable,
+            &ArchiveIndex::parse(&directory, archive.len() as u64).unwrap(),
+            &archive,
+        )
+        .unwrap();
+        let parameter = openmt2001::fixtures::path("PARAMETERS");
+        let installer = parameter.parent().unwrap().parent().unwrap();
+        let language = installer.join("US/language/usa");
+        let assets = Assets::from_original(&directory, &archive)
+            .unwrap()
+            .with_language(
+                &std::fs::read(installer.join("Standard/fonts/coppgoth23p.tab")).unwrap(),
+                &std::fs::read(language.join("tycoon.off")).unwrap(),
+                &std::fs::read(language.join("tycoon.bin")).unwrap(),
+            )
+            .unwrap();
+        let renderer = pollster::block_on(Renderer::new(
+            wgpu::InstanceDescriptor::new_without_display_handle(),
+        ))
+        .unwrap();
+        println!("retail capture adapter: {}", renderer.adapter_name);
+        for variant in 0..3 {
+            let mut building = SceneBuilding::resolve(
+                BuildingSpec {
+                    block: board.blocks[0].name.clone(),
+                    lot: [0, 0, 2, 2],
+                    height: 2,
+                    kind: 0,
+                    variation: (variant << 16) | 0x1d0,
+                    quality: 0,
+                    businesses: Vec::new(),
+                },
+                &board,
+                &file,
+            )
+            .unwrap();
+            building.center = [0.; 2];
+            let identity = appearance::model_identity(&file, building.selected, 2).unwrap();
+            println!(
+                "variant {variant} model {} details {:?}",
+                building.selected.index,
+                identity
+                    .renderer_templates
+                    .iter()
+                    .map(|r| format!("{:08x}", r.descriptor))
+                    .collect::<Vec<_>>()
+            );
+            let mut scene = render_scene::assemble(Request {
+                build_file: &build,
+                source: Source::Preview(building.clone()),
+                original: Some(OriginalAssets {
+                    executable: &executable,
+                    directory: &directory,
+                    archive: &archive,
+                }),
+                suncols: Some(&sun),
+                phase: Some(10),
+                camera: Some(CameraSample {
+                    eye: [-35., 35., -50.],
+                    target: [0., 8., 0.],
+                    up: [0., 1., 0.],
+                    vertical_fov: 45.,
+                }),
+                width: 1280,
+                height: 960,
+                animated: false,
+            })
+            .unwrap();
+            let mut labels = assets.refresh_labels(Some(b"ref"), 0x35e).unwrap();
+            labels.business = b"BAKERY".iter().map(|c| c - 32).collect();
+            labels.banner = Some(BannerSelection::refreshed(0, 0).unwrap());
+            let (details, _) = restored_draws(
+                &BTreeMap::from([(0, (building, identity, 0))]),
+                &[0],
+                &image,
+                &assets,
+                &BTreeMap::from([(0, labels)]),
+            )
+            .unwrap();
+            assert!(scene.draws.iter().any(|draw| draw.vertices.len() == 6
+                && draw.mode == SurfaceMode::StaticOpaque
+                && draw.vertices.iter().all(|vertex| vertex[1] == 0.5)));
+            scene.draws.extend(details);
+            let surface = selection.preview_marker_surface(&scene).unwrap();
+            let mut draw = surface.draw();
+            draw.mode = SurfaceMode::StaticLit;
+            let markers = renderer.prepare(&[draw], scene.camera, scene.fog).unwrap();
+            crate::capture_test::capture_scene_world_overlays(
+                &renderer,
+                &scene,
+                &[&markers],
+                &[],
+                &format!("retail/lot-variant-{variant}.png"),
+            );
+        }
+    }
 
     #[test]
     #[ignore = "requires original language/font4 and native valid-ID text-family oracle"]
@@ -1696,7 +2017,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires pinned v1.4 4e3380 matrix fixture"]
-    fn saved_detail_basis_matches_native_matrix_after_scene_z_flip() {
+    fn saved_detail_basis_matches_native_matrix_after_source_z_flip() {
         let bytes = std::fs::read(openmt2001::fixtures::path("NATIVE_SAVE_DETAIL_MATRIX")).unwrap();
         assert_eq!(&bytes[..8], b"MTDMAT01");
         let pinned = "1401be713210eec37f2eddfedb49afb358cc252a566c6bb0e0d6a64e1c7d4e2b";
@@ -1718,7 +2039,9 @@ mod tests {
             let basis = saved_detail_basis(degrees).to_cols_array();
             for row in 0..3 {
                 for col in 0..3 {
-                    let expected = native[col * 3 + row] * if row == 2 { -1. } else { 1. };
+                    // 4f24d0 negates the third input basis (slots 6/7/8),
+                    // before 4f1ec0 consumes the source mesh positions.
+                    let expected = native[col * 3 + row] * if col == 2 { -1. } else { 1. };
                     let actual = basis[col * 4 + row];
                     assert!(
                         (actual - expected).abs() <= 1e-7,
