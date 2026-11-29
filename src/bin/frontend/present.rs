@@ -1,3 +1,4 @@
+use crate::frame_profile::{Phase, Profile};
 use crate::render_settings::{PresentFilter, RenderSettings};
 use std::{
     cell::RefCell,
@@ -40,6 +41,7 @@ pub struct Presenter {
     blit: Blit,
     cached: Option<(wgpu::Texture, wgpu::BindGroup, usize)>,
     profile: Option<RefCell<PresentProfile>>,
+    pub frame_profile: Option<Profile>,
 }
 impl Presenter {
     pub async fn new(window: Arc<Window>) -> Result<Self, Box<dyn std::error::Error>> {
@@ -102,6 +104,7 @@ impl Presenter {
             config,
             blit,
             cached: None,
+            frame_profile: Profile::from_env(),
             profile: std::env::var_os("OPENMT2001_PROFILE_PACE")
                 .map(|_| RefCell::new(PresentProfile::default())),
         })
@@ -266,6 +269,9 @@ impl Presenter {
         }
         let acquire_started = self.profile.as_ref().map(|_| Instant::now());
         let acquired = self.surface.get_current_texture();
+        if let (Some(profile), Some(started)) = (&self.frame_profile, acquire_started) {
+            profile.record(Phase::Acquire, started.elapsed());
+        }
         if let (Some(profile), Some(started)) = (&self.profile, acquire_started) {
             let mut p = profile.borrow_mut();
             let elapsed = started.elapsed();
@@ -291,6 +297,7 @@ impl Presenter {
             }
             other => return Err(format!("Surface acquisition failed: {other:?}").into()),
         };
+        let encode_started = self.profile_started();
         let target = frame.texture.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
         self.blit.encode(
@@ -301,9 +308,24 @@ impl Presenter {
             binding,
             [self.config.width, self.config.height],
         );
-        self.queue.submit([encoder.finish()]);
+        let commands = encoder.finish();
+        let submit_started = self.profile_started();
+        self.queue.submit([commands]);
+        let present_started = self.profile_started();
         self.window.pre_present_notify();
         self.queue.present(frame);
+        if let (Some(profile), Some(encode), Some(submit), Some(present)) = (
+            &self.frame_profile,
+            encode_started,
+            submit_started,
+            present_started,
+        ) {
+            let now = Instant::now();
+            profile.record(Phase::Encode, submit - encode);
+            profile.record(Phase::Submit, present - submit);
+            profile.record(Phase::Present, now - present);
+            profile.presented(now);
+        }
         if let Some(profile) = &self.profile {
             let mut p = profile.borrow_mut();
             let now = Instant::now();

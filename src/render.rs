@@ -155,7 +155,11 @@ struct GpuDraw {
     secondary: Option<(wgpu::Texture, wgpu::TextureView)>,
 }
 
+/// Optional CPU timings for command encoding (including finish) and queue submit.
+pub type SubmissionProfile = Arc<dyn Fn(std::time::Duration, std::time::Duration) + Send + Sync>;
+
 pub struct Renderer {
+    pub submission_profile: Option<SubmissionProfile>,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub adapter_name: String,
@@ -466,6 +470,7 @@ impl Renderer {
             ..Default::default()
         });
         Self {
+            submission_profile: None,
             texture_cache: RefCell::default(),
             window_texture: RefCell::default(),
             surface_sampler,
@@ -1305,6 +1310,10 @@ impl Renderer {
         overlay: bool,
         preserve_depth: bool,
     ) {
+        let encode_started = self
+            .submission_profile
+            .as_ref()
+            .map(|_| std::time::Instant::now());
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
@@ -1364,7 +1373,15 @@ impl Renderer {
                 pass.draw(0..draw.count, 0..1);
             }
         }
-        self.queue.submit([encoder.finish()]);
+        let commands = encoder.finish();
+        let submit_started = encode_started.map(|_| std::time::Instant::now());
+        self.queue.submit([commands]);
+        if let (Some(profile), Some(encode), Some(submit)) =
+            (&self.submission_profile, encode_started, submit_started)
+        {
+            let elapsed = submit.elapsed();
+            profile(submit - encode, elapsed);
+        }
     }
 }
 
