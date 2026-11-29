@@ -1966,16 +1966,11 @@ impl Host {
         for index in self.commands_seen..session.hooks.commands.len() {
             self.collect_script_closes(session, index);
             let (command, arguments) = &session.hooks.commands[index];
-            if let Some(process) = &self.process_runtime {
-                if let Err(error) = apply_source_picking_command(process, command, arguments) {
-                    self.fail(error);
-                    return;
-                }
+            if let Err(error) = self.apply_tutorial_controls(command, arguments) {
+                self.fail(error);
+                return;
             }
             match command {
-                level_script::Command::TutorialEnableAllPicking => {
-                    self.tutorial_controls.picking_disabled = false;
-                }
                 level_script::Command::PlaySound => {
                     let result = match arguments.as_slice() {
                         [Value::Bytes(name)] => std::str::from_utf8(name)
@@ -2008,18 +2003,6 @@ impl Host {
                         Err(error) => self.fail(error),
                     }
                 }
-                level_script::Command::TutorialDisableAllControls => {
-                    self.tutorial_controls.all_disabled = true;
-                    self.tutorial_enabled_controls.clear();
-                }
-                level_script::Command::TutorialDisableAllPicking => {
-                    //Common enable toggles independently of retained block/
-                    //building policy. EnableAll must restore the same gate.
-                    self.tutorial_controls.picking_disabled = true;
-                }
-                level_script::Command::TutorialDisableCameraControl => {
-                    self.tutorial_controls.camera_disabled = true
-                }
                 level_script::Command::TutorialArrow => {
                     if let [Value::Number(x), Value::Number(y)] = arguments.as_slice() {
                         self.tutorial_arrows.push([*x as i32, *y as i32]);
@@ -2029,50 +2012,6 @@ impl Host {
                 }
                 level_script::Command::TutorialDismissPrompt => {
                     self.tutorial_arrows.clear();
-                }
-                level_script::Command::TutorialEnableControl
-                | level_script::Command::TutorialEnableControlAndChildren
-                | level_script::Command::TutorialDisableControl => {
-                    if let [Value::Number(value)] = arguments.as_slice() {
-                        let id = *value as u32;
-                        if matches!(
-                            command,
-                            level_script::Command::TutorialEnableControl
-                                | level_script::Command::TutorialEnableControlAndChildren
-                        ) {
-                            self.tutorial_enabled_controls.insert(id);
-                            // Native4db910/48dd60 recursively enables descendants.
-                            // The retained owned-business group30 contains hyperlink6.
-                            if matches!(id, 30 | 32)
-                                && matches!(
-                                    command,
-                                    level_script::Command::TutorialEnableControlAndChildren
-                                )
-                            {
-                                self.tutorial_enabled_controls.insert(6);
-                            }
-                            if id == 104
-                                && matches!(
-                                    command,
-                                    level_script::Command::TutorialEnableControlAndChildren
-                                )
-                            {
-                                // Native420f20..4228e9 publishes these same-manager
-                                // descendants before publishing manager104. Internal
-                                // callbacks88/99 and property-rights91 are not nodes.
-                                self.tutorial_enabled_controls.extend([
-                                    86, 87, 89, 90, 92, 93, 94, 95, 96, 97, 98, 100, 101, 102,
-                                ]);
-                            }
-                        } else {
-                            self.tutorial_enabled_controls.remove(&id);
-                            if matches!(id, 30 | 32) {
-                                self.tutorial_enabled_controls.remove(&6);
-                            }
-                        }
-                    } else {
-                        self.fail("Tutorial control identifier changed".into());
-                    }
                 }
                 level_script::Command::TutorialPositionPrompt => {
                     if let [x, y] = arguments.as_slice() {
@@ -2173,7 +2112,9 @@ impl Host {
                 && matches!(
                     command,
                     level_script::Command::TutorialDisableAllControls
+                        | level_script::Command::TutorialEnableAllControls
                         | level_script::Command::TutorialDisableCameraControl
+                        | level_script::Command::TutorialEnableCameraControl
                         | level_script::Command::TutorialEnableControl
                         | level_script::Command::TutorialEnableControlAndChildren
                         | level_script::Command::TutorialDisableControl
@@ -3898,6 +3839,7 @@ fn apply_source_picking_command(
         level_script::Command::TutorialDisableAllPicking => PickingWrite::DisableAll,
         level_script::Command::TutorialEnableAllPicking => PickingWrite::EnableAll,
         level_script::Command::TutorialDisableCameraControl => PickingWrite::CameraDisable,
+        level_script::Command::TutorialEnableCameraControl => PickingWrite::CameraEnable,
         level_script::Command::TutorialEnableBlockPicking => PickingWrite::Block(target()),
         level_script::Command::TutorialEnableBuildingPicking => PickingWrite::Building(target()),
         _ => return Ok(()),
@@ -4940,3 +4882,6 @@ mod prompt_dismiss_tests;
 #[cfg(test)]
 #[path = "../../account_posting_test_support.rs"]
 pub(super) mod account_posting_test_support;
+
+#[path = "live_host/interface_controls.rs"]
+mod interface_controls;
