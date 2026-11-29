@@ -1119,6 +1119,16 @@ impl Runtime<'_> {
                 Ok(())
             }
             Command::OutcomeNotice { player, reason } => {
+                // 0x489df0 can send winner=-1/reason2. The presenter at
+                // 0x48b560 requires a roster player before its reason switch;
+                // no supported draw presentation is established.
+                let slot = crate::outcome_notice::preflight(
+                    *player,
+                    *reason,
+                    self.roster.manager.players.len(),
+                    &self.city.objective,
+                )
+                .map_err(|unresolved| unresolved.to_string())?;
                 // Retain the existing command observation, then execute its
                 // original dialog and pause effects synchronously.
                 event(
@@ -1129,7 +1139,7 @@ impl Runtime<'_> {
                     &*context.clock,
                 )?;
                 crate::outcome_notice::present(
-                    *player as u32,
+                    slot,
                     *reason,
                     &crate::outcome_notice::World {
                         image: context.image,
@@ -1969,6 +1979,7 @@ fn bind_open(
     runtime.bind_with_residents(
         &mut world,
         &business_binding::Inputs {
+            precision: crate::x87::Precision::Pc64,
             business,
             building: command.building as usize,
             stock_argument: u32::from(command.stock_argument),

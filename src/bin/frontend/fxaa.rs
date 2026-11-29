@@ -115,6 +115,9 @@ impl Fxaa {
             pass.set_bind_group(0, &self.binding, &[]);
             pass.draw(0..3, 0..1);
         }
-        renderer.queue.submit([encoder.finish()]);
+        {
+            let _stage = openmt2001::stall_stage!("queue submit");
+            renderer.queue.submit([encoder.finish()])
+        };
     }
 }

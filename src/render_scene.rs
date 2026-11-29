@@ -118,7 +118,7 @@ pub struct Request<'a> {
     pub animated: bool,
 }
 
-/// Static descriptor geometry retained before city meshes are material-batched.
+/// Model bounds for signal visibility and frontend pool-separation tests.
 #[derive(Clone, Debug)]
 pub struct InspectionObject {
     pub kind: u16,
@@ -161,8 +161,6 @@ pub struct Scene {
     /// Upper model Y per category, before the scene object's Y translation.
     pub category_model_heights: BTreeMap<usize, f32>,
     pub inspection_buildings: Vec<InspectionBuilding>,
-    /// Unbatched descriptor bounds for subway and parking entrance hover.
-    pub inspection_objects: Vec<InspectionObject>,
     /// Original one-based category owner slots; absent for unsaved map previews.
     pub saved_category_owners: Option<[u8; 52]>,
     /// Snapshot catalog, including original availability; absent for map previews.
@@ -355,10 +353,8 @@ pub fn assemble_with_style(
 pub fn assemble_with_style_cached(
     request: Request<'_>,
     style: Option<&crate::board_style::Style>,
-    _textures: &mut crate::texture::LoaderCache,
 ) -> Result<Scene, String> {
-    // #712: archived materials need no loose-file conversion cache. Keep this
-    // entry point for retained workers that also own miss-path loader state.
+    // #712: archived materials need no loose-file conversion cache.
     assemble_with_style_internal(request, style)
 }
 
@@ -714,7 +710,6 @@ fn assemble_with_style_internal(
     let mut fallback_texture = None;
     let mut category_model_heights = BTreeMap::<usize, f32>::new();
     let mut inspection_buildings = Vec::new();
-    let mut inspection_objects = Vec::new();
     for (ordinal, (profile, variation, building)) in inputs.into_iter().enumerate() {
         let layers = geometry::prepare(&profile);
         let selection = materials.as_ref().map(|m| m.select(variation));
@@ -1231,19 +1226,8 @@ fn assemble_with_style_internal(
             } else {
                 vec![(Pose::identity([0.; 3]), 0xffffffff)]
             };
-            let caption_kind = match mesh_path {
-                street_furniture::SUBWAY => Some(5),  // 44fd50 descriptor+30
-                street_furniture::PARKING => Some(6), // 44a4a0 descriptor+30
-                _ => None,
-            };
-            let caption_definition = (caption_kind.is_some() || signal)
-                .then(|| mesh.model_definition())
-                .transpose()?;
+            let signal_definition = signal.then(|| mesh.model_definition()).transpose()?;
             for (instance, (pose, tint)) in instances.into_iter().enumerate() {
-                if let (Some(kind), Some(definition)) = (caption_kind, &caption_definition) {
-                    inspection_objects
-                        .push(InspectionObject::from_definition(kind, definition, pose));
-                }
                 let transform = pose.transform();
                 let colors = if !water_families.contains(&first_family) {
                     if let (Some(light), Some(palette)) = (&light, &palette) {
@@ -1273,7 +1257,7 @@ fn assemble_with_style_internal(
                     // gate can hide the whole post without affecting neighbors.
                     let key = (family, if signal { instance + 1 } else { 0 });
                     if signal {
-                        let definition = caption_definition
+                        let definition = signal_definition
                             .as_ref()
                             .ok_or("signal model bounds missing")?;
                         let signal_kind = kind.ok_or("signal era missing")?;
@@ -2089,7 +2073,6 @@ fn assemble_with_style_internal(
         city_structures,
         category_model_heights,
         inspection_buildings,
-        inspection_objects,
         saved_category_owners,
         saved_business_catalog,
         saved_commodity_rows,
@@ -3377,7 +3360,6 @@ mod tests {
                 })
                 .expect("fixture needs both daylight and night")
         };
-        let mut cache = crate::texture::LoaderCache::default();
         for daylight in [true, false] {
             for cached_loader in [false, true, true] {
                 let request = Request {
@@ -3396,7 +3378,7 @@ mod tests {
                     animated: false,
                 };
                 let scene = if cached_loader {
-                    assemble_with_style_cached(request, None, &mut cache)
+                    assemble_with_style_cached(request, None)
                 } else {
                     assemble(request)
                 }
