@@ -392,6 +392,7 @@ impl Intro {
                         mouse_buttons: [false; 2],
                         drag: [0; 2],
                         pointer: None,
+                        world_pointer: None,
                         hovered: None,
                         selected: None,
                         title_state: None,

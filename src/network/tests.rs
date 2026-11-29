@@ -529,6 +529,7 @@ fn migration_messages_round_trip_and_reject_invalid_slots() {
             slot: 4,
             deadline: 8150,
         },
+        Message::ResumeTail { from: 275 },
         Message::ResumeRejected { ahead: true },
         Message::ResumeRejected { ahead: false },
     ] {

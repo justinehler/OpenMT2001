@@ -276,6 +276,7 @@ pub struct Renderer {
     window_texture: RefCell<Option<WindowTextureGpu>>,
     surface_sampler: wgpu::Sampler,
     ui_mmpx: bool,
+    aspect_ui: bool,
     anisotropic_surface_sampler: Option<wgpu::Sampler>,
     #[cfg(any(test, feature = "capture"))]
     bypass_texture_cache: std::cell::Cell<bool>,
@@ -293,6 +294,12 @@ impl Renderer {
     /// uploads always retain their original dimensions and bytes.
     pub fn set_ui_mmpx(&mut self, enabled: bool) {
         self.ui_mmpx = enabled;
+    }
+
+    /// Constrain all UI overlay passes to a centred 4:3 viewport. World
+    /// submissions (including depth-preserving overlays) retain the full target.
+    pub fn set_aspect_ui(&mut self, enabled: bool) {
+        self.aspect_ui = enabled;
     }
 
     fn upload_primary(
@@ -619,6 +626,7 @@ impl Renderer {
             window_texture: RefCell::default(),
             surface_sampler,
             ui_mmpx: false,
+            aspect_ui: false,
             anisotropic_surface_sampler: None,
             #[cfg(any(test, feature = "capture"))]
             bypass_texture_cache: std::cell::Cell::new(false),
@@ -1664,6 +1672,22 @@ impl Renderer {
                 }),
                 ..Default::default()
             });
+            if self.aspect_ui && overlay && !preserve_depth {
+                let width = target.texture().width() as f32;
+                let height = target.texture().height() as f32;
+                let scale = (width / 4.).min(height / 3.);
+                let w = scale * 4.;
+                let h = scale * 3.;
+                let x = (width - w) / 2.;
+                let y = (height - h) / 2.;
+                pass.set_viewport(x, y, w, h, 0., 1.);
+                pass.set_scissor_rect(
+                    x.floor() as u32,
+                    y.floor() as u32,
+                    ((x + w).ceil() - x.floor()) as u32,
+                    ((y + h).ceil() - y.floor()) as u32,
+                );
+            }
             for draw in draws {
                 if draw.count == 0 {
                     continue;
