@@ -1,3 +1,4 @@
+use openmt2001::stall::SenderExt;
 #[path = "intro/connected_start.rs"]
 pub(crate) mod connected_start;
 use crate::{frame_target::FrameTarget, present::Presenter};
@@ -197,7 +198,10 @@ impl Assets {
         Ok(&self.primary_products)
     }
     fn load_primary_path(paths: Paths, source_options: &str) -> Result<Self, String> {
-        let read = |path: PathBuf| fs::read(&path).map_err(|e| format!("{}: {e}", path.display()));
+        let read = |path: PathBuf| {
+            openmt2001::stall::read(&path, openmt2001::stall_site!("frontend asset file read"))
+                .map_err(|e| format!("{}: {e}", path.display()))
+        };
         let build_file = read(paths.scene.join("BuildEditorModels/BuildFile.dat"))?;
         let executable = read(paths.executable)?;
         let (process_runtime, activity) =
@@ -967,7 +971,6 @@ struct LoadedInspection {
 }
 #[derive(Default)]
 struct SnapshotCache {
-    converted_textures: openmt2001::texture::LoaderCache,
     /// Converted era road textures for the retained city's road pages.
     road_textures: openmt2001::road_textures::Loader,
     /// Exact renderer inputs, compared directly; simulation remains authoritative.
@@ -1818,6 +1821,7 @@ impl Intro {
     }
 
     fn retire_inspection(&mut self) {
+        openmt2001::stall::end_session();
         self.focus.detach();
         if let Some(process) = &self.process_frontend {
             process.borrow_mut().draining();
@@ -2255,11 +2259,14 @@ impl Intro {
             .ok_or("construction requires a retained fresh city")?;
         let (reply, result) = mpsc::channel();
         sender
-            .send(FreshRequest::Build {
-                form,
-                submit,
-                reply,
-            })
+            .stall_send(
+                FreshRequest::Build {
+                    form,
+                    submit,
+                    reply,
+                },
+                openmt2001::stall_site!("channel send"),
+            )
             .map_err(|e| e.to_string())?;
         Ok(result)
     }

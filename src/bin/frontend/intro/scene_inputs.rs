@@ -1,5 +1,6 @@
 //! `impl SceneInputs`, split out of `intro.rs` (#99). Behaviour lives here unchanged.
 use super::*;
+use openmt2001::stall::{ReceiverExt, SenderExt};
 
 impl SceneInputs {
     pub(super) fn styled_board(
@@ -124,7 +125,8 @@ impl SceneInputs {
             )) {
                 Ok((seed, timing)) => (Some(seed), timing),
                 Err(error) => {
-                    let _ = tx.send(Err(error.into()));
+                    let _ =
+                        tx.stall_send(Err(error.into()), openmt2001::stall_site!("channel send"));
                     return None;
                 }
             }
@@ -143,7 +145,10 @@ impl SceneInputs {
 
         if let Some(process) = &self.process_runtime {
             if let Err(error) = process.world_controller_reset4c2b80() {
-                let _ = tx.send(Err(error.to_string().into()));
+                let _ = tx.stall_send(
+                    Err(error.to_string().into()),
+                    openmt2001::stall_site!("channel send"),
+                );
                 return None;
             }
         }
@@ -157,7 +162,10 @@ impl SceneInputs {
         ) && let Some(process) = &self.process_runtime
             && let Err(error) = process.source_fresh_world()
         {
-            let _ = tx.send(Err(error.to_string().into()));
+            let _ = tx.stall_send(
+                Err(error.to_string().into()),
+                openmt2001::stall_site!("channel send"),
+            );
             return None;
         }
         let mut cache = SnapshotCache::default();
@@ -196,7 +204,10 @@ impl SceneInputs {
                     self.fresh_preview_joined(setup, camera, &mut cache, dispatch.take())
                         .map_err(Into::into)
                 } else {
-                    let _ = tx.send(self.preview_scene(setup, camera).map_err(Into::into));
+                    let _ = tx.stall_send(
+                        self.preview_scene(setup, camera).map_err(Into::into),
+                        openmt2001::stall_site!("channel send"),
+                    );
                     return None;
                 }
             }
@@ -231,7 +242,8 @@ impl SceneInputs {
                     Ok(())
                 })();
                 if let Err(error) = binding {
-                    let _ = tx.send(Err(error.into()));
+                    let _ =
+                        tx.stall_send(Err(error.into()), openmt2001::stall_site!("channel send"));
                     return None;
                 }
 
@@ -259,23 +271,27 @@ impl SceneInputs {
                 let camera_connection = if review_camera {
                     let id = session.catalog.selected_level().map(|level| level.id());
                     if !matches!(id, Some(200003 | 400002)) {
-                        let _ = tx.send(Err(
-                            "Private camera review has no first-Level contract for this route"
-                                .into(),
-                        ));
+                        let _ = tx.stall_send(
+                            Err(
+                                "Private camera review has no first-Level contract for this route"
+                                    .into(),
+                            ),
+                            openmt2001::stall_site!("channel send"),
+                        );
                         return None;
                     }
                     let Some(capture) = loaded.imported_cameras else {
-                        let _ = tx.send(Err(
-                            "Private camera review requires both imported raw records".into(),
-                        ));
+                        let _ = tx.stall_send(
+                            Err("Private camera review requires both imported raw records".into()),
+                            openmt2001::stall_site!("channel send"),
+                        );
                         return None;
                     };
                     let generation = session.world.topology.epoch().serial();
                     let (worker, inbox) = crate::live_host::camera_bridge::channel(generation);
                     loaded.camera_inbox = Some(inbox);
                     let Some(pavement) = pavement else {
-                        let _=tx.send(Err("Private camera review requires originating selection pavement registration".into()));
+                        let _=tx.stall_send(Err("Private camera review requires originating selection pavement registration".into()), openmt2001::stall_site!("channel send"));
                         return None;
                     };
                     Some((worker, capture, pavement))
@@ -296,7 +312,10 @@ impl SceneInputs {
                         task[12..16].copy_from_slice(&0f32.to_le_bytes());
                     }
                 }
-                if tx.send(Ok(loaded)).is_ok() {
+                if tx
+                    .stall_send(Ok(loaded), openmt2001::stall_site!("channel send"))
+                    .is_ok()
+                {
                     let mut host = crate::live_host::Host::new(host_eye);
                     macro_rules! cancelled_session {
                         () => {{
@@ -426,15 +445,22 @@ impl SceneInputs {
                     if host.camera_retired() {
                         cancelled_session!();
                     }
+                    openmt2001::stall::simulation(
+                        session.world.clock.timing[0],
+                        host.policy.scheduler.iterations,
+                        host.running,
+                        session.world.pause.has_reason(),
+                    );
                     if let Some(reader) = &ui_camera_reader {
                         // The UI publishes its complete cold transaction before
                         // this barrier. No frame/save observes a partial owner.
-                        match released.recv() {
+                        match released.stall_recv(openmt2001::stall_site!("UI camera ready recv")) {
                             Ok(FreshRequest::UiCameraReady { reply }) => {
                                 let result =
                                     reader.read(session.world.topology.epoch()).map(|_| ());
                                 let failed = result.is_err();
-                                let _ = reply.send(result);
+                                let _ = reply
+                                    .stall_send(result, openmt2001::stall_site!("channel send"));
                                 if failed {
                                     return None;
                                 }
@@ -453,7 +479,8 @@ impl SceneInputs {
                         // Explicit modern cold policy: all restore/startup and
                         // presentation effects above precede ONE live OS-focus
                         // snapshot. No frame or queued save may pass this barrier.
-                        match released.recv() {
+                        match released.stall_recv(openmt2001::stall_site!("focus attachment recv"))
+                        {
                             Ok(FreshRequest::Focus(event)) if event.is_attachment() => {
                                 if event
                                     .apply(
@@ -479,6 +506,13 @@ impl SceneInputs {
                     timing.start_city();
                     let mut last_tick = Instant::now();
                     loop {
+                        openmt2001::stall::simulation(
+                            session.world.clock.timing[0],
+                            host.policy.scheduler.iterations,
+                            host.running,
+                            session.world.pause.has_reason(),
+                        );
+                        let _stage = openmt2001::stall_stage!("city simulation dispatch");
                         if host.camera_retired()
                             || ui_camera_reader.as_ref().is_some_and(|reader| {
                                 reader.read(session.world.topology.epoch()).is_err()
@@ -489,9 +523,10 @@ impl SceneInputs {
                         // Poll original interface/logic timers from monotonic host
                         // milliseconds. Rendering and worker requests are separate.
                         let period = std::time::Duration::from_millis(16);
-                        let request = match released
-                            .recv_timeout(period.saturating_sub(last_tick.elapsed()))
-                        {
+                        let request = match released.stall_recv_timeout(
+                            period.saturating_sub(last_tick.elapsed()),
+                            openmt2001::stall_site!("FreshRequest recv_timeout"),
+                        ) {
                             Ok(request) => Some(request),
                             Err(mpsc::RecvTimeoutError::Timeout) => None,
                             Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -550,6 +585,7 @@ impl SceneInputs {
                             {
                                 let _host_profile =
                                     frame_profile.as_ref().map(|profile| profile.host());
+                                let _stage = openmt2001::stall_stage!("Host frame");
                                 host.frame(&mut session, &assets, elapsed);
                             }
                             if std::mem::take(&mut host.synchronize_time) {
@@ -568,8 +604,10 @@ impl SceneInputs {
                                 unreachable!("camera turn handled before frame")
                             }
                             FreshRequest::UiCameraReady { reply } => {
-                                let _ =
-                                    reply.send(Err("Camera attachment already completed".into()));
+                                let _ = reply.stall_send(
+                                    Err("Camera attachment already completed".into()),
+                                    openmt2001::stall_site!("channel send"),
+                                );
                             }
                             FreshRequest::PropertyRights {
                                 category,
@@ -577,13 +615,16 @@ impl SceneInputs {
                                 activate,
                                 reply,
                             } => {
-                                let _ = reply.send(host.property_rights(
-                                    &mut session,
-                                    &assets,
-                                    category,
-                                    panel_mode,
-                                    activate,
-                                ));
+                                let _ = reply.stall_send(
+                                    host.property_rights(
+                                        &mut session,
+                                        &assets,
+                                        category,
+                                        panel_mode,
+                                        activate,
+                                    ),
+                                    openmt2001::stall_site!("channel send"),
+                                );
                             }
                             FreshRequest::PropertyOffer { request, reply } => {
                                 let result = if request.submit {
@@ -602,7 +643,8 @@ impl SceneInputs {
                                         request.initialize_amount,
                                     )
                                 };
-                                let _ = reply.send(result);
+                                let _ = reply
+                                    .stall_send(result, openmt2001::stall_site!("channel send"));
                             }
                             FreshRequest::SaveSelected {
                                 target,
@@ -659,17 +701,19 @@ impl SceneInputs {
                                     )?;
                                     crate::save_menu::write_target(root, &target, &bytes)
                                 })();
-                                let _ = reply.send(result);
+                                let _ = reply
+                                    .stall_send(result, openmt2001::stall_site!("channel send"));
                             }
                             FreshRequest::DeleteSave { id, reply } => {
                                 let result = save_profile_root
                                     .as_deref()
                                     .ok_or("Save Game requires a selected V2 profile".to_owned())
                                     .and_then(|root| crate::save_menu::delete_slot(root, &id));
-                                let _ = reply.send(result);
+                                let _ = reply
+                                    .stall_send(result, openmt2001::stall_site!("channel send"));
                             }
                             FreshRequest::ResultState { reply } => {
-                                let _ = reply.send(
+                                let _ = reply.stall_send(
                                     session
                                         .result_presentation()
                                         .cloned()
@@ -682,6 +726,7 @@ impl SceneInputs {
                                         .ok_or(
                                             "Result request has no retained script state".into(),
                                         ),
+                                    openmt2001::stall_site!("channel send"),
                                 );
                             }
                             FreshRequest::ResultCredits { reply } => {
@@ -691,7 +736,8 @@ impl SceneInputs {
                                             "Result credits lost retained script state".into(),
                                         )
                                     });
-                                let _ = reply.send(result);
+                                let _ = reply
+                                    .stall_send(result, openmt2001::stall_site!("channel send"));
                             }
                             FreshRequest::ResultEvent { name, reply } => {
                                 let result =
@@ -701,21 +747,24 @@ impl SceneInputs {
                                                 "Result event lost retained script state".into(),
                                             )
                                         });
-                                let _ = reply.send(result);
+                                let _ = reply
+                                    .stall_send(result, openmt2001::stall_site!("channel send"));
                             }
                             FreshRequest::ResultComplete { reply } => {
                                 let completed = host
                                     .complete_result_sequence(&mut session)
                                     .map(|_| host.status(&session));
-                                let _ = reply.send(completed);
+                                let _ = reply
+                                    .stall_send(completed, openmt2001::stall_site!("channel send"));
                             }
                             FreshRequest::InspectOperations {
                                 building,
                                 bounds,
                                 reply,
                             } => {
-                                let _ = reply.send(
+                                let _ = reply.stall_send(
                                     session.inspect_business_operations(building, bounds, &image),
+                                    openmt2001::stall_site!("channel send"),
                                 );
                             }
                             FreshRequest::BusinessOperation {
@@ -723,12 +772,15 @@ impl SceneInputs {
                                 action,
                                 reply,
                             } => {
-                                let _ = reply.send(host.business_operation(
-                                    &mut session,
-                                    &assets,
-                                    building,
-                                    action,
-                                ));
+                                let _ = reply.stall_send(
+                                    host.business_operation(
+                                        &mut session,
+                                        &assets,
+                                        building,
+                                        action,
+                                    ),
+                                    openmt2001::stall_site!("channel send"),
+                                );
                             }
                             FreshRequest::Card(action) => {
                                 if let Err(error) = host.human_card(&mut session, &assets, action) {
@@ -741,7 +793,10 @@ impl SceneInputs {
                                 {
                                     host.fail(error);
                                 }
-                                let _ = reply.send(host.take_prompts(&session));
+                                let _ = reply.stall_send(
+                                    host.take_prompts(&session),
+                                    openmt2001::stall_site!("channel send"),
+                                );
                             }
                             FreshRequest::AuctionButton(button) => {
                                 if let Err(error) =
@@ -756,7 +811,8 @@ impl SceneInputs {
                                     &self.suncols,
                                     cache.people.as_ref().unwrap(),
                                 );
-                                let _ = reply.send(result);
+                                let _ = reply
+                                    .stall_send(result, openmt2001::stall_site!("channel send"));
                             }
                             FreshRequest::Vehicles { reply } => {
                                 // The frontend asks once per rendered frame. As in
@@ -767,6 +823,7 @@ impl SceneInputs {
                                 {
                                     let _host_profile =
                                         frame_profile.as_ref().map(|profile| profile.host());
+                                    let _stage = openmt2001::stall_stage!("Host frame");
                                     host.frame(&mut session, &assets, elapsed);
                                 }
                                 if std::mem::take(&mut host.synchronize_time) {
@@ -783,7 +840,8 @@ impl SceneInputs {
                                         cache.vehicles.as_ref().unwrap(),
                                     )
                                 });
-                                let _ = reply.send(result);
+                                let _ = reply
+                                    .stall_send(result, openmt2001::stall_site!("channel send"));
                             }
                             FreshRequest::Transport { reply } => {
                                 let mut auxiliaries = Vec::new();
@@ -800,7 +858,8 @@ impl SceneInputs {
                                             auxiliaries,
                                         )
                                     });
-                                let _ = reply.send(result);
+                                let _ = reply
+                                    .stall_send(result, openmt2001::stall_site!("channel send"));
                             }
                             FreshRequest::EditBusiness {
                                 target,
@@ -817,13 +876,15 @@ impl SceneInputs {
                                         action,
                                     )
                                 };
-                                let _ = reply.send(result);
+                                let _ = reply
+                                    .stall_send(result, openmt2001::stall_site!("channel send"));
                             }
                             FreshRequest::Run(running) => {
                                 let elapsed = timing.elapsed_now();
                                 {
                                     let _host_profile =
                                         frame_profile.as_ref().map(|profile| profile.host());
+                                    let _stage = openmt2001::stall_stage!("Host frame");
                                     host.frame(&mut session, &assets, elapsed);
                                 }
                                 if std::mem::take(&mut host.synchronize_time) {
@@ -840,6 +901,7 @@ impl SceneInputs {
                                 {
                                     let _host_profile =
                                         frame_profile.as_ref().map(|profile| profile.host());
+                                    let _stage = openmt2001::stall_stage!("Host frame");
                                     host.frame(&mut session, &assets, elapsed);
                                 }
                                 if std::mem::take(&mut host.synchronize_time) {
@@ -856,7 +918,8 @@ impl SceneInputs {
                                 if let Err(error) = &result {
                                     host.fail(error.clone());
                                 }
-                                let _ = reply.send(result);
+                                let _ = reply
+                                    .stall_send(result, openmt2001::stall_site!("channel send"));
                                 last_tick = Instant::now();
                             }
                             FreshRequest::DismissMarketShare => host.dismiss_market_share(),
@@ -890,6 +953,7 @@ impl SceneInputs {
                                 {
                                     let _host_profile =
                                         frame_profile.as_ref().map(|profile| profile.host());
+                                    let _stage = openmt2001::stall_stage!("Host frame");
                                     host.frame(&mut session, &assets, elapsed);
                                 }
                                 if std::mem::take(&mut host.synchronize_time) {
@@ -910,7 +974,10 @@ impl SceneInputs {
                                 }
                                 last_tick = Instant::now();
                                 if let Some(reply) = reply {
-                                    let _ = reply.send(host.take_prompts(&session));
+                                    let _ = reply.stall_send(
+                                        host.take_prompts(&session),
+                                        openmt2001::stall_site!("channel send"),
+                                    );
                                 }
                             }
                             FreshRequest::TutorialControl(id) => {
@@ -939,38 +1006,48 @@ impl SceneInputs {
                             }
                             FreshRequest::Status { camera, reply } => {
                                 host.observe_presentation_camera(camera);
-                                let _ = reply.send(host.status(&session));
+                                let _ = reply.stall_send(
+                                    host.status(&session),
+                                    openmt2001::stall_site!("channel send"),
+                                );
                             }
                             #[cfg(test)]
                             FreshRequest::DispatchProbe(reply) => {
-                                let _ = reply.send(DispatchProbe {
-                                    pause: session.world.pause.bytes,
-                                    tasks: session.hooks.timers.clone(),
-                                    frequency: (
-                                        session.hooks.frequency.frequency,
-                                        session.hooks.frequency.calendar_timer,
-                                        session.hooks.frequency.logic_timer,
-                                    ),
-                                    frame: timing.frame.clone(),
-                                    epoch: timing.epoch,
-                                });
+                                let _ = reply.stall_send(
+                                    DispatchProbe {
+                                        pause: session.world.pause.bytes,
+                                        tasks: session.hooks.timers.clone(),
+                                        frequency: (
+                                            session.hooks.frequency.frequency,
+                                            session.hooks.frequency.calendar_timer,
+                                            session.hooks.frequency.logic_timer,
+                                        ),
+                                        frame: timing.frame.clone(),
+                                        epoch: timing.epoch,
+                                    },
+                                    openmt2001::stall_site!("channel send"),
+                                );
                             }
                             FreshRequest::LogicTick(reply) => {
                                 let clock = &session.world.clock;
-                                let _ = reply.send(crate::time_panel::ClockSample {
-                                    ticks: clock.timing[0],
-                                    interface_ticks: host.interface_ticks(),
-                                    prompt_updates: host.prompt_updates(),
-                                    year: 1930 + clock.calendar[2] * 10 + clock.calendar[1],
-                                    hour: clock.hour(),
-                                    fraction: clock.timing[2],
-                                    speed: host.policy.scheduler.iterations,
-                                });
+                                let _ = reply.stall_send(
+                                    crate::time_panel::ClockSample {
+                                        ticks: clock.timing[0],
+                                        interface_ticks: host.interface_ticks(),
+                                        prompt_updates: host.prompt_updates(),
+                                        year: 1930 + clock.calendar[2] * 10 + clock.calendar[1],
+                                        hour: clock.hour(),
+                                        fraction: clock.timing[2],
+                                        speed: host.policy.scheduler.iterations,
+                                    },
+                                    openmt2001::stall_site!("channel send"),
+                                );
                             }
                             FreshRequest::Planning { category, reply } => {
-                                let _ = reply.send(crate::build_panel::Context::from_session(
-                                    &session, category,
-                                ));
+                                let _ = reply.stall_send(
+                                    crate::build_panel::Context::from_session(&session, category),
+                                    openmt2001::stall_site!("channel send"),
+                                );
                             }
                             FreshRequest::BuildDrag { category, reply } => {
                                 let result = (|| {
@@ -983,7 +1060,8 @@ impl SceneInputs {
                                 if let Err(error) = &result {
                                     host.fail(error.clone());
                                 }
-                                let _ = reply.send(result);
+                                let _ = reply
+                                    .stall_send(result, openmt2001::stall_site!("channel send"));
                             }
                             FreshRequest::ClearBuildPreview => {
                                 if let Err(error) = session.clear_build_preview(assets.image) {
@@ -1021,12 +1099,14 @@ impl SceneInputs {
                                     }
                                     Ok(reply)
                                 })();
-                                let _ = reply.send(result);
+                                let _ = reply
+                                    .stall_send(result, openmt2001::stall_site!("channel send"));
                             }
                             FreshRequest::Inspect { camera, reply } => {
-                                let _ = reply.send(
+                                let _ = reply.stall_send(
                                     self.inspect_fresh(&mut session, camera, &mut cache)
                                         .map_err(Into::into),
+                                    openmt2001::stall_site!("channel send"),
                                 );
                             }
                         }
@@ -1048,7 +1128,7 @@ impl SceneInputs {
             }
             Err(error) => {
                 camera_producer::record_exit(&exit_failures, error.to_string());
-                let _ = tx.send(Err(error));
+                let _ = tx.stall_send(Err(error), openmt2001::stall_site!("channel send"));
             }
         }
         None
@@ -1078,10 +1158,16 @@ impl SceneInputs {
             openmt2001::archive::ArchiveIndex::parse(&self.directory, self.archive.len() as u64)
                 .map_err(|e| e.to_string())?;
         let people = openmt2001::people::PeopleModels::load(&image, &index, &self.archive)?;
-        let parameters = fs::read_to_string(self.installer.join("parameters/parameter.prm"))
-            .map_err(|e| e.to_string())?;
-        let timetable = fs::read_to_string(self.installer.join("parameters/timetable.prm"))
-            .map_err(|e| e.to_string())?;
+        let parameters = openmt2001::stall::read_to_string(
+            self.installer.join("parameters/parameter.prm"),
+            openmt2001::stall_site!("scenario file read"),
+        )
+        .map_err(|e| e.to_string())?;
+        let timetable = openmt2001::stall::read_to_string(
+            self.installer.join("parameters/timetable.prm"),
+            openmt2001::stall_site!("scenario file read"),
+        )
+        .map_err(|e| e.to_string())?;
         let scripts = self.maps.parent().ok_or("script directory missing")?;
         // Catalog directory spelling is logical Windows data. Resolve its
         // actual supplied filesystem spelling before the Session's direct reads.
@@ -1114,8 +1200,11 @@ impl SceneInputs {
                     &index,
                     &self.archive,
                 )?,
-                road_routes: fs::read(self.installer.join("Standard/route_smalltable.bin"))
-                    .map_err(|e| format!("road route table: {e}"))?,
+                road_routes: openmt2001::stall::read(
+                    self.installer.join("Standard/route_smalltable.bin"),
+                    openmt2001::stall_site!("scenario/audio file read"),
+                )
+                .map_err(|e| format!("road route table: {e}"))?,
                 transport_models: openmt2001::traffic::models::Models::from_original(
                     &image,
                     &index,
@@ -1198,10 +1287,16 @@ impl SceneInputs {
             openmt2001::archive::ArchiveIndex::parse(&self.directory, self.archive.len() as u64)
                 .map_err(|e| e.to_string())?;
         let people = openmt2001::people::PeopleModels::load(&image, &index, &self.archive)?;
-        let parameters = fs::read_to_string(self.installer.join("parameters/parameter.prm"))
-            .map_err(|e| e.to_string())?;
-        let timetable = fs::read_to_string(self.installer.join("parameters/timetable.prm"))
-            .map_err(|e| e.to_string())?;
+        let parameters = openmt2001::stall::read_to_string(
+            self.installer.join("parameters/parameter.prm"),
+            openmt2001::stall_site!("scenario file read"),
+        )
+        .map_err(|e| e.to_string())?;
+        let timetable = openmt2001::stall::read_to_string(
+            self.installer.join("parameters/timetable.prm"),
+            openmt2001::stall_site!("scenario file read"),
+        )
+        .map_err(|e| e.to_string())?;
         let scripts = self.maps.parent().ok_or("script directory missing")?;
         let difficulty = match setup.difficulty {
             crate::singleplayer::Difficulty::Easy => 0,
@@ -1226,8 +1321,11 @@ impl SceneInputs {
                 &index,
                 &self.archive,
             )?,
-            road_routes: fs::read(self.installer.join("Standard/route_smalltable.bin"))
-                .map_err(|e| format!("road route table: {e}"))?,
+            road_routes: openmt2001::stall::read(
+                self.installer.join("Standard/route_smalltable.bin"),
+                openmt2001::stall_site!("scenario/audio file read"),
+            )
+            .map_err(|e| format!("road route table: {e}"))?,
             transport_models: openmt2001::traffic::models::Models::from_original(
                 &image,
                 &index,
@@ -1313,7 +1411,9 @@ impl SceneInputs {
         selected_root: Option<Option<&std::path::Path>>,
         dispatch: Option<crate::process_dispatch::Seed>,
     ) -> Result<(LoadedInspection, crate::fresh_city::Session<'_>), crate::load::Failure> {
-        let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let bytes =
+            openmt2001::stall::read(path, openmt2001::stall_site!("scenario/audio file read"))
+                .map_err(|e| format!("{}: {e}", path.display()))?;
         let image = openmt2001::pe::PeImage::parse(&self.executable)?;
         let scripts = self.maps.parent().ok_or("script directory missing")?;
         let catalog = crate::campaign_store::load_catalog(&image, scripts)?;
@@ -1341,10 +1441,16 @@ impl SceneInputs {
         let index =
             openmt2001::archive::ArchiveIndex::parse(&self.directory, self.archive.len() as u64)
                 .map_err(|e| e.to_string())?;
-        let parameters = fs::read_to_string(self.installer.join("parameters/parameter.prm"))
-            .map_err(|e| e.to_string())?;
-        let timetable = fs::read_to_string(self.installer.join("parameters/timetable.prm"))
-            .map_err(|e| e.to_string())?;
+        let parameters = openmt2001::stall::read_to_string(
+            self.installer.join("parameters/parameter.prm"),
+            openmt2001::stall_site!("scenario file read"),
+        )
+        .map_err(|e| e.to_string())?;
+        let timetable = openmt2001::stall::read_to_string(
+            self.installer.join("parameters/timetable.prm"),
+            openmt2001::stall_site!("scenario file read"),
+        )
+        .map_err(|e| e.to_string())?;
         // An arbitrary original save has no authenticated V2 profile selection.
         let mut restored_presentation = Vec::new();
         let mut session = crate::fresh_city::Session::load_original_joined(
@@ -1366,8 +1472,11 @@ impl SceneInputs {
                     &index,
                     &self.archive,
                 )?,
-                road_routes: fs::read(self.installer.join("Standard/route_smalltable.bin"))
-                    .map_err(|e| format!("road route table: {e}"))?,
+                road_routes: openmt2001::stall::read(
+                    self.installer.join("Standard/route_smalltable.bin"),
+                    openmt2001::stall_site!("scenario/audio file read"),
+                )
+                .map_err(|e| format!("road route table: {e}"))?,
                 scripts,
                 parameters: &parameters,
                 era_styles: crate::fresh_city::load_era_styles(&self.installer.join("parameters"))?,
@@ -1466,12 +1575,21 @@ impl SceneInputs {
 
     pub(super) fn ensure_appearance_assets(&self, cache: &mut SnapshotCache) -> Result<(), String> {
         if cache.appearance_assets.is_none() {
-            let tab = fs::read(self.installer.join("Standard/fonts/coppgoth23p.tab"))
-                .map_err(|e| format!("saved appearance font4: {e}"))?;
-            let offsets = fs::read(self.language.join("tycoon.off"))
-                .map_err(|e| format!("saved appearance language offsets: {e}"))?;
-            let glyphs = fs::read(self.language.join("tycoon.bin"))
-                .map_err(|e| format!("saved appearance language glyphs: {e}"))?;
+            let tab = openmt2001::stall::read(
+                self.installer.join("Standard/fonts/coppgoth23p.tab"),
+                openmt2001::stall_site!("scenario/audio file read"),
+            )
+            .map_err(|e| format!("saved appearance font4: {e}"))?;
+            let offsets = openmt2001::stall::read(
+                self.language.join("tycoon.off"),
+                openmt2001::stall_site!("scenario/audio file read"),
+            )
+            .map_err(|e| format!("saved appearance language offsets: {e}"))?;
+            let glyphs = openmt2001::stall::read(
+                self.language.join("tycoon.bin"),
+                openmt2001::stall_site!("scenario/audio file read"),
+            )
+            .map_err(|e| format!("saved appearance language glyphs: {e}"))?;
             cache.appearance_assets = Some(
                 crate::save_appearance::Assets::from_original(&self.directory, &self.archive)?
                     .with_language(&tab, &offsets, &glyphs)?,
@@ -2039,7 +2157,7 @@ impl SceneInputs {
             #[cfg(test)]
             cache.fixed_detail_spans.clear();
             let assembly_started = Instant::now();
-            let mut scene = session.scene_with_style_cached(
+            let mut scene = session.scene_with_style(
                 &self.build_file,
                 OriginalAssets {
                     executable: &self.executable,
@@ -2050,7 +2168,6 @@ impl SceneInputs {
                 Some(camera),
                 true,
                 Some(&self.style),
-                Some(&mut cache.converted_textures),
             )?;
             // A new scene holds roads.tm's built-in pages until its first draw.
             self.set_road_era(
@@ -2350,7 +2467,11 @@ impl SceneInputs {
                     "Static preview source: level {id}, {}, scripts/maps/{map}; hub not executed",
                     scenario.token
                 );
-                fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?
+                openmt2001::stall::read_to_string(
+                    &path,
+                    openmt2001::stall_site!("scenario file read"),
+                )
+                .map_err(|e| format!("{}: {e}", path.display()))?
             }
             crate::singleplayer::Preview::Sandbox => String::new(),
         };

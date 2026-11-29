@@ -332,7 +332,10 @@ impl Presenter {
             return Ok(());
         }
         let acquire_started = self.profile.as_ref().map(|_| Instant::now());
-        let acquired = self.surface.get_current_texture();
+        let acquired = {
+            let _stage = openmt2001::stall_stage!("surface acquire");
+            self.surface.get_current_texture()
+        };
         if let (Some(profile), Some(started)) = (&self.frame_profile, acquire_started) {
             profile.record(Phase::Acquire, started.elapsed());
         }
@@ -374,10 +377,16 @@ impl Presenter {
         );
         let commands = encoder.finish();
         let submit_started = self.profile_started();
-        self.queue.submit([commands]);
+        {
+            let _stage = openmt2001::stall_stage!("queue submit");
+            self.queue.submit([commands])
+        };
         let present_started = self.profile_started();
         self.window.pre_present_notify();
-        self.queue.present(frame);
+        {
+            let _stage = openmt2001::stall_stage!("queue present");
+            self.queue.present(frame)
+        };
         if let (Some(profile), Some(encode), Some(submit), Some(present)) = (
             &self.frame_profile,
             encode_started,

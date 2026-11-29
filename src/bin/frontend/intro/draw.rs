@@ -1,5 +1,6 @@
 //! `impl Intro`: draw_result .. draw, split out of `intro.rs` (#99).
 use super::*;
+use openmt2001::stall::SenderExt;
 #[path = "draw/adjustment.rs"]
 mod adjustment;
 #[path = "draw/auction.rs"]
@@ -58,7 +59,10 @@ impl Intro {
                 .ok_or("Result has no retained worker")?;
             let (reply, answer) = mpsc::channel();
             sender
-                .send(FreshRequest::ResultState { reply })
+                .stall_send(
+                    FreshRequest::ResultState { reply },
+                    openmt2001::stall_site!("channel send"),
+                )
                 .map_err(|e| e.to_string())?;
             view.result_pending = Some(answer);
         }
@@ -284,7 +288,10 @@ impl Intro {
                     .ok_or("Result worker missing at credits edge")?;
                 let (reply, answer) = mpsc::channel();
                 sender
-                    .send(FreshRequest::ResultCredits { reply })
+                    .stall_send(
+                        FreshRequest::ResultCredits { reply },
+                        openmt2001::stall_site!("channel send"),
+                    )
                     .map_err(|e| e.to_string())?;
                 result.credit_pending = Some(answer);
             }
@@ -295,10 +302,13 @@ impl Intro {
                     .ok_or("Result worker missing at cutscene end")?;
                 let (reply, answer) = mpsc::channel();
                 sender
-                    .send(FreshRequest::ResultEvent {
-                        name: "CutSceneEnded",
-                        reply,
-                    })
+                    .stall_send(
+                        FreshRequest::ResultEvent {
+                            name: "CutSceneEnded",
+                            reply,
+                        },
+                        openmt2001::stall_site!("channel send"),
+                    )
                     .map_err(|e| e.to_string())?;
                 result.cutscene_pending = Some(answer);
             }
@@ -389,10 +399,13 @@ impl Intro {
                     .ok_or("Result worker missing at flyby end")?;
                 let (reply, answer) = mpsc::channel();
                 sender
-                    .send(FreshRequest::ResultEvent {
-                        name: "FlybyEnded",
-                        reply,
-                    })
+                    .stall_send(
+                        FreshRequest::ResultEvent {
+                            name: "FlybyEnded",
+                            reply,
+                        },
+                        openmt2001::stall_site!("channel send"),
+                    )
                     .map_err(|e| e.to_string())?;
                 result.pending = Some(answer);
             }
@@ -428,7 +441,10 @@ impl Intro {
                         .ok_or("Result worker missing at completion")?;
                     let (reply, answer) = mpsc::channel();
                     sender
-                        .send(FreshRequest::ResultComplete { reply })
+                        .stall_send(
+                            FreshRequest::ResultComplete { reply },
+                            openmt2001::stall_site!("channel send"),
+                        )
                         .map_err(|e| e.to_string())?;
                     result.completed = Some(answer);
                 }
@@ -555,6 +571,25 @@ impl Intro {
     }
 
     pub fn draw(&mut self, presenter: &Presenter) -> Result<(), String> {
+        let _stage = openmt2001::stall_stage!("Intro draw");
+        // Failed/cancelled loads return to the frontend without a retained city.
+        // An accepted start below arms monitoring again in this same draw pass.
+        if self.loading.is_none()
+            && self
+                .inspection
+                .as_ref()
+                .is_none_or(|view| view._fresh_session.is_none())
+        {
+            openmt2001::stall::end_session();
+        }
+        openmt2001::stall::dialog(self.inspection.as_ref().is_some_and(|view| {
+            view.game_options.open
+                || view.settings_menu.page.is_some()
+                || view.save_dialog.visible
+                || view.prompts.visible()
+                || view.result.is_some()
+                || view.auction.scene.is_some()
+        }));
         self.assets.scene.world_size = self.world_size;
         if let Some(view) = &mut self.inspection
             && view.scene.world_size != self.world_size

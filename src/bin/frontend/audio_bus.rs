@@ -51,7 +51,12 @@ impl<T: Send + 'static> OutputProbe<T> {
             if std::thread::Builder::new()
                 .name("audio-output".into())
                 .spawn(move || {
-                    if let Some((output, stream)) = open() {
+                    let opened = {
+                        let _diagnostic = openmt2001::stall::register("audio-output/probe");
+                        let _stage = openmt2001::stall_stage!("audio output open");
+                        open()
+                    };
+                    if let Some((output, stream)) = opened {
                         if ready_tx.send(output).is_ok() {
                             let _ = lifetime_rx.recv();
                         }

@@ -1,6 +1,7 @@
 //! Auction announcement and turn-timer sound requests. The retained worker
 //! receives the sound handle synchronously, just as original 4ad760 returns a
 //! handle to each controller. The frontend's `auction_audio::Player` serves them.
+use crate::stall::{ReceiverExt, SenderExt};
 use std::sync::mpsc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,16 +32,27 @@ pub fn request(
         .as_ref()
         .ok_or("auction audio has no live UI owner")?;
     let (reply, answer) = mpsc::channel();
-    if sender.send(Request { operation, reply }).is_err() {
+    if sender
+        .stall_send(
+            Request { operation, reply },
+            crate::stall_site!("channel send"),
+        )
+        .is_err()
+    {
         return Ok(0);
     }
     // A retired Inspection may drop the reply while its worker is closing.
-    answer.recv().unwrap_or(Ok(0))
+    answer
+        .stall_recv(crate::stall_site!("channel recv"))
+        .unwrap_or(Ok(0))
 }
 
 pub fn enqueue(sender: &Option<mpsc::Sender<Request>>, operation: Operation) -> Result<(), String> {
     let Some(sender) = sender else { return Ok(()) };
     let (reply, _answer) = mpsc::channel();
-    let _ = sender.send(Request { operation, reply });
+    let _ = sender.stall_send(
+        Request { operation, reply },
+        crate::stall_site!("channel send"),
+    );
     Ok(())
 }

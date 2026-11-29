@@ -279,6 +279,29 @@ pub(crate) fn word(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
 }
 pub(crate) fn put(bytes: &mut [u8], at: usize, value: u32) {
+    if at == 0x224
+        && bytes.len() > 0x1bc
+        && let Some(tick) = crate::ai_trace::tick()
+    {
+        let backtrace = format!("{}", std::backtrace::Backtrace::force_capture());
+        let frames: Vec<&str> = backtrace
+            .lines()
+            .map(str::trim)
+            .filter(|line| {
+                (line.contains("openmt2001::") && !line.contains("player_manager::put"))
+                    || line.starts_with("at ./src")
+                    || line.starts_with("at src")
+            })
+            .map(|line| line.split_once(": ").map_or(line, |(_, frame)| frame))
+            .take(16)
+            .collect();
+        eprintln!(
+            "LCG t={tick} v={value} r={} slot={} | {}",
+            (value >> 16) & 0x7fff,
+            bytes[0x1bc],
+            frames.join(" < ")
+        );
+    }
     bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
 }
 

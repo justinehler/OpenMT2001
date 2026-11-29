@@ -210,7 +210,10 @@ impl FrameTarget {
                 ..Default::default()
             });
         }
-        renderer.queue.submit([encoder.finish()]);
+        {
+            let _stage = openmt2001::stall_stage!("queue submit");
+            renderer.queue.submit([encoder.finish()])
+        };
     }
 
     /// Native follows window size; Aspect also follows its ratio at fixed/factor scales.
