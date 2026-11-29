@@ -324,9 +324,7 @@ impl BrowserPanel {
         let mut surfaces = self.base.clone();
         surfaces.push(shapes);
         surfaces.extend(pages.into_iter().flatten());
-        for surface in &mut surfaces {
-            surface.multiply_alpha(view.panel_alpha);
-        }
+        crate::modal_frame::set_alpha(&mut surfaces, view.panel_alpha);
         renderer.prepare(
             &surfaces.iter().map(Surface::draw).collect::<Vec<_>>(),
             [
