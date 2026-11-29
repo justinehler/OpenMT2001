@@ -139,7 +139,7 @@ impl Load {
         let mut slider_textures = vec![Surface::solid(); 109];
         for first in [105, 93] {
             for state in 0..4 {
-                slider_textures[first + state] = Surface::new(
+                slider_textures[first + state] = Surface::from_cached_texture(
                     generic
                         .textures
                         .get(first + state)
@@ -171,17 +171,29 @@ impl Load {
         Ok(Self {
             base,
             bounds,
-            list_fonts: textures.textures[6..8].iter().map(Surface::new).collect(),
+            list_fonts: textures.textures[6..8]
+                .iter()
+                .map(Surface::from_cached_texture)
+                .collect(),
             list_layout,
             info_layout,
             list_tab,
-            fonts: textures.textures[2..4].iter().map(Surface::new).collect(),
+            fonts: textures.textures[2..4]
+                .iter()
+                .map(Surface::from_cached_texture)
+                .collect(),
             tab: fs::read(installer.join("Standard/fonts/tahoma12bldnoantip.tab"))
                 .map_err(|e| e.to_string())?,
-            description_fonts: textures.textures[4..6].iter().map(Surface::new).collect(),
+            description_fonts: textures.textures[4..6]
+                .iter()
+                .map(Surface::from_cached_texture)
+                .collect(),
             description_tab,
             slider_textures,
-            title_fonts: textures.textures[8..10].iter().map(Surface::new).collect(),
+            title_fonts: textures.textures[8..10]
+                .iter()
+                .map(Surface::from_cached_texture)
+                .collect(),
             title_tab: fs::read(installer.join("Standard/fonts/coppgoth23p.tab"))
                 .map_err(|e| e.to_string())?,
             strings: strings.iter().map(|s| s.to_vec()).collect(),

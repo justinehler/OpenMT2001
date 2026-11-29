@@ -54,7 +54,10 @@ impl Assets {
                 .collect()
         };
         Ok(Self {
-            fonts: set.textures[6..8].iter().map(Surface::new).collect(),
+            fonts: set.textures[6..8]
+                .iter()
+                .map(Surface::from_cached_texture)
+                .collect(),
             tab: fs::read(installer.join("Standard/fonts/tahoma10bldnoantip.tab"))
                 .map_err(|e| e.to_string())?,
             strings: crate::tooltip::localized_strings(installer, strings)?,

@@ -185,7 +185,7 @@ impl TestSession {
                     &mut self.world.city.categories,
                     self.world.clock.timing[0],
                 )
-                .unwrap();
+                .unwrap_or_else(|error| panic!("auction submission {d:?}: {error}"));
         }
     }
 }
@@ -543,6 +543,31 @@ fn auction_commands_require_authority_or_the_bound_participant_and_keep_native_t
     let unsold = Request::auction(5, 0, descriptor(0x16, true, &[(20, 100), (24, 7)]), 0);
     assert_eq!(adapter.authorize_auction(0, &unsold), Ok(()));
     assert_eq!(adapter.authorize_auction(4, &unsold), Err(Error::Peer));
+}
+
+#[test]
+fn only_the_authority_can_withdraw_a_departed_human_bidder() {
+    let (_, binding, departing) = owner();
+    let mut adapter = Adapter::new(binding, true, 0, vec![Some(0), Some(4), Some(5)]).unwrap();
+    let withdrawal = Request::auction(0, 2, descriptor(0x1f, false, &[(20, 2), (24, 1)]), 0);
+    assert_eq!(adapter.authorize_auction(0, &withdrawal), Err(Error::Peer));
+    adapter.lose(binding, departing).unwrap();
+    assert_eq!(adapter.authorize_auction(0, &withdrawal), Ok(()));
+    assert_eq!(adapter.authorize_auction(5, &withdrawal), Err(Error::Peer));
+    for action in [0, 1] {
+        let request = Request::auction(0, 2, descriptor(0x1f, false, &[(20, action), (24, 1)]), 0);
+        assert_eq!(adapter.authorize_auction(0, &request), Err(Error::Peer));
+    }
+    let live = Request::auction(0, 3, descriptor(0x1f, false, &[(20, 2), (24, 2)]), 0);
+    assert_eq!(adapter.authorize_auction(0, &live), Err(Error::Peer));
+    let mut wrong_owner = withdrawal.clone();
+    wrong_owner.owner = 3;
+    assert_eq!(adapter.authorize_auction(0, &wrong_owner), Err(Error::Peer));
+    adapter.requests[0] = Some(withdrawal.serial);
+    assert_eq!(
+        adapter.authorize_auction(0, &withdrawal),
+        Err(Error::Sequence)
+    );
 }
 
 #[test]
