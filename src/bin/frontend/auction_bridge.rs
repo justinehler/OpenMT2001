@@ -40,6 +40,7 @@ impl View {
         self.world_size = Some(size);
         // Rebuild the spotlight camera too, even if the light list is unchanged.
         self.spotlight_key.clear();
+        self.spotlights = None;
         Ok(())
     }
     pub fn update_spotlights(

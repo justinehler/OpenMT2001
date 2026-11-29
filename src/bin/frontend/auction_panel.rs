@@ -226,6 +226,7 @@ impl View {
         if self.world_size != Some(size) {
             self.world_size = Some(size);
             self.key = None;
+            self.prepared = None;
         }
     }
     fn hover(
