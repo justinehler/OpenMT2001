@@ -1148,6 +1148,10 @@ impl SceneInputs {
         cache: &mut SnapshotCache,
         dispatch: Option<crate::process_dispatch::Seed>,
     ) -> Result<(LoadedInspection, crate::fresh_city::Session<'_>), String> {
+        // Original 0x4ba3af writes Skirmish progression too. Recover the
+        // selected profile from its save destination, never the editable name.
+        let profile_path =
+            crate::save_menu::progress_for_profile_root(&self.profile_root, &request.save_root);
         let directory = request.launch.directory.clone();
         let profile_name = request.launch.participants[0].name.clone();
         let difficulty = request.launch.difficulty;
@@ -1227,7 +1231,7 @@ impl SceneInputs {
                 auxiliary_prior_bytes: [0; 0x11c],
             },
             Some(request.catalog),
-            None,
+            profile_path,
             false,
             Some(&self.style),
             crate::compatibility::Mode::StrictV14,
