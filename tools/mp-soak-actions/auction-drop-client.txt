@@ -1,0 +1,6 @@
+# Client requests an auction; the host has the first human bidding turn.
+# tools/mp-soak GAME --days 1 --drop-host-in-auction --timeout 180 \
+#   --client-actions 1:tools/mp-soak-actions/auction-drop-client.txt \
+#   -- --fixtures --dialogs last --auctions pass
+# The harness makes only the host wait; the promoted client can pass normally.
+200 buy 1
