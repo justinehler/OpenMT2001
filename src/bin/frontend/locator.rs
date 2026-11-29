@@ -764,7 +764,7 @@ impl Assets {
             self.text_palette[16],
         )
     }
-    /// Original4044b0 fields on the retained original MPP frame. Compact host row placement.
+    /// 40dfd3..40e167: arrows on P_MAIN_MODE_BACKING2 at top + 21.
     fn people_arrow_bounds(&self, right: bool) -> [f32; 4] {
         let [l, t, r, _] = self.people_selector;
         let texture = &self.people_arrows[usize::from(right)][0];
@@ -2649,6 +2649,11 @@ impl Assets {
                 && !state.ownership_mode
                 && !state.rights_mode
             {
+                // 40faa0 paints the selector backing before the arrow widgets.
+                let page = report_text::PeoplePage::new(self.bounds, self.people_selector);
+                let mut backing = Surface::solid();
+                backing.rect(page.backing, [report_text::PEOPLE_BACKING_COLOR; 4]);
+                surfaces.push(backing);
                 for right in [false, true] {
                     let action = Action::PeopleStep(right);
                     let mut arrow =
@@ -3057,68 +3062,53 @@ impl Assets {
     ) -> Result<(), String> {
         // Original 410f89 names the page; 4105ef sets its People caption.
         self.city_bar_title(fonts, &self.strings[1442])?;
-        let [l, top, r, bottom] = self.people_selector;
-        ui::text_fit(
+        let page = report_text::PeoplePage::new(self.bounds, self.people_selector);
+        ui::text_widget_style4(
             fonts,
             &self.tab,
             &self.strings[1802],
-            [l, top + 4., r, bottom + 4.],
-            false,
+            page.caption,
             self.text_palette[0],
         )?;
-        ui::text(
+        report_text::paint_title(
             fonts,
             &self.tab,
+            page.selector,
             &self.strings[crate::people_markers::LABELS[state.people_mode] as usize],
-            [l + 16., top + 21., r - 16., bottom + 21.],
-            true,
-            0xffffffff,
+            report_text::Align::Centre,
+            self.text_palette[0],
         )?;
         if let Some(report) = &state.city_people {
             for (i, row) in report.rows.iter().enumerate() {
-                let y = self.bounds[1] + 70. + i as f32 * 10.;
-                if row.style == 2 {
+                if row.style == 1 {
+                    solid.rect(page.heading(i), [self.text_palette[17]; 4]);
+                }
+                if row.style != 0 || state.people_mode == 0 {
                     continue;
                 }
-                if row.style == 1 {
-                    //42fa34..42fae6 fills the preceding heading's10-pixel row
-                    //when the next ordinary row changes its type.
-                    solid.rect([32., y, 187., y + 10.], [self.text_palette[17]; 4]);
-                }
-                if state.people_mode != 0 {
-                    let start = 3 + (state.people_mode - 1) * 5;
-                    if (start..start + 3).contains(&i) {
-                        let color = self.people_palette[i - start];
-                        solid.rect(
-                            [32., y, 187., y + 11.],
-                            [color, color, color & 0xffffff, color & 0xffffff],
-                        );
-                    }
-                }
-                ui::text_fit(
-                    fonts,
-                    &self.tab,
-                    &self.strings[row.label as usize],
-                    [32., y, if row.style == 0 { 135. } else { 187. }, y + 13.],
-                    false,
-                    if row.style == 1 {
-                        self.text_palette[16]
-                    } else {
-                        0xffffffff
-                    },
-                )?;
-                if row.style == 0 {
-                    let text = format!("{}{}", row.value, if row.label == 1453 { "" } else { "%" });
-                    ui::text_fit(
-                        fonts,
-                        &self.tab,
-                        &text.bytes().map(|b| b - 32).collect::<Vec<_>>(),
-                        [136., y, 187., y + 13.],
-                        true,
-                        self.text_palette[3],
-                    )?;
+                let start = 3 + (state.people_mode - 1) * 5;
+                if (start..start + 3).contains(&i) {
+                    let color = self.people_palette[i - start];
+                    // 40faa0 uses fixed colour-key strips, independently of
+                    // the list widget: 137/148/159, then +55 per section.
+                    let [l, _, r, _] = page.list.bounds;
+                    let y = 137.
+                        + (state.people_mode - 1) as f32 * 55.
+                        + (i - start) as f32 * report_text::ROW_PITCH;
+                    solid.rect(
+                        [l, y, r, y + 10.],
+                        [color, color, color & 0xffffff, color & 0xffffff],
+                    );
                 }
             }
+            report_text::paint_people_rows(
+                fonts,
+                &self.tab,
+                &self.strings,
+                &report.rows,
+                &page,
+                &self.text_palette,
+            )?;
         }
         Ok(())
     }

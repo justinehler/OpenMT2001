@@ -943,7 +943,7 @@ struct LoadedInspection {
     saved_viewpoint: Option<(CameraSample, openmt2001::camera::BlockCamera)>,
     saved_prior_mode: Option<u32>,
     saved_auction: Option<crate::session_save::AuctionContinuation>,
-    restored_presentation: Vec<openmt2001::economy::AccountPosting>,
+    restored_presentation: Vec<openmt2001::session::restore::Presentation>,
     auction_requests: Option<mpsc::Receiver<crate::auction_bridge::Request>>,
     auction_audio_requests: Option<mpsc::Receiver<crate::auction_audio::Request>>,
     transport_audio_requests: Option<mpsc::Receiver<crate::transport_audio::Request>>,

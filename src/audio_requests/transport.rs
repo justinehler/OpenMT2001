@@ -47,6 +47,8 @@ pub struct CityInputs {
     pub reciprocal_sum: f32,
     pub nearest: [[u32; 3]; 3],
     pub categories: [[u8; 0x17c]; 52],
+    /// Camera retained by the simulation source refresh (450080).
+    pub source_camera: [f32; 3],
     pub construction: [[Option<ConstructionSource>; 2]; 4],
     pub hour: u32,
     pub tick: u32,
@@ -91,6 +93,39 @@ pub fn insert_construction_source(
     }
     Ok(())
 }
+
+/// Candidates from the final pending-building scan in a scheduler batch.
+#[derive(Default)]
+pub struct ConstructionSources {
+    groups: [[Option<ConstructionSource>; 2]; 4],
+}
+
+impl ConstructionSources {
+    pub fn observe_tick(&mut self, event: crate::scheduler::Event) {
+        // 450080 is the host-visible boundary before each 4b0810 scan.
+        // 4b0820..4b0832 clears all counts, including on an empty scan.
+        if event == crate::scheduler::Event::Helper(0x450080) {
+            self.groups = [[None; 2]; 4];
+        }
+    }
+
+    pub fn insert(
+        &mut self,
+        group: usize,
+        position: [f32; 3],
+        camera: [f32; 3],
+    ) -> Result<(), String> {
+        insert_construction_source(&mut self.groups, group, position, camera)
+    }
+
+    pub fn into_groups(self) -> [[Option<ConstructionSource>; 2]; 4] {
+        self.groups
+    }
+}
+
+#[cfg(test)]
+#[path = "transport/construction_tests.rs"]
+mod construction_tests;
 
 pub struct Request {
     pub operation: Operation,

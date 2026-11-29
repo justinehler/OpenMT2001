@@ -422,29 +422,22 @@ impl Player {
         let groups = if matches!(self.interface_mode, 1 | 3) {
             [[None; 2]; 4]
         } else {
-            inputs.construction.map(|group| {
-                group.map(|source| {
-                    source.map(|mut source| {
-                        let delta: [f64; 3] = std::array::from_fn(|axis| {
-                            f64::from(source.position[axis]) - f64::from(camera[axis])
-                        });
-                        source.distance = ((delta[2] * delta[2] + delta[1] * delta[1])
-                            + delta[0] * delta[0])
-                            .sqrt() as f32;
-                        source
-                    })
-                })
-            })
+            // 4ad8b0 reads 4b0750's stored distance for admission and
+            // fallback gain; listener movement only changes spatial attenuation.
+            inputs.construction
         };
         self.construction(groups);
-        self.blocks(block_audio::Snapshot::from_categories(
-            &inputs.categories,
+        self.blocks_at(
+            block_audio::Snapshot::from_categories(
+                &inputs.categories,
+                inputs.source_camera,
+                inputs.hour,
+                inputs.tick,
+                inputs.previous_tick,
+                inputs.initial_random_state,
+            ),
             camera,
-            inputs.hour,
-            inputs.tick,
-            inputs.previous_tick,
-            inputs.initial_random_state,
-        ));
+        );
         self.coast(camera[2]);
         // All parks consume the same elapsed simulation ticks, and repeated
         // renders at the same tick consume zero. Store only after consumers.
@@ -483,6 +476,10 @@ impl Player {
     }
 
     fn blocks(&mut self, snapshot: block_audio::Snapshot) {
+        self.blocks_at(snapshot, snapshot.camera);
+    }
+
+    fn blocks_at(&mut self, snapshot: block_audio::Snapshot, camera: [f32; 3]) {
         let playing = std::array::from_fn(|index| {
             self.block_sinks[index]
                 .as_ref()
@@ -541,7 +538,7 @@ impl Player {
                             });
                             sink.set_volume(self.audio.source_gain(100));
                         } else {
-                            sink.set_volume(self.audio.source_gain(source.level(snapshot.camera)));
+                            sink.set_volume(self.audio.source_gain(source.level(camera)));
                         }
                     }
                 }
@@ -577,12 +574,18 @@ impl Player {
     // 4ad8b0: both ranked sources, 80/250 range and source level 70.
     fn construction_spatial(&mut self, groups: [[Option<ConstructionSource>; 2]; 4]) {
         for (group, candidates) in groups.into_iter().enumerate() {
+            if candidates.iter().all(Option::is_none) {
+                // 4ad8c1..4ad8fb releases both cells only at zero count.
+                for slot in &mut self.construction[group * 2..group * 2 + 2] {
+                    stop(slot);
+                }
+                continue;
+            }
             for (slot, source) in candidates.into_iter().enumerate() {
                 let index = group * 2 + slot;
-                let Some(source) = source else {
-                    stop(&mut self.construction[index]);
-                    continue;
-                };
+                // 4adaef..4adafb visits only the live count: an unvisited
+                // second cell retains its previous position and level.
+                let Some(source) = source else { continue };
                 if source.distance > 250. || !source.distance.is_finite() {
                     if let Some(sink) = &self.construction[index] {
                         sink.set_volume(0.);
@@ -1230,6 +1233,7 @@ pub fn test_city_inputs(tick: u32) -> CityInputs {
         reciprocal_sum: 0.1,
         nearest: [[101f32.to_bits(), 0, 0]; 3],
         categories,
+        source_camera: [0., 40., -300.],
         construction,
         hour: 8,
         tick,

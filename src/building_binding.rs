@@ -197,14 +197,18 @@ fn construction_cost_words(
         // 461550 returns ST0 retained; its component FST does not pop it.
         // Zero/negative volume takes the native masked-invalid FTOL path.
         if volume <= 0. {
+            use crate::x87::exceptional::{add, div, mul, sqrt, sub};
             let volume = f64::from(volume);
-            let rent_base = f64::from(unit_price) * f64::from(category) * f64::from(quality);
+            let rent_base = mul(
+                mul(f64::from(unit_price), f64::from(category)),
+                f64::from(quality),
+            );
             let one = double(0x525c40)?;
-            let rent = (rent_base
-                - (one - one / volume.sqrt()) * (f64::from(input.discount) * rent_base))
-                * volume;
+            let reduction = sub(one, div(one, sqrt(volume)));
+            let discount = mul(f64::from(input.discount), rent_base);
+            let rent = mul(sub(rent_base, mul(reduction, discount)), volume);
             components[2] = rent as f32;
-            total = (rent + f64::from(total)) as f32;
+            total = add(rent, f64::from(total)) as f32;
         } else {
             let rent_base = precision.mul(
                 precision.mul(Sum::from_i32(i32::from(unit_price)), f(category)?),
@@ -308,6 +312,35 @@ mod tests {
         env!("CARGO_MANIFEST_DIR"),
         "/tests/support/building_image.rs"
     ));
+
+    #[test]
+    fn nonpositive_construction_volume_stores_real_indefinite_rent() {
+        let bytes = fixture();
+        let image = crate::pe::PeImage::parse(&bytes).unwrap();
+        for volume in [0, -1] {
+            for discount in [0., 0.5] {
+                let cost = super::construction_cost(
+                    &super::ConstructionInputs {
+                        precision: crate::x87::Precision::Pc64,
+                        volume,
+                        kind: 1,
+                        quality: 0,
+                        category_value: 0.,
+                        hour: 6,
+                        discount,
+                        owner: 0,
+                        utility_owners: [0; 4],
+                        business: &[0; 0x74],
+                        products: &[],
+                    },
+                    &image,
+                )
+                .unwrap();
+                assert_eq!(cost.components[2].to_bits(), 0xffc0_0000);
+                assert_eq!(cost.total, 0);
+            }
+        }
+    }
 
     #[test]
     fn initial_rent_retains_extended_precision_until_truncation() {

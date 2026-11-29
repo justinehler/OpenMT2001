@@ -113,7 +113,7 @@ pub(super) fn apply(
     clock: &Clock,
     image: &crate::pe::PeImage<'_>,
     geometry: &mut impl crate::building_pool::GeometryBinding,
-    mut presentation: Option<&mut Vec<crate::economy::AccountPosting>>,
+    mut presentation: Option<&mut Vec<super::Presentation>>,
 ) -> Result<(), String> {
     let current = roster
         .manager
@@ -136,7 +136,7 @@ pub(super) fn apply(
                 && posting.amount != 0.
                 && let Some(calls) = presentation.as_deref_mut()
             {
-                calls.push(posting);
+                calls.push(posting.into());
             }
             Ok(())
         }
