@@ -350,13 +350,7 @@ impl Layer {
         let [near, far] = camera::city_clip_scaled(sample.eye[1], distance_scale)?;
         let projection =
             camera::projection_for_size(sample.vertical_fov, near, far, size, [0., 1., 0., 1.])?;
-        let query = QueryProjection::new(
-            size[0],
-            size[1],
-            sample.vertical_fov,
-            near,
-            far,
-        )?;
+        let query = QueryProjection::new(size[0], size[1], sample.vertical_fov, near, far)?;
         self.submissions.clear();
         let d = |at| f32::from_le_bytes(r.definition[at..at + 4].try_into().unwrap());
         let mut visible = Vec::with_capacity(self.instances.pool.count());
