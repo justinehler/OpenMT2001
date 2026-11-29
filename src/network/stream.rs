@@ -139,6 +139,10 @@ impl Stream {
     pub fn enqueue(&mut self, bytes: Vec<u8>) -> Result<(), Error> {
         self.framing.enqueue(bytes)
     }
+    pub fn can_enqueue(&self, length: usize) -> bool {
+        self.framing.output.len() < MAX_OUTPUT_FRAMES
+            && self.framing.reserved + length <= MAX_OUTPUT_BYTES
+    }
     pub fn read(&mut self) -> ReadBatch {
         self.framing.read(&mut self.socket)
     }

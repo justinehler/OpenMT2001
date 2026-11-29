@@ -1210,12 +1210,12 @@ impl Adapter {
         pause: &mut crate::pause::State,
         tasks: &mut [[u8; 20]],
     ) -> std::result::Result<(), String> {
-        worker.validate_binding(self.binding)?;
         while let Some(update) = worker.poll() {
             if let crate::network::lobby::worker::Update::Failed(error) = update {
                 return Err(error);
             }
         }
+        worker.validate_binding(self.binding)?;
         // The previous kind8 already authorized clients through tick+25.
         // Requests arriving in another frame at that same Total must wait for
         // the next authority tick, whose original +25 due is strictly later.
@@ -1355,7 +1355,7 @@ impl Adapter {
         } = message
         {
             // Queue the deadline AFTER all commits; never unblock locally
-            // if the bounded outbound channel could not accept it.
+            // if the worker could not retain it.
             worker.send_gameplay(
                 self.binding,
                 None,

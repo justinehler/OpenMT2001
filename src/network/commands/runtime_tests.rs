@@ -365,6 +365,181 @@ impl TestSession {
     }
 }
 #[test]
+fn loopback_client_burst_applies_all_forty_requests_without_ending_either_game() {
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
+
+    let bytes = image_bytes();
+    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let board = crate::board::Board::from_v14(&image).unwrap();
+    let mut left = TestSession::new(&image, &board);
+    let mut right = TestSession::new(&image, &board);
+    let (host, client, peer) = crate::network::lobby::worker::tests::playing_pair(false);
+    let hb = host
+        .bind_world(left.world.topology.epoch().serial())
+        .unwrap();
+    let cb = client
+        .bind_world(right.world.topology.epoch().serial())
+        .unwrap();
+    let owners = vec![Some(0), Some(peer)];
+    let mut authority = Adapter::new(hb, true, 0, owners.clone()).unwrap();
+    let mut replica = Adapter::new(cb, false, peer, owners).unwrap();
+    authority.admit_deadline(0, 125).unwrap();
+    replica.admit_deadline(0, 125).unwrap();
+    // No adapter pump or waiting between submissions: this exceeds both the
+    // 16-frame transport window and the old 32-command worker channel.
+    for category in 0..40 {
+        replica
+            .submit(
+                &client,
+                live_commands::Command::PropertyTransfer {
+                    category,
+                    owner: 2,
+                    amount: i32::from(category) + 1,
+                },
+                &mut right.queue,
+                &mut right.world.city.categories,
+                Targets::default(),
+                100,
+            )
+            .unwrap();
+    }
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        for (adapter, worker, session) in [
+            (&mut authority, &host, &mut left),
+            (&mut replica, &client, &mut right),
+        ] {
+            adapter
+                .pump(
+                    worker,
+                    100,
+                    &mut session.queue,
+                    &mut session.world.city.categories,
+                    Targets::default(),
+                    &mut session.world.city.pause,
+                    &mut session.tasks,
+                )
+                .unwrap();
+        }
+        if authority.next_enqueued == 40 && replica.next_enqueued == 40 {
+            break;
+        }
+        assert!(
+            Instant::now() < until,
+            "burst did not reach both live queues"
+        );
+        thread::sleep(Duration::from_millis(2));
+    }
+    for session in [&left, &right] {
+        let queued = session.queue.snapshot().unwrap();
+        assert_eq!(queued.len(), 40);
+        for (category, (domain, outer, inner, direct, command)) in queued.iter().enumerate() {
+            assert!(matches!(domain, scheduler::ClockDomain::Total));
+            assert_eq!((*outer, *inner, *direct), (125, 125, false));
+            let live_commands::Command::PropertyTransfer {
+                category: target,
+                owner,
+                amount,
+            } = command
+            else {
+                panic!("unexpected command in burst")
+            };
+            assert_eq!(
+                (*target, *owner, *amount),
+                (category as i16, 2, category as i32 + 1)
+            );
+        }
+    }
+    // The next kind8 follows every commit, and may not open the window early.
+    authority.grant(&host, 125).unwrap();
+    while replica.deadline() != 150 {
+        replica
+            .pump(
+                &client,
+                100,
+                &mut right.queue,
+                &mut right.world.city.categories,
+                Targets::default(),
+                &mut right.world.city.pause,
+                &mut right.tasks,
+            )
+            .unwrap();
+        assert!(Instant::now() < until, "ordered deadline did not arrive");
+        thread::sleep(Duration::from_millis(2));
+    }
+    for session in [&mut left, &mut right] {
+        session.controls.deadline = 150;
+        while session.world.clock.timing[0] < 125 {
+            session.tick(&image, &board);
+        }
+        assert_eq!(session.applied, vec![0x16; 40]);
+        assert_eq!(session.postings.len(), 40);
+        assert_eq!(session.world.ledgers.players[1].cash, 9180.);
+        assert!(
+            session.world.city.categories[..40]
+                .iter()
+                .all(|row| row[5] == 2)
+        );
+        assert!(session.queue.snapshot().unwrap().is_empty());
+        assert_eq!(session.network_ended, 0);
+    }
+    assert_eq!(left.world.city.categories, right.world.city.categories);
+    host.validate_binding(hb).unwrap();
+    client.validate_binding(cb).unwrap();
+    assert!(!host.host_lost());
+    assert!(!client.host_lost());
+}
+
+#[test]
+fn pump_reports_worker_failure_before_retired_connection_phase() {
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
+
+    let (host, client, peer) = crate::network::lobby::worker::tests::playing_pair(false);
+    let binding = host.bind_world(1).unwrap();
+    client.bind_world(1).unwrap();
+    let mut adapter = Adapter::new(binding, true, 0, vec![Some(0), Some(peer)]).unwrap();
+    // Deliberately misuse the host role to exercise run's real failure and
+    // retirement, rather than injecting an Update::Failed into a mock handle.
+    host.send_gameplay(
+        binding,
+        None,
+        Message::CommandRequest(Request::transfer(
+            0,
+            Transfer {
+                category: 7,
+                owner: 1,
+                amount: 1,
+                due: 0,
+            },
+        )),
+    )
+    .unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    while host.validate_binding(binding).is_ok() {
+        assert!(Instant::now() < until, "worker did not fail and retire");
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(
+        adapter.pump(
+            &host,
+            100,
+            &mut live_commands::Queue::default(),
+            &mut [[0; 380]; 52],
+            Targets::default(),
+            &mut crate::pause::State::default(),
+            &mut [],
+        ),
+        Err("Gameplay message has wrong local role".into())
+    );
+}
+
+#[test]
 fn authority_grants_only_when_the_published_ceiling_is_reached() {
     let (host, client, peer) = crate::network::lobby::worker::tests::playing_pair(false);
     let binding = host.bind_world(1).unwrap();

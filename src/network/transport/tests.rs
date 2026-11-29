@@ -495,3 +495,37 @@ fn reusing_a_disconnected_slot_does_not_revalidate_its_old_connection() {
             .any(|event| matches!(event, Event::Message { message, .. } if message.as_ref() == &start(0)))
     });
 }
+
+#[test]
+fn reliable_burst_waits_behind_write_window_without_losing_order_or_sequence() {
+    let (host, ha, hp, client, ca, cp) = pair();
+    for seed in 0..MAX_OUTPUT_FRAMES as u32 {
+        host.send(hp, start(seed)).unwrap();
+    }
+    for seed in MAX_OUTPUT_FRAMES as u32..40 {
+        host.send_reliable(hp, start(seed)).unwrap();
+    }
+    // Empty the original window, leaving pending reliable frames. A bounded
+    // send must not overtake them even though the write window has space now.
+    host.flush(ha).unwrap();
+    assert_eq!(host.send(hp, start(99)), Err(Error::QueueFull));
+    host.send_reliable(hp, start(40)).unwrap();
+    let mut received = Vec::new();
+    until(|| {
+        assert!(host.pump(ha, None).unwrap().is_empty());
+        for event in client.pump(ca, None).unwrap() {
+            let Event::Message {
+                connection,
+                message,
+            } = event
+            else {
+                panic!("{event:?}")
+            };
+            assert_eq!(connection, cp);
+            received.push(*message);
+        }
+        received.len() == 41
+    });
+    assert_eq!(received, (0..41).map(start).collect::<Vec<_>>());
+    host.send(hp, start(99)).unwrap();
+}
