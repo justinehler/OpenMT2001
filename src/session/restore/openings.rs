@@ -49,7 +49,7 @@ pub(super) fn apply(
     clock: &crate::clock::Clock,
     image: &crate::pe::PeImage<'_>,
     notices: &mut crate::notifications::Queue,
-    mut presentation: Option<&mut Vec<crate::economy::AccountPosting>>,
+    mut presentation: Option<&mut Vec<super::Presentation>>,
     mut appearance: impl FnMut(usize, &[u8; 916]) -> Result<(), String>,
 ) -> Result<(), String> {
     let row = city
@@ -92,7 +92,7 @@ pub(super) fn apply(
                     && posting.amount != 0.
                     && let Some(calls) = presentation.as_deref_mut()
                 {
-                    calls.push(posting);
+                    calls.push(posting.into());
                 }
                 Ok(())
             }

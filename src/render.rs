@@ -281,6 +281,7 @@ pub struct Renderer {
     pipeline: wgpu::RenderPipeline,
     overlay_pipeline: wgpu::RenderPipeline,
     ui_depth_pipeline: wgpu::RenderPipeline,
+    single_sample_ui: Option<[wgpu::RenderPipeline; 2]>,
     static_pipeline: wgpu::RenderPipeline,
     sky_pipeline: wgpu::RenderPipeline,
     star_pipeline: wgpu::RenderPipeline,
@@ -392,7 +393,48 @@ impl Renderer {
             label: Some("diagnostic surfaces"),
             source: wgpu::ShaderSource::Wgsl(include_str!("surface.wgsl").into()),
         });
-        let make_pipeline = |mode: SurfaceMode| {
+        // Prepared UI bindings must work with both sample counts. Automatic
+        // layouts are pipeline-exclusive, so MSAA variants share an explicit
+        // layout. Original keeps its existing automatic pipeline descriptors.
+        let ui_layout = (sample_count > 1).then(|| {
+            let bindings = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("shared UI bindings"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: std::num::NonZeroU64::new(96),
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                ],
+            });
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("shared UI pipeline layout"),
+                bind_group_layouts: &[Some(&bindings)],
+                immediate_size: 0,
+            })
+        });
+        let make_pipeline = |mode: SurfaceMode, sample_count| {
             let scaled_stars = mode == SurfaceMode::Stars && logical_size.is_some();
             let water = matches!(
                 mode,
@@ -474,7 +516,11 @@ impl Renderer {
             };
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("scene surfaces"),
-                layout: None,
+                layout: if matches!(mode, SurfaceMode::Overlay | SurfaceMode::UiDepth) {
+                    ui_layout.as_ref()
+                } else {
+                    None
+                },
                 vertex: wgpu::VertexState {
                     module: &shader,
                     entry_point: Some(if scaled_stars {
@@ -483,7 +529,7 @@ impl Renderer {
                         "vertex_main"
                     }),
                     compilation_options: wgpu::PipelineCompilationOptions {
-                        // Only single-sample frames, as in the original: the
+                        // Only single-sample attachments, as in the original: the
                         // offset puts pixel-aligned edges on pixel centers, so
                         // multisampling would blend every UI and screen edge.
                         constants: if sample_count == 1
@@ -629,28 +675,35 @@ impl Renderer {
                 cache: None,
             })
         };
-        let overlay_pipeline = make_pipeline(SurfaceMode::Overlay);
-        let ui_depth_pipeline = make_pipeline(SurfaceMode::UiDepth);
-        let pipeline = make_pipeline(SurfaceMode::Diagnostic);
-        let water_pipeline = make_pipeline(SurfaceMode::WaterBase);
-        let water_fallback_pipeline = make_pipeline(SurfaceMode::WaterFallback);
-        let water_first_pipeline = make_pipeline(SurfaceMode::WaterFirst);
-        let water_quality_pipeline = make_pipeline(SurfaceMode::WaterQuality);
-        let static_pipeline = make_pipeline(SurfaceMode::StaticLit);
-        let sky_pipeline = make_pipeline(SurfaceMode::Sky);
-        let star_pipeline = make_pipeline(SurfaceMode::Stars);
-        let result_particle_pipeline = make_pipeline(SurfaceMode::ResultParticles);
-        let result_firework_pipeline = make_pipeline(SurfaceMode::ResultFireworks);
-        let halo_pipeline = make_pipeline(SurfaceMode::LightHalos);
-        let light_pool_volume_pipeline = make_pipeline(SurfaceMode::LightPoolVolume);
-        let light_pool_glow_pipeline = make_pipeline(SurfaceMode::LightPoolGlow);
-        let chimney_smoke_pipeline = make_pipeline(SurfaceMode::ChimneySmoke);
-        let tree_foliage_pipeline = make_pipeline(SurfaceMode::TreeFoliage);
-        let celestial_pipeline = make_pipeline(SurfaceMode::Celestial);
-        let cloud_pipeline = make_pipeline(SurfaceMode::Clouds);
-        let static_opaque_pipeline = make_pipeline(SurfaceMode::StaticOpaque);
-        let facade_pipeline = make_pipeline(SurfaceMode::FacadeBlend);
-        let landlord_medallion_pipeline = make_pipeline(SurfaceMode::LandlordMedallion);
+        let overlay_pipeline = make_pipeline(SurfaceMode::Overlay, sample_count);
+        let ui_depth_pipeline = make_pipeline(SurfaceMode::UiDepth, sample_count);
+        let single_sample_ui = (sample_count > 1).then(|| {
+            [
+                make_pipeline(SurfaceMode::Overlay, 1),
+                make_pipeline(SurfaceMode::UiDepth, 1),
+            ]
+        });
+        let pipeline = make_pipeline(SurfaceMode::Diagnostic, sample_count);
+        let water_pipeline = make_pipeline(SurfaceMode::WaterBase, sample_count);
+        let water_fallback_pipeline = make_pipeline(SurfaceMode::WaterFallback, sample_count);
+        let water_first_pipeline = make_pipeline(SurfaceMode::WaterFirst, sample_count);
+        let water_quality_pipeline = make_pipeline(SurfaceMode::WaterQuality, sample_count);
+        let static_pipeline = make_pipeline(SurfaceMode::StaticLit, sample_count);
+        let sky_pipeline = make_pipeline(SurfaceMode::Sky, sample_count);
+        let star_pipeline = make_pipeline(SurfaceMode::Stars, sample_count);
+        let result_particle_pipeline = make_pipeline(SurfaceMode::ResultParticles, sample_count);
+        let result_firework_pipeline = make_pipeline(SurfaceMode::ResultFireworks, sample_count);
+        let halo_pipeline = make_pipeline(SurfaceMode::LightHalos, sample_count);
+        let light_pool_volume_pipeline = make_pipeline(SurfaceMode::LightPoolVolume, sample_count);
+        let light_pool_glow_pipeline = make_pipeline(SurfaceMode::LightPoolGlow, sample_count);
+        let chimney_smoke_pipeline = make_pipeline(SurfaceMode::ChimneySmoke, sample_count);
+        let tree_foliage_pipeline = make_pipeline(SurfaceMode::TreeFoliage, sample_count);
+        let celestial_pipeline = make_pipeline(SurfaceMode::Celestial, sample_count);
+        let cloud_pipeline = make_pipeline(SurfaceMode::Clouds, sample_count);
+        let static_opaque_pipeline = make_pipeline(SurfaceMode::StaticOpaque, sample_count);
+        let facade_pipeline = make_pipeline(SurfaceMode::FacadeBlend, sample_count);
+        let landlord_medallion_pipeline =
+            make_pipeline(SurfaceMode::LandlordMedallion, sample_count);
         let surface_sampler = device.create_sampler(&surface_sampler_descriptor(1));
         Self {
             submission_profile: None,
@@ -665,6 +718,7 @@ impl Renderer {
             bypass_texture_cache: std::cell::Cell::new(false),
             overlay_pipeline,
             ui_depth_pipeline,
+            single_sample_ui,
             sky_pipeline,
             star_pipeline,
             star_size: logical_size.map(|size| {
@@ -1139,7 +1193,10 @@ impl Renderer {
                 );
             }
         }
-        self.queue.submit(Some(encoder.finish()));
+        {
+            let _stage = crate::stall_stage!("queue submit");
+            self.queue.submit(Some(encoder.finish()))
+        };
         Ok(())
     }
 
@@ -1673,7 +1730,7 @@ impl Renderer {
             -1. / target.texture().height() as f32,
         ];
         for draw in draws.clone() {
-            if self.sample_count == 1
+            if target.texture().sample_count() == 1
                 && matches!(draw.mode, SurfaceMode::Overlay | SurfaceMode::UiDepth)
             {
                 self.queue.write_buffer(
@@ -1744,7 +1801,16 @@ impl Renderer {
                 if draw.count == 0 {
                     continue;
                 }
-                pass.set_pipeline(self.pipeline_for(draw.mode));
+                let pipeline = match (
+                    &self.single_sample_ui,
+                    target.texture().sample_count(),
+                    draw.mode,
+                ) {
+                    (Some([overlay, _]), 1, SurfaceMode::Overlay) => overlay,
+                    (Some([_, ui_depth]), 1, SurfaceMode::UiDepth) => ui_depth,
+                    _ => self.pipeline_for(draw.mode),
+                };
+                pass.set_pipeline(pipeline);
                 // Keep texture, view, and sampler owned until submission; the
                 // bind group references each resource for this pass.
                 let _keep_alive = (
@@ -1764,7 +1830,10 @@ impl Renderer {
         }
         let commands = encoder.finish();
         let submit_started = encode_started.map(|_| std::time::Instant::now());
-        self.queue.submit([commands]);
+        {
+            let _stage = crate::stall_stage!("queue submit");
+            self.queue.submit([commands])
+        };
         if let (Some(profile), Some(encode), Some(submit)) =
             (&self.submission_profile, encode_started, submit_started)
         {
@@ -2522,7 +2591,7 @@ mod depth_tests {
         let build = read("OPENMT2001_BUILD_FILE");
         let suncols = read("OPENMT2001_SUNCOLS");
         let save = read("OPENMT2001_SAVE_ONE");
-        let assemble = |phase, cache: Option<&mut crate::texture::LoaderCache>| {
+        let assemble = |phase, cached_entry| {
             let request = crate::render_scene::Request {
                 build_file: &build,
                 source: crate::render_scene::Source::Save(&save),
@@ -2538,20 +2607,19 @@ mod depth_tests {
                 height: 960,
                 animated: true,
             };
-            if let Some(cache) = cache {
-                crate::render_scene::assemble_with_style_cached(request, None, cache).unwrap()
+            if cached_entry {
+                crate::render_scene::assemble_with_style_cached(request, None).unwrap()
             } else {
                 crate::render_scene::assemble(request).unwrap()
             }
         };
-        let mut converted = crate::texture::LoaderCache::default();
-        let scene = assemble(9, Some(&mut converted));
+        let scene = assemble(9, true);
         for phase in [10, 21] {
             let started = std::time::Instant::now();
-            let plain = assemble(phase, None);
+            let plain = assemble(phase, false);
             let uncached = started.elapsed();
             let started = std::time::Instant::now();
-            let cached = assemble(phase, Some(&mut converted));
+            let cached = assemble(phase, true);
             let elapsed = started.elapsed();
             assert_eq!(plain.draws.len(), cached.draws.len());
             for (a, b) in plain.draws.iter().zip(&cached.draws) {
@@ -2572,7 +2640,7 @@ mod depth_tests {
                 }
             }
             eprintln!(
-                "Original city hour {phase} assembly: uncached {uncached:?}, cached original conversions {elapsed:?}; all draw vertices/colors/specular/textures equal"
+                "Original city hour {phase} assembly: uncached {uncached:?}, cached entry {elapsed:?}; all draw vertices/colors/specular/textures equal"
             );
         }
         let started = std::time::Instant::now();

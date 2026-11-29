@@ -34,6 +34,55 @@ pub(super) fn synthetic_assets() -> Assets {
     assets
 }
 
+#[test]
+fn settings_radio_checkbox_and_slider_cursor_inherits_hand() {
+    let assets = synthetic_assets();
+    for (page, buttons) in [
+        (
+            Page::Graphics,
+            vec![
+                Button::DetailLow,
+                Button::DetailMedium,
+                Button::DetailHigh,
+                Button::Bilinear,
+                Button::Trilinear,
+            ],
+        ),
+        (
+            Page::Gameplay,
+            vec![
+                Button::AutoRotate,
+                Button::InvertVertical,
+                Button::HardwareCursor,
+            ],
+        ),
+        (
+            Page::Sound,
+            vec![
+                Button::MusicLeft,
+                Button::MusicTrack,
+                Button::MusicRight,
+                Button::EffectsLeft,
+                Button::EffectsTrack,
+                Button::EffectsRight,
+            ],
+        ),
+    ] {
+        for button in buttons {
+            let [l, t, r, b] = assets.bounds(page, button).unwrap();
+            assert_eq!(
+                crate::cursor::control_kind(assets.action_cursor_hover(
+                    page,
+                    Some([(l + r) / 2., (t + b) / 2.]),
+                    true
+                )),
+                3,
+                "{button:?}"
+            );
+        }
+    }
+}
+
 fn state(page: Page) -> MenuState {
     MenuState {
         page,

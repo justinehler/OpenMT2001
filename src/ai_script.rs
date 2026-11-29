@@ -7,6 +7,9 @@ mod recovery;
 use crate::lua4::{Runtime, Value};
 use crate::player_messages::Players;
 
+#[path = "ai_script_setup.rs"]
+mod setup;
+
 pub struct AiScript {
     runtime: Runtime,
     pub scores: crate::ai_parameters::Scores,
@@ -29,7 +32,7 @@ pub struct Initialization<'a, const N: usize = 64> {
     pub count_tick: Option<u32>,
 }
 
-const METHODS: [(&str, usize); 14] = [
+const METHODS: [(&str, usize); 19] = [
     ("SetFloors", 10),
     ("SetFootprint", 4),
     ("ResetTimeTable", 1),
@@ -44,6 +47,11 @@ const METHODS: [(&str, usize); 14] = [
     ("SetMoney", 1),
     ("IncreaseMoney", 1),
     ("DecreaseMoney", 1),
+    ("SetTraits", 2),
+    ("SetDebugFlags", 1),
+    ("SetMaxBusinesses", 1),
+    ("GetNumBusinesses", 0),
+    ("SetPlayerDifficulty", 1),
 ];
 
 impl AiScript {
@@ -500,6 +508,9 @@ fn dispatch(
         .and_then(|index| profiles.get_mut(index))
         .ok_or("AI character leaves profile table")?;
     let values = &values[1..];
+    if id >= 14 {
+        return setup::dispatch(profile, players, id, values);
+    }
     if id >= 10 {
         // AiChars are character-indexed; the profile's first word links to the
         // live player, whose roster slot need not equal the character index.

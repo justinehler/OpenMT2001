@@ -1,6 +1,6 @@
 //! Original4b22e8 result title draw: font4, center X=320, top Y=340,
-//! white RGB with the 4b1eb0 controller's alpha byte. Text comes from the
-//! original language table via4dad30/4b17e0, not from embedded English.
+//! white RGB with the 4b1eb0 controller's alpha byte. The shared title buffer
+//! comes from localized IDs (4dad30) or literal script strings (4dad10).
 use crate::ui::{self, Surface};
 use openmt2001::session::result::ResultPresentation;
 use openmt2001::{
@@ -107,7 +107,7 @@ impl Assets {
     }
 
     /// Produces a 640x480 overlay to draw after the world and actor meshes.
-    /// The original title is absent until its result-script identifier exists.
+    /// The original title is absent until a result-script title setter supplies it.
     /// Caller supplies the current 50 Hz result-controller alpha.
     pub fn prepare(
         &self,
@@ -184,19 +184,48 @@ impl Assets {
         result: &ResultPresentation,
         alpha: u8,
     ) -> Result<Option<Vec<Surface>>, String> {
-        let Some(id) = result.text_id() else {
-            return Ok(None);
-        };
-        if alpha == 0 {
+        if !result.has_title() || alpha == 0 {
             return Ok(None);
         }
-        let glyphs = self
-            .strings
-            .get(id as usize)
-            .ok_or("result text language ID")?;
+        let literal;
+        let glyphs = if let Some(text) = &result.cut_scene_string {
+            literal = self.literal_glyphs(text)?;
+            &literal
+        } else {
+            self.strings
+                .get(result.text_id().ok_or("result title absent")? as usize)
+                .ok_or("result text language ID")?
+        };
         let mut pages = self.pages.clone();
         centered_line(&mut pages, &self.tab, glyphs, 340., alpha)?;
         Ok(Some(pages))
+    }
+
+    /// 4e7690 maps C-string bytes through the active language's row0 alphabet.
+    /// Newline expands to the original two control glyphs; other controls end it.
+    fn literal_glyphs(&self, text: &[u8]) -> Result<Vec<u8>, String> {
+        let alphabet = self
+            .strings
+            .first()
+            .ok_or("result title alphabet missing")?;
+        let mut glyphs = Vec::new();
+        for &byte in text {
+            let indices: &[usize] = if byte == 10 {
+                &[60, 78]
+            } else if byte < 32 {
+                break;
+            } else {
+                &[usize::from(byte) - 32]
+            };
+            for &index in indices {
+                glyphs.push(
+                    *alphabet
+                        .get(index)
+                        .ok_or("result title byte outside alphabet")?,
+                );
+            }
+        }
+        Ok(glyphs)
     }
 
     fn credit_surfaces(
@@ -272,6 +301,39 @@ fn centered_line(
 mod tests {
     use super::*;
     use openmt2001::outcome_notice::Sequence;
+
+    #[test]
+    fn literal_title_reaches_font4_centered_draw_model_through_the_language_alphabet() {
+        let mut alphabet = (0..224).collect::<Vec<u8>>();
+        alphabet[usize::from(b'A' - 32)] = 7;
+        let assets = Assets {
+            pages: vec![Surface::solid(); 2],
+            tab: ui::synthetic_text_font(11, 14),
+            credit_heading_pages: vec![Surface::solid(); 2],
+            credit_heading_tab: ui::synthetic_text_font(3, 6),
+            strings: vec![alphabet],
+        };
+        assert_eq!(
+            assets.literal_glyphs(b"A\nB\x01ignored").unwrap(),
+            [7, 60, 78, 34]
+        );
+        let mut result = ResultPresentation::new(Sequence::Win, (0, 1));
+        result
+            .apply(
+                &openmt2001::level_script::Command::ResultCutSceneString,
+                &[openmt2001::lua4::Value::Bytes(b"AAA".to_vec())],
+            )
+            .unwrap();
+        let surfaces = assets.surfaces(&result, 128).unwrap().unwrap();
+        let mut expected = assets.pages.clone();
+        centered_line(&mut expected, &assets.tab, &[7; 3], 340., 128).unwrap();
+        for (actual, expected) in surfaces.iter().zip(expected) {
+            assert_eq!(actual.vertices, expected.vertices);
+            assert_eq!(actual.alpha, expected.alpha);
+        }
+        assert!(surfaces.iter().any(|s| !s.vertices.is_empty()));
+        assert!(assets.surfaces(&result, 0).unwrap().is_none());
+    }
 
     #[test]
     fn settings_credits_layout_centres_small_role_and_five_large_names_with_shared_fade() {

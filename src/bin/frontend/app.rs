@@ -1,4 +1,5 @@
 use crate::present::Presenter;
+use openmt2001::stall::SenderExt;
 use rodio::Source;
 use std::{
     path::{Path, PathBuf},
@@ -15,6 +16,8 @@ use winit::{
 };
 type Error = Box<dyn std::error::Error>;
 const FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 60);
+#[path = "app/physical_input.rs"]
+pub(crate) mod physical_input;
 
 /// Menu coordinates in the presented 640x480 frame. Positions in the black
 /// bars or outside the window map outside 0..640 x 0..480, as they always have
@@ -136,7 +139,7 @@ fn load_intro_music(
                 .map(|sample| f32::from_le_bytes(sample.try_into().unwrap()))
                 .collect())
         });
-        let _ = sender.send(decoded);
+        let _ = sender.stall_send(decoded, openmt2001::stall_site!("channel send"));
     });
     receiver
 }
@@ -221,6 +224,7 @@ struct App {
     intro_music_path: PathBuf,
     intro_music_decoder: PathBuf,
     failure: Option<String>,
+    physical_input_diagnostics: physical_input::Diagnostics,
     exit_after: Option<Duration>,
     /// Initial physical window size (`--window-size`); `None` keeps the
     /// 960x720 logical default.
@@ -417,32 +421,34 @@ impl App {
     /// is nonblocking; only typed physical projections may follow a receipt.
     fn service_process_input(&mut self) -> Result<(), String> {
         if let Some(intro) = &mut self.intro {
-            intro.service_focus()?;
+            intro.service_focus().map_err(physical_input::fatal)?;
         }
-        self.drain_physical();
-        Ok(())
+        self.drain_physical().map(|_| ())
     }
-    fn drain_physical(&mut self) -> bool {
+    fn drain_physical(&mut self) -> Result<bool, String> {
         let samples = self
             .process_frontend
             .as_ref()
             .map(|p| p.borrow_mut().take_samples())
             .unwrap_or_default();
-        let mut fresh = false;
-        for sample in samples {
-            if let Some(intro) = &mut self.intro {
-                intro.dialog_physical_sample(sample);
-            }
-            fresh |=
-                apply_desktop_sample(&mut self.desktop_keys, &mut self.participant_left, sample);
-            if let Some(intro) = &mut self.intro {
-                if let Err(error) = intro.camera_physical_sample(sample) {
-                    self.failure = Some(error);
-                    return false;
+        self.physical_input_diagnostics.drain(
+            samples,
+            |sample| {
+                if let Some(intro) = &mut self.intro {
+                    intro.dialog_physical_sample(sample);
                 }
-            }
-        }
-        fresh
+                let fresh = apply_desktop_sample(
+                    &mut self.desktop_keys,
+                    &mut self.participant_left,
+                    sample,
+                );
+                if let Some(intro) = &mut self.intro {
+                    intro.camera_physical_sample(sample)?;
+                }
+                Ok(fresh)
+            },
+            |line| eprintln!("{line}"),
+        )
     }
     fn advance(&mut self) {
         if self.stage == 0
@@ -509,6 +515,15 @@ impl ApplicationHandler for App {
         {
             return;
         }
+        let _stage = openmt2001::stall_stage!("winit window event");
+        match &event {
+            WindowEvent::Focused(focused) => openmt2001::stall::focused(*focused),
+            WindowEvent::Occluded(hidden) => openmt2001::stall::hidden(*hidden),
+            WindowEvent::Resized(size) => {
+                openmt2001::stall::zero_size(size.width == 0 || size.height == 0)
+            }
+            _ => {}
+        }
         let redraw = matches!(&event, WindowEvent::RedrawRequested);
         // All early returns are confined to the inner dispatcher. Actual menu
         // edits/profile identity changes commit before the next event's prefix.
@@ -564,16 +579,17 @@ impl ApplicationHandler for App {
         if let Some(intro) = &mut self.intro
             && let Err(error) = intro.physical_sample(window, sample)
         {
-            self.failure = Some(error);
+            self.failure = Some(physical_input::fatal(error));
             event_loop.exit();
             return;
         }
-        self.drain_physical();
-        if self.failure.is_some() {
+        if let Err(error) = self.drain_physical() {
+            self.failure = Some(error);
             event_loop.exit();
         }
     }
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let _stage = openmt2001::stall_stage!("winit event-loop wait");
         self.about_to_wait_inner(event_loop);
     }
 }
@@ -618,7 +634,7 @@ impl App {
             self.window_focus = Some(*focused);
             if let Some(intro) = &mut self.intro {
                 if let Err(error) = intro.window_focus(*focused) {
-                    self.failure = Some(error);
+                    self.failure = Some(physical_input::fatal(error));
                     event_loop.exit();
                     return;
                 }
@@ -632,12 +648,19 @@ impl App {
         {
             if let Some(intro) = &mut self.intro {
                 if let Err(error) = intro.physical_sample(window, sample) {
+                    self.failure = Some(physical_input::fatal(error));
+                    event_loop.exit();
+                    return;
+                }
+            }
+            match self.drain_physical() {
+                Ok(fresh) => fresh,
+                Err(error) => {
                     self.failure = Some(error);
                     event_loop.exit();
                     return;
                 }
             }
-            self.drain_physical()
         } else {
             false
         };
@@ -1130,6 +1153,9 @@ impl App {
     }
 }
 pub fn run() -> Result<(), Error> {
+    let _watchdog = openmt2001::stall::start()?;
+    let _diagnostic = openmt2001::stall::register("main/winit-render");
+    let _stage = openmt2001::stall_stage!("winit event loop");
     let mut root = PathBuf::from("assets");
     let mut ffmpeg = std::env::var_os("OPENMT2001_FFMPEG")
         .map(PathBuf::from)
@@ -1302,13 +1328,14 @@ pub fn run() -> Result<(), Error> {
         profile_root,
     };
     std::thread::spawn(move || {
-        let _ = intro_sender.send(
+        let _ = intro_sender.stall_send(
             crate::intro::Assets::load_with_source_options(paths, &source_options).map(
                 |mut assets| {
                     assets.set_spatial_audio(spatial_audio);
                     assets
                 },
             ),
+            openmt2001::stall_site!("channel send"),
         );
     });
     let now = Instant::now();
@@ -1339,6 +1366,7 @@ pub fn run() -> Result<(), Error> {
         intro_music_path: music_path,
         intro_music_decoder: music_decoder,
         failure: None,
+        physical_input_diagnostics: Default::default(),
         exit_after,
         window_size,
         launched: now,

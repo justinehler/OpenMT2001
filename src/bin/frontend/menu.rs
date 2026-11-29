@@ -898,12 +898,13 @@ impl Menu {
                     .settings
                     .action_cursor_hover(page, Some(p), true);
         }
-        // These routes have separate control policies; their hover is not yet closed.
-        if self.skirmish.visible()
-            || self.single.visible
-            || self.profile.visible
-            || self.single_mode
-        {
+        if self.single.visible {
+            return self.single.enabled_cursor_hover(p);
+        }
+        if self.skirmish.visible() {
+            return self.skirmish.hit(p).is_some();
+        }
+        if self.profile.visible || self.single_mode {
             return false;
         }
         if self.load.visible {

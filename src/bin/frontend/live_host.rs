@@ -11,6 +11,8 @@ mod direct_end;
 use auction_camera::AuctionCamera;
 #[path = "live_host/process_runtime.rs"]
 pub mod process_runtime;
+#[path = "live_host/result_finish.rs"]
+mod result_finish;
 use openmt2001::auction_panel::Auction;
 use openmt2001::{
     audio_requests::auction as auction_audio, audio_requests::era as era_requests,
@@ -420,14 +422,30 @@ impl Host {
     /// exist. These calls already changed the loaded world during restoration.
     pub fn apply_restored_presentation(
         &mut self,
-        postings: Vec<openmt2001::economy::AccountPosting>,
+        calls: Vec<openmt2001::session::restore::Presentation>,
     ) -> Result<(), String> {
-        for posting in postings {
-            // The loader resolved locality at the original posting boundary.
-            // Replay that decision after the UI channels have been attached.
-            account_ui_post(posting, u8::try_from(posting.player).ok(), |amount| {
-                ledger_ui_post(&mut self.cash_arrow, &self.gameplay_sound, true, amount, 0.)
-            })?;
+        use openmt2001::session::restore::Presentation;
+        for call in calls {
+            match call {
+                Presentation::AccountPosted(posting) => {
+                    // Locality was resolved at the original posting boundary.
+                    account_ui_post(posting, u8::try_from(posting.player).ok(), |amount| {
+                        ledger_ui_post(&mut self.cash_arrow, &self.gameplay_sound, true, amount, 0.)
+                    })?;
+                }
+                Presentation::TargetedSound { actor_is_current } => {
+                    gameplay_requests::enqueue(
+                        &self.gameplay_sound,
+                        gameplay_requests::Operation::Targeted { actor_is_current },
+                    )?;
+                }
+                Presentation::BuildingAppearance { .. } => {
+                    // As in live card dispatch, the scene uses the final world;
+                    // dynamic appearance callbacks remain visible as pending.
+                    self.pending_presentation.insert(0x485520);
+                }
+                Presentation::RefreshInterface => (),
+            }
         }
         Ok(())
     }
@@ -2208,7 +2226,7 @@ impl Host {
         let block_previous_tick = session.world.clock.timing[0];
         let block_random_state =
             openmt2001::startup_rng::Snapshot::from_seed(session.policy.seed).state(0x8af3ec);
-        let mut construction_sounds = [[None; 2]; 4];
+        let mut construction_sounds = transport_requests::ConstructionSources::default();
         let era_audio = self.era_audio.clone();
         let gameplay_sound = self.gameplay_sound.clone();
         let day_night_flags = &mut self.day_night_flags;
@@ -2252,6 +2270,9 @@ impl Host {
                 Ok(())
             }, |event, clock| {
             use openmt2001::session::tick::Event;
+            if let Event::Tick(tick_event) = &event {
+                construction_sounds.observe_tick(*tick_event);
+            }
             match event {
                 Event::Autosave(request)=>{
                     use openmt2001::save_menu::{AutosaveFailure as Failure,AutosaveStatus as Status,PreparedAutosave};
@@ -2338,26 +2359,7 @@ impl Host {
                 }
                 Event::Command(openmt2001::live_commands::Event::OutcomeNotice { .. }) => Ok(0),
                 Event::Command(openmt2001::live_commands::Event::Outcome(call)) => {
-                    use openmt2001::outcome_notice::Call;
-                    match call {
-                        Call::Show => human_dialog_ui(prompts, 0x43be20, [0; 4], 0, None)?,
-                        Call::Pause | Call::Timers(_) => return Err(
-                            "Outcome pause/timers reached presentation before Session application"
-                                .into(),
-                        ),
-                        Call::Handler { callback, context } => {
-                            if callback == Some(0x48b490) { *outcome_callback_seen = true; }
-                            if let Some(context) = context { *outcome_context = Some(context); }
-                            prompts.iter_mut().rev().find_map(|r| r.dialog.as_mut())
-                                .ok_or("Outcome modal missing allocated prompt")?.outcome(call)?;
-                        }
-                        other => prompts
-                            .iter_mut()
-                            .rev()
-                            .find_map(|r| r.dialog.as_mut())
-                            .ok_or("Outcome modal missing allocated prompt")?
-                            .outcome(other)?,
-                    }
+                    outcome_ui(call, prompts, outcome_callback_seen, outcome_context)?;
                     Ok(0)
                 }
                 Event::HumanDialog { call, name } => {
@@ -2685,12 +2687,16 @@ impl Host {
                 )) => gameplay_requests::request(
                     &gameplay_sound,
                     gameplay_requests::Operation::Targeted { actor_is_current }),
-                // Reviewed original render-only state: animated texture tiles,
-                // category camera-distance cache and two particle systems.
+                Event::Tick(scheduler::Event::Helper(0x450080)) => {
+                    // Source refresh boundary consumed by ConstructionSources.
+                    Ok(0)
+                }
+                // Reviewed original render-only state: animated texture tiles
+                // and two particle systems.
                 // They are visible outstanding features, not
                 // substitutes for simulation callbacks.
                 Event::Tick(scheduler::Event::Helper(
-                    address @ (0x450080 | 0x4eb5b0 | 0x4b5db0),
+                    address @ (0x4eb5b0 | 0x4b5db0),
                 )) => {
                     omitted.insert(address);
                     Ok(0)
@@ -2795,8 +2801,7 @@ impl Host {
                         let at = 0x58 + axis * 4;
                         f32::from_le_bytes(record[at..at + 4].try_into().unwrap())
                     });
-                    transport_requests::insert_construction_source(
-                        &mut construction_sounds, group, position, camera)?;
+                    construction_sounds.insert(group, position, camera)?;
                     Ok(0)
                 }
                 Event::Ai(call) => ai_callback(call, ai_warnings),
@@ -2835,7 +2840,8 @@ impl Host {
                         reciprocal_sum: session.road_traffic.proximity.reciprocal_sum,
                         nearest: session.road_traffic.proximity.nearest,
                         categories: session.world.city.categories,
-                        construction: construction_sounds,
+                        source_camera: camera,
+                        construction: construction_sounds.into_groups(),
                         hour: session.world.clock.hour(),
                         tick: session.world.clock.timing[0],
                         previous_tick: block_previous_tick,
@@ -3078,6 +3084,17 @@ impl Host {
         &mut self,
         session: &mut Session<'_>,
     ) -> Result<openmt2001::outcome_notice::Sequence, String> {
+        if session
+            .result_presentation()
+            .is_some_and(|result| result.cut_scene_unhandled)
+        {
+            session.end_connected(&mut self.policy)?;
+            return self.finish_unhandled_cut_scene(
+                &mut session.catalog,
+                session.campaign_profile.as_deref(),
+                session.session_option_word,
+            );
+        }
         let end_requested = session
             .result_presentation()
             .and_then(|result| result.end_requested);
@@ -3172,6 +3189,7 @@ impl Host {
         assets: &CommandAssets<'_, '_>,
     ) -> Result<(), String> {
         self.begin_presentation(session)?;
+        self.apply_restored_presentation(session.take_restored_presentation())?;
         self.event_list_opening = false;
         self.interface_ticks = self.interface_ticks.wrapping_add(1);
         if let Some(connection) = &session.connected {
@@ -3934,6 +3952,14 @@ fn human_dialog_ui(
 #[cfg(test)]
 #[path = "live_host/property_status_tests.rs"]
 mod property_status_tests;
+
+#[path = "live_host/outcome.rs"]
+mod outcome;
+use outcome::outcome_ui;
+
+#[cfg(test)]
+#[path = "live_host/outcome_tests.rs"]
+mod outcome_tests;
 
 #[cfg(test)]
 mod tests {

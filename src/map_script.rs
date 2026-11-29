@@ -321,6 +321,7 @@ impl State<'_, '_> {
         self.runtime.bind(
             &mut self.world,
             &business_binding::Inputs {
+                precision: self.precision,
                 business: slot,
                 building: index,
                 stock_argument: 1,
@@ -400,6 +401,9 @@ mod tests {
                 | crate::level_script::Command::ResultCutSceneIdentifier
                 | crate::level_script::Command::ResultEnableBypass
                 | crate::level_script::Command::ResultDisableBypass
+                | crate::level_script::Command::ResultEndCutScene
+                | crate::level_script::Command::ResultCutSceneString
+                | crate::level_script::Command::ResultLogos
                 | crate::level_script::Command::ResultCredits
                 | crate::level_script::Command::ResultEnd => {
                     return Err("level presentation called during map-script fixture".into());
