@@ -175,6 +175,7 @@ mod campaign_picker_tests {
         panel.fonts = vec![Surface::solid(), Surface::solid()];
         panel.title_fonts = panel.fonts.clone();
         panel.scenario_list_fonts = panel.fonts.clone();
+        panel.strings.resize(0x900, vec![]);
         panel.strings[1435] = ascii("Ok");
         panel.strings[1439] = ascii("Back");
         for part in [12, 13] {
