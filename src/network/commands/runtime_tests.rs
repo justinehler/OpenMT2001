@@ -1941,7 +1941,7 @@ fn loopback_authority_completes_remote_human_building_without_client_rebroadcast
             .is_err()
     );
     // A closed authority window defers submission and stamps the next Total+25.
-    authority.closed_tick = Some(99);
+    authority.deadline = 124;
     authority
         .submit_completion(
             &host,
@@ -2323,7 +2323,7 @@ fn authority_drops_constructions_on_a_reserved_rectangle_like_the_original() {
 
     // Tick 100's deadline is published: a computer construction admitted now
     // keeps its reservation and commits at tick 101 without being rechecked.
-    authority.closed_tick = Some(100);
+    authority.deadline = 125;
     let mut late = construction(4);
     late.category = 9;
     assert!(build(&mut authority, &mut left, &late, 100));

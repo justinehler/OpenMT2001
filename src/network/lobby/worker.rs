@@ -70,6 +70,7 @@ enum Command {
     Gameplay(network::SessionBinding, Option<Connection>, Box<Message>),
     /// An authority player message for the peer that owns its recipient.
     GameplayPeer(network::SessionBinding, u8, Box<Message>),
+    Authority(network::SessionBinding, u8),
     Stage(Box<dyn FnOnce() -> Result<network::Content, String> + Send>),
     Edit(Action),
     Prepared(std::result::Result<network::Content, String>),
@@ -303,6 +304,17 @@ impl Handle {
     pub fn gameplay_owner(&self) -> &Owner {
         self.owner
     }
+    /// Update routing after authority migration, ordered before subsequent
+    /// gameplay sends on this channel. Transport reconnection is separate.
+    pub fn set_authority(&self, binding: network::SessionBinding, peer: u8) -> Result<(), String> {
+        self.validate_binding(binding)?;
+        if usize::from(peer) >= SLOTS {
+            return Err(network::Error::Peer.to_string());
+        }
+        self.gameplay_commands
+            .send(Command::Authority(binding, peer))
+            .map_err(|_| "Gameplay worker stopped".into())
+    }
     pub fn poll_gameplay(&self) -> Option<network::commands::Gameplay> {
         self.gameplay.try_recv().ok()
     }
@@ -476,7 +488,7 @@ fn run(
         }
         return Ok(());
     }
-    let (host, address) = match &open {
+    let (mut host, address) = match &open {
         Open::Host { address, .. } => (true, *address),
         Open::Probe(address) => (false, *address),
         Open::Join { selection, .. } => (false, selection.address),
@@ -516,6 +528,7 @@ fn run(
     let mut departed = [false; SLOTS];
     let mut sent_revisions = [None; SLOTS];
     let mut local_peer = 0;
+    let mut authority = 0;
     let mut requested_join = false;
     let mut admitted = host;
     let deadline = Instant::now() + Duration::from_secs(12);
@@ -597,7 +610,7 @@ fn run(
                             packet.sender = u32::from(origin) + 1;
                             // TCP is a star: relay to the selected rows, never back to
                             // the sender, whose own echo is already in its ring.
-                            send_chat(owner, &peers, roster, &packet, Some(origin))?;
+                            send_chat(owner, &peers, authority, roster, &packet, Some(origin))?;
                         }
                         let local = roster
                             .local_row(local_peer)
@@ -738,7 +751,7 @@ fn run(
                                 return Err(format!("Refused the connected map: {error}"));
                             }
                             Ok(Some(None)) => {
-                                request_map(owner, &peers, &ticket)?;
+                                request_map(owner, &peers, authority, &ticket)?;
                                 map = MapState::Downloading(None);
                                 pending = Some(Update::Map(MapStatus::Downloading));
                             }
@@ -879,6 +892,15 @@ fn run(
                 other => other,
             };
             let action = match command {
+                Command::Authority(binding, peer) => {
+                    owner.validate_binding(binding).map_err(|e| e.to_string())?;
+                    if snapshot.as_ref().and_then(|s| s.local_row(peer)).is_none() {
+                        return Err(network::Error::Peer.to_string());
+                    }
+                    authority = peer;
+                    host = local_peer == authority;
+                    continue;
+                }
                 Command::Chat(text, recipients) => {
                     let roster = snapshot
                         .as_ref()
@@ -890,15 +912,16 @@ fn run(
                         continue;
                     }
                     let packet = network::chat::Packet {
-                        sender: if host { 1 } else { 0 },
+                        sender: if host { u32::from(authority) + 1 } else { 0 },
                         recipients: mask,
                         text,
                     };
                     if host {
-                        send_chat(owner, &peers, roster, &packet, None)?;
+                        send_chat(owner, &peers, authority, roster, &packet, None)?;
                     } else {
-                        let authority = peers[0].ok_or("Chat authority absent")?;
-                        match owner.send(authority, Message::Chat(packet.clone())) {
+                        let connection =
+                            peers[usize::from(authority)].ok_or("Chat authority absent")?;
+                        match owner.send(connection, Message::Chat(packet.clone())) {
                             Ok(()) | Err(network::transport::Error::QueueFull) => (),
                             Err(error) => return Err(error.to_string()),
                         }
@@ -942,11 +965,11 @@ fn run(
                             .rows
                             .iter()
                             .filter_map(|r| r.peer)
-                            .filter(|&p| p != 0 && !departed[p as usize])
+                            .filter(|&p| p != authority && !departed[p as usize])
                             .map(|p| peers[p as usize].ok_or("Admitted gameplay peer missing"))
                             .collect::<Result<Vec<_>, _>>()?
                     } else {
-                        vec![peers[0].ok_or("Authority connection missing")?]
+                        vec![peers[usize::from(authority)].ok_or("Authority connection missing")?]
                     };
                     for connection in destinations {
                         owner
@@ -957,7 +980,7 @@ fn run(
                 }
                 Command::GameplayPeer(binding, peer, message) => {
                     owner.validate_binding(binding).map_err(|e| e.to_string())?;
-                    if !host || peer == 0 {
+                    if !host || peer == authority {
                         return Err("Directed player message needs the authority".into());
                     }
                     if departed.get(usize::from(peer)).copied().unwrap_or(false) {
@@ -986,7 +1009,7 @@ fn run(
                         return Err("Duplicate startup content".into());
                     }
                     if ticket.expected.is_some_and(|expected| expected != content) {
-                        if let Some(connection) = peers[0] {
+                        if let Some(connection) = peers[usize::from(authority)] {
                             let _ = owner.send(connection, Message::StartFailure);
                         }
                         let _ = owner.pump(attempt, None);
@@ -1001,7 +1024,7 @@ fn run(
                             .rows
                             .iter()
                             .filter_map(|r| r.peer)
-                            .filter(|&p| p != 0)
+                            .filter(|&p| p != authority)
                         {
                             let connection =
                                 peers[peer as usize].ok_or("Admitted peer connection missing")?;
@@ -1019,11 +1042,11 @@ fn run(
                                 )
                                 .map_err(|e| e.to_string())?;
                         }
-                        ready[0] = true;
+                        ready[usize::from(authority)] = true;
                     } else {
                         owner
                             .send(
-                                peers[0].ok_or("Host connection missing")?,
+                                peers[usize::from(authority)].ok_or("Host connection missing")?,
                                 Message::StartReady(content),
                             )
                             .map_err(|e| e.to_string())?;
@@ -1035,6 +1058,7 @@ fn run(
                         request_map(
                             owner,
                             &peers,
+                            authority,
                             starting.as_ref().ok_or("Map download without Start")?,
                         )?;
                         map = MapState::Downloading(None);
@@ -1085,7 +1109,7 @@ fn run(
                     .map_err(|e| e.to_string())?;
                 owner
                     .send(
-                        peers[0].ok_or("Host connection missing")?,
+                        peers[usize::from(authority)].ok_or("Host connection missing")?,
                         Message::LobbyRequest(request),
                     )
                     .map_err(|e| e.to_string())?;
@@ -1137,7 +1161,7 @@ fn run(
                 .rows
                 .iter()
                 .filter_map(|r| r.peer)
-                .filter(|&p| p != 0)
+                .filter(|&p| p != authority)
             {
                 owner
                     .send(
@@ -1202,11 +1226,12 @@ fn abandon_start(owner: &Owner, attempt: Attempt, peers: &[Option<Connection>; S
 fn request_map(
     owner: &Owner,
     peers: &[Option<Connection>; SLOTS],
+    authority: u8,
     ticket: &Ticket,
 ) -> Result<(), String> {
     owner
         .send(
-            peers[0].ok_or("Host connection missing")?,
+            peers[usize::from(authority)].ok_or("Host connection missing")?,
             Message::MapRequest(ticket.view.snapshot.settings.map.clone()),
         )
         .map_err(|e| e.to_string())
@@ -1243,12 +1268,13 @@ fn receive_map_piece(
 fn send_chat(
     owner: &Owner,
     peers: &[Option<Connection>; SLOTS],
+    authority: u8,
     roster: &Snapshot,
     packet: &network::chat::Packet,
     exclude: Option<u8>,
 ) -> Result<(), String> {
     for (row, slot) in roster.rows.iter().enumerate() {
-        let Some(peer) = slot.peer.filter(|&p| p != 0 && Some(p) != exclude) else {
+        let Some(peer) = slot.peer.filter(|&p| p != authority && Some(p) != exclude) else {
             continue;
         };
         // A peer whose connection already ended leaves the roster on its failure event.

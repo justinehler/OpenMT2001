@@ -642,7 +642,7 @@ fn auction_closure_deferred_by_a_published_deadline_keeps_its_phase_order() {
     let binding = host.bind_world(1).unwrap();
     client.bind_world(1).unwrap();
     let mut adapter = Adapter::new(binding, true, 0, vec![Some(0), Some(peer)]).unwrap();
-    adapter.closed_tick = Some(100);
+    adapter.deadline = 125;
     let mut queue = live_commands::Queue::default();
     let mut categories = [[0; 380]; 52];
     adapter

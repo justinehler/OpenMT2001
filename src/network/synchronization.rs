@@ -15,6 +15,7 @@ pub struct Ingress {
 pub struct Synchronization {
     binding: SessionBinding,
     host: bool,
+    authority: u8,
     local_slot: u8,
     peers: Vec<Option<u8>>,
     pub barrier: Barrier,
@@ -28,10 +29,11 @@ impl Synchronization {
         local_peer: u8,
         peers: Vec<Option<u8>>,
     ) -> Result<Self> {
+        let authority = 0;
         if peers.is_empty()
             || peers.len() > SLOTS
-            || peers.first() != Some(&Some(0))
-            || host != (local_peer == 0)
+            || peers.first() != Some(&Some(authority))
+            || host != (local_peer == authority)
         {
             return Err(Error::Peer);
         }
@@ -50,12 +52,19 @@ impl Synchronization {
         Ok(Self {
             binding,
             host,
+            authority,
             local_slot,
             peers,
             barrier: Barrier::default(),
             samples: Default::default(),
             task: None,
         })
+    }
+    /// Retain samples and barrier progress while taking the local authority role.
+    pub fn promote(&mut self) {
+        self.authority = self.peers[usize::from(self.local_slot)]
+            .expect("local peer was validated at construction");
+        self.host = true;
     }
     /// 0x450430 registers once or enables the same group-0 record.
     pub fn enable(&mut self, tasks: &mut Vec<crate::timers::Task>) -> Result<usize> {
@@ -88,7 +97,9 @@ impl Synchronization {
             return Err(Error::World);
         }
         owner.validate_connection(self.binding, ingress.connection, !self.host)?;
-        if self.peers.get(usize::from(slot)) != Some(&Some(ingress.connection.slot())) {
+        if (!self.host && ingress.connection.slot() != self.authority)
+            || self.peers.get(usize::from(slot)) != Some(&Some(ingress.connection.slot()))
+        {
             return Err(Error::Peer);
         }
         Ok(())

@@ -103,7 +103,7 @@ impl Adapter {
             return Err(Error::Sequence);
         }
         if request.auction_authority() {
-            return if peer == 0 && request.owner == 0 {
+            return if peer == self.authority && request.owner == 0 {
                 Ok(())
             } else {
                 Err(Error::Peer)
@@ -118,7 +118,7 @@ impl Adapter {
             return Err(Error::Peer);
         }
         if matches!(self.owners.get(player), Some(Some(p)) if *p == peer)
-            || (peer == 0 && self.owners.get(player) == Some(&None))
+            || (peer == self.authority && self.owners.get(player) == Some(&None))
         {
             Ok(())
         } else {
