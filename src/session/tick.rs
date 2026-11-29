@@ -13,6 +13,7 @@ struct AiEvents<'a, 'b> {
     roster: &'a std::cell::RefCell<&'b mut level_startup::Roster>,
     city: &'a std::cell::RefCell<&'b mut level_startup::City>,
     hour: i32,
+    image: &'a crate::pe::PeImage<'a>,
 }
 impl crate::script_events::Host for AiEvents<'_, '_> {
     fn invoke(
@@ -28,10 +29,46 @@ impl crate::script_events::Host for AiEvents<'_, '_> {
                 scripts,
                 profiles,
                 manager,
+                ai_ownership,
                 ..
             } = &mut **roster;
+            let city = &mut **city;
+            let mut planner = crate::ai_script::planning::World {
+                image: self.image,
+                parameters: city.building_parameters,
+                categories: &city.categories,
+                buildings: &city.buildings,
+                catalog: &city.catalog.info,
+                products: &city.catalog.products,
+                commodities: &city.commodities.rows,
+                residents: &city.ledgers.residents,
+                components: &mut city.construction_components,
+                hour: self.hour,
+                mode: city.objective.kind as u32,
+                allowance: i32::from_le_bytes(
+                    self.image
+                        .at(0x541c7c, 4)?
+                        .try_into()
+                        .map_err(|_| "AI allowance truncated")?,
+                ),
+                discount: self.image.f32_at(0x53be78)?,
+                affordability_override: false,
+            };
+            let mut context = crate::ai_script::selection::World {
+                planner: Some(&mut planner),
+                catalog: &city.catalog.info,
+                products: &city.catalog.products,
+                ownership: &*ai_ownership,
+                buildings: &city.buildings,
+                businesses: &mut city.ledgers.businesses,
+            };
             scripts
-                .event_host(profiles, &mut manager.players, self.hour)
+                .event_host_in(
+                    profiles,
+                    &mut manager.players,
+                    self.hour,
+                    Some(&mut context),
+                )
                 .invoke(event, events)
         };
         roster.collect_accounts(&mut city)?;
@@ -1050,7 +1087,7 @@ impl Session<'_> {
                             let bindings = &mut self.scripts.bindings;
                             let roster = std::cell::RefCell::new(&mut self.roster);
                             let script_city = std::cell::RefCell::new(&mut *city);
-                            let mut ai = AiEvents { roster: &roster, city: &script_city, hour: clock.hour() as i32 };
+                            let mut ai = AiEvents { roster: &roster, city: &script_city, hour: clock.hour() as i32, image };
                             let result = self.scripts.runtime.tick_events_with_ai(&mut self.scripts.events, &mut |vm,invocation,events|{
                                     let mut city = script_city.borrow_mut();
                                     let city = &mut **city;
