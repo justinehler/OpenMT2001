@@ -2,6 +2,8 @@
 //!
 //! This implements the recovered profile bindings, not the complete scenario
 //! initializer or original userdata interface. Unrecovered methods fail in Lua.
+mod recovery;
+
 use crate::lua4::{Runtime, Value};
 use crate::player_messages::Players;
 
@@ -16,6 +18,7 @@ pub struct AiScript {
     runtime: Runtime,
     pub scores: crate::ai_parameters::Scores,
     twiddle_thumbs: [bool; 10],
+    bootstrap_events: Vec<crate::script_events::Event>,
 }
 
 /// State touched by original4d7a80 after the player roster is constructed.
@@ -118,6 +121,7 @@ impl AiScript {
             runtime,
             scores: Default::default(),
             twiddle_thumbs: [false; 10],
+            bootstrap_events: Vec::new(),
         })
     }
 
@@ -199,12 +203,12 @@ impl AiScript {
             state.buildings,
             world.businesses,
         )?;
-        self.call_with_precision_in(
+        self.bootstrap_event(
             state.precision,
             state.profiles,
             &mut state.manager.players,
-            "EVENT_LoadScoreData",
-            &[],
+            "LoadScoreData",
+            0,
             state.current_hour,
             Some(&mut world),
         )
@@ -396,68 +400,17 @@ impl AiScript {
         event: &str,
         argument: i32,
         current_hour: i32,
-        mut world: Option<&mut dyn selection::Context>,
+        world: Option<&mut dyn selection::Context>,
     ) -> Result<Option<crate::script_events::Event>, String> {
-        let initializer = format!("EVENTINITIALISE_{event}");
-        if let Some(reference) = self.runtime.reference_function(&initializer)? {
-            let result =
-                self.runtime
-                    .call(&initializer, &[f64::from(argument)], &mut |id, args| {
-                        dispatch(
-                            crate::x87::Precision::Pc64,
-                            profiles,
-                            players,
-                            &mut self.scores,
-                            &mut self.twiddle_thumbs,
-                            id,
-                            args,
-                            current_hour,
-                            &mut world,
-                        )
-                    });
-            let release = self.runtime.release_reference(reference);
-            result?;
-            release?;
-        }
-        let Some(reference) = self.runtime.reference_function(&format!("EVENT_{event}"))? else {
-            return Ok(None);
-        };
-        let result = self
-            .runtime
-            .call_reference(reference, argument, &mut |id, args| {
-                dispatch(
-                    crate::x87::Precision::Pc64,
-                    profiles,
-                    players,
-                    &mut self.scores,
-                    &mut self.twiddle_thumbs,
-                    id,
-                    args,
-                    current_hour,
-                    &mut world,
-                )
-            });
-        let remaining = match result {
-            Ok(Some(delay)) => crate::economy::ftol_low_word(delay) as u32,
-            Ok(None) => {
-                self.runtime.release_reference(reference)?;
-                return Err("AI event function disappeared before synchronous invocation".into());
-            }
-            Err(error) => {
-                let _ = self.runtime.release_reference(reference);
-                return Err(format!("AI event {event}: {error}"));
-            }
-        };
-        if remaining == 0 {
-            self.runtime.release_reference(reference)?;
-            Ok(None)
-        } else {
-            Ok(Some(crate::script_events::Event {
-                reference,
-                remaining,
-                argument,
-            }))
-        }
+        self.trigger_with_precision(
+            crate::x87::Precision::Pc64,
+            profiles,
+            players,
+            event,
+            argument,
+            current_hour,
+            world,
+        )
     }
 
     /// Admit delayed timetable callbacks to the shared countdown list while
@@ -526,6 +479,11 @@ impl AiScript {
             world: Option<&'a mut dyn selection::Context>,
         }
         impl<P: Players> crate::script_events::Host for Host<'_, P> {
+            fn admit_pending(&mut self, events: &mut crate::script_events::Events) {
+                for event in self.script.bootstrap_events.drain(..) {
+                    events.append_owned(crate::script_events::Owner::Ai, event);
+                }
+            }
             fn invoke(
                 &mut self,
                 event: crate::script_events::Event,
@@ -619,22 +577,22 @@ impl AiScript {
         mut world: Option<&mut dyn selection::Context>,
     ) -> Result<(), String> {
         const EVENTS: [&str; 4] = [
-            "EVENT_LoadHseKeepingTimetable",
-            "EVENT_LoadBuyBlockTimetable",
-            "EVENT_LoadDifficultyVariables",
-            "EVENT_LoadBuildTimes",
+            "LoadHseKeepingTimetable",
+            "LoadBuyBlockTimetable",
+            "LoadDifficultyVariables",
+            "LoadBuildTimes",
         ];
         manager.initialize_ai(
             profiles,
             difficulty,
             count_tick.is_some(),
             &mut |manager, profiles, index, event| {
-                self.call_with_precision_in(
+                self.bootstrap_event(
                     precision,
                     profiles,
                     &mut manager.players,
                     EVENTS[event],
-                    &[index as f64],
+                    index as i32,
                     current_hour,
                     world
                         .as_mut()
