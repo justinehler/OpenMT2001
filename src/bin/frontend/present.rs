@@ -1,3 +1,4 @@
+use crate::render_settings::{PresentFilter, RenderSettings};
 use std::{
     cell::RefCell,
     sync::{
@@ -6,6 +7,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
+use wgpu::util::DeviceExt;
 use winit::window::Window;
 
 #[derive(Default)]
@@ -41,6 +43,12 @@ pub struct Presenter {
 }
 impl Presenter {
     pub async fn new(window: Arc<Window>) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::with_filter(window, RenderSettings::original().present_filter).await
+    }
+    pub async fn with_filter(
+        window: Arc<Window>,
+        filter: PresentFilter,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
         if cfg!(windows) && std::env::var_os("WGPU_BACKEND").is_none() {
             descriptor.backends = wgpu::Backends::DX12;
@@ -78,7 +86,7 @@ impl Presenter {
         config.present_mode = wgpu::PresentMode::Fifo;
         config.desired_maximum_frame_latency = 2;
         surface.configure(&device, &config);
-        let blit = Blit::new(&device, config.format);
+        let blit = Blit::with_filter(&device, config.format, filter);
         eprintln!(
             "Graphics: {} ({:?}); presentation {:?}, requested frame latency {}",
             adapter.get_info().name,
@@ -197,11 +205,9 @@ impl Presenter {
                 view_formats: &[],
             });
             let view = texture.create_view(&Default::default());
-            let sampler = self.device.create_sampler(&wgpu::SamplerDescriptor {
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Linear,
-                ..Default::default()
-            });
+            let sampler = self
+                .device
+                .create_sampler(&sampler_descriptor(self.blit.filter));
             let binding = self.blit.binding(&self.device, &view, &sampler);
             self.cached = Some((texture, binding, 0));
         }
@@ -232,11 +238,9 @@ impl Presenter {
     }
 
     pub fn image_binding(&self, view: &wgpu::TextureView) -> wgpu::BindGroup {
-        let sampler = self.device.create_sampler(&wgpu::SamplerDescriptor {
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
+        let sampler = self
+            .device
+            .create_sampler(&sampler_descriptor(self.blit.filter));
         self.blit.binding(&self.device, view, &sampler)
     }
 
@@ -290,12 +294,12 @@ impl Presenter {
         let target = frame.texture.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
         self.blit.encode(
+            &self.device,
             &mut encoder,
             &self.blit.surface,
             &target,
             binding,
-            self.config.width,
-            self.config.height,
+            [self.config.width, self.config.height],
         );
         self.queue.submit([encoder.finish()]);
         self.window.pre_present_notify();
@@ -348,6 +352,8 @@ pub struct Capture {
 /// pipelines share one bind group layout, so a frame binding works with
 /// either.
 pub struct Blit {
+    filter: PresentFilter,
+    sharp_layout: Option<wgpu::BindGroupLayout>,
     layout: wgpu::BindGroupLayout,
     surface: wgpu::RenderPipeline,
     capture: wgpu::RenderPipeline,
@@ -355,6 +361,18 @@ pub struct Blit {
 }
 impl Blit {
     pub fn new(device: &wgpu::Device, surface_format: wgpu::TextureFormat) -> Self {
+        Self::with_filter(
+            device,
+            surface_format,
+            RenderSettings::original().present_filter,
+        )
+    }
+
+    pub fn with_filter(
+        device: &wgpu::Device,
+        surface_format: wgpu::TextureFormat,
+        filter: PresentFilter,
+    ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Boot presentation"),
             source: wgpu::ShaderSource::Wgsl(include_str!("present.wgsl").into()),
@@ -380,9 +398,29 @@ impl Blit {
                 },
             ],
         });
+        // Original keeps its existing layout and fragment entry point.
+        let sharp_layout = (filter == PresentFilter::SharpBilinear).then(|| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("Sharp bilinear target size"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(16),
+                    },
+                    count: None,
+                }],
+            })
+        });
+        let mut layouts = vec![Some(&layout)];
+        if let Some(sharp_layout) = &sharp_layout {
+            layouts.push(Some(sharp_layout));
+        }
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Boot presentation"),
-            bind_group_layouts: &[Some(&layout)],
+            bind_group_layouts: &layouts,
             immediate_size: 0,
         });
         let pipeline = |format| {
@@ -400,7 +438,11 @@ impl Blit {
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
-                    entry_point: Some("fragment"),
+                    entry_point: Some(if filter == PresentFilter::SharpBilinear {
+                        "fragment_sharp_bilinear"
+                    } else {
+                        "fragment"
+                    }),
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
@@ -424,6 +466,8 @@ impl Blit {
             capture: pipeline(capture_format),
             capture_format,
             layout,
+            filter,
+            sharp_layout,
         }
     }
 
@@ -452,13 +496,31 @@ impl Blit {
     /// Clear `target` to black and draw the frame letterboxed into it.
     fn encode(
         &self,
+        device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         pipeline: &wgpu::RenderPipeline,
         target: &wgpu::TextureView,
         binding: &wgpu::BindGroup,
-        width: u32,
-        height: u32,
+        [width, height]: [u32; 2],
     ) {
+        let [x, y, w, h] = frame_rect([width, height]);
+        // Separate immutable data per draw also covers resized windows and captures
+        // without queue-write ordering dependencies. Original allocates nothing.
+        let sharp_binding = self.sharp_layout.as_ref().map(|layout| {
+            let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Sharp bilinear target size"),
+                contents: bytemuck::cast_slice(&[w, h, 0., 0.]),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Sharp bilinear target size"),
+                layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: buffer.as_entire_binding(),
+                }],
+            })
+        });
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: None,
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -475,10 +537,12 @@ impl Blit {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        let [x, y, w, h] = frame_rect([width, height]);
         pass.set_viewport(x, y, w, h, 0., 1.);
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, binding, &[]);
+        if let Some(binding) = &sharp_binding {
+            pass.set_bind_group(1, binding, &[]);
+        }
         pass.draw(0..3, 0..1);
     }
 
@@ -527,7 +591,14 @@ impl Blit {
         });
         let mut encoder = device.create_command_encoder(&Default::default());
         let view = texture.create_view(&Default::default());
-        self.encode(&mut encoder, &self.capture, &view, binding, width, height);
+        self.encode(
+            device,
+            &mut encoder,
+            &self.capture,
+            &view,
+            binding,
+            [width, height],
+        );
         encoder.copy_texture_to_buffer(
             texture.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
@@ -586,5 +657,150 @@ mod tests {
         ] {
             assert_eq!(frame_rect(window), expected, "{window:?}");
         }
+    }
+}
+
+/// Original (and sharp bilinear's final interpolation) use today's exact sampler.
+fn sampler_descriptor(filter: PresentFilter) -> wgpu::SamplerDescriptor<'static> {
+    let filtering = match filter {
+        PresentFilter::Nearest => wgpu::FilterMode::Nearest,
+        PresentFilter::Linear | PresentFilter::SharpBilinear => wgpu::FilterMode::Linear,
+    };
+    wgpu::SamplerDescriptor {
+        mag_filter: filtering,
+        min_filter: filtering,
+        ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod render_settings_tests {
+    use super::*;
+
+    #[test]
+    fn original_sampler_matches_literal() {
+        let original = crate::render_settings::RenderSettings::original();
+        assert_eq!(
+            sampler_descriptor(original.present_filter),
+            wgpu::SamplerDescriptor {
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            sampler_descriptor(PresentFilter::SharpBilinear),
+            sampler_descriptor(PresentFilter::Linear)
+        );
+        assert_eq!(
+            sampler_descriptor(PresentFilter::Nearest),
+            wgpu::SamplerDescriptor::default()
+        );
+    }
+}
+
+#[cfg(test)]
+mod render_settings_gpu_tests {
+    use super::*;
+
+    #[test]
+    fn filters_render_integer_fractional_and_resized_targets() {
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        if cfg!(windows) {
+            descriptor.backends = wgpu::Backends::DX12;
+        }
+        let instance = wgpu::Instance::new(descriptor);
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Synthetic filter stripes"),
+            size: wgpu::Extent3d {
+                width: 4,
+                height: 3,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let pixels: Vec<u8> = (0u32..12)
+            .flat_map(|i| {
+                let value = if i.is_multiple_of(2) { 0 } else { 255 };
+                [value, value, value, 127]
+            })
+            .collect();
+        queue.write_texture(
+            texture.as_image_copy(),
+            &pixels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(16),
+                rows_per_image: Some(3),
+            },
+            texture.size(),
+        );
+        let view = texture.create_view(&Default::default());
+        let render = |blit: &Blit, width, height| {
+            let sampler = device.create_sampler(&sampler_descriptor(blit.filter));
+            let binding = blit.binding(&device, &view, &sampler);
+            blit.capture(&device, &queue, &binding, width, height)
+                .unwrap()
+                .rgba
+        };
+        let original = Blit::new(&device, wgpu::TextureFormat::Rgba8Unorm);
+        let linear = Blit::with_filter(
+            &device,
+            wgpu::TextureFormat::Rgba8Unorm,
+            PresentFilter::Linear,
+        );
+        let nearest = Blit::with_filter(
+            &device,
+            wgpu::TextureFormat::Rgba8Unorm,
+            PresentFilter::Nearest,
+        );
+        let sharp = Blit::with_filter(
+            &device,
+            wgpu::TextureFormat::Rgba8Unorm,
+            PresentFilter::SharpBilinear,
+        );
+        // Reusing these pipelines with changing target sizes exercises the same
+        // uniform path used after a resize and by window-sized screenshots.
+        for (width, height) in [(12, 9), (20, 6)] {
+            let expected = render(&nearest, width, height);
+            assert_eq!(render(&sharp, width, height), expected);
+            assert_eq!(
+                render(&original, width, height),
+                render(&linear, width, height)
+            );
+            assert_ne!(render(&linear, width, height), expected);
+            let [x, _, w, _] = frame_rect([width, height]);
+            for y in 0..height {
+                for column in 0..width {
+                    let at = ((y * width + column) * 4) as usize;
+                    let inside = (column as f32) >= x && (column as f32) < x + w;
+                    let value =
+                        if inside && !(((column as f32 - x) / (w / 4.)) as u32).is_multiple_of(2) {
+                            255
+                        } else {
+                            0
+                        };
+                    assert_eq!(&expected[at..at + 4], &[value, value, value, 255]);
+                }
+            }
+        }
+        let sharp_pixels = render(&sharp, 10, 8);
+        let linear_pixels = render(&linear, 10, 8);
+        assert_ne!(sharp_pixels, linear_pixels);
+        let transitions = |pixels: &[u8]| {
+            pixels
+                .chunks_exact(4)
+                .filter(|p| p[0] > 0 && p[0] < 255)
+                .count()
+        };
+        assert!(transitions(&sharp_pixels) < transitions(&linear_pixels));
     }
 }

@@ -103,6 +103,8 @@ pub mod profile;
 pub mod profile_settings;
 #[path = "../../../src/bin/frontend/prompt.rs"]
 pub mod prompt;
+#[path = "../../../src/bin/frontend/render_settings.rs"]
+pub mod render_settings;
 #[path = "../../../src/bin/frontend/result_presentation.rs"]
 pub mod result_presentation;
 #[path = "../../../src/bin/frontend/save_appearance.rs"]
