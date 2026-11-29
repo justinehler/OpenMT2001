@@ -21,6 +21,7 @@ pub struct Pose {
     pub yaw: f32,
     pub frame: usize,
     pub flags: u16,
+    pub visible: bool,
 }
 
 /// Original scene rows retain their insertion order. The dynamic row0 chair
@@ -35,6 +36,7 @@ pub fn initial_layout(characters: &[u32]) -> Result<Vec<Pose>, String> {
         yaw: 0.,
         frame: 0,
         flags,
+        visible: true,
     };
     let mut result = vec![row(0, [0.; 3], 9), row(1, [0., 2., 37.], 9)];
     for position in [
@@ -55,6 +57,7 @@ pub fn initial_layout(characters: &[u32]) -> Result<Vec<Pose>, String> {
             yaw: 180.,
             frame: 1,
             flags: 0,
+            visible: true,
         });
     }
     let mut x = (-((characters.len() + 1) as f64) * f64::from(1.4_f32)) as f32;
@@ -66,9 +69,28 @@ pub fn initial_layout(characters: &[u32]) -> Result<Vec<Pose>, String> {
             yaw: 180.,
             frame: 0,
             flags: 9,
+            visible: true,
         });
     }
     Ok(result)
+}
+
+/// 0x4b46a2 tests live player +0x10 for each character, every presentation.
+/// Keep the complete layout so chairs, animation rows and label positions
+/// retain their original slot indices even when a character is hidden.
+pub fn update_seated(
+    poses: &mut [Pose],
+    participants: &[openmt2001::auction_labels::Participant],
+) -> Result<bool, String> {
+    if poses.len() != 7 + participants.len() * 2 {
+        return Err("Auction participant count differs from prepared scene".into());
+    }
+    let mut changed = false;
+    for (pose, participant) in poses[7..].iter_mut().zip(participants) {
+        changed |= pose.visible != participant.seated;
+        pose.visible = participant.seated;
+    }
+    Ok(changed)
 }
 
 ///4b3130 submits the winner standing and loser sitting at fixed city positions.
@@ -92,6 +114,7 @@ pub fn result_layout(characters: (u32, u32)) -> Result<Vec<Pose>, String> {
         yaw: 0.,
         frame: 0,
         flags: 8,
+        visible: true,
     }];
     if characters.1 != 10 {
         poses.push(Pose {
@@ -100,6 +123,7 @@ pub fn result_layout(characters: (u32, u32)) -> Result<Vec<Pose>, String> {
             yaw: 0.,
             frame: 0,
             flags: 8,
+            visible: true,
         });
     }
     Ok(poses)
@@ -453,7 +477,7 @@ impl Assets {
         );
         let rgb = |color: u32| [16, 8, 0].map(|shift| ((color >> shift) & 255) as f32 / 255.);
         let mut draws = self.surfaces.clone();
-        for pose in poses {
+        for pose in poses.iter().filter(|pose| pose.visible) {
             let model = self.models.get(pose.model).ok_or("Auction pose model")?;
             let positions = model.frames.get(pose.frame).ok_or("Auction pose frame")?;
             let radians = f64::from((f64::from(pose.yaw) * f64::from(0.017453292_f32)) as f32);
@@ -619,6 +643,117 @@ fn spotlight_geometry_uses_controller_seats_and_vertex_alpha() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auction_seats_follow_live_player_activity_and_keep_all_labels() {
+        use openmt2001::auction_labels::{Participant, Text};
+        let mut record = [0; 344];
+        record[0x50..0x54].copy_from_slice(&1u32.to_le_bytes()); // seller
+        record[0x60..0x64].copy_from_slice(&u32::MAX.to_le_bytes());
+        for slot in [0, 3, 4] {
+            record[8 + slot * 12] = 1;
+        }
+        record[0x12 + 2 * 12] = 1; // permanently left the auction
+        let mut players = (0u32..6)
+            .map(|slot| {
+                let mut bytes = vec![0; 0x650];
+                bytes[0x10] = if slot == 5 { 0 } else { 2 };
+                bytes[0x150..0x154].copy_from_slice(&slot.to_le_bytes());
+                bytes[0x158..0x15d].copy_from_slice(b"Horse");
+                openmt2001::player_manager::Player {
+                    reference: slot + 1,
+                    bytes,
+                    auxiliaries: vec![],
+                }
+            })
+            .collect::<Vec<_>>();
+        let snapshot = |players: &[openmt2001::player_manager::Player]| {
+            players
+                .iter()
+                .enumerate()
+                .map(|(slot, player)| {
+                    Participant::from_records(&record, slot, player, -1237.).unwrap()
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut poses = initial_layout(&[0, 1, 2, 3, 4, 5]).unwrap();
+        let participants = snapshot(&players);
+        assert!(update_seated(&mut poses, &participants).unwrap());
+        assert_eq!(participants.len(), 6);
+        assert_eq!(participants[5].name, b"Horse");
+        assert_eq!(participants[5].label.cash, -1237);
+        assert_eq!(participants[5].label.status, Text::Empty);
+        assert!(poses[13..].iter().all(|pose| pose.visible)); // all six chairs
+        assert_eq!(
+            poses[7..13]
+                .iter()
+                .map(|pose| pose.visible)
+                .collect::<Vec<_>>(),
+            [true, true, true, true, true, false]
+        );
+
+        // Exercise the actual draw submission with tiny synthetic geometry:
+        // one triangle per character, no original files or GPU required.
+        let assets = Assets {
+            surfaces: vec![OwnedDraw::texture_page(
+                SurfaceMode::StaticLit,
+                1,
+                1,
+                vec![255; 4].into(),
+            )],
+            models: (0..10)
+                .map(|model| Model {
+                    frames: vec![vec![[0.; 3]]; 2],
+                    uvs: vec![[0.; 2]],
+                    parts: if model < 4 {
+                        vec![]
+                    } else {
+                        vec![(
+                            openmt2001::people::PreparedPart {
+                                source_vertices: vec![0],
+                                triangles: vec![[0; 3]],
+                                normals: vec![[0., 1., 0.]],
+                                uvs: vec![[0.; 2]],
+                                material_header: [0; 20],
+                            },
+                            0,
+                        )]
+                    },
+                })
+                .collect(),
+        };
+        let draws = assets.draws(&poses).unwrap();
+        assert_eq!(draws.len(), 1);
+        let submitted_x = |draws: &[OwnedDraw]| {
+            draws[0]
+                .vertices
+                .chunks_exact(3)
+                .map(|triangle| triangle[0][0])
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            submitted_x(&draws),
+            poses[7..12]
+                .iter()
+                .map(|pose| pose.position[0])
+                .collect::<Vec<_>>()
+        );
+
+        // LEAVE and seller exclusion kept their characters above. Only the
+        // live active byte changes visibility, even after room preparation.
+        players[0].bytes[0x10] = 0;
+        players[5].bytes[0x10] = 1;
+        assert!(update_seated(&mut poses, &snapshot(&players)).unwrap());
+        assert_eq!(
+            submitted_x(&assets.draws(&poses).unwrap()),
+            poses[8..13]
+                .iter()
+                .map(|pose| pose.position[0])
+                .collect::<Vec<_>>()
+        );
+        assert!(!update_seated(&mut poses, &snapshot(&players)).unwrap());
+    }
+
     #[test]
     #[ignore = "requires original auction models and v1.4 animation tables"]
     fn original_auction_win_waits_for_actor_completion() {
