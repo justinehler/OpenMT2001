@@ -1,5 +1,51 @@
 //! Original41d900 message1, including the8b22d8 pause latch.
 use super::admission::Presentation;
+
+/// Relative order of the persistent announcement and normal message panels.
+/// 43c8e0 follows live next links after 43c600 promotes a panel to the head.
+/// Promoting a message behind the announcement therefore visits the latter
+/// twice in that pass, even though only one 50 Hz callback was dispatched.
+#[derive(Default)]
+pub struct Dispatch {
+    announcement_first: bool,
+    announcement_pending: bool,
+    message_pending: bool,
+}
+
+impl Dispatch {
+    pub fn show_announcement(&mut self) {
+        self.announcement_pending = true;
+    }
+
+    pub fn show_message(&mut self) {
+        self.message_pending = true;
+    }
+
+    pub fn advance(&mut self, iterations: u32) -> u32 {
+        let mut updates = 0;
+        for _ in 0..iterations {
+            // Project the native live-list walk onto these two allocations;
+            // hidden panels retain their position and pending promotions.
+            let mut announcement = self.announcement_first;
+            loop {
+                let pending = if announcement {
+                    &mut self.announcement_pending
+                } else {
+                    &mut self.message_pending
+                };
+                if std::mem::take(pending) {
+                    self.announcement_first = announcement;
+                }
+                updates += u32::from(announcement);
+                if announcement != self.announcement_first {
+                    break;
+                }
+                announcement = !announcement;
+            }
+        }
+        updates
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Call {
     ReleaseSound(u32),
@@ -49,6 +95,72 @@ pub fn advance(
     call(Call::ClearSeconds, state)?;
     call(Call::WriteSeconds(seconds), state)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod dispatch_tests {
+    use super::*;
+    use crate::player_manager::{Player, put, word};
+
+    #[test]
+    fn message_promotion_revisits_announcement_before_the_ai_gate() {
+        let mut dispatch = Dispatch::default();
+        dispatch.show_announcement();
+        assert_eq!(dispatch.advance(1), 1);
+
+        let mut presentation = Presentation {
+            countdown: 12,
+            ..Default::default()
+        };
+        dispatch.show_message();
+        // Two interface callbacks precede the next scheduler iteration. The
+        // first walks announcement, message (promote), announcement again.
+        let updates = dispatch.advance(1) + dispatch.advance(1);
+        assert_eq!(updates, 3);
+        for _ in 0..updates {
+            advance(&mut presentation, true, false, |_, _| Ok(0)).unwrap();
+        }
+        let mut player = Player {
+            reference: 1,
+            bytes: vec![0; 0x1e50],
+            auxiliaries: vec![],
+        };
+        put(&mut player.bytes, 0x240, 2);
+        put(&mut player.bytes, 4, 2000f32.to_bits());
+        let mut profiles = [[0; 0x650]];
+        profiles[0][0x5be] = 10;
+        assert!(
+            crate::ai_guards::auction(
+                &mut player,
+                &profiles,
+                Some(crate::ai_guards::Auction {
+                    active: true,
+                    progress: presentation.countdown as i32,
+                }),
+            )
+            .unwrap()
+        );
+        assert_eq!(presentation.countdown, 9);
+        assert_eq!(word(&player.bytes, 0x240), 7);
+    }
+
+    #[test]
+    fn promotions_keep_their_order_across_hidden_and_suppressed_passes() {
+        let mut dispatch = Dispatch::default();
+        dispatch.show_announcement();
+        assert_eq!(dispatch.advance(4), 4);
+        dispatch.show_message();
+        assert_eq!(dispatch.advance(0), 0);
+        assert_eq!(dispatch.advance(4), 5);
+        // Re-showing a message already at the front does not revisit anything.
+        dispatch.show_message();
+        assert_eq!(dispatch.advance(1), 1);
+        dispatch.show_announcement();
+        assert_eq!(dispatch.advance(1), 1);
+        dispatch.show_message();
+        assert_eq!(dispatch.advance(1), 2);
+        assert_eq!(dispatch.advance(1), 1);
+    }
 }
 
 #[test]

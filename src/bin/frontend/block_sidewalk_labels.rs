@@ -494,6 +494,71 @@ pub fn capture_marvin(
 mod tests {
     use super::*;
     #[test]
+    fn pavement_lettering_keeps_original_night_palette_and_white_daylight() {
+        use openmt2001::lighting::{Palette, SunColors};
+        // Synthetic SUNCOLS: night at 02:00, white daytime at 12:00.
+        // The daylight marker row has sunrise 06:00 and sunset 18:00.
+        let (width, height) = (384usize, 177usize);
+        let mut image = vec![0u8; 18 + width * height * 4];
+        image[2] = 2;
+        image[12..14].copy_from_slice(&(width as u16).to_le_bytes());
+        image[14..16].copy_from_slice(&(height as u16).to_le_bytes());
+        image[16] = 32;
+        image[17] = 8;
+        for (x, marker) in [(96, 64), (288, 192)] {
+            image[18 + ((height - 97) * width + x) * 4] = marker;
+        }
+        for x in 0..width {
+            for (row, color) in [
+                (33, 0xff000000u32),
+                (
+                    65,
+                    if (96..288).contains(&x) {
+                        0xffffffff
+                    } else {
+                        0xff65659d
+                    },
+                ),
+            ] {
+                let at = 18 + ((height - row) * width + x) * 4;
+                image[at..at + 4].copy_from_slice(&color.to_le_bytes());
+            }
+        }
+        let sun = SunColors::parse(&image).unwrap();
+        let mut page = Surface::solid();
+        page.quad(
+            [[0., 0.], [0., 1.], [1., 1.], [1., 0.]],
+            [[0., 0.]; 4],
+            [0xffffffff; 4],
+        );
+        let assets = Assets {
+            pages: vec![page],
+            object_colors: vec![vec![0xffffffff; 6]],
+            centers: vec![(0, [0., 0.])],
+            spans: vec![LabelSpan {
+                block: 0,
+                page: 0,
+                vertices: 0..6,
+            }],
+        };
+        for (hour, expected) in [(2, 0xff65659d), (12, 0xffffffff)] {
+            let light = sun.sample(hour, 0).unwrap();
+            let colors = Palette::new(light.diffuse, light.ambient, light.diffuse, 0, light.scale)
+                .shade_static([0., 1., 0.], light.direction)
+                .unwrap();
+            assert_eq!(colors[0], expected);
+            let pages = assets.painted_pages(colors, &[255]);
+            assert!(pages[0].vertices.iter().all(|v| v[3..6] == rgb(expected)));
+            assert!(
+                assets.specular(colors)[0]
+                    .iter()
+                    .all(|&v| v == rgb(colors[1]))
+            );
+            assert_eq!(pages[0].alpha, vec![255; 6]);
+        }
+    }
+
+    #[test]
     fn original_category_depth_fades_sidewalk_names() {
         // 4b3245..4b331f stores f32 near/far thresholds and truncates the
         // 50-unit alpha ramp through 50e928 under the original FPCW.

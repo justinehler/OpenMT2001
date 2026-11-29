@@ -18,6 +18,9 @@ pub struct Label {
 pub struct Participant {
     pub name: Vec<u8>,
     pub character: u32,
+    /// Live player +0x10, tested for each character draw at 0x4b46a2.
+    /// Auction withdrawal and seller exclusion do not hide an active player.
+    pub seated: bool,
     pub label: Label,
     pub high_bidder: bool,
     pub winner: bool,
@@ -25,7 +28,6 @@ pub struct Participant {
 
 pub fn participants(session: &crate::session::Session<'_>) -> Result<Vec<Participant>, String> {
     let record = &session.world.city.auction.controller.record;
-    let word = |at| u32::from_le_bytes(record[at..at + 4].try_into().unwrap());
     session
         .roster
         .manager
@@ -33,11 +35,6 @@ pub fn participants(session: &crate::session::Session<'_>) -> Result<Vec<Partici
         .iter()
         .enumerate()
         .map(|(slot, player)| {
-            let name = &player.bytes[0x158..0x1b8];
-            let end = name
-                .iter()
-                .position(|&b| b == 0)
-                .ok_or("Unterminated auction participant name")?;
             let cash = session
                 .world
                 .ledgers
@@ -45,15 +42,32 @@ pub fn participants(session: &crate::session::Session<'_>) -> Result<Vec<Partici
                 .get(slot)
                 .ok_or("Auction participant account missing")?
                 .cash;
-            Ok(Participant {
-                name: name[..end].to_vec(),
-                character: u32::from_le_bytes(player.bytes[0x150..0x154].try_into().unwrap()),
-                label: Label::from_record(record, slot, cash)?,
-                high_bidder: word(0x5c) == slot as u32,
-                winner: word(0x60) == slot as u32,
-            })
+            Participant::from_records(record, slot, player, cash)
         })
         .collect()
+}
+impl Participant {
+    pub fn from_records(
+        record: &[u8; 344],
+        slot: usize,
+        player: &crate::player_manager::Player,
+        cash: f32,
+    ) -> Result<Self, String> {
+        let word = |at| u32::from_le_bytes(record[at..at + 4].try_into().unwrap());
+        let name = &player.bytes[0x158..0x1b8];
+        let end = name
+            .iter()
+            .position(|&b| b == 0)
+            .ok_or("Unterminated auction participant name")?;
+        Ok(Self {
+            name: name[..end].to_vec(),
+            character: u32::from_le_bytes(player.bytes[0x150..0x154].try_into().unwrap()),
+            seated: player.bytes[0x10] != 0,
+            label: Label::from_record(record, slot, cash)?,
+            high_bidder: word(0x5c) == slot as u32,
+            winner: word(0x60) == slot as u32,
+        })
+    }
 }
 impl Label {
     pub fn from_record(record: &[u8; 344], slot: usize, cash: f32) -> Result<Self, String> {

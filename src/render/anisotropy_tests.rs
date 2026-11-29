@@ -27,6 +27,31 @@ fn original_descriptor_matches_every_field() {
 }
 
 #[test]
+fn original_diffuse_sampling_keeps_point_mips_and_material_biases() {
+    for mode in [
+        SurfaceMode::Overlay,
+        SurfaceMode::UiDepth,
+        SurfaceMode::LightHalos,
+    ] {
+        assert_eq!(surface_sampler_descriptor(1), original_literal());
+        assert_eq!(
+            diffuse_fragment_constants(mode),
+            &[("diffuse_mip_bias", -0.5)],
+            "{mode:?}"
+        );
+    }
+    // Fireworks have an explicit zero bias, unlike the UI/halo state. The
+    // untextured star/dust paths also keep the shader's zero default.
+    for mode in [
+        SurfaceMode::Stars,
+        SurfaceMode::ResultParticles,
+        SurfaceMode::ResultFireworks,
+    ] {
+        assert!(diffuse_fragment_constants(mode).is_empty(), "{mode:?}");
+    }
+}
+
+#[test]
 fn anisotropy_requires_trilinear_filters() {
     for anisotropy in [2, 4, 8, 16] {
         let descriptor = surface_sampler_descriptor(anisotropy);
@@ -42,6 +67,94 @@ fn anisotropy_requires_trilinear_filters() {
                 ..original_literal()
             }
         );
+    }
+}
+
+#[cfg(feature = "capture")]
+#[test]
+fn diffuse_mip_bias_selects_native_levels_on_minified_textures() {
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    if cfg!(windows) {
+        descriptor.backends = wgpu::Backends::DX12;
+    } else if cfg!(target_os = "linux") {
+        descriptor.backends = wgpu::Backends::VULKAN;
+    }
+    let instance = wgpu::Instance::new(descriptor);
+    let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+        eprintln!("Skipping mip-bias capture: no GPU adapter");
+        return;
+    };
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+    let renderer = Renderer::from_device(device, queue, adapter.get_info().name);
+    // 128 texels across 40 target pixels gives LOD log2(3.2) = 1.678.
+    // Point mip selection picks level 2 at zero bias and level 1 at -0.5.
+    let vertex = |x, y, u, v| [x, y, 0.5, 1., 1., 1., u, v];
+    let vertices = [
+        vertex(-0.15625, -0.15625, 0., 0.),
+        vertex(0.15625, -0.15625, 1., 0.),
+        vertex(-0.15625, 0.15625, 0., 1.),
+        vertex(-0.15625, 0.15625, 0., 1.),
+        vertex(0.15625, -0.15625, 1., 0.),
+        vertex(0.15625, 0.15625, 1., 1.),
+    ];
+    let rgba = [255; 4].repeat(128 * 128);
+    for (mode, expected) in [
+        (SurfaceMode::Overlay, [0u8, 255, 0, 255]),
+        (SurfaceMode::UiDepth, [0, 255, 0, 255]),
+        (SurfaceMode::LightHalos, [0, 255, 0, 255]),
+        (SurfaceMode::ResultFireworks, [0, 0, 255, 255]),
+    ] {
+        let scene = renderer
+            .prepare(
+                &[TexturedDraw {
+                    view_projection: None,
+                    vertices: &vertices,
+                    specular: None,
+                    diffuse_alpha: None,
+                    mode,
+                    width: 128,
+                    height: 128,
+                    rgba: &rgba,
+                    mipmaps: true,
+                    secondary: None,
+                }],
+                glam::Mat4::IDENTITY.to_cols_array(),
+                None,
+            )
+            .unwrap();
+        // Distinct solid mip colors make the selected level unambiguous.
+        let texture = &scene.draws[0].texture;
+        for (level, color) in [(1, [0, 255, 0, 255]), (2, [0, 0, 255, 255])] {
+            let side = 128 >> level;
+            renderer.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture,
+                    mip_level: level,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &color.repeat((side * side) as usize),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(side * 4),
+                    rows_per_image: Some(side),
+                },
+                wgpu::Extent3d {
+                    width: side,
+                    height: side,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        let pixels = capture_scene(&renderer, &scene);
+        let center = (128 * 256 + 128) * 4;
+        let expected = if matches!(mode, SurfaceMode::LightHalos | SurfaceMode::ResultFireworks) {
+            // Native SRCALPHA/ONE adds the texture to the untouched background.
+            std::array::from_fn(|i| expected[i].saturating_add(pixels[i]))
+        } else {
+            expected
+        };
+        assert_eq!(&pixels[center..center + 4], &expected, "{mode:?}");
     }
 }
 

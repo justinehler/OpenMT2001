@@ -482,6 +482,169 @@ fn double_scale_preserves_scene_and_star_size() {
     }
 }
 
+fn prepared_star(renderer: &Renderer, position: [f32; 2]) -> openmt2001::render::PreparedScene {
+    let identity = glam::Mat4::IDENTITY.to_cols_array();
+    let stars = [[position[0], position[1], 0.1, 1., 1., 1., 0., 0.]];
+    let draw = TexturedDraw {
+        view_projection: Some(identity),
+        vertices: &stars,
+        specular: None,
+        diffuse_alpha: None,
+        mode: SurfaceMode::Stars,
+        width: 1,
+        height: 1,
+        rgba: &[255; 4],
+        mipmaps: false,
+        secondary: None,
+    };
+    renderer.prepare(&[draw], identity, None).unwrap()
+}
+
+fn assert_square_scaled_star(
+    renderer: &Renderer,
+    frame: &FrameTarget,
+    prepared: &openmt2001::render::PreparedScene,
+) {
+    let [width, height] = frame.physical_size();
+    renderer.draw_prepared(&frame.color_view, &frame.depth_view, prepared);
+    let pixels = readback(renderer, &frame.color);
+    let mut bounds = [width, height, 0, 0];
+    let mut count = 0;
+    for (index, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
+        if pixel == &[255; 4] {
+            let x = index as u32 % width;
+            let y = index as u32 / width;
+            bounds[0] = bounds[0].min(x);
+            bounds[1] = bounds[1].min(y);
+            bounds[2] = bounds[2].max(x);
+            bounds[3] = bounds[3].max(y);
+            count += 1;
+        }
+    }
+    assert!(count > 0, "star must be visible");
+    let horizontal = bounds[2] - bounds[0] + 1;
+    let vertical = bounds[3] - bounds[1] + 1;
+    assert_eq!(
+        horizontal, vertical,
+        "scaled star must be square at {width}x{height}"
+    );
+    assert_eq!(count, horizontal * vertical, "star must fill its square");
+}
+
+#[test]
+fn native_stretch_star_is_square_at_16_by_9() {
+    let original = renderer();
+    let renderer = Renderer::from_device_with_scaled_stars(
+        original.device.clone(),
+        original.queue.clone(),
+        "wide scaled stars".into(),
+        Some(LOGICAL_SIZE),
+        1,
+    );
+    let presenter = OffscreenPresenter {
+        renderer: &renderer,
+        blit: Blit::new(&renderer.device, COLOR_FORMAT),
+        format: COLOR_FORMAT,
+    };
+    let frame = FrameTarget::for_scale(
+        &presenter,
+        &renderer,
+        RenderScale::Native,
+        crate::render_settings::FrameLayout::Stretch,
+        [3840, 2160],
+    );
+    assert_eq!(frame.physical_size(), [3840, 2160]);
+    // Integer pixel centres expose main's 4:3 half extents as a 3x2 star.
+    let prepared = prepared_star(&renderer, [2. * 64. / 3840. - 1., 1. - 2. * 48. / 2160.]);
+    assert_square_scaled_star(&renderer, &frame, &prepared);
+}
+
+#[test]
+fn native_stretch_star_stays_square_after_frame_target_resize() {
+    use crate::render_settings::FrameLayout::Stretch;
+    let original = renderer();
+    let renderer = Renderer::from_device_with_scaled_stars(
+        original.device.clone(),
+        original.queue.clone(),
+        "resized scaled stars".into(),
+        Some(LOGICAL_SIZE),
+        1,
+    );
+    let presenter = OffscreenPresenter {
+        renderer: &renderer,
+        blit: Blit::new(&renderer.device, COLOR_FORMAT),
+        format: COLOR_FORMAT,
+    };
+    let mut frame = FrameTarget::for_scale(
+        &presenter,
+        &renderer,
+        RenderScale::Native,
+        Stretch,
+        [2880, 2160],
+    );
+    let prepared = prepared_star(&renderer, [-0.5, 0.5]);
+    assert_square_scaled_star(&renderer, &frame, &prepared);
+    // This is the call made by Intro::resize. Keep the scene and renderer;
+    // existing star bindings must see the updated size on the very next draw.
+    frame.resize(
+        &presenter,
+        &renderer,
+        RenderScale::Native,
+        Stretch,
+        [3840, 2160],
+    );
+    assert_eq!(frame.physical_size(), [3840, 2160]);
+    assert_square_scaled_star(&renderer, &frame, &prepared);
+}
+
+#[test]
+fn scaled_star_frame_is_byte_identical_at_4_by_3_and_pillarbox() {
+    use crate::render_settings::FrameLayout::{Pillarbox, Stretch};
+    let original = renderer();
+    let renderer = Renderer::from_device_with_scaled_stars(
+        original.device.clone(),
+        original.queue.clone(),
+        "scaled star parity".into(),
+        Some(LOGICAL_SIZE),
+        1,
+    );
+    let presenter = OffscreenPresenter {
+        renderer: &renderer,
+        blit: Blit::new(&renderer.device, COLOR_FORMAT),
+        format: COLOR_FORMAT,
+    };
+    let position = [2. * 64.5 / 1280. - 1., 1. - 2. * 48.5 / 960.];
+    let original_frame = FrameTarget::original(&presenter, &original);
+    original.draw_prepared(
+        &original_frame.color_view,
+        &original_frame.depth_view,
+        &prepared_star(&original, position),
+    );
+    let original_pixels = readback(&original, &original_frame.color);
+    // Main's logical-pixel quads at 2x are exactly this nearest-neighbour
+    // expansion of the original point frame (also checked by double_scale).
+    let mut expected = Vec::with_capacity(original_pixels.len() * 4);
+    for row in original_pixels.as_chunks::<{ 1280 * 4 }>().0 {
+        for _ in 0..2 {
+            for pixel in row.as_chunks::<4>().0 {
+                expected.extend_from_slice(pixel);
+                expected.extend_from_slice(pixel);
+            }
+        }
+    }
+    let prepared = prepared_star(&renderer, position);
+    for (layout, window) in [(Stretch, [2560, 1920]), (Pillarbox, [3840, 1920])] {
+        let frame =
+            FrameTarget::for_scale(&presenter, &renderer, RenderScale::Native, layout, window);
+        assert_eq!(frame.physical_size(), [2560, 1920]);
+        renderer.draw_prepared(&frame.color_view, &frame.depth_view, &prepared);
+        assert!(
+            readback(&renderer, &frame.color) == expected,
+            "frame bytes changed for {layout:?}"
+        );
+    }
+}
+
 #[test]
 fn msaa_resolves_diagonal_edges_and_retains_world_and_ui_layers() {
     let original_renderer = renderer();

@@ -1425,7 +1425,7 @@ struct ResultView {
     fireworks: Option<crate::result_presentation::fireworks::Fireworks>,
     fireworks_draw: Option<usize>,
     fireworks_ticks: usize,
-    _music: Option<(rodio::OutputStream, crate::audio_bus::focus::Music)>,
+    music: Option<crate::result_presentation::audio::Playback>,
     samples: Vec<CameraSample>,
     started: Instant,
     phase: ResultPhase,
@@ -2213,10 +2213,26 @@ impl Intro {
             }
             // Otherwise the pass shows what the cached world pick holds; a
             // pointer over a panel leaves that pick empty.
-            let pick = view
-                .scene_pointer()
-                .and(view.hovered)
-                .map(camera_live::WorldPick::from_hit);
+            let pick = if self.camera_physical.left_shift() && !view.strategic {
+                view.world_caption_pointer(&self.assets.time_panel, self.menu.as_ref())
+                    .and_then(|point| {
+                        crate::selection::person_pick(
+                            view.people.as_ref(),
+                            view.camera,
+                            &view.scene,
+                            u32::from(view.settings_menu.graphics.distance),
+                            point,
+                            self.camera_physical.left_shift(),
+                        )
+                        .ok()
+                        .flatten()
+                    })
+                    .map(camera_live::WorldPick::from_target)
+            } else {
+                view.scene_pointer()
+                    .and(view.hovered)
+                    .map(camera_live::WorldPick::from_hit)
+            };
             let choosing_footprint = view.planning.as_ref().is_some_and(|form| form.step == 2);
             let paused = view
                 .live_status
@@ -2693,14 +2709,10 @@ impl Intro {
         for layer in frontend_draw::layers(review) {
             match layer {
                 frontend_draw::Layer::Background => {
-                    self.renderer.draw_prepared(
+                    self.renderer.draw_prepared_with_pavement_labels(
                         &self.frame_target.color_view,
                         &self.frame_target.depth_view,
                         &self.prepared,
-                    );
-                    self.renderer.draw_world_overlay(
-                        &self.frame_target.color_view,
-                        &self.frame_target.depth_view,
                         &self.sidewalk_labels,
                     );
                     self.renderer.draw_world_overlay(
