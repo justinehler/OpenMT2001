@@ -3,13 +3,9 @@ use openmt2001::tutorial_two_interaction::{Pick, State};
 
 fn dispatch(host: &Host, vm: &mut openmt2001::lua4::Runtime, pick: Pick) -> bool {
     host.dispatch_picked3d(pick, 0, |value| {
-        // Same optional retained-function dispatch used by the session. Lua's
-        // return value is ignored; only errors stop the modern host.
-        if let Some(reference) = vm.reference_function("CATCHEVENT_Picked3D")? {
-            let call = vm.call_reference(reference, value, &mut |_, _| Ok(None));
-            vm.release_reference(reference)?;
-            call?;
-        }
+        // Use the session's native catch boundary: absence and recovered Lua
+        // errors both leave the admitted camera/UI suffix enabled (#881).
+        vm.dispatch_catch("CATCHEVENT_Picked3D", value, &mut |_, _| Ok(None))?;
         Ok(())
     })
     .unwrap()
@@ -17,7 +13,7 @@ fn dispatch(host: &Host, vm: &mut openmt2001::lua4::Runtime, pick: Pick) -> bool
 
 #[test]
 fn picked3d_host_dispatches_all_four_values_before_camera_and_ui_suffix() {
-    for result in ["nil", "0", "27"] {
+    for result in ["nil", "0", "27", "missing_function()"] {
         let mut vm = openmt2001::lua4::Runtime::new().unwrap();
         vm.execute("pick catch", format!(
             "trace=0; camera=12; panel=0; function CATCHEVENT_Picked3D(a) trace=trace*10+a+1; seen_camera=camera; seen_panel=panel; return {result} end"

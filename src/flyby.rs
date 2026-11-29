@@ -243,6 +243,7 @@ mod tests {
             "function CATCHEVENT_FlybyEnded(a) calls=calls+1; argument=a; return nil end",
             "function CATCHEVENT_FlybyEnded(a) calls=calls+1; argument=a; return 0 end",
             "function CATCHEVENT_FlybyEnded(a) calls=calls+1; argument=a; return 9 end",
+            "function CATCHEVENT_FlybyEnded(a) calls=calls+1; argument=a; missing_function() end",
         ] {
             let mut vm = crate::lua4::Runtime::new().unwrap();
             vm.execute(
@@ -257,13 +258,7 @@ mod tests {
             let mut wraps = 0;
             let mut catch = || {
                 wraps += 1;
-                let Some(reference) = vm.reference_function("CATCHEVENT_FlybyEnded")? else {
-                    return Ok(false);
-                };
-                let result = vm.call_reference(reference, 0, &mut |_, _| Ok(None));
-                vm.release_reference(reference)?;
-                result?;
-                Ok(true)
+                vm.dispatch_catch("CATCHEVENT_FlybyEnded", 0, &mut |_, _| Ok(None))
             };
             playback.advance_with_handler_to(2, &mut catch).unwrap();
             if !handler.is_empty() {
