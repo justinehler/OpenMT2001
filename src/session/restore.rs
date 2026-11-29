@@ -1879,20 +1879,25 @@ impl<'data> Session<'data> {
         // later reset consumes the saved player prefix and live city ownership.
         if self.roster.status.has_ai {
             self.reactivate_computer_players(assets.image, true)?;
-            let default_ai = std::fs::read(self.script_directory.join("DEFAULT/ai.lua"))
-                .map_err(|error| format!("DEFAULT/ai.lua: {error}"))?;
+            let default_ai = crate::stall::read(
+                self.script_directory.join("DEFAULT/ai.lua"),
+                crate::stall_site!("scenario script file read"),
+            )
+            .map_err(|error| format!("DEFAULT/ai.lua: {error}"))?;
             let selected = self
                 .catalog
                 .selected_level()
                 .ok_or("loaded catalog level missing")?;
             let directory = std::str::from_utf8(selected.directory())
                 .map_err(|_| "loaded catalog directory is not UTF-8")?;
-            let scenario_ai =
-                match std::fs::read(self.script_directory.join(directory).join("ai.lua")) {
-                    Ok(bytes) => Some(bytes),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                    Err(error) => return Err(error.to_string()),
-                };
+            let scenario_ai = match crate::stall::read(
+                self.script_directory.join(directory).join("ai.lua"),
+                crate::stall_site!("scenario script file read"),
+            ) {
+                Ok(bytes) => Some(bytes),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error.to_string()),
+            };
             let chains = building_pool::category_chains(
                 &self.world.categories,
                 &self.world.buildings,

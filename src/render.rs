@@ -1139,7 +1139,10 @@ impl Renderer {
                 );
             }
         }
-        self.queue.submit(Some(encoder.finish()));
+        {
+            let _stage = crate::stall_stage!("queue submit");
+            self.queue.submit(Some(encoder.finish()))
+        };
         Ok(())
     }
 
@@ -1764,7 +1767,10 @@ impl Renderer {
         }
         let commands = encoder.finish();
         let submit_started = encode_started.map(|_| std::time::Instant::now());
-        self.queue.submit([commands]);
+        {
+            let _stage = crate::stall_stage!("queue submit");
+            self.queue.submit([commands])
+        };
         if let (Some(profile), Some(encode), Some(submit)) =
             (&self.submission_profile, encode_started, submit_started)
         {

@@ -4,7 +4,7 @@
 use crate::{
     business_binding, business_pool, economy, level_script, level_startup, lua4::Value, map_script,
 };
-use std::{fs, path::Path};
+use std::path::Path;
 pub mod business_operations;
 pub mod cards;
 mod connected_messages;
@@ -22,8 +22,16 @@ pub fn character_names(
     image: &crate::pe::PeImage<'_>,
     language: &Path,
 ) -> Result<[Vec<u8>; 10], String> {
-    let offsets = fs::read(language.join("tycoon.off")).map_err(|e| e.to_string())?;
-    let text = fs::read(language.join("tycoon.bin")).map_err(|e| e.to_string())?;
+    let offsets = crate::stall::read(
+        language.join("tycoon.off"),
+        crate::stall_site!("scenario/audio file read"),
+    )
+    .map_err(|e| e.to_string())?;
+    let text = crate::stall::read(
+        language.join("tycoon.bin"),
+        crate::stall_site!("scenario/audio file read"),
+    )
+    .map_err(|e| e.to_string())?;
     if !offsets.len().is_multiple_of(2) {
         return Err("partial language length".into());
     }
@@ -96,7 +104,9 @@ pub fn load_era_styles(directory: &Path) -> Result<[crate::building_styles::Styl
         .step_by(10)
         .map(|year| {
             let path = directory.join(format!("{year}.prm"));
-            let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let text =
+                crate::stall::read_to_string(&path, crate::stall_site!("scenario/audio file read"))
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
             crate::building_styles::Styles::from_parameters(&text)
         })
         .collect::<Result<Vec<_>, String>>()?
@@ -1802,7 +1812,11 @@ impl<'data> Session<'data> {
             } else if is_custom {
                 custom::read(input.scripts, relative)
             } else {
-                fs::read(input.scripts.join(relative)).map_err(|e| format!("{relative}: {e}"))
+                crate::stall::read(
+                    input.scripts.join(relative),
+                    crate::stall_site!("scenario/audio file read"),
+                )
+                .map_err(|e| format!("{relative}: {e}"))
             }
         };
         // Explicit original nested sources. Runtime normalizes their original
@@ -1998,10 +2012,11 @@ impl<'data> Session<'data> {
             } else if matches!(id, 100000..=100012) {
                 // Original 4a84cd..4a851b: tutorial players.lua is optional. When
                 // absent, 4a6a20 registers slot 0 as kind 0, character 0.
-                match fs::read(
+                match crate::stall::read(
                     input
                         .scripts
                         .join(format!("{}/players.lua", input.scenario)),
+                    crate::stall_site!("scenario/audio file read"),
                 ) {
                     Ok(source) => {
                         for registration in crate::player_script::evaluate(
@@ -2100,7 +2115,10 @@ impl<'data> Session<'data> {
             } else if is_custom {
                 custom::read_optional(input.scripts, &format!("{}/ai.lua", input.scenario))?
             } else {
-                match fs::read(input.scripts.join(format!("{}/ai.lua", input.scenario))) {
+                match crate::stall::read(
+                    input.scripts.join(format!("{}/ai.lua", input.scenario)),
+                    crate::stall_site!("scenario/audio file read"),
+                ) {
                     Ok(bytes) => Some(bytes),
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
                     Err(error) => return Err(error.to_string()),

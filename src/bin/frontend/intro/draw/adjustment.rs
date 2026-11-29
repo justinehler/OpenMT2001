@@ -1,5 +1,6 @@
 //! `Intro::poll_adjustment`, a phase of `Intro::draw` (#99).
 use super::*;
+use openmt2001::stall::SenderExt;
 
 impl Intro {
     pub(super) fn poll_adjustment(&mut self) -> Result<(), String> {
@@ -24,11 +25,14 @@ impl Intro {
                 && let (Some(target), Some(sender)) = (state.edit_target, &view._fresh_session)
             {
                 let (reply, answer) = mpsc::channel();
-                match sender.send(FreshRequest::EditBusiness {
-                    target,
-                    action,
-                    reply,
-                }) {
+                match sender.stall_send(
+                    FreshRequest::EditBusiness {
+                        target,
+                        action,
+                        reply,
+                    },
+                    openmt2001::stall_site!("channel send"),
+                ) {
                     Ok(()) => {
                         state.edit_pending = Some(answer);
                         state.edit_inflight = Some(action);
