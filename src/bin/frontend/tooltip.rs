@@ -15,6 +15,7 @@ pub struct Tooltip {
     city_labels: [Vec<u8>; 4],
     compass_labels: [Vec<u8>; 2],
     speed_labels: [Vec<u8>; 2],
+    panel_labels: [Vec<u8>; 7],
 }
 impl Tooltip {
     pub fn apply_board(&mut self, board: &openmt2001::packed_language::PackedLanguage) {
@@ -126,6 +127,8 @@ impl Tooltip {
             .collect::<Result<Vec<_>, _>>()?
             .try_into()
             .map_err(|_| "speed tooltip count")?;
+        // 41fae0: open/close; 4028ce reads the five IDs at 533254+8*i.
+        let panel_labels = panel_labels(packed)?;
         Ok(Self {
             pages,
             tab,
@@ -134,10 +137,13 @@ impl Tooltip {
             city_labels,
             compass_labels,
             speed_labels,
+            panel_labels,
         })
     }
     fn focus_identifier(&self, text_id: u32) -> Result<&[u8], String> {
         let name = match text_id {
+            1..=2 => &self.panel_labels[(text_id - 1) as usize],
+            1157..=1161 => &self.panel_labels[(text_id - 1157) as usize + 2],
             1150..=1153 => &self.city_labels[(text_id - 1150) as usize],
             1142 => &self.compass_labels[0],
             1143 => &self.compass_labels[1],
@@ -220,20 +226,46 @@ impl Tooltip {
     }
 }
 
+/// 4024b0's ordinary block tabs, in the same 1280-space pointer domain
+/// as their existing click/hover handler. Hidden tabs never acquire focus.
+pub fn block_tab_at(buttons: &[[f32; 4]], count: usize, point: [i32; 2]) -> Option<(usize, u32)> {
+    let [x, y] = point.map(|v| v as f32 * 0.5);
+    let index = buttons
+        .iter()
+        .take(count.min(5))
+        .position(|&[l, t, r, b]| x >= l && x <= r && y >= t && y <= b)?;
+    Some((index, 1157 + index as u32))
+}
+
+fn panel_labels(
+    language: &openmt2001::packed_language::PackedLanguage,
+) -> Result<[Vec<u8>; 7], String> {
+    [1, 2, 1157, 1158, 1159, 1160, 1161]
+        .map(|id| language.row(id).map(<[u8]>::to_vec))
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()?
+        .try_into()
+        .map_err(|_| "main panel tooltip count".into())
+}
+
 ///43e310 clears the hovered widget timer; 43e3b0 increments each interface
 /// frame; 43e3c0 paints only when the timer exceeds 25.
 #[derive(Default)]
 pub struct IconDwell {
-    target: Option<u32>,
+    target: Option<(u32, u32)>,
     ticks: u32,
 }
 impl IconDwell {
     pub fn advance(&mut self, target: Option<u32>) -> Option<u32> {
+        self.advance_widget(target.map(|id| (id, id)))
+    }
+    /// Keep distinct widgets distinct even when they share one caption row.
+    pub fn advance_widget(&mut self, target: Option<(u32, u32)>) -> Option<u32> {
         if self.target != target {
             self.target = target;
             self.ticks = 0;
         }
-        let id = target?;
+        let (_, id) = target?;
         self.ticks = self.ticks.saturating_add(1);
         (self.ticks > 25).then_some(id)
     }
@@ -305,6 +337,80 @@ pub fn localized_strings(installer: &Path, base: &[&[u8]]) -> Result<Vec<Vec<u8>
 #[cfg(test)]
 mod tests {
     #[test]
+    fn city_panel_identifiers_resolve_localized_rows_and_keep_the_combined_price_caption() {
+        let expected: [(u32, &[u8]); 7] = [
+            (1, b"Open Panel"),
+            (2, b"Close Panel"),
+            (1157, b"Block Information"),
+            (1158, b"Land Rent"),
+            (1159, b"Profit"),
+            (1160, b"Efficiency"),
+            (1161, b"Buy-Out Price / Selling Price"),
+        ];
+        let mut rows = vec![vec![]; 1162];
+        for (id, text) in expected {
+            rows[id as usize] = text.to_vec();
+        }
+        let language = openmt2001::packed_language::PackedLanguage::test_rows(rows);
+        let assets = super::Tooltip {
+            pages: vec![],
+            tab: vec![],
+            names: vec![],
+            icon_labels: Default::default(),
+            city_labels: Default::default(),
+            compass_labels: Default::default(),
+            speed_labels: Default::default(),
+            panel_labels: super::panel_labels(&language).unwrap(),
+        };
+        for (id, text) in expected {
+            assert_eq!(assets.focus_identifier(id).unwrap(), text);
+            let mut dwell = super::IconDwell::default();
+            for _ in 0..25 {
+                assert_eq!(dwell.advance(Some(id)), None);
+            }
+            assert_eq!(dwell.advance(Some(id)), Some(id));
+        }
+    }
+
+    #[test]
+    fn city_block_tab_hit_route_honors_hidden_tabs_and_original_dwell() {
+        let buttons = [
+            [30., 5., 50., 25.],
+            [51., 5., 71., 25.],
+            [72., 5., 92., 25.],
+            [93., 5., 113., 25.],
+            [114., 5., 134., 25.],
+        ];
+        let mut dwell = super::IconDwell::default();
+        for (index, bounds) in buttons.iter().enumerate() {
+            let [l, t, r, b] = *bounds;
+            let point = [(l + r) as i32, (t + b) as i32];
+            let target = super::block_tab_at(&buttons, 5, point);
+            assert_eq!(target, Some((index, 1157 + index as u32)));
+            for _ in 0..25 {
+                assert_eq!(dwell.advance(target.map(|(_, id)| id)), None);
+            }
+            assert_eq!(
+                dwell.advance(target.map(|(_, id)| id)),
+                Some(1157 + index as u32)
+            );
+            assert_eq!(super::block_tab_at(&buttons, index, point), None);
+        }
+        assert_eq!(super::block_tab_at(&buttons, 5, [300, 300]), None);
+    }
+
+    #[test]
+    fn city_close_buttons_restart_dwell_even_with_the_same_caption() {
+        let mut timer = super::IconDwell::default();
+        for key in [0x10000, 0x10001] {
+            for _ in 0..25 {
+                assert_eq!(timer.advance_widget(Some((key, 2))), None);
+            }
+            assert_eq!(timer.advance_widget(Some((key, 2))), Some(2));
+        }
+    }
+
+    #[test]
     fn strategic_icon_dwell_needs_26_frames_and_resets_on_exit() {
         let mut timer = super::IconDwell::default();
         for _ in 0..25 {
@@ -349,7 +455,8 @@ mod tests {
         let renderer = pollster::block_on(openmt2001::render::Renderer::new(descriptor)).unwrap();
         let assets = super::Tooltip::load(&index, &archive, &installer, &language).unwrap();
         for id in ids.into_iter().chain([
-            1144, 1145, 1146, 1147, 1148, 1150, 1151, 1152, 1153, 12, 2242,
+            1, 2, 1157, 1158, 1159, 1160, 1161, 1144, 1145, 1146, 1147, 1148, 1150, 1151, 1152,
+            1153, 12, 2242,
         ]) {
             let panel = assets.prepare(&renderer, id, [40, 100]).unwrap();
             #[cfg(feature = "capture")]

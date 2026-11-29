@@ -154,6 +154,11 @@ impl View {
             self.dirty = true;
         }
     }
+    /// 427210 uses the same open/close caption IDs as Main (41fae0).
+    pub fn toggle_tooltip_at(&self, assets: &Assets, point: [i32; 2]) -> Option<u32> {
+        (self.toggle_visible() && assets.button_at(&self.state, point) == Some(0))
+            .then_some(if self.state.open { 2 } else { 1 })
+    }
     pub fn chat_mouse(
         &mut self,
         assets: &Assets,

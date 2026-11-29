@@ -2616,3 +2616,7 @@ pub(crate) mod process_review_tests;
 
 #[path = "intro/board_names.rs"]
 mod board_names;
+
+#[cfg(test)]
+#[path = "intro/panel_tooltip_tests.rs"]
+mod panel_tooltip_tests;
