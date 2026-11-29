@@ -1,4 +1,6 @@
 //! Buffer-only Lua 4.0 embedding. Game callbacks return before C raises errors.
+mod recovery;
+
 use std::{
     ffi::{CStr, CString, c_char, c_int, c_void},
     marker::PhantomData,
@@ -274,6 +276,9 @@ impl Runtime {
             ai: &'a mut dyn crate::script_events::Host,
         }
         impl crate::script_events::Host for Host<'_, '_> {
+            fn admit_pending(&mut self, events: &mut crate::script_events::Events) {
+                self.ai.admit_pending(events);
+            }
             fn invoke(
                 &mut self,
                 event: crate::script_events::Event,
@@ -1264,7 +1269,7 @@ mod tests {
         assert!(
             runtime
                 .execute("missing", b"C_RunScript('absent.lua')", &mut handler)
-                .is_err()
+                .is_ok()
         );
         runtime
             .script_buffer("scripts/bad.lua", b"this is not Lua")
@@ -1272,7 +1277,7 @@ mod tests {
         assert!(
             runtime
                 .execute("bad", b"C_RunScript('scripts/bad.lua')", &mut handler)
-                .is_err()
+                .is_ok()
         );
         runtime
             .script_buffer("scripts/bad.lua", b"value=19")
@@ -1340,7 +1345,7 @@ mod tests {
         assert!(
             runtime
                 .execute("bad property", b"Scores.missing=4", &mut handler)
-                .is_err()
+                .is_ok()
         );
         runtime
             .execute(

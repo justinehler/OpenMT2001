@@ -1799,7 +1799,7 @@ fn shared_tutorial_posts_retirement_waits_for_joined_cleanup_before_actual_new_w
 
 #[test]
 #[ignore = "supplied data, real Lua post callback error/partial commit and joined terminal, CPU"]
-fn real_post_callback_error_keeps_committed_camera_and_reports_failed_terminal_without_retry() {
+fn real_post_callback_error_keeps_committed_camera_and_continues_without_retry() {
     use camera_producer::{Event, Post, Turn, View};
     let scratch = Scratch::new();
     let inputs = inputs(scratch.0.join("profiles"));
@@ -1819,7 +1819,7 @@ fn real_post_callback_error_keeps_committed_camera_and_reports_failed_terminal_w
         // Maintained failure fixture inside this owned VM, not preserved Lua.
         session.scripts.runtime.execute("camera post error fixture",b"camera_post_count=0; function CATCHEVENT_TutorialEvent(a) camera_post_count=camera_post_count+1; error('camera post failed') end",&mut|_,_|Err("unexpected fixture registration call".into())).unwrap();
         let epoch=session.world.topology.epoch();ready.send(epoch).unwrap();let turn=Turn{epoch,building:None};let reply=requested.recv().unwrap();let admitted=camera_producer::admit(&session,turn);let posts=camera_producer::deliver(turn,admitted,reply).unwrap();
-        let failed=camera_producer::run_posts(&mut host,&mut session,&assets,posts,&errors).unwrap_err();let count=session.scripts.runtime.number("camera_post_count").unwrap();observed.send((failed,count,host.failure.is_some())).unwrap();
+        let result=camera_producer::run_posts(&mut host,&mut session,&assets,posts,&errors);let count=session.scripts.runtime.number("camera_post_count").unwrap();observed.send((result,count,host.failure.is_some())).unwrap();
     }).unwrap();
     let mut terminal = camera_producer::supervise(worker, failures, "camera-post-failure");
     let epoch = source_ready.recv_timeout(Duration::from_secs(30)).unwrap();
@@ -1862,18 +1862,18 @@ fn real_post_callback_error_keeps_committed_camera_and_reports_failed_terminal_w
     .unwrap();
     let committed = producer.capture();
     assert_eq!(reader.read(epoch).unwrap().capture(), committed);
-    let (error, count, failed) = observation.recv_timeout(Duration::from_secs(15)).unwrap();
-    assert!(error.contains("Camera committed"));
+    let (result, count, failed) = observation.recv_timeout(Duration::from_secs(15)).unwrap();
+    result.unwrap();
     assert_eq!(count, Some(1.));
-    assert!(failed);
+    assert!(!failed);
     assert_eq!(
         producer.capture(),
         committed,
         "callback failure cannot fictitiously roll back published camera"
     );
     let outcome = wait_terminal(&mut terminal);
-    assert!(outcome.is_err());
-    assert!(!camera_producer::startup_ready(&None, &outcome.err()));
+    outcome.unwrap();
+    assert!(camera_producer::startup_ready(&None, &None));
     let _ = producer.retire();
 }
 #[test]
