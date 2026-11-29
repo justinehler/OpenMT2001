@@ -32,6 +32,12 @@ pub fn advance(
         return Err("truncated AI controller".into());
     }
     crate::ai_trace::player("step", player);
+    if let Some(tick) = crate::ai_trace::tick() {
+        eprintln!(
+            "AI-CLOCK t={tick} slot={} normal={} day={}",
+            player.bytes[0x1bc], controls.normal_tick, controls.day_tick
+        );
+    }
     if player.bytes[0x1400] != 0 || player.bytes[0x1403] != 0 {
         return Ok(());
     }
