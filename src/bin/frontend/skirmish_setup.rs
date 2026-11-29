@@ -807,13 +807,12 @@ impl SetupPanel {
                     0xffffffff,
                 )?;
             }
-            ui::text_entry(
+            ui::text_entry_style0(
                 &mut pages[2],
                 &mut shapes,
                 &self.fonts[2].tab,
                 &self.encoded(&state.name)?,
                 self.bounds("INFO1")?,
-                false,
                 state.name_focused,
             )?;
             for (i, name) in ["EASY", "MEDIUM", "HARD"].iter().enumerate() {
@@ -1663,7 +1662,14 @@ mod map_catalog_state_tests {
                 bounds: [20., 20., 200., 240.],
             });
         }
+        let input = panel
+            .regions
+            .iter_mut()
+            .find(|r| r.name == "NETWORK_HOST_INFO1")
+            .unwrap();
+        input.bounds = [20.75, 120.75, 200.75, 138.75];
         let mut state = state();
+        state.name = b"ref".to_vec();
         state.modifier.select(&panel.options, 3);
         let offline = panel.surfaces(&state, None, false, None).unwrap();
         panel.network_mode();
@@ -1675,6 +1681,12 @@ mod map_catalog_state_tests {
             assert_eq!(a.vertices, b.vertices);
             assert_eq!(a.alpha, b.alpha);
         }
+        // Font 3 is the Session Name input. 4a3483 leaves it at style 0:
+        // the fractional field clips its glyph top to 120.75 - 0.5,
+        // instead of the W-centered origin at 125 - 0.5.
+        let input_font = &network[network.len() - 4];
+        assert_eq!(input_font.vertices.len(), 18);
+        assert_eq!(&input_font.vertices[2][..2], &[26.5, 120.25]);
         let font = &network[network.len() - 8];
         for (name, id) in [
             ("LABEL1", 1880),
