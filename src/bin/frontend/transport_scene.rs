@@ -42,6 +42,7 @@ impl Policy {
     fn pose(
         &self,
         auxiliary: &[u8; 284],
+        model: &Model,
         view: [f32; 12],
         projection: &QueryProjection,
     ) -> Result<Option<[[f32; 3]; 4]>, String> {
@@ -50,18 +51,14 @@ impl Policy {
         }
         let definition: [u8; 116] = auxiliary[0x44..0xb8].try_into().unwrap();
         let matrix = submitted_matrix(auxiliary);
-        let visible = if is_crane_model(reference(auxiliary)) {
-            // The crane meshes lack mesh flag 8, so 4e0b50 skips its early
-            // depth gate for them (checked when the models are built).
-            if auxiliary[0xb8] & 1 == 0 {
-                return Ok(None);
-            }
-            self.distances
-                .visible_with_matrix(&definition, view, projection, matrix)?
-        } else {
-            self.distances
-                .pose_with_matrix(auxiliary, &definition, view, projection, matrix)?
-        };
+        let visible = self.distances.pose_with_matrix(
+            auxiliary,
+            &definition,
+            model.flags,
+            view,
+            projection,
+            matrix,
+        )?;
         Ok(visible.map(|_| matrix))
     }
 }
@@ -178,11 +175,6 @@ impl Resources {
             // those identities to4e0d00 as draw models.
             if !submitted_model(reference) {
                 continue;
-            }
-            if is_crane_model(reference) && mesh.flags & 8 != 0 {
-                return Err(format!(
-                    "crane model {reference:08x} uses the unsupported early distance gate"
-                ));
             }
             models.insert(
                 reference,
@@ -305,7 +297,7 @@ impl Layer {
                 .models
                 .get(&reference)
                 .ok_or_else(|| format!("transport model {reference:08x} absent from group 10"))?;
-            let Some(matrix) = policy.pose(auxiliary, view, &projection)? else {
+            let Some(matrix) = policy.pose(auxiliary, model, view, &projection)? else {
                 continue;
             };
             let transform = crate::people_scene::transform_from_matrix(matrix);
@@ -406,13 +398,43 @@ mod tests {
             }
         }
         auxiliary[0x44 + 112..0x44 + 116].copy_from_slice(&2_f32.to_le_bytes());
-        for axis in 0..3 {
+        for (axis, coordinate) in position.into_iter().enumerate() {
             let at = 0xbc + axis * 12 + axis * 4;
             auxiliary[at..at + 4].copy_from_slice(&1_f32.to_le_bytes());
             let at = 0xbc + 36 + axis * 4;
-            auxiliary[at..at + 4].copy_from_slice(&position[axis].to_le_bytes());
+            auxiliary[at..at + 4].copy_from_slice(&coordinate.to_le_bytes());
+            let at = 4 + axis * 4;
+            auxiliary[at..at + 4].copy_from_slice(&coordinate.to_le_bytes());
         }
         auxiliary
+    }
+
+    fn model(flags: u32) -> Model {
+        // One untextured triangle, parsed and prepared by the production loader.
+        let mut bytes = vec![0_u8; 164];
+        bytes[..2].copy_from_slice(&3_u16.to_le_bytes());
+        bytes[2..4].copy_from_slice(&1_u16.to_le_bytes());
+        bytes[4..6].copy_from_slice(&1_u16.to_le_bytes());
+        bytes[16..20].copy_from_slice(&flags.to_le_bytes());
+        for point in [[-1_f32, -1., 0.], [1., -1., 0.], [0., 1., 0.]] {
+            for coordinate in point {
+                bytes.extend(coordinate.to_le_bytes());
+            }
+        }
+        bytes.resize(bytes.len() + 3 * (8 + 12), 0);
+        let mut part = [0_u8; 20];
+        part[6..8].copy_from_slice(&3_u16.to_le_bytes());
+        part[16..20].copy_from_slice(&2_u32.to_le_bytes());
+        bytes.extend(part);
+        bytes.extend(3_u32.to_le_bytes());
+        for index in 0..3_u16 {
+            bytes.extend(index.to_le_bytes());
+        }
+        let mesh = openmt2001::mesh::CachedMesh::parse(&bytes).unwrap();
+        let model = Model::from_mesh(&mesh, &[], &[], Some(0)).unwrap();
+        assert_eq!(model.flags, flags);
+        assert_eq!(model.parts[0].vertices.len(), 3);
+        model
     }
 
     fn sample() -> openmt2001::flyby::CameraSample {
@@ -425,9 +447,50 @@ mod tests {
     }
 
     #[test]
+    fn transport_depth_gate_uses_mesh_flag_and_descriptor_position() {
+        let sample = sample();
+        let policy = Policy::new();
+        let view = camera::scene_view_with_up(sample.eye, sample.target, sample.up);
+        let projection = policy.projection(sample).unwrap().unwrap();
+        for flags in [0x1001, 0x1009] {
+            let model = model(flags);
+            // Geometry is visible at matrix Z=1000, but the descriptor's
+            // position is behind the eye or exactly at the early far cutoff.
+            for depth in [-10_f32, policy.distances.far_distance] {
+                let mut auxiliary = descriptor(0x6887e0, [0., 6000., 1000.]);
+                auxiliary[12..16].copy_from_slice(&depth.to_le_bytes());
+                assert_eq!(
+                    policy
+                        .pose(&auxiliary, &model, view, &projection)
+                        .unwrap()
+                        .is_some(),
+                    flags & 8 == 0,
+                    "mesh flags {flags:x}, descriptor depth {depth}"
+                );
+            }
+            // Reverse the disagreement: matrix origin behind the eye, local
+            // bounds in view, and descriptor position inside the depth gate.
+            let mut auxiliary = descriptor(0x6887e0, [0., 6000., -10.]);
+            auxiliary[12..16].copy_from_slice(&1000_f32.to_le_bytes());
+            for corner in 0..9 {
+                let at = 0x44 + corner * 12 + 8;
+                let z = f32::from_le_bytes(auxiliary[at..at + 4].try_into().unwrap());
+                auxiliary[at..at + 4].copy_from_slice(&(z + 1010.).to_le_bytes());
+            }
+            assert!(
+                policy
+                    .pose(&auxiliary, &model, view, &projection)
+                    .unwrap()
+                    .is_some()
+            );
+        }
+    }
+
+    #[test]
     fn transport_beyond_resident_distance_uses_constant_setup() {
         let sample = sample();
         let policy = Policy::new();
+        let model = model(0x1001);
         assert_eq!(
             [policy.distances.lod_distance, policy.distances.far_distance],
             [999_999.; 2]
@@ -449,6 +512,7 @@ mod tests {
                         .pose_with_matrix(
                             &auxiliary,
                             &auxiliary[0x44..0xb8].try_into().unwrap(),
+                            8,
                             view,
                             &projection,
                             [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.], [0., 6000., 1000.]],
@@ -456,7 +520,10 @@ mod tests {
                         .unwrap()
                         .is_none()
                 );
-                let matrix = policy.pose(&auxiliary, view, &projection).unwrap().unwrap();
+                let matrix = policy
+                    .pose(&auxiliary, &model, view, &projection)
+                    .unwrap()
+                    .unwrap();
                 assert_eq!(matrix[3], [0., 6000., 1000.]);
             }
         }
@@ -466,17 +533,18 @@ mod tests {
     fn transport_retains_visibility_enable_and_matrix_gates() {
         let sample = sample();
         let policy = Policy::new();
+        let model = model(0x1001);
         let view = camera::scene_view_with_up(sample.eye, sample.target, sample.up);
         let projection = policy.projection(sample).unwrap().unwrap();
         for position in [
             [0., 6000., -1000.],
             [0., 6000., 100.],
             [10000., 6000., 1000.],
-            [0., 6000., 999_999.],
+            [0., 6000., 1_000_010.],
         ] {
             assert!(
                 policy
-                    .pose(&descriptor(0x6887e0, position), view, &projection)
+                    .pose(&descriptor(0x6887e0, position), &model, view, &projection)
                     .unwrap()
                     .is_none()
             );
@@ -485,20 +553,20 @@ mod tests {
         auxiliary[0xb8] = 0;
         assert!(
             policy
-                .pose(&auxiliary, view, &projection)
+                .pose(&auxiliary, &model, view, &projection)
                 .unwrap()
                 .is_none()
         );
         auxiliary[0xb8] = 9;
         assert!(
             policy
-                .pose(&auxiliary, view, &projection)
+                .pose(&auxiliary, &model, view, &projection)
                 .unwrap_err()
                 .contains("producer matrix")
         );
         auxiliary[0xb8] = 1;
         auxiliary[0xbc..0xc0].copy_from_slice(&f32::NAN.to_le_bytes());
-        assert!(policy.pose(&auxiliary, view, &projection).is_err());
+        assert!(policy.pose(&auxiliary, &model, view, &projection).is_err());
     }
 
     #[test]
@@ -507,6 +575,7 @@ mod tests {
         // that origin is behind the eye while the crane itself is in view.
         let sample = sample();
         let policy = Policy::new();
+        let model = model(0x1001);
         let view = camera::scene_view_with_up(sample.eye, sample.target, sample.up);
         let projection = policy.projection(sample).unwrap().unwrap();
         let shifted = |reference| {
@@ -527,15 +596,17 @@ mod tests {
             transport::CRANE_ROPE,
         ] {
             assert!(submitted_model(reference));
-            let matrix = policy.pose(&shifted(reference), view, &projection).unwrap();
+            let matrix = policy
+                .pose(&shifted(reference), &model, view, &projection)
+                .unwrap();
             assert_eq!(matrix.unwrap()[3], [0., 6000., -10.]);
         }
-        // Aircraft keep the gate on their matrix translation.
+        // Aircraft with the same mesh flags also skip the early gate.
         assert!(
             policy
-                .pose(&shifted(0x6887e0), view, &projection)
+                .pose(&shifted(0x6887e0), &model, view, &projection)
                 .unwrap()
-                .is_none()
+                .is_some()
         );
         // Locators are never drawn.
         assert!(!submitted_model(transport::CRANE_HOOK_LOCATOR));
@@ -553,6 +624,9 @@ mod tests {
             openmt2001::archive::ArchiveIndex::parse(&directory, archive.len() as u64).unwrap();
         let catalogue =
             openmt2001::traffic::models::Models::from_original(&image, &index, &archive).unwrap();
+        for (reference, mesh) in catalogue.registered_meshes() {
+            assert_eq!(mesh.flags, 0x1001, "transport model {reference:08x}");
+        }
         let animated: Vec<_> = catalogue
             .registered_meshes()
             .filter(|(reference, _)| submitted_model(*reference))
