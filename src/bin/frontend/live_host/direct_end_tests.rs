@@ -364,3 +364,28 @@ fn direct_end_retires_nested_scheduled_and_catch_events_despite_later_lua_error(
         assert_eq!(hooks.commands.len(), 1);
     }
 }
+
+#[test]
+fn direct_end_unwinds_the_entered_rust_continuation_after_lua_returns() {
+    let mut vm = openmt2001::lua4::Runtime::new().unwrap();
+    vm.register_coerced("End", 707, "E").unwrap();
+    vm.retire_on_end(true);
+    let mut host = Host::new([0.; 3]);
+    let mut catalog = catalog(200001);
+    host.direct_end.bind(&catalog, 2, None, 0);
+    let mut rust_continued = false;
+    let invocation = vm.execute("finish", b"End(1,1); after=1", &mut |id, args| {
+        assert_eq!(id, 707);
+        host.observe_direct_end(args);
+        Ok(None)
+    });
+    let invocation = invocation.map(|()| {
+        rust_continued = true;
+    });
+    assert!(invocation.is_err());
+    assert!(!rust_continued);
+    assert_eq!(vm.number("after").unwrap(), Some(1.));
+    host.finish_direct_end(&mut catalog, Some(stats())).unwrap();
+    assert!(host.result_completed);
+    assert_eq!(catalog.levels[0].attempts(), 1);
+}

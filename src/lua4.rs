@@ -640,7 +640,11 @@ impl Runtime {
                 &mut number,
             )
         })?;
-        Ok(number)
+        if self.session_ended() {
+            Err("Game.End retired the current script invocation".into())
+        } else {
+            Ok(number)
+        }
     }
     /// Capture a weak function reference, as original004d5d00 does. The handle
     /// belongs to this VM and must be released after its scheduled event ends.
@@ -666,7 +670,11 @@ impl Runtime {
         }
         let (_, number, present) =
             self.reference_operation(14, None, reference, f64::from(argument), handler)?;
-        Ok(present.then_some(number))
+        if self.session_ended() {
+            Err("Game.End retired the current script invocation".into())
+        } else {
+            Ok(present.then_some(number))
+        }
     }
     pub fn release_reference(&mut self, reference: u32) -> Result<(), String> {
         self.reference_operation(15, None, reference, 0., &mut |_, _| {
@@ -754,7 +762,7 @@ impl Runtime {
         }
         let name = CString::new(name).map_err(|_| "Lua chunk/function name contains NUL")?;
         let mut bridge = Bridge { handler };
-        self.check(unsafe {
+        let result = self.check(unsafe {
             mt4_run(
                 self.raw.as_ptr(),
                 name.as_ptr(),
@@ -765,7 +773,15 @@ impl Runtime {
                 dispatch,
                 (&mut bridge as *mut Bridge<'_>).cast(),
             )
-        })
+        });
+        // Unwind the already-entered Rust calendar/command continuation too.
+        // The Session/Host recognizes retirement separately from script errors
+        // and settles the retained End before reporting a later failure.
+        if result.is_ok() && self.session_ended() {
+            Err("Game.End retired the current script invocation".into())
+        } else {
+            result
+        }
     }
 }
 impl Drop for Runtime {

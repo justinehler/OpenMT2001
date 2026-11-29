@@ -485,6 +485,9 @@ impl Session<'_> {
             )
         })();
         self.models = std::mem::take(geometry.registrar_mut());
+        if self.scripts.runtime.session_ended() {
+            return Ok(());
+        }
         let refreshed = self
             .population
             .refresh_city(&self.world.city, assets.board)
