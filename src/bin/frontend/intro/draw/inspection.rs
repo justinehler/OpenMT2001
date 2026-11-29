@@ -234,6 +234,11 @@ impl Intro {
             if let Some(menu) = &self.menu {
                 view.utility_report
                     .select(view.utility_category(&self.assets.selection.blocks));
+                view.utility_report.apply_property_status(
+                    view.live_status
+                        .as_ref()
+                        .map_or(&[], |status| status.auction_locked_categories.as_slice()),
+                );
                 let side_policy = view.toolbar_policy(menu, &self.assets.selection.blocks, true);
                 view.toolbar_input.update(
                     side_policy,
