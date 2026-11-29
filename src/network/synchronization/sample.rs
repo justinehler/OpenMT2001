@@ -26,6 +26,8 @@ impl Sample {
         Ok(())
     }
 }
+/// Component names follow the original warning labels. The two FPU labels
+/// are historical; `Sample` names its values by their actual CW bits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
     Round,
@@ -215,13 +217,13 @@ impl Samples {
         // (rounding), despite the historical dialog string names.
         compare(
             Field::Round,
-            u32::from(local.round),
-            u32::from(remote.round),
+            u32::from(local.precision),
+            u32::from(remote.precision),
         );
         compare(
             Field::Precision,
-            u32::from(local.precision),
-            u32::from(remote.precision),
+            u32::from(local.round),
+            u32::from(remote.round),
         );
         for (i, field) in [
             Field::People,

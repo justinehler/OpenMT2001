@@ -315,6 +315,44 @@ fn only_differing_available_components_produce_dialogs() {
     }
     assert!(samples.dialogs.next_request().is_none());
 }
+
+#[test]
+fn fpu_warnings_keep_the_original_labels_for_each_cw_word() {
+    // 0x4ed660 writes PC at native +30, RC at +32. 0x481520 labels the
+    // first word Round and the second Precision, despite their actual bits.
+    for (remote, field, id) in [
+        (
+            Sample {
+                precision: 2,
+                ..sample(200)
+            },
+            Field::Round,
+            0x5419a4,
+        ),
+        (
+            Sample {
+                round: 2,
+                ..sample(200)
+            },
+            Field::Precision,
+            0x541988,
+        ),
+    ] {
+        let mut samples = sample::Samples::default();
+        samples.retain(sample(200));
+        samples.compare(remote);
+        assert_eq!(samples.status.last_mismatches.len(), 1);
+        assert_eq!(samples.status.last_mismatches[0].field, field);
+        let dialog = samples.dialogs.next_request().unwrap().dialog.unwrap();
+        assert_eq!(dialog.body, id);
+        assert!(samples.dialogs.dismiss(crate::human_dialog::Reply {
+            callback: dialog.callback,
+            context: dialog.context,
+            button: 0,
+        }));
+        assert!(samples.dialogs.next_request().is_none());
+    }
+}
 #[test]
 fn codec_round_trip_and_bad_sender_rejected_against_adopted_connection() {
     let (owner, binding, connection) = owner();
