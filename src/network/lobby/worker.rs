@@ -678,11 +678,7 @@ fn run(
                             .map_err(|_| "Gameplay ingress queue is closed")?;
                     }
                     Message::ResumeRejected { ahead } if !host => {
-                        return Err(if ahead {
-                            "Cannot resume: survivor commit prefix is ahead of the successor (prefix merge required)."
-                        } else {
-                            "Cannot resume: missing commits exceed the successor's retained history."
-                        }.into());
+                        return Err(migration::rejected(ahead));
                     }
                     message @ (Message::Barrier { .. } | Message::StateSample(_)) => {
                         synchronization

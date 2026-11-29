@@ -245,7 +245,11 @@ impl State {
                     return Err(Error::Phase);
                 }
             }
-            Message::Resume { .. } | Message::Hello | Message::Probe | Message::Welcome { .. } => {
+            Message::Resume { .. }
+            | Message::ResumeTail { .. }
+            | Message::Hello
+            | Message::Probe
+            | Message::Welcome { .. } => {
                 return Err(Error::Tag);
             }
         }
@@ -535,6 +539,10 @@ pub enum Message {
         slot: u8,
         next_enqueued: u64,
         deadline: u32,
+    },
+    /// Standby handshake: request the old authority's commits from this order.
+    ResumeTail {
+        from: u64,
     },
     /// Catch-up is complete; requests now target this authority.
     Authority {

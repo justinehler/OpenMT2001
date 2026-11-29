@@ -408,6 +408,11 @@ pub struct Ingress {
 /// One item of the worker's ordered gameplay channel.
 #[derive(Debug)]
 pub enum Gameplay {
+    /// Validated standby tail, queued as a client before the promotion marker.
+    Adopted {
+        binding: SessionBinding,
+        commit: Commit,
+    },
     Authority {
         binding: SessionBinding,
         slot: u8,
@@ -1284,6 +1289,13 @@ impl Adapter {
         }
         while let Some(item) = worker.poll_gameplay() {
             let ingress = match item {
+                Gameplay::Adopted { binding, commit } => {
+                    if binding != self.binding || self.host {
+                        return Err(Error::World.to_string());
+                    }
+                    self.enqueue_received(&commit, queue, categories, tick)?;
+                    continue;
+                }
                 Gameplay::Authority { binding, slot } => {
                     if binding != self.binding {
                         return Err(Error::World.to_string());
