@@ -18,7 +18,10 @@ pub fn load_font(
         .ok_or("missing block report font3 pages")?;
     let tab = read_table(FONT_TABLE)?;
     openmt2001::font::Font::parse(&tab)?;
-    Ok((pages.iter().map(Surface::new).collect(), tab))
+    Ok((
+        pages.iter().map(Surface::from_cached_texture).collect(),
+        tab,
+    ))
 }
 
 pub struct Layout {

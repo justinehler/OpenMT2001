@@ -54,7 +54,7 @@ impl Navigation {
         if textures.textures.len() <= 117 {
             return Err("incomplete compass textures".into());
         }
-        let icons = [117, 116, 115].map(|i| Surface::new(&textures.textures[i]));
+        let icons = [117, 116, 115].map(|i| Surface::from_cached_texture(&textures.textures[i]));
         let entry = index
             .find("gamedata2/brand_new_panels/main_panel_v2.tm")
             .ok_or("missing main panel")?;
@@ -67,12 +67,12 @@ impl Navigation {
             .ok_or("missing main panel toggle")?
             .bounds;
         // Original41fae0 uses68af44(open) /68af48(closed); registered from68ae28.
-        let detail_icons =
-            [false, true].map(|open| Surface::new(&textures.textures[detail_icon(open)]));
+        let detail_icons = [false, true]
+            .map(|open| Surface::from_cached_texture(&textures.textures[detail_icon(open)]));
         Ok(Self {
             detail_bounds,
             detail_icons,
-            detail_background: Surface::new(&textures.textures[88]),
+            detail_background: Surface::from_cached_texture(&textures.textures[88]),
             bounds,
             camera: strategic_camera(image.f32_at(0x52508c)?),
             surfaces,
@@ -156,7 +156,7 @@ fn capture_native_nav_control_textures() {
         .into_iter()
         .enumerate()
     {
-        let mut surface = Surface::new(&set.textures[id]);
+        let mut surface = Surface::from_cached_texture(&set.textures[id]);
         let x = (cell % 4) as f32 * 160.;
         let y = (cell / 4) as f32 * 160.;
         surface.quad(

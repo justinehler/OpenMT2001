@@ -255,16 +255,25 @@ impl Assets {
             .map_err(|e| e.to_string())?
             .textures
             .iter()
-            .map(Surface::new)
+            .map(Surface::from_cached_texture)
             .collect();
         let font = TextureSet::parse(payload("gamedata2/font640/textures.gtd")?)
             .map_err(|e| e.to_string())?;
         // Constructor440b70 selects font1(title), font3(body), and font0
         // for the three Build Quality labels (widget IDs33/35/37).
         let fonts = [
-            font.textures[2..4].iter().map(Surface::new).collect(),
-            font.textures[6..8].iter().map(Surface::new).collect(),
-            font.textures[0..2].iter().map(Surface::new).collect(),
+            font.textures[2..4]
+                .iter()
+                .map(Surface::from_cached_texture)
+                .collect(),
+            font.textures[6..8]
+                .iter()
+                .map(Surface::from_cached_texture)
+                .collect(),
+            font.textures[0..2]
+                .iter()
+                .map(Surface::from_cached_texture)
+                .collect(),
         ];
         let tabs = [
             "tahoma12bldnoantip.tab",
@@ -3457,7 +3466,8 @@ mod mesh_facing_tests {
             let textures =
                 TextureSet::parse(payload(mesh.texture_names[part.texture as usize])).unwrap();
             if part_id < 9 {
-                let mut expected = Surface::new(&textures.textures[0]);
+                // #712: this material comes from the archive cache-hit path.
+                let mut expected = Surface::from_cached_texture(&textures.textures[0]);
                 for id in ids {
                     expected.vertices.push([
                         pos[id][0],

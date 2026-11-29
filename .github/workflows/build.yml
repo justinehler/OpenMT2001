@@ -27,6 +27,8 @@ jobs:
         run: rustup toolchain install $RUST_VERSION --profile minimal --component rustfmt
       - name: Check formatting
         run: cargo +$RUST_VERSION fmt --all -- --check
+      - name: Test multiplayer soak harness
+        run: python3 -m unittest discover -s tools
 
   clippy:
     runs-on: ubuntu-24.04

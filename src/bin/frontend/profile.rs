@@ -222,7 +222,7 @@ impl Profile {
         for part in mesh.parts.iter().take(4).chain(mesh.parts.get(6)) {
             let tex = TextureSet::parse(payload(mesh.texture_names[part.texture as usize])?)
                 .map_err(|e| e.to_string())?;
-            let mut s = Surface::new(&tex.textures[0]);
+            let mut s = Surface::from_cached_texture(&tex.textures[0]);
             for i in part.vertex_indices() {
                 s.vertices
                     .push([pos[i][0], -pos[i][1], 0.5, 1., 1., 1., uv[i][0], uv[i][1]]);
@@ -235,7 +235,7 @@ impl Profile {
         let mut slider_textures = vec![Surface::solid(); 109];
         for first in [105, 93] {
             for state in 0..4 {
-                slider_textures[first + state] = Surface::new(
+                slider_textures[first + state] = Surface::from_cached_texture(
                     generic
                         .textures
                         .get(first + state)
@@ -244,7 +244,7 @@ impl Profile {
             }
         }
         for (part, texture) in [(7, 287), (8, 273), (9, 274)] {
-            let mut s = Surface::new(&generic.textures[texture]);
+            let mut s = Surface::from_cached_texture(&generic.textures[texture]);
             let [l, t, r, b] = regions[part].bounds;
             s.quad(
                 [[l, t], [l, b], [r, b], [r, t]],
@@ -261,7 +261,7 @@ impl Profile {
         let pos = mesh.positions(0)?;
         let uv = mesh.uvs();
         let tex = TextureSet::parse(payload(mesh.texture_names[0])?).map_err(|e| e.to_string())?;
-        let mut border = Surface::new(&tex.textures[0]);
+        let mut border = Surface::from_cached_texture(&tex.textures[0]);
         for i in mesh.parts[0].vertex_indices() {
             border
                 .vertices
@@ -272,7 +272,7 @@ impl Profile {
             .map_err(|e| e.to_string())?
             .textures[2..4]
             .iter()
-            .map(Surface::new)
+            .map(Surface::from_cached_texture)
             .collect();
         let tab = fs::read(installer.join("Standard/fonts/tahoma12bldnoantip.tab"))
             .map_err(|e| e.to_string())?;
@@ -282,7 +282,7 @@ impl Profile {
             .map_err(|e| e.to_string())?
             .textures[6..8]
             .iter()
-            .map(Surface::new)
+            .map(Surface::from_cached_texture)
             .collect();
         let mut list_bounds = regions[5].bounds;
         // 42e000 insets the text viewport vertically by one on each edge;
@@ -597,13 +597,18 @@ impl Profile {
                     && let Some(i) = self.chosen
                 {
                     self.store.delete_chosen(i)?;
-                    self.chosen = None;
+                    // 498cc5..498cdd clears the list and selection before
+                    // scanning; 4988c5..498966 reselects a surviving identity.
+                    self.chosen = self.store.current;
                     self.first = self.first.min(
                         self.store
                             .names
                             .len()
                             .saturating_sub(self.assets.list_layout.visible_rows()),
                     );
+                    if let Some(current) = self.chosen {
+                        self.reveal(4 + current);
+                    }
                 }
                 return Ok(());
             }
@@ -673,14 +678,15 @@ impl Profile {
                         self.open_notice(Notice::Delete);
                     }
                 }
-                2 => {
+                // 498f52 (OK) and 498f81 (Back) both read the list's
+                // highlighted row and join activate_profile at 498fae.
+                2 | 3 => {
                     if self.chosen.is_some() {
                         self.store.current = self.chosen;
                         self.store.save()?;
                         self.visible = false;
                     }
                 }
-                3 => self.visible = false,
                 i => {
                     if i - 4 < self.store.names.len() {
                         self.chosen = Some(i - 4);
@@ -956,7 +962,7 @@ mod tests {
     struct Scratch(PathBuf);
     impl Scratch {
         fn new() -> Self {
-            let root = std::env::temp_dir().join(format!(
+            let root = openmt2001::fixtures::scratch("PROFILE_SELECTION_TESTS").join(format!(
                 "omt-first-registration-{}-{}",
                 std::process::id(),
                 std::time::SystemTime::now()
@@ -964,7 +970,7 @@ mod tests {
                     .unwrap()
                     .as_nanos()
             ));
-            fs::create_dir(&root).unwrap();
+            fs::create_dir_all(&root).unwrap();
             Self(root)
         }
         fn load(&self) -> Profile {
@@ -1016,6 +1022,83 @@ mod tests {
         relaunched.store.current = None;
         relaunched.store.save().unwrap();
         assert!(!scratch.load().visible);
+    }
+
+    #[test]
+    fn selection_ok_and_back_commit_the_highlighted_identity() {
+        for action in [2, 3] {
+            let scratch = Scratch::new();
+            let store = Profiles {
+                names: vec!["Alice".into(), "Bob".into()],
+                current: Some(0),
+                path: scratch.0.join("profiles.txt"),
+            };
+            store.save().unwrap();
+            let mut profile = scratch.load();
+            profile.open_selection();
+            profile.activate(5); // Highlight Bob; Alice is still active.
+            assert_eq!(profile.store.current_code_page().unwrap(), b"Alice");
+            profile.activate(action);
+            assert!(!profile.visible);
+            assert!(profile.error.is_none());
+            assert_eq!(profile.store.current_code_page().unwrap(), b"Bob");
+            assert_eq!(scratch.load().store.current, Some(1));
+        }
+    }
+
+    #[test]
+    fn selection_back_without_a_highlight_preserves_active_profile_and_panel() {
+        let scratch = Scratch::new();
+        let mut profile = Profile::from_store(
+            synthetic_assets(),
+            Profiles {
+                names: vec!["Alice".into()],
+                current: Some(0),
+                path: scratch.0.join("profiles.txt"),
+            },
+        );
+        profile.store.save().unwrap();
+        profile.open_selection();
+        profile.chosen = None;
+        // 498f8c..498f8f returns before disabling the panel or activating.
+        profile.activate(3);
+        assert!(profile.visible);
+        assert_eq!(profile.store.current, Some(0));
+        assert_eq!(scratch.load().store.current, Some(0));
+    }
+
+    #[test]
+    fn selection_back_after_deletion_uses_the_rescanned_active_row_or_no_selection() {
+        for deleted in 0..3 {
+            let scratch = Scratch::new();
+            let mut profile = Profile::from_store(
+                synthetic_assets(),
+                Profiles {
+                    names: vec!["Alice".into(), "Bob".into(), "Carol".into()],
+                    current: Some(2),
+                    path: scratch.0.join("profiles.txt"),
+                },
+            );
+            profile.open_selection();
+            profile.activate(4 + deleted);
+            profile.activate(1);
+            profile.activate(0); // Confirm deletion through the real reply path.
+            // The scan reselects surviving Carol at her new index.
+            let active = profile.store.current;
+            assert_eq!(active, (deleted != 2).then_some(1));
+            assert_eq!(profile.chosen, active);
+            profile.activate(3);
+            assert_eq!(profile.visible, active.is_none());
+            assert_eq!(profile.store.current, active);
+            profile.open_selection();
+            profile.activate(4); // Highlight the first surviving row.
+            let expected = profile.store.names[0].clone();
+            profile.activate(3);
+            assert!(!profile.visible);
+            assert_eq!(profile.store.current, Some(0));
+            assert_eq!(scratch.load().store.names[0], expected);
+            assert_eq!(scratch.load().store.current, Some(0));
+        }
     }
 
     #[test]
@@ -1356,7 +1439,7 @@ mod tests {
         assert!(profile.ui_event1(keys.sample()));
         assert_eq!(profile.store.names, ["Alice"]);
         assert_eq!(profile.store.current, Some(0));
-        assert_eq!(profile.chosen, None);
+        assert_eq!(profile.chosen, Some(0));
         assert_eq!(Profiles::load(root.clone()).unwrap().names, ["Alice"]);
         profile.chosen = Some(0);
         profile.activate(1);

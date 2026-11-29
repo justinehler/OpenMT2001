@@ -271,7 +271,7 @@ impl RosterPanel {
                     .get(id * 2..id * 2 + 2)
                     .ok_or("missing roster font pages")?
                     .iter()
-                    .map(Surface::new)
+                    .map(Surface::from_cached_texture)
                     .collect(),
                 tab: fs::read(installer.join("Standard/fonts").join(name))
                     .map_err(|e| e.to_string())?,
@@ -281,7 +281,7 @@ impl RosterPanel {
             .map_err(|e| e.to_string())?
             .textures
             .iter()
-            .map(Surface::new)
+            .map(Surface::from_cached_texture)
             .collect();
         let pe = PeImage::parse(executable)?;
         let mut characters = vec![];
