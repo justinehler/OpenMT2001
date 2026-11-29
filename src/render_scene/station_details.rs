@@ -1,15 +1,36 @@
-//! Fixed station details in the original 0068a978 list: the chimney-bearing
-//! factories beside the stations and the station "frills" (the Reading
-//! Railroad forecourt parasols and the B&O rail bridge girders).
+//! Fixed city details in the original 0068a978 list: airport tower, factories,
+//! lighthouse, grass walls and station frills.
 use super::OwnedDraw;
 use crate::street_furniture::Pose;
 
-// 4c0b0d, 4c0b30 and 4c0be2 register these models in 00687a68.
+// 4c0a38..4c0c6e registers these models in 00687a68, in this order.
 // 450014..45006a copies them into 0068a978 with the default auxiliary:
 // zero translation/rotation, unit scale (4df9c0). Positions are baked in.
+// All have one frame and TM flags 0x1001, like the chimney factories.
 // Materials come from the City Surround group (4c0240), retaining the TM's
 // texture slots and 4ea510 atlas UVs in the ordinary state-1 pass (4f22d0).
-const FACTORIES: [(&str, u32); 3] = [
+const MODELS: [(&str, u32); 17] = [
+    ("gamedata2/New_building stuff/airport_tower.tm", 0x54baf8),
+    (
+        "gamedata2/New_building stuff/train_stations/shortline_fact1.tm",
+        0x54bab8,
+    ),
+    (
+        "gamedata2/New_building stuff/train_stations/shortline_fact2.tm",
+        0x54ba78,
+    ),
+    (
+        "gamedata2/New_building stuff/train_stations/shortline_fact3.tm",
+        0x54ba38,
+    ),
+    (
+        "gamedata2/New_building stuff/train_stations/shortline_fact4.tm",
+        0x54b9f8,
+    ),
+    (
+        "gamedata2/New_building stuff/train_stations/shortline_fact5.tm",
+        0x54b9b8,
+    ),
     (
         "gamedata2/New_building stuff/train_stations/shortline_fact6.tm",
         0x54b978,
@@ -19,14 +40,30 @@ const FACTORIES: [(&str, u32); 3] = [
         0x54b93c,
     ),
     (
+        "gamedata2/New_building stuff/train_stations/bando_fact2.tm",
+        0x54b900,
+    ),
+    (
+        "gamedata2/New_building stuff/train_stations/bando_fact3.tm",
+        0x54b8c4,
+    ),
+    (
+        "gamedata2/New_building stuff/train_stations/bando_fact4.tm",
+        0x54b888,
+    ),
+    (
+        "gamedata2/New_building stuff/train_stations/pensyl_fact1.tm",
+        0x54b84c,
+    ),
+    (
         "gamedata2/New_building stuff/train_stations/pensyl_fact2.tm",
         0x54b810,
     ),
-];
-
-// 4c0c4b and 4c0c6e register the frills in the same 00687a68 list, so they
-// share the factories' placement, materials and detail gate.
-const FRILLS: [(&str, u32); 2] = [
+    ("gamedata2/New_building stuff/light_house.tm", 0x54b7e4),
+    (
+        "gamedata2/New_building stuff/townhall_hospital/split_grass_walls.tm",
+        0x54b7a0,
+    ),
     (
         "gamedata2/New_building stuff/train_stations/split_band0_frills.tm",
         0x54b75c,
@@ -38,7 +75,7 @@ const FRILLS: [(&str, u32); 2] = [
 ];
 
 fn models() -> impl Iterator<Item = (&'static str, u32)> {
-    FACTORIES.into_iter().chain(FRILLS)
+    MODELS.into_iter()
 }
 
 pub(super) fn paths() -> impl Iterator<Item = &'static str> {
@@ -80,38 +117,52 @@ mod tests {
     #[test]
     fn synthetic_registration_preserves_baked_positions_and_detail_gate() {
         let registered: Vec<_> = paths().collect();
-        assert_eq!(registered.len(), 5);
+        assert_eq!(registered.len(), 17);
         for name in [
-            "shortline_fact6.tm",
-            "bando_fact1.tm",
-            "pensyl_fact2.tm",
-            "split_band0_frills.tm",
-            "reading_frills.tm",
+            "airport_tower.tm",
+            "train_stations/shortline_fact1.tm",
+            "train_stations/shortline_fact2.tm",
+            "train_stations/shortline_fact3.tm",
+            "train_stations/shortline_fact4.tm",
+            "train_stations/shortline_fact5.tm",
+            "train_stations/shortline_fact6.tm",
+            "train_stations/bando_fact1.tm",
+            "train_stations/bando_fact2.tm",
+            "train_stations/bando_fact3.tm",
+            "train_stations/bando_fact4.tm",
+            "train_stations/pensyl_fact1.tm",
+            "train_stations/pensyl_fact2.tm",
+            "light_house.tm",
+            "townhall_hospital/split_grass_walls.tm",
+            "train_stations/split_band0_frills.tm",
+            "train_stations/reading_frills.tm",
         ] {
-            let path = format!("gamedata2/New_building stuff/train_stations/{name}");
+            let path = format!("gamedata2/New_building stuff/{name}");
             assert!(registered.contains(&path.as_str()));
             let transform = pose(&path).unwrap().transform();
             // The mesh already contains city coordinates; only native Z flips.
             assert_eq!(transform.position([-120., 42., 365.]), [-120., 42., -365.]);
         }
-        assert!(pose("gamedata2/New_building stuff/train_stations/bando_fact2.tm").is_none());
-        let mut draws = [OwnedDraw::texture_page(
-            SurfaceMode::StaticOpaque,
-            1,
-            1,
-            vec![255; 4].into(),
-        )];
-        draws[0].vertices = vec![[1.; 8]; 6];
+        assert!(pose("gamedata2/New_building stuff/unregistered.tm").is_none());
+        let mut draws: Vec<_> = registered
+            .iter()
+            .map(|_| {
+                let mut draw =
+                    OwnedDraw::texture_page(SurfaceMode::StaticOpaque, 1, 1, vec![255; 4].into());
+                draw.vertices = vec![[1.; 8]; 6];
+                draw
+            })
+            .collect();
+        let indices: Vec<_> = (0..draws.len()).collect();
         for detail in [0, 1, 0, 2, 0] {
-            assert_eq!(set_detail(&mut draws, &[0], detail).unwrap(), [0]);
-            assert_eq!(
-                draws[0].active_vertices,
-                Some(if detail == 0 { 0 } else { 6 })
-            );
-            assert!(set_detail(&mut draws, &[0], detail).unwrap().is_empty());
-            assert_eq!(draws[0].vertices, vec![[1.; 8]; 6]);
+            assert_eq!(set_detail(&mut draws, &indices, detail).unwrap(), indices);
+            for draw in &draws {
+                assert_eq!(draw.active_vertices, Some(if detail == 0 { 0 } else { 6 }));
+                assert_eq!(draw.vertices, vec![[1.; 8]; 6]);
+            }
+            assert!(set_detail(&mut draws, &indices, detail).unwrap().is_empty());
         }
-        assert!(set_detail(&mut draws, &[1], 1).is_err());
+        assert!(set_detail(&mut draws, &[indices.len()], 1).is_err());
     }
 
     #[test]
@@ -167,7 +218,12 @@ mod tests {
             );
             let model = mesh(path);
             let positions = model.positions(0).unwrap();
-            if FACTORIES.iter().any(|&(factory, _)| factory == path) {
+            assert_eq!(model.frames, 1, "{path}");
+            assert_eq!(model.flags, 0x1001, "{path}");
+            if ["/shortline_fact6.tm", "/bando_fact1.tm", "/pensyl_fact2.tm"]
+                .iter()
+                .any(|suffix| path.ends_with(suffix))
+            {
                 let top = positions
                     .iter()
                     .map(|v| v[1])
@@ -197,7 +253,9 @@ mod tests {
                 let (locator, position) = matched[0];
                 assert!((position[1] + 2. - top).abs() < 0.75, "{path}");
                 assert!(matched_locators.insert(locator));
-            } else {
+            } else if path.ends_with("/split_band0_frills.tm")
+                || path.ends_with("/reading_frills.tm")
+            {
                 // The frills carry baked city positions inside their station's
                 // own footprint: the B&O platforms and the Reading forecourt.
                 let station = if path.ends_with("/split_band0_frills.tm") {
@@ -235,7 +293,7 @@ mod tests {
                                 .as_ref()
                                 .is_some_and(|key| key.eq_ignore_ascii_case(name))
                         })
-                        .unwrap_or_else(|| panic!("missing original factory material {name}"))
+                        .unwrap_or_else(|| panic!("missing original city detail material {name}"))
                 })
                 .collect();
             let rectangles: Vec<_> = registrations.iter().map(|&i| regions[i].uv).collect();
@@ -298,7 +356,9 @@ mod tests {
                             .map(|v| [v[0], v[1], v[2], v[6], v[7]].map(f32::to_bits))
                             .eq(vertices.iter().copied())
                     })
-                    .expect("factory material must retain every original indexed vertex and UV");
+                    .expect(
+                        "city detail material must retain every original indexed vertex and UV",
+                    );
                 let page = &pages[*page];
                 assert_eq!((draw.width, draw.height), (page.side, page.side));
                 assert_eq!(draw.rgba.as_ref(), page.rgba);

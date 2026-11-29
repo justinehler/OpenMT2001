@@ -237,16 +237,16 @@ pub fn scenery_textures<'a>(
     startup_textures(image, index, archive, display_width, &[1, 6, 12])
 }
 
-/// Original static building details also use the group-11 industrial TM
-/// registrations. Retain those materials without changing the main scenery
-/// collection used by other scene layers.
+/// Static city details reuse group-11 industrial textures and group-9 world
+/// city textures: the lighthouse shares generic_ban2.tt with the crane base
+/// registered at 4bdb1b. Retain the original groups and atlas layout.
 pub fn static_detail_textures<'a>(
     image: &PeImage<'_>,
     index: &ArchiveIndex,
     archive: &'a [u8],
     display_width: u32,
 ) -> Result<Vec<SceneryTexture<'a>>, String> {
-    startup_textures(image, index, archive, display_width, &[1, 6, 11, 12])
+    startup_textures(image, index, archive, display_width, &[1, 6, 9, 11, 12])
 }
 
 /// Original complete resident texture group3, plus the panel cache prefix.
