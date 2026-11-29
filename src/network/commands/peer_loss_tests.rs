@@ -229,6 +229,68 @@ fn departed_client_request_then_status_and_removal_apply_identically_on_host_and
     assert_eq!(left.roster.manager.bytes, right.roster.manager.bytes);
 }
 
+/// A startup loss keeps the admitted compact slots and reaches the exact
+/// play-time status/removal path once the host and survivor bind their cities.
+#[test]
+fn startup_departure_removes_the_player_on_host_and_survivor_without_ai_takeover() {
+    let bytes = image_bytes();
+    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let board = crate::board::Board::from_v14(&image).unwrap();
+    let mut left = three_humans(&image, &board);
+    let mut right = three_humans(&image, &board);
+    let (host, mut clients, departed) = crate::network::lobby::worker::tests::startup_departure(2);
+    let (remaining, remaining_peer) = clients.pop().unwrap();
+    let hb = host.bind_world(1).unwrap();
+    let rb = remaining.bind_world(3).unwrap();
+    let owners = vec![Some(0), Some(remaining_peer), Some(departed)];
+    let mut authority = Adapter::new(hb, true, 0, owners.clone()).unwrap();
+    let mut replica = Adapter::new(rb, false, remaining_peer, owners).unwrap();
+    let expected = vec![
+        ("status 2 3".to_string(), TICK + 25),
+        ("removal 2".to_string(), TICK + 25),
+    ];
+    let limit = Instant::now() + WAIT;
+    while queued(&left) != expected || queued(&right) != expected {
+        pump(&mut authority, &host, &mut left);
+        pump(&mut replica, &remaining, &mut right);
+        assert!(queued(&left).len() <= 2 && queued(&right).len() <= 2);
+        assert!(
+            Instant::now() < limit,
+            "{:?} {:?}",
+            queued(&left),
+            queued(&right)
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    for session in [&mut left, &mut right] {
+        while session.world.clock.timing[0] < TICK + 25 {
+            session.tick(&image, &board);
+        }
+        assert!(session.queue.snapshot().unwrap().is_empty());
+        let removed = &session.roster.manager.players[2].bytes;
+        assert_eq!(removed[0x10], 0, "departed player stays inactive");
+        assert_eq!(player_manager::word(removed, 0x154), 2);
+        assert_eq!(session.roster.manager.players[0].bytes[0x10], 1);
+        assert_eq!(session.roster.manager.players[1].bytes[0x10], 1);
+    }
+    assert_eq!(left.roster.manager.bytes, right.roster.manager.bytes);
+    assert_eq!(
+        left.roster
+            .manager
+            .players
+            .iter()
+            .map(|p| &p.bytes)
+            .collect::<Vec<_>>(),
+        right
+            .roster
+            .manager
+            .players
+            .iter()
+            .map(|p| &p.bytes)
+            .collect::<Vec<_>>()
+    );
+}
+
 /// An already eliminated player whose connection ends gets no second status.
 #[test]
 fn loss_of_an_inactive_player_schedules_nothing() {

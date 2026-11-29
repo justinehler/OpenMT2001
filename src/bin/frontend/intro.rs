@@ -1192,6 +1192,7 @@ enum FreshRequest {
         category: usize,
         reply: mpsc::Sender<crate::build_panel::PlacementReply>,
     },
+    ClearBuildPreview,
     Build {
         form: crate::build_panel::Request,
         submit: bool,

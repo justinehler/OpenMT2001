@@ -883,7 +883,8 @@ impl<'data> Session<'data> {
                 })
             })
             .collect();
-        let context = self.world.script_context(
+        let script_random = std::cell::RefCell::new(&mut self.script_random_state);
+        let mut context = self.world.script_context(
             assets.image,
             &self.resident_models,
             level_startup::HostContext {
@@ -896,6 +897,7 @@ impl<'data> Session<'data> {
                 building_base: 0x591318,
             },
         )?;
+        context.script_random = Some(&script_random);
         let mut geometry =
             BuildingGeometry::new(assets.board, assets.file, std::mem::take(&mut self.models));
         let result = (|| {
@@ -908,7 +910,10 @@ impl<'data> Session<'data> {
                 let name = std::str::from_utf8(&raw[..length]).map_err(|e| e.to_string())?;
                 self.scripts.trigger_event(
                     (name, delay, argument),
-                    &mut self.world.script_state(&players),
+                    &mut self
+                        .world
+                        .script_state(&players)
+                        .with_current_player(self.roster.status.current_player),
                     &context,
                     &mut geometry,
                     &mut self.hooks,
@@ -1201,6 +1206,7 @@ impl<'data> Session<'data> {
         // with the owned building arena before 447bf0's reset pass.
         //447bf0 calls445d10 on category-list heads before4456b0. Tree
         // identities must be retired before their owning tails are zeroed.
+        self.clear_build_preview(assets.image)?;
         let tree_state = self.models.tree_state.clone();
         if tree_state.is_some() {
             let mut visited = [false; 600];

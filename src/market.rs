@@ -42,7 +42,7 @@ impl Cache {
         // Both native getters clear this before calling0047faa0. Failed
         // validation preserves mutations already made and does not retry.
         self.dirty = false;
-        if inputs.businesses.len() != 600 || inputs.buildings.len() != 600 {
+        if inputs.businesses.len() != 600 || !(600..=601).contains(&inputs.buildings.len()) {
             return Err("market refresh requires complete business/building pools".into());
         }
         self.prices.fill(0.);
@@ -89,7 +89,7 @@ impl Cache {
         }
         self.rent = 0.;
         let mut capacity = 0_i32;
-        for building in inputs.buildings {
+        for building in inputs.buildings.iter().take(600) {
             if building[0x3f] == 0 {
                 continue;
             }
