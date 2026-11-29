@@ -594,16 +594,15 @@ fn page_height(height: f32, up: bool) -> f32 {
 }
 
 pub(crate) fn internal_pointer(position: [f64; 2], size: [u32; 2]) -> Option<[i32; 2]> {
-    let [width, height] = crate::frame_target::LOGICAL_SIZE.map(f64::from);
-    let scale = (f64::from(size[0]) / width).min(f64::from(size[1]) / height);
+    let scale = (f64::from(size[0]) / 1280.).min(f64::from(size[1]) / 960.);
     if scale <= 0. {
         return None;
     }
     let point = [
-        (position[0] - (f64::from(size[0]) - width * scale) / 2.) / scale,
-        (position[1] - (f64::from(size[1]) - height * scale) / 2.) / scale,
+        (position[0] - (f64::from(size[0]) - 1280. * scale) / 2.) / scale,
+        (position[1] - (f64::from(size[1]) - 960. * scale) / 2.) / scale,
     ];
-    if point[0] >= 0. && point[0] < width && point[1] >= 0. && point[1] < height {
+    if point[0] >= 0. && point[0] < 1280. && point[1] >= 0. && point[1] < 960. {
         Some(point.map(|v| v.round() as i32))
     } else {
         None
