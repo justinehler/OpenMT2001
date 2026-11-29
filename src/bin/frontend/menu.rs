@@ -1301,7 +1301,8 @@ impl Menu {
     }
     /// A key press on a frontend screen (UI mode 4). Only a focused text
     /// field reads keys; Tab, the arrows, Escape and every other key do
-    /// nothing, and Return or Space never press a button.
+    /// nothing, and Return or Space never press a button. Repeats edit text
+    /// only, without committing the field.
     pub fn key(&mut self, key: &Key, control: bool, repeat: bool) {
         match field_key_event(key, control, repeat, self.is_editing()) {
             Some(FieldKey::Erase) => self.erase(),
@@ -2176,7 +2177,7 @@ mod frontend_key_tests {
     fn repeated_field_keys_type_and_erase_with_existing_limits() {
         use crate::ui::text_field::{FieldFont, Rule};
         // One synthetic glyph advances seven pixels; every input maps to it.
-        let mut tab = vec![0; 48];
+        let mut tab = [0; 48];
         tab[..4].copy_from_slice(&1u32.to_le_bytes());
         tab[36..40].copy_from_slice(&8i32.to_le_bytes());
         tab[40..44].copy_from_slice(&11i32.to_le_bytes());
