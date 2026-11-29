@@ -234,6 +234,10 @@ impl Intro {
                     view.toolbar_bounds,
                     view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
                 );
+                if view.toolbar_input.take_click_cue() {
+                    view.gameplay_sound_player
+                        .apply(crate::gameplay_sound::Operation::UiLightClick)?;
+                }
                 let visible_policy =
                     view.toolbar_policy(menu, &self.assets.selection.blocks, false);
                 view.toolbar_regions = std::array::from_fn(|i| {
