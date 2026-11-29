@@ -37,7 +37,7 @@ pub struct Focus {
     primary: Option<Primary>,
     child: Option<Child>,
     text: Option<u32>,
-    world: Option<(crate::selection::Hit, Vec<u8>)>,
+    world: Option<(crate::tooltip::world::Target, Vec<u8>)>,
     world_clock: Option<u64>,
 }
 impl Focus {
@@ -84,12 +84,12 @@ impl Focus {
         }
         self.refresh();
     }
-    /// 4c2ba0 -> 43e2c0: block descriptor plus optional related building.
+    /// 4c2ba0 -> 43e2c0: world descriptor plus optional related building.
     /// The same primary identity retains dwell while the pointer moves within
     /// it; only the alternate (strategic) business producer starts at30.
     pub(crate) fn show_world(
         &mut self,
-        target: Option<(crate::selection::Hit, Vec<u8>)>,
+        target: Option<(crate::tooltip::world::Target, Vec<u8>)>,
         alternate: bool,
     ) {
         if self.world.as_ref().map(|(hit, _)| hit) == target.as_ref().map(|(hit, _)| hit) {
@@ -112,7 +112,7 @@ impl Focus {
             .then(|| self.world.as_ref().map(|(_, text)| text.as_slice()))
             .flatten()
     }
-    pub(crate) fn world_target(&self) -> Option<crate::selection::Hit> {
+    pub(crate) fn world_target(&self) -> Option<crate::tooltip::world::Target> {
         self.world.as_ref().map(|(hit, _)| *hit)
     }
     /// Saved cities without a process UI graph still publish actual interface
@@ -288,6 +288,22 @@ mod panel_tests {
     use super::{ChildKey, Focus};
 
     #[test]
+    fn descriptor_instance_changes_restart_world_dwell() {
+        use crate::tooltip::world::Target;
+        let mut focus = Focus::default();
+        for (kind, id) in [(5, 0), (5, 1), (6, 1), (3, 1)] {
+            let target = Target::Descriptor { kind, id };
+            focus.show_world(Some((target, b"caption".to_vec())), false);
+            assert_eq!(focus.world_target(), Some(target));
+            assert_eq!(focus.world_caption(), None);
+            for _ in 0..26 {
+                focus.advance();
+            }
+            assert_eq!(focus.world_caption(), Some(b"caption".as_slice()));
+        }
+    }
+
+    #[test]
     fn saved_city_world_dwell_counts_interface_updates_between_renders() {
         let mut focus = Focus::default();
         let target = || {
@@ -295,7 +311,8 @@ mod panel_tests {
                 crate::selection::Hit {
                     category: 0,
                     building: None,
-                },
+                }
+                .into(),
                 b"PARK PLACE".to_vec(),
             ))
         };
@@ -326,7 +343,7 @@ mod panel_tests {
             category: 0,
             building: Some(0),
         };
-        let target = || Some((hit, b"ref: Bakery".to_vec()));
+        let target = || Some((hit.into(), b"ref: Bakery".to_vec()));
         focus.show_world(target(), false);
         for _ in 0..25 {
             focus.show_world(target(), false);
@@ -348,7 +365,8 @@ mod panel_tests {
                 crate::selection::Hit {
                     building: None,
                     ..hit
-                },
+                }
+                .into(),
                 b"PARK PLACE".to_vec(),
             )),
             false,

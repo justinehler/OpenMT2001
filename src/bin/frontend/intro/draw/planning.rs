@@ -36,6 +36,11 @@ impl Intro {
                                             .as_ref()
                                             .map_or(999, |status| status.tutorial_build_use),
                                     );
+                                    if let Some(sender) = view._fresh_session.clone() {
+                                        planning.release_preview = Some(Box::new(move || {
+                                            let _ = sender.send(FreshRequest::ClearBuildPreview);
+                                        }));
+                                    }
                                     view.planning = Some(planning);
                                 }
                             }

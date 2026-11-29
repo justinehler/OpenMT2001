@@ -118,6 +118,35 @@ pub struct Request<'a> {
     pub animated: bool,
 }
 
+/// Static descriptor geometry retained before city meshes are material-batched.
+#[derive(Clone, Debug)]
+pub struct InspectionObject {
+    pub kind: u16,
+    pub bounds: [[f32; 3]; 8],
+    pub center: [f32; 3],
+    pub radius: f32,
+}
+impl InspectionObject {
+    pub fn from_definition(
+        kind: u16,
+        definition: &[u8; 116],
+        pose: crate::street_furniture::Pose,
+    ) -> Self {
+        let float = |at| f32::from_le_bytes(definition[at..at + 4].try_into().unwrap());
+        let transform = pose.transform();
+        // Definitions already negate model Z; the draw transform consumes raw XYZ.
+        let position = |[x, y, z]: [f32; 3]| transform.position([x, y, -z]);
+        Self {
+            kind,
+            bounds: std::array::from_fn(|i| {
+                position(std::array::from_fn(|axis| float(i * 12 + axis * 4)))
+            }),
+            center: position([float(96), float(100), float(104)]),
+            radius: float(112),
+        }
+    }
+}
+
 /// Owned surfaces retain decoded textures once per source image.
 #[derive(Clone)]
 pub struct Scene {
@@ -132,6 +161,8 @@ pub struct Scene {
     /// Upper model Y per category, before the scene object's Y translation.
     pub category_model_heights: BTreeMap<usize, f32>,
     pub inspection_buildings: Vec<InspectionBuilding>,
+    /// Unbatched descriptor bounds for subway and parking entrance hover.
+    pub inspection_objects: Vec<InspectionObject>,
     /// Original one-based category owner slots; absent for unsaved map previews.
     pub saved_category_owners: Option<[u8; 52]>,
     /// Snapshot catalog, including original availability; absent for map previews.
@@ -311,21 +342,22 @@ pub fn assemble_with_style(
     request: Request<'_>,
     style: Option<&crate::board_style::Style>,
 ) -> Result<Scene, String> {
-    assemble_with_style_internal(request, style, None)
+    assemble_with_style_internal(request, style)
 }
 
 pub fn assemble_with_style_cached(
     request: Request<'_>,
     style: Option<&crate::board_style::Style>,
-    textures: &mut crate::texture::LoaderCache,
+    _textures: &mut crate::texture::LoaderCache,
 ) -> Result<Scene, String> {
-    assemble_with_style_internal(request, style, Some(textures))
+    // #712: archived materials need no loose-file conversion cache. Keep this
+    // entry point for retained workers that also own miss-path loader state.
+    assemble_with_style_internal(request, style)
 }
 
 fn assemble_with_style_internal(
     request: Request<'_>,
     style: Option<&crate::board_style::Style>,
-    mut textures: Option<&mut crate::texture::LoaderCache>,
 ) -> Result<Scene, String> {
     if request.width == 0
         || request.height == 0
@@ -531,11 +563,11 @@ fn assemble_with_style_internal(
                 records,
                 category_base,
             } => {
-                if records.len() != 600 || category_base == 0 {
+                if !crate::building_pool::valid_storage(records) || category_base == 0 {
                     return Err("runtime scene requires initialized600-building arena".into());
                 }
                 saved_phase = request.phase;
-                records
+                crate::building_pool::indexed(records)
                     .iter()
                     .enumerate()
                     .filter(|(_, r)| r[0x3f] != 0)
@@ -674,6 +706,7 @@ fn assemble_with_style_internal(
     let mut fallback_texture = None;
     let mut category_model_heights = BTreeMap::<usize, f32>::new();
     let mut inspection_buildings = Vec::new();
+    let mut inspection_objects = Vec::new();
     for (ordinal, (profile, variation, building)) in inputs.into_iter().enumerate() {
         let layers = geometry::prepare(&profile);
         let selection = materials.as_ref().map(|m| m.select(variation));
@@ -963,18 +996,8 @@ fn assemble_with_style_internal(
         // group 11, before the City Surround group (4c0240) is loaded.
         let scenery_records =
             crate::scene_assets::static_detail_textures(&image, &directory, archive, 1280)?;
-        let (pages, scenery_regions) =
-            crate::scene_assets::scenery_pages_with_material_loader(&scenery_records, |image| {
-                textures.as_deref_mut().map_or_else(
-                    || {
-                        (
-                            crate::texture::loader_pixels(image).into(),
-                            crate::texture::loader_flags(image),
-                        )
-                    },
-                    |cache| cache.pixels_and_flags(image),
-                )
-            })?;
+        // #712: 0x4ffb42/0x4ff8a7 archive hits retain texels and alpha flags.
+        let (pages, scenery_regions) = crate::scene_assets::cached_scenery_pages(&scenery_records)?;
         scenery_pages = pages;
         let registered = |name: &str| {
             let key = name.rsplit('\\').next().unwrap();
@@ -1199,7 +1222,17 @@ fn assemble_with_style_internal(
             } else {
                 vec![(Pose::identity([0.; 3]), 0xffffffff)]
             };
+            let caption_kind = match mesh_path {
+                street_furniture::SUBWAY => Some(5),  // 44fd50 descriptor+30
+                street_furniture::PARKING => Some(6), // 44a4a0 descriptor+30
+                _ => None,
+            };
+            let caption_definition = caption_kind.map(|_| mesh.model_definition()).transpose()?;
             for (pose, tint) in instances {
+                if let (Some(kind), Some(definition)) = (caption_kind, &caption_definition) {
+                    inspection_objects
+                        .push(InspectionObject::from_definition(kind, definition, pose));
+                }
                 let transform = pose.transform();
                 let colors = if !water_families.contains(&first_family) {
                     if let (Some(light), Some(palette)) = (&light, &palette) {
@@ -1435,12 +1468,10 @@ fn assemble_with_style_internal(
             let mut rectangles = vec![[0.; 4]; regions.len()];
             for i in crate::atlas::Layout::packing_order(&atlas_inputs) {
                 let region = regions[i];
-                let pixels = crate::texture::loader_pixels(&panels.textures[i]);
-                let mut loaded = panels.textures[i].clone();
-                loaded.header[0] = crate::texture::loader_flags(&loaded);
-                loaded.texels = &pixels;
+                // #712: FontPanels contains archived TT/GTD records.
+                let loaded = &panels.textures[i];
                 rectangles[i] = crate::texture::write_atlas_region(
-                    &loaded,
+                    loaded,
                     &mut celestial_pages[region.page],
                     256,
                     region.origin,
@@ -1597,32 +1628,10 @@ fn assemble_with_style_internal(
             sun
         ));
     }
-    // Native 004ff880 cache hits preserve pixels. Retain the proven daylight
-    // secondary input independently of the legacy conversion used by other roles.
-    // sets[2] is the cached BuildingTextures collection loaded above; row 0 is
-    // the state-7 handle at 00689620 (004b7df8..004b7e21).
+    // #712: every set above is parsed from archive TT/GTD payloads. Native
+    // 0x4ffb42/0x4ff8a7 skip conversion and retain the stored flags and texels.
+    // Row 0 is the state-7 daylight handle at 00689620 (004b7df8..004b7e21).
     let cached_daylight_secondary = sets.get(2).and_then(|set| set.textures.first()).cloned();
-    // Preserve existing conversion for all other texture bindings.
-    // Retain borrowed original inputs and own only the transformed pixels.
-    let loaded_pixels: Vec<Vec<_>> = sets
-        .iter()
-        .map(|set| {
-            set.textures
-                .iter()
-                .map(|image| {
-                    textures.as_deref_mut().map_or_else(
-                        || crate::texture::loader_pixels(image).into(),
-                        |cache| cache.pixels(image),
-                    )
-                })
-                .collect()
-        })
-        .collect();
-    for (set, pixels) in sets.iter_mut().zip(&loaded_pixels) {
-        for (texture, pixels) in set.textures.iter_mut().zip(pixels) {
-            texture.texels = pixels;
-        }
-    }
     let white = [255u8; 4];
     let mut draws = Vec::new();
     if !sky_vertices.is_empty() {
@@ -2031,6 +2040,7 @@ fn assemble_with_style_internal(
         city_structures,
         category_model_heights,
         inspection_buildings,
+        inspection_objects,
         saved_category_owners,
         saved_business_catalog,
         saved_commodity_rows,
@@ -3265,12 +3275,8 @@ mod tests {
             "fixture must expose the extra saturation"
         );
         let night = &cached.textures[26];
-        let converted_night = crate::texture::loader_pixels(night);
-        let base_pixels: Vec<_> = bases
-            .textures
-            .iter()
-            .map(crate::texture::loader_pixels)
-            .collect();
+        // #712: night and primary facades also use the archived representation.
+        let base_pixels: Vec<_> = bases.textures.iter().map(|image| image.texels).collect();
         let image = PeImage::parse(&executable).unwrap();
         let board = Board::from_v14(&image).unwrap();
         let file = BuildFile::parse(&build_file).unwrap();
@@ -3321,11 +3327,7 @@ mod tests {
                     count += 1;
                     assert!(!draw.vertices.is_empty());
                     let secondary = draw.secondary.as_ref().unwrap();
-                    let expected = if daylight {
-                        day.texels
-                    } else {
-                        &converted_night
-                    };
+                    let expected = if daylight { day.texels } else { night.texels };
                     let record = if daylight { day } else { night };
                     assert_eq!(
                         (secondary.width, secondary.height),
@@ -3355,8 +3357,8 @@ mod tests {
                             .zip(&base_pixels)
                             .any(|(raw, pixels)| (draw.width, draw.height)
                                 == (raw.width, raw.height)
-                                && draw.rgba.as_ref() == pixels.as_slice()),
-                        "primary facade retains its existing loader conversion"
+                                && draw.rgba.as_ref() == *pixels),
+                        "primary facade retains its stored archive texels"
                     );
                 }
                 assert!(count > 0, "fixture must submit actual facade geometry");
@@ -3419,7 +3421,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires original scenery page observations and archive"]
-    fn matches_native_dedicated_scenery_pages() {
+    fn matches_native_dedicated_scenery_forced_miss_pages() {
         let read = |key| std::fs::read(crate::fixtures::path(key)).unwrap();
         let archive = read("OPENMT2001_ARCHIVE_BIN");
         let index =
@@ -3445,6 +3447,9 @@ mod tests {
             let texture = &mut set.textures[source_index];
             texture.header[0] |= (entry.metadata[4] >> 16) & 2;
             assert!(dedicated_scenery_mipmaps(texture), "{name}");
+            // #712: the preserved scenery probe explicitly converts inputs
+            // before registration. This oracle covers that forced-miss path,
+            // not the cache-hit materials submitted by assemble().
             assert_eq!(word(at), crate::texture::loader_flags(texture), "{name}");
             assert_eq!(
                 (word(at + 4), word(at + 8)),

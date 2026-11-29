@@ -32,7 +32,7 @@ pub trait TextureSource {
 }
 
 /// Original archive resources plus the installed era-road images. Parsing,
-/// saturation, cache-hit handling, padding and packing stay in engine loaders.
+/// cache-hit handling, padding and packing stay in engine loaders.
 pub struct OriginalTextures<'a> {
     pub executable: &'a [u8],
     pub directory: &'a [u8],
@@ -59,28 +59,18 @@ impl TextureSource for OriginalTextures<'_> {
             .map_err(|e| format!("{}: {e}", entry.path))?;
             for (i, texture) in set.textures.iter().enumerate() {
                 let name = format!("{}[{i}]", entry.path);
-                let pixels = crate::texture::loader_pixels(texture);
+                // #712: archive hits upload exactly the stored representation.
                 visit(Texture {
                     name: &name,
                     width: texture.width,
                     height: texture.height,
-                    rgba: &pixels,
+                    rgba: texture.texels,
                 })?;
-                // Native cache-hit materials (e.g. the daylight facade's
-                // secondary texture) retain the archived pixels unchanged.
-                if pixels != texture.texels {
-                    visit(Texture {
-                        name: &format!("{name} (cache hit)"),
-                        width: texture.width,
-                        height: texture.height,
-                        rgba: texture.texels,
-                    })?;
-                }
             }
         }
         // Each layer registers a different subset, affecting the atlas bytes.
         // Use the same functions as the scene callers, including their prefix
-        // registrations and dedicated pages. Also retain cached tree pages.
+        // registrations and dedicated pages.
         for (name, load) in [
             ("scenery", scene_assets::scenery_textures as SceneLoader),
             ("static details", scene_assets::static_detail_textures),
@@ -94,10 +84,6 @@ impl TextureSource for OriginalTextures<'_> {
             let records = load(&image, &index, self.archive, 1280)?;
             let (pages, _) = scene_assets::scenery_pages(&records)?;
             emit_pages(name, pages, visit)?;
-            if name == "scenery" {
-                let (pages, _) = scene_assets::cached_scenery_pages(&records)?;
-                emit_pages("cached tree scenery", pages, visit)?;
-            }
         }
         // Celestial billboards use the font/panel prefix alone, packed with
         // the same group and padding as render_scene's sky path.

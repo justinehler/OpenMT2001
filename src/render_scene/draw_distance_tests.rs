@@ -28,6 +28,7 @@ fn scene() -> Scene {
         city_structures: Vec::new(),
         category_model_heights: BTreeMap::new(),
         inspection_buildings: Vec::new(),
+        inspection_objects: Vec::new(),
         saved_category_owners: None,
         saved_business_catalog: None,
         saved_commodity_rows: None,

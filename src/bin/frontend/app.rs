@@ -206,6 +206,7 @@ struct App {
     intro_music_token: Option<crate::audio_bus::focus::MusicToken>,
     ui_click_sinks: Vec<rodio::Sink>,
     menu_click_pending: bool,
+    pending_click_sounds: usize,
     intro_music_loading: Option<std::sync::mpsc::Receiver<Result<Vec<f32>, String>>>,
     intro_music_playing: bool,
     intro_music_attempted: bool,
@@ -258,6 +259,29 @@ impl FrameProfile {
     }
 }
 impl App {
+    fn update_movie_audio(&mut self) {
+        if self.movie_sink.is_some()
+            || self.assets.audio.is_empty()
+            || self.audio_bus.output_pending()
+        {
+            return;
+        }
+        match self.audio_bus.mixer() {
+            Some(mixer) => {
+                let sink = rodio::Sink::connect_new(mixer);
+                sink.append(rodio::buffer::SamplesBuffer::new(
+                    2,
+                    44100,
+                    std::mem::take(&mut self.assets.audio),
+                ));
+                self.movie_sink = Some(sink);
+            }
+            None => {
+                self.assets.audio.clear();
+                eprintln!("Audio device unavailable; playing movie silently");
+            }
+        }
+    }
     fn play_menu_light_click(&mut self) {
         if let Some(mixer) = self.audio_bus.combined_mixer() {
             self.ui_click_sinks.retain(|sink| !sink.empty());
@@ -325,6 +349,9 @@ impl App {
         let Some(loading) = &self.intro_music_loading else {
             return;
         };
+        if self.audio_bus.output_pending() {
+            return;
+        }
         match loading.try_recv() {
             Ok(Ok(samples)) => {
                 self.intro_music_loading = None;
@@ -438,20 +465,7 @@ impl ApplicationHandler for App {
                 self.since = Instant::now();
                 self.launched = self.since;
                 if self.stage == 0 {
-                    match self.audio_bus.mixer() {
-                        Some(mixer) => {
-                            let sink = rodio::Sink::connect_new(mixer);
-                            sink.append(rodio::buffer::SamplesBuffer::new(
-                                2,
-                                44100,
-                                std::mem::take(&mut self.assets.audio),
-                            ));
-                            self.movie_sink = Some(sink);
-                        }
-                        None => {
-                            eprintln!("Audio device unavailable; playing movie silently")
-                        }
-                    }
+                    self.update_movie_audio();
                     eprintln!("Boot stage: Infogrames movie");
                 }
             }
@@ -481,7 +495,15 @@ impl ApplicationHandler for App {
             }
         }
         if std::mem::take(&mut self.menu_click_pending) && self.failure.is_none() {
-            self.play_menu_light_click();
+            self.pending_click_sounds += 1;
+        }
+        if self.pending_click_sounds != 0 && !self.audio_bus.output_pending() {
+            for _ in 0..std::mem::take(&mut self.pending_click_sounds) {
+                self.play_menu_light_click();
+            }
+        }
+        if redraw && self.stage == 0 {
+            self.update_movie_audio();
         }
         if redraw && self.stage == 3 && self.failure.is_none() {
             self.update_intro_music();
@@ -1262,6 +1284,7 @@ pub fn run() -> Result<(), Error> {
         intro_music_token: None,
         ui_click_sinks: Vec::new(),
         menu_click_pending: false,
+        pending_click_sounds: 0,
         intro_music_loading: None,
         intro_music_playing: false,
         intro_music_attempted: false,
@@ -1282,6 +1305,7 @@ pub fn run() -> Result<(), Error> {
             slowest: Duration::ZERO,
         }),
     };
+    app.audio_bus.output_pending();
     EventLoop::new()?.run_app(&mut app)?;
     if let Some(error) = app.failure {
         return Err(error.into());
