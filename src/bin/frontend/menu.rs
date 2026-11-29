@@ -48,6 +48,7 @@ pub struct Assets {
     adjustment: crate::business_adjustment::Assets,
     profile: Option<crate::profile::Profile>,
     scripts_root: std::path::PathBuf,
+    original_profiles: std::path::PathBuf,
     catalog: openmt2001::level_catalog::Catalog,
     profile_root: std::path::PathBuf,
     load: Option<crate::load::Load>,
@@ -301,6 +302,7 @@ impl Assets {
             profile,
             catalog,
             scripts_root: scripts.to_path_buf(),
+            original_profiles: installer.join("profiles"),
             profile_root,
             load,
             base,
@@ -605,6 +607,27 @@ impl Menu {
             &self.assets.profile_root,
             &name,
         ))
+    }
+
+    pub(super) fn load_selected_settings(
+        &self,
+    ) -> Result<crate::profile_settings::Snapshot, String> {
+        let Some(path) = self.current_settings_path() else {
+            return Ok(crate::profile_settings::Snapshot::default());
+        };
+        let Some(name) = self
+            .profile
+            .store
+            .current
+            .and_then(|i| self.profile.store.names.get(i))
+        else {
+            return Ok(crate::profile_settings::Snapshot::default());
+        };
+        crate::profile_settings::Snapshot::load_with_original(
+            &path,
+            &self.assets.original_profiles,
+            name,
+        )
     }
 
     pub fn current_save_root(&self) -> Option<std::path::PathBuf> {
