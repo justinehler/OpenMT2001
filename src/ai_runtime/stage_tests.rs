@@ -34,6 +34,8 @@ fn choose(seats: &Seats, draw: u32) -> u32 {
         let mut players: Vec<_> = (0..6u8)
             .map(|slot| {
                 let mut player = player();
+                // OwnsGroup compares object references, not roster IDs.
+                player.reference = u32::from(slot) + 1;
                 player.bytes[0x1bc] = slot;
                 player.bytes[0x10] = u8::from(seats.active[usize::from(slot)]);
                 player
@@ -69,10 +71,11 @@ fn stage_choice_ignores_seats_past_the_live_player_count() {
         active: [true, true, true, false, true, true],
         businesses: [0, 2, 9, 0, 13, 10],
         live: 5,
-        chooser_businesses: 1,
+        chooser_businesses: 2,
         income: 1350.0,
     };
-    // 200 to acquire, 80 to develop: the draw modulo 281 against 200.
+    // Income 1350 contributes 200 to acquire; the two larger rivals contribute
+    // 80 to develop. All other entries are zero. Compare draw % 281 with 200.
     assert_eq!(choose(&seats, 200), ACQUIRE);
     assert_eq!(choose(&seats, 201), DEVELOP);
     assert_eq!(choose(&seats, 280), DEVELOP);
@@ -80,16 +83,41 @@ fn stage_choice_ignores_seats_past_the_live_player_count() {
     // The first choice of the step sequence develops, the second acquires.
     assert_eq!(choose(&seats, 253 + 3 * 281), DEVELOP);
     assert_eq!(choose(&seats, 53 + 2 * 281), ACQUIRE);
-    // Before anyone is out, the sixth seat counts as well: 200 against 120.
+    // Before anyone is out, all six are active and slot 5 contributes another
+    // 40 to develop: acquire 200, develop 120, hence draw % 321 against 200.
+    seats.active.fill(true);
     seats.live = 6;
     assert_eq!(choose(&seats, 281), DEVELOP);
-    assert_eq!(choose(&seats, 321), ACQUIRE);
+}
+
+#[test]
+fn stage_choice_keeps_all_six_live_rivals() {
+    let seats = Seats {
+        active: [true; 6],
+        businesses: [0, 2, 9, 0, 13, 10],
+        live: 6,
+        chooser_businesses: 2,
+        income: 1350.0,
+    };
+    // Acquire 200 from income, develop 120 from three larger rivals. Including
+    // all six slots preserves the unbounded walk's draw % 321 <= 200 rule.
+    for (draw, stage) in [
+        (0, ACQUIRE),
+        (200, ACQUIRE),
+        (201, DEVELOP),
+        (281, DEVELOP),
+        (320, DEVELOP),
+        (321, ACQUIRE),
+    ] {
+        assert_eq!(choose(&seats, draw), stage, "draw {draw}");
+    }
 }
 
 #[test]
 fn rival_in_a_late_seat_adds_no_weight_once_three_players_are_out() {
     // Three of six are out. The only larger rival sits in slot 3, past the
-    // three compared slots, so both scores stay 0 and every draw acquires.
+    // three compared slots. Income 750 contributes zero to both scores, and
+    // every other entry is zero too: acquire 0, develop 0, every draw acquires.
     let mut seats = Seats {
         active: [true, true, false, true, false, false],
         businesses: [0, 10, 0, 22, 0, 0],
@@ -100,7 +128,13 @@ fn rival_in_a_late_seat_adds_no_weight_once_three_players_are_out() {
     for draw in [0, 1, 2, 40, 5414, 32767] {
         assert_eq!(choose(&seats, draw), ACQUIRE, "draw {draw}");
     }
-    seats.live = 4;
+    // With all six live, only slot 3 is larger: acquire 0, develop 40. The
+    // very same draw 1 now develops; draw % 41 == 0 still acquires.
+    seats.active.fill(true);
+    seats.live = 6;
+    assert_eq!(choose(&seats, 0), ACQUIRE);
+    assert_eq!(choose(&seats, 1), DEVELOP);
+    assert_eq!(choose(&seats, 40), DEVELOP);
     assert_eq!(choose(&seats, 41), ACQUIRE);
     assert_eq!(choose(&seats, 42), DEVELOP);
 }
