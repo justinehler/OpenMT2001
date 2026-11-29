@@ -3568,10 +3568,10 @@ impl Host {
         // result owns cancellation classification; no returned error text or
         // arbitrary failure is tested/suppressed based on the retirement flag.
         let mut cancelled = false;
+        // A warning raised inside this pass doesn't skip the remaining due
+        // callbacks: the original's blocking dialog returns into the same
+        // pass, and only the next frame waits for OK.
         let result = openmt2001::timers::dispatch(&mut tasks, elapsed, |_, address, tasks| {
-            if synchronization_dialog_active(session) {
-                return Ok(());
-            }
             for (i, index) in indices.iter().enumerate() {
                 session.hooks.timers[*index] = tasks[i];
             }
