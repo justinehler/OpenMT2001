@@ -41,6 +41,7 @@ mod tests {
 
     fn runtime() -> Runtime {
         let mut vm = Runtime::new().unwrap();
+        vm.set_number("true", 1.).unwrap();
         super::super::register_game_performance(&mut vm).unwrap();
         register(&mut vm).unwrap();
         vm
@@ -53,6 +54,9 @@ mod tests {
         for (input, expected) in [
             ("", None),
             ("nil", None),
+            ("false", None),
+            ("true", Some("1")),
+            ("Game", None),
             ("{}", None),
             ("function() end", None),
             ("0", Some("0")),
@@ -117,6 +121,26 @@ mod tests {
         assert_eq!(
             result.end_requested, None,
             "EndCutScene must not finish the level directly"
+        );
+    }
+
+    #[test]
+    fn literal_copy_stops_at_the_first_c_string_terminator() {
+        let mut vm = runtime();
+        let mut result = ResultPresentation::new(Sequence::Win, (0, 1));
+        vm.execute(
+            "embedded terminator",
+            b"Game.SetCutSceneString('front\\000tail')",
+            &mut |id, args| {
+                assert_eq!(id, 752);
+                result.apply(&super::super::Command::ResultCutSceneString, args)?;
+                Ok(None)
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            result.cut_scene_string.as_deref(),
+            Some(b"front".as_slice())
         );
     }
 

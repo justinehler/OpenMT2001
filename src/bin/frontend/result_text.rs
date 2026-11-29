@@ -1,6 +1,6 @@
 //! Original4b22e8 result title draw: font4, center X=320, top Y=340,
-//! white RGB with the 4b1eb0 controller's alpha byte. Text comes from the
-//! original language table via4dad30/4b17e0, not from embedded English.
+//! white RGB with the 4b1eb0 controller's alpha byte. The shared title buffer
+//! comes from localized IDs (4dad30) or literal script strings (4dad10).
 use crate::ui::{self, Surface};
 use openmt2001::session::result::ResultPresentation;
 use openmt2001::{
@@ -107,7 +107,7 @@ impl Assets {
     }
 
     /// Produces a 640x480 overlay to draw after the world and actor meshes.
-    /// The original title is absent until its result-script identifier exists.
+    /// The original title is absent until a result-script title setter supplies it.
     /// Caller supplies the current 50 Hz result-controller alpha.
     pub fn prepare(
         &self,
