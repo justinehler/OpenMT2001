@@ -220,12 +220,26 @@ impl Inspection {
         point: [f32; 2],
         auction: bool,
     ) -> Option<crate::time_panel::Button> {
-        let target = assets.button_in_mode(point, auction)?;
+        let target = self.time_hover_target(assets, point, auction)?;
         if target == crate::time_panel::Button::Speed
-            && self.live_status.as_ref().is_some_and(|s| s.network_enabled)
+            && (self.live_status.as_ref().is_some_and(|s| s.network_enabled)
+                || self
+                    .ui_graph
+                    .as_ref()
+                    .is_some_and(|g| g.speed_disabled != 0))
         {
             return None;
         }
+        Some(target)
+    }
+    // Disabled speed buttons still participate in the original caption lookup.
+    fn time_hover_target(
+        &self,
+        assets: &crate::time_panel::Assets,
+        point: [f32; 2],
+        auction: bool,
+    ) -> Option<crate::time_panel::Button> {
+        let target = assets.button_in_mode(point, auction)?;
         let Some(g) = &self.ui_graph else {
             return Some(target);
         };
@@ -234,9 +248,8 @@ impl Inspection {
             crate::time_panel::Button::Options | crate::time_panel::Button::ScenarioReminder => {
                 g.input(PanelId::Clock).then_some(target)
             }
-            crate::time_panel::Button::Manager => g.input(PanelId::E).then_some(target),
-            crate::time_panel::Button::Speed => {
-                (g.input(PanelId::E) && g.speed_disabled == 0).then_some(target)
+            crate::time_panel::Button::Manager | crate::time_panel::Button::Speed => {
+                g.input(PanelId::E).then_some(target)
             }
         }
     }
@@ -290,12 +303,10 @@ impl Inspection {
             .live_status
             .as_ref()
             .is_some_and(|s| s.auction.is_some());
-        let target = self.time_target(assets, point, auction)?;
+        let target = self.time_hover_target(assets, point, auction)?;
         let status = self.live_status.as_ref()?;
         let speed = self.time_panel.displayed_speed().unwrap_or(status.speed);
-        target
-            .tooltip(speed, status.network_enabled)
-            .map(|id| (target, id))
+        target.tooltip(speed).map(|id| (target, id))
     }
     pub(super) fn time_occupied(
         &self,

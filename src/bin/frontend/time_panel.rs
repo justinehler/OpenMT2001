@@ -219,12 +219,13 @@ pub enum Button {
     ScenarioReminder,
 }
 impl Button {
-    pub(crate) fn tooltip(self, speed: u32, speed_disabled: bool) -> Option<u32> {
+    pub(crate) fn tooltip(self, speed: u32) -> Option<u32> {
         match self {
             Self::ScenarioReminder => Some(1141),
             // 425490/481940: the caption describes the next action, with
             // 1144 at normal speed and 1145 after switching to four passes.
-            Self::Speed if !speed_disabled => Some(if speed == 1 { 1144 } else { 1145 }),
+            // 43e310/43e0a0 retain it even when button events are disabled.
+            Self::Speed => Some(if speed == 1 { 1144 } else { 1145 }),
             _ => None,
         }
     }
@@ -1192,10 +1193,7 @@ mod tests {
             hud.clock.observe(sample, true);
             hud.clock.observe(stale, false);
             let id = Button::Speed
-                .tooltip(
-                    hud.displayed_speed().unwrap(),
-                    host.policy.scheduler.network_enabled,
-                )
+                .tooltip(hud.displayed_speed().unwrap())
                 .unwrap();
             assert_eq!(id, expected);
             // Keep the same hovered widget across each speed change. Both
@@ -1362,15 +1360,33 @@ mod tests {
     }
 
     #[test]
-    fn network_speed_has_neither_help_nor_toggle() {
+    fn network_speed_keeps_hover_caption_without_toggle() {
         let mut host = crate::live_host::Host::new([0.; 3]);
         host.policy.scheduler.network_enabled = true;
-        for speed in [1, 4] {
+        for (speed, caption) in [(1, 1144), (4, 1145)] {
             host.policy.scheduler.iterations = speed;
-            assert_eq!(super::Button::Speed.tooltip(speed, true), None);
+            assert_eq!(super::Button::Speed.tooltip(speed), Some(caption));
             host.toggle_speed();
             assert_eq!(host.policy.scheduler.iterations, speed);
         }
+    }
+
+    #[test]
+    fn graph_disabled_speed_keeps_hover_caption_without_click() {
+        let assets = synthetic_assets();
+        let mut view = super::View::default();
+        view.graph_gates(true, true, true, 0);
+        assert!(view.speed_disabled());
+        let pointer = [610., 460.];
+        let hovered = assets.button_in_mode(pointer, false).unwrap();
+        assert_eq!(hovered, super::Button::Speed);
+        for (speed, caption) in [(1, 1144), (4, 1145)] {
+            assert_eq!(hovered.tooltip(speed), Some(caption));
+        }
+        let clicked = view.graph_button(&assets, pointer, false);
+        assert_eq!(clicked, None);
+        view.graph_cursor(clicked, false);
+        assert_eq!(view.mouse(true), None);
     }
 
     #[test]
