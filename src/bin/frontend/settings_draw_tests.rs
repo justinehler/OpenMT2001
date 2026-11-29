@@ -397,3 +397,74 @@ fn settings_draw_engine_page_round_trip_leaves_original_main_and_graphics_byte_i
         assert!(!root.exists());
     }
 }
+
+#[test]
+fn hardware_cursor_click_updates_caption_and_survives_profile_reload() {
+    let mut assets = synthetic_assets();
+    assets.strings[1584] = vec![33]; // Enabled.
+    assets.strings[1585] = vec![33, 33]; // Disabled, distinguishable draw output.
+    let mut view = View::default();
+    view.open();
+    view.page = Some(Page::Gameplay);
+    let mut audio = Levels::default();
+    let [l, t, r, b] = assets
+        .bounds(Page::Gameplay, Button::HardwareCursor)
+        .unwrap();
+    let pointer = Some([(l + r) * 0.5, (t + b) * 0.5]);
+    let caption_vertices = |gameplay| {
+        let surfaces = assets
+            .surfaces(MenuState {
+                gameplay,
+                ..state(Page::Gameplay)
+            })
+            .unwrap();
+        surfaces
+            .iter()
+            .map(|surface| surface.vertices.len())
+            .sum::<usize>()
+    };
+    let disabled = caption_vertices(view.gameplay);
+    view.mouse(&assets, pointer, true, &mut audio);
+    assert!(!view.gameplay.hardware_cursor, "press waits for release");
+    view.mouse(&assets, pointer, false, &mut audio);
+    assert!(view.gameplay.hardware_cursor);
+    assert_eq!(caption_vertices(view.gameplay) + 6, disabled);
+
+    let root = openmt2001::fixtures::scratch("hardware-cursor-profile").join(format!(
+        "{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let path = crate::profile_settings::profile_path(&root, b"Cursor test");
+    let snapshot = crate::profile_settings::Snapshot {
+        gameplay: view.gameplay,
+        ..Default::default()
+    };
+    snapshot.save(&path).unwrap();
+    assert!(
+        crate::profile_settings::Snapshot::load(&path)
+            .unwrap()
+            .gameplay
+            .hardware_cursor
+    );
+    view.mouse(&assets, pointer, true, &mut audio);
+    view.mouse(&assets, pointer, false, &mut audio);
+    assert!(!view.gameplay.hardware_cursor);
+    assert_eq!(caption_vertices(view.gameplay), disabled);
+    crate::profile_settings::Snapshot {
+        gameplay: view.gameplay,
+        ..snapshot
+    }
+    .save(&path)
+    .unwrap();
+    assert!(
+        !crate::profile_settings::Snapshot::load(&path)
+            .unwrap()
+            .gameplay
+            .hardware_cursor
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
