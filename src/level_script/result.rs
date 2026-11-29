@@ -10,9 +10,9 @@ pub(super) fn register(vm: &mut Runtime) -> Result<(), String> {
         ("C_ResultCutSceneIdentifier", 703, "n"),
         ("C_ResultCredits", 706, "S"), // 4dadb0: last-argument tostring.
         ("C_ResultEnd", 707, "E"),
-        ("C_ResultEndCutScene", 751, ""), // 4dace0: ignores all arguments.
-        ("C_ResultCutSceneString", 752, "S"), // 4dad10: tostring(-1).
-        ("C_ResultLogos", 753, "S"),      // 4dad90: non-null tostring(-1).
+        ("C_ResultEndCutScene", 753, ""), // 4dace0: ignores all arguments.
+        ("C_ResultCutSceneString", 754, "S"), // 4dad10: tostring(-1).
+        ("C_ResultLogos", 755, "S"),      // 4dad90: non-null tostring(-1).
     ] {
         vm.register_coerced(name, id, shape)?;
     }
@@ -68,10 +68,10 @@ mod tests {
             ("1, 2, 'last'", Some("last")),
         ] {
             for (name, id, command) in [
-                ("SetLogos", 753, super::super::Command::ResultLogos),
+                ("SetLogos", 755, super::super::Command::ResultLogos),
                 (
                     "SetCutSceneString",
-                    752,
+                    754,
                     super::super::Command::ResultCutSceneString,
                 ),
             ] {
@@ -110,7 +110,7 @@ mod tests {
             "end ignores arguments",
             b"Game.EndCutScene(nil, {}, function() end)",
             &mut |id, args| {
-                assert_eq!(id, 751);
+                assert_eq!(id, 753);
                 assert!(args.is_empty());
                 result.apply(&super::super::Command::ResultEndCutScene, args)?;
                 Ok(None)
@@ -132,7 +132,7 @@ mod tests {
             "embedded terminator",
             b"Game.SetCutSceneString('front\\000tail')",
             &mut |id, args| {
-                assert_eq!(id, 752);
+                assert_eq!(id, 754);
                 result.apply(&super::super::Command::ResultCutSceneString, args)?;
                 Ok(None)
             },
@@ -150,7 +150,7 @@ mod tests {
         let mut result = ResultPresentation::new(Sequence::Win, (0, 1));
         let mut controller = crate::result_controller::Controller::new(false, false, 0);
         vm.execute("logo state", b"Game.SetLogos(0)", &mut |id, args| {
-            assert_eq!(id, 753);
+            assert_eq!(id, 755);
             result.apply(&super::super::Command::ResultLogos, args)?;
             Ok(None)
         })
@@ -167,7 +167,7 @@ mod tests {
             "script close",
             b"Game.EndCutScene(); function CATCHEVENT_CutSceneEnded() Game.End(1,1) end",
             &mut |id, args| {
-                assert_eq!(id, 751);
+                assert_eq!(id, 753);
                 result.apply(&super::super::Command::ResultEndCutScene, args)?;
                 Ok(None)
             },
@@ -206,7 +206,7 @@ mod tests {
             vm.execute("title ordering", source.as_bytes(), &mut |id, args| {
                 let command = match id {
                     703 => super::super::Command::ResultCutSceneIdentifier,
-                    752 => super::super::Command::ResultCutSceneString,
+                    754 => super::super::Command::ResultCutSceneString,
                     _ => panic!("unexpected title callback"),
                 };
                 result.apply(&command, args)?;

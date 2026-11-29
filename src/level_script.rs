@@ -291,7 +291,7 @@ impl Bindings {
         self.selected_objective.bind(level);
     }
 
-    /// Reserves callback IDs1..14,100..164,200..290,300..406,500..502,600..609,700..752,800..810. Host buffers
+    /// Reserves callback IDs1..14,100..164,200..290,300..406,500..502,600..609,700..755,800..810. Host buffers
     /// registered with Runtime::script_buffer satisfy nested C_RunScript calls.
     pub fn register(vm: &mut Runtime, image: &crate::pe::PeImage<'_>) -> Result<Self, String> {
         register_calendar(vm)?;
@@ -813,11 +813,11 @@ impl Bindings {
                 hooks.command(command, arguments)?;
                 Ok(None)
             }
-            751..=753 => {
+            753..=755 => {
                 let command = match id {
-                    751 => Command::ResultEndCutScene,
-                    752 => Command::ResultCutSceneString,
-                    753 => Command::ResultLogos,
+                    753 => Command::ResultEndCutScene,
+                    754 => Command::ResultCutSceneString,
+                    755 => Command::ResultLogos,
                     _ => unreachable!(),
                 };
                 hooks.command(command, arguments)?;
