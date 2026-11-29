@@ -35,6 +35,29 @@ impl Drop for Scripts {
     }
 }
 
+#[test]
+fn probe_advertises_the_host_launch_map_checksum() {
+    let scripts = Scripts::new().with(MAP, b"synthetic map bytes");
+    let host = Handle::spawn_with_timeout(
+        owner(),
+        host_open(settings_for(MAP)),
+        WAIT,
+        Some(scripts.0.clone()),
+    )
+    .unwrap();
+    let Update::Lobby(initial) = wait(&host, |u| matches!(u, Update::Lobby(_))) else {
+        panic!()
+    };
+    let probe = spawn_worker(owner(), Open::Probe(initial.address)).unwrap();
+    let Update::Probed(selection) = wait(&probe, |u| matches!(u, Update::Probed(_))) else {
+        panic!()
+    };
+    assert_eq!(
+        selection.snapshot.settings.map_checksum,
+        checksum(b"synthetic map bytes")
+    );
+}
+
 fn bytes(length: usize) -> Vec<u8> {
     (0..length).map(|i| (i * 7 % 253) as u8).collect()
 }

@@ -127,6 +127,7 @@ fn host_settings(
         parameter_bits: (target as f32).to_bits(),
         difficulty,
         map: map.as_bytes().to_vec(),
+        map_checksum: 0,
     })
 }
 
@@ -1120,6 +1121,7 @@ mod tests {
                 parameter_bits: 3000f32.to_bits(),
                 difficulty: 1,
                 map: b"empty.lua".to_vec(),
+                map_checksum: 0,
             },
             b"Host".to_vec(),
             4,
