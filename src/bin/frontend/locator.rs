@@ -2871,6 +2871,19 @@ impl Assets {
                 if row.label == u32::MAX {
                     continue;
                 }
+                if row.label == 1136 {
+                    // 0x4138b0 appends the empty message to +0xb10's left
+                    // text column. 0x40e830 gives it the full owned-list
+                    // width; font3/style0 wraps it with a two-unit line gap.
+                    report_text::paint_message(
+                        &mut pages,
+                        &self.tab,
+                        &layout.list,
+                        &self.strings[1136],
+                        self.text_palette[0],
+                    )?;
+                    continue;
+                }
                 let heading = row.label & 0x8000_0000 != 0;
                 let label = if heading {
                     &self.block_labels[(row.label & 0x7fff_ffff) as usize]
@@ -3553,7 +3566,9 @@ impl Locator {
         MapLayers {
             labels_and_icons: open,
             citizen_dots: open,
-            footprints: open,
+            // 0x410260 clears the flag; 0x4105a0 enables it only for
+            // City Information modes 0 (People) and 2 (Building Rights).
+            footprints: open && !(self.city_info && (self.prestige_mode || self.ownership_mode)),
             // 0x410260 clears business/commodity keys; 0x411960..0x411977
             // limits the owned-business selection to the first Locator tab.
             locate_highlight: open && !self.city_info && !self.player_info && !self.poll_info,
@@ -4554,6 +4569,75 @@ fn type_list_layout([l, t, r, b]: [f32; 4], scroll_width: f32) -> ([f32; 4], [f3
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn locator_list_retains_full_size_rows_green_heading_and_full_height_track() {
+        let tab = ui::synthetic_text_font(7, 9);
+        let mut pages = [Surface::solid(), Surface::solid()];
+        let mut solid = Surface::solid();
+        let layout = report_text::Layout {
+            bounds: [30., 70., 174., 290.],
+        };
+        let mut palette = [0xffffffff; 18];
+        palette[16] = 0xffaabbcc;
+        palette[17] = 0xff01762f;
+        for (row, heading) in [(0, true), (1, false)] {
+            paint_locate_row(
+                &mut pages,
+                &tab,
+                &mut solid,
+                &layout,
+                row,
+                &[33],
+                heading,
+                false,
+                &palette,
+            )
+            .unwrap();
+        }
+        let check_rect = |surface: &Surface, [l, t, r, b]: [f32; 4], color: u32| {
+            for (vertex, point) in
+                surface.vertices[..6]
+                    .iter()
+                    .zip([[l, t], [l, b], [r, b], [l, t], [r, b], [r, t]])
+            {
+                assert_eq!(vertex[..2], point);
+                assert_eq!(
+                    vertex[3..6],
+                    [16, 8, 0].map(|shift| ((color >> shift) & 255) as f32 / 255.)
+                );
+            }
+        };
+        check_rect(&solid, [31., 73., 173., 83.], palette[17]);
+        assert_eq!(solid.vertices.len(), 6);
+        let rows = &pages[0].vertices;
+        assert_eq!(rows.len(), 12);
+        assert_eq!(rows[6][1] - rows[0][1], 11.);
+        for (row, color) in [(0, palette[16]), (1, palette[0])] {
+            let glyph = &rows[row * 6..row * 6 + 6];
+            assert_eq!(glyph[0][1] - glyph[2][1], 9.);
+            assert_eq!(glyph[1][0] - glyph[0][0], 7.);
+            assert_eq!(
+                glyph[0][3..6],
+                [16, 8, 0].map(|shift| ((color >> shift) & 255) as f32 / 255.)
+            );
+        }
+
+        let arrows = std::array::from_fn(|_| std::array::from_fn(|_| Surface::solid()));
+        let list = navigator_report::List {
+            pages: &pages,
+            tab: &tab,
+            strings: &[],
+            palette: &palette,
+            arrows: &arrows,
+        };
+        let layout = navigator_report::Layout {
+            list: layout,
+            scrollbar: [178., 72., 194., 295.],
+        };
+        let surfaces = list.paint_scrollbar(Surface::solid(), &layout, 50, 0, None, None);
+        check_rect(&surfaces[0], [180., 83., 193., 284.], 0xcc183088);
+    }
+
     fn map_building(lot: [u8; 4], owner: Option<u32>, slot: usize) -> InspectionBuilding {
         let [x, z, width, depth] = lot.map(f32::from);
         // Synthetic model bounds for 10-unit lot cells on a block at (100, 200).
@@ -6117,6 +6201,30 @@ pub mod refresh_ui_tests {
     }
 
     #[test]
+    fn city_information_footprints_follow_subtab() {
+        let mut state = fresh();
+        state.city_info = true;
+        for mode in 0..4 {
+            state.prestige_mode = mode == 1;
+            state.rights_mode = mode == 2;
+            state.ownership_mode = mode == 3;
+            for open in [false, true] {
+                state.open = open;
+                assert_eq!(
+                    state.map_layers(),
+                    MapLayers {
+                        labels_and_icons: open,
+                        citizen_dots: open,
+                        footprints: open && (mode == 0 || mode == 2),
+                        locate_highlight: false,
+                    },
+                    "City Information mode {mode}, open {open}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn city_icon_background_selects_each_open_page_before_hover_and_press() {
         let backgrounds = [191, 192, 193, 194].map(|texture| {
             let mut surface = Surface::solid();
@@ -6621,6 +6729,69 @@ mod open_facing_fixture {
 #[cfg(test)]
 mod main_title_tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires supplied Locator mesh, font3 and string 1136"]
+    fn empty_owned_list_draws_original_two_line_message() {
+        let f = crate::business_view::facing_fixture::Inputs::read();
+        let strings = f.strings.iter().map(Vec::as_slice).collect::<Vec<_>>();
+        let assets = Assets::load(
+            &f.index(),
+            &f.archive,
+            &f.installer,
+            &strings,
+            &f.executable,
+        )
+        .unwrap();
+        let mut state = refresh_ui_tests::fresh();
+        state.my_business = true;
+        state.owned_rows = vec![OwnedRow {
+            label: 1136,
+            building: None,
+        }];
+        let bounds = assets.owned_list();
+        let text = &assets.strings[1136];
+        let (offsets, wrapped) = openmt2001::prompt_queue::wrap_with_gap(
+            &assets.tab,
+            text,
+            (bounds[2] - bounds[0]).trunc() as i32,
+            -1,
+        )
+        .unwrap();
+        let rows = offsets
+            .windows(2)
+            .map(|r| &wrapped[r[0]..r[1] - 1])
+            .collect::<Vec<_>>();
+        let encode = |s: &str| s.bytes().map(|b| b - 32).collect::<Vec<_>>();
+        assert_eq!(
+            rows,
+            [
+                encode("You do not currently own"),
+                encode("any businesses.")
+            ]
+        );
+        let output = assets.locate_list(&state).unwrap();
+        let glyphs = output[3..]
+            .iter()
+            .map(|page| page.vertices.len() / 6)
+            .sum::<usize>();
+        assert_eq!(glyphs, rows.iter().map(|row| row.len()).sum::<usize>());
+        let mut expected = assets.fonts.clone();
+        assert_eq!(
+            report_text::paint_message(
+                &mut expected,
+                &assets.tab,
+                &report_text::Layout { bounds },
+                text,
+                assets.text_palette[0],
+            )
+            .unwrap(),
+            2
+        );
+        for (actual, expected) in output[3..].iter().zip(expected) {
+            assert_eq!(actual.vertices, expected.vertices);
+        }
+    }
 
     #[test]
     #[ignore = "requires the supplied archive, installer fonts and v1.4 language"]

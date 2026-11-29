@@ -324,6 +324,32 @@ mod tests {
     }
 
     #[test]
+    fn empty_owned_business_message_wraps_to_two_full_size_lines() {
+        let tab = ui::synthetic_text_font(7, 9);
+        let layout = Layout {
+            bounds: [30.4, 69.6, 181.6, 296.4],
+        };
+        let text = b"You do not currently own any businesses.".map(|b| b - 32);
+        let mut pages = [Surface::solid(), Surface::solid()];
+        assert_eq!(
+            paint_message(&mut pages, &tab, &layout, &text, 0xffffffff).unwrap(),
+            2
+        );
+        let first = b"You do not currently own".len();
+        let vertices = &pages[0].vertices;
+        assert_eq!(vertices.len(), (text.len() - 1) * 6);
+        for (index, glyph) in vertices.as_chunks::<6>().0.iter().enumerate() {
+            assert_eq!(glyph[0][1] - glyph[2][1], 9.);
+            assert_eq!(glyph[1][0] - glyph[0][0], 7.);
+            assert_eq!(
+                glyph[2][1],
+                71.5 + if index < first { 0. } else { ROW_PITCH }
+            );
+        }
+        assert_eq!(vertices[first * 6][0], 31.5);
+    }
+
+    #[test]
     fn pending_rights_message_wraps_at_full_font_height() {
         let tab = ui::synthetic_text_font(6, 9);
         let bounds = rights_message_bounds([30.4, 29.6, 188.8, 298.4]);
