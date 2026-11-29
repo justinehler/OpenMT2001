@@ -141,9 +141,13 @@ fn business_heading_band(row: BusinessRow, visible: usize) -> Option<([f32; 4], 
     // It uses palette 5362cc, the same solid green as the step headings.
     // 430ef2/430f22 anchors its ten-pixel band to the following row's
     // three-pixel inset, so the live gap moves even the first band's top.
-    let bottom = BUSINESS_LIST[1] + 3. + (visible + 1) as f32 * BUSINESS_ROW_HEIGHT;
+    let offset = 3. + (visible + 1) as f32 * BUSINESS_ROW_HEIGHT;
+    // Keep each edge's integer offset together before adding the list origin;
+    // rounding the bottom first can shift the top by one float ULP.
+    let top = BUSINESS_LIST[1] + (offset - 10.);
+    let bottom = BUSINESS_LIST[1] + offset;
     Some((
-        [BUSINESS_LIST[0], bottom - 10., BUSINESS_LIST[2], bottom],
+        [BUSINESS_LIST[0], top, BUSINESS_LIST[2], bottom],
         0xff01762f,
     ))
 }
@@ -3993,13 +3997,13 @@ mod type_list_tests {
     #[test]
     fn business_group_rows_keep_full_width_green_bands_after_scrolling() {
         for id in [1526, 1527] {
-            for visible in [0, 3, 7] {
+            for visible in 0..BUSINESS_ROWS {
                 let (bounds, color) =
                     business_heading_band(BusinessRow::Heading(id), visible).unwrap();
                 assert_eq!(bounds[0], BUSINESS_LIST[0]);
                 assert_eq!(bounds[2], BUSINESS_LIST[2]);
                 assert_eq!(bounds[1], 75.6 + visible as f32 * 11.);
-                assert_eq!(bounds[3] - bounds[1], 10.);
+                assert!((bounds[3] - bounds[1] - 10.).abs() < 0.00001);
                 assert!(bounds[3] <= BUSINESS_LIST[3]);
                 assert_eq!(color, 0xff01762f);
             }
