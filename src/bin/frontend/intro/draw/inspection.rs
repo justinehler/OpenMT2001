@@ -4,6 +4,13 @@ use super::*;
 impl Intro {
     pub(super) fn draw_inspection(&mut self, presenter: &Presenter) -> Result<bool, String> {
         if let Some(view) = &mut self.inspection {
+            let size = presenter.window.inner_size();
+            if let Some(menu) = &mut self.menu
+                && menu.update_city_header([size.width, size.height])
+                && let Some(locator) = &mut view.locator
+            {
+                locator.dirty = true;
+            }
             if view.tutorial_start.holds_loading(
                 view.tutorial_camera_seen,
                 !view.camera_turns.is_empty(),
