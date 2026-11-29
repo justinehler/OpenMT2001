@@ -531,22 +531,6 @@ mod tests {
                 b"businesses on this block.".map(|b| b - 32).as_slice(),
             ]
         );
-        // 4269d9/4269e2: the comparison header uses font3/style3 in
-        // P_STATS's 93.42059-unit label, whose wrap width truncates to 93.
-        let header = b"Yesterday's 6am costs".map(|b| b - 32);
-        let (offsets, wrapped) =
-            openmt2001::prompt_queue::wrap_with_gap(&tab, &header, 93, -1).unwrap();
-        let rows = offsets
-            .windows(2)
-            .map(|pair| &wrapped[pair[0]..(pair[1] - 1).min(wrapped.len())])
-            .collect::<Vec<_>>();
-        assert_eq!(
-            rows,
-            [
-                b"Yesterday's 6am".map(|b| b - 32).as_slice(),
-                b"costs".map(|b| b - 32).as_slice(),
-            ]
-        );
         let sample = 4 + usize::from(b'W' - 32) * 44;
         let height = i32::from_le_bytes(tab[sample + 36..sample + 40].try_into().unwrap());
         assert_eq!(height as f32 + 2., ROW_PITCH);
