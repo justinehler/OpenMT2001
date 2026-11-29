@@ -246,9 +246,9 @@ fn both_load_scrollbars_follow_the_held_pointer_outside_the_track() {
             middle,
             "a held press outside a track cannot start a drag"
         );
-        let arrow = Some(3 + load.entries.len() + index * 3 + 1);
-        assert!(!load.drag_track(arrow, point));
-        load.activate(arrow.unwrap());
+        let arrow = 3 + load.entries.len() + index * 3 + 1;
+        assert!(!load.drag_track(Some(arrow), point));
+        load.activate(arrow);
         assert_eq!(
             first(&load),
             middle + 1,
