@@ -109,6 +109,7 @@ fn menu_loaded_announcement_keeps_whole_seconds_and_room_deadline() {
                         interface_ticks: 123,
                         // An old host label must not supersede the native setter.
                         announcement_seconds: Some((ticks as i32 + 49) / 50),
+                        announcement_dispatch: Default::default(),
                     };
                     let bytes = source
                         .save_v2_with_auction_view(&image, cameras, 1, Some(host_state), prior)

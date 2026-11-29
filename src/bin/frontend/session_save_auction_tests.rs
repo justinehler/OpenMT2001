@@ -14,6 +14,7 @@ fn native_auction_validation_uses_clock_mode_independently_of_session_option() {
             visible: logic_mode == 2,
             interface_ticks: 0,
             announcement_seconds: None,
+            announcement_dispatch: Default::default(),
         };
         let continuation =
             AuctionContinuation::capture_state(&source, 0, logic_mode, Some(host), 0).unwrap();
@@ -57,6 +58,7 @@ fn bidding_and_settled_continuations_keep_omitted_countdown() {
             visible: mode == 2,
             interface_ticks: 0,
             announcement_seconds: None,
+            announcement_dispatch: Default::default(),
         };
         let saved = AuctionContinuation::capture_state(&source, 0, mode, Some(host), 0).unwrap();
         let mut native = Default::default();
@@ -88,6 +90,7 @@ fn announcement_continuation_keeps_native_seconds_and_beep_boundaries() {
                 visible: false,
                 interface_ticks: 0,
                 announcement_seconds: Some(source.presentation.countdown_last),
+                announcement_dispatch: Default::default(),
             };
             let saved =
                 AuctionContinuation::capture_state(&source, 0, 1, Some(host), prior).unwrap();
