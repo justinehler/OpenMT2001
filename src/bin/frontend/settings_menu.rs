@@ -1035,6 +1035,7 @@ impl Assets {
 
 #[derive(Default)]
 pub struct View {
+    ui_tick: u32,
     pub page: Option<Page>,
     pub graphics: GraphicsLevels,
     pub gameplay: GameplayLevels,
@@ -1052,6 +1053,18 @@ pub struct View {
     pub prepared: Option<PreparedScene>,
 }
 impl View {
+    pub fn observe_ui_tick(&mut self, counter: u32) {
+        if openmt2001::frontend_list::pulse_alpha(self.ui_tick)
+            != openmt2001::frontend_list::pulse_alpha(counter)
+            && self.shown.is_some_and(|state| {
+                state.page == Page::Board && matches!(state.hovered, Some(Button::BoardRow(_)))
+            })
+        {
+            self.shown = None;
+        }
+        self.ui_tick = counter;
+    }
+
     pub fn cancel_input(&mut self) {
         self.pressed = None;
         self.button_down = false;
@@ -1356,6 +1369,7 @@ impl View {
             self.prepared = Some(if page == Page::Board {
                 assets.prepare_board(
                     renderer,
+                    self.ui_tick,
                     self.board_row,
                     self.board_scroll,
                     hovered,

@@ -1,6 +1,12 @@
 //! Physical frame attachments; projection, picking and UI stay in logical units.
-use crate::{present::Presenter, render_settings::RenderScale};
+use crate::{
+    present::Presenter,
+    render_settings::{PostAa, RenderScale},
+};
 use openmt2001::render::{COLOR_FORMAT, DEPTH_FORMAT, Renderer};
+
+#[path = "fxaa.rs"]
+mod fxaa;
 
 pub const LOGICAL_SIZE: [u32; 2] = [1280, 960];
 
@@ -22,6 +28,7 @@ impl FramePresenter for Presenter {
 }
 
 pub struct FrameTarget {
+    fxaa: Option<fxaa::Fxaa>,
     /// Single-sample image used for presentation and readback, including MSAA.
     pub color: wgpu::Texture,
     _depth: wgpu::Texture,
@@ -86,6 +93,7 @@ impl FrameTarget {
         let depth_view = depth.create_view(&Default::default());
         let binding = presenter.image_binding(&display_view);
         Self {
+            fxaa: None,
             color,
             _depth: depth,
             multisampled_color,
@@ -95,6 +103,23 @@ impl FrameTarget {
             depth_view,
             binding,
         }
+    }
+
+    /// Opt-in allocation only: Original retains its texture and pipeline descriptors.
+    pub fn set_post_aa(&mut self, renderer: &Renderer, post_aa: PostAa) {
+        self.fxaa = match post_aa {
+            PostAa::Off => None,
+            PostAa::Fxaa => Some(fxaa::Fxaa::new(renderer, self.physical_size())),
+        };
+    }
+
+    /// Call exactly at the world/UI boundary. With MSAA, the filtered image is
+    /// broadcast into every color sample so existing UI load passes retain it.
+    /// No depth attachment is touched; world depth remains available.
+    pub fn finish_world(&self, renderer: &Renderer) {
+        let Some(fxaa) = &self.fxaa else { return };
+        self.resolve(renderer);
+        fxaa.apply(renderer, &self.color, &self.color_view);
     }
 
     pub fn for_scale(
@@ -127,7 +152,8 @@ impl FrameTarget {
     }
 
     /// Scene and UI passes store the multisampled color between layers. Resolve
-    /// once after the last draw, before any presentation, sampling or capture.
+    /// after the last draw, before any presentation, sampling or capture. FXAA
+    /// also resolves at the world/UI boundary to sample world color.
     /// Original does not create an encoder or add a pass.
     pub fn resolve(&self, renderer: &Renderer) {
         if self.multisampled_color.is_none() {
@@ -169,7 +195,13 @@ impl FrameTarget {
             renderer.device.limits().max_texture_dimension_2d,
         );
         if size != self.physical_size() {
+            let post_aa = if self.fxaa.is_some() {
+                PostAa::Fxaa
+            } else {
+                PostAa::Off
+            };
             *self = Self::new(presenter, renderer, size);
+            self.set_post_aa(renderer, post_aa);
         }
     }
 

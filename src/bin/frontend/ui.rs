@@ -623,8 +623,9 @@ pub fn list_highlight(
     row: usize,
     selected: bool,
     hovered: bool,
+    counter: u32,
 ) {
-    if let Some(color) = openmt2001::frontend_list::row_color(selected, hovered) {
+    if let Some(color) = openmt2001::frontend_list::row_color(selected, hovered, counter) {
         shapes.rect(layout.highlight(row), [color; 4]);
     }
 }

@@ -1,15 +1,27 @@
 //! Frontend list geometry in the original 640×480 coordinate system.
 
-// 430b50 reads selection at 536294 and hover RGB at 5362ac. Keep the
-// existing fixed hover opacity; the original pulses its alpha via 4b4e90.
+// 430b50 reads selection at 536294 and hover RGB at 5362ac.
 pub const SELECTED_COLOR: u32 = 0xff288be1;
+/// Palette entry 9; use `hover_color` when painting an animated band.
 pub const HOVER_COLOR: u32 = 0x996ed1e1;
 
-pub fn row_color(selected: bool, hovered: bool) -> Option<u32> {
+/// Alpha from 0x4b4e90(255, counter): a 32-step triangular pulse, truncated
+/// after scaling by |(counter & 31) - 15| / 32 + 1/2. Both list hover
+/// (0x430b50) and the caret (0x443df7) use this low byte as opacity.
+pub fn pulse_alpha(counter: u32) -> u8 {
+    let distance = ((counter & 31) as i32 - 15).unsigned_abs();
+    (255 * (distance + 16) / 32) as u8
+}
+
+pub fn hover_color(counter: u32) -> u32 {
+    (HOVER_COLOR & 0x00ff_ffff) | (u32::from(pulse_alpha(counter)) << 24)
+}
+
+pub fn row_color(selected: bool, hovered: bool, counter: u32) -> Option<u32> {
     if selected {
         Some(SELECTED_COLOR)
     } else {
-        hovered.then_some(HOVER_COLOR)
+        hovered.then(|| hover_color(counter))
     }
 }
 
@@ -121,6 +133,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pulse_matches_every_native_step_and_wraps() {
+        let expected = [
+            247, 239, 231, 223, 215, 207, 199, 191, 183, 175, 167, 159, 151, 143, 135, 127, 135,
+            143, 151, 159, 167, 175, 183, 191, 199, 207, 215, 223, 231, 239, 247, 255,
+        ];
+        for (tick, alpha) in (0..32).zip(expected) {
+            assert_eq!(pulse_alpha(tick), alpha);
+            assert_eq!(pulse_alpha(tick + 32), alpha);
+            assert_eq!(
+                row_color(false, true, tick).unwrap() >> 24,
+                u32::from(alpha)
+            );
+            assert_eq!(row_color(true, true, tick), Some(SELECTED_COLOR));
+            assert_eq!(row_color(false, false, tick), None);
+        }
+        assert_eq!(pulse_alpha(u32::MAX), 255);
+        assert_eq!(pulse_alpha(u32::MAX.wrapping_add(1)), 247);
+    }
+
+    #[test]
     fn font_metric_spacing_and_inset_drive_all_row_geometry() {
         let mut tab = vec![0; 4 + 96 * 44];
         let at = 4 + usize::from(b'W' - 32) * 44 + 36;
@@ -166,9 +198,9 @@ mod tests {
         assert_eq!(layout.highlight(0), [20., 44., 283., 54.]);
         assert_eq!(layout.text_bounds(0)[3], 302.);
         assert_eq!(layout.visible_rows(), 23);
-        assert_eq!(row_color(true, true), Some(0xff288be1));
-        assert_eq!(row_color(false, true), Some(0x996ed1e1));
-        assert_eq!(row_color(false, false), None);
+        assert_eq!(row_color(true, true, 0), Some(0xff288be1));
+        assert_eq!(row_color(false, true, 0), Some(0xf76ed1e1));
+        assert_eq!(row_color(false, false, 0), None);
     }
 
     #[test]

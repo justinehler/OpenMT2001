@@ -53,6 +53,21 @@ impl crate::script_events::Host for AiEvents<'_, '_> {
     }
 }
 
+fn command_modal_speed(event: &live_commands::Event, scheduler: &mut scheduler::Controls) {
+    if matches!(
+        event,
+        live_commands::Event::Outcome(crate::outcome_notice::Call::Show)
+            | live_commands::Event::EventCardNotice(crate::event_cards::effects::Notice {
+                enabled: true,
+                ..
+            })
+    ) {
+        // AI "Card Used" notices enter the same modal as scenario prompts
+        // (0x41c88f -> 0x43be20 -> 0x429b50 -> 0x481910).
+        scheduler.modal_activated();
+    }
+}
+
 /// 0x450490 for an evaluator's status or removal. A single-player game
 /// queues it for Total+25 here; a connected game collects it for
 /// `commit_outcomes`, once the evaluator has returned its borrows.
@@ -675,14 +690,15 @@ impl Session<'_> {
                                         CalendarEvent::Clock(crate::clock::Event::Autosave) => {
                                             let projection=crate::session_save::SaveProjection {
                                                 live_commands: &self.live_commands,
-                                                city: city,
-                                                clock: clock,
+                                                city,
+                                                clock,
                                                 utilities: context.utilities,
                                                 frequency: &self.hooks.frequency,
                                                 timers: &self.hooks.timers,
-                                                scripts: &mut self.scripts,
+                                                script_runtime: &mut self.scripts.runtime,
+                                                script_events: &self.scripts.events,
                                                 roster: &mut self.roster,
-                                                population: population,
+                                                population,
                                                 road_traffic: dispatch.roads,
                                                 transport: &self.transport,
                                                 catalog: &self.catalog,
@@ -1171,7 +1187,7 @@ impl Session<'_> {
                                         crate::player_elimination::finish_local(self.network_command_timer,&mut hooks.borrow_mut().timers)?;
                                         boundary(Event::Command(event),clock).map(|_|())
                                     }else{
-                                        if matches!(event,live_commands::Event::Outcome(crate::outcome_notice::Call::Show)) && !scheduler.network_enabled {scheduler.iterations=1;}
+                                        command_modal_speed(&event, scheduler);
                                         boundary(Event::Command(event), clock).map(|_| ())
                                     }
                                 });
@@ -1543,5 +1559,95 @@ impl Session<'_> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod modal_speed_tests {
+    use super::*;
+
+    fn scheduler(speed: u32, network_enabled: bool) -> scheduler::Controls {
+        scheduler::Controls {
+            iterations: speed,
+            abort: false,
+            alternate_script_active: false,
+            network_enabled,
+            network_override: false,
+            deadline: 0,
+            gate_32: false,
+            gate_32_offset: false,
+            before_six_sound: 0,
+        }
+    }
+
+    #[test]
+    fn card_modal_admission_resets_only_offline_speed() {
+        for speed in [1, 4] {
+            for network in [false, true] {
+                for enabled in [false, true] {
+                    let mut controls = scheduler(speed, network);
+                    let event = live_commands::Event::EventCardNotice(
+                        crate::event_cards::effects::Notice {
+                            player: 1,
+                            card: 0,
+                            enabled,
+                            affected: false,
+                            amount: 0.,
+                        },
+                    );
+                    command_modal_speed(&event, &mut controls);
+                    assert_eq!(
+                        controls.iterations,
+                        if enabled && !network { 1 } else { speed }
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn card_modal_at_four_times_speed_survives_one_thousand_central_updates() {
+        for speed in [1, 4] {
+            let mut controls = scheduler(speed, false);
+            command_modal_speed(
+                &live_commands::Event::EventCardNotice(crate::event_cards::effects::Notice {
+                    player: 1,
+                    card: 0,
+                    enabled: true,
+                    affected: false,
+                    amount: 0.,
+                }),
+                &mut controls,
+            );
+            let mut ui = crate::prompt_queue::State::default();
+            ui.advance_to(0);
+            // Synthetic presentation data; card_request uses this same modal
+            // shape, with language/portrait values read from the original.
+            ui.submit(crate::prompt_queue::Request {
+                script: None,
+                title: 1488,
+                body: 1,
+                dismissal_id: 0,
+                dialog: None,
+                card: Some(crate::prompt_queue::CardText {
+                    portrait: 1,
+                    actor: [0; 96],
+                    amount: None,
+                }),
+            });
+            let mut updates = 0;
+            for _ in 0..1000 {
+                updates += u64::from(crate::time_panel::instance_passes(0, controls.iterations)[0]);
+                ui.advance_to(updates);
+                assert!(ui.request().is_some());
+            }
+            updates += u64::from(crate::time_panel::instance_passes(0, controls.iterations)[0]);
+            ui.advance_to(updates);
+            assert!(
+                ui.request().is_none(),
+                "expires on update 1001 at initial speed {speed}"
+            );
+            assert_eq!(controls.iterations, 1);
+        }
     }
 }

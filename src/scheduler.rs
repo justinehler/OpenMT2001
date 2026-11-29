@@ -14,6 +14,16 @@ pub struct Controls {
     pub before_six_sound: u32,
 }
 
+impl Controls {
+    /// Modal activation (0x429b50) calls 0x481910(0), selecting 1x in
+    /// 0x541918. The original leaves connected games' speed unchanged.
+    pub fn modal_activated(&mut self) {
+        if !self.network_enabled {
+            self.iterations = 1;
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum ClockDomain {
     Total,

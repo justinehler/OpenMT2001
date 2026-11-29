@@ -46,14 +46,7 @@ impl Intro {
                     &view.navigator_owners,
                 )?;
             }
-            if view.ui_graph.is_some() {
-                camera_live::focus::present(
-                    view,
-                    &self.assets,
-                    self.menu.as_ref(),
-                    &self.renderer,
-                )?;
-            } else {
+            if view.ui_graph.is_none() {
                 let navigator_tooltip = view
                     .pointer
                     .filter(|_| view.over_navigator())
@@ -243,6 +236,11 @@ impl Intro {
             if let Some(menu) = &self.menu {
                 view.utility_report
                     .select(view.utility_category(&self.assets.selection.blocks));
+                view.utility_report.apply_property_status(
+                    view.live_status
+                        .as_ref()
+                        .map_or(&[], |status| status.auction_locked_categories.as_slice()),
+                );
                 let side_policy = view.toolbar_policy(menu, &self.assets.selection.blocks, true);
                 view.toolbar_input.update(
                     side_policy,
@@ -380,6 +378,64 @@ impl Intro {
                     .selection
                     .pick(view.camera, &view.scene, point, view.selected)
             });
+            // Reuse the bracket pick. 4c2ba0's strategic path only captions a
+            // linked business, immediately; the normal city path also accepts
+            // block descriptors and waits for the shared43e3b0 counter.
+            let caption_hit = hovered.filter(|hit| {
+                view.world_caption_pointer(&self.assets.time_panel, self.menu.as_ref())
+                    .is_some()
+                    && (!view.strategic || hit.building.is_some())
+            });
+            if caption_hit != view.camera_focus.world_target() {
+                let text = crate::tooltip::world::caption(
+                    caption_hit,
+                    &self.assets.selection.blocks,
+                    &view.scene.inspection_buildings,
+                    view.locator
+                        .as_ref()
+                        .map(|l| l.financial_records())
+                        .unwrap_or(&view.scene.saved_players),
+                    &self.assets.ui_text.fonts().language,
+                )?;
+                view.camera_focus
+                    .show_world(caption_hit.zip(text), view.strategic);
+            }
+            if view.ui_graph.is_some() {
+                camera_live::focus::present(
+                    view,
+                    &self.assets,
+                    self.menu.as_ref(),
+                    &self.renderer,
+                )?;
+            } else if let Some(tick) = view
+                .time_panel
+                .interface_ticks()
+                .or_else(|| view.live_status.as_ref().map(|s| s.interface_ticks))
+            {
+                view.camera_focus.advance_world_clock(tick);
+            } else {
+                // Non-running asset previews have no session/interface clock.
+                view.camera_focus.advance();
+            }
+            let world_state = view
+                .camera_focus
+                .world_caption()
+                .zip(view.world_caption_pointer(&self.assets.time_panel, self.menu.as_ref()))
+                .map(|(text, point)| (text.to_vec(), point.map(|v| v / 2)));
+            if world_state != view.world_tooltip_state {
+                view.world_tooltip = world_state
+                    .as_ref()
+                    .map(|(text, point)| {
+                        self.assets.tooltip.prepare_glyphs(
+                            &self.renderer,
+                            self.assets.ui_text.fonts(),
+                            text,
+                            *point,
+                        )
+                    })
+                    .transpose()?;
+                view.world_tooltip_state = world_state;
+            }
             // Host status carries world.clock.timing[0] (00822d40), the
             // simulation tick read by the original marker renderer at 4b4f40.
             if let Some(surface) = self.assets.selection.refresh_marker_surface(
@@ -616,6 +672,7 @@ impl Intro {
                         }
                     }
                 }
+                self.frame_target.finish_world(&self.renderer);
                 self.renderer
                     .update_camera(&view.markers, 0, view.scene.camera, view.scene.fog)?;
                 // 004b3c70 submits the eight corners against the city depth.
@@ -625,6 +682,9 @@ impl Intro {
                     &self.frame_target.depth_view,
                     &view.markers,
                 );
+            }
+            if view.strategic {
+                self.frame_target.finish_world(&self.renderer);
             }
             if view.city_layers().hud_visible()
                 && let (Some(menu), Some(status)) = (&self.menu, &view.live_status)
@@ -750,6 +810,7 @@ impl Intro {
                         &self.renderer,
                         chat,
                         &view.chat_panel,
+                        menu.ui_tick(),
                     )?;
                     self.renderer.draw_overlay(
                         &self.frame_target.color_view,
@@ -817,7 +878,7 @@ impl Intro {
                         arrow,
                     );
                 }
-                if let Some(tooltip) = &view.tooltip {
+                if let Some(tooltip) = view.tooltip.as_ref().or(view.world_tooltip.as_ref()) {
                     self.renderer.draw_overlay(
                         &self.frame_target.color_view,
                         &self.frame_target.depth_view,

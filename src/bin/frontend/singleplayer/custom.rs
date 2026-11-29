@@ -414,6 +414,7 @@ impl SinglePlayer {
                     if let Some(color) = openmt2001::frontend_list::row_color(
                         c.selected == Some(*i),
                         hovered == Some(11 + c.first + row),
+                        self.ui_tick,
                     ) {
                         shapes.rect(layout.highlight(row), [color; 4]);
                     }

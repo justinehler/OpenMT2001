@@ -1221,6 +1221,7 @@ impl Assets {
         surfaces.extend(fonts);
         surfaces.extend(title_font);
         surfaces.extend(body);
+        self.selection_status(&mut surfaces, state)?;
         let draws = surfaces.iter().map(Surface::draw).collect::<Vec<_>>();
         Ok((
             renderer.prepare(
@@ -1247,6 +1248,27 @@ impl Assets {
             )?,
             [0., 0., 196., 320.],
         ))
+    }
+    /// Page+0xc4 (405f7d): font3, style0, the same rectangle as the rights
+    /// explanation. Its contents are refreshed by 41ed10 -> 405540.
+    fn selection_status(
+        &self,
+        surfaces: &mut Vec<Surface>,
+        state: &crate::utility_report::View,
+    ) -> Result<(), String> {
+        if let Some(id) = state.selection_caption() {
+            let mut fonts = self.fonts.clone();
+            report_text::paint_title(
+                &mut fonts,
+                &self.tab,
+                report_text::rights_message_bounds(self.bounds),
+                &self.strings[id as usize],
+                report_text::Align::Left,
+                self.text_palette[0],
+            )?;
+            surfaces.extend(fonts);
+        }
+        Ok(())
     }
     pub fn land_rent_pointer(
         &self,
@@ -2131,6 +2153,7 @@ impl Assets {
         surfaces.extend(fonts);
         surfaces.extend(title_font);
         surfaces.extend(body);
+        self.selection_status(&mut surfaces, state)?;
         let draws = surfaces.iter().map(Surface::draw).collect::<Vec<_>>();
         Ok((
             renderer.prepare(
@@ -5540,7 +5563,15 @@ mod tests {
             state.mouse(&assets, &scene, Some(header), true);
             state.mouse(&assets, &scene, Some(header), false);
             assert_eq!(state.selected, None);
-            let apartment = [header[0], header[1] + 24];
+            let apartment_row = state.rows.iter().position(|row| row.kind == 42).unwrap();
+            // Font3 rows use the measured pitch (40e320/430b50), so choose
+            // their centre before converting to integer window coordinates.
+            let apartment = mouse_center(
+                report_text::Layout {
+                    bounds: assets.list,
+                }
+                .line(apartment_row - state.scroll, false),
+            );
             state.mouse(&assets, &scene, Some(apartment), true);
             state.mouse(&assets, &scene, Some(apartment), false);
             assert_eq!(state.selected, Some(42));
