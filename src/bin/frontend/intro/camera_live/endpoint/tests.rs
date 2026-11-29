@@ -29,6 +29,7 @@ pub(crate) struct Ui {
 }
 fn input() -> Input {
     Input {
+        flight: Default::default(),
         mode12: Mode12Input {
             build_visible: false,
             enable_translation: true,
