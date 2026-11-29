@@ -1860,12 +1860,11 @@ impl Assets {
             // 403327/403636/403aa1 append 1137 to the +8c rich-text
             // list built at 4061db -> 41f64c (font3, style0, Y inset3).
             // It has the whole body to wrap in, rather than one linked row.
-            report_text::paint_title(
+            report_text::paint_message(
                 fonts,
                 &self.tab,
-                layout.message_bounds(),
+                &layout,
                 &self.strings[1137],
-                report_text::Align::Left,
                 self.text_palette[0],
             )?;
             return Ok(());
