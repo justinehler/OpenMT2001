@@ -245,6 +245,7 @@ impl World {
         Ok(level_script::Context {
             precision: host.precision,
             script_random: None,
+            procedural: None,
             building_parameters: self.city.building_parameters,
             total_clock: self.clock.timing[0],
             image,
@@ -359,8 +360,8 @@ impl Scripts {
     }
 
     /// Dispatch an optional synchronous CATCHEVENT handler in the retained VM.
-    /// Missing handlers are normal (for example SCENARIO3 BlockUnlock). Release
-    /// the transient reference even if a host binding fails during the call.
+    /// Missing handlers are normal (for example SCENARIO3 BlockUnlock).
+    /// Presence survives handler failure; Lua results are discarded (4d5fb0).
     pub fn dispatch_catch_event(
         &mut self,
         event: (&str, i32),
@@ -392,16 +393,10 @@ impl Scripts {
         hooks: &mut impl level_script::Hooks,
     ) -> Result<Option<f64>, String> {
         let name = format!("CATCHEVENT_{}", event.0);
-        let Some(reference) = runtime.reference_function(&name)? else {
-            return Ok(None);
-        };
-        let result = runtime.call_reference(reference, event.1, &mut |id, args| {
+        let present = runtime.dispatch_catch(&name, event.1, &mut |id, args| {
             bindings.handle(id, args, state, events, context, geometry, hooks)
-        });
-        let release = runtime.release_reference(reference);
-        let result = result?;
-        release?;
-        Ok(result)
+        })?;
+        Ok(present.then_some(0.))
     }
 
     ///4d5d00 admission through the shared, native-verified Lua trigger binding.

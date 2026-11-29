@@ -6,6 +6,7 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 pub(super) enum Action {
     CityView,
     ParentBlock,
+    FreeCamera,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -15,11 +16,12 @@ pub(super) struct Gates {
     pub tutorial: bool,
     pub text_entry: bool,
     pub city_view: bool,
+    pub free_camera: bool,
 }
 
 #[derive(Default)]
 pub(super) struct Input {
-    held: [bool; 2],
+    held: [bool; 3],
     left_alt: bool,
 }
 impl Input {
@@ -42,6 +44,7 @@ impl Input {
         let (index, action) = match key {
             PhysicalKey::Code(KeyCode::Tab) => (0, Action::CityView),
             PhysicalKey::Code(KeyCode::Home) => (1, Action::ParentBlock),
+            PhysicalKey::Code(KeyCode::KeyF) => (2, Action::FreeCamera),
             _ => return None,
         };
         let edge = fresh && down && !self.held[index];
@@ -53,7 +56,8 @@ impl Input {
             && !gates.tutorial
             // 4ba643 has no text-focus gate; Home keeps its current gate.
             && (action == Action::CityView || !gates.text_entry)
-            && (action != Action::CityView || gates.city_view && !self.left_alt))
+            && (action != Action::CityView || gates.city_view && !self.left_alt)
+            && (action != Action::FreeCamera || gates.free_camera && self.left_alt))
             .then_some(action)
     }
 }
@@ -187,5 +191,65 @@ mod tests {
             input.sample(key(code, false, false), open());
             assert!(input.sample(key(code, true, false), open()).is_some());
         }
+    }
+}
+
+#[cfg(test)]
+mod flight_tests {
+    use super::*;
+    fn key(code: KeyCode, down: bool) -> PhysicalSample {
+        PhysicalSample::Key {
+            key: PhysicalKey::Code(code),
+            down,
+            repeat: false,
+        }
+    }
+    fn open() -> Gates {
+        Gates {
+            active: true,
+            free_camera: true,
+            ..Default::default()
+        }
+    }
+    #[test]
+    fn flight_requires_left_alt_and_f_edge_and_retires_blocked_presses() {
+        let mut i = Input::default();
+        i.sample(key(KeyCode::AltRight, true), open());
+        assert_eq!(i.sample(key(KeyCode::KeyF, true), open()), None);
+        i.sample(key(KeyCode::KeyF, false), open());
+        i.sample(key(KeyCode::AltLeft, true), open());
+        assert_eq!(
+            i.sample(key(KeyCode::KeyF, true), open()),
+            Some(Action::FreeCamera)
+        );
+        assert_eq!(i.sample(key(KeyCode::KeyF, true), open()), None);
+        for gate in [
+            Gates {
+                active: false,
+                ..open()
+            },
+            Gates {
+                modal: true,
+                ..open()
+            },
+            Gates {
+                tutorial: true,
+                ..open()
+            },
+            Gates {
+                text_entry: true,
+                ..open()
+            },
+            Gates {
+                free_camera: false,
+                ..open()
+            },
+        ] {
+            i.sample(key(KeyCode::KeyF, false), open());
+            assert_eq!(i.sample(key(KeyCode::KeyF, true), gate), None);
+            assert_eq!(i.sample(key(KeyCode::KeyF, true), open()), None);
+        }
+        i.sample(PhysicalSample::Unfocus, open());
+        assert_eq!(i.sample(key(KeyCode::KeyF, true), open()), None);
     }
 }
