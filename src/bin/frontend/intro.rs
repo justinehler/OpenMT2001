@@ -1305,6 +1305,8 @@ struct Inspection {
     tutorial_go_to_block_pressed: bool,
     tooltip: Option<PreparedScene>,
     tooltip_state: Option<(u32, [i32; 2])>,
+    world_tooltip: Option<PreparedScene>,
+    world_tooltip_state: Option<(Vec<u8>, [i32; 2])>,
     pause_banner: crate::pause_banner::View,
     icon_tooltip_dwell: crate::tooltip::IconDwell,
     navigation: [PreparedScene; 3],

@@ -7,6 +7,8 @@ use openmt2001::{
     texture::TextureSet,
 };
 use std::{fs, path::Path};
+#[path = "tooltip/world.rs"]
+pub mod world;
 pub struct Tooltip {
     pages: Vec<Surface>,
     tab: Vec<u8>,
@@ -181,23 +183,51 @@ impl Tooltip {
     ) -> Result<PreparedScene, String> {
         let name = self.focus_identifier(text_id)?;
         let width = self.measure_focus_identifier(text_id)?;
+        self.prepare_rows(renderer, &[name], [width as f32, 10.], point)
+    }
+    /// 43e0a0's inline/business path uses the same 150-wide NoticeVisual and
+    /// 43e3c0 painter as identifier captions, including native word wrapping.
+    pub fn prepare_glyphs(
+        &self,
+        renderer: &Renderer,
+        fonts: &crate::ui_text::case_zero_text::Fonts,
+        glyphs: &[u8],
+        point: [i32; 2],
+    ) -> Result<PreparedScene, String> {
+        let (rows, size) = world::layout(fonts, glyphs)?;
+        let rows = rows.iter().map(Vec::as_slice).collect::<Vec<_>>();
+        self.prepare_rows(renderer, &rows, size, point)
+    }
+    fn prepare_rows(
+        &self,
+        renderer: &Renderer,
+        rows: &[&[u8]],
+        size: [f32; 2],
+        point: [i32; 2],
+    ) -> Result<PreparedScene, String> {
         //43e040 sets line gap2;4406a0 measures font0 W height8, giving10.
         //4e6d85 initializes font baseline0; glyph gap−1 is independent.
-        let b = rectangle(point, [width as f32, 10.]);
+        let b = rectangle(point, size);
         let mut background = Surface::solid();
         background.rect(b, [0x9f000000; 4]);
         let mut pages = self.pages.clone();
-        for q in Font::parse(&self.tab)?.layout(
-            name,
-            Layout {
-                origin: [(b[0] + 10.).trunc() + 2., (b[1] + 2.).trunc()],
-                depth: 0.5,
-                scale: 1.,
-                gap: -1,
-                baseline: 0,
-            },
-        )? {
-            pages[q.page].quad(q.positions.map(|p| [p[0], p[1]]), q.uv, [0xffffffff; 4]);
+        let font = Font::parse(&self.tab)?;
+        for (row, name) in rows.iter().enumerate() {
+            for q in font.layout(
+                name,
+                Layout {
+                    origin: [
+                        (b[0] + 10.).trunc() + 2.,
+                        (b[1] + 2.).trunc() + row as f32 * 10.,
+                    ],
+                    depth: 0.5,
+                    scale: 1.,
+                    gap: -1,
+                    baseline: 0,
+                },
+            )? {
+                pages[q.page].quad(q.positions.map(|p| [p[0], p[1]]), q.uv, [0xffffffff; 4]);
+            }
         }
         let mut draws = vec![background.draw()];
         draws.extend(pages.iter().map(Surface::draw));
