@@ -15,7 +15,7 @@ fn mid_bidding(room: bool) -> Auction {
         (0x54, 1),
         (0x58, 0),
         (0x5c, 1),
-        (0x60, u32::MAX),
+        (0x60, 1),
         (0x64, 1),
         (0x68, 550),
         (0x6c, 2150),
