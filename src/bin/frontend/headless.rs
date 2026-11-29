@@ -206,9 +206,9 @@ impl FineWindow {
             .map(number)
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| format!("--fine-window takes T0,T1[,N]: {error}"))?;
-        let (start, end, step) = match values.as_slice() {
-            &[start, end] => (start, end, 1),
-            &[start, end, step] => (start, end, step),
+        let (start, end, step) = match *values.as_slice() {
+            [start, end] => (start, end, 1),
+            [start, end, step] => (start, end, step),
             _ => return Err("--fine-window takes T0,T1[,N]".into()),
         };
         if start > end {
