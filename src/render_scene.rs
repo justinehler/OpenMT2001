@@ -348,10 +348,8 @@ pub fn assemble_with_style(
 pub fn assemble_with_style_cached(
     request: Request<'_>,
     style: Option<&crate::board_style::Style>,
-    _textures: &mut crate::texture::LoaderCache,
 ) -> Result<Scene, String> {
-    // #712: archived materials need no loose-file conversion cache. Keep this
-    // entry point for retained workers that also own miss-path loader state.
+    // #712: archived materials need no loose-file conversion cache.
     assemble_with_style_internal(request, style)
 }
 
@@ -3295,7 +3293,6 @@ mod tests {
                 })
                 .expect("fixture needs both daylight and night")
         };
-        let mut cache = crate::texture::LoaderCache::default();
         for daylight in [true, false] {
             for cached_loader in [false, true, true] {
                 let request = Request {
@@ -3314,7 +3311,7 @@ mod tests {
                     animated: false,
                 };
                 let scene = if cached_loader {
-                    assemble_with_style_cached(request, None, &mut cache)
+                    assemble_with_style_cached(request, None)
                 } else {
                     assemble(request)
                 }

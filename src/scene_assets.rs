@@ -601,7 +601,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires supplied original archive and v1.4 executable"]
-    fn original_scenery_materials_match_explicit_cached_pages() {
+    fn original_scenery_materials_match_stored_archive_texels() {
         let read = |key| std::fs::read(crate::fixtures::path(key)).unwrap();
         let exe = read("OPENMT2001_EXE");
         let archive = read("OPENMT2001_ARCHIVE_BIN");
@@ -613,24 +613,122 @@ mod tests {
         let image = crate::pe::PeImage::parse(&exe).unwrap();
         let records = super::scenery_textures(&image, &index, &archive, 1280).unwrap();
         assert_eq!(records.len(), 246);
-        let (expected_pages, expected_regions) = super::scenery_pages(&records).unwrap();
-        for _ in 0..3 {
-            // #712: the production wrapper must match the archive-hit path.
-            let (pages, regions) = super::cached_scenery_pages(&records).unwrap();
-            assert_eq!(pages.len(), expected_pages.len());
-            assert_eq!(regions.len(), expected_regions.len());
-            for (actual, expected) in pages.iter().zip(&expected_pages) {
-                assert_eq!(
-                    (actual.side, actual.flags, actual.group),
-                    (expected.side, expected.flags, expected.group)
-                );
-                assert_eq!(actual.rgba, expected.rgba);
+        assert_scenery_pages_match_stored_records(&records);
+    }
+
+    // Check submitted pixels directly against the archive records. Region UVs
+    // locate each image; this does not repeat the atlas placement algorithm or
+    // call the production pixel writer to construct the expected result.
+    fn assert_scenery_pages_match_stored_records(records: &[super::SceneryTexture<'_>]) {
+        let (pages, regions) = super::scenery_pages(records).unwrap();
+        assert_eq!(regions.len(), records.len());
+        let mut covered: Vec<_> = pages
+            .iter()
+            .map(|page| vec![false; (page.side * page.side) as usize])
+            .collect();
+        let mut flags = vec![0; pages.len()];
+        for (record, region) in records.iter().zip(&regions) {
+            let page = &pages[region.page];
+            let texture = &record.texture;
+            let side = page.side as usize;
+            let width = texture.width as usize;
+            let height = texture.height as usize;
+            assert_eq!(page.rgba.len(), side * side * 4);
+            assert_eq!(page.group, if record.dedicated { 0 } else { record.group });
+            assert_eq!(
+                region.uv[..2],
+                [width as f32 / side as f32, height as f32 / side as f32]
+            );
+            let [x, y] = [region.uv[2], region.uv[3]].map(|uv| {
+                let coordinate = uv * side as f32;
+                assert_eq!(coordinate.fract(), 0.);
+                coordinate as usize
+            });
+            let padding = usize::from(record.padding);
+            // 004de460 repeats edge texels, including corners, except on an
+            // axis that fills the page. Dedicated images suppress both borders.
+            let border = |size| {
+                if texture.header[0] & 2 == 0 && size + padding * 2 < side {
+                    padding
+                } else {
+                    0
+                }
+            };
+            let horizontal = border(width);
+            let vertical = border(height);
+            assert!(x >= horizontal && x + width + horizontal <= side);
+            assert!(y >= vertical && y + height + vertical <= side);
+            for row in y - vertical..y + height + vertical {
+                for column in x - horizontal..x + width + horizontal {
+                    let source_x = column.saturating_sub(x).min(width - 1);
+                    let source_y = row.saturating_sub(y).min(height - 1);
+                    let source = (source_y * width + source_x) * 4;
+                    let pixel = row * side + column;
+                    assert_eq!(
+                        &page.rgba[pixel * 4..pixel * 4 + 4],
+                        &texture.texels[source..source + 4],
+                        "record {:?}, page {}, pixel ({column}, {row})",
+                        record.name,
+                        region.page,
+                    );
+                    covered[region.page][pixel] = true;
+                }
             }
-            for (actual, expected) in regions.iter().zip(&expected_regions) {
-                assert_eq!(actual.page, expected.page);
-                assert_eq!(actual.uv.map(f32::to_bits), expected.uv.map(f32::to_bits));
+            flags[region.page] |= texture.header[0] & 0xd000;
+        }
+        for (i, page) in pages.iter().enumerate() {
+            assert_eq!(page.flags, flags[i]);
+            for (pixel, covered) in page.rgba.chunks_exact(4).zip(&covered[i]) {
+                if !covered {
+                    assert_eq!(pixel, [0; 4], "unused texels on page {i}");
+                }
             }
         }
+    }
+
+    #[test]
+    fn archived_scenery_regions_preserve_stored_texels_and_padding() {
+        // Distinct texels expose row/column swaps and incorrect edge padding.
+        // Include shared pages, separate groups, full-width images, the exact
+        // padding cutoff, and rectangular dedicated pages with unused texels.
+        let cases = [
+            (4, 8, 6, 1, false),
+            (8, 4, 6, 2, false),
+            (256, 4, 6, 1, false),
+            (254, 4, 6, 1, false),
+            (4, 4, 12, 1, false),
+            (8, 4, 12, 2, true),
+        ];
+        let pixels: Vec<Vec<u8>> = cases
+            .iter()
+            .enumerate()
+            .map(|(i, &(width, height, ..))| {
+                (0..width * height)
+                    .flat_map(|pixel| [pixel as u8, (pixel / width) as u8, 198 + i as u8, 128])
+                    .collect()
+            })
+            .collect();
+        let records: Vec<_> = cases
+            .iter()
+            .zip(&pixels)
+            .map(|(&(width, height, group, padding, dedicated), pixels)| {
+                let mut header = [0; 14];
+                header[0] = 0x4000 | if dedicated { 2 } else { 0 };
+                super::SceneryTexture {
+                    name: None,
+                    texture: crate::texture::TextureRecord {
+                        header,
+                        width,
+                        height,
+                        texels: pixels,
+                    },
+                    group,
+                    padding,
+                    dedicated,
+                }
+            })
+            .collect();
+        assert_scenery_pages_match_stored_records(&records);
     }
 
     #[test]
