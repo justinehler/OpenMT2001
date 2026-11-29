@@ -502,14 +502,12 @@ pub fn verified_modern_presentation_queue(save: &SaveFile<'_>) -> Result<Vec<boo
                     | Command::Demolish(_)
                     | Command::Open(_)
                     | Command::Convert(_)
-                    | Command::Takeover(_) => outer_due && packet_due,
+                    | Command::Takeover(_)
+                    | Command::EventCard(_) => outer_due && packet_due,
                     Command::Auction { descriptor } if word(&descriptor, 4) == 0x19 => true,
                     Command::SellBusiness(_) => true,
                     Command::PropertyTransfer { .. } => true,
                     Command::Terms(_) => true,
-                    Command::EventCard(_) if outer_due && packet_due => {
-                        return Err("Cannot save due-now command 1a (event card): load-stage modal and sound continuation is unsupported".into());
-                    }
                     _ if outer_due && packet_due => {
                         return Err(format!(
                             "Cannot save due-now command {:02x}: load-stage continuation is unverified",
