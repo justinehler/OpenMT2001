@@ -12,6 +12,21 @@ struct Image {
 }
 /// Host cursor count: original states 0-7 (records 0-7 of the cursor collection).
 pub const COUNT: usize = 8;
+
+/// Host image for a UI widget's hover request. The base control defaults its
+/// cursor field (+0x18) to state 1 (0x43e700); hover entry/exit applies that
+/// field or state 0 at priority 1 (0x43e870). Buttons (0x42c940) and image
+/// triggers, including radios (0x42f1e0), also request state 1 on pointer hit.
+pub fn control_kind(hovered: bool) -> usize {
+    if hovered { 3 } else { 0 }
+}
+
+/// Cursor-only bounds admission from 0x4342c0. Click routing retains its own
+/// existing bounds; the original excludes horizontal edges and includes Y.
+pub fn control_hover(bounds: [f32; 4], pointer: Option<[f32; 2]>) -> bool {
+    let [l, t, r, b] = bounds;
+    pointer.is_some_and(|[x, y]| x > l && x < r && y >= t && y <= b)
+}
 pub struct Images([Image; COUNT]);
 impl Images {
     /// 0x439000 loads eight on-disk Windows cursors, in native state order.
@@ -324,6 +339,27 @@ impl Cursors {
 #[cfg(test)]
 mod tests {
     use super::{FrameLayout, Image, UiFilter, ui_scale};
+
+    #[test]
+    fn close_panel_cursor_uses_the_shared_widget_hover_rule() {
+        let close_panel = [4.8, 4.8, 28.8, 28.8];
+        assert_eq!(
+            super::control_kind(super::control_hover(close_panel, Some([16., 16.]))),
+            3
+        );
+        for point in [None, Some([40., 16.]), Some([4.8, 16.]), Some([28.8, 16.])] {
+            assert_eq!(
+                super::control_kind(super::control_hover(close_panel, point)),
+                0
+            );
+        }
+        for y in [4.8, 28.8] {
+            assert_eq!(
+                super::control_kind(super::control_hover(close_panel, Some([16., y]))),
+                3
+            );
+        }
+    }
 
     #[test]
     fn frame_layout_cursor_scales_per_axis() {

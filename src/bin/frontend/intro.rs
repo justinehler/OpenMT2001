@@ -2166,7 +2166,7 @@ impl Intro {
                     .menu
                     .as_ref()
                     .is_some_and(|menu| menu.enabled_cursor_hover());
-            return Some(if hover { 3 } else { 0 });
+            return Some(crate::cursor::control_kind(hover));
         }
         self.inspection.as_ref().map(|view| {
             if let Some(state) = &view.camera_ui {
@@ -2194,10 +2194,11 @@ impl Intro {
                     0
                 };
             }
-            if self.menu.as_ref().is_some_and(|menu| {
-                view.toolbar_target(menu, &self.assets.selection.blocks)
-                    .is_some()
-            }) {
+            if self
+                .menu
+                .as_ref()
+                .is_some_and(|menu| view.control_cursor_hover(menu, &self.assets.selection.blocks))
+            {
                 return 3;
             }
             // Original mode12/13 use cursor2 for right-only and cursor3 for both buttons.
