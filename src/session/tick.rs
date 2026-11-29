@@ -91,6 +91,29 @@ pub fn end_connected(
     crate::player_elimination::finish_local(network_command_timer, timers)
 }
 
+/// Finish the ordered role handoff before the Session reactivates its AI.
+pub(crate) fn promote_connection(
+    connection: &mut crate::network::SessionLink,
+    pause: &mut crate::pause::State,
+    timers: &mut [crate::timers::Task],
+) -> Result<(), String> {
+    while let Some(ingress) = connection.worker.poll_synchronization() {
+        connection.synchronization.receive(
+            connection.worker.gameplay_owner(),
+            ingress,
+            pause,
+            timers,
+        )?;
+    }
+    connection.commands.promote();
+    connection.synchronization.promote();
+    pause.unpause(1, |change, _| {
+        change.apply(timers);
+        Ok(())
+    })?;
+    Ok(())
+}
+
 pub struct Policy {
     pub scheduler: scheduler::Controls,
     pub calendar: crate::clock::Controls,
@@ -153,7 +176,11 @@ pub enum Event<'a> {
 
 impl Session<'_> {
     /// Poll admitted ingress before the host's pause/timer gate.
-    pub fn pump_connected_commands(&mut self, policy: &mut Policy) -> Result<(), String> {
+    pub fn pump_connected_commands(
+        &mut self,
+        image: &crate::pe::PeImage<'_>,
+        policy: &mut Policy,
+    ) -> Result<(), String> {
         let Some(connection) = &mut self.connected else {
             return Ok(());
         };
@@ -177,6 +204,12 @@ impl Session<'_> {
             &mut self.world.city.pause,
             &mut self.hooks.timers,
         )?;
+        if connection.commands.take_promotion() {
+            self.promote_connected(image)?;
+            // Lost follows Promoted in the worker FIFO. Admit it in the new
+            // role, before scheduling the old authority's departure.
+            return self.pump_connected_commands(image, policy);
+        }
         connection.commands.release_dropped(
             &mut self.world.city.buildings,
             &self.world.city.ledgers.businesses,
@@ -193,6 +226,22 @@ impl Session<'_> {
         connection.commands.configure_hourly(&mut policy.hourly);
         policy.scheduler.deadline = connection.commands.deadline();
         Ok(())
+    }
+    /// 0x451ba0: finish admitting the old authority's barrier frames as a
+    /// client, then switch authority, release the ceiling and rebuild active AI.
+    pub fn promote_connected(&mut self, image: &crate::pe::PeImage<'_>) -> Result<(), String> {
+        let connection = self
+            .connected
+            .as_mut()
+            .ok_or("Promotion without a connection")?;
+        promote_connection(
+            connection,
+            &mut self.world.city.pause,
+            &mut self.hooks.timers,
+        )?;
+        // Requests already sent to the old authority stay lost; their local
+        // pending flags are retained, matching the original.
+        self.reactivate_computer_players(image, false)
     }
     /// Original 0x4ba1d0's network settlement when a result ends the game on
     /// a peer that is still connected: 0x4e10c0 closes the transport, then
@@ -225,8 +274,12 @@ impl Session<'_> {
     }
     /// Retained group-0 callback 0x450410. Read human activity from the live
     /// manager on each pass; AI and eliminated rows never hold the barrier.
-    pub fn pump_connected_synchronization(&mut self, policy: &mut Policy) -> Result<bool, String> {
-        self.pump_connected_commands(policy)?;
+    pub fn pump_connected_synchronization(
+        &mut self,
+        image: &crate::pe::PeImage<'_>,
+        policy: &mut Policy,
+    ) -> Result<bool, String> {
+        self.pump_connected_commands(image, policy)?;
         let Some(connection) = self.connected.as_mut().filter(|c| !c.worker.host_lost()) else {
             return Ok(false);
         };
@@ -393,7 +446,7 @@ impl Session<'_> {
         animations: impl FnMut() -> Result<(), String>,
         mut boundary: impl FnMut(Event<'_>, &crate::clock::Clock) -> Result<u32, String>,
     ) -> Result<(), String> {
-        self.pump_connected_commands(policy)?;
+        self.pump_connected_commands(assets.image, policy)?;
         // The receive router runs in network maintenance, even while paused.
         self.receive_connected_messages(assets.image, policy.player_message_prior, &mut boundary)?;
         // In a connected game a player message for another peer leaves through

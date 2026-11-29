@@ -199,7 +199,7 @@ impl Handle {
     }
     /// A playing client's authority connection ended. The worker has ended this
     /// transport; the connected city returns to the menu (0x4e2740 self/host
-    /// cancellation). Host migration is not available.
+    /// cancellation) when other humans prevent sole-survivor promotion.
     pub fn host_lost(&self) -> bool {
         self.host_lost.load(Ordering::Relaxed)
     }
@@ -641,6 +641,30 @@ fn run(
                     | Message::CommandRejected { .. }
                     | Message::CommandDropped(_)
                     | Message::PlayerMessage(_)) => {
+                        // A removal committed by the authority also retires that
+                        // human's routing row on a client (the star has no direct
+                        // connection whose EOF could report their departure).
+                        if !host
+                            && connection.slot() == authority
+                            && let Message::CommandCommit(commit) = &message
+                            && commit.request.kind == 0x0a
+                            && let Ok(slot) = commit.request.player_removal_payload()
+                            && let Some(peer) = snapshot.as_ref().and_then(|roster| {
+                                roster
+                                    .rows
+                                    .iter()
+                                    .filter(|row| {
+                                        matches!(
+                                            row.player.kind,
+                                            network::RowKind::Human | network::RowKind::Ai
+                                        )
+                                    })
+                                    .nth(slot)
+                                    .and_then(|row| row.peer)
+                            })
+                        {
+                            departed[usize::from(peer)] = true;
+                        }
                         gameplay
                             .send(network::commands::Gameplay::Frame(Box::new(
                                 network::commands::Ingress {
@@ -839,12 +863,30 @@ fn run(
                     _ => return Err("Unexpected message in lobby.".into()),
                 },
                 Event::Failed { connection, .. } if committed => {
-                    // 0x4e2740 during play. A client losing its authority ends
-                    // the transport and returns to the menu; host migration
-                    // (0x451ba0) is not available.
+                    // 0x451ba0 precedes 0x450670: the sole remaining human
+                    // becomes authority before handling the old host's loss.
                     if !host {
-                        host_lost.store(true, Ordering::Relaxed);
-                        return Ok(());
+                        let lost_authority = connection.is_some_and(|c| {
+                            c.slot() == authority && peers[usize::from(authority)] == Some(c)
+                        });
+                        let other_human = snapshot.as_ref().is_some_and(|roster| {
+                            roster.rows.iter().filter_map(|row| row.peer).any(|peer| {
+                                peer != local_peer
+                                    && peer != authority
+                                    && !departed[usize::from(peer)]
+                            })
+                        });
+                        if !lost_authority || other_human {
+                            host_lost.store(true, Ordering::Relaxed);
+                            return Ok(());
+                        }
+                        authority = local_peer;
+                        host = true;
+                        gameplay
+                            .send(network::commands::Gameplay::Promoted {
+                                binding: binding.ok_or("Promotion without a world")?,
+                            })
+                            .map_err(|_| "Gameplay ingress queue is closed".to_string())?;
                     }
                     // The authority schedules the departed player's removal
                     // after every frame this connection delivered.
@@ -870,9 +912,7 @@ fn run(
                         return Err("Peer connection ended during connected startup.".into());
                     }
                     if !host {
-                        return Err(format!(
-                            "Host connection ended: {error}. Host migration is not available."
-                        ));
+                        return Err(format!("Host connection ended: {error}."));
                     }
                     if let Some(connection) = connection {
                         peers[connection.slot() as usize] = None;
@@ -940,6 +980,12 @@ fn run(
                     owner.validate_binding(binding).map_err(|e| e.to_string())?;
                     // Player messages travel both ways; requests only reach
                     // the authority and everything else only leaves it.
+                    // Requests queued as a client before the handoff were
+                    // addressed to the dead host. They stay lost, with their
+                    // producers' pending flags unchanged (0x451ba0).
+                    if host && authority != 0 && matches!(message, Message::CommandRequest(_)) {
+                        continue;
+                    }
                     let wrong_role = match message {
                         Message::PlayerMessage(_) => false,
                         Message::CommandRequest(_) => host,

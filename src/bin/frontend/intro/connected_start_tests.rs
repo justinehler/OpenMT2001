@@ -1143,11 +1143,11 @@ fn options_quit(
 /// exactly as for a lost connection (0x4e2740 -> 0x450670), at one Total+25
 /// tick on the host and the remaining client. The quitting peer's city is
 /// still alive, so it is the quit, not a dropped process, that closed the
-/// link. Then the host quits, and the remaining client's city ends to the
-/// main menu as with a lost host.
+/// link. Then the host quits, and the remaining human promotes and removes
+/// the old host through the same departure path.
 #[test]
 #[ignore = "requires original assets; three connected Sessions over the real loopback lobby"]
-fn options_quit_removes_a_client_at_one_tick_and_a_host_quit_ends_its_clients() {
+fn options_quit_removes_a_client_then_promotes_the_sole_survivor() {
     std::thread::Builder::new()
         .stack_size(64 * 1024 * 1024)
         .spawn(|| {
@@ -1198,22 +1198,15 @@ fn options_quit_removes_a_client_at_one_tick_and_a_host_quit_ends_its_clients() 
                 options_quit(&mut frames[0], &mut sessions[0], assets);
                 let start = std::time::Instant::now();
                 let (frame, session) = (&mut frames[1], &mut sessions[1]);
-                while frame.status(session).result_review.is_none() {
-                    assert!(
-                        start.elapsed() < std::time::Duration::from_secs(120),
-                        "the client never left for the menu"
-                    );
+                while session.roster.manager.players[0].bytes[0x10] != 0 {
+                    assert!(start.elapsed() < std::time::Duration::from_secs(120));
                     frame.frame(session, assets, 40);
                     assert!(frame.failure.is_none(), "{:?}", frame.failure);
                     std::thread::sleep(std::time::Duration::from_millis(1));
                 }
-                assert!(session.connected_host_lost());
-                assert_eq!(
-                    frame.status(session).result_review,
-                    Some(crate::live_host::ResultReview::Menu(
-                        crate::live_host::ResultMenu::Main
-                    ))
-                );
+                assert!(!session.connected_host_lost());
+                assert!(session.connected.as_ref().unwrap().commands.is_host());
+                assert!(frame.policy.scheduler.network_override);
             });
         })
         .unwrap()
