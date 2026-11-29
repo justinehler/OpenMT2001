@@ -194,11 +194,7 @@ impl Intro {
                         state.credits,
                         state.credit_rows,
                     );
-                    controller.set_text_present(state.has_title());
-                    controller.set_logos(state.logos);
-                    if state.cut_scene_end_requested {
-                        controller.request_end();
-                    }
+                    state.update_controller(&mut controller);
                     let music_address = view
                         .live_status
                         .as_ref()
@@ -405,12 +401,7 @@ impl Intro {
                 match receiver.try_recv() {
                     Ok(state) => {
                         result.state = state?;
-                        result.controller.set_text_present(result.state.has_title());
-                        result.controller.set_logos(result.state.logos);
-                        if result.state.cut_scene_end_requested {
-                            result.controller.request_end();
-                        }
-                        result.controller.set_bypass(result.state.bypass_enabled);
+                        result.state.update_controller(&mut result.controller);
                         result.pending = None;
                         result.phase = ResultPhase::CutScene;
                     }
@@ -548,16 +539,8 @@ impl Intro {
         } else {
             result.logo = None;
         }
-        let title_id = result
-            .controller
-            .title_visible()
-            .then(|| {
-                result
-                    .state
-                    .has_title()
-                    .then_some(result.state.title_revision)
-            })
-            .flatten();
+        let title_id = (result.controller.title_visible() && result.state.has_title())
+            .then_some(result.state.title_revision);
         let credit_row = result.controller.credit_row();
         let text_alpha = result.controller.alpha();
         if (title_id.is_none() && credit_row.is_none()) || text_alpha == 0 {

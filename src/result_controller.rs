@@ -147,8 +147,12 @@ impl Controller {
         if self.credits && matches!(previous_phase, 0 | 1 | 10) && self.state.phase == 12 {
             self.credit_construction_edge = true;
         }
-        if alpha_underflow < 0 && self.state.phase == 0 && self.text_present {
-            self.state.alpha = (alpha_underflow + 2).max(0) as u32;
+        if alpha_underflow < 0 {
+            if self.state.phase == 0 && self.text_present {
+                self.state.alpha = (alpha_underflow + 2).max(0) as u32;
+            } else if matches!(previous_phase, 3 | 6 | 9) && self.state.phase == previous_phase {
+                self.state.alpha = (alpha_underflow + 1).max(0) as u32;
+            }
         }
         ended
     }
@@ -215,8 +219,10 @@ impl Controller {
             return;
         }
         if !self.credits {
-            if self.text_present {
+            if self.state.phase == 0 && self.text_present {
                 self.state.alpha = (self.state.alpha + 2).min(254);
+            } else if self.state.phase == 1 {
+                self.state.alpha = self.state.alpha.saturating_sub(2);
             }
             return;
         }

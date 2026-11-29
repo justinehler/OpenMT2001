@@ -121,6 +121,52 @@ mod tests {
     }
 
     #[test]
+    fn retained_controls_reach_the_presenting_owner_and_dispatch_completion_once() {
+        let mut vm = runtime();
+        let mut result = ResultPresentation::new(Sequence::Win, (0, 1));
+        let mut controller = crate::result_controller::Controller::new(false, false, 0);
+        vm.execute("logo state", b"Game.SetLogos(0)", &mut |id, args| {
+            assert_eq!(id, 753);
+            result.apply(&super::super::Command::ResultLogos, args)?;
+            Ok(None)
+        })
+        .unwrap();
+        result.update_controller(&mut controller);
+        for _ in 0..356 {
+            assert!(!controller.tick(false));
+        }
+        assert_eq!(
+            controller.card(),
+            Some((crate::opening_sequence::Card::Publisher, 255))
+        );
+        vm.execute(
+            "script close",
+            b"Game.EndCutScene(); function CATCHEVENT_CutSceneEnded() Game.End(1,1) end",
+            &mut |id, args| {
+                assert_eq!(id, 751);
+                result.apply(&super::super::Command::ResultEndCutScene, args)?;
+                Ok(None)
+            },
+        )
+        .unwrap();
+        result.update_controller(&mut controller);
+        let mut callbacks = 0;
+        for _ in 0..200 {
+            if controller.tick(false) {
+                callbacks += 1;
+                vm.call("CATCHEVENT_CutSceneEnded", &[0.], &mut |id, args| {
+                    assert_eq!(id, 707);
+                    result.apply(&super::super::Command::ResultEnd, args)?;
+                    Ok(None)
+                })
+                .unwrap();
+            }
+        }
+        assert_eq!(callbacks, 1);
+        assert_eq!(result.end_requested, Some(1));
+    }
+
+    #[test]
     fn title_setters_share_one_buffer_and_invalid_identifiers_preserve_it() {
         let mut vm = runtime();
         let mut result = ResultPresentation::new(Sequence::Win, (0, 1));

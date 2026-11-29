@@ -78,6 +78,16 @@ impl ResultPresentation {
                 .as_ref()
                 .is_some_and(|s| !s.is_empty())
     }
+    /// Applies the retained script state whenever the presentation owner receives
+    /// a result snapshot, before servicing its next 50 Hz tick.
+    pub fn update_controller(&self, controller: &mut crate::result_controller::Controller) {
+        controller.set_text_present(self.has_title());
+        controller.set_bypass(self.bypass_enabled);
+        controller.set_logos(self.logos);
+        if self.cut_scene_end_requested {
+            controller.request_end();
+        }
+    }
     pub fn apply(&mut self, command: &level_script::Command, args: &[Value]) -> Result<(), String> {
         let number = |index: usize| -> Result<u32, String> {
             match args.get(index) {
