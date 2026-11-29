@@ -516,9 +516,12 @@ fn construction_flush_retains_peer_write_failure_for_ordered_loss_after_binding(
     host.begin_start(ha).unwrap();
     let binding = host.bind_world(ha, 1).unwrap();
     let events = host.pump(ha, Some(binding)).unwrap();
-    assert!(matches!(&events[..], [
+    assert!(
+        matches!(&events[..], [
         Event::Message { connection, message }, Event::Failed { connection: Some(lost), .. }
-    ] if *connection == hp && message.as_ref() == &Message::StartFailure && *lost == hp));
+    ] if *connection == hp && message.as_ref() == &Message::StartFailure && *lost == hp),
+        "{events:?}"
+    );
     assert_eq!(host.phase(), Ok(Phase::Playing));
     assert!(host.pump(ha, Some(binding)).unwrap().is_empty());
 }
