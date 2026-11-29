@@ -3,6 +3,7 @@
 //! objectives. This is the map/population stage, not the complete boot sequence.
 pub mod camera;
 pub mod objective_selection;
+mod player;
 pub mod prompt_dismiss;
 pub mod random;
 mod result;
@@ -133,9 +134,18 @@ pub struct State<'a> {
     pub available: &'a mut Vec<usize>,
     pub availability_cursor: &'a mut Option<usize>,
     pub players: &'a [Option<business_binding::Player>],
+    /// Original86cfc0 identity; absent before the roster is constructed.
+    pub current_player: Option<u32>,
     pub player_accounts: &'a mut [crate::economy::PlayerAccount],
     pub player_money: &'a mut f32,
     pub construction_components: &'a mut [f32; 4],
+}
+
+impl State<'_> {
+    pub fn with_current_player(mut self, reference: u32) -> Self {
+        self.current_player = Some(reference);
+        self
+    }
 }
 
 /// Live globals/configuration at the script call boundary. RNG storage is
@@ -274,7 +284,7 @@ impl Bindings {
         self.selected_objective.bind(level);
     }
 
-    /// Reserves callback IDs1..14,100..164,200..290,300..406,500..502,600..609,700..749. Host buffers
+    /// Reserves callback IDs1..14,100..164,200..290,300..406,500..502,600..609,700..750. Host buffers
     /// registered with Runtime::script_buffer satisfy nested C_RunScript calls.
     pub fn register(vm: &mut Runtime, image: &crate::pe::PeImage<'_>) -> Result<Self, String> {
         register_calendar(vm)?;
@@ -500,6 +510,7 @@ impl Bindings {
         }
         // Original4db346 registers this for every game script VM.
         random::register(vm)?;
+        player::register(vm)?;
         vm.register_coerced("TutorialAddArrow", 723, "nn")?;
         vm.register_coerced("CreatePrompt", 5, "ppnn")?;
         vm.register_coerced("TutorialCreateMessage", 724, "ppnn")?;
@@ -792,6 +803,9 @@ impl Bindings {
                 Ok(None)
             }
             708 => random::handle(context.script_random, arguments).map(Some),
+            750 => {
+                player::money(state.current_player, state.players, state.player_accounts).map(Some)
+            }
             746 => {
                 hooks.command(Command::TutorialEnableAllPicking, arguments)?;
                 Ok(None)

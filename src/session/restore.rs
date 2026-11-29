@@ -910,7 +910,10 @@ impl<'data> Session<'data> {
                 let name = std::str::from_utf8(&raw[..length]).map_err(|e| e.to_string())?;
                 self.scripts.trigger_event(
                     (name, delay, argument),
-                    &mut self.world.script_state(&players),
+                    &mut self
+                        .world
+                        .script_state(&players)
+                        .with_current_player(self.roster.status.current_player),
                     &context,
                     &mut geometry,
                     &mut self.hooks,

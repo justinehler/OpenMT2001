@@ -253,7 +253,10 @@ impl Session<'_> {
                         self.scripts.bindings.handle(
                             id,
                             args,
-                            &mut self.world.script_state(&players),
+                            &mut self
+                                .world
+                                .script_state(&players)
+                                .with_current_player(self.roster.status.current_player),
                             &mut self.scripts.events,
                             &context,
                             &mut geometry,
@@ -267,7 +270,10 @@ impl Session<'_> {
                         self.scripts.bindings.handle(
                             id,
                             args,
-                            &mut self.world.script_state(&players),
+                            &mut self
+                                .world
+                                .script_state(&players)
+                                .with_current_player(self.roster.status.current_player),
                             &mut self.scripts.events,
                             &context,
                             &mut geometry,
@@ -287,7 +293,10 @@ impl Session<'_> {
                 } else {
                     self.scripts.dispatch_catch_event(
                         (event, 0),
-                        &mut self.world.script_state(&players),
+                        &mut self
+                            .world
+                            .script_state(&players)
+                            .with_current_player(self.roster.status.current_player),
                         &context,
                         &mut geometry,
                         &mut self.hooks,

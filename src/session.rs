@@ -2377,7 +2377,10 @@ impl<'data> Session<'data> {
                 })
                 .collect();
             self.scripts.enter_level(
-                &mut self.world.script_state(&players),
+                &mut self
+                    .world
+                    .script_state(&players)
+                    .with_current_player(self.roster.status.current_player),
                 &context,
                 &mut geometry,
                 &mut self.hooks,
