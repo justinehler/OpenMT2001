@@ -2324,10 +2324,15 @@ impl Assets {
         message_counter: &mut u32,
     ) -> Result<PreparedScene, String> {
         let mut surfaces = Vec::new();
-        // Original42a710 submits residents after every city-info producer.
-        // Non-People tabs reset global5336bc to zero (white marker mode).
-        if d_body && state.body_open() && state.city_info {
-            let white_people = matches!(report_mode, 2 | 3 | 4);
+        let layers = state.map_layers();
+        // 0x42a752 submits residents on every City View page. Other pages
+        // retain the marker mode selected by City Information (global5336bc).
+        if d_body && layers.citizen_dots {
+            let white_people = state
+                .strategic_state
+                .as_ref()
+                .filter(|_| !state.city_info)
+                .map_or(matches!(report_mode, 2 | 3 | 4), |s| s.marker_mode == 0);
             let mut dots = self.people_dot.clone();
             if let Some(report) = &state.city_people {
                 let matrix = glam::Mat4::from_cols_array(&scene.camera);
@@ -2507,7 +2512,9 @@ impl Assets {
             badges.append(&mut surfaces);
             surfaces = badges;
         }
-        if d_body && state.body_open() && state.city_info {
+        // 0x42a71a checks the map's show-rows flag, not the active page;
+        // 0x42a6da enables it for the shared City View map.
+        if d_body && layers.labels_and_icons {
             let mut labels = Vec::new();
             if let Some(report) = &state.prestige {
                 for &id in &report.overlay_categories {
@@ -3232,10 +3239,11 @@ impl Assets {
         colors: Option<&[u32; 600]>,
     ) -> Result<Surface, String> {
         let mut surface = Surface::solid();
-        if !state.body_open() || state.poll_info {
+        let layers = state.map_layers();
+        if !layers.footprints {
             return Ok(surface);
         }
-        if state.city_info {
+        if !layers.locate_highlight {
             return city_information_footprints(
                 &self.owner_palette,
                 &scene.inspection_buildings,
@@ -3508,7 +3516,31 @@ fn remap_scroll<T, K: PartialEq>(
         .min(new.len().saturating_sub(visible))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MapLayers {
+    labels_and_icons: bool,
+    citizen_dots: bool,
+    footprints: bool,
+    locate_highlight: bool,
+}
+
 impl Locator {
+    fn map_layers(&self) -> MapLayers {
+        let open = self.body_open();
+        // 0x42a71a..0x42a752 shares labels/icons and residents across pages;
+        // 0x411b65 / 0x411c28 / 0x411c48 change report overlays only.
+        // 0x4109f0 enables footprints on all three Locator tabs, 0x41109f
+        // enables them on Poll, and 0x4110e5 enables them on Player Info.
+        MapLayers {
+            labels_and_icons: open,
+            citizen_dots: open,
+            footprints: open,
+            // 0x410260 clears business/commodity keys; 0x411960..0x411977
+            // limits the owned-business selection to the first Locator tab.
+            locate_highlight: open && !self.city_info && !self.player_info && !self.poll_info,
+        }
+    }
+
     fn city_icon_background<'a>(
         &self,
         backgrounds: &'a [Surface; 4],
@@ -6038,6 +6070,33 @@ mod tests {
 #[cfg(any(test, feature = "test-support"))]
 pub mod refresh_ui_tests {
     use super::*;
+    #[test]
+    fn city_view_map_layers_follow_each_page_and_locator_tab() {
+        let mut state = fresh();
+        for page in [Action::City, Action::Player, Action::Toggle, Action::Poll] {
+            state.city_info = page == Action::City;
+            state.player_info = page == Action::Player;
+            state.poll_info = page == Action::Poll;
+            for tab in 0..3 {
+                state.my_business = tab == 0;
+                state.commodity = tab == 2;
+                for open in [false, true] {
+                    state.open = open;
+                    assert_eq!(
+                        state.map_layers(),
+                        MapLayers {
+                            labels_and_icons: open,
+                            citizen_dots: open,
+                            footprints: open,
+                            locate_highlight: open && page == Action::Toggle,
+                        },
+                        "page {page:?}, Locator tab {tab}, open {open}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn city_icon_background_selects_each_open_page_before_hover_and_press() {
         let backgrounds = [191, 192, 193, 194].map(|texture| {
