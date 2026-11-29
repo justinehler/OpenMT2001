@@ -452,7 +452,12 @@ impl Renderer {
                         "vertex_main"
                     }),
                     compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: if matches!(mode, SurfaceMode::Overlay | SurfaceMode::UiDepth) {
+                        // Only single-sample frames, as in the original: the
+                        // offset puts pixel-aligned edges on pixel centers, so
+                        // multisampling would blend every UI and screen edge.
+                        constants: if sample_count == 1
+                            && matches!(mode, SurfaceMode::Overlay | SurfaceMode::UiDepth)
+                        {
                             &[("d3d_pixel_centers", 1.)]
                         } else if scaled_stars {
                             star_constants.as_ref().map_or(&[], |v| v.as_slice())
@@ -1590,7 +1595,9 @@ impl Renderer {
             -1. / target.texture().height() as f32,
         ];
         for draw in draws {
-            if matches!(draw.mode, SurfaceMode::Overlay | SurfaceMode::UiDepth) {
+            if self.sample_count == 1
+                && matches!(draw.mode, SurfaceMode::Overlay | SurfaceMode::UiDepth)
+            {
                 self.queue.write_buffer(
                     &draw.camera,
                     draw.camera_offset + 88,
