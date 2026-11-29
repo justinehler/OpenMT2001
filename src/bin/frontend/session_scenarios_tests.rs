@@ -1495,6 +1495,7 @@ fn tutorial_eight(mode: crate::compatibility::Mode) {
                     vertical_fov: 45.,
                 },
                 block.center,
+                [1280., 960.],
             )
             .unwrap();
         let centers = crate::build_panel::cell_centers(planning.grid.as_ref().unwrap());
@@ -2716,6 +2717,7 @@ fn tutorial_three_to_five(fifth_mode: Option<crate::compatibility::Mode>) {
                 vertical_fov: 45.,
             },
             block.center,
+            [1280., 960.],
         )
         .unwrap();
     let centers = crate::build_panel::cell_centers(planning.grid.as_ref().unwrap());
@@ -4438,6 +4440,7 @@ fn original_tutorial_twelve_lease_auction_flow() {
                 vertical_fov: 45.,
             },
             block.center,
+            [1280., 960.],
         )
         .unwrap();
     let centers = crate::build_panel::cell_centers(planning.grid.as_ref().unwrap());

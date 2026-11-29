@@ -329,16 +329,26 @@ pub fn projection(
     height: i32,
     clip: [f32; 4],
 ) -> Result<[f32; 16], String> {
-    projection_for_size(fov, near, far, [width as f32, height as f32], clip)
+    projection_dimensions(fov, near, far, [f64::from(width), f64::from(height)], clip)
 }
 
 /// Floating logical viewport for Hor+ rendering without rounding the aspect.
-/// Integer callers retain their original projection inputs at ordinary sizes.
+/// Integer callers retain their original projection arithmetic.
 pub fn projection_for_size(
     fov: f32,
     near: f32,
     far: f32,
     [width, height]: [f32; 2],
+    clip: [f32; 4],
+) -> Result<[f32; 16], String> {
+    projection_dimensions(fov, near, far, [f64::from(width), f64::from(height)], clip)
+}
+
+fn projection_dimensions(
+    fov: f32,
+    near: f32,
+    far: f32,
+    [width, height]: [f64; 2],
     clip: [f32; 4],
 ) -> Result<[f32; 16], String> {
     if !width.is_finite()
@@ -356,7 +366,7 @@ pub fn projection_for_size(
     }
     let depth = (f64::from(far) / (f64::from(far) - f64::from(near))) as f32;
     let depth_near = (f64::from(depth) * f64::from(near)) as f32;
-    let aspect = (f64::from(width) / f64::from(height)) as f32;
+    let aspect = (width / height) as f32;
     let angle = f64::from(fov) * f64::from(f32::from_bits(0x3c0efa1e));
     let cot = angle.cos() / angle.sin();
     let scale_x = (cot / f64::from(aspect)) as f32;

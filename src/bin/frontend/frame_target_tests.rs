@@ -787,7 +787,13 @@ fn fxaa_smooths_world_edges_and_preserves_ui_with_and_without_msaa() {
         }
         let mut resized = FrameTarget::new(&presenter, &renderer, [64, 48]);
         resized.set_post_aa(&renderer, PostAa::Fxaa);
-        resized.resize(&presenter, &renderer, RenderScale::Native, crate::render_settings::FrameLayout::Stretch, [160, 120]);
+        resized.resize(
+            &presenter,
+            &renderer,
+            RenderScale::Native,
+            crate::render_settings::FrameLayout::Stretch,
+            [160, 120],
+        );
         let scratch = &resized.fxaa.as_ref().unwrap().scratch;
         assert_eq!([scratch.width(), scratch.height()], resized.physical_size());
         assert_eq!(resized.physical_size(), [160, 120]);
@@ -797,5 +803,4 @@ fn fxaa_smooths_world_edges_and_preserves_ui_with_and_without_msaa() {
         resized.resolve(&renderer);
         assert_eq!(readback(&renderer, &resized.color).len(), 160 * 120 * 4);
     }
-
 }

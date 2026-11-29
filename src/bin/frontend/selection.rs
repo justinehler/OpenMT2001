@@ -20,6 +20,14 @@ pub struct Hit {
     pub building: Option<usize>,
 }
 
+/// Cross from the UI canvas to the matching world projection only for picking.
+fn world_pointer(point: [i32; 2], size: [f32; 2]) -> [i32; 2] {
+    [
+        (point[0] as f32 * (size[0] / 1280.)).round() as i32,
+        (point[1] as f32 * (size[1] / 960.)).round() as i32,
+    ]
+}
+
 /// Geometry is independent of camera frames; only the world pulse phase moves it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MarkerState {
@@ -412,10 +420,7 @@ impl Assets {
         let previous =
             previous.and_then(|hit| category_indices.iter().position(|i| *i == hit.category));
         // Pointer remains in the fixed 1280x960 UI until this world boundary.
-        let point = [
-            (point[0] as f32 * (scene.world_size[0] / 1280.)).round() as i32,
-            (point[1] as f32 * (scene.world_size[1] / 960.)).round() as i32,
-        ];
+        let point = world_pointer(point, scene.world_size);
         let hit = picking::hover(projection, &categories, previous, point).ok()??;
         Some(Hit {
             category: category_indices[hit.category],
@@ -435,7 +440,7 @@ mod tests {
         use openmt2001::camera;
         let sample = openmt2001::flyby::CameraSample {
             eye: [0., 100., 0.],
-            target: [0., 100., -1.],
+            target: [0., 100., 1.],
             up: [0., 1., 0.],
             vertical_fov: 53.,
         };
@@ -448,16 +453,14 @@ mod tests {
             * Mat4::from_cols_array(&camera::view_with_up(sample.eye, sample.target, sample.up));
         // At 94% NDC X this category lies outside the old 4:3 frustum.
         let x = 0.94 * 800. / projection[0];
-        let center = [x, -800.];
+        let center = [x, 800.];
         let frustum = CategoryFrustum::with_distance_scale(sample, 1., size).unwrap();
         let (bounds, visible) = frustum.category(0, center, Some(200.)).unwrap();
         assert!(visible);
-        let clip = matrix * Vec3::new(x, 100., -800.).extend(1.);
+        let clip = matrix * Vec3::new(x, 100., 800.).extend(1.);
         let ui = [(clip.x / clip.w + 1.) * 640., (1. - clip.y / clip.w) * 480.];
-        let point = [
-            (ui[0] * (size[0] / 1280.)).round() as i32,
-            ui[1].round() as i32,
-        ];
+        assert!((clip.x / clip.w - 0.94).abs() < 0.00001);
+        let point = world_pointer(ui.map(|v| v.round() as i32), size);
         let categories = [openmt2001::picking::QueryCategory {
             bounds,
             visible,
@@ -471,7 +474,7 @@ mod tests {
         let restored =
             matrix.inverse() * Vec4::new(clip.x / clip.w, clip.y / clip.w, clip.z / clip.w, 1.);
         assert!((restored.x / restored.w - x).abs() < 0.1);
-        assert!((restored.z / restored.w + 800.).abs() < 0.1);
+        assert!((restored.z / restored.w - 800.).abs() < 0.1);
     }
 
     #[test]
