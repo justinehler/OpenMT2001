@@ -3035,15 +3035,7 @@ fn custom_fresh_save_and_cold_selected_profile_ownership() {
     std::thread::Builder::new()
         .stack_size(64 * 1024 * 1024)
         .spawn(|| {
-            struct Scratch(PathBuf);
-            impl Drop for Scratch {
-                fn drop(&mut self) {
-                    fs::remove_dir_all(&self.0).unwrap();
-                }
-            }
-            let root = Scratch(std::env::temp_dir().join(format!("custom-profile-{}-{}",
-                std::process::id(), std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos())));
+            let root = openmt2001::fixtures::ScratchDirectory::new("CUSTOM_PROFILE");
             fs::create_dir_all(&root.0).unwrap();
             let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
             let map = openmt2001::fixtures::path("MAP");

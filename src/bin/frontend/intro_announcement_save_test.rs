@@ -9,22 +9,7 @@ fn menu_loaded_announcement_keeps_whole_seconds_and_room_deadline() {
             use openmt2001::{
                 ai_messages::offers::auction::announcement::Call, live_commands::Command,
             };
-            struct Scratch(PathBuf);
-            impl Drop for Scratch {
-                fn drop(&mut self) {
-                    let _ = fs::remove_dir_all(&self.0);
-                }
-            }
-            let root = Scratch(
-                openmt2001::fixtures::scratch("ANNOUNCEMENT_SAVE").join(format!(
-                    "announcement-{}-{}",
-                    std::process::id(),
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap()
-                        .as_nanos()
-                )),
-            );
+            let root = openmt2001::fixtures::ScratchDirectory::new("ANNOUNCEMENT_SAVE");
             let inputs = camera_producer_live_tests::inputs(root.0.clone());
             let camera = fresh_city_camera().0;
             let image = openmt2001::pe::PeImage::parse(&inputs.executable).unwrap();

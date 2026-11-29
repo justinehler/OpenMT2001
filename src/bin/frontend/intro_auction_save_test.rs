@@ -9,9 +9,8 @@ fn saved_auction_worker_rebuilds_and_saves() {
     let exe_path = openmt2001::fixtures::path("EXE");
     let parameter = openmt2001::fixtures::path("PARAMETERS");
     let executable = read("OPENMT2001_EXE");
-    let scratch = openmt2001::fixtures::scratch("AUCTION_WORKER").join(format!(
-        "worker-{}-{}", std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    let scratch_owner = openmt2001::fixtures::ScratchDirectory::new("AUCTION_WORKER");
+    let scratch = scratch_owner.0.clone();
     let selected = crate::save_menu::selected_profile_root(&scratch, b"Auction worker");
     let inputs = Arc::new(SceneInputs {
             process_runtime: None, //legacy fixture, not a process-owner assertion

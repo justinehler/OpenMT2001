@@ -87,7 +87,8 @@ mod tests {
     use super::*;
     #[test]
     fn imports_selected_profile_only_until_engine_options_exist_without_writing_originals() {
-        let root = super::super::tests::test_root();
+        let scratch = super::super::tests::test_root();
+        let root = scratch.0.clone();
         let profiles = root.join("Original/Profiles");
         let alice = profiles.join("Alice");
         fs::create_dir_all(&alice).unwrap();
@@ -129,7 +130,6 @@ mod tests {
         fs::write(&engine, b"invalid engine options").unwrap();
         assert!(Snapshot::load_with_original(&engine, &profiles, "Alice").is_err());
         assert_eq!(fs::read(&original).unwrap(), source);
-        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn accepts_writer_integers_and_truncates_float_and_exponent_forms() {
@@ -170,7 +170,8 @@ mod tests {
 
     #[test]
     fn original_read_and_parse_failures_never_block_engine_options_and_report_once() {
-        let root = super::super::tests::test_root();
+        let scratch = super::super::tests::test_root();
+        let root = scratch.0.clone();
         let profiles = root.join("Original/profiles");
         let alice = profiles.join("Alice");
         fs::create_dir_all(&alice).unwrap();
@@ -235,6 +236,5 @@ mod tests {
             Snapshot::load_with_original(&engine, &broken_profiles, "Alice").unwrap(),
             Snapshot::default()
         );
-        fs::remove_dir_all(root).unwrap();
     }
 }

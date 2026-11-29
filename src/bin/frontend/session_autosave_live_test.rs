@@ -10,18 +10,7 @@ use std::{
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
-        let parent = openmt2001::fixtures::scratch("TEST_SCRATCH");
-        std::fs::create_dir_all(&parent).unwrap();
-        let root = parent.join(format!(
-            "autosave-live-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir(&root).unwrap();
-        Self(root)
+        Self(openmt2001::fixtures::unique_scratch("TEST_SCRATCH"))
     }
 }
 impl Drop for Scratch {
