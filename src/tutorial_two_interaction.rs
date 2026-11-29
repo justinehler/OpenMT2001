@@ -53,6 +53,7 @@ pub struct State {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Gate {
+    // 4c2b30/4c2b80 enable common picking and clear both filter flags.
     #[default]
     Unrestricted,
     Disabled,
@@ -143,6 +144,21 @@ impl State {
 mod tests {
     use super::*;
 
+    #[test]
+    fn picked3d_left_press_and_double_click_sequences() {
+        for (selection, action) in [
+            (
+                Pick::Block { category_id: 8 },
+                Pick::BlockEntry { category_id: 8 },
+            ),
+            (Pick::Building { slot: 7 }, Pick::BuildingAction { slot: 7 }),
+        ] {
+            assert_eq!(selection.inputs(true, false), vec![selection]);
+            assert_eq!(selection.inputs(true, true), vec![selection, action]);
+            assert_eq!(selection.inputs(false, true), vec![action]);
+            assert!(selection.inputs(false, false).is_empty());
+        }
+    }
     #[test]
     fn tutorial_two_position_and_pick_sequence() {
         let mut state = State::default();
