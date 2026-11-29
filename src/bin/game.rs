@@ -19,8 +19,8 @@ use openmt_frontend::{
     era_audio, event_list, frame_target, game_options, gameplay_sound, landlord_medallions,
     locator, market_share_panel, modal_frame, navigation, notice_panel, object_scene,
     ownership_badges, pause_banner, people_scene, preferred_token, present, profile,
-    profile_settings, prompt, result_presentation, save_appearance, save_dialog, scenarios,
-    selection, settings_menu, static_detail, stats_panel, strategic_scene, tooltip,
+    profile_settings, prompt, render_settings, result_presentation, save_appearance, save_dialog,
+    scenarios, selection, settings_menu, static_detail, stats_panel, strategic_scene, tooltip,
     transport_audio, transport_scene, tree_scene, tutorial_visual, ui, ui_text, utility_report,
     vehicle_scene,
 };
