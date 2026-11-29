@@ -15,7 +15,7 @@ use wgpu::util::DeviceExt;
 const TEXTURE_CACHE_BYTES: usize = 64 * 1024 * 1024;
 const TEXTURE_CACHE_ENTRIES: usize = 1024;
 struct CachedTexture {
-    key: (u32, u32, bool, u64),
+    key: (u32, u32, bool, bool, u64),
     source_hint: usize,
     rgba: Arc<[u8]>,
     texture: wgpu::Texture,
@@ -158,6 +158,56 @@ struct GpuDraw {
 /// Optional CPU timings for command encoding (including finish) and queue submit.
 pub type SubmissionProfile = Arc<dyn Fn(std::time::Duration, std::time::Duration) + Send + Sync>;
 
+/// The exact bytes passed to the GPU upload. Original borrows the original
+/// slice; enhanced UI validates before allocating the enlarged image.
+fn texture_upload_pixels(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    mmpx: bool,
+    max_dimension: u32,
+) -> Result<(u32, u32, std::borrow::Cow<'_, [u8]>), String> {
+    if !mmpx {
+        return Ok((width, height, std::borrow::Cow::Borrowed(rgba)));
+    }
+    let output_width = width.checked_mul(2).ok_or("MMPX width overflow")?;
+    let output_height = height.checked_mul(2).ok_or("MMPX height overflow")?;
+    if width == 0 || height == 0 || output_width > max_dimension || output_height > max_dimension {
+        return Err("MMPX UI texture exceeds device texture dimensions".into());
+    }
+    if u64::from(width) * u64::from(height) * 4 != rgba.len() as u64 {
+        return Err("MMPX UI texture RGBA length mismatch".into());
+    }
+    Ok((
+        output_width,
+        output_height,
+        std::borrow::Cow::Owned(crate::mmpx::scale2x(width, height, rgba)),
+    ))
+}
+
+#[cfg(test)]
+mod ui_mmpx_upload_tests {
+    use super::*;
+    #[test]
+    fn original_upload_bytes_and_dimensions_are_unchanged() {
+        let rgba: Vec<_> = (0..48).collect();
+        let (width, height, pixels) = texture_upload_pixels(3, 4, &rgba, false, 8192).unwrap();
+        assert_eq!((width, height), (3, 4));
+        assert_eq!(pixels.as_ref(), rgba);
+        assert!(matches!(pixels, std::borrow::Cow::Borrowed(_)));
+        assert_eq!(pixels.as_ptr(), rgba.as_ptr());
+    }
+    #[test]
+    fn enhanced_upload_doubles_dimensions_and_preserves_palette() {
+        let rgba = [12, 34, 56, 0].repeat(6);
+        let (width, height, pixels) = texture_upload_pixels(3, 2, &rgba, true, 8192).unwrap();
+        assert_eq!((width, height), (6, 4));
+        assert_eq!(pixels.as_ref(), [12, 34, 56, 0].repeat(24));
+        assert!(texture_upload_pixels(3, 2, &rgba, true, 4).is_err());
+        assert!(texture_upload_pixels(3, 2, &rgba[..4], true, 8192).is_err());
+    }
+}
+
 pub struct Renderer {
     pub submission_profile: Option<SubmissionProfile>,
     pub device: wgpu::Device,
@@ -188,11 +238,30 @@ pub struct Renderer {
     texture_cache: RefCell<TextureCache>,
     window_texture: RefCell<Option<WindowTextureGpu>>,
     surface_sampler: wgpu::Sampler,
+    ui_mmpx: bool,
     #[cfg(any(test, feature = "capture"))]
     bypass_texture_cache: std::cell::Cell<bool>,
 }
 
 impl Renderer {
+    /// Select the opt-in UI filter before preparing scenes. World material
+    /// uploads always retain their original dimensions and bytes.
+    pub fn set_ui_mmpx(&mut self, enabled: bool) {
+        self.ui_mmpx = enabled;
+    }
+
+    fn upload_primary(
+        &self,
+        draw: &TexturedDraw<'_>,
+    ) -> Result<(wgpu::Texture, wgpu::TextureView), String> {
+        let filter =
+            self.ui_mmpx && matches!(draw.mode, SurfaceMode::Overlay | SurfaceMode::UiDepth);
+        if !filter {
+            return self.upload_texture(draw.width, draw.height, draw.rgba, draw.mipmaps);
+        }
+        self.upload_texture_filtered(draw.width, draw.height, draw.rgba, draw.mipmaps, true)
+    }
+
     /// Compare original upload work with resident textures in capture benchmarks.
     #[cfg(feature = "capture")]
     #[cfg(any(test, feature = "test-support"))]
@@ -474,6 +543,7 @@ impl Renderer {
             texture_cache: RefCell::default(),
             window_texture: RefCell::default(),
             surface_sampler,
+            ui_mmpx: false,
             #[cfg(any(test, feature = "capture"))]
             bypass_texture_cache: std::cell::Cell::new(false),
             overlay_pipeline,
@@ -626,7 +696,7 @@ impl Renderer {
         }
         let mut updates = Vec::with_capacity(draws.len());
         for (index, draw) in draws.iter().enumerate() {
-            let primary = self.upload_texture(draw.width, draw.height, draw.rgba, draw.mipmaps)?;
+            let primary = self.upload_primary(draw)?;
             let secondary = draw
                 .secondary
                 .as_ref()
@@ -1021,8 +1091,7 @@ impl Renderer {
                 contents: bytemuck::cast_slice(&expanded),
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             });
-        let (texture, texture_view) =
-            self.upload_texture(draw.width, draw.height, draw.rgba, draw.mipmaps)?;
+        let (texture, texture_view) = self.upload_primary(draw)?;
         let secondary = draw
             .secondary
             .as_ref()
@@ -1125,15 +1194,37 @@ impl Renderer {
         rgba: &[u8],
         mipmaps: bool,
     ) -> Result<(wgpu::Texture, wgpu::TextureView), String> {
+        self.upload_texture_filtered(width, height, rgba, mipmaps, false)
+    }
+
+    fn upload_texture_filtered(
+        &self,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+        mipmaps: bool,
+        mmpx: bool,
+    ) -> Result<(wgpu::Texture, wgpu::TextureView), String> {
+        let upload = || {
+            let (width, height, pixels) = texture_upload_pixels(
+                width,
+                height,
+                rgba,
+                mmpx,
+                self.device.limits().max_texture_dimension_2d,
+            )?;
+            self.upload_texture_uncached(width, height, &pixels, mipmaps)
+        };
         #[cfg(any(test, feature = "capture"))]
         if self.bypass_texture_cache.get() {
-            return self.upload_texture_uncached(width, height, rgba, mipmaps);
+            return upload();
         }
         let source_hint = rgba.as_ptr() as usize;
         let mut cache = self.texture_cache.borrow_mut();
         if let Some(index) = cache.entries.iter().position(|entry| {
             entry.source_hint == source_hint
-                && (entry.key.0, entry.key.1, entry.key.2) == (width, height, mipmaps)
+                && (entry.key.0, entry.key.1, entry.key.2, entry.key.3)
+                    == (width, height, mipmaps, mmpx)
                 && entry.rgba.as_ref() == rgba
         }) {
             let entry = cache.entries.remove(index).unwrap();
@@ -1143,7 +1234,7 @@ impl Renderer {
         }
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         rgba.hash(&mut hash);
-        let key = (width, height, mipmaps, hash.finish());
+        let key = (width, height, mipmaps, mmpx, hash.finish());
         if let Some(index) = cache
             .entries
             .iter()
@@ -1155,10 +1246,16 @@ impl Renderer {
             cache.entries.push_back(entry);
             return Ok(result);
         }
-        let result = self.upload_texture_uncached(width, height, rgba, mipmaps)?;
+        let result = upload()?;
         // CPU copy plus an upper bound for GPU image/mips. Very large textures
         // can still render, but do not evict the entire working set to cache one.
-        let resident_bytes = rgba.len().saturating_mul(if mipmaps { 3 } else { 2 });
+        let resident_bytes = rgba.len().saturating_mul(if mmpx {
+            if mipmaps { 9 } else { 5 }
+        } else if mipmaps {
+            3
+        } else {
+            2
+        });
         if resident_bytes <= TEXTURE_CACHE_BYTES {
             while cache.resident_bytes + resident_bytes > TEXTURE_CACHE_BYTES
                 || cache.entries.len() >= TEXTURE_CACHE_ENTRIES
@@ -1807,6 +1904,54 @@ mod depth_tests {
             .device
             .poll(wgpu::PollType::wait_indefinitely())
             .unwrap();
+    }
+
+    #[test]
+    fn ui_mmpx_only_filters_ui_and_caches_enlarged_images() {
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        if cfg!(windows) {
+            descriptor.backends = wgpu::Backends::DX12;
+        }
+        let mut renderer = pollster::block_on(Renderer::new(descriptor)).unwrap();
+        let image = [12, 34, 56, 255].repeat(16);
+        let draw = |mode| TexturedDraw {
+            view_projection: None,
+            vertices: &[],
+            specular: None,
+            diffuse_alpha: None,
+            mode,
+            width: 4,
+            height: 4,
+            rgba: &image,
+            mipmaps: false,
+            secondary: None,
+        };
+        let original = renderer
+            .upload_primary(&draw(SurfaceMode::Overlay))
+            .unwrap()
+            .0;
+        assert_eq!((original.width(), original.height()), (4, 4));
+        renderer.set_ui_mmpx(true);
+        let enhanced = renderer
+            .upload_primary(&draw(SurfaceMode::Overlay))
+            .unwrap()
+            .0;
+        assert_eq!((enhanced.width(), enhanced.height()), (8, 8));
+        assert_ne!(original, enhanced);
+        for mode in [SurfaceMode::Overlay, SurfaceMode::UiDepth] {
+            assert_eq!(renderer.upload_primary(&draw(mode)).unwrap().0, enhanced);
+        }
+        for mode in [
+            SurfaceMode::StaticLit,
+            SurfaceMode::TreeFoliage,
+            SurfaceMode::WaterBase,
+            SurfaceMode::LandlordMedallion,
+            SurfaceMode::ResultFireworks,
+            SurfaceMode::Diagnostic,
+        ] {
+            assert_eq!(renderer.upload_primary(&draw(mode)).unwrap().0, original);
+        }
+        assert_eq!(renderer.texture_cache.borrow().entries.len(), 2);
     }
 
     #[test]

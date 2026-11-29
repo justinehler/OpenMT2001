@@ -1,6 +1,7 @@
 //! Original default, right-drag, pan, enabled-menu-hover and city-hover (states 4-7)
 //! images. The native host owns cursor presentation; no OS cursor API enters shared
 //! assets or simulation.
+use crate::render_settings::UiFilter;
 use openmt2001::{
     archive::ArchiveIndex,
     texture::{TextureSet, loader_pixels},
@@ -81,6 +82,34 @@ fn ui_scale(size: [u32; 2], hardware_cursor: bool) -> [f64; 2] {
 }
 
 impl Image {
+    /// Magnify the source art without changing the displayed size or hotspot.
+    /// The existing bilinear presentation resampling still uses the same final
+    /// physical dimensions. MMPX runs only when the cursor set is rebuilt.
+    fn filtered_scaled(&self, scale: [f64; 2], filter: UiFilter) -> Result<Self, String> {
+        if filter == UiFilter::Original {
+            return Ok(self.scaled(scale));
+        }
+        let width = self
+            .width
+            .checked_mul(2)
+            .ok_or("MMPX cursor width overflow")?;
+        let height = self
+            .height
+            .checked_mul(2)
+            .ok_or("MMPX cursor height overflow")?;
+        let enlarged = Self {
+            width,
+            height,
+            rgba: openmt2001::mmpx::scale2x(
+                u32::from(self.width),
+                u32::from(self.height),
+                &self.rgba,
+            ),
+            hotspot: self.hotspot.map(|coordinate| coordinate * 2),
+        };
+        Ok(enlarged.scaled(scale.map(|factor| factor / 2.0)))
+    }
+
     /// The image as the original's 2D path shows it at `scale`: bilinear samples at
     /// texel centres with clamped edges, interpolating straight RGBA like the
     /// fixed-function sampler, and the hotspot scaled with it.
@@ -143,13 +172,15 @@ impl Image {
 /// hardware-cursor setting changes the scale they are shown at.
 pub struct Cursors {
     images: Images,
+    filter: UiFilter,
     scale: Option<[f64; 2]>,
     cursors: Vec<CustomCursor>,
 }
 impl Cursors {
-    pub fn new(images: Images) -> Self {
+    pub fn new(images: Images, filter: UiFilter) -> Self {
         Self {
             images,
+            filter,
             scale: None,
             cursors: Vec::new(),
         }
@@ -171,7 +202,7 @@ impl Cursors {
             .0
             .iter()
             .map(|image| {
-                let image = image.scaled(scale);
+                let image = image.filtered_scaled(scale, self.filter)?;
                 let source = CustomCursor::from_rgba(
                     image.rgba,
                     image.width,
@@ -192,7 +223,48 @@ impl Cursors {
 }
 #[cfg(test)]
 mod tests {
-    use super::{Image, ui_scale};
+    use super::{Image, UiFilter, ui_scale};
+
+    #[test]
+    fn original_cursor_upload_bytes_are_unchanged() {
+        let source = image(5, 3, [2, 2], [1, 1], [2, 1]);
+        for scale in [[1.0, 1.0], [2.0, 2.0], [1.5, 2.25]] {
+            let original = source.scaled(scale);
+            let filtered = source.filtered_scaled(scale, UiFilter::Original).unwrap();
+            assert_eq!(filtered.rgba, original.rgba);
+            assert_eq!(
+                (filtered.width, filtered.height),
+                (original.width, original.height)
+            );
+            assert_eq!(filtered.hotspot, original.hotspot);
+        }
+    }
+
+    #[test]
+    fn mmpx_cursor_preserves_display_dimensions_and_hotspot() {
+        let source = image(5, 3, [2, 2], [1, 1], [2, 1]);
+        for scale in [[1.0, 1.0], [2.0, 2.0], [1.5, 2.25]] {
+            let original = source.scaled(scale);
+            let filtered = source.filtered_scaled(scale, UiFilter::Mmpx2x).unwrap();
+            assert_eq!(
+                (filtered.width, filtered.height),
+                (original.width, original.height)
+            );
+            assert_eq!(filtered.hotspot, original.hotspot);
+        }
+        let filtered = source
+            .filtered_scaled([2.0, 2.0], UiFilter::Mmpx2x)
+            .unwrap();
+        assert_eq!(filtered.rgba, openmt2001::mmpx::scale2x(5, 3, &source.rgba));
+        assert!(
+            filtered
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| pixel[3] == 0 || pixel[3] == 255)
+        );
+    }
 
     /// A `width`x`height` image, clear except for an opaque white `lit` rectangle
     /// starting at `at`.
