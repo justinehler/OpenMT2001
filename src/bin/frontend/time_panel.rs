@@ -847,6 +847,10 @@ impl View {
             self.key = None;
         }
     }
+    /// Native 822d40 animation phase, including lightweight clock replies.
+    pub fn animation_tick(&self) -> Option<u32> {
+        self.clock.latest.map(|sample| sample.ticks)
+    }
     pub(crate) fn displayed_speed(&self) -> Option<u32> {
         self.clock.latest.map(|sample| sample.speed)
     }

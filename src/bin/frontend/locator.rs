@@ -2219,6 +2219,9 @@ impl Assets {
             prestige: None,
             prestige_mode: false,
             ownership_scroll: 0,
+            city_selection: [None; 2],
+            animation_tick: 0,
+            hover_tick: 0,
             city_visible_rows: self.city_report_layout().list.visible_rows(),
             pending_category: None,
             player_info: false,
@@ -2417,12 +2420,17 @@ impl Assets {
                     }
                     let point = [(clip.x / clip.w + 1.) * 320., (1. - clip.y / clip.w) * 240.];
                     let c = rights.categories[id];
+                    // 0x42b773 skips mode 2 in the map producer, although
+                    // the shared 0x42b3a0 marker painter supports that mode.
+                    if c.mode == 2 {
+                        continue;
+                    }
                     if let Some(badge) = crate::city_rights::badge(
                         c.mode,
                         c.owner == rights.owner_number,
                         point,
                         [self.rights_icon.width, self.rights_icon.height],
-                        0,
+                        state.animation_tick,
                     ) {
                         self.draw_rights_badge(&mut badges, badge);
                         if c.owner != 0 {
@@ -2635,7 +2643,7 @@ impl Assets {
             } else if state.body_open() && state.city_info {
                 solid.rect(self.city_header, [self.text_palette[17]; 4]);
                 if state.rights_mode {
-                    surfaces.extend(self.rights_report(&mut fonts)?);
+                    surfaces.extend(self.rights_report(&mut fonts, state.animation_tick)?);
                 } else if state.prestige_mode || state.ownership_mode {
                     surfaces.extend(self.city_report(state, &mut fonts)?);
                 } else {
@@ -2947,7 +2955,7 @@ impl Assets {
             badge,
         ));
     }
-    fn rights_report(&self, fonts: &mut [Surface]) -> Result<Vec<Surface>, String> {
+    fn rights_report(&self, fonts: &mut [Surface], tick: u32) -> Result<Vec<Surface>, String> {
         self.city_bar_title(fonts, &self.strings[1444])?;
         navigator_report::Rights {
             pages: &self.fonts,
@@ -2958,7 +2966,7 @@ impl Assets {
             icon: &self.rights_icon,
             color: self.text_palette[0],
         }
-        .paint(self.bounds)
+        .paint(self.bounds, tick)
     }
     fn people_report(
         &self,
@@ -3414,6 +3422,9 @@ pub struct Locator {
     pub prestige: Option<crate::city_prestige::Prestige>,
     prestige_mode: bool,
     ownership_scroll: usize,
+    city_selection: [Option<usize>; 2],
+    animation_tick: u32,
+    hover_tick: u32,
     city_visible_rows: usize,
     pending_category: Option<usize>,
     player_info: bool,
@@ -3655,6 +3666,9 @@ impl Locator {
         } else {
             0
         };
+        self.city_selection = old.city_selection;
+        self.animation_tick = old.animation_tick;
+        self.hover_tick = old.hover_tick;
         self.pending_category = None;
         self.poll_category = None; // Recomputed from the remapped Inspection hit.
         self.pressed = None;
@@ -3922,6 +3936,15 @@ impl Locator {
             .min(self.rows.len().saturating_sub(assets.visible()));
         self.dirty = true;
     }
+    /// Badge phase is 822d40; list hover phase is the separate 822d38 counter.
+    pub fn observe_animation_ticks(&mut self, tick: u32, hover_tick: u32) {
+        if self.animation_tick != tick || self.hover_tick != hover_tick {
+            self.animation_tick = tick;
+            self.hover_tick = hover_tick;
+            self.dirty |=
+                self.city_info && (self.rights_mode || self.prestige_mode || self.ownership_mode);
+        }
+    }
     /// Match press/release target; disabled headers never activate or select the city underneath.
     pub fn mouse(
         &mut self,
@@ -3945,6 +3968,18 @@ impl Locator {
         self.tutorial_activated = tutorial_control(action);
         match action {
             Action::OwnershipBlock(category) => {
+                // 0x430a70 retains the list index before the parent event28.
+                let row = navigator_report::city_rows(self)
+                    .iter()
+                    .position(|row| *row == navigator_report::CityRow::Block(category));
+                if let (Some(owner), Some(row)) = (&mut self.strategic_state, row) {
+                    if self.prestige_mode {
+                        owner.prestige_selection = row as i32;
+                    } else {
+                        owner.ownership_selection = row as i32;
+                    }
+                }
+                self.city_selection[usize::from(self.ownership_mode)] = Some(category);
                 self.pending_category = Some(category);
             }
             Action::PeopleStep(right) => {
@@ -5121,6 +5156,7 @@ mod tests {
             state.mouse(&assets, &scene, Some(point), true);
             state.mouse(&assets, &scene, Some(point), false);
             assert_eq!(state.take_category_selection(), Some(0));
+            assert_eq!(state.city_selection[1], Some(0));
             state.scroll(&assets, 100);
             let rows = super::navigator_report::city_rows(&state).len();
             assert_eq!(rows, 1 + 30 + 1 + 1);
@@ -5947,6 +5983,9 @@ pub mod refresh_ui_tests {
             prestige: None,
             prestige_mode: false,
             ownership_scroll: 0,
+            city_selection: [None; 2],
+            animation_tick: 0,
+            hover_tick: 0,
             city_visible_rows: 17,
             pending_category: None,
             player_info: false,

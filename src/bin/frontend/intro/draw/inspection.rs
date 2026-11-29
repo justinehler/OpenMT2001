@@ -178,6 +178,15 @@ impl Intro {
                     },
                 );
             }
+            if let Some(locator) = &mut view.locator {
+                locator.observe_animation_ticks(
+                    view.time_panel.animation_tick().unwrap_or(0),
+                    self.assets
+                        .process_runtime
+                        .count822d38()
+                        .map_err(|error| error.to_string())?,
+                );
+            }
             if view.strategic
                 && let (Some(locator), Some(menu)) = (&mut view.locator, &self.menu)
                 && (view.ui_graph.is_some() || locator.dirty || locator.prepared.is_none())
