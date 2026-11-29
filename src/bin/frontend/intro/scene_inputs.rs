@@ -225,11 +225,9 @@ impl SceneInputs {
                     )
                     .map_err(|error| error.to_string())?;
                     let image = set.textures.get(26).ok_or("window texture missing")?;
-                    session.window_texture.bind(
-                        image.width,
-                        image.height,
-                        openmt2001::texture::loader_pixels(image).into(),
-                    );
+                    session
+                        .window_texture
+                        .bind(image.width, image.height, image.texels.into());
                     Ok(())
                 })();
                 if let Err(error) = binding {
@@ -976,6 +974,7 @@ impl SceneInputs {
                             }
                             FreshRequest::BuildDrag { category, reply } => {
                                 let result = (|| {
+                                    session.clear_build_preview(assets.image)?;
                                     if session.planning_exits(category)? {
                                         return Ok(None);
                                     }
@@ -985,6 +984,11 @@ impl SceneInputs {
                                     host.fail(error.clone());
                                 }
                                 let _ = reply.send(result);
+                            }
+                            FreshRequest::ClearBuildPreview => {
+                                if let Err(error) = session.clear_build_preview(assets.image) {
+                                    host.fail(error);
+                                }
                             }
                             FreshRequest::Build {
                                 form,

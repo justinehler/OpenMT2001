@@ -1,4 +1,7 @@
 //! Synthetic live-world consumer, independent of any supplied game data.
+#[path = "preview_tests.rs"]
+mod preview;
+
 use super::*;
 use crate::{
     economy, level_runtime, level_startup, live_commands, player_manager, resident, scheduler,

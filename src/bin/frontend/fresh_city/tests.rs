@@ -3171,6 +3171,14 @@ fn original_construction_lifecycle_body() {
                     assert_eq!(command.components, current.command.components);
                     assert_ne!(confirmation.world.categories[category], occupancy);
                 } else {
+                    // A cash refusal leaves the valid preview occupying its lot.
+                    assert!(!building_pool::can_place(
+                        confirmation.world.categories[category][0x9c..0xcd]
+                            .try_into()
+                            .unwrap(),
+                        result.command.rectangle.map(i32::from),
+                    ));
+                    confirmation.clear_build_preview(&image).unwrap();
                     assert_eq!(confirmation.world.categories[category], occupancy);
                 }
             }
@@ -3240,6 +3248,7 @@ fn original_construction_lifecycle_body() {
                     );
                 }
             }
+            session.clear_build_preview(&image).unwrap();
             session.world.categories[category] = occupancy;
             // Keep building rights open so each rejection below exercises
             // hotel admission, including when the city is the landlord.

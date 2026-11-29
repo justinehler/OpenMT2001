@@ -244,6 +244,7 @@ impl World {
     ) -> Result<level_script::Context<'a, 'image>, String> {
         Ok(level_script::Context {
             precision: host.precision,
+            script_random: None,
             building_parameters: self.city.building_parameters,
             total_clock: self.clock.timing[0],
             image,
@@ -297,6 +298,7 @@ impl City {
             available: &mut self.available,
             availability_cursor: &mut self.availability_cursor,
             players,
+            current_player: None,
             player_accounts: &mut self.ledgers.players,
             player_money: &mut self.player_money,
             construction_components: &mut self.construction_components,

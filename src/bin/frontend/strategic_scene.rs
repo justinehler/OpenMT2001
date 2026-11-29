@@ -105,7 +105,7 @@ impl Assets {
             SurfaceMode::StaticOpaque,
             texture.width,
             texture.height,
-            openmt2001::texture::loader_pixels(texture).into(),
+            texture.texels.into(),
         );
         for block in blocks.iter().filter(|block| block.flags & 3 == 0) {
             for index in [0, 1, 2, 0, 2, 3] {
