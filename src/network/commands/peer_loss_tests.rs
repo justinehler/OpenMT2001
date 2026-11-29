@@ -334,6 +334,149 @@ fn loss_of_an_inactive_player_schedules_nothing() {
     assert!(left.queue.snapshot().unwrap().is_empty());
 }
 
+fn retry_departure_after_publish_failure(failed_kind: u32, retry_in_pump: bool) {
+    let bytes = image_bytes();
+    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let board = crate::board::Board::from_v14(&image).unwrap();
+    let mut left = three_humans(&image, &board);
+    let mut right = three_humans(&image, &board);
+    let (host, mut clients) = crate::network::lobby::worker::tests::playing_peers(2);
+    let (remaining, remaining_peer) = clients.pop().unwrap();
+    let (departing, departing_peer) = clients.pop().unwrap();
+    let hb = host.bind_world(1).unwrap();
+    let rb = remaining.bind_world(3).unwrap();
+    let owners = vec![Some(0), Some(departing_peer), Some(remaining_peer)];
+    let mut authority = Adapter::new(hb, true, 0, owners.clone()).unwrap();
+    let mut replica = Adapter::new(rb, false, remaining_peer, owners).unwrap();
+    drop(departing);
+    authority.lose_peer(departing_peer).unwrap();
+
+    let mut attempted = Vec::new();
+    let error = authority.remove_departed_with(
+        &left.roster.manager.players,
+        &mut left.queue,
+        &mut left.world.city.categories,
+        TICK,
+        |message| {
+            let Message::CommandCommit(commit) = &message else {
+                panic!("departure published a non-command");
+            };
+            attempted.push(commit.clone());
+            if commit.request.kind == failed_kind {
+                return Err("injected publish failure".into());
+            }
+            host.send_gameplay(hb, None, message)
+        },
+    );
+    assert_eq!(error, Err("injected publish failure".into()));
+    assert_eq!(authority.departures.front(), Some(&departing_peer));
+    let published = usize::from(failed_kind == 0x0a);
+    let pending = authority.pending_departure.as_ref().unwrap();
+    assert_eq!(pending.published, published);
+    assert!(pending.enqueued);
+    assert_eq!(attempted.len(), published + 1);
+    assert_eq!(queued(&left).len(), published + 1);
+    assert_eq!(authority.advance_deadline(25), Err(Error::Phase));
+    // An unrelated command cannot overtake the unfinished pair.
+    assert_eq!(
+        authority.commit_authorized(0, Request::player_removal(2, 0), TICK + 1),
+        Err(Error::Phase)
+    );
+
+    // Retry on a later tick: the successful path's original Total+25 stays
+    // fixed. Exercise both explicit departure retry and normal pump recovery.
+    if retry_in_pump {
+        authority
+            .pump(
+                &host,
+                TICK + 1,
+                &mut left.queue,
+                &mut left.world.city.categories,
+                Targets::default(),
+                &mut left.world.city.pause,
+                &mut left.tasks,
+            )
+            .unwrap();
+    } else {
+        authority
+            .remove_departed(
+                &host,
+                &left.roster.manager.players,
+                &mut left.queue,
+                &mut left.world.city.categories,
+                TICK + 1,
+            )
+            .unwrap();
+    }
+    assert!(authority.pending_departure.is_none());
+    assert!(authority.departures.is_empty());
+    assert_eq!(authority.next_request, 2);
+    assert_eq!(authority.next_commit, 2);
+    assert_eq!(authority.next_enqueued, 2);
+    let expected = vec![
+        ("status 1 3".to_string(), TICK + 25),
+        ("removal 1".to_string(), TICK + 25),
+    ];
+    assert_eq!(queued(&left), expected);
+    let limit = Instant::now() + WAIT;
+    while queued(&right) != expected {
+        pump(&mut replica, &remaining, &mut right);
+        assert!(queued(&right).len() <= 2);
+        assert!(Instant::now() < limit, "{:?}", queued(&right));
+        thread::sleep(Duration::from_millis(5));
+    }
+    // Extra retries and the worker's eventual loss event cannot emit a second
+    // status/removal; a duplicate transport commit would fail replica pumping.
+    authority.lose_peer(departing_peer).unwrap();
+    for _ in 0..5 {
+        pump(&mut authority, &host, &mut left);
+        pump(&mut replica, &remaining, &mut right);
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(queued(&left), expected);
+    assert_eq!(queued(&right), expected);
+    assert_eq!(replica.next_enqueued, 2);
+    for session in [&mut left, &mut right] {
+        while session.world.clock.timing[0] < TICK + 24 {
+            session.tick(&image, &board);
+        }
+        assert_eq!(session.roster.manager.players[1].bytes[0x10], 1);
+        session.tick(&image, &board);
+        assert_eq!(session.world.clock.timing[0], TICK + 25);
+        assert!(session.queue.snapshot().unwrap().is_empty());
+        assert_eq!(session.roster.manager.players[1].bytes[0x10], 0);
+        assert_eq!(session.roster.manager.players[0].bytes[0x10], 1);
+        assert_eq!(session.roster.manager.players[2].bytes[0x10], 1);
+    }
+    assert_eq!(left.world.city.categories, right.world.city.categories);
+    assert_eq!(left.roster.manager.bytes, right.roster.manager.bytes);
+    assert_eq!(
+        left.roster
+            .manager
+            .players
+            .iter()
+            .map(|p| &p.bytes)
+            .collect::<Vec<_>>(),
+        right
+            .roster
+            .manager
+            .players
+            .iter()
+            .map(|p| &p.bytes)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn departure_retries_failed_status_publication_without_duplicate_enqueue() {
+    retry_departure_after_publish_failure(0x09, false);
+}
+
+#[test]
+fn departure_pump_retries_failed_removal_publication_without_repeating_status() {
+    retry_departure_after_publish_failure(0x0a, true);
+}
+
 /// Link a started peer's worker as a connected start does, with the 0x450410
 /// network task enabled in the session's timers.
 fn session_link(
