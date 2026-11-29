@@ -161,6 +161,45 @@ mod campaign_picker_tests {
         tab
     }
 
+    #[test]
+    fn tutorial_button_captions_center_the_glyph_extent_inside_each_button() {
+        let mut panel = panel();
+        let mut tab = tutorial_test_font();
+        // Style 9 measures the caption's height + offset (13), not W (18)
+        // or the hardcoded 14-unit line box used by older menu painters.
+        let w_height = 4 + usize::from(b'W' - 32) * 44 + 36;
+        tab[w_height..w_height + 4].copy_from_slice(&18i32.to_le_bytes());
+        panel.tab = tab.clone();
+        panel.title_tab = tab.clone();
+        panel.scenario_list_tab = tab;
+        panel.fonts = vec![Surface::solid(), Surface::solid()];
+        panel.title_fonts = panel.fonts.clone();
+        panel.scenario_list_fonts = panel.fonts.clone();
+        panel.strings[1435] = ascii("Ok");
+        panel.strings[1439] = ascii("Back");
+        for part in [12, 13] {
+            panel.tutorial_panel.bounds[part] = [30.75, 413.25, 130.75, 449.25];
+        }
+        for selected in [None, Some(0), Some(1)] {
+            for pressed in [false, true] {
+                let surfaces = panel.tutorial_surfaces(selected, pressed).unwrap();
+                let vertices = &surfaces[1].vertices;
+                assert_eq!(vertices.len(), (2 + 4) * 6);
+                for caption in [&vertices[..12], &vertices[12..]] {
+                    let top = caption.iter().map(|v| v[1]).fold(f32::INFINITY, f32::min);
+                    let bottom = caption
+                        .iter()
+                        .map(|v| v[1])
+                        .fold(f32::NEG_INFINITY, f32::max);
+                    // Truncated widget top + truncated centering offset,
+                    // then the font's 3-unit rise and renderer half pixel.
+                    assert_eq!((top, bottom), (426.5, 436.5));
+                    assert!(((top + bottom) * 0.5 - (413.25 + 449.25) * 0.5).abs() < 1.);
+                }
+            }
+        }
+    }
+
     fn custom_panel(scratch: &Scratch) -> SinglePlayer {
         let mut panel = panel();
         panel.scenario.bounds.fill([700., 500., 710., 510.]);
@@ -2542,12 +2581,13 @@ impl SinglePlayer {
                 pressed && selected == Some(i),
                 i == 0 && (self.busy || self.tutorial_index.is_none()),
             )?;
-            ui::text(
+            // 49c260 creates both action captions; 49c2ee selects style 9,
+            // centering the glyph extent in the full button rectangle.
+            ui::text_widget_style9(
                 &mut fonts,
                 &self.tab,
                 &self.strings[label],
                 b[part],
-                true,
                 0xffffffff,
             )?;
         }
