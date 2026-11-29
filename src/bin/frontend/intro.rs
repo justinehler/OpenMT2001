@@ -1917,6 +1917,11 @@ impl Intro {
             settings.render_scale,
             [window.width, window.height],
         );
+        // Seed the page from engine.ini, not the effective settings, so that
+        // --preset/--render overrides are never written back to the file.
+        let engine_page = crate::render_settings::EnginePage::new(
+            crate::render_settings::RenderSettings::load(&assets.inputs.profile_root),
+        );
         Ok(Self {
             camera_worker: None,
             camera_worker_failure: None,
@@ -1933,7 +1938,7 @@ impl Intro {
             strategic_scene: crate::strategic_scene::View::default(),
             frame_target,
             render_scale: settings.render_scale,
-            engine_page: crate::render_settings::EnginePage::new(settings.clone()),
+            engine_page,
             engine_page_prepared: None,
             started: Instant::now(),
             last_sample: None,
