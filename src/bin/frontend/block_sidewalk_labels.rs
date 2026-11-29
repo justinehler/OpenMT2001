@@ -253,6 +253,17 @@ impl Assets {
             let page = &mut pages[span.page];
             let opacity = alpha.get(span.block).copied().unwrap_or(255);
             page.alpha[span.vertices.clone()].fill(opacity);
+            if opacity != 255 {
+                // 4b32e1 packs alpha into the descriptor color. At 4f2580
+                // only opaque white selects palette lighting; fading uses
+                // the descriptor's constant RGB instead, with no specular.
+                for (vertex, &color) in page.vertices[span.vertices.clone()]
+                    .iter_mut()
+                    .zip(&self.object_colors[span.page][span.vertices.clone()])
+                {
+                    vertex[3..6].copy_from_slice(&rgb(color));
+                }
+            }
             if opacity == 0 {
                 // Native 4b32e1/4b3321 skips the whole label object beyond
                 // far. Degenerate its retained batched triangles so invisible
@@ -267,7 +278,14 @@ impl Assets {
         pages
     }
 
-    fn change_alpha(&self, pages: &mut [Surface], old: &[u8], next: &[u8]) {
+    fn change_alpha(
+        &self,
+        pages: &mut [Surface],
+        specular: &mut [Vec<[f32; 3]>],
+        colors: [u32; 2],
+        old: &[u8],
+        next: &[u8],
+    ) {
         for span in &self.spans {
             let opacity = next[span.block];
             if old.get(span.block) == Some(&opacity) {
@@ -275,6 +293,16 @@ impl Assets {
             }
             let page = &mut pages[span.page];
             page.alpha[span.vertices.clone()].fill(opacity);
+            for ((vertex, shine), &object_color) in page.vertices[span.vertices.clone()]
+                .iter_mut()
+                .zip(&mut specular[span.page][span.vertices.clone()])
+                .zip(&self.object_colors[span.page][span.vertices.clone()])
+            {
+                let shaded = object_color == 0xffffffff && opacity == 255;
+                let diffuse = if shaded { colors[0] } else { object_color };
+                vertex[3..6].copy_from_slice(&rgb(diffuse));
+                *shine = if shaded { rgb(colors[1]) } else { [0.; 3] };
+            }
             if opacity == 0 {
                 let source = page.vertices[span.vertices.start];
                 let point = [source[0], source[1], source[2]];
@@ -296,8 +324,9 @@ impl Assets {
         }
     }
 
-    fn specular(&self, colors: [u32; 2]) -> Vec<Vec<[f32; 3]>> {
-        self.object_colors
+    fn specular(&self, colors: [u32; 2], alpha: &[u8]) -> Vec<Vec<[f32; 3]>> {
+        let mut specular = self
+            .object_colors
             .iter()
             .map(|vertices| {
                 vertices
@@ -311,7 +340,13 @@ impl Assets {
                     })
                     .collect()
             })
-            .collect()
+            .collect::<Vec<Vec<_>>>();
+        for span in &self.spans {
+            if alpha.get(span.block).copied().unwrap_or(255) != 255 {
+                specular[span.page][span.vertices.clone()].fill([0.; 3]);
+            }
+        }
+        specular
     }
 
     pub fn prepare(
@@ -321,7 +356,7 @@ impl Assets {
     ) -> Result<(PreparedScene, usize), String> {
         let colors = scene.ground_shading()?;
         let pages = self.painted_pages(colors, &[]);
-        let specular = self.specular(colors);
+        let specular = self.specular(colors, &[]);
         let mut draws = pages.iter().map(Surface::draw).collect::<Vec<_>>();
         for (draw, specular) in draws.iter_mut().zip(&specular) {
             draw.mode = SurfaceMode::StaticLit;
@@ -364,9 +399,15 @@ impl Assets {
         if previous.colors != Some(colors) || previous.alpha != alpha {
             if previous.colors != Some(colors) || previous.pages.is_none() {
                 previous.pages = Some(self.painted_pages(colors, &alpha));
-                previous.specular = self.specular(colors);
+                previous.specular = self.specular(colors, &alpha);
             } else if let Some(pages) = previous.pages.as_mut() {
-                self.change_alpha(pages, &previous.alpha, &alpha);
+                self.change_alpha(
+                    pages,
+                    &mut previous.specular,
+                    colors,
+                    &previous.alpha,
+                    &alpha,
+                );
             }
             for (index, page) in previous
                 .pages
@@ -493,6 +534,107 @@ pub fn capture_marvin(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn synthetic_labels() -> Assets {
+        let mut page = Surface::solid();
+        let mut object_colors = Vec::new();
+        let mut spans = Vec::new();
+        // Exercise palette white and constant district colours on one atlas.
+        for (block, color) in [0xffffffff, 0xff000000, 0xff345678].into_iter().enumerate() {
+            let start = page.vertices.len();
+            page.quad(
+                [[0., 0.], [0., 1.], [1., 1.], [1., 0.]],
+                [[0., 0.]; 4],
+                [0xffffffff; 4],
+            );
+            object_colors.extend([color; 6]);
+            spans.push(LabelSpan {
+                block,
+                page: 0,
+                vertices: start..page.vertices.len(),
+            });
+        }
+        Assets {
+            pages: vec![page],
+            object_colors: vec![object_colors],
+            centers: vec![(0, [0., 0.]); 3],
+            spans,
+        }
+    }
+
+    #[test]
+    fn pavement_distance_fade_uses_constant_colour_by_day_and_night() {
+        let assets = synthetic_labels();
+        for colors in [[0xffffffff, 0xff182028], [0xff65659d, 0xff080c10]] {
+            for (depth, expected_alpha) in [
+                (149., 255),
+                (150., 255),
+                (150.001, 254),
+                (175., 127),
+                (200., 0),
+                (201., 0),
+            ] {
+                let alpha = distance_alpha(depth, 0.);
+                assert_eq!(alpha, expected_alpha);
+                let pages = assets.painted_pages(colors, &[alpha; 3]);
+                let specular = assets.specular(colors, &[alpha; 3]);
+                for span in &assets.spans {
+                    let object_color = assets.object_colors[span.page][span.vertices.start];
+                    let shaded = object_color == 0xffffffff && expected_alpha == 255;
+                    let expected_rgb = rgb(if shaded { colors[0] } else { object_color });
+                    let expected_shine = if shaded { rgb(colors[1]) } else { [0.; 3] };
+                    let page = &pages[span.page];
+                    assert_eq!(page.alpha[span.vertices.clone()], [expected_alpha; 6]);
+                    for (vertex, shine) in page.vertices[span.vertices.clone()]
+                        .iter()
+                        .zip(&specular[span.page][span.vertices.clone()])
+                    {
+                        assert_eq!(vertex[3..6], expected_rgb, "depth {depth}");
+                        assert_eq!(*shine, expected_shine, "depth {depth}");
+                    }
+                    if alpha == 0 {
+                        // No triangle area remains to rasterize or write depth.
+                        let point = &page.vertices[span.vertices.start][..3];
+                        assert!(
+                            page.vertices[span.vertices.clone()]
+                                .iter()
+                                .all(|v| &v[..3] == point)
+                        );
+                    } else {
+                        assert_ne!(
+                            page.vertices[span.vertices.start][..3],
+                            page.vertices[span.vertices.start + 1][..3]
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn camera_fade_updates_restore_palette_and_match_fresh_paint() {
+        let assets = synthetic_labels();
+        for colors in [[0xffffffff, 0xff182028], [0xff65659d, 0xff080c10]] {
+            let mut old = [255; 3];
+            let mut pages = assets.painted_pages(colors, &old);
+            let mut specular = assets.specular(colors, &old);
+            for next in [
+                [254, 255, 127],
+                [127, 127, 0],
+                [0; 3],
+                [127, 255, 254],
+                [255; 3],
+            ] {
+                assets.change_alpha(&mut pages, &mut specular, colors, &old, &next);
+                let fresh = assets.painted_pages(colors, &next);
+                assert_eq!(pages[0].vertices, fresh[0].vertices);
+                assert_eq!(pages[0].alpha, fresh[0].alpha);
+                assert_eq!(specular, assets.specular(colors, &next));
+                old = next;
+            }
+        }
+    }
+
     #[test]
     fn pavement_lettering_keeps_original_night_palette_and_white_daylight() {
         use openmt2001::lighting::{Palette, SunColors};
@@ -550,7 +692,7 @@ mod tests {
             let pages = assets.painted_pages(colors, &[255]);
             assert!(pages[0].vertices.iter().all(|v| v[3..6] == rgb(expected)));
             assert!(
-                assets.specular(colors)[0]
+                assets.specular(colors, &[255])[0]
                     .iter()
                     .all(|&v| v == rgb(colors[1]))
             );
@@ -594,12 +736,13 @@ mod tests {
             }],
         };
         let mut painted = assets.painted_pages([0xffffffff; 2], &[255]);
+        let mut specular = assets.specular([0xffffffff; 2], &[255]);
         let near = painted[0]
             .vertices
             .iter()
             .map(|v| v[..3].to_vec())
             .collect::<Vec<_>>();
-        assets.change_alpha(&mut painted, &[255], &[0]);
+        assets.change_alpha(&mut painted, &mut specular, [0xffffffff; 2], &[255], &[0]);
         assert!(painted[0].alpha.iter().all(|&value| value == 0));
         assert!(
             painted[0]
@@ -607,7 +750,7 @@ mod tests {
                 .iter()
                 .all(|vertex| &vertex[..3] == near[0].as_slice())
         );
-        assets.change_alpha(&mut painted, &[0], &[127]);
+        assets.change_alpha(&mut painted, &mut specular, [0xffffffff; 2], &[0], &[127]);
         assert!(painted[0].alpha.iter().all(|&value| value == 127));
         assert_eq!(
             painted[0]
