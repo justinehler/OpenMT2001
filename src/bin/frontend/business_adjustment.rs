@@ -75,7 +75,6 @@ use openmt2001::{
     render_scene::Scene,
     texture::TextureSet,
 };
-use std::time::{Duration, Instant};
 use std::{fs, path::Path};
 /// Original41903d..4192df ordered runtime fills. Textured panel parts alone
 /// omit these colours; the title uses the business owner's original palette.
@@ -458,7 +457,8 @@ impl<'a> From<&'a Scene> for RefreshScene<'a> {
 /// All fallible decoding is complete. Commit preserves the actual State's
 /// channels, pending edits and control owners unless admission changed.
 pub struct PreparedRefresh {
-    fresh: State,
+    fresh: Option<State>,
+    live_building: Option<usize>,
     admission_changed: bool,
 }
 impl PreparedRefresh {
@@ -466,7 +466,14 @@ impl PreparedRefresh {
         let Self {
             fresh,
             admission_changed,
+            live_building,
         } = self;
+        let Some(fresh) = fresh else {
+            if let Some(building) = live_building {
+                state.building = building;
+            }
+            return;
+        };
         if admission_changed {
             state.cancel_press();
             state.edit_request = None;
@@ -498,7 +505,8 @@ pub struct State {
     pub edit_pending: Option<std::sync::mpsc::Receiver<Result<[u8; 544], String>>>,
     pub edit_inflight: Option<crate::business_edit::Action>,
     dirty_terms: bool,
-    last_refresh: Instant,
+    pub activity: Option<openmt2001::business_report::activity::Stream>,
+    pub activity_target: Option<crate::business_edit::Target>,
     edit_hover: Option<crate::business_edit::Action>,
     edit_pressed: Option<crate::business_edit::Action>,
     diagnostic: Option<String>,
@@ -665,7 +673,6 @@ impl State {
     }
     pub fn receive_edit(&mut self, result: Result<[u8; 544], String>) {
         self.dirty = true;
-        self.last_refresh = Instant::now();
         let action = self.edit_inflight.take();
         match result {
             Err(error) => {
@@ -720,18 +727,64 @@ impl State {
             }
         }
     }
-    pub fn prepare(&mut self, assets: &Assets, renderer: &Renderer) -> Result<(), String> {
-        // The original adjustment refresh reads the live record. Polling is a
-        // UI adapter cadence; the original dispatch interval is not recovered.
-        if self.edit_target.is_some()
-            && self.diagnostic.is_none()
-            && self.edit_request.is_none()
-            && self.edit_pending.is_none()
-            && self.last_refresh.elapsed() >= Duration::from_millis(250)
+    pub fn poll_activity(&mut self) -> Result<bool, String> {
+        while let Some(update) = self
+            .activity
+            .as_ref()
+            .and_then(|stream| stream.updates.try_recv().ok())
         {
-            self.edit_request = Some(crate::business_edit::Action::Refresh);
-            self.last_refresh = Instant::now();
+            match update? {
+                Some(sample) => self.receive_activity(sample)?,
+                None => return Ok(true),
+            }
         }
+        Ok(false)
+    }
+    /// Apply a timer sample without replacing input, channel or toggle owners.
+    /// B4166a0/4169f0 rebuild labels, rows and totals; H40b1d0 rebuilds rent,
+    /// capacity, tenant and income history according to the retained toggles.
+    pub fn receive_activity(
+        &mut self,
+        sample: openmt2001::business_report::activity::Sample,
+    ) -> Result<(), String> {
+        let record = &sample.record;
+        let kind = u32::from_le_bytes(record[4..8].try_into().unwrap()) as usize;
+        if let Some(apartment) = &self.apartment {
+            self.apartment = Some(Apartment::from_record(
+                record,
+                apartment.modes[0],
+                apartment.modes[1],
+            )?);
+        } else {
+            self.rows = rows(
+                record,
+                &sample.catalog,
+                &sample.commodities,
+                &sample.products,
+            )?;
+            self.stock_capacity = sample.capacity;
+        }
+        if self.apartment.is_none() {
+            self.name = u32::from_le_bytes(
+                sample
+                    .catalog
+                    .row(kind)
+                    .ok_or("Activity report catalog missing")?[8..12]
+                    .try_into()
+                    .unwrap(),
+            );
+        }
+        // 4166a0(false) and 40b1d0 preserve the controls and owner palette
+        // installed on show; a sale alone does not hide or re-admit the panel.
+        if let Some(target) = &mut self.edit_target {
+            target.business = sample.business;
+        }
+        self.dirty_terms |= pending_terms(record);
+        self.row_hover = self.row_hover.filter(|&row| row < self.rows.len());
+        self.dirty = true;
+        Ok(())
+    }
+    pub fn prepare(&mut self, assets: &Assets, renderer: &Renderer) -> Result<(), String> {
         if self.dirty || self.prepared.is_none() {
             self.prepared = Some(assets.prepare(renderer, self)?);
             self.dirty = false;
@@ -878,6 +931,18 @@ impl Assets {
         state: &State,
         owner: Option<u8>,
     ) -> Result<Option<PreparedRefresh>, String> {
+        // Live B/H values and validity belong to message11, not scene polls.
+        // A structural refresh may only remap the scene index between ticks.
+        if let Some(stream) = &state.activity {
+            return Ok(Some(PreparedRefresh {
+                fresh: None,
+                live_building: scene
+                    .buildings
+                    .iter()
+                    .position(|b| b.runtime_slot == Some(stream.building)),
+                admission_changed: false,
+            }));
+        }
         let Some(old) = previous.get(state.building) else {
             return Ok(None);
         };
@@ -907,7 +972,8 @@ impl Assets {
             *new = Apartment::from_record(new_record, old.modes[0], old.modes[1])?;
         }
         Ok(Some(PreparedRefresh {
-            fresh,
+            fresh: Some(fresh),
+            live_building: None,
             admission_changed,
         }))
     }
@@ -1170,7 +1236,8 @@ impl Assets {
                 edit_pending: None,
                 edit_inflight: None,
                 dirty_terms: pending_terms(record),
-                last_refresh: Instant::now(),
+                activity: None,
+                activity_target: edit_target,
                 edit_hover: None,
                 edit_pressed: None,
                 diagnostic: None,
@@ -1217,7 +1284,8 @@ impl Assets {
             edit_pending: None,
             edit_inflight: None,
             dirty_terms: pending_terms(record),
-            last_refresh: Instant::now(),
+            activity: None,
+            activity_target: edit_target,
             edit_hover: None,
             edit_pressed: None,
             diagnostic: None,
@@ -2236,7 +2304,11 @@ mod tests {
             edit_pending: None,
             edit_inflight: None,
             dirty_terms: false,
-            last_refresh: Instant::now(),
+            activity: None,
+            activity_target: Some(crate::business_edit::Target {
+                building: 0,
+                business: 0,
+            }),
             edit_hover: None,
             edit_pressed: None,
             diagnostic: None,
@@ -2262,6 +2334,92 @@ mod tests {
         }
     }
 
+    #[test]
+    fn activity_samples_refresh_visible_rows_and_close_without_ok_event() {
+        use openmt2001::business_report::activity;
+        let mut state = retail_state_fixture();
+        let (report, stream) = activity::subscribe(0, 0);
+        state.activity = Some(stream);
+        let mut catalog = [[0; 116]; 45];
+        catalog[0][0x4c] = 2;
+        catalog[0][0x70..0x74].copy_from_slice(&5u32.to_le_bytes());
+        let (_, mut record) = retail_fixture();
+        let old = state.rows[0].today;
+        record[0x82..0x84].copy_from_slice(&77u16.to_le_bytes());
+        assert!(!state.poll_activity().unwrap());
+        assert_eq!(state.rows[0].today, old);
+        report.tick(false, || {
+            Ok(Some(activity::Sample {
+                business: 0,
+                record,
+                catalog: BusinessCatalog::from_rows(catalog),
+                commodities: [[0; 28]; 32],
+                products: vec![2, 0],
+                capacity: 40,
+            }))
+        });
+        assert!(!state.poll_activity().unwrap());
+        assert_eq!(state.rows[0].today, 77);
+        assert_eq!(state.stock_capacity, 40);
+        assert!(state.edit_target.is_some()); // periodic dispatch retains shown controls
+        assert!(!report.tick(false, || Ok(None)));
+        assert!(state.poll_activity().unwrap());
+        assert!(state.take_tutorial_control().is_none());
+        assert!(state.take_tutorial_producer().is_none());
+    }
+    #[test]
+    fn residential_activity_refresh_keeps_selected_history_modes() {
+        use openmt2001::business_report::activity;
+        let mut state = retail_state_fixture();
+        let mut record = [0; 544];
+        record[..4].copy_from_slice(&1u32.to_le_bytes());
+        record[0xe..0x10].copy_from_slice(&10u16.to_le_bytes());
+        record[0x204..0x208].copy_from_slice(&3f32.to_le_bytes());
+        state.apartment = Some(Apartment::from_record(&record, true, true).unwrap());
+        let (report, stream) = activity::subscribe(0, 1);
+        state.activity = Some(stream);
+        record[0x12..0x14].copy_from_slice(&7u16.to_le_bytes());
+        record[0x14..0x18].copy_from_slice(&21f32.to_le_bytes());
+        report.tick(false, || {
+            Ok(Some(activity::Sample {
+                business: 0,
+                record,
+                catalog: BusinessCatalog::from_rows([[0; 116]; 45]),
+                commodities: [[0; 28]; 32],
+                products: vec![],
+                capacity: 0,
+            }))
+        });
+        state.poll_activity().unwrap();
+        let apartment = state.apartment.as_ref().unwrap();
+        assert_eq!(apartment.modes, [true, true]);
+        assert_eq!((apartment.tenants, apartment.total_rent), (7, 21.));
+        assert_eq!(apartment.potential_rent, 30);
+    }
+    #[test]
+    fn live_scene_refresh_preserves_sample_until_activity_even_after_removal() {
+        let assets = refresh_assets_fixture();
+        let mut state = retail_state_fixture();
+        let (_report, stream) = openmt2001::business_report::activity::subscribe(0, 0);
+        state.activity = Some(stream);
+        let old = state.rows[0].today;
+        let prepared = assets
+            .prepare_refresh(
+                RefreshScene {
+                    buildings: &[],
+                    catalog: None,
+                    commodities: None,
+                },
+                &[],
+                &state,
+                None,
+            )
+            .unwrap()
+            .unwrap();
+        prepared.commit(&mut state);
+        assert_eq!(state.rows[0].today, old);
+        assert!(state.activity.is_some());
+    }
     #[test]
     fn ok_closes_retail_and_apartment_without_requesting_apply() {
         let (_, mut record) = retail_fixture();
