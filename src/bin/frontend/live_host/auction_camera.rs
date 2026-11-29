@@ -44,8 +44,11 @@ impl<'a> AuctionCamera<'a> {
             } else if let Some((source, epoch)) = self.source {
                 source.read(epoch)?.capture().into_records()
             } else {
-                self.loaded
-                    .ok_or("Auction has no current camera owner or loaded session camera")?
+                // A fresh headless session has neither a camera owner nor a
+                // loaded camera bank. Nothing can observe the room camera
+                // there, so keep the snapshot words zero rather than stopping
+                // the session.
+                self.loaded.unwrap_or([[0; 196]; 2])
             };
             self.primary = Some(records[0]);
         }
@@ -123,7 +126,7 @@ mod auction_camera_tests {
     }
 
     #[test]
-    fn headless_room_camera_keeps_all_loaded_words_and_rejects_missing_state() {
+    fn headless_room_camera_keeps_all_loaded_words_and_zeroes_missing_state() {
         let primary = std::array::from_fn(|i| (i as u8).wrapping_mul(37));
         let mut camera = AuctionCamera::new(None, Some([primary, [0; 196]]));
         for index in 0..49 {
@@ -133,6 +136,7 @@ mod auction_camera_tests {
                 u32::from_le_bytes(primary[at..at + 4].try_into().unwrap())
             );
         }
-        assert!(AuctionCamera::new(None, None).word(0, &mut None).is_err());
+        let mut fresh = AuctionCamera::new(None, None);
+        assert!((0..49).all(|index| fresh.word(index, &mut None) == Ok(0)));
     }
 }
