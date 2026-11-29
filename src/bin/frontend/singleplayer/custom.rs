@@ -121,11 +121,22 @@ fn players_path(root: &Path, directory: &[u8]) -> Result<PathBuf, String> {
     }
     Ok(path)
 }
-fn first_uncompleted(c: &openmt2001::level_catalog::Catalog) -> Option<usize> {
-    rows(c).iter().find_map(|r| match r {
-        Row::Level(i) if c.levels[*i].completed() == [false; 3] => Some(*i),
+// 49a03d..49a087 counts eligible levels, then passes that ordinal to
+// Rows::select on the grouped list. A fresh catalog targets its author header,
+// which 430a7c..430a80 refuses. Preserve that row-index attempt for progressed
+// profiles too, rather than selecting the first uncompleted level itself.
+fn initial_selection(catalog: &openmt2001::level_catalog::Catalog, rows: &[Row]) -> Option<usize> {
+    let row = rows
+        .iter()
+        .filter_map(|row| match row {
+            Row::Level(index) => Some(*index),
+            _ => None,
+        })
+        .position(|index| catalog.levels[index].completed() == [false; 3])?;
+    match rows.get(row) {
+        Some(Row::Level(index)) => Some(*index),
         _ => None,
-    })
+    }
 }
 impl SinglePlayer {
     pub fn open_custom(
@@ -138,9 +149,10 @@ impl SinglePlayer {
         self.open(false, name, catalog, profile_path);
         let catalog = self.catalog.as_ref();
         let items = catalog.map(rows).unwrap_or_default();
-        let selected = catalog.and_then(first_uncompleted);
+        let selected = catalog.and_then(|catalog| initial_selection(catalog, &items));
         self.custom = Some(Custom {
             rows: items,
+            // 499fc3..499ff1 starts with empty details, disabled Ok and title66e.
             selected,
             first: 0,
             root: scripts_root,
@@ -223,8 +235,8 @@ impl SinglePlayer {
             1 => self.back(),
             2..=4 => {
                 self.difficulty = i - 2;
-                if let Err(e) = self.custom_roster() {
-                    self.message = Some(e);
+                if self.custom.as_ref().unwrap().selected.is_some() {
+                    self.message = self.custom_roster().err();
                 }
             }
             5..=7 => self.custom_scroll_control(i, false),
@@ -329,7 +341,13 @@ impl SinglePlayer {
             .and_then(|c| c.selected)
             .and_then(|i| self.catalog.as_ref()?.levels.get(i))
             .map(|l| self.custom_label(l, title))
-            .unwrap_or_default()
+            .unwrap_or_else(|| {
+                if title {
+                    self.strings.get(0x66e).cloned().unwrap_or_default()
+                } else {
+                    vec![]
+                }
+            })
     }
     fn custom_label(&self, level: &openmt2001::level_catalog::Level, title: bool) -> Vec<u8> {
         match level.labels() {
@@ -365,6 +383,7 @@ impl SinglePlayer {
         &self,
         shapes: &mut Surface,
         fonts: &mut [Surface],
+        hovered: Option<usize>,
     ) -> Result<(), String> {
         let c = self.custom.as_ref().unwrap();
         let layout = self.scenario_list_layout()?;
@@ -378,27 +397,36 @@ impl SinglePlayer {
             let mut bounds = layout.text_bounds(row);
             bounds[0] += 3.;
             let text = match item {
-                Row::Header(s) => ascii(&String::from_utf8_lossy(s)),
+                Row::Header(s) => {
+                    // 499ea8 appends a type1 header. 430e8d..430f5e paints
+                    // its solid 5362cc band, inset3 and ten units high.
+                    let bottom = layout.highlight(row)[3];
+                    shapes.rect(
+                        [bounds[0], bottom - 10., bounds[2] - 3., bottom],
+                        [ui::FIELD_HEADER_BAR; 4],
+                    );
+                    ascii(&String::from_utf8_lossy(s))
+                }
                 Row::Space => vec![],
                 Row::Level(i) => {
-                    if c.selected == Some(*i) {
-                        // The shared list painter 0x430b50 (called at 0x49a229) and its selection colour.
-                        shapes.rect(
-                            layout.highlight(row),
-                            [openmt2001::frontend_list::SELECTED_COLOR; 4],
-                        );
+                    // Shared painter430b50, called at49a229. Headers and
+                    // spacers never participate in hover or selection.
+                    if let Some(color) = openmt2001::frontend_list::row_color(
+                        c.selected == Some(*i),
+                        hovered == Some(11 + c.first + row),
+                    ) {
+                        shapes.rect(layout.highlight(row), [color; 4]);
                     }
                     self.custom_label(&self.catalog.as_ref().unwrap().levels[*i], true)
                 }
             };
-            ui::text(
-                fonts,
-                &self.scenario_list_tab,
-                &text,
-                bounds,
-                false,
-                0xffffffff,
-            )?;
+            // 431ba0 gives author headers palette attribute16.
+            let color = if matches!(item, Row::Header(_)) {
+                ui::SECTION_HEADER_COLOR
+            } else {
+                0xffffffff
+            };
+            ui::text(fonts, &self.scenario_list_tab, &text, bounds, false, color)?;
         }
         Ok(())
     }
@@ -474,30 +502,6 @@ mod tests {
                 Row::Level(1)
             ]
         );
-    }
-    #[test]
-    fn empty_and_completed_catalog_have_no_default_choice() {
-        use openmt2001::level_catalog::{Catalog, Labels, Registration};
-        let mut c = Catalog::default();
-        assert_eq!(first_uncompleted(&c), None);
-        c.register(
-            Registration {
-                id: 500000,
-                directory: b"custom\\author\\level".to_vec(),
-                labels: Labels::Literal {
-                    title: b"Literal title".to_vec(),
-                    description: b"Description".to_vec(),
-                },
-                checksum: 0,
-            },
-            false,
-            true,
-        )
-        .unwrap();
-        assert_eq!(first_uncompleted(&c), Some(0));
-        c.levels[0].bytes[0x874] = 1;
-        assert_eq!(first_uncompleted(&c), None);
-        assert!(matches!(rows(&c).last(), Some(Row::Level(0))));
     }
     #[test]
     fn traversal_is_refused() {
