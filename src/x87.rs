@@ -1,6 +1,8 @@
-//! Finite arithmetic at original x87 PC64 precision. This is not a complete
-//! FPU emulator: it models finite nearest-even arithmetic, f32 stores and FTOL.
+//! Original x87 arithmetic. This is not a complete FPU emulator: `Sum` models
+//! finite PC64 arithmetic, stores and FTOL; `exceptional` handles NaN results
+//! in callers' existing binary64 fallback paths.
 
+pub mod exceptional;
 pub mod portable_trig;
 mod precision;
 pub use precision::Precision;

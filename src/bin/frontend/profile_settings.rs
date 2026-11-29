@@ -1,5 +1,7 @@
-//! V2-owned, typed per-profile Options storage. Original settings.lua is
-//! private evidence and is never parsed as executable code or written here.
+//! Engine-owned, typed per-profile Options storage. Original audio assignments
+//! may seed a missing record; original settings are never executed or written.
+#[path = "profile_settings/original_audio.rs"]
+mod original_audio;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -28,6 +30,19 @@ pub fn profile_path(root: &Path, name: &[u8]) -> PathBuf {
 }
 
 impl Snapshot {
+    /// 4c2620 applies the selected profile at activation. Import only where
+    /// this engine has no preferences; corruption must not erase its choices.
+    pub fn load_with_original(path: &Path, profiles: &Path, name: &str) -> Result<Self, String> {
+        match fs::metadata(path) {
+            Ok(_) => Self::load(path),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self {
+                audio: original_audio::load(profiles, name),
+                ..Self::default()
+            }),
+            Err(error) => Err(format!("{}: {error}", path.display())),
+        }
+    }
+
     pub fn load(path: &Path) -> Result<Self, String> {
         let bytes = match fs::read(path) {
             Ok(bytes) => bytes,
@@ -129,8 +144,8 @@ impl Snapshot {
 mod tests {
     use super::*;
 
-    fn test_root() -> PathBuf {
-        std::env::temp_dir().join(format!(
+    pub(super) fn test_root() -> PathBuf {
+        openmt2001::fixtures::scratch("TEST_SCRATCH").join(format!(
             "openmt-options-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()

@@ -92,7 +92,7 @@ fn real_lua_setter_coercion_is_signed_unclamped_and_repeated() {
             b"Game.unrecovered=2",
             &mut |id, args| game_performance_property(id, args, &mut hooks)
         )
-        .is_err()
+        .is_ok()
     );
     assert!(
         vm.execute(

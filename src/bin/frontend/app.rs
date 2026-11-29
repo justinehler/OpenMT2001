@@ -1,5 +1,5 @@
 use crate::present::Presenter;
-use rodio::Source;
+use openmt2001::stall::SenderExt;
 use std::{
     path::{Path, PathBuf},
     process::Command,
@@ -15,6 +15,28 @@ use winit::{
 };
 type Error = Box<dyn std::error::Error>;
 const FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 60);
+#[path = "app/physical_input.rs"]
+pub(crate) mod physical_input;
+
+fn menu_light_click(
+    audio: &crate::audio_bus::focus::SharedAudio,
+    mixer: &rodio::mixer::Mixer,
+    samples: &[f32],
+) -> Option<crate::audio_bus::effects::Handle> {
+    // 42ca26/4433df request the same unique cached sample as city controls.
+    // The shared owner retains playback after this caller discards its handle.
+    audio.effect(
+        mixer,
+        crate::audio_bus::effects::Request {
+            name: "spot_any_ui_lightclick.wav",
+            streamed: false,
+            looping: false,
+            unique: true,
+        },
+        samples,
+        audio.source_gain(100),
+    )
+}
 
 /// Menu coordinates in the presented 640x480 frame. Positions in the black
 /// bars or outside the window map outside 0..640 x 0..480, as they always have
@@ -136,7 +158,7 @@ fn load_intro_music(
                 .map(|sample| f32::from_le_bytes(sample.try_into().unwrap()))
                 .collect())
         });
-        let _ = sender.send(decoded);
+        let _ = sender.stall_send(decoded, openmt2001::stall_site!("channel send"));
     });
     receiver
 }
@@ -212,7 +234,6 @@ struct App {
     movie_sink: Option<rodio::Sink>,
     process_frontend: Option<crate::intro::process_frontend::Owner>,
     intro_music_token: Option<crate::audio_bus::focus::MusicToken>,
-    ui_click_sinks: Vec<rodio::Sink>,
     menu_click_pending: bool,
     pending_click_sounds: usize,
     intro_music_loading: Option<std::sync::mpsc::Receiver<Result<Vec<f32>, String>>>,
@@ -221,6 +242,7 @@ struct App {
     intro_music_path: PathBuf,
     intro_music_decoder: PathBuf,
     failure: Option<String>,
+    physical_input_diagnostics: physical_input::Diagnostics,
     exit_after: Option<Duration>,
     /// Initial physical window size (`--window-size`); `None` keeps the
     /// 960x720 logical default.
@@ -309,20 +331,10 @@ impl App {
         }
     }
     fn play_menu_light_click(&mut self) {
-        if let Some(mixer) = self.audio_bus.combined_mixer() {
-            self.ui_click_sinks.retain(|sink| !sink.empty());
-            let sink = rodio::Sink::connect_new(mixer);
-            sink.set_volume(
-                self.process_frontend
-                    .as_ref()
-                    .map_or(1., |p| p.borrow().audio.source_gain(100)),
-            );
-            sink.append(rodio::buffer::SamplesBuffer::new(
-                1,
-                22_050,
-                self.assets.ui_light_click.clone(),
-            ));
-            self.ui_click_sinks.push(sink);
+        if let Some(process) = &self.process_frontend
+            && let Some(mixer) = self.audio_bus.combined_mixer()
+        {
+            menu_light_click(&process.borrow().audio, mixer, &self.assets.ui_light_click);
         }
     }
     fn update_intro_music(&mut self) {
@@ -417,32 +429,34 @@ impl App {
     /// is nonblocking; only typed physical projections may follow a receipt.
     fn service_process_input(&mut self) -> Result<(), String> {
         if let Some(intro) = &mut self.intro {
-            intro.service_focus()?;
+            intro.service_focus().map_err(physical_input::fatal)?;
         }
-        self.drain_physical();
-        Ok(())
+        self.drain_physical().map(|_| ())
     }
-    fn drain_physical(&mut self) -> bool {
+    fn drain_physical(&mut self) -> Result<bool, String> {
         let samples = self
             .process_frontend
             .as_ref()
             .map(|p| p.borrow_mut().take_samples())
             .unwrap_or_default();
-        let mut fresh = false;
-        for sample in samples {
-            if let Some(intro) = &mut self.intro {
-                intro.dialog_physical_sample(sample);
-            }
-            fresh |=
-                apply_desktop_sample(&mut self.desktop_keys, &mut self.participant_left, sample);
-            if let Some(intro) = &mut self.intro {
-                if let Err(error) = intro.camera_physical_sample(sample) {
-                    self.failure = Some(error);
-                    return false;
+        self.physical_input_diagnostics.drain(
+            samples,
+            |sample| {
+                if let Some(intro) = &mut self.intro {
+                    intro.dialog_physical_sample(sample);
                 }
-            }
-        }
-        fresh
+                let fresh = apply_desktop_sample(
+                    &mut self.desktop_keys,
+                    &mut self.participant_left,
+                    sample,
+                );
+                if let Some(intro) = &mut self.intro {
+                    intro.camera_physical_sample(sample)?;
+                }
+                Ok(fresh)
+            },
+            |line| eprintln!("{line}"),
+        )
     }
     fn advance(&mut self) {
         if self.stage == 0
@@ -509,6 +523,15 @@ impl ApplicationHandler for App {
         {
             return;
         }
+        let _stage = openmt2001::stall_stage!("winit window event");
+        match &event {
+            WindowEvent::Focused(focused) => openmt2001::stall::focused(*focused),
+            WindowEvent::Occluded(hidden) => openmt2001::stall::hidden(*hidden),
+            WindowEvent::Resized(size) => {
+                openmt2001::stall::zero_size(size.width == 0 || size.height == 0)
+            }
+            _ => {}
+        }
         let redraw = matches!(&event, WindowEvent::RedrawRequested);
         // All early returns are confined to the inner dispatcher. Actual menu
         // edits/profile identity changes commit before the next event's prefix.
@@ -564,16 +587,17 @@ impl ApplicationHandler for App {
         if let Some(intro) = &mut self.intro
             && let Err(error) = intro.physical_sample(window, sample)
         {
-            self.failure = Some(error);
+            self.failure = Some(physical_input::fatal(error));
             event_loop.exit();
             return;
         }
-        self.drain_physical();
-        if self.failure.is_some() {
+        if let Err(error) = self.drain_physical() {
+            self.failure = Some(error);
             event_loop.exit();
         }
     }
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let _stage = openmt2001::stall_stage!("winit event-loop wait");
         self.about_to_wait_inner(event_loop);
     }
 }
@@ -618,7 +642,7 @@ impl App {
             self.window_focus = Some(*focused);
             if let Some(intro) = &mut self.intro {
                 if let Err(error) = intro.window_focus(*focused) {
-                    self.failure = Some(error);
+                    self.failure = Some(physical_input::fatal(error));
                     event_loop.exit();
                     return;
                 }
@@ -632,12 +656,19 @@ impl App {
         {
             if let Some(intro) = &mut self.intro {
                 if let Err(error) = intro.physical_sample(window, sample) {
+                    self.failure = Some(physical_input::fatal(error));
+                    event_loop.exit();
+                    return;
+                }
+            }
+            match self.drain_physical() {
+                Ok(fresh) => fresh,
+                Err(error) => {
                     self.failure = Some(error);
                     event_loop.exit();
                     return;
                 }
             }
-            self.drain_physical()
         } else {
             false
         };
@@ -745,9 +776,7 @@ impl App {
                 }
             }
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
-            WindowEvent::KeyboardInput { event, .. }
-                if event.state == ElementState::Pressed && !event.repeat =>
-            {
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 // An authentic quit ignores logical menu navigation/text.
                 // Its physical edges are consumed on the next UI event1 tick.
                 if self.stage == 3
@@ -763,8 +792,8 @@ impl App {
                 if self.stage == 3
                     && let Some(menu) = self.intro.as_mut().and_then(|intro| intro.menu.as_mut())
                 {
-                    menu.key(&event.logical_key, control);
-                } else {
+                    menu.key(&event.logical_key, control, event.repeat);
+                } else if !event.repeat {
                     match event.logical_key {
                         Key::Named(key) if self.stage == 3 => {
                             if let Some(intro) = &mut self.intro {
@@ -1130,6 +1159,9 @@ impl App {
     }
 }
 pub fn run() -> Result<(), Error> {
+    let _watchdog = openmt2001::stall::start()?;
+    let _diagnostic = openmt2001::stall::register("main/winit-render");
+    let _stage = openmt2001::stall_stage!("winit event loop");
     let mut root = PathBuf::from("assets");
     let mut ffmpeg = std::env::var_os("OPENMT2001_FFMPEG")
         .map(PathBuf::from)
@@ -1302,13 +1334,14 @@ pub fn run() -> Result<(), Error> {
         profile_root,
     };
     std::thread::spawn(move || {
-        let _ = intro_sender.send(
+        let _ = intro_sender.stall_send(
             crate::intro::Assets::load_with_source_options(paths, &source_options).map(
                 |mut assets| {
                     assets.set_spatial_audio(spatial_audio);
                     assets
                 },
             ),
+            openmt2001::stall_site!("channel send"),
         );
     });
     let now = Instant::now();
@@ -1330,7 +1363,6 @@ pub fn run() -> Result<(), Error> {
         movie_sink: None,
         process_frontend: None,
         intro_music_token: None,
-        ui_click_sinks: Vec::new(),
         menu_click_pending: false,
         pending_click_sounds: 0,
         intro_music_loading: None,
@@ -1339,6 +1371,7 @@ pub fn run() -> Result<(), Error> {
         intro_music_path: music_path,
         intro_music_decoder: music_decoder,
         failure: None,
+        physical_input_diagnostics: Default::default(),
         exit_after,
         window_size,
         launched: now,
@@ -1661,4 +1694,9 @@ mod process_input_tests {
         apply_desktop_sample(&mut keys, &mut left, PhysicalSample::Unfocus);
         assert!(!left.held);
     }
+}
+
+#[cfg(test)]
+mod menu_click_tests {
+    include!("app_menu_click_tests.rs");
 }
