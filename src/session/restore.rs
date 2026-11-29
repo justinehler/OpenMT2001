@@ -2,6 +2,9 @@
 //! supplies bytes; this module never opens the original profile or save path.
 use super::{CommandAssets, Inputs, Policy, Session};
 
+mod construction;
+use construction::QueuedCommand;
+
 /// 450a30 checks packet+0xc before its command-kind switch. Its unsigned JA
 /// readmits any future packet on the total-clock list. A value of -1 reaches
 /// 480900's immediate sentinel and recursively re-enters 450a30 instead.
@@ -1078,6 +1081,11 @@ impl<'data> Session<'data> {
             .zip(save.sections.iter().filter(|section| section.tag == 0x4000))
             .enumerate()
         {
+            if let Some(command) = construction::decode(save, event, section.offset, &saved_clock)?
+            {
+                restored_commands.push(command);
+                continue;
+            }
             let word = |at: usize| u32::from_le_bytes(event.header[at..at + 4].try_into().unwrap());
             let kind = word(0);
             let domain = match word(4) {
@@ -1252,14 +1260,14 @@ impl<'data> Session<'data> {
                     };
                     immediate_terms_topology
                         .push_back(immediate_open_after_required_records(save, section.offset));
-                    restored_commands.push((
-                        crate::live_commands::Command::Terms(terms),
+                    restored_commands.push(QueuedCommand {
+                        command: crate::live_commands::Command::Terms(terms),
                         domain,
-                        due,
+                        queue_due: due,
                         admission_due,
-                        false,
-                        true,
-                    ));
+                        direct: false,
+                        immediate: true,
+                    });
                     continue;
                 }
                 let wait = event
@@ -1314,14 +1322,14 @@ impl<'data> Session<'data> {
             } else {
                 (domain, due)
             };
-            restored_commands.push((
+            restored_commands.push(QueuedCommand {
                 command,
-                queue_domain,
+                domain: queue_domain,
                 queue_due,
                 admission_due,
-                kind == 1,
-                immediate && !readmitted_packet,
-            ));
+                direct: kind == 1,
+                immediate: immediate && !readmitted_packet,
+            });
         }
         let saved_auction = save.auction()?;
         let saved_players = save.players()?;
@@ -1498,6 +1506,10 @@ impl<'data> Session<'data> {
                 .appearance_candidates
                 .insert(saved.slot, identity);
         }
+        // The original queue precedes the saved catalog/commodity tail. Keep
+        // the scripted values for construction/demolition consumers there.
+        let pre_queue_catalog = self.world.catalog.info.clone();
+        let pre_queue_commodities = self.world.commodities.rows;
         self.world.catalog.info =
             crate::business_pool::BusinessCatalog::from_rows(save.business_catalog()?);
         self.world.commodities.rows = save.commodity_rows()?;
@@ -1593,7 +1605,61 @@ impl<'data> Session<'data> {
                     .ok_or("saved immediate sale lost presentation owner")?,
             )?;
         }
-        for (command, domain, queue_due, admission_due, direct, immediate) in restored_commands {
+        for record in restored_commands {
+            if matches!(
+                record.command,
+                crate::live_commands::Command::Build(_)
+                    | crate::live_commands::Command::Demolish(_)
+            ) {
+                if !record.immediate {
+                    record.restore(&mut self.live_commands, |_| {
+                        Err("future construction unexpectedly entered load dispatch".into())
+                    })?;
+                    continue;
+                }
+                let mut geometry = BuildingGeometry::new(
+                    assets.board,
+                    assets.file,
+                    std::mem::take(&mut self.models),
+                );
+                for index in 0..geometry.registrar().models.len() {
+                    let definition = geometry.registrar().models[index].definition;
+                    geometry.retain_model(
+                        crate::building_geometry::RegisteredModel::from_definition(
+                            index as u32 + 1,
+                            &definition,
+                        )?,
+                    )?;
+                }
+                let saved_catalog =
+                    std::mem::replace(&mut self.world.catalog.info, pre_queue_catalog.clone());
+                let saved_commodities =
+                    std::mem::replace(&mut self.world.commodities.rows, pre_queue_commodities);
+                let result = record.restore(&mut self.live_commands, |command| {
+                    construction::apply(
+                        command,
+                        &mut self.world.city,
+                        &mut self.roster,
+                        &self.world.clock,
+                        assets.image,
+                        &mut geometry,
+                        presentation.as_deref_mut(),
+                    )
+                });
+                self.world.catalog.info = saved_catalog;
+                self.world.commodities.rows = saved_commodities;
+                self.models = std::mem::take(geometry.registrar_mut());
+                result?;
+                continue;
+            }
+            let QueuedCommand {
+                command,
+                domain,
+                queue_due,
+                admission_due,
+                direct,
+                immediate,
+            } = record;
             if immediate {
                 match command {
                     crate::live_commands::Command::Terms(pending) => {

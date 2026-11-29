@@ -1,0 +1,366 @@
+use super::*;
+use crate::{economy, level_startup, resident, save::writer};
+
+fn put(bytes: &mut [u8], at: usize, value: u32) {
+    bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+fn image_bytes() -> Vec<u8> {
+    let mut bytes = vec![0; 0x200200];
+    bytes[..2].copy_from_slice(b"MZ");
+    put(&mut bytes, 0x3c, 0x80);
+    bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
+    bytes[0x84..0x86].copy_from_slice(&0x14cu16.to_le_bytes());
+    bytes[0x86..0x88].copy_from_slice(&1u16.to_le_bytes());
+    bytes[0x94..0x96].copy_from_slice(&32u16.to_le_bytes());
+    bytes[0x98..0x9a].copy_from_slice(&0x10bu16.to_le_bytes());
+    put(&mut bytes, 0xb4, 0x400000);
+    put(&mut bytes, 0xb8 + 16, 0x200000);
+    put(&mut bytes, 0xb8 + 20, 0x200);
+    // A synthetic intersection permits the normal World constructor. No
+    // executable instructions, original map data or price tables are retained.
+    for y in 1..4 {
+        for x in 1..3 {
+            bytes[0x1368b8 + y * 113 + x] = b'+';
+        }
+    }
+    bytes
+}
+
+struct Geometry;
+impl crate::building_pool::GeometryBinding for Geometry {
+    fn prepare(&mut self, _: usize, _: &mut [u8; 916]) -> Result<(), String> {
+        Ok(())
+    }
+    fn model_height(&mut self, _: u32) -> Result<f32, String> {
+        Ok(10.)
+    }
+}
+
+fn world(image: &crate::pe::PeImage<'_>) -> (level_startup::World, level_startup::Roster) {
+    let board = crate::board::Board::from_v14(image).unwrap();
+    let timetable = [
+        "ADULT",
+        "UNHOUSED",
+        "SENIOR_CITIZENS",
+        "CHILDREN_SCHOOL",
+        "TEENAGER_UNI",
+        "TOURIST",
+    ]
+    .map(|name| format!("Add_Daily_Objective 0 {name}\n"))
+    .concat();
+    let configuration = resident::Configuration::before_defaults("", &timetable, image).unwrap();
+    let creation = crate::startup_rng::Snapshot::from_seed(17)
+        .resident_creation(resident::AuxiliaryPool::for_residents());
+    let mut world = level_startup::World::fresh(image, &board, configuration, creation).unwrap();
+    let mut roster = level_startup::Roster::new([0; 40]).unwrap();
+    let mut bytes = vec![0; 0x224];
+    put(&mut bytes, 4, 10000f32.to_bits());
+    bytes[0x10] = 1;
+    roster.manager.players.push(crate::player_manager::Player {
+        reference: 0x1000,
+        bytes,
+        auxiliaries: vec![],
+    });
+    roster.status.current_player = 0x1000;
+    roster.collect_accounts(&mut world.city).unwrap();
+    world.clock.timing = [100, 80, 0, 0, 0, 1];
+    // One completed vacant building; the due construction will get slot1.
+    world.buildings[0][0x3f] = 1;
+    world.buildings[0][8] = 1;
+    put(&mut world.buildings[0], 0x14, 4);
+    put(&mut world.buildings[0], 0x1c, u32::MAX);
+    put(&mut world.buildings[0], 0x40, 0x617628);
+    put(&mut world.categories[0], 8, 1);
+    put(&mut world.categories[0], 0x15c, 0x591318);
+    put(&mut world.categories[0], 0x160, 0x591318);
+    // The original producer reserved this footprint before the save. Loading
+    // must bypass producer admission rather than drop this occupied command.
+    world.categories[0][0x9c..0xcd].fill(3);
+    (world, roster)
+}
+
+fn build() -> Command {
+    Command::Build(crate::construction::Command {
+        category: 0,
+        rectangle: [1, 1, 1, 1],
+        height: 3,
+        kind: 0,
+        business: 7,
+        variation: 0,
+        quality: 1,
+        owner: 1,
+        components: [10., 20., 30., 40.],
+    })
+}
+fn demolish() -> Command {
+    Command::Demolish(crate::demolition::Command {
+        category: 0,
+        building: 0,
+        amount: 9.,
+    })
+}
+
+fn save(
+    world: &mut level_startup::World,
+    roster: &level_startup::Roster,
+    entries: &[(Command, ClockDomain, u32, u32)],
+) -> Vec<u8> {
+    let records: Vec<_> = entries
+        .iter()
+        .map(|(command, domain, outer, inner)| {
+            crate::session_save::scheduled_record(*domain, *outer, *inner, false, command).unwrap()
+        })
+        .collect();
+    let scheduled: Vec<_> = records
+        .iter()
+        .map(|(header, packet)| writer::Scheduled {
+            header,
+            packet: Some(packet),
+        })
+        .collect();
+    let players: Vec<_> = roster
+        .manager
+        .players
+        .iter()
+        .map(|player| writer::Player {
+            metadata: &[0; 48],
+            prefix: player.bytes[4..444].try_into().unwrap(),
+        })
+        .collect();
+    let residents: Vec<_> = (0..2000)
+        .map(|_| writer::Resident {
+            prefix: &[0; 330],
+            active: 0,
+        })
+        .collect();
+    let pending: [u8; 3588] = world.pending_world.to_bytes().try_into().unwrap();
+    let resident_accounts = vec![[0; 144]; 2000];
+    let city = &mut world.city;
+    writer::encode(
+        &mut writer::State {
+            compatibility: &[0; 40],
+            level: 0,
+            difficulty: 0,
+            current_cash: 10000.,
+            players: &players,
+            businesses: &city.ledgers.businesses,
+            buildings: &city.buildings,
+            building_base: 0x591318,
+            building_sentinel_next: 0,
+            categories: &mut city.categories,
+            residents: &residents,
+            cameras: &[[0; 196]; 2],
+            calendar: world.clock.calendar,
+            timing: world.clock.timing,
+            pending: &pending,
+            resident_accounts: &resident_accounts,
+            scheduled: &scheduled,
+            auction: None,
+            objective: &[0; 60],
+            business_info: &[[0; 116]; 45],
+            commodities: &[[0; 28]; 32],
+            history: &[0; 0x10f44],
+            session_option_word: 0,
+        },
+        u32::MAX,
+        [0; 4],
+    )
+    .unwrap()
+}
+
+fn restore(
+    bytes: &[u8],
+    world: &mut level_startup::World,
+    roster: &mut level_startup::Roster,
+    image: &crate::pe::PeImage<'_>,
+) -> Result<(live_commands::Queue, Vec<economy::AccountPosting>), String> {
+    let save = SaveFile::parse(bytes)?;
+    let clock = save.clock()?;
+    let mut queue = live_commands::Queue::default();
+    let mut postings = Vec::new();
+    // These are the production decoder, admission gate and synchronous live
+    // consumer used by restore_original_state before its derived-state pass.
+    for (event, section) in save
+        .scheduled()?
+        .iter()
+        .zip(save.sections.iter().filter(|s| s.tag == 0x4000))
+    {
+        decode(&save, event, section.offset, &clock)?
+            .unwrap()
+            .restore(&mut queue, |command| {
+                apply(
+                    command,
+                    &mut world.city,
+                    roster,
+                    &world.clock,
+                    image,
+                    &mut Geometry,
+                    Some(&mut postings),
+                )
+            })?;
+    }
+    Ok((queue, postings))
+}
+
+#[test]
+fn native_load_applies_construction_and_demolition_once_in_saved_order() {
+    let bytes = image_bytes();
+    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    for reverse in [false, true] {
+        let (mut world, mut roster) = world(&image);
+        let mut entries = vec![
+            (build(), ClockDomain::Total, 100, 100),
+            (demolish(), ClockDomain::Total, 100, 100),
+        ];
+        if reverse {
+            entries.reverse();
+        }
+        entries.push((build(), ClockDomain::Total, 200, 200));
+        let bytes = save(&mut world, &roster, &entries);
+        let (mut queue, postings) = restore(&bytes, &mut world, &mut roster, &image).unwrap();
+        assert_eq!(world.pending_world.count, 2);
+        let actual: Vec<_> = world
+            .pending_world
+            .records
+            .iter()
+            .filter(|r| r[2] != 0)
+            .map(|r| (r[1], r[2]))
+            .collect();
+        assert_eq!(
+            actual,
+            if reverse {
+                vec![(0, 2), (1, 1)]
+            } else {
+                vec![(1, 1), (0, 2)]
+            }
+        );
+        assert_eq!(world.ledgers.players[0].cash, 9900.);
+        assert_eq!(
+            postings.iter().map(|p| p.amount).collect::<Vec<_>>(),
+            [-10., -30., -20., -40.]
+        );
+        assert_eq!(
+            f32::from_le_bytes(roster.manager.players[0].bytes[4..8].try_into().unwrap()),
+            9900.
+        );
+        assert_eq!(queue.snapshot().unwrap().len(), 1);
+        queue
+            .drain(&mut [101, 81], |_| panic!("load-stage action ran twice"))
+            .unwrap();
+        assert_eq!(world.pending_world.count, 2);
+        assert_eq!(queue.snapshot().unwrap()[0].1, 200);
+        assert_eq!(
+            world.categories[0][0x9c], 3,
+            "producer reservations were not reconsidered"
+        );
+    }
+}
+
+#[test]
+fn native_load_handles_overdue_normal_and_outer_immediate_sentinel() {
+    let bytes = image_bytes();
+    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let (mut world, mut roster) = world(&image);
+    let bytes = save(
+        &mut world,
+        &roster,
+        &[
+            (build(), ClockDomain::Normal, 79, 90),
+            (demolish(), ClockDomain::Total, u32::MAX, 0),
+        ],
+    );
+    let (queue, _) = restore(&bytes, &mut world, &mut roster, &image).unwrap();
+    assert_eq!(world.pending_world.count, 2);
+    assert!(queue.snapshot().unwrap().is_empty());
+}
+
+#[test]
+fn native_load_keeps_future_actions_and_readmits_future_inner_deadlines() {
+    let bytes = image_bytes();
+    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    for (domain, outer, inner, expected_domain, expected_due) in [
+        (ClockDomain::Total, 101, 101, ClockDomain::Total, 101),
+        (ClockDomain::Total, 99, 90, ClockDomain::Total, 99),
+        (ClockDomain::Normal, 81, 90, ClockDomain::Normal, 81),
+        (ClockDomain::Normal, 79, 120, ClockDomain::Total, 120),
+        (ClockDomain::Total, u32::MAX, 120, ClockDomain::Total, 120),
+    ] {
+        let (mut world, mut roster) = world(&image);
+        let bytes = save(&mut world, &roster, &[(build(), domain, outer, inner)]);
+        let (queue, postings) = restore(&bytes, &mut world, &mut roster, &image).unwrap();
+        assert_eq!(world.pending_world.count, 0);
+        assert_eq!(world.ledgers.players[0].cash, 10000.);
+        assert!(postings.is_empty());
+        let queued = queue.snapshot().unwrap();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(
+            (
+                matches!(queued[0].0, ClockDomain::Normal),
+                queued[0].1,
+                queued[0].2
+            ),
+            (
+                matches!(expected_domain, ClockDomain::Normal),
+                expected_due,
+                inner
+            )
+        );
+    }
+}
+
+#[test]
+fn native_load_rejects_invalid_targets_and_recursive_inner_sentinel() {
+    let bytes = image_bytes();
+    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    for (command, inner) in [
+        (
+            Command::Demolish(crate::demolition::Command {
+                category: 0,
+                building: 600,
+                amount: 0.,
+            }),
+            100,
+        ),
+        (build(), u32::MAX),
+    ] {
+        let (mut world, mut roster) = world(&image);
+        let bytes = save(
+            &mut world,
+            &roster,
+            &[(command, ClockDomain::Total, 100, inner)],
+        );
+        assert!(restore(&bytes, &mut world, &mut roster, &image).is_err());
+    }
+}
+
+#[test]
+fn native_load_rejects_queue_after_saved_catalog_tail() {
+    let image_bytes = image_bytes();
+    let image = crate::pe::PeImage::parse(&image_bytes).unwrap();
+    let (mut world, mut roster) = world(&image);
+    let bytes = save(
+        &mut world,
+        &roster,
+        &[(build(), ClockDomain::Total, 100, 100)],
+    );
+    let save = SaveFile::parse(&bytes).unwrap();
+    let mut reordered = Vec::new();
+    for queue in [false, true] {
+        for section in save.sections.iter().filter(|s| (s.tag == 0x4000) == queue) {
+            reordered.extend_from_slice(&section.tag.to_le_bytes());
+            reordered.extend_from_slice(&(section.payload.len() as u32).to_le_bytes());
+            reordered.extend_from_slice(section.payload);
+        }
+    }
+    reordered.extend_from_slice(&u32::MAX.to_le_bytes());
+    reordered.extend_from_slice(&[0; 4]);
+    let error = restore(&reordered, &mut world, &mut roster, &image)
+        .err()
+        .unwrap();
+    assert!(
+        error.contains("original pools-before-queue order"),
+        "{error}"
+    );
+    assert_eq!(world.pending_world.count, 0);
+}
