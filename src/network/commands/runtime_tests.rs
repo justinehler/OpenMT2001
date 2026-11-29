@@ -437,7 +437,7 @@ fn loopback_client_burst_applies_all_forty_requests_without_ending_either_game()
         let queued = session.queue.snapshot().unwrap();
         assert_eq!(queued.len(), 40);
         for (category, (domain, outer, inner, direct, command)) in queued.iter().enumerate() {
-            assert_eq!(*domain, scheduler::ClockDomain::Total);
+            assert!(matches!(domain, scheduler::ClockDomain::Total));
             assert_eq!((*outer, *inner, *direct), (125, 125, false));
             let live_commands::Command::PropertyTransfer {
                 category: target,
