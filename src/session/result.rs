@@ -22,6 +22,12 @@ pub struct ResultPresentation {
     /// player's +150 character kind to select its corner texture.
     pub medallion_characters: [Option<u8>; 52],
     pub cut_scene_identifier: Option<u32>,
+    /// 4dad10/4b17b0 copies a C string into the same +18 title buffer.
+    pub cut_scene_string: Option<Vec<u8>>,
+    pub logos: bool,
+    pub cut_scene_end_requested: bool,
+    /// Invalidates the presentation cache when either title setter replaces it.
+    pub title_revision: u64,
     pub credits: bool,
     /// Original4b1bc0 constructs 21 fixed rows plus 11 shuffled entries.
     pub credit_rows: usize,
@@ -41,6 +47,10 @@ impl ResultPresentation {
             fireworks_seed: None,
             medallion_characters: [None; 52],
             cut_scene_identifier: None,
+            cut_scene_string: None,
+            logos: false,
+            cut_scene_end_requested: false,
+            title_revision: 0,
             credits: false,
             credit_rows: 0,
             credit_lines: Vec::new(),
@@ -60,6 +70,13 @@ impl ResultPresentation {
             Some(3) => Some(0x6e9),
             _ => None,
         }
+    }
+    pub fn has_title(&self) -> bool {
+        self.text_id().is_some()
+            || self
+                .cut_scene_string
+                .as_ref()
+                .is_some_and(|s| !s.is_empty())
     }
     pub fn apply(&mut self, command: &level_script::Command, args: &[Value]) -> Result<(), String> {
         let number = |index: usize| -> Result<u32, String> {
@@ -92,7 +109,34 @@ impl ResultPresentation {
             level_script::Command::ResultCameraMode => self.fixed_camera = number(0)? == 3,
             level_script::Command::ResultFireworks => self.fireworks = Some(number(0)?),
             level_script::Command::ResultCutSceneIdentifier => {
-                self.cut_scene_identifier = Some(number(0)?)
+                let [Value::Number(value)] = args else {
+                    return Err("result title identifier is missing".into());
+                };
+                // 4dad30 ignores identifiers outside 1..3 after native FTOL.
+                let identifier = crate::economy::ftol_low_word(*value) as u32;
+                if (1..=3).contains(&identifier) {
+                    self.cut_scene_identifier = Some(identifier);
+                    self.cut_scene_string = None;
+                    self.title_revision = self.title_revision.wrapping_add(1);
+                }
+            }
+            level_script::Command::ResultCutSceneString => {
+                let [Value::Bytes(text)] = args else {
+                    // The original dereferences a null tostring pointer here.
+                    return Err("cutscene title must convert to a string".into());
+                };
+                let end = text.iter().position(|&b| b == 0).unwrap_or(text.len());
+                self.cut_scene_string = Some(text[..end].to_vec());
+                self.cut_scene_identifier = None;
+                self.title_revision = self.title_revision.wrapping_add(1);
+            }
+            level_script::Command::ResultEndCutScene => self.cut_scene_end_requested = true,
+            level_script::Command::ResultLogos => {
+                let [value] = args else {
+                    return Err("result logos argument is missing".into());
+                };
+                // 4dad90 tests lua_tostring's pointer, including zero/empty text.
+                self.logos = matches!(value, Value::Bytes(_));
             }
             level_script::Command::ResultCredits => {
                 // 4dadb0 tests the pointer returned by lua_tostring, including

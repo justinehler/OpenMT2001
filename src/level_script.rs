@@ -59,6 +59,9 @@ pub enum Command {
     ResultDisableBypass,
     ResultCredits,
     ResultEnd,
+    ResultEndCutScene,
+    ResultCutSceneString,
+    ResultLogos,
 }
 
 pub trait Hooks: crate::map_script::Hooks {
@@ -805,6 +808,16 @@ impl Bindings {
                     705 => Command::ResultDisableBypass,
                     706 => Command::ResultCredits,
                     707 => Command::ResultEnd,
+                    _ => unreachable!(),
+                };
+                hooks.command(command, arguments)?;
+                Ok(None)
+            }
+            751..=753 => {
+                let command = match id {
+                    751 => Command::ResultEndCutScene,
+                    752 => Command::ResultCutSceneString,
+                    753 => Command::ResultLogos,
                     _ => unreachable!(),
                 };
                 hooks.command(command, arguments)?;
