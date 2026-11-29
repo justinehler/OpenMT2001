@@ -12,7 +12,7 @@ fn queued_menu_clicks_use_unique_admission_and_readmit_after_completion() {
         assert!(menu_light_click(&audio, &mixer, &samples).is_none());
     }
     let pcm: Vec<_> = output.by_ref().take(4096).collect();
-    assert!(pcm.iter().any(|sample| *sample == 0.25));
+    assert!(pcm.contains(&0.25));
     assert!(pcm.iter().all(|sample| *sample <= 0.25));
     assert!(first.empty());
     let second = menu_light_click(&audio, &mixer, &samples).unwrap();
