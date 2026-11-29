@@ -883,7 +883,8 @@ impl<'data> Session<'data> {
                 })
             })
             .collect();
-        let context = self.world.script_context(
+        let script_random = std::cell::RefCell::new(&mut self.script_random_state);
+        let mut context = self.world.script_context(
             assets.image,
             &self.resident_models,
             level_startup::HostContext {
@@ -896,6 +897,7 @@ impl<'data> Session<'data> {
                 building_base: 0x591318,
             },
         )?;
+        context.script_random = Some(&script_random);
         let mut geometry =
             BuildingGeometry::new(assets.board, assets.file, std::mem::take(&mut self.models));
         let result = (|| {

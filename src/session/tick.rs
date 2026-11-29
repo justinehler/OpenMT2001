@@ -426,7 +426,8 @@ impl Session<'_> {
                 .hooks
                 .script_prompt()
                 .is_some_and(|r| r.dismissal_id == argument as u32);
-        let context = self.world.script_context(
+        let script_random = std::cell::RefCell::new(&mut self.script_random_state);
+        let mut context = self.world.script_context(
             assets.image,
             &self.resident_models,
             level_startup::HostContext {
@@ -439,6 +440,7 @@ impl Session<'_> {
                 building_base: 0x591318,
             },
         )?;
+        context.script_random = Some(&script_random);
         let mut geometry = crate::building_geometry::BuildingGeometry::new(
             assets.board,
             assets.file,
@@ -547,6 +549,7 @@ impl Session<'_> {
             ],
             prior: policy.player_message_prior,
         });
+        let script_random = std::cell::RefCell::new(&mut self.script_random_state);
         let mut script_context = self.world.script_context(
             image,
             &self.resident_models,
@@ -560,6 +563,7 @@ impl Session<'_> {
                 building_base: 0x591318,
             },
         )?;
+        script_context.script_random = Some(&script_random);
         let mut geometry = crate::building_geometry::BuildingGeometry::new(
             board,
             assets.file,
@@ -715,7 +719,7 @@ impl Session<'_> {
                                                 difficulty: self.difficulty,
                                                 tutorial_state: self.tutorial_state,
                                                 result_present: self.result_presentation.is_some(),
-                                                script_random_state: self.script_random_state,
+                                                script_random_state: **script_random.borrow(),
                                                 credit_random_state: self.credit_random_state,
                                                 particle_random_state: self.particle_random_state,
                                                 allocation_next: messages.borrow().arena.next,
