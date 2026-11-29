@@ -739,25 +739,18 @@ impl RosterPanel {
                         self.bounds(&format!("3DPIC_P{row}"))?,
                     )?;
                     for id in [2 * i, 2 * i + 1] {
-                        // 49f3a0 hides remote human selectors, rather than
-                        // displaying their disabled textures. Keep the AI controls.
+                        // 49f3a0 clears visibility for remote humans and a
+                        // ready local client. The host keeps its selectors.
                         if view.network_host.is_some()
                             && p.kind == Kind::Human
-                            && i != view.local_row
+                            && (i != view.local_row || view.network_host == Some(false) && p.ready)
                         {
                             continue;
                         }
                         self.image(
                             &mut images,
                             if id % 2 == 0 { 97 } else { 101 }
-                                // Ready locks input, but the original keeps the
-                                // local human's arrows blue (49f3a0 lobby).
-                                + if !view.enabled[id]
-                                    && !(view.network_host.is_some()
-                                        && p.kind == Kind::Human
-                                        && i == view.local_row
-                                        && p.ready)
-                                {
+                                + if !view.enabled[id] {
                                     3
                                 } else if selected == Some(id) {
                                     if pressed { 2 } else { 1 }
@@ -995,7 +988,7 @@ mod tests {
             0,
         )
         .unwrap();
-        for phase in 0..3 {
+        for phase in 0..4 {
             if phase == 1 {
                 snapshot
                     .request(
@@ -1006,13 +999,13 @@ mod tests {
                         },
                     )
                     .unwrap();
-            } else if phase == 2 {
+            } else if phase >= 2 {
                 snapshot
                     .request(
                         1,
                         Request::Edit {
                             token: 1,
-                            ready: true,
+                            ready: phase == 2,
                         },
                     )
                     .unwrap();
@@ -1037,7 +1030,7 @@ mod tests {
                 }
                 let local = usize::from(!host);
                 let enabled = std::array::from_fn(|id| match id {
-                    0..=11 => id / 2 == local && !rows[local].ready,
+                    0..=11 => id / 2 == local && (host || !rows[local].ready),
                     25 => host && snapshot.start_enabled(),
                     _ => true,
                 });
@@ -1081,7 +1074,7 @@ mod tests {
                             .any(|v| v == expected[0].vertices)
                     );
                 }
-                let status = if phase < 2 {
+                let status = if phase != 2 {
                     1759
                 } else if host {
                     1757
@@ -1115,8 +1108,9 @@ mod tests {
                 for (i, participant) in rows.iter().enumerate() {
                     for id in [2 * i, 2 * i + 1] {
                         let bounds = panel.action_bounds(id).unwrap();
-                        assert_eq!(has_image(bounds), i == local);
-                        if i == local {
+                        let visible = i == local && (host || !participant.ready);
+                        assert_eq!(has_image(bounds), visible, "host={host}, phase={phase}");
+                        if visible {
                             let arrow = images
                                 .iter()
                                 .find(|s| {
@@ -1127,7 +1121,7 @@ mod tests {
                             assert_eq!(
                                 arrow.pixels,
                                 [0, 100, 255, 255],
-                                "local arrows stay blue even when ready locks their input"
+                                "visible local arrows use their enabled artwork"
                             );
                         }
                     }
