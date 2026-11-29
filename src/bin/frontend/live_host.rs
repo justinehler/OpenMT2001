@@ -8,6 +8,8 @@ pub mod camera_bridge;
 pub mod camera_session_service;
 #[path = "live_host/direct_end.rs"]
 mod direct_end;
+#[path = "live_host/hover_colour_timer.rs"]
+mod hover_colour_timer;
 use auction_camera::AuctionCamera;
 #[path = "live_host/process_runtime.rs"]
 pub mod process_runtime;
@@ -3611,37 +3613,14 @@ impl Host {
             self.fail(error);
             return;
         }
-        let indices: Vec<_> = session
-            .hooks
-            .timers
-            .iter()
-            .enumerate()
-            .filter_map(|(index, task)| {
-                matches!(
-                    u32::from_le_bytes(task[16..20].try_into().unwrap()),
-                    0x4baa10 | 0x4ba4d0 | 0x4ba580 | 0x481680 | 0x450410
-                )
-                .then_some(index)
-            })
-            .collect();
-        if indices.len() != 4 + usize::from(session.connected.is_some())
-            || [0x4baa10, 0x4ba4d0, 0x4ba580, 0x481680]
-                .into_iter()
-                .any(|address| {
-                    indices
-                        .iter()
-                        .filter(|i| {
-                            u32::from_le_bytes(
-                                session.hooks.timers[**i][16..20].try_into().unwrap(),
-                            ) == address
-                        })
-                        .count()
-                        != 1
-                })
-        {
-            self.fail("Missing unique original activity/interface/logic timer registration".into());
-            return;
-        }
+        let indices =
+            match hover_colour_timer::indices(&session.hooks.timers, session.connected.is_some()) {
+                Ok(indices) => indices,
+                Err(error) => {
+                    self.fail(error);
+                    return;
+                }
+            };
         // Colour-only presentation uses the original registered 10 Hz row.
         // Keep original indices/order and stop on unsupported structural
         // edits rather than silently dropping/reidentifying task registrations.
@@ -3691,28 +3670,10 @@ impl Host {
                 match address {
                     // 4ba4d0 updates only the retained descriptor colour.
                     0x4ba4d0 => {
-                        let gates = self
-                            .process_runtime
-                            .as_ref()
-                            .map(|process| {
-                                Ok::<_, String>((
-                                    process
-                                        .byte(process_runtime::Byte::Suppressed8b0700)
-                                        .map_err(|e| e.to_string())?
-                                        != 0,
-                                    process
-                                        .byte(process_runtime::Byte::Controller920888)
-                                        .map_err(|e| e.to_string())?
-                                        != 0,
-                                ))
-                            })
-                            .transpose();
-                        gates
-                            .and_then(|gates| {
-                                let (sequence, enabled) = gates.unwrap_or((false, true));
-                                self.hover_colour.tick(sequence, enabled)
-                            })
-                            .map_err(camera_bridge::RequestError::Failed)
+                        if let Some(process) = &self.process_runtime {
+                            hover_colour_timer::tick(&self.hover_colour, |cell| process.byte(cell));
+                        }
+                        Ok(())
                     }
                     // 4baa10 delivers event11 every two seconds, independent
                     // of logic speed, rendering, and asynchronous status polls.
