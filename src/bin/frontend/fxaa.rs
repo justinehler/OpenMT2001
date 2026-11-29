@@ -40,7 +40,7 @@ impl Fxaa {
             primitive: Default::default(),
             depth_stencil: None,
             multisample: wgpu::MultisampleState {
-                count: renderer.sample_count(),
+                count: 1,
                 ..Default::default()
             },
             fragment: Some(wgpu::FragmentState {

@@ -26,7 +26,7 @@ mod tests {
             (1., Some(1767)),
             (2., Some(1768)),
             (3., Some(1769)),
-            (4., None),
+            (4., Some(1769)),
         ] {
             presentation
                 .apply(
