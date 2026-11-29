@@ -1444,7 +1444,8 @@ struct ResultView {
     actor_light: openmt2001::lighting::SceneLight,
     actors: PreparedScene,
     actor_draws: usize,
-    title: Option<(Option<u32>, Option<usize>, u8, PreparedScene)>,
+    title: Option<(Option<u64>, Option<usize>, u8, PreparedScene)>,
+    logo: Option<(openmt2001::opening_sequence::Card, u8, PreparedScene)>,
     letterbox: Option<(u8, PreparedScene)>,
 }
 #[path = "intro/inspection.rs"]

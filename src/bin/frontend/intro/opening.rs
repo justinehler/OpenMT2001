@@ -58,6 +58,12 @@ impl Assets {
         let Some((card, alpha)) = clock.card() else {
             return Ok(surfaces);
         };
+        surfaces.extend(self.card_surfaces(card, alpha)?);
+        Ok(surfaces)
+    }
+
+    fn card_surfaces(&self, card: Card, alpha: u8) -> Result<Vec<Surface>, String> {
+        let mut surfaces = Vec::new();
         let index = match card {
             Card::Publisher => 0,
             Card::Developer => 1,
@@ -104,6 +110,15 @@ impl Assets {
             surfaces.extend(small);
         }
         Ok(surfaces)
+    }
+
+    pub(super) fn prepare_card(
+        &self,
+        renderer: &Renderer,
+        card: Card,
+        alpha: u8,
+    ) -> Result<PreparedScene, String> {
+        prepare_overlay(renderer, &self.card_surfaces(card, alpha)?)
     }
 
     pub(super) fn prepare(

@@ -198,7 +198,7 @@ impl Intro {
                         state.credits,
                         state.credit_rows,
                     );
-                    controller.set_identifier(state.cut_scene_identifier);
+                    state.update_controller(&mut controller);
                     let music_address = view
                         .live_status
                         .as_ref()
@@ -243,6 +243,7 @@ impl Intro {
                         actors,
                         actor_draws: actor_draws.len(),
                         title: None,
+                        logo: None,
                         letterbox: None,
                     });
                     view.keys = [false; 4];
@@ -413,10 +414,7 @@ impl Intro {
                 match receiver.try_recv() {
                     Ok(state) => {
                         result.state = state?;
-                        result
-                            .controller
-                            .set_identifier(result.state.cut_scene_identifier);
-                        result.controller.set_bypass(result.state.bypass_enabled);
+                        result.state.update_controller(&mut result.controller);
                         result.pending = None;
                         result.phase = ResultPhase::CutScene;
                     }
@@ -432,7 +430,7 @@ impl Intro {
                 Ok(state) => {
                     result.state = state?;
                     result.cutscene_pending = None;
-                    if result.state.end_requested.is_none() {
+                    if result.state.end_requested.is_none() && !result.state.cut_scene_unhandled {
                         return Err("Result CutSceneEnded did not request Game.End".into());
                     }
                     let sender = view
@@ -533,11 +531,32 @@ impl Intro {
                 bars,
             );
         }
-        let title_id = result
-            .controller
-            .title_visible()
-            .then(|| result.state.text_id())
-            .flatten();
+        if let Some((card, alpha)) = result.controller.card() {
+            if result
+                .logo
+                .as_ref()
+                .is_none_or(|(c, a, _)| *c != card || *a != alpha)
+            {
+                result.logo = Some((
+                    card,
+                    alpha,
+                    self.assets
+                        .opening
+                        .prepare_card(&self.renderer, card, alpha)?,
+                ));
+            }
+            if let Some((_, _, scene)) = &result.logo {
+                self.renderer.draw_overlay(
+                    &self.frame_target.color_view,
+                    &self.frame_target.depth_view,
+                    scene,
+                );
+            }
+        } else {
+            result.logo = None;
+        }
+        let title_id = (result.controller.title_visible() && result.state.has_title())
+            .then_some(result.state.title_revision);
         let credit_row = result.controller.credit_row();
         let text_alpha = result.controller.alpha();
         if (title_id.is_none() && credit_row.is_none()) || text_alpha == 0 {
