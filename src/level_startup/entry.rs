@@ -42,14 +42,14 @@ mod tests {
                 "synthetic hub",
                 br#"
             Camera={}
-            calls=0; initializers=0; caught=0
+            calls=0; initializers=0; caught=0; phase=0
             function EVENTINITIALISE_Level(a)
                 initializers=initializers+1; initialized_argument=a
-                initialized_players=RosterCount()
+                initialized_players=RosterCount(); phase=1
             end
             function EVENT_Camera(a) return 0 end
             function EVENT_Level(a)
-                calls=calls+1; body_argument=a
+                calls=calls+1; body_argument=a; body_phase=phase
                 seen_players=RosterCount(); seen_world=WorldValue()
                 WriteWorld(12)
                 if tutorial then Camera.SetPlanView() end
@@ -62,14 +62,8 @@ mod tests {
                 &mut |_, _| Err("hub declarations called host".into()),
             )
             .unwrap();
-        runtime
-            .set_number("tutorial", if tutorial { 1. } else { 0. })
-            .unwrap();
-        // Lua4 treats zero as true; use nil for the ordinary-level case.
-        if !tutorial {
-            runtime
-                .execute("ordinary mode", b"tutorial=nil", &mut |_, _| Ok(None))
-                .unwrap();
+        if tutorial {
+            runtime.set_number("tutorial", 1.).unwrap();
         }
         let mut events = Events::default();
         let mut players = 0;
@@ -144,7 +138,7 @@ mod tests {
             runtime.number("late_world").unwrap(),
             Some(f64::from(world))
         );
-        for name in ["calls", "initializers"] {
+        for name in ["calls", "initializers", "body_phase"] {
             assert_eq!(runtime.number(name).unwrap(), Some(1.));
         }
         for name in [
