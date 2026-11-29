@@ -6,6 +6,7 @@ mod business_actions;
 mod construction;
 mod event_cards;
 mod openings;
+pub mod presentation;
 use construction::QueuedCommand;
 
 /// 450a30 checks packet+0xc before its command-kind switch. Its unsigned JA
@@ -295,13 +296,72 @@ pub fn saved_command(packet: &[u8]) -> Result<crate::live_commands::Command, Str
 }
 
 impl<'data> Session<'data> {
-    ///Exact4bb0d0 source helper, when the containing load owns a synchronous
-    ///UI-mode callback. The legacy bulk loader below explicitly lacks this
-    ///join; it is not admitted by saved mode or auction-presence inference.
+    /// The retained pool loader still owns queue/auction consumers separately.
+    /// A joined UI requires their original trailing position rather than moving
+    /// a mode command across those consumers. Detached callers retain the
+    /// existing pool loader's admission and do not certify a visible UI join.
+    fn restore_presentation_records(
+        &mut self,
+        save: &SaveFile<'_>,
+        port: Option<&presentation::Port>,
+    ) -> Result<(), String> {
+        presentation::validate_order(save, port)?;
+        let process = self.hooks.process.clone();
+        let current = self.roster.status.current_player;
+        self.roster.status.current_player = 0;
+        let mut cameras = [[0; 196]; 2];
+        for section in &save.sections {
+            match section.tag {
+                // 48c800 selects the first restored player, independently of
+                // its kind. Do not sample the fully decoded roster early.
+                0x40 => self.roster.status.current_player = current,
+                0x100 | 0x100000 => {
+                    let index = usize::from(section.tag == 0x100000);
+                    let record = section
+                        .payload
+                        .try_into()
+                        .map_err(|_| "saved camera record must be 196 bytes")?;
+                    cameras[index] = record;
+                    if let Some(port) = port {
+                        port.execute(presentation::Command::Camera { index, record })?;
+                    }
+                }
+                0x200 => {
+                    if section.payload.len() != 20 {
+                        return Err("saved calendar record must be 20 bytes".into());
+                    }
+                    self.world.clock.calendar = std::array::from_fn(|index| {
+                        let at = index * 4;
+                        u32::from_le_bytes(section.payload[at..at + 4].try_into().unwrap())
+                    });
+                }
+                0x400 => self.restore_source_timing400(
+                    section.payload,
+                    // Detached presentation never certifies a visible UI join.
+                    process.as_ref().filter(|_| port.is_some()),
+                    |session, mode| {
+                        // This is the simulation side of 4b5370, not a fifth
+                        // record store. A failed UI consumer stops before six.
+                        session.world.clock.timing[4] = mode as u32;
+                        if let Some(port) = port {
+                            port.execute(presentation::Command::InterfaceMode(mode))?;
+                        }
+                        Ok(())
+                    },
+                )?,
+                _ => {}
+            }
+        }
+        self.saved_cameras = Some(cameras);
+        Ok(())
+    }
+
+    /// 4bb0d0: first four stores, current-player sample, synchronous mode
+    /// command, then the sixth store. No Session/process lock crosses the call.
     pub fn restore_source_timing400<F: FnMut(&mut Self, i32) -> Result<(), String>>(
         &mut self,
         payload: &[u8],
-        process: &crate::process_runtime::Handle,
+        process: Option<&crate::process_runtime::Handle>,
         change_mode: F,
     ) -> Result<(), String> {
         struct Loan<'a, 'data, F> {
@@ -322,11 +382,15 @@ impl<'data> Session<'data> {
             |loan, mode| (loan.change)(loan.session, mode),
         );
         match result {
-            Ok(()) => process.source_timing_completed().map_err(|e| e.to_string()),
+            Ok(()) => process.map_or(Ok(()), |process| {
+                process.source_timing_completed().map_err(|e| e.to_string())
+            }),
             Err(error) => {
-                process
-                    .source_timing_mode_unjoined()
-                    .map_err(|e| e.to_string())?;
+                if let Some(process) = process {
+                    process
+                        .source_timing_mode_unjoined()
+                        .map_err(|e| e.to_string())?;
+                }
                 Err(error)
             }
         }
@@ -531,8 +595,42 @@ impl<'data> Session<'data> {
         process: Option<crate::process_runtime::Handle>,
         dispatch: Option<crate::process_dispatch::Seed>,
     ) -> Result<Self, String> {
+        Self::load_original_joined_with_port(
+            input,
+            policy,
+            saved_bytes,
+            catalog,
+            profile_path,
+            presentation,
+            style,
+            process,
+            dispatch,
+            None,
+        )
+    }
+
+    /// Load with a synchronous presentation consumer attached before script
+    /// preparation. A detached caller restores simulation state only. Intro
+    /// must retain its Inspection/resources/Owner before opting into this port.
+    #[allow(clippy::too_many_arguments)]
+    pub fn load_original_joined_with_port(
+        input: Inputs<'_, 'data>,
+        policy: Policy,
+        saved_bytes: &[u8],
+        catalog: Option<crate::level_catalog::Catalog>,
+        profile_path: Option<std::path::PathBuf>,
+        presentation: Option<&mut Vec<crate::economy::AccountPosting>>,
+        style: Option<&crate::board_style::Style>,
+        process: Option<crate::process_runtime::Handle>,
+        dispatch: Option<crate::process_dispatch::Seed>,
+        port: Option<&presentation::Port>,
+    ) -> Result<Self, String> {
         let save = SaveFile::parse(saved_bytes)?;
         save.validate_compatibility(input.image)?;
+        presentation::validate_order(&save, port)?;
+        if port.is_some() && save.auction()?.is_some() && save.clock()?.timing[5] == 2 {
+            return Err("active auction restoration requires its synchronous scene consumer before attaching load presentation".into());
+        }
         let metadata = save.level_metadata()?;
         if metadata[3] as i32 != input.difficulty {
             return Err("saved difficulty differs from selected level input".into());
@@ -581,7 +679,6 @@ impl<'data> Session<'data> {
         // The saved timing is in place before the hub scripts run, so a level's
         // absolute events (timed tips) are scheduled against the saved global
         // tick: only those still ahead of it are queued again.
-        let saved_timing = save.clock()?.timing;
         let mut session = Self::initialize_joined_inner(
             input,
             policy,
@@ -594,7 +691,7 @@ impl<'data> Session<'data> {
             process,
             dispatch,
             None,
-            Some(saved_timing),
+            Some(&save),
         )?;
         if session.catalog.selected_level().map(|level| level.id()) != Some(metadata[0]) {
             return Err("saved level differs from selected original level".into());
@@ -602,11 +699,12 @@ impl<'data> Session<'data> {
         if let Some(map) = restored_map {
             session.skirmish_map = Some(map);
         }
-        if let Some(calls) = presentation {
-            session.restore_original_state_with_presentation(&save, &assets, Some(calls))?;
-        } else {
-            session.restore_original_state(&save, &assets)?;
+        // 4b9f20 initializes mode zero between scripts and the full scan.
+        session.world.clock.timing[4] = 0;
+        if let Some(port) = port {
+            port.execute(presentation::Command::InterfaceMode(0))?;
         }
+        session.restore_original_state_with_port(&save, &assets, presentation, port)?;
         Ok(session)
     }
 
@@ -930,7 +1028,17 @@ impl<'data> Session<'data> {
         &mut self,
         save: &SaveFile<'_>,
         assets: &CommandAssets<'_, '_>,
+        presentation: Option<&mut Vec<crate::economy::AccountPosting>>,
+    ) -> Result<(), String> {
+        self.restore_original_state_with_port(save, assets, presentation, None)
+    }
+
+    fn restore_original_state_with_port(
+        &mut self,
+        save: &SaveFile<'_>,
+        assets: &CommandAssets<'_, '_>,
         mut presentation: Option<&mut Vec<crate::economy::AccountPosting>>,
+        port: Option<&presentation::Port>,
     ) -> Result<(), String> {
         if self.saved_logic_mode.is_some() {
             return Err("save records require a newly prepared load-mode Session".into());
@@ -1190,7 +1298,7 @@ impl<'data> Session<'data> {
         let saved_pending = save.pending_world()?;
         let saved_objective = save.scenario_objective()?;
         let saved_history = save.player_history()?;
-        let cameras = save.cameras()?.map(|row| *row);
+        save.cameras()?; // Validate both records before restoration starts.
         let session_option_word = save.session_option_word()?;
         let game_mode = saved_clock.timing[5];
 
@@ -1420,7 +1528,7 @@ impl<'data> Session<'data> {
             row[0x88..0x8c].copy_from_slice(&category.resident_counter.to_le_bytes());
         }
 
-        self.world.clock = saved_clock;
+        self.restore_presentation_records(save, port)?;
         self.building_styles = self
             .era_styles
             .get(crate::building_styles::bank(saved_clock.calendar[2]))
@@ -1696,7 +1804,6 @@ impl<'data> Session<'data> {
         }
         self.world.objective = saved_objective;
         self.history = saved_history;
-        self.saved_cameras = Some(cameras);
         self.session_option_word = session_option_word;
         self.saved_logic_mode = Some(game_mode);
 
@@ -1772,20 +1879,25 @@ impl<'data> Session<'data> {
         // later reset consumes the saved player prefix and live city ownership.
         if self.roster.status.has_ai {
             self.reactivate_computer_players(assets.image, true)?;
-            let default_ai = std::fs::read(self.script_directory.join("DEFAULT/ai.lua"))
-                .map_err(|error| format!("DEFAULT/ai.lua: {error}"))?;
+            let default_ai = crate::stall::read(
+                self.script_directory.join("DEFAULT/ai.lua"),
+                crate::stall_site!("scenario script file read"),
+            )
+            .map_err(|error| format!("DEFAULT/ai.lua: {error}"))?;
             let selected = self
                 .catalog
                 .selected_level()
                 .ok_or("loaded catalog level missing")?;
             let directory = std::str::from_utf8(selected.directory())
                 .map_err(|_| "loaded catalog directory is not UTF-8")?;
-            let scenario_ai =
-                match std::fs::read(self.script_directory.join(directory).join("ai.lua")) {
-                    Ok(bytes) => Some(bytes),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                    Err(error) => return Err(error.to_string()),
-                };
+            let scenario_ai = match crate::stall::read(
+                self.script_directory.join(directory).join("ai.lua"),
+                crate::stall_site!("scenario script file read"),
+            ) {
+                Ok(bytes) => Some(bytes),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error.to_string()),
+            };
             let chains = building_pool::category_chains(
                 &self.world.categories,
                 &self.world.buildings,
