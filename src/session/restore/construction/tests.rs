@@ -197,7 +197,7 @@ fn restore(
         .iter()
         .zip(save.sections.iter().filter(|s| s.tag == 0x4000))
     {
-        decode(&save, event, section.offset, &clock)?
+        decode(&save, event, section.offset, &clock, false)?
             .unwrap()
             .restore(&mut queue, |command| {
                 if matches!(command, Command::Convert(_) | Command::Takeover(_)) {
@@ -573,3 +573,5 @@ fn native_load_rejects_queue_after_saved_catalog_tail() {
     );
     assert_eq!(world.pending_world.count, 0);
 }
+
+mod session_save;

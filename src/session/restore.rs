@@ -1082,8 +1082,13 @@ impl<'data> Session<'data> {
             .zip(save.sections.iter().filter(|section| section.tag == 0x4000))
             .enumerate()
         {
-            if let Some(command) = construction::decode(save, event, section.offset, &saved_clock)?
-            {
+            if let Some(command) = construction::decode(
+                save,
+                event,
+                section.offset,
+                &saved_clock,
+                modern_presentation[queue_index],
+            )? {
                 restored_commands.push(command);
                 continue;
             }
