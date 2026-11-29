@@ -402,9 +402,14 @@ impl Intro {
                     self.menu.as_ref(),
                     &self.renderer,
                 )?;
+            } else if let Some(tick) = view
+                .time_panel
+                .interface_ticks()
+                .or_else(|| view.live_status.as_ref().map(|s| s.interface_ticks))
+            {
+                view.camera_focus.advance_world_clock(tick);
             } else {
-                // Asset/save previews have no interface owner. Match their
-                // existing icon-caption update boundary, once per preview.
+                // Non-running asset previews have no session/interface clock.
                 view.camera_focus.advance();
             }
             let world_state = view

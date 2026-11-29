@@ -38,11 +38,11 @@ pub struct Focus {
     child: Option<Child>,
     text: Option<u32>,
     world: Option<(crate::selection::Hit, Vec<u8>)>,
+    world_clock: Option<u64>,
 }
 impl Focus {
-    /// 43e0a0's actually reached identifier-only branches. Reset text and
-    /// ticks, prefer retained child, otherwise read the category descriptor.
-    /// The font/layout consumer measures this identifier before publishing.
+    /// 43e0a0 resets text and ticks. A retained UI child takes precedence over
+    /// either primary; world text has already passed through its formatter.
     fn refresh(&mut self) {
         self.dwell = 0;
         self.text = None;
@@ -74,8 +74,8 @@ impl Focus {
             self.dwell = 30;
         }
     }
-    /// 43e370: primary+8=0; child+12 is retained, even if already primary-null.
-    /// The related slot has no reader on this branch and is not synthesized.
+    /// 43e370 clears the primary and related building. The UI child is retained,
+    /// including when the primary was already null.
     pub fn clear_primary(&mut self) {
         self.primary = None;
         self.world = None;
@@ -101,6 +101,7 @@ impl Focus {
             self.visible = true;
         }
         self.world = target;
+        self.world_clock = None;
         self.refresh();
         if alternate && self.world.is_some() {
             self.dwell = 30;
@@ -113,6 +114,13 @@ impl Focus {
     }
     pub(crate) fn world_target(&self) -> Option<crate::selection::Hit> {
         self.world.as_ref().map(|(hit, _)| *hit)
+    }
+    /// Saved cities without a process UI graph still publish actual interface
+    /// updates. Count those, including updates between renders, not GPU frames.
+    pub(crate) fn advance_world_clock(&mut self, tick: u64) {
+        if let Some(previous) = self.world_clock.replace(tick) {
+            self.dwell = self.dwell.wrapping_add(tick.wrapping_sub(previous) as i32);
+        }
     }
     /// 43e310, finite nonempty identifier child. Distinct widget identity
     /// resets dwell even when it happens to carry the same identifier.
@@ -278,6 +286,38 @@ pub fn present(
 #[cfg(test)]
 mod panel_tests {
     use super::{ChildKey, Focus};
+
+    #[test]
+    fn saved_city_world_dwell_counts_interface_updates_between_renders() {
+        let mut focus = Focus::default();
+        let target = || {
+            Some((
+                crate::selection::Hit {
+                    category: 0,
+                    building: None,
+                },
+                b"PARK PLACE".to_vec(),
+            ))
+        };
+        focus.show_world(target(), false);
+        focus.advance_world_clock(100);
+        // Any number of renders of the same interface sample adds no dwell.
+        for _ in 0..50 {
+            focus.advance_world_clock(100);
+        }
+        assert_eq!(focus.world_caption(), None);
+        focus.advance_world_clock(125);
+        assert_eq!(focus.world_caption(), None);
+        focus.advance_world_clock(126);
+        assert!(focus.world_caption().is_some());
+        focus.show_world(None, false);
+        focus.advance_world_clock(200);
+        focus.show_world(target(), false);
+        focus.advance_world_clock(300);
+        assert_eq!(focus.world_caption(), None);
+        focus.advance_world_clock(326);
+        assert!(focus.world_caption().is_some());
+    }
 
     #[test]
     fn world_primary_waits_26_updates_tracks_identity_and_yields_to_panel_children() {

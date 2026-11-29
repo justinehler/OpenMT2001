@@ -50,7 +50,9 @@ pub fn caption(
         let Some(player) = players.get(usize::from(owner - 1)) else {
             return Ok(None);
         };
-        let name = &player[0x158..];
+        // These financial/save prefixes start at runtime+4. Original43e255
+        // reads runtime player+158, hence prefix+154 (not prefix+158).
+        let name = &player[0x154..];
         let end = name
             .iter()
             .position(|&b| b == 0)
@@ -148,7 +150,9 @@ mod tests {
         let mut b = building();
         b.initialized_business.as_mut().unwrap().record[0xa] = 1;
         let mut player = [0; 0x1b8];
-        player[0x158..0x15b].copy_from_slice(b"ref");
+        player[0x154..0x157].copy_from_slice(b"ref");
+        // Stale bytes past the actual terminator must never become the name.
+        player[0x158..0x15c].copy_from_slice(b"Trap");
         let hit = Hit {
             category: 0,
             building: Some(0),
