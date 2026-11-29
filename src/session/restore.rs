@@ -48,6 +48,44 @@ fn immediate_open_after_required_records(save: &SaveFile<'_>, queue_offset: usiz
             .all(|section| section.offset < queue_offset)
 }
 
+/// Queue-stage command18 owner. Row-only updates retain their broader native
+/// record-order support; callbacks require the restored resident/account pools.
+pub(crate) fn apply_immediate_business_terms(
+    population: &mut crate::level_runtime::Population,
+    city: &mut crate::level_startup::City,
+    board: &crate::board::Board,
+    pending: &crate::economy::PendingBusinessTerms,
+    restored_topology_ready: bool,
+) -> Result<(), String> {
+    let row = city
+        .ledgers
+        .businesses
+        .get(pending.business_index as usize)
+        .ok_or("saved immediate terms business leaves pool")?;
+    let old_rent = f32::from_le_bytes(row[0x1dc..0x1e0].try_into().unwrap());
+    let callbacks = i32::from_le_bytes(row[0x20c..0x210].try_into().unwrap()) != -1
+        && old_rent
+            .partial_cmp(&pending.terms.rent)
+            .is_none_or(|order| order.is_lt());
+    if !callbacks {
+        return restore::apply_business_terms_without_tenant_callback(
+            &mut city.ledgers.businesses,
+            pending.business_index,
+            &pending.terms,
+        );
+    }
+    if !restored_topology_ready {
+        return Err("saved immediate terms callbacks require resident pools before queue".into());
+    }
+    // 801dec remains clear during 4bc290. The later 4b9f00 rebuild owns
+    // demand initialization; resident moves and owner counters still apply.
+    let ready = city.ai_demand.ready;
+    city.ai_demand.ready = 0;
+    let result = population.apply_business_terms(city, board, pending);
+    city.ai_demand.ready = ready;
+    result
+}
+
 /// Command19 changes category fields and schedules a normal-clock expiry.
 /// Those source records must precede the queue; original trailing tables do
 /// not touch the wait fields. Retain source order with immediate kind1 rows.
@@ -1032,7 +1070,7 @@ impl<'data> Session<'data> {
             .max()
             .unwrap_or(0);
         let mut restored_commands = Vec::with_capacity(scheduled.len());
-        let mut immediate_terms = Vec::new();
+        let mut immediate_terms_topology = std::collections::VecDeque::new();
         let mut immediate_open = None;
         let mut immediate_sale = None;
         for (queue_index, (event, section)) in scheduled
@@ -1192,21 +1230,15 @@ impl<'data> Session<'data> {
                     continue;
                 }
                 // 450a30 enters 463f70 at the load stream's 0x4000 tag.
-                // Its branch without tenant callbacks changes only the
-                // restored business row; preserve packet order until the
-                // later queue stage after resident/account records load.
+                // Preserve source queue order until the resident/account
+                // records and runtime building links have been restored.
                 if event
                     .packet
                     .is_some_and(|packet| packet[4..8] == 0x18u32.to_le_bytes())
                     && admission_due <= saved_clock.timing[0]
                 {
-                    // A nonzero overdue inner deadline visits 450a9e's
-                    // diagnostic, then continues through 451522/463f70.
-                    // Its no-tenant-callback stores match the due-now path.
-                    // The retained loader reconstructs trailing singleton
-                    // tables first. Their original writer order leaves the
-                    // business row untouched, so this row-only branch has
-                    // the same effect at the canonical queue position.
+                    // Overdue inner deadlines also reach 463f70 after the
+                    // diagnostic. Independent writer tails commute with it.
                     if !immediate_terms_after_business_pool(save, section.offset) {
                         return Err(
                             "saved immediate terms require original business-before-queue order"
@@ -1218,7 +1250,16 @@ impl<'data> Session<'data> {
                     else {
                         unreachable!()
                     };
-                    immediate_terms.push(terms);
+                    immediate_terms_topology
+                        .push_back(immediate_open_after_required_records(save, section.offset));
+                    restored_commands.push((
+                        crate::live_commands::Command::Terms(terms),
+                        domain,
+                        due,
+                        admission_due,
+                        false,
+                        true,
+                    ));
                     continue;
                 }
                 let wait = event
@@ -1534,13 +1575,6 @@ impl<'data> Session<'data> {
         // The stream's 0x4000 records follow the restored business,
         // building, resident and account records. 463f70 sees those rows
         // synchronously, before 4b9f00/4bbd20 rebuild derived state.
-        for pending in &immediate_terms {
-            restore::apply_business_terms_without_tenant_callback(
-                &mut self.world.ledgers.businesses,
-                pending.business_index,
-                &pending.terms,
-            )?;
-        }
         if let Some((command, canonical_queue_position)) = immediate_open {
             self.restore_immediate_open(
                 command,
@@ -1562,6 +1596,18 @@ impl<'data> Session<'data> {
         for (command, domain, queue_due, admission_due, direct, immediate) in restored_commands {
             if immediate {
                 match command {
+                    crate::live_commands::Command::Terms(pending) => {
+                        apply_immediate_business_terms(
+                            &mut self.population,
+                            &mut self.world.city,
+                            assets.board,
+                            &pending,
+                            immediate_terms_topology
+                                .pop_front()
+                                .ok_or("saved immediate terms lost queue position")?,
+                        )?;
+                        self.roster.publish_accounts(&self.world.city)?;
+                    }
                     crate::live_commands::Command::CategoryReady { category } => {
                         crate::category_ownership::end_wait(
                             self.world
