@@ -985,7 +985,7 @@ mod tests {
                         )
                     };
                     let output = draw(tick);
-                    let alpha = (tick * 10 & 255) as u8;
+                    let alpha = ((tick * 10) & 255) as u8;
                     assert_eq!(output[0].vertices.len(), 6);
                     assert!(output[0].alpha.iter().all(|&a| a == alpha));
                     let rgb = if mode == 2 || owned {
