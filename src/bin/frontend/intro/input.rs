@@ -1430,7 +1430,13 @@ impl Intro {
                 && view
                     .ordinary_toolbar_category(&self.assets.selection.blocks)
                     .is_none()
-                && view.selected.is_some_and(|s| s.building.is_none())
+                && view.selected.is_some_and(|s| {
+                    let block = &self.assets.selection.blocks[s.category];
+                    s.building.is_none()
+                        && view.block_information.as_ref().is_some_and(|report| {
+                            report.side_controls(block.id, block.kind != 0)[2]
+                        })
+                })
                 && !view.selected.is_some_and(|s| {
                     view.live_status.as_ref().is_some_and(|status| {
                         status

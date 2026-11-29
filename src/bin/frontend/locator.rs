@@ -3,7 +3,7 @@ use crate::ui::{self, Surface};
 #[path = "locator/navigator_report.rs"]
 mod navigator_report;
 #[path = "locator/report_text.rs"]
-mod report_text;
+pub(crate) mod report_text;
 #[path = "locator/strategic.rs"]
 pub mod strategic;
 #[path = "toolbar_collapse.rs"]
@@ -815,8 +815,7 @@ impl Assets {
         };
         for (index, bounds) in self.property_side_bounds.iter().enumerate() {
             if hit(*bounds)
-                && (index == 0 || self.property_lease_available[category])
-                && (index != 2 || self.property_tab_count(report, category) == 5)
+                && report.side_controls(category, self.property_lease_available[category])[index]
             {
                 return Some(9 + index as u32);
             }
@@ -1516,10 +1515,7 @@ impl Assets {
         category: usize,
     ) {
         for index in 0..3 {
-            if index != 0 && !self.property_lease_available[category] {
-                continue;
-            }
-            if index == 2 && self.property_tab_count(report, category) != 5 {
+            if !report.side_controls(category, self.property_lease_available[category])[index] {
                 continue;
             }
             let selected = match index {
@@ -1930,6 +1926,7 @@ impl Assets {
             let encoded = |s: &str| s.bytes().map(|b| b - 32).collect::<Vec<_>>();
             let money = |amount: f32| self.money(amount);
             let mut headers = Vec::new();
+            let mut separators = Vec::new();
             if state.details && railroad {
                 rows.clear();
                 let amounts = report
@@ -1951,21 +1948,13 @@ impl Assets {
                 )?;
                 for (line, pair) in offsets.windows(2).enumerate() {
                     let end = (pair[1] - 1).min(copy.len());
-                    ui::text(
-                        &mut fonts,
-                        &self.tab,
-                        &copy[pair[0].min(end)..end],
-                        layout.line(line, false),
-                        false,
-                        self.text_palette[0],
-                    )?;
+                    rows.push((copy[pair[0].min(end)..end].to_vec(), Vec::new(), line));
                 }
                 let start = offsets.len();
                 for (i, id) in [1398, 1397, 1476].into_iter().enumerate() {
                     rows.push((self.strings[id].clone(), money(amounts[i])?, start + i));
                 }
-                let [l, y, r, _] = layout.line(start + 2, false);
-                heading_background.line([l, y + 2.], [r, y + 2.], 0xffe55f49);
+                separators.push(start + 2);
             } else if state.details {
                 rows.clear();
                 let owner = usize::from(report.owners[category]);
@@ -1981,8 +1970,7 @@ impl Assets {
                 }
                 //403f91..4040c8 retains source roster order, excludes landlord,
                 //then shows the total paid by others and the landlord's own saving.
-                let [l, y, r, _] = layout.line(row, false);
-                heading_background.line([l, y + 2.], [r, y + 2.], 0xffe55f49);
+                separators.push(row);
                 rows.push((self.strings[1476].clone(), money(amounts[row])?, row));
                 headers.push((row + 2, 1816));
                 rows.push((owner_name(owner as u8)?, money(amounts[row + 1])?, row + 3));
@@ -2007,14 +1995,7 @@ impl Assets {
                     )?;
                     for (line, pair) in offsets.windows(2).enumerate() {
                         let end = (pair[1] - 1).min(copy.len());
-                        ui::text(
-                            &mut fonts,
-                            &self.tab,
-                            &copy[pair[0].min(end)..end],
-                            layout.line(4 + line, false),
-                            false,
-                            self.text_palette[0],
-                        )?;
+                        rows.push((copy[pair[0].min(end)..end].to_vec(), Vec::new(), 4 + line));
                     }
                     4 + offsets.len() - 1 + 1
                 };
@@ -2056,43 +2037,38 @@ impl Assets {
                     ));
                 }
             }
+            let header_rows = headers.iter().map(|&(row, _)| row).collect::<Vec<_>>();
             for (row, id) in headers {
-                heading_background.rect(layout.heading(row), [self.text_palette[17]; 4]);
-                ui::text(
+                rows.push((self.strings[id].clone(), Vec::new(), row));
+            }
+            rows.sort_by_key(|&(_, _, row)| row);
+            // 405669..4056d8 gives this list the same font3/gap2 columns as
+            // the ordinary block list. 431a10 uses palette9 and moves an
+            // overlapping value onto the following full-size line.
+            let text_layout = report_text::Layout {
+                bounds: layout.bounds,
+            };
+            let mut extra_lines = 0;
+            for (label, value, row) in rows {
+                let mut palette = self.text_palette;
+                if separators.contains(&row) {
+                    let [l, y, r, _] = layout.line(row + extra_lines, false);
+                    heading_background.line([l, y + 2.], [r, y + 2.], 0xffe55f49);
+                }
+                if header_rows.contains(&row) {
+                    heading_background.rect(layout.heading(row + extra_lines), [palette[17]; 4]);
+                    palette[0] = palette[16];
+                }
+                extra_lines += report_text::paint_information_pair(
                     &mut fonts,
                     &self.tab,
-                    &self.strings[id],
-                    layout.line(row, false),
-                    false,
-                    self.text_palette[16],
-                )?;
+                    &text_layout,
+                    row + extra_lines,
+                    [&label, &value],
+                    &palette,
+                )? - 1;
             }
             surfaces.push(heading_background);
-            for (label, value, row) in rows {
-                let value_bounds = layout.line(row, true);
-                let mut label_bounds = layout.line(row, false);
-                // Preserve readable values when a localized label exceeds the
-                // available gap. This fitting is a host accommodation; the full
-                // original text-widget clipping path is not reconstructed here.
-                let value_width = ui::text_width(&self.tab, &value, 1.)? as f32;
-                label_bounds[2] = label_bounds[2].min(value_bounds[2] - value_width - 3.);
-                ui::text_fit(
-                    &mut fonts,
-                    &self.tab,
-                    &label,
-                    label_bounds,
-                    false,
-                    self.text_palette[0],
-                )?;
-                ui::text_fit(
-                    &mut fonts,
-                    &self.tab,
-                    &value,
-                    value_bounds,
-                    true,
-                    self.text_palette[3],
-                )?;
-            }
         }
         surfaces.extend(fonts);
         surfaces.extend(title_font);
