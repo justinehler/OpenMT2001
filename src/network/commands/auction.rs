@@ -117,8 +117,14 @@ impl Adapter {
         if request.owner as usize != player + 1 {
             return Err(Error::Peer);
         }
+        // 464f60 withdraws an inactive turn owner after the normal status 3
+        // and removal path. Its human row retains the departed peer's owner;
+        // only the authority may issue that withdrawal on the peer's behalf.
+        let departed_withdrawal =
+            request.kind == 0x1f && word(&d, 20) == 2 && self.connection_ended(player);
         if matches!(self.owners.get(player), Some(Some(p)) if *p == peer)
-            || (peer == self.authority && self.owners.get(player) == Some(&None))
+            || (peer == self.authority
+                && (self.owners.get(player) == Some(&None) || departed_withdrawal))
         {
             Ok(())
         } else {
