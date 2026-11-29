@@ -525,6 +525,31 @@ fn lobby_peer_loss_reopens_its_row_for_the_remaining_peers() {
     assert_eq!(seen.snapshot.rows[row], after.snapshot.rows[row]);
 }
 
+/// A barrier sent to a client whose link is closing is just not sent: every
+/// call while the connection ends returns Ok, and the last ones return false.
+#[cfg(feature = "lua4")]
+#[test]
+fn synchronization_to_a_departing_client_is_never_an_error() {
+    let (host, client, peer) = playing_pair(false);
+    let binding = host.bind_world(1).unwrap();
+    client.bind_world(2).unwrap();
+    drop(client);
+    let barrier = Message::Barrier {
+        sender: 0,
+        complete: 0,
+    };
+    let deadline = Instant::now() + WAIT;
+    loop {
+        match host.send_synchronization(binding, Some(peer), barrier.clone()) {
+            Ok(true) => (),
+            Ok(false) => break,
+            Err(error) => panic!("send to a departing client failed: {error}"),
+        }
+        assert!(Instant::now() < deadline, "connection end was not observed");
+        thread::sleep(Duration::from_micros(200));
+    }
+}
+
 /// A playing client that loses its authority ends the transport without a
 /// failure; its connected city returns to the menu (0x4e2740 host cancellation).
 #[cfg(feature = "lua4")]

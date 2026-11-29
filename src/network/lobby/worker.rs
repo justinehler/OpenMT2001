@@ -385,12 +385,18 @@ impl Handle {
         if target.is_some() && destinations.is_empty() {
             return Ok(false);
         }
+        // A link can close between reading the peer table and sending. Like
+        // 0x450210 ignoring a failed send to a departed player, that peer just
+        // isn't sent to (and isn't waited for); it isn't a session failure.
+        let mut sent = true;
         for connection in destinations {
-            self.owner
-                .send_reliable(connection, message.clone())
-                .map_err(|error| error.to_string())?;
+            match self.owner.send_reliable(connection, message.clone()) {
+                Ok(()) => (),
+                Err(network::transport::Error::Protocol(network::Error::Peer)) => sent = false,
+                Err(error) => return Err(error.to_string()),
+            }
         }
-        Ok(true)
+        Ok(sent)
     }
     pub fn poll(&self) -> Option<Update> {
         self.updates.try_recv().ok()
