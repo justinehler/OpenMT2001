@@ -365,10 +365,11 @@ impl AiScript {
         }
     }
 
-    /// Native AI timetable events return nil/zero. Preserve both prefix calls;
-    /// refuse a delayed result until cross-VM shared-queue ownership is bound.
+    /// Admit delayed timetable callbacks to the shared countdown list while
+    /// retaining their reference in this roster's AI VM (original 0x467220).
     pub fn trigger_timetable(
         &mut self,
+        events: &mut crate::script_events::Events,
         profiles: &mut [[u8; 0x650]],
         players: &mut impl Players,
         event: &str,
@@ -376,13 +377,61 @@ impl AiScript {
         current_hour: i32,
     ) -> Result<(), String> {
         if let Some(pending) = self.trigger(profiles, players, event, argument, current_hour)? {
-            self.runtime.release_reference(pending.reference)?;
-            return Err(format!(
-                "AI event {event} requested unresolved shared-VM delay {}",
-                pending.remaining
-            ));
+            events.append_owned(crate::script_events::Owner::Ai, pending);
         }
         Ok(())
+    }
+
+    /// Bind the live roster for deferred calls at the script-manager tick.
+    pub fn event_host<'a>(
+        &'a mut self,
+        profiles: &'a mut [[u8; 0x650]],
+        players: &'a mut impl Players,
+        current_hour: i32,
+    ) -> impl crate::script_events::Host + 'a {
+        struct Host<'a, P> {
+            script: &'a mut AiScript,
+            profiles: &'a mut [[u8; 0x650]],
+            players: &'a mut P,
+            hour: i32,
+        }
+        impl<P: Players> crate::script_events::Host for Host<'_, P> {
+            fn invoke(
+                &mut self,
+                event: crate::script_events::Event,
+                _: &mut crate::script_events::Events,
+            ) -> Result<Option<f64>, String> {
+                self.script.runtime.call_reference(
+                    event.reference,
+                    event.argument,
+                    &mut |id, args| {
+                        dispatch(
+                            crate::x87::Precision::Pc64,
+                            self.profiles,
+                            self.players,
+                            &mut self.script.scores,
+                            &mut self.script.twiddle_thumbs,
+                            id,
+                            args,
+                            self.hour,
+                        )
+                    },
+                )
+            }
+            fn release(&mut self, reference: u32) -> Result<(), String> {
+                self.script.runtime.release_reference(reference)
+            }
+        }
+        Host {
+            script: self,
+            profiles,
+            players,
+            hour: current_hour,
+        }
+    }
+
+    pub(crate) fn runtime(&mut self) -> &mut Runtime {
+        &mut self.runtime
     }
 
     /// Original active-profile loop including linked-player difficulty and
@@ -714,6 +763,7 @@ mod tests {
         let (current, after) = rest.split_first_mut().unwrap();
         script
             .trigger_timetable(
+                &mut crate::script_events::Events::default(),
                 &mut profiles,
                 &mut crate::player_messages::SplitPlayers {
                     before,
@@ -813,10 +863,24 @@ mod tests {
             .unwrap();
         assert_eq!(profiles[2], expected);
         script
-            .trigger_timetable(&mut profiles, &mut vec![], "Stop", 2, 0)
+            .trigger_timetable(
+                &mut crate::script_events::Events::default(),
+                &mut profiles,
+                &mut vec![],
+                "Stop",
+                2,
+                0,
+            )
             .unwrap();
         script
-            .trigger_timetable(&mut profiles, &mut vec![], "Absent", 2, 0)
+            .trigger_timetable(
+                &mut crate::script_events::Events::default(),
+                &mut profiles,
+                &mut vec![],
+                "Absent",
+                2,
+                0,
+            )
             .unwrap();
     }
     #[test]
@@ -828,10 +892,15 @@ mod tests {
         script
             .load(&mut profiles, &mut vec![], &source, None, 10)
             .unwrap();
+        let mut events = crate::script_events::Events::default();
         for event in ["LoadLandscapeBlockTT", "Wait4CashTT", "Kill_TAC_Timetable"] {
             script
-                .trigger_timetable(&mut profiles, &mut vec![], event, 2, 10)
+                .trigger_timetable(&mut events, &mut profiles, &mut vec![], event, 2, 10)
                 .unwrap();
+            assert!(
+                events.pending().is_empty(),
+                "default {event} returns nil/zero"
+            );
             let expected = profiles.clone();
             script
                 .call(
@@ -1053,3 +1122,7 @@ mod tests {
 #[cfg(test)]
 #[path = "ai_script_loaded_retail_test.rs"]
 mod loaded_retail_test;
+
+#[cfg(test)]
+#[path = "ai_delayed_events_tests.rs"]
+mod delayed_events_tests;

@@ -7,6 +7,52 @@ use crate::{
     level_startup, live_commands, scheduler,
 };
 
+/// Level events can synchronously enter auction commands that also use the
+/// roster, so borrow it only for the duration of each AI callback.
+struct AiEvents<'a, 'b> {
+    roster: &'a std::cell::RefCell<&'b mut level_startup::Roster>,
+    city: &'a std::cell::RefCell<&'b mut level_startup::City>,
+    hour: i32,
+}
+impl crate::script_events::Host for AiEvents<'_, '_> {
+    fn invoke(
+        &mut self,
+        event: crate::script_events::Event,
+        events: &mut crate::script_events::Events,
+    ) -> Result<Option<f64>, String> {
+        let mut roster = self.roster.borrow_mut();
+        let mut city = self.city.borrow_mut();
+        roster.publish_accounts(&city)?;
+        let result = {
+            let level_startup::Roster {
+                scripts,
+                profiles,
+                manager,
+                ..
+            } = &mut **roster;
+            scripts
+                .event_host(profiles, &mut manager.players, self.hour)
+                .invoke(event, events)
+        };
+        roster.collect_accounts(&mut city)?;
+        let result = result?;
+        let level_startup::Roster {
+            scripts, manager, ..
+        } = &mut **roster;
+        for player in &mut manager.players {
+            scripts.apply_twiddle_thumbs(player)?;
+        }
+        Ok(result)
+    }
+    fn release(&mut self, reference: u32) -> Result<(), String> {
+        self.roster
+            .borrow_mut()
+            .scripts
+            .runtime()
+            .release_reference(reference)
+    }
+}
+
 /// 0x450490 for an evaluator's status or removal. A single-player game
 /// queues it for Total+25 here; a connected game collects it for
 /// `commit_outcomes`, once the evaluator has returned its borrows.
@@ -911,11 +957,18 @@ impl Session<'_> {
                                 .collect();
                             std::mem::swap(context.utilities, &mut self.hooks.utilities);
                             let command_start = self.hooks.commands.len();
-                            let result = if self.hooks.forced_auction_handlers.is_empty(){
-                                self.scripts.tick_events(&mut city.script_state(clock, &players),&script_context,
-                                    &mut geometry,&mut self.hooks)
-                            }else{
-                                self.scripts.tick_events_with_invocation(|vm,bindings,invocation,events|{
+                            let bindings = &mut self.scripts.bindings;
+                            let roster = std::cell::RefCell::new(&mut self.roster);
+                            let script_city = std::cell::RefCell::new(&mut *city);
+                            let mut ai = AiEvents { roster: &roster, city: &script_city, hour: clock.hour() as i32 };
+                            let result = self.scripts.runtime.tick_events_with_ai(&mut self.scripts.events, &mut |vm,invocation,events|{
+                                    let mut city = script_city.borrow_mut();
+                                    let city = &mut **city;
+                                    if self.hooks.forced_auction_handlers.is_empty() {
+                                        return vm.call_reference(invocation.reference,invocation.argument,&mut |id,args|
+                                            bindings.handle(id,args,&mut city.script_state(clock, &players),events,
+                                                &script_context,&mut geometry,&mut self.hooks));
+                                    }
                                     let identity=vm.event_reference_identity(invocation.reference)?;
                                     let allowed=identity.is_some_and(|(name,body)|
                                         self.hooks.forced_auction_handlers.get(&name)==Some(&body));
@@ -944,7 +997,8 @@ impl Session<'_> {
                                         let mut bridge=super::tutorial_announcement::PartsBridge{
                                             runtime:vm,bindings,events,hooks:&hooks,context:&mut script_context};
                                         let mut messages=messages.borrow_mut();
-                                        let mut runtime=live_commands::Runtime{city,roster:&mut self.roster,
+                                        let mut roster=roster.borrow_mut();
+                                        let mut runtime=live_commands::Runtime{city,roster:&mut roster,
                                             population:dispatch.population,utilities:&mut utilities,board,
                                             event_cards:&mut self.event_cards,message_context:&mut messages};
                                         runtime.auction_phase_with_tutorial(&descriptor,clock,
@@ -956,8 +1010,7 @@ impl Session<'_> {
                                         applied?;
                                     }
                                     Ok(result)
-                                })
-                            };
+                                }, &mut ai);
                             std::mem::swap(context.utilities, &mut self.hooks.utilities);
                             script_context.update_clock(clock);
                             result?;
@@ -1245,7 +1298,7 @@ impl Session<'_> {
                                         };
                                         crate::ai_runtime::advance(slot,manager,&mut self.roster.profiles,
                                             &mut crate::ai_tick::Controls{normal_tick:clock.timing[0],day_tick:clock.timing[3],event_gate:policy.ai_event_gate},
-                                            &mut self.roster.scripts,image,&mut world,|call,player,profiles,world|{
+                                            &mut self.roster.scripts,&mut self.scripts.events,image,&mut world,|call,player,profiles,world|{
                                                 if let crate::ai_runtime::Call::ConstructionCommand{descriptor}=call {
                                                     let command=crate::construction::Command::from_packet(&descriptor)?;
                                                     if let Some(connection) = &mut self.connected {

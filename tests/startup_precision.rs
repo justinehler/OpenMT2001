@@ -143,7 +143,14 @@ function EVENT_Money(a) AiChars[a]:IncreaseMoney(2147483647) end
         );
         manager.players[0].bytes[4..8].copy_from_slice(&cash.to_le_bytes());
         scripts
-            .trigger_timetable(&mut profiles, &mut manager.players, "Money", 0, 6)
+            .trigger_timetable(
+                &mut openmt2001::script_events::Events::default(),
+                &mut profiles,
+                &mut manager.players,
+                "Money",
+                0,
+                6,
+            )
             .unwrap();
         assert_eq!(
             u32::from_le_bytes(manager.players[0].bytes[4..8].try_into().unwrap()),

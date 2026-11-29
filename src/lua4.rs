@@ -226,6 +226,33 @@ impl Runtime {
             &mut crate::script_events::Events,
         ) -> Result<Option<f64>, String>,
     ) -> Result<(), String> {
+        struct NoAi;
+        impl crate::script_events::Host for NoAi {
+            fn invoke(
+                &mut self,
+                _: crate::script_events::Event,
+                _: &mut crate::script_events::Events,
+            ) -> Result<Option<f64>, String> {
+                Err("AI event requires its owning VM".into())
+            }
+            fn release(&mut self, _: u32) -> Result<(), String> {
+                Err("AI event requires its owning VM".into())
+            }
+        }
+        self.tick_events_with_ai(events, invoke, &mut NoAi)
+    }
+
+    /// Traverse one ordered list, routing AI references to their owning VM.
+    pub fn tick_events_with_ai(
+        &mut self,
+        events: &mut crate::script_events::Events,
+        invoke: &mut impl FnMut(
+            &mut Runtime,
+            crate::script_events::Event,
+            &mut crate::script_events::Events,
+        ) -> Result<Option<f64>, String>,
+        ai: &mut impl crate::script_events::Host,
+    ) -> Result<(), String> {
         type Invocation<'a> = dyn FnMut(
                 &mut Runtime,
                 crate::script_events::Event,
@@ -235,6 +262,7 @@ impl Runtime {
         struct Host<'a, 'b> {
             vm: &'a mut Runtime,
             invoke: &'b mut Invocation<'b>,
+            ai: &'a mut dyn crate::script_events::Host,
         }
         impl crate::script_events::Host for Host<'_, '_> {
             fn invoke(
@@ -247,8 +275,22 @@ impl Runtime {
             fn release(&mut self, reference: u32) -> Result<(), String> {
                 self.vm.release_reference(reference)
             }
+            fn invoke_ai(
+                &mut self,
+                event: crate::script_events::Event,
+                events: &mut crate::script_events::Events,
+            ) -> Result<Option<f64>, String> {
+                self.ai.invoke(event, events)
+            }
+            fn release_ai(&mut self, reference: u32) -> Result<(), String> {
+                self.ai.release(reference)
+            }
         }
-        events.tick(&mut Host { vm: self, invoke })
+        events.tick(&mut Host {
+            vm: self,
+            invoke,
+            ai,
+        })
     }
     /// Original Calendar.SetFrequency binding. id queries primary timer
     /// availability; id+1 receives the final argument converted by Lua itself.

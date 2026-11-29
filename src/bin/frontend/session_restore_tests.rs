@@ -1440,6 +1440,7 @@ fn loads_supplied_original_saves_into_sessions_inner() {
             opponent_session
                 .roster
                 .advance_ai(
+                    &mut opponent_session.scripts.events,
                     &mut opponent_session.world.city,
                     1,
                     &image,

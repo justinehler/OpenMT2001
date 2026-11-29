@@ -185,6 +185,7 @@ fn exercise_ai_hourly(
     session
         .roster
         .advance_ai(
+            &mut session.scripts.events,
             &mut session.world.city,
             slot,
             image,
