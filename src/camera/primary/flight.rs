@@ -149,10 +149,10 @@ mod tests {
                 i.shift = boost;
                 i.keys[key] = true;
                 p.flight(i, &mut PortableTrig).unwrap();
-                for a in 0..3 {
+                for (a, coordinate) in before.into_iter().enumerate() {
                     near(
                         p.view().desired[0][a],
-                        before[a] + if a == axis { speed * sign } else { 0. },
+                        coordinate + if a == axis { speed * sign } else { 0. },
                     );
                 }
             }
