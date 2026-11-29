@@ -596,7 +596,9 @@ impl Intro {
                 }
                 self.renderer
                     .update_camera(&view.markers, 0, view.scene.camera, view.scene.fog)?;
-                self.renderer.draw_overlay(
+                // 004b3c70 submits the eight corners against the city depth.
+                // Clearing it here exposes rear/bottom legs through the roof.
+                self.renderer.draw_world_overlay(
                     &self.frame_target.color_view,
                     &self.frame_target.depth_view,
                     &view.markers,

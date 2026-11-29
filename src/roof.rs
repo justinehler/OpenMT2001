@@ -1,5 +1,5 @@
 //! Roof vertex emission recovered from v1.4 004861a1..0048759b.
-//! Material grouping, ground rectangles and decorative meshes are separate.
+//! Material grouping and decorative meshes are separate.
 use crate::geometry::PreparedLayer;
 
 fn ring(out: &mut Vec<[f32; 3]>, points: &[[f32; 2]], y: f32, copies: usize) {
@@ -25,6 +25,36 @@ pub struct RoofMesh {
     pub uvs: Vec<[f32; 2]>,
     pub triangles: Vec<[u32; 3]>,
     pub pitched_triangle_start: usize,
+}
+
+/// Lot paving appended by 004873b1..00487577, using roof texture 8.
+/// Its small inset avoids adjoining lots sharing their outer edge.
+pub(crate) fn ground_mesh([width, depth]: [u8; 2]) -> RoofMesh {
+    let mut mesh = RoofMesh {
+        positions: Vec::new(),
+        uvs: Vec::new(),
+        triangles: Vec::new(),
+        pitched_triangle_start: 0,
+    };
+    if width == 0 || depth == 0 {
+        return mesh;
+    }
+    let far_x = f32::from(width) * 10. - 0.01;
+    let far_z = f32::from(7_i16 - i16::from(depth)) * 10. + 0.01;
+    mesh.positions = vec![
+        [0.01, 0., 69.99],
+        [far_x, 0., 69.99],
+        [far_x, 0., far_z],
+        [0.01, 0., far_z],
+    ];
+    mesh.uvs = vec![
+        [0., 0.],
+        [f32::from(width), 0.],
+        [f32::from(width), f32::from(depth)],
+        [0., f32::from(depth)],
+    ];
+    mesh.triangles = vec![[0, 1, 2], [0, 2, 3]];
+    mesh
 }
 
 fn quad(triangles: &mut Vec<[u32; 3]>, a: u32, b: u32, c: u32, d: u32) {

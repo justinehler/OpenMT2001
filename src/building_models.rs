@@ -110,6 +110,7 @@ impl ModelRegistrar for Models {
         let positions: Vec<_> = crate::geometry::facade_positions(&prepared)
             .into_iter()
             .chain(crate::roof::mesh(&prepared).positions)
+            .chain(building.ground_mesh().positions)
             .map(|p| building.local_position(p))
             .collect();
         let bytes: Vec<_> = positions
@@ -182,6 +183,84 @@ impl ModelRegistrar for Models {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lot_paving_is_registered_for_retail_and_residential_models() {
+        use super::*;
+        use crate::build_file::{BuildingLayer, ModelMatch, OutlinePoint};
+        let mut building = SceneBuilding {
+            spec: crate::scene::BuildingSpec {
+                block: "Test lot".into(),
+                lot: [0, 0, 2, 3],
+                height: 1,
+                kind: 0,
+                variation: 0,
+                quality: 0,
+                businesses: Vec::new(),
+            },
+            block_id: 0,
+            center: [0.; 2],
+            selected: ModelMatch {
+                index: 0,
+                transposed: false,
+            },
+            model_variants: 1,
+            angle: 0.,
+            mirror: false,
+            canonical_size: [2, 3],
+            layers: vec![BuildingLayer {
+                base: 0.,
+                height: 10.,
+                repetitions: 1,
+                kind: 1,
+                surface: 1,
+                repeat_weight: 1,
+                flags: 0,
+                parameters: [0; 2],
+                outline: [[0.5, 4.5], [1.5, 4.5], [1.5, 6.5], [0.5, 6.5], [0.5, 4.5]]
+                    .map(|position| OutlinePoint {
+                        position,
+                        attributes: [0; 2],
+                    })
+                    .to_vec(),
+            }],
+        };
+        let mut models = Models::default();
+        for kind in [0, 1] {
+            building.spec.kind = kind;
+            for transposed in [false, true] {
+                building.selected.transposed = transposed;
+                let registered = models.register(&building).unwrap();
+                let model = &models.models[registered.handle as usize - 1];
+                let paving = building.ground_mesh();
+                assert_eq!(paving.triangles.len(), 2);
+                assert_eq!(paving.uvs[2], if transposed { [3., 2.] } else { [2., 3.] });
+                let [width, depth] = if transposed { [30., 20.] } else { [20., 30.] };
+                let at = model.positions.len() - 4;
+                for point in &model.positions[at..] {
+                    assert!(point[0].abs() <= width * 0.5);
+                    assert!(point[2].abs() <= depth * 0.5);
+                    assert_eq!(point[1], 0.);
+                }
+                let extent = |axis| {
+                    model.positions[at..]
+                        .iter()
+                        .map(|p| p[axis])
+                        .fold(f32::NEG_INFINITY, f32::max)
+                        - model.positions[at..]
+                            .iter()
+                            .map(|p| p[axis])
+                            .fold(f32::INFINITY, f32::min)
+                };
+                assert!((extent(0) - (width - 0.02)).abs() < 1e-5);
+                assert!((extent(2) - (depth - 0.02)).abs() < 1e-5);
+            }
+        }
+        for kind in [2, 3] {
+            building.spec.kind = kind;
+            assert!(building.ground_mesh().positions.is_empty());
+        }
+    }
+
     #[test]
     #[ignore = "requires player-supplied original model/board/tree data"]
     fn original_building_tree_binding_release_and_slot_reuse() {

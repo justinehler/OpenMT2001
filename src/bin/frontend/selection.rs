@@ -506,6 +506,19 @@ mod tests {
         let split = 8 * assets.marker.vertices.len();
         assert_eq!(first.vertices.len(), split * 2);
         assert_eq!(second.vertices.len(), split * 2);
+        let bounds = openmt2001::picking::category_bounds(None).unwrap();
+        // One bracket per box corner: four upper, four lower. At phase 15
+        // the original pulse has unit expansion, so each anchor is exact.
+        for (corner, vertices) in second.vertices[..split]
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .enumerate()
+        {
+            assert_eq!(&vertices[0][..3], &bounds[corner]);
+        }
+        assert_eq!(bounds.iter().filter(|point| point[1] == 0.).count(), 4);
+        assert_eq!(bounds.iter().filter(|point| point[1] > 0.).count(), 4);
         assert_ne!(&first.vertices[..split], &second.vertices[..split]);
         for (a, b) in first.vertices[..split]
             .iter()

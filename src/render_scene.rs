@@ -860,9 +860,19 @@ fn assemble_with_style_internal(
             )?;
         }
         if let Some(building) = &building {
+            let ground = building.ground_mesh();
+            emit(
+                &ground.positions,
+                &ground.uvs,
+                None,
+                &ground.triangles,
+                selection.as_ref().map_or((0, 0), |s| (2, s.ground)),
+                [0.7; 3],
+            )?;
             let samples = positions
                 .iter()
                 .chain(&roof.positions)
+                .chain(&ground.positions)
                 .flat_map(|p| {
                     building
                         .local_position(*p)

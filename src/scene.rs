@@ -116,6 +116,19 @@ pub fn baked_normal([x, y, mut z]: [f32; 3], mirror: bool, angle: f32) -> [f32; 
 }
 
 impl SceneBuilding {
+    /// 00488230 supplies the model's transposed lot dimensions to 00485900.
+    /// Landscapes and fixed city structures use the zero-size ground path.
+    pub fn ground_mesh(&self) -> crate::roof::RoofMesh {
+        let mut size = self.canonical_size;
+        if self.selected.transposed {
+            size.swap(0, 1);
+        }
+        if self.spec.kind >= 2 {
+            size = [0, 0];
+        }
+        crate::roof::ground_mesh(size)
+    }
+
     /// Count the original template choices as soon as a footprint is selected,
     /// before the asynchronous quote or preview is returned to the frontend.
     pub fn model_variant_count(spec: &BuildingSpec, file: &BuildFile<'_>) -> Result<usize, String> {

@@ -937,6 +937,8 @@ struct SnapshotCache {
     road_textures: openmt2001::road_textures::Loader,
     /// Exact renderer inputs, compared directly; simulation remains authoritative.
     buildings: Vec<[u8; 0x394]>,
+    /// Linked business+6c values consumed by the category detail renderer.
+    appearance_business_states: std::collections::BTreeMap<usize, u32>,
     hour: u32,
     city: Option<Scene>,
     detail_visibility: DetailVisibility,
