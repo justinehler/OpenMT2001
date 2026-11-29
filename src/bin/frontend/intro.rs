@@ -593,13 +593,17 @@ fn page_height(height: f32, up: bool) -> f32 {
     (height + if up { -10. } else { 10. }).clamp(20., height.max(400.))
 }
 
-pub(crate) fn internal_pointer(position: [f64; 2], size: [u32; 2]) -> Option<[i32; 2]> {
-    let [x, y, width, _] = crate::present::frame_rect(size).map(f64::from);
-    let scale = width / 1280.;
-    if scale <= 0. {
+pub(crate) fn internal_pointer(
+    position: [f64; 2],
+    size: [u32; 2],
+    layout: crate::render_settings::FrameLayout,
+) -> Option<[i32; 2]> {
+    let [x, y, width, height] = crate::present::frame_rect(size, layout).map(f64::from);
+    let scale = [width / 1280., height / 960.];
+    if scale[0] <= 0. || scale[1] <= 0. {
         return None;
     }
-    let point = [(position[0] - x) / scale, (position[1] - y) / scale];
+    let point = [(position[0] - x) / scale[0], (position[1] - y) / scale[1]];
     if point[0] >= 0. && point[0] < 1280. && point[1] >= 0. && point[1] < 960. {
         Some(point.map(|v| v.round() as i32))
     } else {
@@ -831,6 +835,7 @@ impl DetailVisibility {
         let frustum = crate::selection::CategoryFrustum::with_distance_scale(
             camera,
             scene.draw_distance_scale(),
+            scene.world_size,
         )?;
         let mut visibility = std::collections::BTreeMap::new();
         let mut changed = Vec::new();
@@ -1495,6 +1500,8 @@ pub struct Intro {
     /// The presented frame; Alt+F5 reads it back (0x458af0).
     frame_target: FrameTarget,
     render_scale: crate::render_settings::RenderScale,
+    frame_layout: crate::render_settings::FrameLayout,
+    world_size: [f32; 2],
     started: Instant,
     last_sample: Option<usize>,
     ended: bool,
@@ -1862,6 +1869,11 @@ impl Intro {
         texture_override_directory: Option<std::path::PathBuf>,
         settings: &crate::render_settings::RenderSettings,
     ) -> Result<Self, String> {
+        let window = presenter.window.inner_size();
+        assets.scene.world_size = crate::frame_target::world_logical_size(
+            [window.width, window.height],
+            settings.frame_layout,
+        );
         let sidewalk_camera = assets.flyby.sample(0.)?;
         if settings.draw_distance_scale != 1. {
             assets
@@ -1908,6 +1920,7 @@ impl Intro {
             presenter,
             &renderer,
             settings.render_scale,
+            settings.frame_layout,
             [window.width, window.height],
         );
         Ok(Self {
@@ -1926,6 +1939,11 @@ impl Intro {
             strategic_scene: crate::strategic_scene::View::default(),
             frame_target,
             render_scale: settings.render_scale,
+            frame_layout: settings.frame_layout,
+            world_size: crate::frame_target::world_logical_size(
+                [window.width, window.height],
+                settings.frame_layout,
+            ),
             started: Instant::now(),
             last_sample: None,
             ended: false,
@@ -1963,8 +1981,14 @@ impl Intro {
         })
     }
     pub fn resize(&mut self, presenter: &Presenter, window: [u32; 2]) {
-        self.frame_target
-            .resize(presenter, &self.renderer, self.render_scale, window);
+        self.frame_target.resize(
+            presenter,
+            &self.renderer,
+            self.render_scale,
+            self.frame_layout,
+            window,
+        );
+        self.world_size = crate::frame_target::world_logical_size(window, self.frame_layout);
     }
 
     pub fn open_menu(&mut self) {

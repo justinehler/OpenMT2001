@@ -116,7 +116,13 @@ fn original_matches_hand_built_single_sample_target() {
             blit: Blit::new(&renderer.device, format),
             format,
         };
-        let frame = FrameTarget::for_scale(&presenter, &renderer, RenderScale::Fixed, [1920, 1080]);
+        let frame = FrameTarget::for_scale(
+            &presenter,
+            &renderer,
+            RenderScale::Fixed,
+            crate::render_settings::FrameLayout::Pillarbox,
+            [1920, 1080],
+        );
         let original = FrameTarget::original(&presenter, &renderer);
         assert_eq!(frame.physical_size(), [1280, 960]);
         assert_eq!(renderer.sample_count(), 1);
@@ -222,31 +228,69 @@ fn physical_size_is_independent_of_logical_size() {
 #[test]
 fn render_scale_dimensions_and_limits() {
     assert_eq!(
-        physical_size(RenderScale::Fixed, [1920, 1080], 8192),
+        physical_size(
+            RenderScale::Fixed,
+            crate::render_settings::FrameLayout::Pillarbox,
+            [1920, 1080],
+            8192
+        ),
         LOGICAL_SIZE
     );
     assert_eq!(
-        physical_size(RenderScale::Factor(2.), [1920, 1080], 8192),
+        physical_size(
+            RenderScale::Factor(2.),
+            crate::render_settings::FrameLayout::Pillarbox,
+            [1920, 1080],
+            8192
+        ),
         [2560, 1920]
     );
     assert_eq!(
-        physical_size(RenderScale::Factor(0.5), [1920, 1080], 8192),
+        physical_size(
+            RenderScale::Factor(0.5),
+            crate::render_settings::FrameLayout::Pillarbox,
+            [1920, 1080],
+            8192
+        ),
         [640, 480]
     );
     assert_eq!(
-        physical_size(RenderScale::Factor(1.234), [1, 1], 8192),
+        physical_size(
+            RenderScale::Factor(1.234),
+            crate::render_settings::FrameLayout::Pillarbox,
+            [1, 1],
+            8192
+        ),
         [1580, 1185]
     );
     assert_eq!(
-        physical_size(RenderScale::Native, [1920, 1080], 8192),
+        physical_size(
+            RenderScale::Native,
+            crate::render_settings::FrameLayout::Pillarbox,
+            [1920, 1080],
+            8192
+        ),
         [1440, 1080]
     );
     assert_eq!(
-        physical_size(RenderScale::Native, [3840, 2160], 2048),
+        physical_size(
+            RenderScale::Native,
+            crate::render_settings::FrameLayout::Pillarbox,
+            [3840, 2160],
+            2048
+        ),
         [2048, 1536]
     );
     for window in [[0, 0], [0, 1080], [1920, 0], [1, 1]] {
-        assert_eq!(physical_size(RenderScale::Native, window, 8192), [1, 1]);
+        assert_eq!(
+            physical_size(
+                RenderScale::Native,
+                crate::render_settings::FrameLayout::Pillarbox,
+                window,
+                8192
+            ),
+            [1, 1]
+        );
     }
 }
 
@@ -262,7 +306,13 @@ fn fixed_capture_is_original_and_only_native_rebuilds_on_resize() {
         .prepare(&[], glam::Mat4::IDENTITY.to_cols_array(), None)
         .unwrap();
     let original = FrameTarget::original(&presenter, &renderer);
-    let mut fixed = FrameTarget::for_scale(&presenter, &renderer, RenderScale::Fixed, [1920, 1080]);
+    let mut fixed = FrameTarget::for_scale(
+        &presenter,
+        &renderer,
+        RenderScale::Fixed,
+        crate::render_settings::FrameLayout::Pillarbox,
+        [1920, 1080],
+    );
     renderer.draw_prepared(&original.color_view, &original.depth_view, &empty);
     renderer.draw_prepared(&fixed.color_view, &fixed.depth_view, &empty);
     assert_eq!(
@@ -271,16 +321,40 @@ fn fixed_capture_is_original_and_only_native_rebuilds_on_resize() {
     );
     let texture = fixed.color.clone();
     for scale in [RenderScale::Fixed, RenderScale::Factor(2.)] {
-        fixed.resize(&presenter, &renderer, scale, [800, 600]);
+        fixed.resize(
+            &presenter,
+            &renderer,
+            scale,
+            crate::render_settings::FrameLayout::Pillarbox,
+            [800, 600],
+        );
         assert_eq!(fixed.color, texture);
     }
-    fixed.resize(&presenter, &renderer, RenderScale::Native, [1920, 1080]);
+    fixed.resize(
+        &presenter,
+        &renderer,
+        RenderScale::Native,
+        crate::render_settings::FrameLayout::Pillarbox,
+        [1920, 1080],
+    );
     assert_eq!(fixed.physical_size(), [1440, 1080]);
     assert_ne!(fixed.color, texture);
     let texture = fixed.color.clone();
-    fixed.resize(&presenter, &renderer, RenderScale::Native, [1920, 1080]);
+    fixed.resize(
+        &presenter,
+        &renderer,
+        RenderScale::Native,
+        crate::render_settings::FrameLayout::Pillarbox,
+        [1920, 1080],
+    );
     assert_eq!(fixed.color, texture);
-    fixed.resize(&presenter, &renderer, RenderScale::Native, [0, 0]);
+    fixed.resize(
+        &presenter,
+        &renderer,
+        RenderScale::Native,
+        crate::render_settings::FrameLayout::Pillarbox,
+        [0, 0],
+    );
     assert_eq!(fixed.physical_size(), [1, 1]);
 }
 
@@ -338,7 +412,13 @@ fn double_scale_preserves_scene_and_star_size() {
             blit: Blit::new(&renderer.device, COLOR_FORMAT),
             format: COLOR_FORMAT,
         };
-        let frame = FrameTarget::for_scale(&presenter, renderer, scale, LOGICAL_SIZE);
+        let frame = FrameTarget::for_scale(
+            &presenter,
+            renderer,
+            scale,
+            crate::render_settings::FrameLayout::Pillarbox,
+            LOGICAL_SIZE,
+        );
         let prepared = renderer.prepare(&draws, identity, None).unwrap();
         renderer.draw_prepared(&frame.color_view, &frame.depth_view, &prepared);
         (frame.physical_size(), readback(renderer, &frame.color))
@@ -527,7 +607,13 @@ fn msaa_resolves_diagonal_edges_and_retains_world_and_ui_layers() {
         let old_color = frame.color.clone();
         let old_depth = frame._depth.clone();
         let old_msaa = frame.multisampled_color.clone();
-        frame.resize(&presenter, &renderer, RenderScale::Native, [80, 60]);
+        frame.resize(
+            &presenter,
+            &renderer,
+            RenderScale::Native,
+            crate::render_settings::FrameLayout::Pillarbox,
+            [80, 60],
+        );
         assert_eq!(frame.physical_size(), [80, 60]);
         assert_ne!(frame.color, old_color);
         assert_ne!(frame._depth, old_depth);
@@ -543,4 +629,51 @@ fn msaa_resolves_diagonal_edges_and_retains_world_and_ui_layers() {
         frame.resolve(&renderer);
         assert_eq!(readback(&renderer, &frame.color).len(), 80 * 60 * 4);
     }
+}
+
+#[test]
+fn frame_layout_world_size_preserves_four_by_three_and_widens_horizontally() {
+    use crate::render_settings::FrameLayout::{Pillarbox, Stretch};
+    for layout in [Stretch, Pillarbox] {
+        for window in [[640, 480], [1024, 768], [1280, 960], [4000, 3000]] {
+            assert_eq!(
+                world_logical_size(window, layout).map(f32::to_bits),
+                [1280f32.to_bits(), 960f32.to_bits()]
+            );
+        }
+    }
+    let original =
+        openmt2001::camera::projection(53., 1., 3000., 1280, 960, [0., 1., 0., 1.]).unwrap();
+    for (window, factor) in [
+        ([1920, 1080], 0.75),
+        ([3440, 1440], 1280. / (960. * 3440. / 1440.)),
+    ] {
+        let size = world_logical_size(window, Stretch);
+        assert!((size[0] / size[1] - window[0] as f32 / window[1] as f32).abs() < 0.000001);
+        let matrix =
+            openmt2001::camera::projection_for_size(53., 1., 3000., size, [0., 1., 0., 1.])
+                .unwrap();
+        assert_eq!(matrix[5].to_bits(), original[5].to_bits());
+        assert!((matrix[0] - original[0] * factor).abs() < 0.000001);
+        assert_eq!(world_logical_size(window, Pillarbox), [1280., 960.]);
+    }
+    for layout in [Stretch, Pillarbox] {
+        let matrix = openmt2001::camera::projection_for_size(
+            53.,
+            1.,
+            3000.,
+            world_logical_size([1024, 768], layout),
+            [0., 1., 0., 1.],
+        )
+        .unwrap();
+        assert_eq!(matrix.map(f32::to_bits), original.map(f32::to_bits));
+    }
+    assert_eq!(
+        physical_size(RenderScale::Native, Stretch, [1920, 1080], 8192),
+        [1920, 1080]
+    );
+    assert_eq!(
+        physical_size(RenderScale::Native, Pillarbox, [1920, 1080], 8192),
+        [1440, 1080]
+    );
 }

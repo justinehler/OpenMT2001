@@ -234,7 +234,7 @@ pub struct Layer {
     previous_visible: Vec<bool>,
     previous_time: Option<(u32, u32)>,
     previous_camera: Option<CameraSample>,
-    previous_size: Option<[u32; 2]>,
+    previous_size: Option<[f32; 2]>,
     previous_distance_scale: Option<f32>,
     previous_palette: Option<[u32; 9]>,
     pub submissions: Vec<i32>,
@@ -315,9 +315,7 @@ impl Layer {
     ) -> Result<Vec<usize>, String> {
         let r = &self.resources;
         let distance_scale = scene.draw_distance_scale();
-        let size = scene
-            .viewport_size()
-            .ok_or("tree layer needs animated scene viewport")?;
+        let size = scene.world_size;
         let time = scene
             .daylight_time()
             .ok_or("tree layer needs original scene daylight")?;
@@ -350,17 +348,11 @@ impl Layer {
             gpu_view[14],
         ];
         let [near, far] = camera::city_clip_scaled(sample.eye[1], distance_scale)?;
-        let projection = camera::projection(
-            sample.vertical_fov,
-            near,
-            far,
-            size[0] as i32,
-            size[1] as i32,
-            [0., 1., 0., 1.],
-        )?;
+        let projection =
+            camera::projection_for_size(sample.vertical_fov, near, far, size, [0., 1., 0., 1.])?;
         let query = QueryProjection::new(
-            size[0] as f32,
-            size[1] as f32,
+            size[0],
+            size[1],
             sample.vertical_fov,
             near,
             far,

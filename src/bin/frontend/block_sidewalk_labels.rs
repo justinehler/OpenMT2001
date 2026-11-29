@@ -348,6 +348,7 @@ impl Assets {
         let frustum = crate::selection::CategoryFrustum::with_distance_scale(
             camera,
             scene.draw_distance_scale(),
+            scene.world_size,
         )?;
         let alpha = self
             .centers

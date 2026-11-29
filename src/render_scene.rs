@@ -123,6 +123,8 @@ pub struct Request<'a> {
 pub struct Scene {
     pub draws: Vec<OwnedDraw>,
     pub camera: [f32; 16],
+    /// Logical viewport used by world projection and culling; independent of UI and attachments.
+    pub world_size: [f32; 2],
     pub fog: Option<crate::render::EyeFog>,
     pub building_count: usize,
     /// Fixed utility/marina profiles, independent of the script building pool.
@@ -2041,6 +2043,7 @@ fn assemble_with_style_internal(
         street_furniture,
         street_furniture_era,
         street_furniture_detail: 2,
+        world_size: [width as f32, height_pixels as f32],
         halos: None,
         station_details,
         road_pages,
@@ -2825,12 +2828,11 @@ impl Scene {
             .ok_or("scene was not prepared for animation")?;
         let [near, far] =
             crate::camera::city_clip_scaled(sample.eye[1], state.draw_distance_scale)?;
-        let projection = crate::camera::projection(
+        let projection = crate::camera::projection_for_size(
             sample.vertical_fov,
             near,
             far,
-            state.width as i32,
-            state.height as i32,
+            self.world_size,
             [0., 1., 0., 1.],
         )?;
         let view = crate::camera::view_with_up(sample.eye, sample.target, sample.up);
@@ -2906,6 +2908,7 @@ impl Scene {
         }
         if let Some(layer) = &mut self.halos {
             layer.camera = sample;
+            layer.viewport = self.world_size;
             changed.extend(layer.fill(&mut self.draws)?);
         }
         Ok(changed)

@@ -183,6 +183,7 @@ impl Layer {
         detail: u32,
     ) -> Result<Range<usize>, String> {
         let draw_distance_scale = scene.draw_distance_scale();
+        let world_size = scene.world_size;
         let time = scene
             .daylight_time()
             .ok_or("moving layer needs original scene daylight")?;
@@ -191,7 +192,14 @@ impl Layer {
             .draws
             .get_mut(self.range.clone())
             .ok_or("road layer is not attached")?;
-        self.fill(draws, sample, detail, draw_distance_scale, &light)?;
+        self.fill(
+            draws,
+            sample,
+            detail,
+            draw_distance_scale,
+            &light,
+            world_size,
+        )?;
         Ok(self.range.clone())
     }
 
@@ -202,6 +210,7 @@ impl Layer {
         detail: u32,
         draw_distance_scale: f32,
         light: &openmt2001::lighting::SceneLight,
+        world_size: [f32; 2],
     ) -> Result<(), String> {
         let palette = openmt2001::lighting::Palette::new(
             light.diffuse,
@@ -221,8 +230,8 @@ impl Layer {
             return Ok(());
         }
         let projection = QueryProjection::new(
-            crate::frame_target::LOGICAL_SIZE[0] as f32,
-            crate::frame_target::LOGICAL_SIZE[1] as f32,
+            world_size[0],
+            world_size[1],
             sample.vertical_fov,
             near,
             policy.far_distance,
@@ -381,7 +390,9 @@ mod tests {
             up: [0., 1., 0.],
             vertical_fov: 45.,
         };
-        layer.fill(&mut draws, sample, 50, 1., &light).unwrap();
+        layer
+            .fill(&mut draws, sample, 50, 1., &light, [1280., 960.])
+            .unwrap();
         assert_eq!(draws[0].vertices.len(), 3);
         assert_eq!(draws[0].vertices[0][3..6], [159. / 255.; 3]);
         assert_eq!(draws[0].vertices[0][6..], [0.25, 0.75]);
@@ -397,7 +408,9 @@ mod tests {
             target: [210., 2., 30.],
             ..sample
         };
-        layer.fill(&mut draws, away, 50, 1., &light).unwrap();
+        layer
+            .fill(&mut draws, away, 50, 1., &light, [1280., 960.])
+            .unwrap();
         assert_eq!(draws[0].vertices.len(), 3);
         assert_eq!(draws[0].vertices[0][3..6], [159. / 255.; 3]);
         assert_eq!(draws[0].specular.as_ref().unwrap(), &vec![[0.; 3]; 3]);

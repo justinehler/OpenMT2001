@@ -24,14 +24,15 @@ impl Policy {
     fn projection(
         &self,
         sample: openmt2001::flyby::CameraSample,
+        world_size: [f32; 2],
     ) -> Result<Option<QueryProjection>, String> {
         let [near, _] = camera::city_clip(sample.eye[1])?;
         if near >= self.distances.far_distance {
             return Ok(None);
         }
         QueryProjection::new(
-            crate::frame_target::LOGICAL_SIZE[0] as f32,
-            crate::frame_target::LOGICAL_SIZE[1] as f32,
+            world_size[0],
+            world_size[1],
             sample.vertical_fov,
             near,
             self.distances.far_distance,
@@ -277,6 +278,7 @@ impl Layer {
             0,
             light.scale,
         );
+        let world_size = scene.world_size;
         let draws = scene
             .draws
             .get_mut(self.range.clone())
@@ -287,7 +289,7 @@ impl Layer {
         }
         let policy = Policy::new();
         let view = camera::scene_view_with_up(sample.eye, sample.target, sample.up);
-        let Some(projection) = policy.projection(sample)? else {
+        let Some(projection) = policy.projection(sample, world_size)? else {
             return Ok(self.range.clone());
         };
         let color = |value: u32| [16, 8, 0].map(|shift| ((value >> shift) & 255) as f32 / 255.);
@@ -451,7 +453,7 @@ mod tests {
         let sample = sample();
         let policy = Policy::new();
         let view = camera::scene_view_with_up(sample.eye, sample.target, sample.up);
-        let projection = policy.projection(sample).unwrap().unwrap();
+        let projection = policy.projection(sample, [1280., 960.]).unwrap().unwrap();
         for flags in [0x1001, 0x1009] {
             let model = model(flags);
             // Geometry is visible at matrix Z=1000, but the descriptor's
@@ -496,7 +498,7 @@ mod tests {
             [999_999.; 2]
         );
         let view = camera::scene_view_with_up(sample.eye, sample.target, sample.up);
-        let projection = policy.projection(sample).unwrap().unwrap();
+        let projection = policy.projection(sample, [1280., 960.]).unwrap().unwrap();
         for detail in [0, 100] {
             let resident = crate::people_scene::Policy::from_detail(detail, 1.)
                 .unwrap()
@@ -535,7 +537,7 @@ mod tests {
         let policy = Policy::new();
         let model = model(0x1001);
         let view = camera::scene_view_with_up(sample.eye, sample.target, sample.up);
-        let projection = policy.projection(sample).unwrap().unwrap();
+        let projection = policy.projection(sample, [1280., 960.]).unwrap().unwrap();
         for position in [
             [0., 6000., -1000.],
             [0., 6000., 100.],
@@ -577,7 +579,7 @@ mod tests {
         let policy = Policy::new();
         let model = model(0x1001);
         let view = camera::scene_view_with_up(sample.eye, sample.target, sample.up);
-        let projection = policy.projection(sample).unwrap().unwrap();
+        let projection = policy.projection(sample, [1280., 960.]).unwrap().unwrap();
         let shifted = |reference| {
             let mut auxiliary = descriptor(reference, [0., 6000., -10.]);
             for corner in 0..9 {

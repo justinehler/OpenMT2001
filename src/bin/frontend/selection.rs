@@ -39,19 +39,20 @@ pub struct CategoryFrustum {
 impl CategoryFrustum {
     #[cfg(test)]
     pub fn new(camera: openmt2001::flyby::CameraSample) -> Result<Self, String> {
-        Self::with_distance_scale(camera, 1.)
+        Self::with_distance_scale(camera, 1., [1280., 960.])
     }
 
     pub fn with_distance_scale(
         camera: openmt2001::flyby::CameraSample,
         scale: f32,
+        world_size: [f32; 2],
     ) -> Result<Self, String> {
         let [near, far] = openmt2001::camera::city_clip_scaled(camera.eye[1], scale)?;
         Ok(Self {
             view: openmt2001::camera::scene_view_with_up(camera.eye, camera.target, camera.up),
             projection: openmt2001::picking::QueryProjection::new(
-                crate::frame_target::LOGICAL_SIZE[0] as f32,
-                crate::frame_target::LOGICAL_SIZE[1] as f32,
+                world_size[0],
+                world_size[1],
                 camera.vertical_fov,
                 near,
                 far,
@@ -359,8 +360,12 @@ impl Assets {
         previous: Option<Hit>,
     ) -> Option<Hit> {
         use openmt2001::{camera as cpu, picking};
-        let frustum =
-            CategoryFrustum::with_distance_scale(camera, scene.draw_distance_scale()).ok()?;
+        let frustum = CategoryFrustum::with_distance_scale(
+            camera,
+            scene.draw_distance_scale(),
+            scene.world_size,
+        )
+        .ok()?;
         let view = frustum.view;
         let projection = &frustum.projection;
         let mut categories = Vec::new();
@@ -406,6 +411,11 @@ impl Assets {
         }
         let previous =
             previous.and_then(|hit| category_indices.iter().position(|i| *i == hit.category));
+        // Pointer remains in the fixed 1280x960 UI until this world boundary.
+        let point = [
+            (point[0] as f32 * (scene.world_size[0] / 1280.)).round() as i32,
+            (point[1] as f32 * (scene.world_size[1] / 960.)).round() as i32,
+        ];
         let hit = picking::hover(projection, &categories, previous, point).ok()??;
         Some(Hit {
             category: category_indices[hit.category],
@@ -419,6 +429,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn frame_layout_wide_projection_picks_the_right_edge() {
+        use crate::render_settings::FrameLayout::Stretch;
+        use glam::{Mat4, Vec3, Vec4};
+        use openmt2001::camera;
+        let sample = openmt2001::flyby::CameraSample {
+            eye: [0., 100., 0.],
+            target: [0., 100., -1.],
+            up: [0., 1., 0.],
+            vertical_fov: 53.,
+        };
+        let size = crate::frame_target::world_logical_size([1920, 1080], Stretch);
+        let [near, far] = camera::city_clip(sample.eye[1]).unwrap();
+        let projection =
+            camera::projection_for_size(sample.vertical_fov, near, far, size, [0., 1., 0., 1.])
+                .unwrap();
+        let matrix = Mat4::from_cols_array(&projection)
+            * Mat4::from_cols_array(&camera::view_with_up(sample.eye, sample.target, sample.up));
+        // At 94% NDC X this category lies outside the old 4:3 frustum.
+        let x = 0.94 * 800. / projection[0];
+        let center = [x, -800.];
+        let frustum = CategoryFrustum::with_distance_scale(sample, 1., size).unwrap();
+        let (bounds, visible) = frustum.category(0, center, Some(200.)).unwrap();
+        assert!(visible);
+        let clip = matrix * Vec3::new(x, 100., -800.).extend(1.);
+        let ui = [(clip.x / clip.w + 1.) * 640., (1. - clip.y / clip.w) * 480.];
+        let point = [
+            (ui[0] * (size[0] / 1280.)).round() as i32,
+            ui[1].round() as i32,
+        ];
+        let categories = [openmt2001::picking::QueryCategory {
+            bounds,
+            visible,
+            buildings: vec![],
+        }];
+        let hit = openmt2001::picking::hover(&frustum.projection, &categories, None, point)
+            .unwrap()
+            .unwrap();
+        assert_eq!(hit.category, 0);
+        // Unproject the same edge and depth back to the original world point.
+        let restored =
+            matrix.inverse() * Vec4::new(clip.x / clip.w, clip.y / clip.w, clip.z / clip.w, 1.);
+        assert!((restored.x / restored.w - x).abs() < 0.1);
+        assert!((restored.z / restored.w + 800.).abs() < 0.1);
+    }
+
+    #[test]
     fn draw_distance_scale_extends_category_culling() {
         let sample = openmt2001::flyby::CameraSample {
             eye: [0., 10., 0.],
@@ -427,7 +483,8 @@ mod tests {
             vertical_fov: 53.,
         };
         for (scale, far) in [(1., 3000.), (2., 6000.)] {
-            let frustum = CategoryFrustum::with_distance_scale(sample, scale).unwrap();
+            let frustum =
+                CategoryFrustum::with_distance_scale(sample, scale, [1280., 960.]).unwrap();
             assert!(frustum.visible(0, [0., -2000.], Some(20.)).unwrap());
             assert!(!frustum.visible(0, [0., -6500.], Some(20.)).unwrap());
             assert_eq!(

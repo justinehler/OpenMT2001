@@ -2210,7 +2210,12 @@ pub fn verify_live_context(
         };
         #[cfg(feature = "capture")]
         let capture_kind = format!("type{kind}");
-        let mapped = crate::intro::internal_pointer(screen, window).unwrap();
+        let mapped = crate::intro::internal_pointer(
+            screen,
+            window,
+            crate::render_settings::FrameLayout::Pillarbox,
+        )
+        .unwrap();
         assert_eq!(mapped, point, "visible native type row maps to its hitbox");
         assert!(click(&mut state, mapped));
         assert_eq!(state.kind, kind);
@@ -2421,7 +2426,12 @@ pub fn verify_live_context(
         } else {
             [265., 414.]
         };
-        let accept = crate::intro::internal_pointer(accept_screen, window).unwrap();
+        let accept = crate::intro::internal_pointer(
+            accept_screen,
+            window,
+            crate::render_settings::FrameLayout::Pillarbox,
+        )
+        .unwrap();
         assert_eq!(accept, [140, 552]);
         assert!(
             click(&mut state, accept),
@@ -2524,7 +2534,12 @@ pub fn verify_live_context(
     // The retained completed-stage circle remains clickable under both
     // window transforms while the base-plate drag stage is open.
     for (size, screen) in [([960, 720], [25.5, 99.]), ([1280, 720], [185.5, 99.])] {
-        let pointer = crate::intro::internal_pointer(screen, size).unwrap();
+        let pointer = crate::intro::internal_pointer(
+            screen,
+            size,
+            crate::render_settings::FrameLayout::Pillarbox,
+        )
+        .unwrap();
         state.pointer(Some(pointer));
         assert!(!state.mouse(true));
         assert!(state.mouse(false));
@@ -2535,7 +2550,14 @@ pub fn verify_live_context(
     assert!(click(&mut state, [350, 158]));
     assert_eq!(state.step, 1);
     state.step = 2;
-    assert!(crate::intro::internal_pointer([50., 99.], [1280, 720]).is_none());
+    assert!(
+        crate::intro::internal_pointer(
+            [50., 99.],
+            [1280, 720],
+            crate::render_settings::FrameLayout::Pillarbox
+        )
+        .is_none()
+    );
     let row = state
         .context
         .catalog

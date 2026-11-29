@@ -87,7 +87,7 @@ pub(crate) struct Layer {
     road_draw: Option<usize>,
     pools: Option<crate::light_pools::Layer>,
     pub camera: crate::flyby::CameraSample,
-    pub viewport: [u32; 2],
+    pub viewport: [f32; 2],
     signals: Option<SignalGlows>,
 }
 
@@ -182,7 +182,7 @@ impl Layer {
             road_draw,
             pools,
             camera,
-            viewport,
+            viewport: viewport.map(|v| v as f32),
             signals,
         })
     }
@@ -222,12 +222,11 @@ impl Layer {
     }
 
     fn projection(&self, near: f32, far: f32) -> Result<[f32; 16], String> {
-        crate::camera::projection(
+        crate::camera::projection_for_size(
             self.camera.vertical_fov,
             near,
             far,
-            self.viewport[0] as i32,
-            self.viewport[1] as i32,
+            self.viewport,
             [0., 1., 0., 1.],
         )
     }
@@ -468,7 +467,7 @@ mod tests {
                 up: [0., 1., 0.],
                 vertical_fov: 53.,
             },
-            viewport: [640, 480],
+            viewport: [640., 480.],
         };
         layer.fill(&mut draws).unwrap();
         assert_eq!(draws[0].vertices.len(), 6);

@@ -17,6 +17,7 @@ fn road_scene_with(width: u32, count: u8, road_pages: Vec<Vec<usize>>) -> Scene 
         )
     };
     Scene {
+        world_size: [1280., 960.],
         draws: (0..count)
             .map(|i| page(if i == 0 { 9 } else { i }))
             .collect(),

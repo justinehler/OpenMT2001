@@ -219,8 +219,15 @@ pub struct View {
     cue_latch: Option<usize>,
     key: Option<(openmt2001::auction_panel::Auction, Option<usize>, bool)>,
     pub prepared: Option<PreparedScene>,
+    world_size: Option<[f32; 2]>,
 }
 impl View {
+    pub fn set_world_size(&mut self, size: [f32; 2]) {
+        if self.world_size != Some(size) {
+            self.world_size = Some(size);
+            self.key = None;
+        }
+    }
     fn hover(
         assets: &Assets,
         pointer: Option<[f32; 2]>,
@@ -332,6 +339,7 @@ impl View {
                         a.info.as_ref(),
                         &a.participants,
                         toggle_indicator(a.hidden_bid_toggle_enabled, a.bid_voice_gate),
+                        self.world_size.unwrap_or([1280., 960.]),
                     )
                 })
                 .transpose()?;
@@ -586,19 +594,23 @@ impl Assets {
             None,
             &[],
             toggle_indicator(true, false),
+            [1280., 960.],
         )
     }
     fn participant_surfaces(
         &self,
         surfaces: &mut Vec<Surface>,
         participants: &[crate::auction_labels::Participant],
+        world_size: [f32; 2],
     ) -> Result<(), String> {
         if participants.is_empty() {
             return Ok(());
         }
         let characters = participants.iter().map(|p| p.character).collect::<Vec<_>>();
         let poses = crate::auction_scene::initial_layout(&characters)?;
-        let camera = glam::Mat4::from_cols_array(&crate::auction_scene::Assets::camera_matrix()?);
+        let camera = glam::Mat4::from_cols_array(
+            &crate::auction_scene::Assets::camera_matrix_for_size(world_size)?,
+        );
         let rect = |[x, y, w, h]: [f32; 4]| [x, y, x + w, y + h];
         for (participant, pose) in participants.iter().zip(&poses[7..]) {
             // 414c40 projects the participant anchor one world unit below
@@ -709,10 +721,11 @@ impl Assets {
         info: Option<&Info>,
         participants: &[crate::auction_labels::Participant],
         toggle: Option<usize>,
+        world_size: [f32; 2],
     ) -> Result<PreparedScene, String> {
         let mut surfaces = self.bid.base.clone();
         surfaces.push(self.bid.fill.clone());
-        self.participant_surfaces(&mut surfaces, participants)?;
+        self.participant_surfaces(&mut surfaces, participants, world_size)?;
         if let Some(info) = info {
             let bounds = |name| {
                 self.top
@@ -1243,6 +1256,7 @@ mod bid_facing_tests {
                     Some(&info),
                     &[],
                     toggle_indicator(true, false),
+                    [1280., 960.],
                 )
                 .unwrap();
             let mut checker = Surface::solid();

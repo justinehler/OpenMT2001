@@ -1,6 +1,7 @@
 //! Opt-in, engine-owned settings. Loading never writes the player's engine.ini.
 //!
 //! Values use lowercase names: `preset = original|enhanced|custom`,
+//! `frame_layout = stretch|pillarbox` (Original and Enhanced default to stretch),
 //! `render_scale = fixed|native|0.5..=2.0`, `msaa = 1|2|4|8`,
 //! `post_aa = off|fxaa`, `anisotropy = 1|2|4|8|16`,
 //! `present_filter = linear|nearest|sharp-bilinear`, `ui_filter = original|mmpx2x`,
@@ -25,6 +26,7 @@ macro_rules! named_values {
     };
 }
 named_values!(Preset { Original => "original", Enhanced => "enhanced", Custom => "custom" });
+named_values!(FrameLayout { Stretch => "stretch", Pillarbox => "pillarbox" });
 named_values!(PostAa { Off => "off", Fxaa => "fxaa" });
 named_values!(PresentFilter { Linear => "linear", Nearest => "nearest", SharpBilinear => "sharp-bilinear" });
 named_values!(UiFilter { Original => "original", Mmpx2x => "mmpx2x" });
@@ -49,6 +51,7 @@ impl fmt::Display for RenderScale {
 pub struct RenderSettings {
     pub preset: Preset,
     pub render_scale: RenderScale,
+    pub frame_layout: FrameLayout,
     /// Consumed by the MSAA follow-up to #653.
     #[allow(dead_code)]
     pub msaa: u8,
@@ -75,6 +78,7 @@ impl RenderSettings {
         Self {
             preset: Preset::Original,
             render_scale: RenderScale::Fixed,
+            frame_layout: FrameLayout::Stretch,
             msaa: 1,
             post_aa: PostAa::Off,
             anisotropy: 1,
@@ -189,6 +193,7 @@ impl RenderSettings {
             };
         }
         match key {
+            "frame_layout" => assign!(frame_layout, FrameLayout::parse(value)),
             "render_scale" => assign!(
                 render_scale,
                 match value {
@@ -218,8 +223,9 @@ impl RenderSettings {
         self.preset = Preset::Custom;
         Ok(())
     }
-    fn values(&self) -> [(&'static str, String); 8] {
+    fn values(&self) -> [(&'static str, String); 9] {
         [
+            ("frame_layout", self.frame_layout.to_string()),
             ("render_scale", self.render_scale.to_string()),
             ("msaa", self.msaa.to_string()),
             ("post_aa", self.post_aa.to_string()),
@@ -252,6 +258,24 @@ fn finite_range(value: &str, min: f32, max: f32) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn frame_layout_defaults_presets_and_cli() {
+        assert_eq!(
+            RenderSettings::original().frame_layout,
+            FrameLayout::Stretch
+        );
+        assert_eq!(
+            RenderSettings::enhanced().frame_layout,
+            FrameLayout::Stretch
+        );
+        let mut settings = RenderSettings::parse("frame_layout=pillarbox");
+        assert_eq!(settings.frame_layout, FrameLayout::Pillarbox);
+        settings.apply_cli(Some("original"), &[]);
+        assert_eq!(settings.frame_layout, FrameLayout::Stretch);
+        settings.apply_cli(None, &["frame_layout=pillarbox".into()]);
+        assert_eq!(settings.frame_layout, FrameLayout::Pillarbox);
+        assert!(settings.startup_line().contains("frame_layout=pillarbox"));
+    }
     #[test]
     fn original_is_default_and_empty_or_missing_file() {
         assert_eq!(RenderSettings::default(), RenderSettings::original());
@@ -287,6 +311,7 @@ mod tests {
     #[test]
     fn every_key_round_trips() {
         for (key, values) in [
+            ("frame_layout", vec!["stretch", "pillarbox"]),
             ("render_scale", vec!["fixed", "native", "0.5", "1", "2"]),
             ("msaa", vec!["1", "2", "4", "8"]),
             ("post_aa", vec!["off", "fxaa"]),
@@ -331,6 +356,7 @@ mod tests {
     #[test]
     fn invalid_values_reset_only_the_field_and_warn_once() {
         for (key, value) in [
+            ("frame_layout", "bad"),
             ("render_scale", "NaN"),
             ("render_scale", "0.49"),
             ("render_scale", "2.01"),

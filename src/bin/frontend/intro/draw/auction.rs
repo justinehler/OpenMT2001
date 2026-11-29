@@ -27,6 +27,8 @@ impl Intro {
                     .map_err(|e| e.to_string())?;
                 return Ok(true);
             };
+            view.auction.reframe(&self.renderer, self.world_size)?;
+            view.auction_panel.set_world_size(self.world_size);
             view.auction
                 .update_spotlights(&self.renderer, &auction.spotlights)?;
             let scene = &view

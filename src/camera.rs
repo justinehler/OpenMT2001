@@ -329,8 +329,22 @@ pub fn projection(
     height: i32,
     clip: [f32; 4],
 ) -> Result<[f32; 16], String> {
-    if width <= 0
-        || height <= 0
+    projection_for_size(fov, near, far, [width as f32, height as f32], clip)
+}
+
+/// Floating logical viewport for Hor+ rendering without rounding the aspect.
+/// Integer callers retain their original projection inputs at ordinary sizes.
+pub fn projection_for_size(
+    fov: f32,
+    near: f32,
+    far: f32,
+    [width, height]: [f32; 2],
+    clip: [f32; 4],
+) -> Result<[f32; 16], String> {
+    if !width.is_finite()
+        || !height.is_finite()
+        || width <= 0.
+        || height <= 0.
         || !(near > 0. && far > near)
         || !(fov > 0. && fov < 180.)
         || !clip.iter().all(|v| v.is_finite())

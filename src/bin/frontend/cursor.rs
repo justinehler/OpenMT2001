@@ -1,7 +1,7 @@
 //! Original default, right-drag, pan, enabled-menu-hover and city-hover (states 4-7)
 //! images. The native host owns cursor presentation; no OS cursor API enters shared
 //! assets or simulation.
-use crate::render_settings::UiFilter;
+use crate::render_settings::{FrameLayout, UiFilter};
 use openmt2001::{
     archive::ArchiveIndex,
     texture::{TextureSet, loader_pixels},
@@ -66,19 +66,21 @@ impl Images {
 
 /// Size of the original's virtual UI space. With `HardwareCursor = false` the original
 /// hides the OS pointer (0x438fd0) and 0x4390a0 draws the cursor quad in this space.
-/// The host scales the image and hotspot uniformly with the presented 4:3 frame,
+/// The host scales the image and hotspot per axis with the presented 4:3 frame,
 /// using the same rectangle as drawing and pointer input.
 const UI_SPACE: [u32; 2] = [640, 480];
 
-/// Uniform scale of the software cursor in a window of `size` physical pixels.
+/// Per-axis scale of the software cursor in a window of `size` physical pixels.
 /// Hardware cursors (pending #66) stay at texel size.
-fn ui_scale(size: [u32; 2], hardware_cursor: bool) -> [f64; 2] {
+fn ui_scale(size: [u32; 2], hardware_cursor: bool, layout: FrameLayout) -> [f64; 2] {
     if hardware_cursor || size[0] == 0 || size[1] == 0 {
         return [1.0, 1.0];
     }
-    let [_, _, width, _] = crate::present::frame_rect(size);
-    let scale = f64::from(width) / f64::from(UI_SPACE[0]);
-    [scale; 2]
+    let [_, _, width, height] = crate::present::frame_rect(size, layout);
+    [
+        f64::from(width) / f64::from(UI_SPACE[0]),
+        f64::from(height) / f64::from(UI_SPACE[1]),
+    ]
 }
 
 impl Image {
@@ -192,8 +194,9 @@ impl Cursors {
         event_loop: &ActiveEventLoop,
         size: [u32; 2],
         hardware_cursor: bool,
+        layout: FrameLayout,
     ) -> Result<bool, String> {
-        let scale = ui_scale(size, hardware_cursor);
+        let scale = ui_scale(size, hardware_cursor, layout);
         if self.scale == Some(scale) {
             return Ok(false);
         }
@@ -223,7 +226,25 @@ impl Cursors {
 }
 #[cfg(test)]
 mod tests {
-    use super::{Image, UiFilter, ui_scale};
+    use super::{FrameLayout, Image, UiFilter, ui_scale};
+
+    #[test]
+    fn frame_layout_cursor_scales_per_axis() {
+        assert_eq!(
+            ui_scale([1920, 1080], false, FrameLayout::Stretch),
+            [3., 2.25]
+        );
+        assert_eq!(
+            ui_scale([1920, 1080], false, FrameLayout::Pillarbox),
+            [2.25, 2.25]
+        );
+        for window in [[640, 480], [1024, 768], [1280, 960]] {
+            assert_eq!(
+                ui_scale(window, false, FrameLayout::Stretch),
+                ui_scale(window, false, FrameLayout::Pillarbox)
+            );
+        }
+    }
 
     #[test]
     fn original_cursor_upload_bytes_are_unchanged() {
@@ -304,15 +325,33 @@ mod tests {
 
     #[test]
     fn software_cursor_scale_is_unchanged_at_four_by_three() {
-        assert_eq!(ui_scale([640, 480], false), [1.0, 1.0]);
-        assert_eq!(ui_scale([1024, 768], false), [1.6, 1.6]);
-        assert_eq!(ui_scale([1280, 960], false), [2.0, 2.0]);
+        assert_eq!(
+            ui_scale([640, 480], false, FrameLayout::Pillarbox),
+            [1.0, 1.0]
+        );
+        assert_eq!(
+            ui_scale([1024, 768], false, FrameLayout::Pillarbox),
+            [1.6, 1.6]
+        );
+        assert_eq!(
+            ui_scale([1280, 960], false, FrameLayout::Pillarbox),
+            [2.0, 2.0]
+        );
         // Hardware cursors stay at texel size until #66 decides their presentation.
-        assert_eq!(ui_scale([1024, 768], true), [1.0, 1.0]);
+        assert_eq!(
+            ui_scale([1024, 768], true, FrameLayout::Pillarbox),
+            [1.0, 1.0]
+        );
         // A minimised window keeps whatever cursors it has at texel size.
-        assert_eq!(ui_scale([0, 0], false), [1.0, 1.0]);
-        assert_eq!(ui_scale([0, 480], false), [1.0, 1.0]);
-        assert_eq!(ui_scale([640, 0], false), [1.0, 1.0]);
+        assert_eq!(ui_scale([0, 0], false, FrameLayout::Pillarbox), [1.0, 1.0]);
+        assert_eq!(
+            ui_scale([0, 480], false, FrameLayout::Pillarbox),
+            [1.0, 1.0]
+        );
+        assert_eq!(
+            ui_scale([640, 0], false, FrameLayout::Pillarbox),
+            [1.0, 1.0]
+        );
     }
 
     #[test]
@@ -323,10 +362,14 @@ mod tests {
             ([3440, 1440], 3.0),
             ([3840, 2160], 4.5),
         ] {
-            assert_eq!(ui_scale(window, false), [expected; 2], "{window:?}");
+            assert_eq!(
+                ui_scale(window, false, FrameLayout::Pillarbox),
+                [expected; 2],
+                "{window:?}"
+            );
         }
         // A fractional frame width must not introduce per-axis rounding differences.
-        let scale = ui_scale([1920, 1079], false);
+        let scale = ui_scale([1920, 1079], false, FrameLayout::Pillarbox);
         assert_eq!(scale[0], scale[1]);
     }
 
@@ -342,7 +385,7 @@ mod tests {
             ([1280, 960], [72, 72], [10, 0], [60, 60], [10, 2], [24, 32]),
             ([1920, 1080], [81, 81], [11, 0], [67, 67], [11, 2], [27, 36]),
         ] {
-            let scale = ui_scale(window, false);
+            let scale = ui_scale(window, false, FrameLayout::Pillarbox);
             let scaled = block.scaled(scale);
             assert_eq!([scaled.width, scaled.height], block_size, "{window:?}");
             assert_eq!(scaled.hotspot, block_hotspot, "{window:?}");
@@ -358,7 +401,12 @@ mod tests {
             assert_eq!(lit_span(&scaled), arrow_lit, "{window:?}");
         }
         // At 640x480 the image is the original texels unchanged.
-        assert_eq!(block.scaled(ui_scale([640, 480], false)).rgba, block.rgba);
+        assert_eq!(
+            block
+                .scaled(ui_scale([640, 480], false, FrameLayout::Pillarbox))
+                .rgba,
+            block.rgba
+        );
     }
 
     #[test]

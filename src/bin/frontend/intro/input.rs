@@ -400,7 +400,7 @@ impl Intro {
                 }
             }
             view.cursor = Some(position);
-            view.pointer = internal_pointer(position, size);
+            view.pointer = internal_pointer(position, size, self.frame_layout);
             let time_input = !view
                 .live_status
                 .as_ref()
