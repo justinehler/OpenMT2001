@@ -41,6 +41,10 @@ pub fn activate(
         put(&mut controller.record, 0x8c + usize::from(index) * 4, value);
     }
     let transition = call(Call::Camera, controller, presentation)?;
+    presentation.selected = [
+        crate::auction_spotlights::seat_x(players.len(), 0).to_bits(),
+        crate::auction_spotlights::seat_x(players.len(), word(&controller.record, 0x58)).to_bits(),
+    ];
     put(&mut controller.record, 0x154, transition);
     let category = word(&controller.record, 4) as usize;
     let seller = i32::from(

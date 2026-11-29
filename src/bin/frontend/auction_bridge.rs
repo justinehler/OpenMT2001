@@ -12,6 +12,8 @@ pub struct View {
     /// Original93b008; normal mode2 startup initializes0.
     transition: u32,
     saved_transition: Option<u32>,
+    pub spotlights: Option<openmt2001::render::PreparedScene>,
+    spotlight_key: Vec<openmt2001::auction_spotlights::Spotlight>,
 }
 struct ActorView {
     assets: crate::auction_scene::Assets,
@@ -19,6 +21,31 @@ struct ActorView {
     events: mpsc::Receiver<ActorEvent>,
 }
 impl View {
+    pub fn update_spotlights(
+        &mut self,
+        renderer: &openmt2001::render::Renderer,
+        lights: &[openmt2001::auction_spotlights::Spotlight],
+    ) -> Result<(), String> {
+        if self.spotlight_key == lights {
+            return Ok(());
+        }
+        let Some(actors) = &self.actors else {
+            return Ok(());
+        };
+        if lights.is_empty() {
+            self.spotlights = None;
+        } else {
+            let draw = crate::auction_scene::spotlight_draw(&actors.state.poses, lights)?;
+            let camera = crate::auction_scene::Assets::camera_matrix()?;
+            if let Some(scene) = &mut self.spotlights {
+                renderer.update_dynamic_surface(scene, 0, &draw.borrowed(), camera, None)?;
+            } else {
+                self.spotlights = Some(renderer.prepare(&[draw.borrowed()], camera, None)?);
+            }
+        }
+        self.spotlight_key = lights.to_vec();
+        Ok(())
+    }
     /// Drain the worker's producer stream in order. A draw refresh follows all
     /// frame advances in this UI pass, while cues retain their callback order.
     pub fn service_actors(
@@ -114,6 +141,8 @@ impl View {
                     .take()
                     .ok_or("Auction restore has no retained scene")?;
                 self.actors = None;
+                self.spotlights = None;
+                self.spotlight_key.clear();
                 self.cues.clear();
                 self.transition = previous;
                 Ok(0)

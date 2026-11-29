@@ -8,13 +8,45 @@ impl Intro {
                 .ui_graph
                 .as_ref()
                 .is_none_or(|g| g.group_enabled(camera_live::navigation::Group::Tertiary))
-            && let Some((scene, true)) = &view.auction.scene
+            && view
+                .auction
+                .scene
+                .as_ref()
+                .is_some_and(|(_, active)| *active)
         {
+            // Preparation is synchronous, while the completed controller cut
+            // arrives through Status. Present the room only with that cut.
+            let Some(auction) = view
+                .live_status
+                .as_ref()
+                .and_then(|s| s.auction.as_ref())
+                .filter(|a| !a.participants.is_empty())
+            else {
+                presenter
+                    .present_binding(&self.frame_target.binding)
+                    .map_err(|e| e.to_string())?;
+                return Ok(true);
+            };
+            view.auction
+                .update_spotlights(&self.renderer, &auction.spotlights)?;
+            let scene = &view
+                .auction
+                .scene
+                .as_ref()
+                .ok_or("Auction scene missing")?
+                .0;
             self.renderer.draw_prepared(
                 &self.frame_target.color_view,
                 &self.frame_target.depth_view,
                 scene,
             );
+            if let Some(lights) = &view.auction.spotlights {
+                self.renderer.draw_world_overlay(
+                    &self.frame_target.color_view,
+                    &self.frame_target.depth_view,
+                    lights,
+                );
+            }
             if let Some(status) = &view.live_status {
                 if view.prompts.request().is_some()
                     || view.stats_requested
