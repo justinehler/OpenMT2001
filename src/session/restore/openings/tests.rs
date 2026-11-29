@@ -152,7 +152,7 @@ fn housing() -> Command {
 
 struct Observed {
     queue: live_commands::Queue,
-    postings: Vec<crate::economy::AccountPosting>,
+    postings: Vec<crate::session::restore::Presentation>,
     notices: crate::notifications::Queue,
     counts: crate::player_metrics::BusinessCounts,
     appearances: Vec<(usize, u32, u8, u32)>,
@@ -282,7 +282,12 @@ fn openings_and_construction_restore_once_in_saved_order_with_live_stock_cash_an
             9870f32.to_bits()
         );
         assert_eq!(
-            result.postings.iter().map(|p| p.amount).collect::<Vec<_>>(),
+            result
+                .postings
+                .iter()
+                .filter_map(crate::session::restore::Presentation::posting)
+                .map(|p| p.amount)
+                .collect::<Vec<_>>(),
             if reverse {
                 vec![18., -10., -30., -20., -40., -48.]
             } else {

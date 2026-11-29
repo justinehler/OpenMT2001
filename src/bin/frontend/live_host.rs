@@ -420,14 +420,30 @@ impl Host {
     /// exist. These calls already changed the loaded world during restoration.
     pub fn apply_restored_presentation(
         &mut self,
-        postings: Vec<openmt2001::economy::AccountPosting>,
+        calls: Vec<openmt2001::session::restore::Presentation>,
     ) -> Result<(), String> {
-        for posting in postings {
-            // The loader resolved locality at the original posting boundary.
-            // Replay that decision after the UI channels have been attached.
-            account_ui_post(posting, u8::try_from(posting.player).ok(), |amount| {
-                ledger_ui_post(&mut self.cash_arrow, &self.gameplay_sound, true, amount, 0.)
-            })?;
+        use openmt2001::session::restore::Presentation;
+        for call in calls {
+            match call {
+                Presentation::AccountPosted(posting) => {
+                    // Locality was resolved at the original posting boundary.
+                    account_ui_post(posting, u8::try_from(posting.player).ok(), |amount| {
+                        ledger_ui_post(&mut self.cash_arrow, &self.gameplay_sound, true, amount, 0.)
+                    })?;
+                }
+                Presentation::TargetedSound { actor_is_current } => {
+                    gameplay_requests::enqueue(
+                        &self.gameplay_sound,
+                        gameplay_requests::Operation::Targeted { actor_is_current },
+                    )?;
+                }
+                Presentation::BuildingAppearance { .. } => {
+                    // As in live card dispatch, the scene uses the final world;
+                    // dynamic appearance callbacks remain visible as pending.
+                    self.pending_presentation.insert(0x485520);
+                }
+                Presentation::RefreshInterface => (),
+            }
         }
         Ok(())
     }
@@ -3231,6 +3247,7 @@ impl Host {
         assets: &CommandAssets<'_, '_>,
     ) -> Result<(), String> {
         self.begin_presentation(session)?;
+        self.apply_restored_presentation(session.take_restored_presentation())?;
         self.event_list_opening = false;
         self.interface_ticks = self.interface_ticks.wrapping_add(1);
         if let Some(connection) = &session.connected {
