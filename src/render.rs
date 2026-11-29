@@ -452,7 +452,14 @@ impl Renderer {
                         "vertex_main"
                     }),
                     compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: if scaled_stars {
+                        // Only single-sample frames, as in the original: the
+                        // offset puts pixel-aligned edges on pixel centers, so
+                        // multisampling would blend every UI and screen edge.
+                        constants: if sample_count == 1
+                            && matches!(mode, SurfaceMode::Overlay | SurfaceMode::UiDepth)
+                        {
+                            &[("d3d_pixel_centers", 1.)]
+                        } else if scaled_stars {
                             star_constants.as_ref().map_or(&[], |v| v.as_slice())
                         } else {
                             &[]
@@ -1578,6 +1585,26 @@ impl Renderer {
             .submission_profile
             .as_ref()
             .map(|_| std::time::Instant::now());
+        // 0045552f/00455555 place glyph edges half a logical pixel before
+        // their integer origins; 004f0930/004f0f60 project UI into the D3D8
+        // viewport, whose pixel centers are integers. wgpu centers are at
+        // n + 0.5, so translate UI by half a target pixel after projection.
+        // Applying this in target pixels also covers resized/enhanced frames.
+        let pixel_center = [
+            1. / target.texture().width() as f32,
+            -1. / target.texture().height() as f32,
+        ];
+        for draw in draws {
+            if self.sample_count == 1
+                && matches!(draw.mode, SurfaceMode::Overlay | SurfaceMode::UiDepth)
+            {
+                self.queue.write_buffer(
+                    &draw.camera,
+                    draw.camera_offset + 88,
+                    bytemuck::cast_slice(&pixel_center),
+                );
+            }
+        }
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
@@ -1655,6 +1682,8 @@ impl Renderer {
 
 #[cfg(test)]
 mod anisotropy_tests;
+#[cfg(all(test, feature = "capture"))]
+mod ui_pixel_center_tests;
 
 fn camera_uniform(camera: [f32; 16], fog: Option<EyeFog>) -> Result<[f32; 24], String> {
     if !camera.into_iter().all(f32::is_finite) {
@@ -1739,7 +1768,7 @@ mod texture_override_tests {
     use super::*;
     use crate::texture_override::{OverrideIndex, key, test_support::TempDirectory};
 
-    fn capture(renderer: &Renderer, scene: &PreparedScene) -> Vec<u8> {
+    pub(super) fn capture(renderer: &Renderer, scene: &PreparedScene) -> Vec<u8> {
         let size = wgpu::Extent3d {
             width: 8,
             height: 8,

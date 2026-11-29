@@ -794,7 +794,7 @@ fn escape_and_options_button_open_options_over_a_prompt_and_continue_returns_to_
                     .visible,
                 "fixture shows the clock"
             );
-            let options_point = internal_pointer([880., 26.], [960, 720])
+            let options_point = internal_pointer([880., 26.], [960, 720], crate::render_settings::FrameLayout::Pillarbox)
                 .unwrap()
                 .map(|v| v as f32 * 0.5);
             click(&mut intro, options_point);

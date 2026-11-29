@@ -20,6 +20,7 @@ fn synthetic_suncolors() -> crate::lighting::SunColors {
 
 fn scene() -> Scene {
     Scene {
+        world_size: [1280., 960.],
         draws: Vec::new(),
         camera: [0.; 16],
         fog: None,

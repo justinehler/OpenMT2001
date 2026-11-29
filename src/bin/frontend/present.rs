@@ -1,5 +1,5 @@
 use crate::frame_profile::{Phase, Profile};
-use crate::render_settings::{PresentFilter, RenderSettings};
+use crate::render_settings::{FrameLayout, PresentFilter, RenderSettings};
 use std::{
     cell::RefCell,
     sync::{
@@ -134,7 +134,8 @@ impl Presenter {
         config.present_mode = wgpu::PresentMode::Fifo;
         config.desired_maximum_frame_latency = 2;
         surface.configure(&device, &config);
-        let blit = Blit::with_filter(&device, config.format, settings.present_filter);
+        let mut blit = Blit::with_filter(&device, config.format, settings.present_filter);
+        blit.frame_layout = settings.frame_layout;
         eprintln!(
             "Graphics: {} ({:?}); presentation {:?}, requested frame latency {}",
             adapter.get_info().name,
@@ -400,10 +401,13 @@ impl Presenter {
     }
 }
 
-/// Where a 4:3 frame sits in a window: the largest
-/// centred 4:3 rectangle, as `[x, y, width, height]`. The rest stays black.
-pub fn frame_rect(window: [u32; 2]) -> [f32; 4] {
+/// Presented frame bounds as `[x, y, width, height]`. Pillarbox keeps the
+/// largest centred 4:3 rectangle; the original stretches over the whole window.
+pub fn frame_rect(window: [u32; 2], layout: FrameLayout) -> [f32; 4] {
     let [width, height] = window.map(|v| v as f32);
+    if layout == FrameLayout::Stretch {
+        return [0., 0., width, height];
+    }
     let scale = (width / 4.).min(height / 3.);
     [
         (width - scale * 4.) / 2.,
@@ -426,6 +430,7 @@ pub struct Capture {
 /// pipelines share one bind group layout, so a frame binding works with
 /// either.
 pub struct Blit {
+    frame_layout: FrameLayout,
     filter: PresentFilter,
     sharp_layout: Option<wgpu::BindGroupLayout>,
     sharp_binding: RefCell<Option<([u32; 2], wgpu::BindGroup)>>,
@@ -542,6 +547,7 @@ impl Blit {
             capture_format,
             layout,
             filter,
+            frame_layout: FrameLayout::Stretch,
             sharp_layout,
             sharp_binding: RefCell::new(None),
         }
@@ -579,7 +585,7 @@ impl Blit {
         binding: &wgpu::BindGroup,
         [width, height]: [u32; 2],
     ) {
-        let [x, y, w, h] = frame_rect([width, height]);
+        let [x, y, w, h] = frame_rect([width, height], self.frame_layout);
         // Immutable bindings keep captures and resize encodes independent of
         // queue-write ordering. Reuse the current size's buffer on every frame.
         let mut cached = self.sharp_binding.borrow_mut();
@@ -725,7 +731,7 @@ impl Blit {
 
 #[cfg(test)]
 mod tests {
-    use super::{clamp_sample_count, frame_rect};
+    use super::{FrameLayout, clamp_sample_count, frame_rect};
 
     #[test]
     fn msaa_clamps_to_common_color_depth_and_resolve_support() {
@@ -761,7 +767,7 @@ mod tests {
     }
 
     #[test]
-    fn frame_rect_centres_the_largest_four_by_three_frame() {
+    fn frame_layout_rects_fill_or_centre_the_window() {
         for (window, expected) in [
             ([640, 480], [0., 0., 640., 480.]),
             ([1024, 768], [0., 0., 1024., 768.]),
@@ -770,7 +776,15 @@ mod tests {
             ([3840, 2160], [480., 0., 2880., 2160.]),
             ([800, 800], [0., 100., 800., 600.]),
         ] {
-            assert_eq!(frame_rect(window), expected, "{window:?}");
+            assert_eq!(
+                frame_rect(window, FrameLayout::Stretch),
+                [0., 0., window[0] as f32, window[1] as f32]
+            );
+            assert_eq!(
+                frame_rect(window, FrameLayout::Pillarbox),
+                expected,
+                "{window:?}"
+            );
         }
     }
 }
@@ -819,7 +833,7 @@ mod render_settings_gpu_tests {
     use super::*;
 
     #[test]
-    fn filters_render_integer_fractional_and_resized_targets() {
+    fn frame_layout_filters_render_integer_fractional_and_resized_targets() {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         if cfg!(windows) {
             descriptor.backends = wgpu::Backends::DX12;
@@ -867,6 +881,16 @@ mod render_settings_gpu_tests {
                 .rgba
         };
         let original = Blit::new(&device, wgpu::TextureFormat::Rgba8Unorm);
+        // The former presentation path is exactly this centred 4:3 viewport
+        // with the unchanged Original sampler/shader. Compare every RGBA byte.
+        let mut previous = Blit::new(&device, wgpu::TextureFormat::Rgba8Unorm);
+        previous.frame_layout = FrameLayout::Pillarbox;
+        for [width, height] in [[12, 9], [640, 480], [1024, 768]] {
+            assert_eq!(
+                render(&original, width, height),
+                render(&previous, width, height)
+            );
+        }
         let linear = Blit::with_filter(
             &device,
             wgpu::TextureFormat::Rgba8Unorm,
@@ -892,7 +916,7 @@ mod render_settings_gpu_tests {
                 render(&linear, width, height)
             );
             assert_ne!(render(&linear, width, height), expected);
-            let [x, _, w, _] = frame_rect([width, height]);
+            let [x, _, w, _] = frame_rect([width, height], FrameLayout::Stretch);
             for y in 0..height {
                 for column in 0..width {
                     let at = ((y * width + column) * 4) as usize;
