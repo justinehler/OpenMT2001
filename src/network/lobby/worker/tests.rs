@@ -1035,3 +1035,96 @@ fn lobby_host_loss_leaves_without_promotion() {
     }
     assert_ne!(client.owner.phase(), Ok(network::Phase::Playing));
 }
+
+#[test]
+fn startup_directory_uses_reported_ports_and_lobby_admission_order_after_slot_reuse() {
+    fn join(address: SocketAddr, token: i8) -> (Handle, u8) {
+        let probe = spawn_worker(owner(), Open::Probe(address)).unwrap();
+        let Update::Probed(selection) = wait(&probe, |u| matches!(u, Update::Probed(_))) else {
+            panic!()
+        };
+        drop(probe);
+        let client = spawn_worker(
+            owner(),
+            Open::Join {
+                selection,
+                name: format!("Client {token}").into_bytes(),
+                token,
+            },
+        )
+        .unwrap();
+        let Update::Lobby(view) = wait(&client, |u| matches!(u, Update::Lobby(_))) else {
+            panic!()
+        };
+        client.action(Action::Ready).unwrap();
+        (client, view.local_peer)
+    }
+    let host = spawn_worker(owner(), host_open(settings())).unwrap();
+    let Update::Lobby(initial) = wait(&host, |u| matches!(u, Update::Lobby(_))) else {
+        panic!()
+    };
+    host.action(Action::Kind(5)).unwrap();
+    wait(
+        &host,
+        |u| matches!(u, Update::Lobby(v) if v.snapshot.rows[5].player.kind == network::RowKind::Ai),
+    );
+    let (first, first_slot) = join(initial.address, 1);
+    let (early, early_slot) = join(initial.address, 2);
+    drop(first);
+    wait(
+        &host,
+        |u| matches!(u, Update::Lobby(v) if v.snapshot.capacity().0 == 2 && v.snapshot.local_row(first_slot).is_none()),
+    );
+    let (late, late_slot) = join(initial.address, 3);
+    assert_eq!(late_slot, first_slot);
+    assert!(late_slot < early_slot);
+    wait(
+        &host,
+        |u| matches!(u, Update::Lobby(v) if v.snapshot.capacity().0 == 3 && v.snapshot.start_enabled()),
+    );
+    host.action(Action::Start).unwrap();
+    let Update::Prepare(ticket) = wait(&host, |u| matches!(u, Update::Prepare(_))) else {
+        panic!()
+    };
+    assert_eq!(
+        ticket.view.snapshot.rows[5].player.kind,
+        network::RowKind::Ai
+    );
+    let content = network::Content {
+        level: ticket.view.snapshot.settings.level,
+        parameter_bits: ticket.view.snapshot.settings.parameter_bits,
+        difficulty: ticket.view.snapshot.settings.difficulty,
+        map_checksum: 0,
+        fingerprint: [6; 32],
+    };
+    host.prepared(Ok(content)).unwrap();
+    for client in [&early, &late] {
+        wait(client, |u| matches!(u, Update::Prepare(_)));
+        client.prepared(Ok(content)).unwrap();
+    }
+    wait(&host, |u| matches!(u, Update::Validated));
+    for client in [&early, &late] {
+        wait(client, |u| matches!(u, Update::Validated));
+    }
+    let directory = host.owner.lock().unwrap().directory.clone();
+    assert_eq!(
+        directory.iter().map(|e| (e.0, e.1)).collect::<Vec<_>>(),
+        [(early_slot, 1), (late_slot, 2)]
+    );
+    for (client, slot) in [(&early, early_slot), (&late, late_slot)] {
+        // Validated is emitted only on StartCommit. Its directory must have
+        // arrived first on the same ordered link and be stored before binding.
+        assert_eq!(client.owner.phase(), Ok(network::Phase::Starting));
+        assert_eq!(client.owner.lock().unwrap().directory, directory);
+        let address = directory.iter().find(|e| e.0 == slot).unwrap().2;
+        assert_eq!(address.ip(), initial.address.ip());
+        assert_ne!(address.port(), 0);
+        let _socket = std::net::TcpStream::connect_timeout(&address, WAIT).unwrap();
+        let binding = client.bind_world(u64::from(slot) + 10).unwrap();
+        assert!(client.owner.accept_standby(binding).unwrap().is_some());
+    }
+    assert_eq!(
+        network::directory::successor(&directory, &[true; SLOTS]),
+        Some(early_slot)
+    );
+}

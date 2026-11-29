@@ -549,6 +549,10 @@ fn run(
     let mut starting: Option<Ticket> = None;
     let mut prepared = false;
     let mut ready = [false; SLOTS];
+    let mut admission_ranks = [None; SLOTS];
+    let mut next_rank = 0u64;
+    let mut standby_addresses = [None; SLOTS];
+    let mut directory_received = false;
     let mut committed = false;
     let mut start_deadline = None;
     let mut map = MapState::Idle;
@@ -584,6 +588,7 @@ fn run(
                     local_slot,
                 } => {
                     peers[connection.slot() as usize] = Some(connection);
+                    admission_ranks[connection.slot() as usize] = None;
                     if host {
                         sent_revisions[connection.slot() as usize] = None;
                     } else {
@@ -685,6 +690,12 @@ fn run(
                         let roster = snapshot.as_mut().unwrap();
                         if starting.is_none() && roster.request(connection.slot(), request).is_ok()
                         {
+                            let slot = usize::from(connection.slot());
+                            if admission_ranks[slot].is_none() {
+                                admission_ranks[slot] = Some(next_rank);
+                                next_rank =
+                                    next_rank.checked_add(1).ok_or("Admission rank exhausted")?;
+                            }
                             changed = true;
                         } else {
                             match owner.send(connection, Message::LobbyDenied) {
@@ -841,16 +852,52 @@ fn run(
                                 .map_err(|e| e.to_string())?,
                         ));
                     }
-                    Message::StartReady(content) if host && prepared && !committed => {
+                    Message::StartReady {
+                        content,
+                        standby_port,
+                    } if host && prepared && !committed => {
                         let ticket = starting.as_ref().ok_or("Unexpected startup readiness")?;
                         if ticket.view.snapshot.local_row(connection.slot()).is_none()
                             || ticket.expected != Some(content)
                         {
                             return Err("Connected startup content mismatch.".into());
                         }
+                        standby_addresses[connection.slot() as usize] = Some(
+                            owner
+                                .standby_address(connection, standby_port)
+                                .map_err(|e| e.to_string())?,
+                        );
                         ready[connection.slot() as usize] = true;
                     }
-                    Message::StartCommit if !host && prepared && !committed => {
+                    Message::Directory { entries }
+                        if !host && prepared && !committed && !directory_received =>
+                    {
+                        let ticket = starting.as_ref().ok_or("Directory without Start")?;
+                        let humans: Vec<_> = ticket
+                            .view
+                            .snapshot
+                            .rows
+                            .iter()
+                            .filter_map(|r| r.peer)
+                            .filter(|&p| p != authority)
+                            .collect();
+                        if entries.len() != humans.len()
+                            || humans
+                                .iter()
+                                .any(|peer| !entries.iter().any(|entry| entry.0 == *peer))
+                        {
+                            return Err(
+                                "Standby directory does not match the admitted humans".into()
+                            );
+                        }
+                        owner
+                            .store_directory(attempt, entries)
+                            .map_err(|e| e.to_string())?;
+                        directory_received = true;
+                    }
+                    Message::StartCommit
+                        if !host && prepared && !committed && directory_received =>
+                    {
                         owner.begin_start(attempt).map_err(|e| e.to_string())?;
                         committed = true;
                         pending = Some(Update::Validated);
@@ -1096,10 +1143,17 @@ fn run(
                         }
                         ready[usize::from(authority)] = true;
                     } else {
+                        let connection =
+                            peers[usize::from(authority)].ok_or("Host connection missing")?;
+                        let standby_port =
+                            owner.standby(connection).map_err(|e| e.to_string())?.port();
                         owner
                             .send(
-                                peers[usize::from(authority)].ok_or("Host connection missing")?,
-                                Message::StartReady(content),
+                                connection,
+                                Message::StartReady {
+                                    content,
+                                    standby_port,
+                                },
                             )
                             .map_err(|e| e.to_string())?;
                     }
@@ -1205,6 +1259,43 @@ fn run(
                     .all(|p| ready[p as usize])
             })
         {
+            let ticket = starting.as_ref().ok_or("Commit without Start")?;
+            let mut entries = Vec::new();
+            for peer in ticket
+                .view
+                .snapshot
+                .rows
+                .iter()
+                .filter_map(|r| r.peer)
+                .filter(|&p| p != authority)
+            {
+                entries.push((
+                    peer,
+                    admission_ranks[usize::from(peer)].ok_or("Human admission rank missing")?,
+                    standby_addresses[usize::from(peer)].ok_or("Human standby address missing")?,
+                ));
+            }
+            entries.sort_by_key(|entry| entry.1);
+            owner
+                .store_directory(attempt, entries.clone())
+                .map_err(|e| e.to_string())?;
+            for peer in ticket
+                .view
+                .snapshot
+                .rows
+                .iter()
+                .filter_map(|r| r.peer)
+                .filter(|&p| p != authority)
+            {
+                owner
+                    .send(
+                        peers[usize::from(peer)].ok_or("Admitted peer missing")?,
+                        Message::Directory {
+                            entries: entries.clone(),
+                        },
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
             for peer in starting
                 .as_ref()
                 .unwrap()

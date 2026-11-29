@@ -529,3 +529,108 @@ fn reliable_burst_waits_behind_write_window_without_losing_order_or_sequence() {
     assert_eq!(received, (0..41).map(start).collect::<Vec<_>>());
     host.send(hp, start(99)).unwrap();
 }
+
+#[test]
+fn standby_resume_adopts_own_slot_and_nonzero_authority_with_fresh_sequences() {
+    let (host, ha, hp, successor, sa, old_authority) = pair();
+    let address = successor.standby(old_authority).unwrap();
+    assert_ne!(address.port(), 0);
+    assert_eq!(
+        address.ip(),
+        "127.0.0.1".parse::<std::net::IpAddr>().unwrap()
+    );
+    assert_eq!(successor.standby(old_authority).unwrap(), address);
+    let entries = vec![(1, 0, address), (4, 1, "127.0.0.1:1234".parse().unwrap())];
+    successor.store_directory(sa, entries.clone()).unwrap();
+    successor.begin_start(sa).unwrap();
+    let sb = successor.bind_world(sa, 9).unwrap();
+    assert!(successor.accept_standby(sb).unwrap().is_none());
+
+    // A surviving client has no direct old link to the successor. Resume is
+    // admitted at slot 1, not at the initial authority's slot zero.
+    let survivor = Owner::new().unwrap();
+    let ca = survivor.begin().unwrap();
+    survivor
+        .listen(ca, "127.0.0.1:0".parse().unwrap(), [7; 16])
+        .unwrap();
+    survivor.store_directory(ca, entries).unwrap();
+    survivor.begin_start(ca).unwrap();
+    let cb = survivor.bind_world(ca, 10).unwrap();
+    let outgoing = TcpStream::connect_timeout(&address, WAIT).unwrap();
+    let mut incoming = None;
+    until(|| {
+        incoming = successor.accept_standby(sb).unwrap();
+        incoming.is_some()
+    });
+    let resumed = successor
+        .admit_resume(sb, incoming.unwrap(), [7; 16], 4, false)
+        .unwrap();
+    let authority = survivor
+        .admit_resume(cb, outgoing, [7; 16], 1, true)
+        .unwrap();
+    assert_eq!(resumed.slot(), 4);
+    assert_eq!(authority.slot(), 1);
+    successor.validate_connection(sb, resumed, false).unwrap();
+    survivor.validate_connection(cb, authority, true).unwrap();
+    let barrier = Message::Barrier {
+        sender: 1,
+        complete: 0,
+    };
+    successor.send(resumed, barrier.clone()).unwrap();
+    until(|| {
+        successor.pump(sa, Some(sb)).unwrap();
+        let events = survivor.pump(ca, Some(cb)).unwrap();
+        if events.is_empty() {
+            return false;
+        }
+        assert_eq!(
+            events,
+            [Event::Message {
+                connection: authority,
+                message: Box::new(barrier.clone())
+            }]
+        );
+        true
+    });
+    // Keep the initial authority link intact: this groundwork does not promote.
+    assert_eq!(
+        host.lock().unwrap().peers[usize::from(hp.slot())]
+            .as_ref()
+            .unwrap()
+            .authority,
+        false
+    );
+    host.pump(ha, None).unwrap();
+}
+
+#[test]
+fn standby_resume_refuses_unknown_connected_and_wrong_session_slots() {
+    let (_host, _ha, _hp, client, ca, authority) = pair();
+    let address = client.standby(authority).unwrap();
+    client
+        .store_directory(ca, vec![(1, 0, address), (4, 1, address)])
+        .unwrap();
+    client.begin_start(ca).unwrap();
+    let binding = client.bind_world(ca, 42).unwrap();
+    for (slot, session, expected) in [
+        (2, [7; 16], Err(Error::Protocol(OwnerError::Peer))),
+        (4, [8; 16], Err(Error::Protocol(OwnerError::Session))),
+        (4, [7; 16], Ok(())),
+        (4, [7; 16], Err(Error::Protocol(OwnerError::Peer))),
+    ] {
+        let _outgoing = TcpStream::connect_timeout(&address, WAIT).unwrap();
+        let mut incoming = None;
+        until(|| {
+            incoming = client.accept_standby(binding).unwrap();
+            incoming.is_some()
+        });
+        assert_eq!(
+            client
+                .admit_resume(binding, incoming.unwrap(), session, slot, false)
+                .map(|_| ()),
+            expected
+        );
+    }
+    assert!(client.lock().unwrap().peers[2].is_none());
+    assert!(client.lock().unwrap().peers[4].is_some());
+}
