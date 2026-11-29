@@ -2039,7 +2039,7 @@ impl SceneInputs {
             #[cfg(test)]
             cache.fixed_detail_spans.clear();
             let assembly_started = Instant::now();
-            let mut scene = session.scene_with_style_cached(
+            let mut scene = session.scene_with_style(
                 &self.build_file,
                 OriginalAssets {
                     executable: &self.executable,
@@ -2050,7 +2050,6 @@ impl SceneInputs {
                 Some(camera),
                 true,
                 Some(&self.style),
-                Some(&mut cache.converted_textures),
             )?;
             // A new scene holds roads.tm's built-in pages until its first draw.
             self.set_road_era(

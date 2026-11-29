@@ -1158,21 +1158,6 @@ impl<'data> Session<'data> {
         animated: bool,
         style: Option<&crate::board_style::Style>,
     ) -> Result<crate::render_scene::Scene, String> {
-        self.scene_with_style_cached(build_file, original, suncols, camera, animated, style, None)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    #[cfg(feature = "graphics")]
-    pub fn scene_with_style_cached(
-        &self,
-        build_file: &[u8],
-        original: crate::render_scene::OriginalAssets<'_>,
-        suncols: &[u8],
-        camera: Option<crate::flyby::CameraSample>,
-        animated: bool,
-        style: Option<&crate::board_style::Style>,
-        textures: Option<&mut crate::texture::LoaderCache>,
-    ) -> Result<crate::render_scene::Scene, String> {
         let request = crate::render_scene::Request {
             build_file,
             source: crate::render_scene::Source::RuntimeBuildings {
@@ -1187,11 +1172,7 @@ impl<'data> Session<'data> {
             height: 960,
             animated,
         };
-        let mut scene = if let Some(textures) = textures {
-            crate::render_scene::assemble_with_style_cached(request, style, textures)?
-        } else {
-            crate::render_scene::assemble_with_style(request, style)?
-        };
+        let mut scene = crate::render_scene::assemble_with_style(request, style)?;
         scene.set_street_furniture_era(self.world.clock.calendar[2])?;
         self.refresh_scene_records(&mut scene)?;
         if let Some(image) = self.window_texture.current() {
