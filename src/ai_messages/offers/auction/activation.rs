@@ -9,6 +9,9 @@ use crate::player_manager::{Player, put, word};
 pub enum Call {
     ///464aa0..464aca:4af140 and4ad760(auction/auctionmurmer.wav); return handle.
     Ambient,
+    /// Read one DWORD from a single primary-camera capture, in address order.
+    /// The host captures on index 0 and retains that cut through index 48.
+    CameraWord(u8),
     ///464afc..464b52: selected model coordinates, camera snapshot/configuration;
     /// host retains its scene snapshot and returns original4e07a0 previous93b008 transition/control word.
     Camera,
@@ -30,6 +33,12 @@ pub fn activate(
         if word(&p.bytes, 0x154) == 1 {
             p.bytes[0x1df8] = 1;
         }
+    }
+    // 464b22 copies the complete primary record before preparing camera kind 16.
+    // Keep opaque words, including padding, rather than rebuilding a render pose.
+    for index in 0..49 {
+        let value = call(Call::CameraWord(index), controller, presentation)?;
+        put(&mut controller.record, 0x8c + usize::from(index) * 4, value);
     }
     let transition = call(Call::Camera, controller, presentation)?;
     put(&mut controller.record, 0x154, transition);
@@ -122,6 +131,7 @@ fn matches_native_activation() {
                 (0..n).map(|_| r.word()).collect()
             })
             .collect();
+        let camera = controller.record[0x8c..0x150].to_vec();
         let mut actual = vec![];
         let mut categories = [[0; 380]; 52];
         categories[word(&controller.record, 4) as usize][5] = owner as u8;
@@ -132,6 +142,9 @@ fn matches_native_activation() {
             &categories,
             network,
             |call, _, _| {
+                if let Call::CameraWord(index) = call {
+                    return Ok(word(&camera, usize::from(index) * 4));
+                }
                 let (value, row) = match call {
                     Call::Ambient => (0x12345, vec![0]),
                     Call::Camera => (mode, vec![1]),
