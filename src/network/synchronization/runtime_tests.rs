@@ -39,6 +39,13 @@ fn promoted_synchronization_compares_remote_samples_and_stops_sending_its_own() 
     }
     let retained = sync.samples.retained(200).unwrap();
     sync.promote();
+    // The future migration flow also reclassifies transport connections.
+    // Supply that independent prerequisite here: peer 0 is now an ordinary
+    // sender, while this test exercises only adapter promotion and samples.
+    client.gameplay_owner().lock().unwrap().peers[0]
+        .as_mut()
+        .unwrap()
+        .authority = false;
     assert_eq!(sync.samples.retained(200), Some(retained));
     sync.capture(
         &client,
