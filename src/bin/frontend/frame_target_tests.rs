@@ -153,7 +153,9 @@ fn original_matches_hand_built_single_sample_target() {
         assert_eq!(actual.len(), 1280 * 960 * 4);
         assert!(
             actual
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .any(|pixel| pixel[..3] == [180, 80, 20]),
             "scene must draw visible geometry"
         );
