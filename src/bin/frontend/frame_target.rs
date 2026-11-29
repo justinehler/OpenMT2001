@@ -143,6 +143,9 @@ impl FrameTarget {
         layout: FrameLayout,
         window: [u32; 2],
     ) -> Self {
+        if scale != RenderScale::Fixed {
+            renderer.set_star_logical_size(world_logical_size(window, layout));
+        }
         if layout != FrameLayout::Aspect
             && scale == RenderScale::Fixed
             && renderer.sample_count() == 1
@@ -206,6 +209,11 @@ impl FrameTarget {
         layout: FrameLayout,
         window: [u32; 2],
     ) {
+        // Factors retain their attachments, but their world projection also
+        // follows the window aspect. Retained star draws share this uniform.
+        if scale != RenderScale::Fixed {
+            renderer.set_star_logical_size(world_logical_size(window, layout));
+        }
         if scale != RenderScale::Native && layout != FrameLayout::Aspect {
             return;
         }

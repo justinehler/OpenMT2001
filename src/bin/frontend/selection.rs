@@ -28,6 +28,29 @@ fn world_pointer(point: [i32; 2], size: [f32; 2]) -> [i32; 2] {
     ]
 }
 
+/// 4c2ba0 switches to pool 6899a0 while left Shift is held in normal city
+/// mode. It starts a fresh nearest depth: buildings/vehicles do not occlude
+/// this descriptor-only query. Strategic mode continues its property picker.
+pub fn person_pick(
+    people: Option<&crate::people_scene::Layer>,
+    camera: openmt2001::flyby::CameraSample,
+    scene: &openmt2001::render_scene::Scene,
+    detail: u32,
+    point: [i32; 2],
+    left_shift: bool,
+) -> Result<Option<crate::tooltip::world::Target>, String> {
+    people.map_or(Ok(None), |people| {
+        people.pick(
+            camera,
+            detail,
+            scene.draw_distance_scale(),
+            scene.world_size,
+            world_pointer(point, scene.world_size),
+            left_shift,
+        )
+    })
+}
+
 /// Geometry is independent of camera frames; only the world pulse phase moves it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MarkerState {

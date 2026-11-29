@@ -28,6 +28,11 @@ pub struct Layout {
     pub bounds: [f32; 4],
 }
 impl Layout {
+    /// The rich-text list's style0 Y inset, retaining the full body height.
+    pub fn message_bounds(&self) -> [f32; 4] {
+        let [l, t, r, b] = self.bounds;
+        [l, t + 3., r, b]
+    }
     pub fn line(&self, row: usize, right: bool) -> [f32; 4] {
         let [l, t, r, _] = self.bounds;
         let y = t + 3. + row as f32 * ROW_PITCH;
@@ -241,7 +246,7 @@ impl LeasePage {
 }
 
 /// 405eff..405fb4: the closed-rights message title on the Build page, which
-/// 404eb0 fills with 1201..1203.
+/// 404eb0 fills with 1201..1203 or 1406 while rights are pending.
 pub fn rights_message_bounds([l, t, r, _]: [f32; 4]) -> [f32; 4] {
     [l + 5., t + 80., r - 5., t + 180.]
 }
@@ -257,6 +262,38 @@ pub fn paint_title(
     text: &[u8],
     align: Align,
     color: u32,
+) -> Result<usize, String> {
+    paint_wrapped(pages, tab, bounds, text, align, color, 0.)
+}
+
+/// 41f663/41f696: the report list's left column uses style0, Y inset3,
+/// and a two-unit gap between full-size rows, including wrapped messages.
+pub fn paint_message(
+    pages: &mut [Surface],
+    tab: &[u8],
+    layout: &Layout,
+    text: &[u8],
+    color: u32,
+) -> Result<usize, String> {
+    paint_wrapped(
+        pages,
+        tab,
+        layout.message_bounds(),
+        text,
+        Align::Left,
+        color,
+        2.,
+    )
+}
+
+fn paint_wrapped(
+    pages: &mut [Surface],
+    tab: &[u8],
+    bounds: [f32; 4],
+    text: &[u8],
+    align: Align,
+    color: u32,
+    gap: f32,
 ) -> Result<usize, String> {
     let font = openmt2001::font::Font::parse(tab)?;
     let text = text.strip_suffix(&[0]).unwrap_or(text);
@@ -280,11 +317,12 @@ pub fn paint_title(
             .unwrap(),
     ) as f32;
     // 440540 leaves at least one visible row, however short the control.
-    let visible = ((b - t) / pitch).max(1.) as usize;
+    let advance = pitch + gap;
+    let visible = ((b - t + gap) / advance).max(1.) as usize;
     let count = rows.len().min(visible);
     let top = t.trunc()
         + match align {
-            Align::Middle => ((b - t - rows.len() as f32 * pitch) * 0.5).trunc(),
+            Align::Middle => ((b - t - (rows.len() as f32 * advance - gap)) * 0.5).trunc(),
             _ => 0.,
         };
     for (index, row) in rows.into_iter().take(count).enumerate() {
@@ -297,7 +335,7 @@ pub fn paint_title(
         for glyph in font.layout(
             row,
             openmt2001::font::Layout {
-                origin: [l.trunc() + x, top + index as f32 * pitch],
+                origin: [l.trunc() + x, top + index as f32 * advance],
                 depth: 0.5,
                 scale: 1.,
                 gap: -1,
@@ -374,7 +412,12 @@ mod tests {
             &palette,
         )
         .unwrap();
-        let glyphs = pages[0].vertices.chunks_exact(6).collect::<Vec<_>>();
+        let glyphs = pages[0]
+            .vertices
+            .as_chunks::<6>()
+            .0
+            .iter()
+            .collect::<Vec<_>>();
         let mut glyph = 0;
         for (row, data) in rows.iter().enumerate() {
             if data.style == 2 {
@@ -400,6 +443,49 @@ mod tests {
         }
         assert_eq!(glyph, glyphs.len());
         assert!(pages[1].vertices.is_empty());
+    }
+
+    #[test]
+    fn empty_block_message_wraps_at_full_font_height() {
+        let tab = ui::synthetic_text_font(6, 9);
+        let layout = Layout {
+            bounds: [30.4, 69.6, 172.8, 296.4],
+        };
+        let text = b"There are currently no businesses on this block.".map(|b| b - 32);
+        let mut pages = [Surface::solid(), Surface::solid()];
+        assert_eq!(
+            paint_message(&mut pages, &tab, &layout, &text, 0xffffffff).unwrap(),
+            2
+        );
+        let vertices = &pages[0].vertices;
+        let first = b"There are currently no".len();
+        assert_eq!(vertices.len(), (text.len() - 1) * 6);
+        for (index, glyph) in vertices.as_chunks::<6>().0.iter().enumerate() {
+            assert_eq!(glyph[0][1] - glyph[2][1], 9.);
+            assert_eq!(glyph[1][0] - glyph[0][0], 6.);
+            assert_eq!(
+                glyph[2][1],
+                71.5 + if index < first { 0. } else { ROW_PITCH }
+            );
+        }
+        assert_eq!(vertices[first * 6][0], 31.5);
+    }
+
+    #[test]
+    fn pending_rights_message_wraps_at_full_font_height() {
+        let tab = ui::synthetic_text_font(6, 9);
+        let bounds = rights_message_bounds([30.4, 29.6, 188.8, 298.4]);
+        let text = b"Waiting for Building Rights to become available.".map(|b| b - 32);
+        let mut pages = [Surface::solid(), Surface::solid()];
+        assert_eq!(
+            paint_title(&mut pages, &tab, bounds, &text, Align::Left, 0xffffffff).unwrap(),
+            2
+        );
+        let first = b"Waiting for Building Rights".len();
+        for (index, glyph) in pages[0].vertices.as_chunks::<6>().0.iter().enumerate() {
+            assert_eq!(glyph[0][1] - glyph[2][1], 9.);
+            assert_eq!(glyph[2][1], 108.5 + if index < first { 0. } else { 9. });
+        }
     }
 
     #[test]
@@ -578,6 +664,21 @@ mod tests {
     #[ignore = "requires original font3 metrics and executable palette"]
     fn block_report_style_matches_original_assets() {
         let tab = std::fs::read(openmt2001::fixtures::path("INSTALLER").join(FONT_TABLE)).unwrap();
+        let message = b"There are currently no businesses on this block.".map(|b| b - 32);
+        // 41f5ef reserves the 16-unit indicator in the 158.4-unit panel.
+        let (offsets, wrapped) =
+            openmt2001::prompt_queue::wrap_with_gap(&tab, &message, 142, -1).unwrap();
+        let rows = offsets
+            .windows(2)
+            .map(|pair| &wrapped[pair[0]..(pair[1] - 1).min(wrapped.len())])
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rows,
+            [
+                b"There are currently no".map(|b| b - 32).as_slice(),
+                b"businesses on this block.".map(|b| b - 32).as_slice(),
+            ]
+        );
         let sample = 4 + usize::from(b'W' - 32) * 44;
         let height = i32::from_le_bytes(tab[sample + 36..sample + 40].try_into().unwrap());
         assert_eq!(height as f32 + 2., ROW_PITCH);
