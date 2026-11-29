@@ -700,7 +700,7 @@ static void protected_operation(lua_State *L, void *data) {
         lua_pushcclosure(L, host_coerced, 3);
         lua_setglobal(L, op->name);
         break;
-    case 25:
+    case 29:
         lua_pushuserdata(L, op->runtime);
         lua_pushnumber(L, op->id);
         lua_pushnumber(L, op->count);
@@ -773,7 +773,7 @@ int mt4_register(mt4_runtime *runtime, const char *name, uint32_t id) {
 }
 int mt4_register_number_results(mt4_runtime *runtime, const char *name, uint32_t id, size_t count) {
     mt4_operation op;
-    memset(&op, 0, sizeof(op)); op.runtime = runtime; op.action = 25;
+    memset(&op, 0, sizeof(op)); op.runtime = runtime; op.action = 29;
     op.name = name; op.id = id; op.count = count; return perform(&op);
 }
 int mt4_register_properties(mt4_runtime *runtime, const char *name, uint32_t id) {

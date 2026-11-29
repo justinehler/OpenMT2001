@@ -97,8 +97,8 @@ impl Paths {
         let read = |address| -> Result<[u32; 12], String> {
             let bytes = image.at(address, 48)?;
             let mut path = [0; 12];
-            for (word, bytes) in path.iter_mut().zip(bytes.chunks_exact(4)) {
-                *word = u32::from_le_bytes(bytes.try_into().map_err(|_| "camera path word width")?);
+            for (word, bytes) in path.iter_mut().zip(bytes.as_chunks::<4>().0) {
+                *word = u32::from_le_bytes(*bytes);
             }
             Ok(path)
         };
@@ -227,6 +227,26 @@ impl State {
         self.values = Self::from_bank(&Bank::from_capture(capture), Paths::default()).values;
         self.written = 0;
     }
+    /// Overlay only headless script writes on the caller's complete raw records.
+    /// Curves are process globals (551dc8/551df8), absent from native saves.
+    pub fn merge_capture(&self, capture: super::bank::Capture) -> super::bank::Capture {
+        let mut records = capture.into_records();
+        for (index, property) in PROPERTIES.into_iter().enumerate() {
+            if self.written & (1 << index) == 0 {
+                continue;
+            }
+            let at = property.offset();
+            if matches!(
+                property,
+                Property::PositionInertia | Property::TargetInertia
+            ) {
+                records[0][at] = u8::from(self.values[index] != 0);
+            } else {
+                records[0][at..at + 4].copy_from_slice(&self.values[index].to_le_bytes());
+            }
+        }
+        super::bank::Capture::from_records(records)
+    }
     pub fn load_paths(&mut self, image: &crate::pe::PeImage<'_>) -> Result<(), String> {
         self.paths = Paths::from_image(image)?;
         Ok(())
@@ -299,6 +319,42 @@ fn cubic(path: &[u32; 12], t: f32) -> Result<[f32; 3], String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn headless_save_roundtrip_keeps_writes_and_opaque_bytes() {
+        let records = [[0xa5; 196]; 2];
+        let initial = super::super::bank::Capture::from_records(records);
+        let mut state = State::default();
+        state.restore_values(initial);
+        state
+            .apply(Request::Set(Property::X, 17.25f32.to_bits()))
+            .unwrap();
+        state
+            .apply(Request::Set(Property::PositionInertia, 0))
+            .unwrap();
+        state
+            .apply(Request::SetPositionPath([3f32.to_bits(); 12]))
+            .unwrap();
+        let saved = state.merge_capture(initial);
+        let mut expected = records;
+        expected[0][0x34..0x38].copy_from_slice(&17.25f32.to_le_bytes());
+        expected[0][0x70] = 0;
+        assert_eq!(saved.into_records(), expected);
+        state
+            .apply(Request::Set(Property::X, 99f32.to_bits()))
+            .unwrap();
+        state.restore_values(saved);
+        assert_eq!(state.apply(Request::Get(Property::X)).unwrap(), Some(17.25));
+        assert_eq!(
+            state
+                .apply(Request::Get(Property::PositionInertia))
+                .unwrap(),
+            Some(0.)
+        );
+        assert_eq!(state.merge_capture(saved), saved);
+        state.apply(Request::CalculatePosition(0)).unwrap();
+        assert_eq!(state.apply(Request::Get(Property::X)).unwrap(), Some(3.));
+    }
 
     #[test]
     fn headless_restore_keeps_process_paths_and_uses_saved_properties() {

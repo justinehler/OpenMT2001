@@ -277,11 +277,11 @@ fn headless_initial_camera_paths_come_from_the_executable() {
     for (address, names) in [(0x551dc8, ["X", "Y", "Z"]), (0x551df8, ["LX", "LY", "LZ"])] {
         for (name, bytes) in names
             .into_iter()
-            .zip(image.at(address, 12).unwrap().chunks_exact(4))
+            .zip(image.at(address, 12).unwrap().as_chunks::<4>().0)
         {
             assert_eq!(
                 runtime.number(name).unwrap(),
-                Some(f64::from(f32::from_le_bytes(bytes.try_into().unwrap())))
+                Some(f64::from(f32::from_le_bytes(*bytes)))
             );
         }
     }

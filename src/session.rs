@@ -2518,6 +2518,13 @@ impl Hooks {
             .ok_or("script camera already installed")?
             .load_paths(image)
     }
+    pub(crate) fn headless_script_camera(&self) -> Option<&crate::camera::script_api::State> {
+        if self.script_camera.is_some() {
+            None
+        } else {
+            self.script_camera_state.as_ref()
+        }
+    }
     pub fn take_script_camera_state(&mut self) -> Result<crate::camera::script_api::State, String> {
         self.script_camera_state
             .take()

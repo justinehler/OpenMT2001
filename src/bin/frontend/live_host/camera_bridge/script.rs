@@ -28,11 +28,14 @@ fn script_handler(
         let (reply, response) = mpsc::channel();
         let expires = std::time::Instant::now() + timeout;
         sender
-            .send(Call {
-                request,
-                reply,
-                expires,
-            })
+            .stall_send(
+                Call {
+                    request,
+                    reply,
+                    expires,
+                },
+                openmt2001::stall_site!("script camera send"),
+            )
             .map_err(|_| "script camera owner disconnected")?;
         loop {
             if retired.load(Ordering::Acquire) {
@@ -42,7 +45,10 @@ fn script_handler(
             if remaining.is_zero() {
                 return Err("script camera owner did not service request within 5 seconds".into());
             }
-            match response.recv_timeout(remaining.min(std::time::Duration::from_millis(20))) {
+            match response.stall_recv_timeout(
+                remaining.min(std::time::Duration::from_millis(20)),
+                openmt2001::stall_site!("script camera reply"),
+            ) {
                 Ok(result) => {
                     if retired.load(Ordering::Acquire) {
                         return Err("script camera generation retired".into());

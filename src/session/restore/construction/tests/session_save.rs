@@ -114,6 +114,7 @@ fn encode_with_cards(
         put(&mut lights, i * 24 + 4, 1);
     }
     let projection = SaveProjection {
+        script_camera: None,
         live_commands: queue,
         city,
         clock: &world.clock,
