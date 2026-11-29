@@ -373,6 +373,8 @@ mod tests {
                 crate::level_script::Command::Prompt => self.prompts.push(arguments.to_vec()),
                 crate::level_script::Command::PlaySound => {}
                 crate::level_script::Command::ResultFlyby
+                | crate::level_script::Command::TutorialEnableAllControls
+                | crate::level_script::Command::TutorialEnableCameraControl
                 | crate::level_script::Command::TutorialDisableAllControls
                 | crate::level_script::Command::TutorialDisableAllPicking
                 | crate::level_script::Command::TutorialEnableAllPicking
