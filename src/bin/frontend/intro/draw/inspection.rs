@@ -378,14 +378,26 @@ impl Intro {
                     .selection
                     .pick(view.camera, &view.scene, point, view.selected)
             });
-            // Reuse the bracket pick. 4c2ba0's strategic path only captions a
-            // linked business, immediately; the normal city path also accepts
-            // block descriptors and waits for the shared43e3b0 counter.
-            let caption_hit = hovered.filter(|hit| {
+            // Strategic mode retains 4c2ba0's immediate business-only path.
+            // Normal mode also walks visible vehicle and entrance descriptors.
+            let caption_hit = if let Some(point) =
                 view.world_caption_pointer(&self.assets.time_panel, self.menu.as_ref())
-                    .is_some()
-                    && (!view.strategic || hit.building.is_some())
-            });
+            {
+                if view.strategic {
+                    hovered.filter(|hit| hit.building.is_some()).map(Into::into)
+                } else {
+                    self.assets.selection.caption_pick(
+                        view.camera,
+                        &view.scene,
+                        view.vehicles.as_ref(),
+                        u32::from(view.settings_menu.graphics.distance),
+                        point,
+                        hovered,
+                    )?
+                }
+            } else {
+                None
+            };
             if caption_hit != view.camera_focus.world_target() {
                 let text = crate::tooltip::world::caption(
                     caption_hit,

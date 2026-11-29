@@ -1,4 +1,4 @@
-//! 43e0a0 world-caption formatting for the existing block/building picker.
+//! Original 43e0a0 captions for city properties and pickable 3D descriptors.
 use crate::{
     selection::Hit,
     ui_text::case_zero_text::{Fonts, Text},
@@ -10,17 +10,50 @@ use openmt2001::{
     render_scene::InspectionBuilding,
 };
 
+/// Caption identity includes the descriptor instance, so moving between two
+/// entrances/vehicles restarts the original 26-update dwell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    City(Hit),
+    Descriptor { kind: u16, id: usize },
+}
+impl From<Hit> for Target {
+    fn from(hit: Hit) -> Self {
+        Self::City(hit)
+    }
+}
+
+/// These five 43e0a0 branches use literal add_format strings, not language IDs
+/// or owner/type substitutions (43e155, 43e19e, 43e1b6, 43e1ce, 43e1e6).
+pub fn descriptor_caption(kind: u16, language: &PackedLanguage) -> Result<Option<Vec<u8>>, String> {
+    let text: &[u8] = match kind {
+        3 => b"Vehicle",
+        5 => b"Subway station",
+        6 => b"Underground Parking bay",
+        9 => b"Building",
+        12 => b"Player Icon",
+        _ => return Ok(None),
+    };
+    prompt_format::map_text(text, language.row(0)?)
+        .map(Some)
+        .ok_or_else(|| "hover descriptor character map incomplete".into())
+}
+
 /// 4c2ba0 clears the primary over empty space and unlinked buildings. A block
 /// descriptor reads its metadata label; a related building reads its business
 /// proprietor (business+0a), never the land owner (building+2d).
 pub fn caption(
-    hit: Option<Hit>,
+    hit: Option<Target>,
     blocks: &[Block],
     buildings: &[InspectionBuilding],
     players: &[[u8; 0x1b8]],
     language: &PackedLanguage,
 ) -> Result<Option<Vec<u8>>, String> {
-    let Some(hit) = hit else { return Ok(None) };
+    let Some(target) = hit else { return Ok(None) };
+    let hit = match target {
+        Target::City(hit) => hit,
+        Target::Descriptor { kind, .. } => return descriptor_caption(kind, language),
+    };
     let block = blocks
         .get(hit.category)
         .ok_or("hover caption block missing")?;
@@ -161,7 +194,7 @@ mod tests {
         assert_eq!(
             decode(
                 caption(
-                    Some(hit),
+                    Some(hit.into()),
                     &blocks,
                     std::slice::from_ref(&b),
                     &[player],
@@ -176,19 +209,28 @@ mod tests {
         b.initialized_business.as_mut().unwrap().name_text_id = 101;
         assert_eq!(
             decode(
-                caption(Some(hit), &blocks, std::slice::from_ref(&b), &[], &language)
-                    .unwrap()
-                    .unwrap()
+                caption(
+                    Some(hit.into()),
+                    &blocks,
+                    std::slice::from_ref(&b),
+                    &[],
+                    &language
+                )
+                .unwrap()
+                .unwrap()
             ),
             b"The City: School"
         );
         assert_eq!(
             decode(
                 caption(
-                    Some(Hit {
-                        building: None,
-                        ..hit
-                    }),
+                    Some(
+                        Hit {
+                            building: None,
+                            ..hit
+                        }
+                        .into()
+                    ),
                     &blocks,
                     &[],
                     &[],
@@ -202,10 +244,39 @@ mod tests {
         assert_eq!(caption(None, &blocks, &[], &[], &language).unwrap(), None);
         b.initialized_business = None;
         assert_eq!(
-            caption(Some(hit), &blocks, &[b], &[], &language).unwrap(),
+            caption(Some(hit.into()), &blocks, &[b], &[], &language).unwrap(),
             None
         );
     }
+    #[test]
+    fn descriptor_kinds_use_original_literal_captions() {
+        let language = language();
+        for (kind, expected) in [
+            (3, "Vehicle"),
+            (5, "Subway station"),
+            (6, "Underground Parking bay"),
+            (9, "Building"),
+            (12, "Player Icon"),
+        ] {
+            let glyphs = caption(
+                Some(Target::Descriptor { kind, id: 7 }),
+                &[],
+                &[],
+                &[],
+                &language,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(
+                glyphs,
+                expected.bytes().map(|b| b - 32).collect::<Vec<_>>(),
+                "kind {kind}"
+            );
+        }
+        assert_eq!(descriptor_caption(1, &language).unwrap(), None);
+        assert_eq!(descriptor_caption(2, &language).unwrap(), None);
+    }
+
     #[test]
     fn world_captions_wrap_and_use_the_shared_pointer_rectangle() {
         let mut fonts = crate::ui_text::case_zero_text::fixtures::fonts();
