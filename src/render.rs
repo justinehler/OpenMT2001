@@ -135,6 +135,17 @@ pub enum SurfaceMode {
     WaterQuality,
 }
 
+fn diffuse_fragment_constants(mode: SurfaceMode) -> &'static [(&'static str, f64)] {
+    // State1 UI and state4 halos use -0.5, while state12 fireworks use zero
+    // (00458fb0). These draws share their color/alpha shader, not their mip bias.
+    match mode {
+        SurfaceMode::Overlay | SurfaceMode::UiDepth | SurfaceMode::LightHalos => {
+            &[("diffuse_mip_bias", -0.5)]
+        }
+        _ => &[],
+    }
+}
+
 /// Vertices contain position xyz, diffuse RGB, then UV. Optional specular RGB
 /// is added after texturing. Facade blend supplies its original diffuse alpha
 /// and secondary coordinates explicitly; ordinary static draws are opaque in alpha.
@@ -585,7 +596,10 @@ impl Renderer {
                         SurfaceMode::LightPoolVolume => "light_pool_volume_fragment",
                         SurfaceMode::LightPoolGlow => "light_pool_glow_fragment",
                     }),
-                    compilation_options: Default::default(),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: diffuse_fragment_constants(mode),
+                        ..Default::default()
+                    },
                     targets: &[Some(wgpu::ColorTargetState {
                         format: COLOR_FORMAT,
                         blend,
