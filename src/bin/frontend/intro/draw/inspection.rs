@@ -377,7 +377,7 @@ impl Intro {
             // linked business, immediately; the normal city path also accepts
             // block descriptors and waits for the shared43e3b0 counter.
             let caption_hit = hovered.filter(|hit| {
-                view.world_caption_pointer(&self.assets.time_panel)
+                view.world_caption_pointer(&self.assets.time_panel, self.menu.as_ref())
                     .is_some()
                     && (!view.strategic || hit.building.is_some())
             });
@@ -410,7 +410,7 @@ impl Intro {
             let world_state = view
                 .camera_focus
                 .world_caption()
-                .zip(view.world_caption_pointer(&self.assets.time_panel))
+                .zip(view.world_caption_pointer(&self.assets.time_panel, self.menu.as_ref()))
                 .map(|(text, point)| (text.to_vec(), point.map(|v| v / 2)));
             if world_state != view.world_tooltip_state {
                 view.world_tooltip = world_state
