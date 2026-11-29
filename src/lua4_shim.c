@@ -178,7 +178,7 @@ static int host_coerced(lua_State *L) {
     int count = lua_gettop(L) - 3, i;
     const char *shape = lua_tostring(L, -1);
     int required = (int)strlen(shape);
-    /* Original4daa60 uses lua_tostring(L,-1), discarding earlier arguments. */
+    /* Original4daa60/4dadb0 use tostring(-1), discarding earlier arguments. */
     if (shape[0] == 'S' && shape[1] == 0)
         while (count > 1) { lua_remove(L, 1); --count; }
     while (count > required) lua_remove(L, count--);
