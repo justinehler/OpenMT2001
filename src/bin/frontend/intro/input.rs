@@ -2107,7 +2107,9 @@ impl Intro {
                     }
                     if pressed
                         && !view.mouse_buttons[1]
-                        && (!self.camera_physical.left_shift() || view.strategic)
+                        && (!self.camera_physical.left_shift()
+                            || view.strategic
+                            || view.pick_policy().restricted())
                         && !view
                             .live_status
                             .as_ref()
@@ -2115,11 +2117,13 @@ impl Intro {
                         && view.scene_pointer().is_some()
                     {
                         let picked = view.scene_pointer().and_then(|point| {
-                            self.assets.selection.pick(
+                            self.assets.selection.pick_with_policy(
                                 view.camera,
                                 &view.scene,
                                 point,
                                 view.selected,
+                                view.pick_policy(),
+                                view.strategic,
                             )
                         });
                         let tutorial_pick = picked.and_then(|hit| {

@@ -373,14 +373,23 @@ impl Intro {
                     view.utility_report.dirty = false;
                 }
             }
-            let person_pool = self.camera_physical.left_shift() && !view.strategic;
+            let pick_policy = view.pick_policy();
+            let person_pool = self.camera_physical.left_shift()
+                && !view.strategic
+                && !pick_policy.restricted()
+                && !pick_policy.disabled;
             let hovered = view
                 .scene_pointer()
                 .filter(|_| !person_pool)
                 .and_then(|point| {
-                    self.assets
-                        .selection
-                        .pick(view.camera, &view.scene, point, view.selected)
+                    self.assets.selection.pick_with_policy(
+                        view.camera,
+                        &view.scene,
+                        point,
+                        view.selected,
+                        pick_policy,
+                        view.strategic,
+                    )
                 });
             // 4c2ba0 walks property pool 688740 or the left-Shift person
             // pool 6899a0, never road vehicles or entrance descriptors.
@@ -404,7 +413,9 @@ impl Intro {
             } else {
                 None
             };
-            if caption_hit != view.camera_focus.world_target() {
+            if !pick_policy.retains_caption(view.strategic, hovered)
+                && caption_hit != view.camera_focus.world_target()
+            {
                 let text =
                     if let Some(crate::tooltip::world::Target::Descriptor { kind: 1 | 2, id }) =
                         caption_hit

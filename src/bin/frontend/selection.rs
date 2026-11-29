@@ -20,6 +20,42 @@ pub struct Hit {
     pub building: Option<usize>,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PickPolicy {
+    pub disabled: bool,
+    pub restriction: openmt2001::picking::Restriction,
+}
+
+impl PickPolicy {
+    pub fn from_projection(source: openmt2001::process_runtime::PickingProjection) -> Self {
+        let id = |value: i32| (value != -1).then_some(value as u32);
+        Self {
+            disabled: source.common == 0,
+            restriction: if source.block != 0 {
+                openmt2001::picking::Restriction::Block(id(source.block_id))
+            } else if source.building != 0 {
+                openmt2001::picking::Restriction::Building(id(source.building_id))
+            } else {
+                openmt2001::picking::Restriction::None
+            },
+        }
+    }
+
+    pub fn restricted(self) -> bool {
+        self.restriction != openmt2001::picking::Restriction::None
+    }
+
+    /// The disabled controller leaves primary untouched. Otherwise 4c2ded
+    /// reaches the footer without showing primary on a fixed hit;
+    /// 4c2e6f clears it on miss. Do not manufacture a business caption.
+    pub fn retains_caption(self, strategic: bool, hit: Option<Hit>) -> bool {
+        self.disabled
+            || strategic
+                && matches!(self.restriction, openmt2001::picking::Restriction::Block(_))
+                && hit.is_some()
+    }
+}
+
 /// Cross from the UI canvas to the matching world projection only for picking.
 fn world_pointer(point: [i32; 2], size: [f32; 2]) -> [i32; 2] {
     [
@@ -414,7 +450,22 @@ impl Assets {
         point: [i32; 2],
         previous: Option<Hit>,
     ) -> Option<Hit> {
+        self.pick_with_policy(camera, scene, point, previous, PickPolicy::default(), false)
+    }
+
+    pub fn pick_with_policy(
+        &self,
+        camera: openmt2001::flyby::CameraSample,
+        scene: &openmt2001::render_scene::Scene,
+        point: [i32; 2],
+        previous: Option<Hit>,
+        policy: PickPolicy,
+        strategic: bool,
+    ) -> Option<Hit> {
         use openmt2001::{camera as cpu, picking};
+        if policy.disabled {
+            return None;
+        }
         let frustum = CategoryFrustum::with_distance_scale(
             camera,
             scene.draw_distance_scale(),
@@ -449,7 +500,7 @@ impl Assets {
             {
                 let transform = cpu::translated_scene_view(view, b.translation);
                 buildings.push(picking::QueryBox {
-                    id: b.saved_slot.unwrap_or(i) as u32,
+                    id: b.runtime_slot.or(b.saved_slot).unwrap_or(i) as u32,
                     bounds: b.bounds.map(|p| cpu::transform_scene_point(transform, p)),
                     center: cpu::transform_scene_point(transform, b.center),
                     radius: b.radius,
@@ -468,7 +519,15 @@ impl Assets {
             previous.and_then(|hit| category_indices.iter().position(|i| *i == hit.category));
         // Pointer remains in the fixed 1280x960 UI until this world boundary.
         let point = world_pointer(point, scene.world_size);
-        let hit = picking::hover(projection, &categories, previous, point).ok()??;
+        let hit = picking::restricted_hover(
+            projection,
+            &categories,
+            previous,
+            point,
+            policy.restriction,
+            strategic,
+        )
+        .ok()??;
         Some(Hit {
             category: category_indices[hit.category],
             building: hit.building.map(|i| building_indices[hit.category][i]),
@@ -479,6 +538,48 @@ impl Assets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn script_projection_replaces_restrictions_and_world_reset_clears_them() {
+        use openmt2001::{picking::Restriction, process_runtime::PickingWrite};
+        let process = openmt2001::process_runtime::test_fixture();
+        let policy = || PickPolicy::from_projection(process.picking_projection().unwrap());
+        process.picking_write(PickingWrite::Block(Some(8))).unwrap();
+        assert_eq!(policy().restriction, Restriction::Block(Some(8)));
+        assert!(policy().retains_caption(
+            true,
+            Some(Hit {
+                category: 8,
+                building: None
+            })
+        ));
+        assert!(!policy().retains_caption(true, None));
+        assert!(!policy().retains_caption(
+            false,
+            Some(Hit {
+                category: 8,
+                building: None
+            })
+        ));
+        process.picking_write(PickingWrite::DisableAll).unwrap();
+        assert!(policy().disabled);
+        process.picking_write(PickingWrite::EnableAll).unwrap();
+        assert!(!policy().disabled);
+        assert_eq!(policy().restriction, Restriction::Block(Some(8)));
+        process
+            .picking_write(PickingWrite::Block(Some(-1)))
+            .unwrap();
+        assert_eq!(policy().restriction, Restriction::Block(None));
+        process.picking_write(PickingWrite::Building(None)).unwrap();
+        assert_eq!(policy().restriction, Restriction::Building(None));
+        process
+            .picking_write(PickingWrite::Building(Some(42)))
+            .unwrap();
+        assert_eq!(policy().restriction, Restriction::Building(Some(42)));
+        process.world_controller_reset4c2b80().unwrap();
+        assert_eq!(policy().restriction, Restriction::None);
+        assert!(!policy().disabled);
+    }
 
     #[test]
     fn frame_layout_wide_projection_picks_the_right_edge() {

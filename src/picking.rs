@@ -30,6 +30,75 @@ pub struct QueryHit {
     pub building: Option<usize>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Restriction {
+    #[default]
+    None,
+    Block(Option<u32>),
+    Building(Option<u32>),
+}
+
+/// Restricted arms of 4c2ba0. Filter the query itself, so an ineligible
+/// foreground object cannot hide the permitted descriptor or building.
+pub fn restricted_hover(
+    projection: &QueryProjection,
+    categories: &[QueryCategory],
+    selected: Option<usize>,
+    mouse: [i32; 2],
+    restriction: Restriction,
+    strategic: bool,
+) -> Result<Option<QueryHit>, String> {
+    match restriction {
+        Restriction::None => hover(projection, categories, selected, mouse),
+        Restriction::Block(id) => {
+            // 4c2c47 clears related building; -1 walks the main pool without
+            // the committed descriptor fallback. Strategic 4c2dc4 requires
+            // an actual descriptor index (there is no -1 walk in that arm).
+            let mut nearest = f32::from_bits(0x497423f0);
+            let mut hit = None;
+            for (index, item) in categories.iter().enumerate() {
+                let eligible = match id {
+                    Some(id) => item.bounds.id == id,
+                    None => !strategic && item.visible && Some(index) != selected,
+                };
+                let b = &item.bounds;
+                if eligible
+                    && projection.query(&b.bounds, b.center, b.radius, mouse, &mut nearest)?
+                {
+                    hit = Some(QueryHit {
+                        category: index,
+                        building: None,
+                    });
+                }
+            }
+            Ok(hit)
+        }
+        Restriction::Building(id) if strategic => {
+            // Strategic mode still scans properties (4c2dfc); 4c3020 keeps
+            // its optional building-ID filter in that mode too.
+            hover_with_building_id(projection, categories, selected, mouse, id)
+        }
+        Restriction::Building(id) => {
+            // 4c2ce0 / 4c3020: only buildings in the committed property,
+            // with descriptor visibility bit 1 set, can produce a target.
+            let Some((category, item)) = selected
+                .and_then(|index| categories.get(index).map(|item| (index, item)))
+                .filter(|(_, item)| item.visible)
+            else {
+                return Ok(None);
+            };
+            Ok(
+                nearest_building(projection, &item.buildings, mouse, id)?.map(|building| {
+                    QueryHit {
+                        category,
+                        building: Some(building),
+                    }
+                }),
+            )
+        }
+    }
+}
+
 /// Normal inspection branch004c2d18: selected category hits do not constrain
 /// the other categories' distance. Its building query runs last, even on miss.
 pub fn hover(
@@ -37,6 +106,16 @@ pub fn hover(
     categories: &[QueryCategory],
     selected: Option<usize>,
     mouse: [i32; 2],
+) -> Result<Option<QueryHit>, String> {
+    hover_with_building_id(projection, categories, selected, mouse, None)
+}
+
+fn hover_with_building_id(
+    projection: &QueryProjection,
+    categories: &[QueryCategory],
+    selected: Option<usize>,
+    mouse: [i32; 2],
+    only_id: Option<u32>,
 ) -> Result<Option<QueryHit>, String> {
     let mut nearest = f32::from_bits(0x497423f0);
     let mut category = None;
@@ -62,7 +141,7 @@ pub fn hover(
         if !item.visible {
             continue;
         }
-        building = nearest_building(projection, &item.buildings, mouse, None)?;
+        building = nearest_building(projection, &item.buildings, mouse, only_id)?;
         if building.is_some() {
             category = Some(index);
         }
@@ -431,6 +510,10 @@ pub fn block_markers(
         color,
     }))
 }
+
+#[cfg(test)]
+#[path = "picking_restriction_tests.rs"]
+mod restriction_tests;
 
 #[cfg(test)]
 mod tests {

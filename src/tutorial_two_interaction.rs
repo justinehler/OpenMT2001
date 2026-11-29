@@ -52,6 +52,14 @@ impl State {
         !matches!(self.gate, Gate::Disabled)
     }
 
+    pub fn restriction(&self) -> crate::picking::Restriction {
+        match self.gate {
+            Gate::Disabled => crate::picking::Restriction::None,
+            Gate::Block(id) => crate::picking::Restriction::Block(id),
+            Gate::Building(id) => crate::picking::Restriction::Building(id.map(|id| id as u32)),
+        }
+    }
+
     pub fn positioned_point(&self, point: [f32; 2]) -> [f32; 2] {
         [point[0] + self.offset[0], point[1] + self.offset[1]]
     }
@@ -78,9 +86,10 @@ impl State {
     /// 4d5fb0; the nearby 41f290 values instead select the main-panel mode.
     pub fn callback(&self, pick: Pick) -> Option<i32> {
         match (&self.gate, pick) {
-            // 43deeb compares the selected category directly with the stored
-            // block id; a missing argument stores -1 and admits no category.
-            (Gate::Block(None), Pick::Block { .. }) => None,
+            // Normal city -1 picks come from the main-pool walk at 4c2c59.
+            // The separate 43deeb strategic navigator admits no -1 category.
+            (Gate::Block(None), Pick::Block { .. }) => Some(0),
+            (Gate::Block(None), Pick::BlockEntry { .. }) => Some(1),
             (Gate::Block(Some(expected)), Pick::Block { category_id })
                 if *expected == category_id =>
             {
@@ -134,7 +143,7 @@ mod tests {
         assert_eq!(state.callback(Pick::Building { slot: 8 }), Some(2));
         assert_eq!(state.callback(Pick::Building { slot: 7 }), None);
         state.enable_block_picking(None);
-        assert_eq!(state.callback(Pick::Block { category_id: 8 }), None);
+        assert_eq!(state.callback(Pick::Block { category_id: 8 }), Some(0));
     }
 
     #[test]
