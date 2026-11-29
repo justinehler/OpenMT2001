@@ -1021,6 +1021,41 @@ impl Inspection {
         });
         utility_report_category(selected, blocks, self.block_information.as_ref())
     }
+    pub(super) fn world_caption_pointer(
+        &self,
+        time: &crate::time_panel::Assets,
+        menu: Option<&crate::menu::Menu>,
+    ) -> Option<[i32; 2]> {
+        if !self.city_layers().hud_visible()
+            || self.options_visible()
+            || self.save_visible()
+            || self.settings_visible()
+            || self.prompts.request().is_some()
+            || self.auction_visible()
+            || self.chat_panel.open
+            || self
+                .live_status
+                .as_ref()
+                .is_some_and(|s| s.market_share.is_some() || s.tutorial_controls.all_disabled)
+        {
+            return None;
+        }
+        self.scene_pointer().filter(|point| {
+            let point = point.map(|v| v as f32 * 0.5);
+            let time_covered = self
+                .live_status
+                .as_ref()
+                .is_some_and(|s| s.time_display.visible)
+                && time.contains(point);
+            let panel_covered = menu.is_some_and(|menu| {
+                self.live_status.as_ref().is_some_and(|s| {
+                    s.event_list_visible && menu.event_list_assets().contains(point)
+                        || s.card.is_some() && menu.card_assets().contains(Some(point))
+                })
+            });
+            !time_covered && !panel_covered
+        })
+    }
     pub(super) fn scene_pointer(&self) -> Option<[i32; 2]> {
         self.pointer.filter(|[x, y]| {
             if self.adjustment.is_some()

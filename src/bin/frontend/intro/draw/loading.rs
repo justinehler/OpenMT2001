@@ -359,6 +359,8 @@ impl Intro {
                         tutorial_go_to_block_pressed: false,
                         tooltip: None,
                         tooltip_state: None,
+                        world_tooltip: None,
+                        world_tooltip_state: None,
                         pause_banner: Default::default(),
                         icon_tooltip_dwell: crate::tooltip::IconDwell::default(),
                         navigation: if refreshing && self.inspection.is_some() {
