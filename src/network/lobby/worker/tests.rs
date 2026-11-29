@@ -670,26 +670,40 @@ fn synchronization_to_a_departing_client_is_never_an_error() {
     }
 }
 
-/// A playing client that loses its authority ends the transport without a
-/// failure; its connected city returns to the menu (0x4e2740 host cancellation).
+/// Both playing survivors retain their transport and receive the ordered handoff.
 #[cfg(feature = "lua4")]
 #[test]
-fn playing_client_that_loses_the_host_ends_cleanly_without_failure() {
+fn playing_client_that_loses_the_host_resumes_without_failure() {
     let (host, mut clients) = playing_peers(2);
     let (client, _) = clients.pop().unwrap();
+    let (successor, successor_peer) = clients.pop().unwrap();
     host.bind_world(1).unwrap();
     let binding = client.bind_world(2).unwrap();
-    assert!(!client.host_lost());
+    let successor_binding = successor.bind_world(3).unwrap();
     drop(host);
-    // The worker reports the loss, then retires its own attempt.
     let deadline = Instant::now() + WAIT;
-    while !client.host_lost() || client.validate_binding(binding).is_ok() {
-        assert!(Instant::now() < deadline, "host loss was not observed");
+    let mut promoted = false;
+    let mut resumed = false;
+    while !promoted || !resumed {
+        while let Some(item) = successor.poll_gameplay() {
+            promoted |= matches!(item, network::commands::Gameplay::Promoted { .. });
+        }
+        while let Some(item) = client.poll_gameplay() {
+            resumed |= matches!(item, network::commands::Gameplay::Authority { slot, .. } if slot == successor_peer);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "authority handoff was not observed"
+        );
         thread::sleep(Duration::from_millis(5));
     }
-    // No failure is published for this ordinary end of the session.
-    while let Some(update) = client.poll() {
-        assert!(!matches!(update, Update::Failed(_)), "{update:?}");
+    assert!(!client.host_lost());
+    assert_eq!(client.validate_binding(binding), Ok(()));
+    assert_eq!(successor.validate_binding(successor_binding), Ok(()));
+    for handle in [&client, &successor] {
+        while let Some(update) = handle.poll() {
+            assert!(!matches!(update, Update::Failed(_)), "{update:?}");
+        }
     }
 }
 
@@ -1247,4 +1261,118 @@ fn startup_directory_uses_reported_ports_and_lobby_admission_order_after_slot_re
         network::directory::successor(&directory, &[true; SLOTS]),
         Some(early_slot)
     );
+}
+
+/// A later join reuses slot 1, leaving slot 2 as the first successor.
+pub(crate) fn playing_reused_slot() -> (Handle, Vec<(Handle, u8)>) {
+    fn join(address: SocketAddr, token: i8) -> (Handle, u8) {
+        let probe = spawn_worker(owner(), Open::Probe(address)).unwrap();
+        let Update::Probed(selection) = wait(&probe, |u| matches!(u, Update::Probed(_))) else {
+            panic!()
+        };
+        drop(probe);
+        let client = spawn_worker(
+            owner(),
+            Open::Join {
+                selection,
+                name: format!("Client {token}").into_bytes(),
+                token,
+            },
+        )
+        .unwrap();
+        let Update::Lobby(view) = wait(&client, |u| matches!(u, Update::Lobby(_))) else {
+            panic!()
+        };
+        client.action(Action::Ready).unwrap();
+        (client, view.local_peer)
+    }
+    let host = spawn_worker(owner(), host_open(settings())).unwrap();
+    let Update::Lobby(initial) = wait(&host, |u| matches!(u, Update::Lobby(_))) else {
+        panic!()
+    };
+    let (first, first_slot) = join(initial.address, 1);
+    let (early, early_slot) = join(initial.address, 2);
+    drop(first);
+    wait(
+        &host,
+        |u| matches!(u, Update::Lobby(v) if v.snapshot.capacity().0 == 2 && v.snapshot.local_row(first_slot).is_none()),
+    );
+    let (late, late_slot) = join(initial.address, 3);
+    assert_eq!(late_slot, first_slot);
+    assert!(late_slot < early_slot);
+    wait(
+        &host,
+        |u| matches!(u, Update::Lobby(v) if v.snapshot.capacity().0 == 3 && v.snapshot.start_enabled()),
+    );
+    host.action(Action::Start).unwrap();
+    let Update::Prepare(ticket) = wait(&host, |u| matches!(u, Update::Prepare(_))) else {
+        panic!()
+    };
+    let content = network::Content {
+        level: ticket.view.snapshot.settings.level,
+        parameter_bits: ticket.view.snapshot.settings.parameter_bits,
+        difficulty: ticket.view.snapshot.settings.difficulty,
+        map_checksum: 0,
+        fingerprint: [6; 32],
+    };
+    host.prepared(Ok(content)).unwrap();
+    for client in [&early, &late] {
+        wait(client, |u| matches!(u, Update::Prepare(_)));
+        client.prepared(Ok(content)).unwrap();
+    }
+    wait(&host, |u| matches!(u, Update::Validated));
+    for client in [&early, &late] {
+        wait(client, |u| matches!(u, Update::Validated));
+    }
+    (host, vec![(early, early_slot), (late, late_slot)])
+}
+
+#[test]
+fn resumed_synchronization_waits_for_the_simulation_promotion_acknowledgment() {
+    use network::{commands::Gameplay, synchronization::Sample};
+    let (host, mut clients) = playing_peers(2);
+    let (late, late_slot) = clients.pop().unwrap();
+    let (early, early_slot) = clients.pop().unwrap();
+    host.bind_world(1).unwrap();
+    let eb = early.bind_world(2).unwrap();
+    let lb = late.bind_world(3).unwrap();
+    drop(host);
+    let end = Instant::now() + WAIT;
+    loop {
+        if matches!(early.poll_gameplay(), Some(Gameplay::Promoted { .. })) {
+            break;
+        }
+        assert!(Instant::now() < end);
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        late.send_synchronization(
+            lb,
+            None,
+            Message::StateSample(Sample {
+                sender: 2,
+                tick: 200,
+                sums: [0; 5],
+                round: 0,
+                precision: 0,
+                available: 0,
+            })
+        )
+        .unwrap()
+    );
+    let held_until = Instant::now() + Duration::from_millis(100);
+    while Instant::now() < held_until {
+        assert!(early.poll_synchronization().is_none());
+        thread::sleep(Duration::from_millis(5));
+    }
+    early.set_authority(eb, early_slot).unwrap();
+    loop {
+        if let Some(ingress) = early.poll_synchronization() {
+            assert_eq!(ingress.connection.slot(), late_slot);
+            assert!(matches!(ingress.message, Message::StateSample(_)));
+            break;
+        }
+        assert!(Instant::now() < end);
+        thread::sleep(Duration::from_millis(5));
+    }
 }
