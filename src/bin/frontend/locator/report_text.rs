@@ -285,16 +285,29 @@ mod tests {
         palette[0] = 0xffffffff;
         palette[3] = 0xff288be1;
         palette[9] = 0xff6ed1e1;
-        for linked in [false, true] {
+        let income = crate::utility_report::Layout::new([30., 62., 189., 320.]);
+        for (layout, linked) in [
+            (&layout, false),
+            (&layout, true),
+            (
+                &Layout {
+                    bounds: income.bounds,
+                },
+                false,
+            ),
+        ] {
+            for row in 0..3 {
+                assert_eq!(income.line(row, false)[1], layout.line(row, false)[1]);
+            }
             let mut pages = font_pages.clone();
             for row in 0..3 {
                 let text: [&[u8]; 2] = [&[1, 2], &[3, 4, 5]];
                 let colors = [palette[0], palette[VALUE_PALETTE]];
                 if linked {
-                    paint_linked_pair(&mut pages, &tab, &layout, row, text, colors).unwrap();
+                    paint_linked_pair(&mut pages, &tab, layout, row, text, colors).unwrap();
                 } else {
                     assert_eq!(
-                        paint_information_pair(&mut pages, &tab, &layout, row, text, &palette)
+                        paint_information_pair(&mut pages, &tab, layout, row, text, &palette)
                             .unwrap(),
                         1
                     );

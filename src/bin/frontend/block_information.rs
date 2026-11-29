@@ -91,6 +91,16 @@ pub struct Report {
     pub lease_available: [bool; 52],
 }
 impl Report {
+    /// Information, lease, and Building Rights, in toolbar order. Utilities
+    /// and railroads share the special classification at 4048a0; only ordinary
+    /// blocks have the Building Rights control (40253c..402552).
+    pub fn side_controls(&self, category: usize, nonzero_kind: bool) -> [bool; 3] {
+        [
+            true,
+            nonzero_kind,
+            nonzero_kind && self.categories[category].is_some(),
+        ]
+    }
     #[cfg(any(test, feature = "test-support"))]
     pub fn verify_runtime(
         world: &openmt2001::level_startup::World,
@@ -364,6 +374,41 @@ impl Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn utility_and_railroad_side_icons_are_information_and_lease_only() {
+        let report = Report {
+            initialized: true,
+            land_rent: Vec::new(),
+            utilities: crate::utility_report::Report {
+                groups: std::array::from_fn(|_| Vec::new()),
+                total: [0.; 4],
+                projections: [[0.; 4]; 4],
+            },
+            utility_categories: [1, 2, 3, 4],
+            railroad_categories: [5, 6, 7, 8],
+            railroads: None,
+            owners: [0; 52],
+            leases: [0; 52],
+            categories: (0..52)
+                .map(|category| {
+                    (!(1..=8).contains(&category)).then(|| rows(1., 0.005, 0, 0, 0, 0).unwrap())
+                })
+                .collect(),
+            names: Vec::new(),
+            title_colors: [0; 52],
+            businesses: None,
+            lease_available: [true; 52],
+        };
+        for category in report
+            .utility_categories
+            .into_iter()
+            .chain(report.railroad_categories)
+        {
+            assert_eq!(report.side_controls(category, true), [true, true, false]);
+        }
+        assert_eq!(report.side_controls(0, true), [true, true, true]);
+        assert_eq!(report.side_controls(0, false), [true, false, false]);
+    }
     #[test]
     fn exclusive_rights_compare_the_owner_byte_with_the_raw_roster_slot() {
         // Single player: the human is roster slot 0 and owns category byte 1,

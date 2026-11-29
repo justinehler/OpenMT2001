@@ -175,7 +175,8 @@ impl Railroads {
     }
 }
 /// Original405620 utility list: font3 in both columns, one/three-pixel
-/// horizontal insets, three-pixel vertical inset, and ten-pixel line steps.
+/// horizontal insets and three-pixel vertical inset. At draw time 4406a0
+/// measures font3's nine-pixel W plus the gap2 set at 4056ae/4056b8.
 pub struct Layout {
     pub bounds: [f32; 4],
 }
@@ -188,11 +189,14 @@ impl Layout {
     pub fn line(&self, row: usize, right: bool) -> [f32; 4] {
         let [l, t, r, _] = self.bounds;
         let inset = if right { 3. } else { 1. };
-        let y = t + 3. + row as f32 * 10.;
+        let y = t + 3. + row as f32 * crate::locator::report_text::ROW_PITCH;
         [l + inset, y, r - inset, y + 10.]
     }
     pub fn heading(&self, row: usize) -> [f32; 4] {
-        self.line(row, false)
+        let [l, t, r, b] = self.line(row, false);
+        // 430ee8..430f55 draws a ten-unit band ending at the next row.
+        let offset = crate::locator::report_text::ROW_PITCH - 10.;
+        [l, t + offset, r, b + offset]
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -699,6 +703,16 @@ mod tests {
         assert_eq!(at, b.len());
     }
     #[test]
+    fn utility_owner_section_keeps_the_full_font3_row_pitch() {
+        let layout = Layout::new([31., 32., 187., 320.]);
+        assert_eq!(layout.line(0, false), [32., 73., 184., 83.]);
+        assert_eq!(layout.line(1, true), [34., 84., 182., 94.]);
+        // A three-line explanation puts the four projections on rows 8 through 11
+        // and the Utility Owners band on row 13, ending at row 14's origin.
+        assert_eq!(layout.heading(13), [32., 217., 184., 227.]);
+        assert_eq!(layout.line(14, false)[1], 227.);
+    }
+    #[test]
     #[ignore = "private original utility widget setup/draw oracle"]
     fn matches_native_utility_style() {
         let b = std::fs::read(openmt2001::fixtures::path("NATIVE_UTILITY_STYLE")).unwrap();
@@ -723,10 +737,13 @@ mod tests {
             );
             for _ in 0..3 {
                 let next_row = word(&mut at) as usize;
-                assert_eq!(
-                    layout.heading(next_row - 1).map(f32::to_bits),
-                    std::array::from_fn(|_| word(&mut at))
-                );
+                let mut expected: [f32; 4] = std::array::from_fn(|_| f32::from_bits(word(&mut at)));
+                // This setup oracle stubs 4406a0 and injects pitch10 before
+                // 430e60 draws its headings. Real font3 layout uses pitch11.
+                let advance = next_row as f32;
+                expected[1] += advance;
+                expected[3] += advance;
+                assert_eq!(layout.heading(next_row - 1), expected);
                 assert_eq!(word(&mut at), 0.5f32.to_bits());
                 assert_eq!([0xff01762f; 4], std::array::from_fn(|_| word(&mut at)));
             }
