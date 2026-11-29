@@ -727,7 +727,9 @@ mod tests {
         let submitted_x = |draws: &[OwnedDraw]| {
             draws[0]
                 .vertices
-                .chunks_exact(3)
+                .as_chunks::<3>()
+                .0
+                .iter()
                 .map(|triangle| triangle[0][0])
                 .collect::<Vec<_>>()
         };
