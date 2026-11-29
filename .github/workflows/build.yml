@@ -83,12 +83,12 @@ jobs:
           name: native-game-linux
           path: target/debug/game
           retention-days: 1
-      - name: Test world-only FXAA on lavapipe
+      - name: Test frame targets and world-only FXAA on lavapipe
         if: runner.os == 'Linux'
         shell: bash
         run: |
           export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
           test -n "$VK_DRIVER_FILES"
-          cargo +${{ env.RUST_VERSION }} test --locked -p openmt-frontend --features native,capture --lib fxaa
+          cargo +${{ env.RUST_VERSION }} test --locked -p openmt-frontend --features native,capture --lib frame_target::tests::
       - name: Test library, binaries and integration tests (native, capture)
         run: cargo +${{ env.RUST_VERSION }} test --locked --features native,capture --lib --bins --tests

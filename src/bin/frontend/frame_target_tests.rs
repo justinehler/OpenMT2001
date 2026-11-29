@@ -116,7 +116,9 @@ fn original_matches_hand_built_single_sample_target() {
             blit: Blit::new(&renderer.device, format),
             format,
         };
-        let frame = FrameTarget::for_scale(&presenter, &renderer, RenderScale::Fixed, [1920, 1080]);
+        let mut frame =
+            FrameTarget::for_scale(&presenter, &renderer, RenderScale::Fixed, [1920, 1080]);
+        frame.set_post_aa(&renderer, PostAa::Off);
         let original = FrameTarget::original(&presenter, &renderer);
         assert_eq!(frame.physical_size(), [1280, 960]);
         assert_eq!(renderer.sample_count(), 1);

@@ -152,7 +152,8 @@ impl FrameTarget {
     }
 
     /// Scene and UI passes store the multisampled color between layers. Resolve
-    /// once after the last draw, before any presentation, sampling or capture.
+    /// after the last draw, before any presentation, sampling or capture. FXAA
+    /// also resolves at the world/UI boundary to sample world color.
     /// Original does not create an encoder or add a pass.
     pub fn resolve(&self, renderer: &Renderer) {
         if self.multisampled_color.is_none() {
