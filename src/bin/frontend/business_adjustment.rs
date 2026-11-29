@@ -1448,18 +1448,19 @@ impl Apartment {
             return Err("nonfinite apartment display value".into());
         }
         let capacity = u(0xe);
-        // f32 * u16 is exact in f64 (at most 40 significant bits). Original FTOL
-        // truncates; its low word is displayed as signed 32-bit currency.
-        let potential = (f64::from(rent) * f64::from(capacity)).trunc();
-        if potential < i32::MIN as f64 || potential > i32::MAX as f64 {
-            return Err("apartment potential rent display range".into());
-        }
+        // 40b1d0 keeps FLD f32 rent * zero-extended u16 capacity on x87.
+        // The product is exact in f64 (at most 40 significant bits). 50e928
+        // truncates to i64, then only its low signed 32 bits reach integer money.
+        // Invalid conversions (nonfinite or outside i64) yield 0x8000000000000000,
+        // whose low word is zero. Nonfinite rent is rejected above for float money.
+        let potential = openmt2001::x87::Sum::from_f64(f64::from(rent) * f64::from(capacity))
+            .map_or(0, |value| value.ftol_low_word());
         Ok(Self {
             rent,
             tenants: u(if previous_tenants { 0x12 } else { 0x10 }),
             capacity,
             total_rent,
-            potential_rent: potential as i32,
+            potential_rent: potential,
             modes: [previous_tenants, previous_income],
             tenant_history: [u(0x10), u(0x12)],
             rent_history: [f(0x50), f(0x14)],
@@ -1823,6 +1824,49 @@ pub fn refresh_assets_fixture() -> Assets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apartment_potential_rent_wraps_and_formats_integer_money() {
+        // Adjacent f32 values around 2^31, and a product beyond 2^32.
+        for (rent, capacity, expected, digits) in [
+            (300_000., 10_000u16, -1_294_967_296, "-1294967296"),
+            (f32::from_bits(0x4eff_ffff), 1, 2_147_483_520, "2147483520"),
+            (
+                f32::from_bits(0x4f00_0001),
+                1,
+                -2_147_483_392,
+                "-2147483392",
+            ),
+            (f32::from_bits(0x4f80_0001), 1, 512, "512"),
+            // Retaining the product precision matters before truncation.
+            (32_767.25, 65_535, 2_147_401_728, "2147401728"),
+            (-32_767.25, 65_535, -2_147_401_728, "-2147401728"),
+            // FISTP signed64 overflow returns indefinite, with low word zero.
+            (f32::from_bits(0x5f00_0000), 1, 0, "0"),
+            (f32::MAX, 65_535, 0, "0"),
+            (-f32::MAX, 65_535, 0, "0"),
+        ] {
+            let mut record = [0; 544];
+            record[0] = 1;
+            record[0xe..0x10].copy_from_slice(&capacity.to_le_bytes());
+            record[0x204..0x208].copy_from_slice(&rent.to_le_bytes());
+            let apartment = Apartment::from_record(&record, false, false).unwrap();
+            assert_eq!(apartment.potential_rent, expected, "{rent} * {capacity}");
+            for suffix in [false, true] {
+                let formatted = ui::integer_money(apartment.potential_rent, &[b'$' - 32], suffix);
+                let text =
+                    String::from_utf8(formatted.into_iter().map(|b| b + 32).collect()).unwrap();
+                let expected = if suffix {
+                    format!("{digits}$")
+                } else if let Some(magnitude) = digits.strip_prefix('-') {
+                    format!("-${magnitude}")
+                } else {
+                    format!("${digits}")
+                };
+                assert_eq!(text, expected);
+            }
+        }
+    }
 
     fn retail_screen_x(x: f32) -> i32 {
         let clip_x = RETAIL_CAMERA[0] * x + RETAIL_CAMERA[12];
