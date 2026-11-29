@@ -498,59 +498,15 @@ pub fn verified_modern_presentation_queue(save: &SaveFile<'_>) -> Result<Vec<boo
             let packet_due = admission <= clock.timing[0];
             deferred[index] = if modern_presentation {
                 match crate::session::restore::saved_command(bytes)? {
-                    Command::Build(_) | Command::Demolish(_) => outer_due && packet_due,
+                    Command::Build(_)
+                    | Command::Demolish(_)
+                    | Command::Open(_)
+                    | Command::Convert(_)
+                    | Command::Takeover(_) => outer_due && packet_due,
                     Command::Auction { descriptor } if word(&descriptor, 4) == 0x19 => true,
                     Command::SellBusiness(_) => true,
                     Command::PropertyTransfer { .. } => true,
                     Command::Terms(_) => true,
-                    Command::Takeover(command) => {
-                        // 450a30's unsigned future gate admits every non-sentinel
-                        // deadline at or before the saved total clock. The native
-                        // load stream would dispatch an overdue packet here too.
-                        if outer_due && packet_due {
-                            if save.clock()?.timing[5] != 1 || save.auction()?.is_some() {
-                                return Err(
-                                    "V2 due-now takeover requires normal non-auction continuation"
-                                        .into(),
-                                );
-                            }
-                            let pool = ext.required(4)?;
-                            if pool.len() != 600 * 916 {
-                                return Err("V2 takeover building pool size differs".into());
-                            }
-                            let row = pool
-                                .chunks_exact(916)
-                                .nth(command.building as usize)
-                                .ok_or("V2 takeover target outside building pool")?;
-                            let native = save
-                                .buildings()?
-                                .into_iter()
-                                .find(|b| b.slot == command.building as usize)
-                                .ok_or("V2 takeover target is not a retained native building")?;
-                            if &row[..64] != native.bytes {
-                                return Err(
-                                    "V2 takeover target differs from native building prefix".into(),
-                                );
-                            }
-                            // Load rebuilds model binding+4c instead of restoring
-                            // that source word. Only the linked structure branch
-                            // suppresses485520 independently of the new binding.
-                            if word(row, 0x24) <= 1 {
-                                return Err("V2 due-now takeover requires unverified synchronous appearance".into());
-                            }
-                            let business = save
-                                .economy()?
-                                .businesses()
-                                .nth(word(row, 0x1c) as usize)
-                                .ok_or("V2 takeover requires a live native business")?;
-                            if business.business_type() >= 45 {
-                                return Err("V2 takeover business leaves retained catalog".into());
-                            }
-                            true
-                        } else {
-                            false
-                        }
-                    }
                     Command::EventCard(_) if outer_due && packet_due => {
                         return Err("Cannot save due-now command 1a (event card): load-stage modal and sound continuation is unsupported".into());
                     }

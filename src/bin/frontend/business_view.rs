@@ -137,7 +137,7 @@ impl Assets {
             .map_err(|e| e.to_string())?
             .textures
             .iter()
-            .map(Surface::new)
+            .map(Surface::from_cached_texture)
             .collect::<Vec<_>>();
         let font = TextureSet::parse(payload("gamedata2/font640/textures.gtd")?)
             .map_err(|e| e.to_string())?;
@@ -159,16 +159,28 @@ impl Assets {
             title_backgrounds,
             textures,
             fonts: [
-                font.textures[6..8].iter().map(Surface::new).collect(),
-                font.textures[4..6].iter().map(Surface::new).collect(),
-                font.textures[0..2].iter().map(Surface::new).collect(),
+                font.textures[6..8]
+                    .iter()
+                    .map(Surface::from_cached_texture)
+                    .collect(),
+                font.textures[4..6]
+                    .iter()
+                    .map(Surface::from_cached_texture)
+                    .collect(),
+                font.textures[0..2]
+                    .iter()
+                    .map(Surface::from_cached_texture)
+                    .collect(),
             ],
             tabs: [
                 read("tahoma10bldnoantip.tab")?,
                 read("tahoma11noantip.tab")?,
                 read("cust640p.tab")?,
             ],
-            title_fonts: font.textures[2..4].iter().map(Surface::new).collect(),
+            title_fonts: font.textures[2..4]
+                .iter()
+                .map(Surface::from_cached_texture)
+                .collect(),
             title_tab: read("tahoma12bldnoantip.tab")?,
             strings: strings.iter().map(|s| s.to_vec()).collect(),
             modes,

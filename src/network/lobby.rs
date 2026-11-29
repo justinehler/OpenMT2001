@@ -10,6 +10,8 @@ pub struct Settings {
     pub parameter_bits: u32,
     pub difficulty: u8,
     pub map: Vec<u8>,
+    /// Additive byte checksum of the advertised launch map (0x48d850).
+    pub map_checksum: u32,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Slot {

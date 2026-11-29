@@ -81,7 +81,7 @@ impl Assets {
             .map_err(|e| e.to_string())?
             .textures
             .iter()
-            .map(Surface::new)
+            .map(Surface::from_cached_texture)
             .collect();
         let set = TextureSet::parse(payload("gamedata2/font640/textures.gtd")?)
             .map_err(|e| e.to_string())?;
@@ -89,7 +89,7 @@ impl Assets {
             .map(|i| {
                 set.textures[i * 2..i * 2 + 2]
                     .iter()
-                    .map(Surface::new)
+                    .map(Surface::from_cached_texture)
                     .collect()
             })
             .collect();

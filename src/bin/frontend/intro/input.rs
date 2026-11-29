@@ -2,6 +2,112 @@
 use super::*;
 
 impl Intro {
+    /// Engine controls consume events before either original Settings route.
+    /// Physical process input is still sampled by App before this modal route.
+    pub(crate) fn engine_settings_event(
+        &mut self,
+        event: &winit::event::WindowEvent,
+        size: [u32; 2],
+    ) -> bool {
+        use winit::{
+            event::{ElementState, MouseButton, WindowEvent},
+            keyboard::{KeyCode, PhysicalKey},
+        };
+        match event {
+            WindowEvent::CursorMoved { position, .. } => {
+                let [x, y, width, _] = crate::present::frame_rect(size);
+                let scale = width / 640.;
+                self.engine_page.pointer((scale > 0.).then(|| {
+                    [
+                        (position.x as f32 - x) / scale,
+                        (position.y as f32 - y) / scale,
+                    ]
+                }));
+                // Keep the original pointer current, so the first click after
+                // closing uses its actual position. Its held actions were cancelled.
+                return false;
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.engine_page.pointer(None);
+                return self.engine_page.visible();
+            }
+            _ => (),
+        }
+        let settings_visible = if let Some(view) = &self.inspection {
+            view.settings_visible()
+        } else {
+            self.menu
+                .as_ref()
+                .is_some_and(|menu| menu.settings.page.is_some())
+        };
+        if let WindowEvent::KeyboardInput {
+            event,
+            is_synthetic: false,
+            ..
+        } = event
+            && event.physical_key == PhysicalKey::Code(KeyCode::F10)
+            && event.state == ElementState::Pressed
+            && !event.repeat
+            && !self.engine_page.visible()
+            && settings_visible
+            && self.loading.is_none()
+        {
+            self.engine_page.open();
+            // Retire any held original action before the modal takes input.
+            if let Some(view) = &mut self.inspection {
+                view.settings_menu.cancel_input();
+            }
+            if let Some(menu) = &mut self.menu {
+                menu.cancel_input();
+            }
+            return true;
+        }
+        if !self.engine_page.visible() {
+            return false;
+        }
+        match event {
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic,
+                ..
+            } => {
+                if !is_synthetic && event.state == ElementState::Pressed && !event.repeat {
+                    match event.physical_key {
+                        PhysicalKey::Code(KeyCode::F10 | KeyCode::Escape) => {
+                            if let Err(error) =
+                                self.engine_page.close(&self.assets.inputs.profile_root)
+                            {
+                                eprintln!("Engine settings: {error}");
+                                self.engine_page.error = Some(error.to_string());
+                            }
+                        }
+                        PhysicalKey::Code(KeyCode::ArrowLeft) => self.engine_page.cycle(-1),
+                        PhysicalKey::Code(KeyCode::ArrowRight) => self.engine_page.cycle(1),
+                        PhysicalKey::Code(KeyCode::ArrowUp) => {
+                            self.engine_page.selected = (self.engine_page.selected + 8) % 9
+                        }
+                        PhysicalKey::Code(KeyCode::ArrowDown) => {
+                            self.engine_page.selected = (self.engine_page.selected + 1) % 9
+                        }
+                        _ => (),
+                    }
+                }
+                true
+            }
+            WindowEvent::MouseInput { button, state, .. } => {
+                if *button == MouseButton::Left {
+                    self.engine_page.mouse(*state == ElementState::Pressed);
+                }
+                true
+            }
+            WindowEvent::MouseWheel { .. } | WindowEvent::Ime(_) => true,
+            WindowEvent::Focused(false) => {
+                self.engine_page.cancel_press();
+                false
+            }
+            _ => false,
+        }
+    }
     /// Record a window key event in the city's physical key history and say
     /// whether a city shortcut may act on it; see `city_keys`. Called for
     /// every key event, so a key released outside a city does not stay held.

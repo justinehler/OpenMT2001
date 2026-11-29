@@ -203,6 +203,72 @@ fn sole_survivor_admits_old_commits_then_promotes_and_commits_departure() {
 }
 
 #[test]
+fn promotion_with_a_departed_auction_bidder_resolves_once_and_keeps_ticking() {
+    let bytes = image_bytes();
+    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let board = crate::board::Board::from_v14(&image).unwrap();
+    let mut session = TestSession::new(&image, &board);
+    session.roster.status.current_player = session.roster.manager.players[1].reference;
+    session.world.clock.timing[0] = 10;
+    session.world.clock.timing[5] = 2;
+    // A live bidding snapshot: the survivor bid 500 and the host has the turn.
+    // No original assets or announcement wait are needed to reach this phase.
+    let controller = &mut session.world.city.auction.controller;
+    controller.reference = 0x100000;
+    controller.active_count = 1;
+    controller.record[8] = 1;
+    controller.record[20] = 1;
+    for (at, value) in [
+        (4, 7),
+        (0x50, u32::MAX),
+        (0x58, 0),
+        (0x5c, 1),
+        (0x60, u32::MAX),
+        (0x6c, 500),
+        (0x74, 2),
+    ] {
+        put(&mut controller.record, at, value);
+    }
+    controller.record[0x7c] = 1;
+    session.world.city.categories[7][0x6c] = 1;
+    let (host, client, peer) = worker::tests::playing_pair(false);
+    host.bind_world(1).unwrap();
+    let mut link = link(client, peer);
+    link.synchronization.enable(&mut session.tasks).unwrap();
+    drop(host);
+    wait_for_handoff(&mut link, &mut session);
+    wait_for_departure(&mut link, &mut session);
+    let until = Instant::now() + WAIT;
+    while session.world.clock.timing[0] < 300 {
+        remove_departed(&mut link, &mut session);
+        session.auction_frame(
+            &image,
+            &board,
+            &mut link.commands,
+            &mut link.synchronization,
+            &link.worker,
+            true,
+        );
+        assert!(
+            Instant::now() < until,
+            "auction stalled at {}",
+            session.world.clock.timing[0]
+        );
+    }
+    assert_eq!(session.roster.manager.players[0].bytes[0x10], 0);
+    assert_eq!(session.world.city.auction.controller.active_count, 0);
+    assert_eq!(
+        session.world.city.categories[7][5], 2,
+        "departed host cannot win"
+    );
+    assert_eq!(
+        session.applied.iter().filter(|&&kind| kind == 0x20).count(),
+        1
+    );
+    assert!(session.queue.snapshot().unwrap().is_empty());
+}
+
+#[test]
 fn promotion_releases_reason_one_at_the_inherited_ceiling() {
     let bytes = image_bytes();
     let image = crate::pe::PeImage::parse(&bytes).unwrap();

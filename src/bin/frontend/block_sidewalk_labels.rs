@@ -167,7 +167,7 @@ impl Assets {
             .get(10..12)
             .ok_or("Original board lettering font pages missing")?
             .iter()
-            .map(Surface::new)
+            .map(Surface::from_cached_texture)
             .collect::<Vec<_>>();
         let tab = fs::read(installer.join("Standard/fonts/copperplate18boldp.tab"))
             .map_err(|e| e.to_string())?;

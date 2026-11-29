@@ -81,6 +81,7 @@ pub enum Button {
     DistanceRight,
     AutoRotate,
     InvertVertical,
+    HardwareCursor,
     SensitivityLeft,
     SensitivityTrack,
     SensitivityRight,
@@ -129,6 +130,7 @@ impl Default for GraphicsLevels {
 pub struct GameplayLevels {
     pub auto_rotate: bool,
     pub invert_vertical: bool,
+    /// Profile +0x428 / g_ProfileOptions.HardwareCursor (0x4c1dd0).
     pub hardware_cursor: bool,
     pub mouse_sensitivity: u8,
 }
@@ -137,6 +139,7 @@ impl Default for GameplayLevels {
         Self {
             auto_rotate: true,
             invert_vertical: false,
+            // 0x4c1c50: off for normal performance=2 (0x4b9140), on for 0.
             hardware_cursor: false,
             mouse_sensitivity: 50,
         }
@@ -236,7 +239,7 @@ impl Assets {
                     .ok_or("missing Options border mesh")?;
                 let tex = TextureSet::parse(payload(mesh.texture_names[part.texture as usize])?)
                     .map_err(|e| e.to_string())?;
-                let mut surface = Surface::new(&tex.textures[0]);
+                let mut surface = Surface::from_cached_texture(&tex.textures[0]);
                 for i in part.vertex_indices() {
                     surface
                         .vertices
@@ -311,14 +314,23 @@ impl Assets {
         let panels: [Panel; 5] = panels.try_into().map_err(|_| "settings panel count")?;
         let atlas = TextureSet::parse(payload("gamedata2/font640/textures.gtd")?)
             .map_err(|e| e.to_string())?;
-        let fonts = atlas.textures[8..10].iter().map(Surface::new).collect();
-        let font1 = atlas.textures[2..4].iter().map(Surface::new).collect();
-        let font3 = atlas.textures[6..8].iter().map(Surface::new).collect();
+        let fonts = atlas.textures[8..10]
+            .iter()
+            .map(Surface::from_cached_texture)
+            .collect();
+        let font1 = atlas.textures[2..4]
+            .iter()
+            .map(Surface::from_cached_texture)
+            .collect();
+        let font3 = atlas.textures[6..8]
+            .iter()
+            .map(Surface::from_cached_texture)
+            .collect();
         let generic = TextureSet::parse(payload("gamedata2/GenericTextures640/textures.gtd")?)
             .map_err(|e| e.to_string())?;
         let mut slider_textures = vec![Surface::solid(); 113];
         for (i, slot) in slider_textures.iter_mut().enumerate().skip(93) {
-            *slot = Surface::new(
+            *slot = Surface::from_cached_texture(
                 generic
                     .textures
                     .get(i)
@@ -332,7 +344,7 @@ impl Assets {
                 generic
                     .textures
                     .get(i)
-                    .map(Surface::new)
+                    .map(Surface::from_cached_texture)
                     .ok_or("original Options radio missing")
             })
             .into_iter()
@@ -344,7 +356,7 @@ impl Assets {
                 generic
                     .textures
                     .get(i)
-                    .map(Surface::new)
+                    .map(Surface::from_cached_texture)
                     .ok_or("original Gameplay checkbox missing")
             })
             .into_iter()
@@ -361,8 +373,8 @@ impl Assets {
         let bin = fs::read(language.join("tycoon.bin")).map_err(|e| e.to_string())?;
         let mut cursor = 0usize;
         let mut rows = Vec::new();
-        for bytes in off.chunks_exact(2) {
-            let end = cursor + u16::from_le_bytes(bytes.try_into().unwrap()) as usize;
+        for bytes in off.as_chunks::<2>().0 {
+            let end = cursor + u16::from_le_bytes(*bytes) as usize;
             rows.push(
                 bin.get(cursor..end)
                     .ok_or("settings language row outside data")?,
@@ -441,6 +453,7 @@ impl Assets {
             (Page::Graphics, Button::Back) => 34,
             (Page::Gameplay, Button::AutoRotate) => 13,
             (Page::Gameplay, Button::InvertVertical) => 18,
+            (Page::Gameplay, Button::HardwareCursor) => 22,
             (Page::Gameplay, Button::Back) => 33,
             _ => return None,
         };
@@ -475,6 +488,7 @@ impl Assets {
             &[
                 Button::AutoRotate,
                 Button::InvertVertical,
+                Button::HardwareCursor,
                 Button::SensitivityLeft,
                 Button::SensitivityRight,
                 Button::SensitivityTrack,
@@ -687,6 +701,96 @@ impl Assets {
             .map(Surface::draw)
             .collect::<Vec<_>>();
         renderer.prepare(&draws, VIEW, None)
+    }
+    /// A separate engine-owned overlay. Original page surfaces never depend on
+    /// engine settings, and no original control region is repurposed.
+    pub fn prepare_engine_page(
+        &self,
+        renderer: &Renderer,
+        page: &crate::render_settings::EnginePage,
+    ) -> Result<PreparedScene, String> {
+        let surfaces = self.engine_page_surfaces(page)?;
+        let draws = self
+            .panel(Page::Main)
+            .base
+            .iter()
+            .chain(&surfaces)
+            .map(Surface::draw)
+            .collect::<Vec<_>>();
+        renderer.prepare(&draws, VIEW, None)
+    }
+    fn engine_page_surfaces(
+        &self,
+        page: &crate::render_settings::EnginePage,
+    ) -> Result<Vec<Surface>, String> {
+        let text = |pages: &mut [Surface], tab: &[u8], ascii: &[u8], bounds, color| {
+            let encoded = ascii.iter().map(|byte| byte - 32).collect::<Vec<_>>();
+            crate::ui::text_widget_style9(pages, tab, &encoded, bounds, color)
+        };
+        let mut art = Surface::solid();
+        art.rect([48., 48., 592., 432.], [0xff000a28; 4]);
+        art.rect(
+            [48., 48., 592., 89.],
+            [0xff6e04ab, 0xff6e04ab, 0xff370255, 0xff370255],
+        );
+        let mut title = self.fonts.clone();
+        let mut rows = self.font1.clone();
+        let mut footer = self.font3.clone();
+        text(
+            &mut title,
+            &self.tab,
+            b"Engine settings",
+            [64., 50., 576., 86.],
+            0xffffffff,
+        )?;
+        for (row, (label, value)) in crate::render_settings::EnginePage::LABELS
+            .iter()
+            .zip(page.values())
+            .enumerate()
+        {
+            let [l, t, r, b] = crate::render_settings::EnginePage::row_bounds(row);
+            if page.selected == row {
+                art.rect([l, t, r, b], [0xff344b67; 4]);
+            }
+            text(
+                &mut rows,
+                &self.tab1,
+                label.as_bytes(),
+                [l, t, 320., b],
+                0xff3afd87,
+            )?;
+            text(
+                &mut rows,
+                &self.tab1,
+                value.as_bytes(),
+                [320., t, r, b],
+                0xffffffff,
+            )?;
+        }
+        text(
+            &mut footer,
+            &self.tab3,
+            b"Changes take effect after restarting the game.",
+            [64., 374., 576., 394.],
+            0xffffffff,
+        )?;
+        let message = if page.error.is_some() {
+            b"Could not save engine.ini. F10 or Esc retries.".as_slice()
+        } else {
+            b"Click or Left/Right: change   Up/Down: select   F10/Esc: close".as_slice()
+        };
+        text(
+            &mut footer,
+            &self.tab3,
+            message,
+            [56., 400., 584., 422.],
+            0xffffffff,
+        )?;
+        let mut surfaces = vec![art];
+        surfaces.extend(title);
+        surfaces.extend(rows);
+        surfaces.extend(footer);
+        Ok(surfaces)
     }
     /// Panel overlays shared by rendering and CPU-only draw-output tests.
     fn surfaces(&self, state: MenuState) -> Result<Vec<Surface>, String> {
@@ -1310,6 +1414,10 @@ impl View {
             Some(Button::InvertVertical) => {
                 self.gameplay.invert_vertical = !self.gameplay.invert_vertical
             }
+            // 0x493320 commits the third checkbox and applies its mode immediately.
+            Some(Button::HardwareCursor) => {
+                self.gameplay.hardware_cursor = !self.gameplay.hardware_cursor
+            }
             Some(Button::SensitivityLeft) => {
                 self.gameplay.mouse_sensitivity = self.gameplay.mouse_sensitivity.saturating_sub(1)
             }
@@ -1660,9 +1768,13 @@ mod graphics_tests {
         let [l, t, r, b] = assets.panel(Page::Gameplay).regions[22];
         assert_eq!(
             assets.button(Page::Gameplay, [(l + r) * 0.5, (t + b) * 0.5]),
-            None,
-            "native Hardware Cursor checkbox is disabled"
+            Some(Button::HardwareCursor),
+            "third Gameplay checkbox is interactive (0x493320)"
         );
+        click(&mut view, Button::HardwareCursor, &mut audio);
+        assert!(view.gameplay.hardware_cursor);
+        click(&mut view, Button::HardwareCursor, &mut audio);
+        assert!(!view.gameplay.hardware_cursor);
         click(&mut view, Button::AutoRotate, &mut audio);
         click(&mut view, Button::InvertVertical, &mut audio);
         assert!(!view.gameplay.auto_rotate && view.gameplay.invert_vertical);

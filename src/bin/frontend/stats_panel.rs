@@ -174,8 +174,9 @@ impl Assets {
         for part in &mesh.parts {
             let texture = TextureSet::parse(payload(mesh.texture_names[part.texture as usize])?)
                 .map_err(|e| e.to_string())?;
-            let mut surface =
-                Surface::new(texture.textures.first().ok_or("Stats mesh texture empty")?);
+            let mut surface = Surface::from_cached_texture(
+                texture.textures.first().ok_or("Stats mesh texture empty")?,
+            );
             let indices = part.vertex_indices().collect::<Vec<_>>();
             for triangle in stats_mesh_triangles(&positions, &indices) {
                 for vertex in triangle {
@@ -205,13 +206,13 @@ impl Assets {
             .map_err(|e| e.to_string())?
             .textures
             .iter()
-            .map(Surface::new)
+            .map(Surface::from_cached_texture)
             .collect();
         let fonts = TextureSet::parse(payload("gamedata2/font640/textures.gtd")?)
             .map_err(|e| e.to_string())?
             .textures
             .iter()
-            .map(Surface::new)
+            .map(Surface::from_cached_texture)
             .collect();
         let tabs = ["cust640p.tab", "tahoma12bldnoantip.tab", "coppgoth23p.tab"]
             .map(|name| {
@@ -1456,7 +1457,8 @@ mod mesh_culling_tests {
             let textures =
                 TextureSet::parse(supplied.payload(mesh.texture_names[part.texture as usize]))
                     .unwrap();
-            let expected = Surface::new(&textures.textures[0]);
+            // #712: this material comes from the archive cache-hit path.
+            let expected = Surface::from_cached_texture(&textures.textures[0]);
             assert_eq!(
                 (actual.width, actual.height, &actual.pixels),
                 (expected.width, expected.height, &expected.pixels)

@@ -1174,14 +1174,13 @@ impl Intro {
                     banner,
                 );
             }
-            self.frame_target.resolve(&self.renderer);
+            self.draw_engine_page()?;
             // 0x458af0 captures the fully painted frame, interface included.
             if self.screenshot.take_pending() {
+                self.frame_target.resolve(&self.renderer);
                 screenshot::capture(presenter, &self.frame_target.binding);
             }
-            presenter
-                .present_binding(&self.frame_target.binding)
-                .map_err(|e| e.to_string())?;
+            self.present_frame(presenter)?;
             return Ok(true);
         }
         Ok(false)

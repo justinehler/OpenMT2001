@@ -152,10 +152,7 @@ impl Intro {
                         .map_or(String::new(), |e| format!(" - stopped: {e}"))
                 ));
             }
-            self.frame_target.resolve(&self.renderer);
-            presenter
-                .present_binding(&self.frame_target.binding)
-                .map_err(|e| e.to_string())?;
+            self.present_frame(presenter)?;
             return Ok(true);
         }
         Ok(false)

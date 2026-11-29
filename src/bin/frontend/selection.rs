@@ -133,7 +133,7 @@ impl Assets {
             &archive[entry.offset as usize..(entry.offset + entry.length) as usize],
         )
         .map_err(|e| e.to_string())?;
-        let mut marker = crate::ui::Surface::new(&textures.textures[0]);
+        let mut marker = crate::ui::Surface::from_cached_texture(&textures.textures[0]);
         let positions = marker_mesh.positions(0)?;
         let uvs = marker_mesh.uvs();
         for i in part.vertex_indices() {

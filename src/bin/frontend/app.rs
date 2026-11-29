@@ -185,7 +185,7 @@ struct App {
     intro_loading: std::sync::mpsc::Receiver<Result<crate::intro::Assets, String>>,
     intro: Option<crate::intro::Intro>,
     cursors: Option<crate::cursor::Cursors>,
-    cursor_kind: Option<usize>,
+    cursor_mode: Option<crate::cursor::Presentation>,
     menu_onload: bool,
     multiplayer_launch: Option<crate::multiplayer_launch::Options>,
     modifiers: ModifiersState,
@@ -537,6 +537,29 @@ impl App {
             event_loop.exit();
             return;
         }
+        if let Some(presenter) = &self.presenter {
+            match &event {
+                WindowEvent::CursorMoved { position, .. } => {
+                    presenter.cursor_pointer.set(Some([position.x, position.y]))
+                }
+                WindowEvent::CursorLeft { .. } => {
+                    presenter.cursor_pointer.set(None);
+                    presenter.window.set_cursor_visible(true);
+                    presenter
+                        .window
+                        .set_cursor(winit::window::CursorIcon::Default);
+                    self.cursor_mode = None;
+                }
+                WindowEvent::Focused(false) => {
+                    presenter.window.set_cursor_visible(true);
+                    presenter
+                        .window
+                        .set_cursor(winit::window::CursorIcon::Default);
+                    self.cursor_mode = None;
+                }
+                _ => {}
+            }
+        }
         // Process focus is observed even during loading and before every
         // inspection/modal early return. Sending never waits for worker effects.
         if let WindowEvent::Focused(focused) = &event {
@@ -588,6 +611,12 @@ impl App {
             },
             _ => true,
         };
+        if let (Some(intro), Some(presenter)) = (&mut self.intro, &self.presenter) {
+            let size = presenter.window.inner_size();
+            if intro.engine_settings_event(&event, [size.width, size.height]) {
+                return;
+            }
+        }
         if let Some(intro) = &mut self.intro
             && intro.inspecting()
         {
@@ -761,10 +790,10 @@ impl App {
                     if self.intro.is_none() {
                         match self.intro_loading.try_recv() {
                             Ok(Ok(mut assets)) => {
-                                self.cursors = assets.cursors.take().map(|images| {
+                                self.cursors = assets.hardware_cursors.take().map(|images| {
                                     crate::cursor::Cursors::new(
                                         images,
-                                        self.render_settings.ui_filter,
+                                        crate::render_settings::UiFilter::Original,
                                     )
                                 });
                                 let result = crate::intro::Intro::new(
@@ -902,11 +931,7 @@ impl App {
                         let window = &self.presenter.as_ref().unwrap().window;
                         let size = window.inner_size();
                         let rebuilt = match self.cursors.as_mut().map(|cursors| {
-                            cursors.update(
-                                event_loop,
-                                [size.width, size.height],
-                                intro.hardware_cursor(),
-                            )
+                            cursors.update(event_loop, [size.width, size.height], true)
                         }) {
                             Some(Ok(rebuilt)) => rebuilt,
                             Some(Err(e)) => {
@@ -916,13 +941,35 @@ impl App {
                             }
                             None => false,
                         };
-                        let kind = intro.inspection_cursor_kind();
-                        if rebuilt || self.cursor_kind != kind {
-                            match kind.and_then(|kind| self.cursors.as_ref()?.get(kind)) {
-                                Some(cursor) => window.set_cursor(cursor.clone()),
-                                None => window.set_cursor(winit::window::CursorIcon::Default),
+                        let pointer = self
+                            .presenter
+                            .as_ref()
+                            .unwrap()
+                            .cursor_pointer
+                            .get()
+                            .and_then(|point| {
+                                crate::cursor::pointer(point, [size.width, size.height])
+                            });
+                        let mode = crate::cursor::presentation(
+                            intro.hardware_cursor(),
+                            window.has_focus(),
+                            pointer,
+                            intro.inspection_cursor_kind(),
+                        );
+                        if rebuilt || self.cursor_mode != Some(mode) {
+                            use crate::cursor::Presentation;
+                            window.set_cursor_visible(!matches!(mode, Presentation::Software(_)));
+                            match mode {
+                                Presentation::Hardware(kind) => {
+                                    if let Some(cursor) =
+                                        self.cursors.as_ref().and_then(|c| c.get(kind))
+                                    {
+                                        window.set_cursor(cursor.clone());
+                                    }
+                                }
+                                _ => window.set_cursor(winit::window::CursorIcon::Default),
                             }
-                            self.cursor_kind = kind;
+                            self.cursor_mode = Some(mode);
                         }
                         intro.inspection_cursor_presented();
                         return;
@@ -1184,7 +1231,7 @@ pub fn run() -> Result<(), Error> {
         intro_loading,
         intro: None,
         cursors: None,
-        cursor_kind: None,
+        cursor_mode: None,
         menu_onload,
         multiplayer_launch: Some(multiplayer_launch),
         modifiers: ModifiersState::default(),

@@ -179,7 +179,7 @@ impl Assets {
         for character in 0..10 {
             let texture =
                 u32::from_le_bytes(image.at(0x541af8 + character * 40, 4)?.try_into().unwrap());
-            portraits.push(Surface::new(
+            portraits.push(Surface::from_cached_texture(
                 generic
                     .textures
                     .get(texture as usize)
@@ -196,10 +196,16 @@ impl Assets {
         Ok(Self {
             layouts,
             portraits,
-            buttons: [278, 280].map(|index| Surface::new(&generic.textures[index])),
+            buttons: [278, 280].map(|index| Surface::from_cached_texture(&generic.textures[index])),
             fonts: [
-                font.textures[..2].iter().map(Surface::new).collect(),
-                font.textures[6..8].iter().map(Surface::new).collect(),
+                font.textures[..2]
+                    .iter()
+                    .map(Surface::from_cached_texture)
+                    .collect(),
+                font.textures[6..8]
+                    .iter()
+                    .map(Surface::from_cached_texture)
+                    .collect(),
             ],
             tabs: [
                 fs::read(installer.join("Standard/fonts/cust640p.tab"))
