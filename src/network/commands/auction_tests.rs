@@ -590,6 +590,8 @@ fn offline_auction_room_keeps_local_activation_and_closure_unpaused() {
             |e, _| auction_event(e, &mut outgoing, &mut prepared).map(|_| ()),
         )
         .unwrap();
+    let camera: [u8; 196] = std::array::from_fn(|i| (i as u8).wrapping_mul(37));
+    let mut camera_reads = Vec::new();
     let mut normal_speed = 0;
     runtime
         .auction_phase(
@@ -597,6 +599,13 @@ fn offline_auction_room_keeps_local_activation_and_closure_unpaused() {
             &mut session.world.clock,
             [false, false],
             |e, _| {
+                if let live_commands::Event::AuctionActivation(
+                    crate::ai_messages::offers::auction::activation::Call::CameraWord(index),
+                ) = e
+                {
+                    camera_reads.push(index);
+                    return Ok(crate::player_manager::word(&camera, usize::from(index) * 4));
+                }
                 if matches!(
                     e,
                     live_commands::Event::AuctionActivation(
@@ -609,6 +618,12 @@ fn offline_auction_room_keeps_local_activation_and_closure_unpaused() {
             },
         )
         .unwrap();
+    assert_eq!(camera_reads, (0..49).collect::<Vec<_>>());
+    assert_eq!(
+        &runtime.city.auction.controller.record[0x8c..0x150],
+        &camera
+    );
+    auction_camera_save_round_trip(&mut runtime.city.auction, &camera);
     assert_eq!(normal_speed, 1);
     assert!(!prepared);
     assert!(!runtime.city.pause.has_reason());
@@ -624,6 +639,10 @@ fn offline_auction_room_keeps_local_activation_and_closure_unpaused() {
             .unwrap();
     }
     assert_eq!(runtime.city.auction.controller.active_count, 0);
+    assert_eq!(
+        &runtime.city.auction.controller.record[0x8c..0x150],
+        &camera
+    );
     assert_eq!(session.world.clock.timing[5], 1);
     assert!(!runtime.city.pause.has_reason());
     assert!(!prepared);
@@ -699,4 +718,68 @@ fn auction_closure_deferred_by_a_published_deadline_keeps_its_phase_order() {
             .collect::<Vec<_>>(),
         [(0, 0, 0x20, 126), (1, 1, 0x1f, 0)]
     );
+}
+
+// Use the native writer and loader used by Session, without original assets.
+fn auction_camera_save_round_trip(
+    auction: &mut crate::ai_messages::offers::auction::State,
+    camera: &[u8; 196],
+) {
+    use crate::{
+        auction_restore,
+        save::{SaveFile, writer},
+    };
+    let mut categories = [[0; 380]; 52];
+    let bytes = writer::encode(
+        &mut writer::State {
+            compatibility: &[0; 40],
+            level: 0,
+            difficulty: 0,
+            current_cash: 0.,
+            players: &[],
+            businesses: &[],
+            buildings: &[],
+            building_base: 0,
+            building_sentinel_next: 0,
+            categories: &mut categories,
+            residents: &[],
+            cameras: &[[0; 196]; 2],
+            calendar: [0; 5],
+            timing: [0; 6],
+            pending: &[0; 3588],
+            resident_accounts: &[],
+            scheduled: &[],
+            auction: Some(writer::Auction {
+                record: &mut auction.controller.record,
+                countdown: 0,
+            }),
+            objective: &[0; 60],
+            business_info: &[[0; 116]; 45],
+            commodities: &[[0; 28]; 32],
+            history: &[0; 0x10f44],
+            session_option_word: 0,
+        },
+        0x8000,
+        [0; 4],
+    )
+    .unwrap();
+    let save = SaveFile::parse(&bytes).unwrap();
+    let saved = save.auction().unwrap().unwrap();
+    assert_eq!(&saved[0x8c..0x150], camera);
+    for (index, expected) in camera.as_chunks::<4>().0.iter().enumerate() {
+        assert_eq!(&saved[0x8c + index * 4..0x90 + index * 4], expected);
+    }
+    let mut restored = crate::ai_messages::offers::auction::State::default();
+    restored.controller.active_count = 1;
+    auction_restore::restore(
+        saved,
+        &mut restored,
+        &mut categories,
+        &[1, 1],
+        0,
+        1,
+        |_, _, _, _| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(&restored.controller.record[0x8c..0x150], camera);
 }
