@@ -10,7 +10,7 @@ use openmt2001::{
     render_scene::OwnedDraw,
     save::appearance::{ModelIdentity, RendererRegistry, RendererTemplate},
     scene::SceneBuilding,
-    texture::{TextureSet, loader_pixels},
+    texture::TextureSet,
 };
 
 #[derive(Clone)]
@@ -49,7 +49,7 @@ impl Assets {
                 .map(|texture| TexturePage {
                     width: texture.width,
                     height: texture.height,
-                    rgba: Arc::from(loader_pixels(texture)),
+                    rgba: Arc::from(texture.texels),
                 })
                 .collect())
         };
