@@ -15,6 +15,25 @@ use openmt2001::{
     skirmish::roster::{Kind, Participant},
 };
 use std::path::{Path, PathBuf};
+#[path = "multiplayer_browser.rs"]
+mod browser_panel;
+use browser_panel::{BrowserPanel, Text};
+
+const DEFAULT_PORT: u16 = 2310;
+fn direct_address(text: &str) -> Result<std::net::SocketAddr, String> {
+    text.parse()
+        .or_else(|_| {
+            text.parse::<std::net::IpAddr>()
+                .map(|ip| (ip, DEFAULT_PORT).into())
+        })
+        .map_err(|_| "Invalid direct-IP address".into())
+}
+fn host_address() -> std::net::SocketAddr {
+    (std::net::Ipv4Addr::UNSPECIFIED, DEFAULT_PORT).into()
+}
+fn fail(error: impl std::fmt::Display) {
+    eprintln!("Multiplayer: {error}");
+}
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Browser,
@@ -37,7 +56,7 @@ impl Browser {
     fn selection(&self) -> Option<&Selection> {
         self.result.as_ref().filter(|r| {
             self.selected
-                && self.address.parse().ok() == Some(r.address)
+                && direct_address(&self.address).ok() == Some(r.address)
                 && r.snapshot.capacity().0 < r.snapshot.capacity().1
         })
     }
@@ -72,7 +91,7 @@ pub struct Route {
     name: Vec<u8>,
     token: i8,
     press: Option<Target>,
-    status: String,
+    browser_panel: BrowserPanel,
     /// The lobby's Chat Window input (0x4a0ff0). It is the lobby's only text field, so
     /// typing always goes here and Return sends it.
     chat_input: Vec<u8>,
@@ -102,6 +121,11 @@ fn original_text(executable: &[u8], address: u32) -> Result<Vec<u8>, String> {
         }
     }
     Err("map notice text is not terminated".into())
+}
+fn session_row(name: &[u8]) -> Vec<u8> {
+    let mut text = name.to_vec();
+    text.extend_from_slice(format!(" (v{:.2})", 1.4).as_bytes());
+    text
 }
 fn inside(b: [f32; 4], p: [f32; 2]) -> bool {
     p[0] >= b[0] && p[0] <= b[2] && p[1] >= b[1] && p[1] <= b[3]
@@ -161,7 +185,7 @@ impl Route {
             name: vec![],
             token: 0,
             press: None,
-            status: String::new(),
+            browser_panel: BrowserPanel::new(index, archive, installer)?,
             chat_input: vec![],
             map_prompt: None,
         })
@@ -183,7 +207,6 @@ impl Route {
         self.notice = None;
         self.browser.invalidate();
         self.press = None;
-        self.status.clear();
         self.map_prompt = None;
     }
     /// Show a map download step. The downloading status and overwrite question
@@ -198,10 +221,10 @@ impl Route {
             MapStatus::AuthorityMissing => MAP_MISSING_TEXT,
             MapStatus::WriteFailed => MAP_WRITE_FAILED_TEXT,
         };
-        self.notice = Some(match original_text(&self.executable, text) {
-            Ok(text) => text.iter().map(|&b| char::from(b)).collect(),
-            Err(error) => error,
-        });
+        match original_text(&self.executable, text) {
+            Ok(text) => self.notice = Some(text.iter().map(|&b| char::from(b)).collect()),
+            Err(error) => fail(error),
+        }
     }
     fn map_label(&self, id: usize) -> Vec<u8> {
         self.strings
@@ -222,7 +245,7 @@ impl Route {
                 ),
             ],
             Some(_) => vec![(5, cancel, self.map_label(MAP_CANCEL), true)],
-            None => vec![(5, cancel, b"Cancel".to_vec(), true)],
+            None => vec![(5, cancel, self.map_label(MAP_CANCEL), true)],
         }
     }
     pub fn finish(&mut self, error: Option<String>) {
@@ -231,7 +254,7 @@ impl Route {
         self.busy = false;
         if let Some(error) = error {
             self.page = Page::Browser;
-            self.notice = Some(error);
+            fail(error);
         } else {
             self.visible = false;
         }
@@ -253,7 +276,6 @@ impl Route {
                     self.busy = true;
                     self.page = Page::Waiting;
                     self.map_prompt = None;
-                    self.status = "Validating connected content...".into();
                 }
                 Update::Map(status) => self.map_notice(status),
                 Update::Validated => (),
@@ -261,73 +283,85 @@ impl Route {
                     self.browser.result = Some(selection);
                     self.browser.selected = false;
                     self.worker = None;
-                    self.status = "Select the session, then Join.".into();
                 }
                 Update::Lobby(view) => {
                     self.view = Some(view);
                     self.page = Page::Lobby;
                 }
-                Update::Notice(message) => self.notice = Some(message),
+                Update::Notice(message) => fail(message),
                 Update::Failed(message) => {
                     self.worker = None;
                     self.view = None;
                     self.page = Page::Browser;
                     self.browser.invalidate();
-                    self.notice = Some(message);
-                    self.status.clear();
+                    fail(message);
                 }
             }
         }
     }
     fn browser_controls(&self) -> Vec<(usize, [f32; 4], Vec<u8>, bool)> {
         let busy = self.worker.is_some();
-        vec![
-            (
-                0,
-                [55., 90., 230., 125.],
-                b"Host (TCP 2300)".to_vec(),
-                !busy,
-            ),
-            (
-                1,
-                [55., 145., 435., 180.],
-                format!("Address: {}", self.browser.address).into_bytes(),
-                !busy,
-            ),
-            (
-                2,
-                [450., 145., 585., 180.],
-                b"Probe".to_vec(),
-                !busy && self.browser.address.parse::<std::net::SocketAddr>().is_ok(),
-            ),
-            (
-                3,
-                [55., 200., 585., 235.],
-                self.browser
-                    .result
-                    .as_ref()
-                    .map(|r| {
-                        let (used, capacity) = r.snapshot.capacity();
-                        let mut line = if self.browser.selected {
-                            b"> ".to_vec()
-                        } else {
-                            vec![]
-                        };
-                        line.extend_from_slice(&r.snapshot.settings.name);
-                        line.extend_from_slice(format!("  {used}/{capacity} humans").as_bytes());
-                        line
-                    })
-                    .unwrap_or_else(|| b"No probed session".to_vec()),
-                !busy && self.browser.result.is_some(),
-            ),
-            (
-                4,
-                [450., 245., 585., 280.],
-                b"Join".to_vec(),
-                !busy && self.browser.selection().is_some(),
-            ),
-            (5, [55., 395., 190., 430.], b"Cancel".to_vec(), true),
+        [
+            (0, Text::Host, !busy),
+            (4, Text::Join, !busy && self.browser.selection().is_some()),
+            (5, Text::Back, true),
         ]
+        .into_iter()
+        .map(|(id, text, enabled)| {
+            (
+                id,
+                self.browser_panel.control_bounds(id),
+                text.get(&self.strings).to_vec(),
+                enabled,
+            )
+        })
+        .collect()
+    }
+    fn browser_info(&self) -> Result<[Vec<u8>; 5], String> {
+        let Some(result) = self
+            .browser
+            .result
+            .as_ref()
+            .filter(|_| self.browser.selected)
+        else {
+            return Ok(Default::default());
+        };
+        let settings = &result.snapshot.settings;
+        let (title, description) = match self.catalog.find(settings.level) {
+            Some(i) => match self.catalog.levels[i].labels() {
+                Labels::Localized { title, description } => (
+                    self.strings
+                        .get(title as usize)
+                        .cloned()
+                        .unwrap_or_default(),
+                    self.strings
+                        .get(description as usize)
+                        .cloned()
+                        .unwrap_or_default(),
+                ),
+                Labels::Literal { title, description } => {
+                    (encode(&self.map, &title)?, encode(&self.map, &description)?)
+                }
+            },
+            None => Default::default(),
+        };
+        let players = result
+            .snapshot
+            .rows
+            .iter()
+            .filter(|r| matches!(r.player.kind, RowKind::Human | RowKind::Ai))
+            .count();
+        let difficulty = [Text::Easy, Text::Medium, Text::Hard]
+            .get(settings.difficulty as usize)
+            .map(|text| text.get(&self.strings).to_vec())
+            .unwrap_or_default();
+        Ok([
+            encode(&self.map, &settings.map)?,
+            encode(&self.map, format!("{players}/6").as_bytes())?,
+            title,
+            difficulty,
+            description,
+        ])
     }
     fn enabled(&self, id: usize) -> bool {
         let Some(view) = &self.view else {
@@ -355,7 +389,19 @@ impl Route {
                 .browser_controls()
                 .iter()
                 .find(|(_, b, _, enabled)| *enabled && inside(*b, p))
-                .map(|(id, ..)| Target::Browser(*id)),
+                .map(|(id, ..)| Target::Browser(*id))
+                .or_else(|| {
+                    if self.worker.is_none() && inside(self.browser_panel.control_bounds(1), p) {
+                        Some(Target::Browser(1))
+                    } else if self.worker.is_none()
+                        && self.browser.result.is_some()
+                        && inside(self.browser_panel.control_bounds(3), p)
+                    {
+                        Some(Target::Browser(3))
+                    } else {
+                        None
+                    }
+                }),
             Page::Setup => self
                 .setup_panel
                 .hit(self.setup.as_ref()?, p)
@@ -405,7 +451,7 @@ impl Route {
                         objective(&self.executable, &self.scripts, l)
                     });
             if let Err(e) = result {
-                self.notice = Some(e);
+                fail(e);
             }
         }
     }
@@ -429,7 +475,7 @@ impl Route {
             return;
         }
         if let Err(e) = self.activate_inner(target, p) {
-            self.notice = Some(e);
+            fail(e);
         }
     }
     fn activate_inner(
@@ -456,14 +502,10 @@ impl Route {
             }
             Some(Target::Browser(1)) => self.browser.editing = true,
             Some(Target::Browser(2)) => {
-                let address =
-                    self.browser.address.parse().map_err(
-                        |_| "Enter an IP address and port, for example 100.120.50.24:2300.",
-                    )?;
+                let address = direct_address(&self.browser.address)?;
                 self.browser.invalidate();
                 self.browser.editing = false;
                 self.worker = Some(Handle::open(Open::Probe(address))?);
-                self.status = "Probing...".into();
             }
             Some(Target::Browser(3)) => self.browser.selected = self.browser.result.is_some(),
             Some(Target::Browser(4)) => {
@@ -481,7 +523,6 @@ impl Route {
                     self.scripts.clone(),
                 )?);
                 self.page = Page::Waiting;
-                self.status = "Joining...".into();
             }
             // No to the overwrite question, or Cancel while downloading, leaves
             // the session and keeps the local map (0x49f130, 0x49f190).
@@ -513,7 +554,7 @@ impl Route {
                         };
                         self.worker = Some(Handle::open_with_scripts(
                             Open::Host {
-                                address: "0.0.0.0:2300".parse().unwrap(),
+                                address: host_address(),
                                 snapshot: Snapshot::host(settings, self.name.clone(), self.token)
                                     .map_err(|e| e.to_string())?,
                                 token_names: self.token_names.clone(),
@@ -521,7 +562,6 @@ impl Route {
                             self.scripts.clone(),
                         )?);
                         self.page = Page::Waiting;
-                        self.status = "Opening host...".into();
                     }
                     _ => (),
                 }
@@ -554,12 +594,17 @@ impl Route {
     /// and stays focused; the setup name field commits and loses focus.
     pub fn commit_text(&mut self) {
         match self.page {
+            Page::Browser if self.is_editing() => {
+                if let Err(error) = self.activate_inner(Some(Target::Browser(2)), None) {
+                    fail(error);
+                }
+            }
             Page::Lobby => {
                 let text = std::mem::take(&mut self.chat_input);
                 if let Some(worker) = &self.worker
                     && let Err(error) = worker.submit_chat(text, None)
                 {
-                    self.notice = Some(error);
+                    fail(error);
                 }
             }
             Page::Setup => {
@@ -619,7 +664,7 @@ impl Route {
             && let (Some(s), Some(p)) = (&mut self.setup, p)
             && let Err(e) = self.setup_panel.scroll(s, p, delta)
         {
-            self.notice = Some(e);
+            fail(e);
         }
     }
     pub fn back(&mut self) {
@@ -638,7 +683,6 @@ impl Route {
         self.map_prompt = None;
         self.browser.invalidate();
         self.browser.editing = false;
-        self.status.clear();
         if self.page == Page::Browser {
             self.visible = false;
         } else {
@@ -647,7 +691,7 @@ impl Route {
     }
     fn title(&self, level: u32) -> Result<Vec<u8>, String> {
         let Some(level) = self.catalog.find(level).map(|i| &self.catalog.levels[i]) else {
-            return encode(&self.map, format!("Scenario {level}").as_bytes());
+            return Ok(Vec::new());
         };
         match level.labels() {
             Labels::Localized { title, .. } => self
@@ -726,33 +770,40 @@ impl Route {
         } else {
             self.browser_controls()
         };
-        let mut lines = vec![
-            b"Direct IP: enter an IP address and port.".to_vec(),
-            self.status.as_bytes().to_vec(),
-        ];
-        let mut heading = b"Multi-Player".to_vec();
-        if let Some(status) = self.map_prompt.filter(|_| self.page == Page::Waiting) {
+        if self.page == Page::Browser {
+            return self.browser_panel.draw(
+                renderer,
+                browser_panel::Presentation {
+                    strings: &self.strings,
+                    controls: &controls,
+                    address: &encode(&self.map, self.browser.address.as_bytes())?,
+                    editing: self.browser.editing,
+                    probing: self.worker.is_some(),
+                    row: self
+                        .browser
+                        .result
+                        .as_ref()
+                        .map(|r| session_row(&r.snapshot.settings.name))
+                        .map(|text| encode(&self.map, &text))
+                        .transpose()?,
+                    selected: self.browser.selected,
+                    info: &self.browser_info()?,
+                    pointer: p,
+                    pressed,
+                    panel_alpha,
+                },
+            );
+        }
+        let mut lines = Vec::new();
+        let mut heading = Text::Title.get(&self.strings).to_vec();
+        if let Some(status) = self.map_prompt {
             let text = if status == MapStatus::Overwrite {
                 MAP_OVERWRITE_TEXT
             } else {
                 MAP_DOWNLOADING_TEXT
             };
-            lines = vec![original_text(&self.executable, text)?];
+            lines.push(original_text(&self.executable, text)?);
             heading = self.map_label(MAP_POPUP_TITLE);
-        }
-        if let Some(result) = &self.browser.result {
-            // Scenario title uses the local language, as in the existing setup panel.
-            let title = self.title(result.snapshot.settings.level)?;
-            lines.push(decode(&self.map, &title)?);
-            lines.push(
-                format!(
-                    "Level {} | difficulty {} | target {}",
-                    result.snapshot.settings.level,
-                    result.snapshot.settings.difficulty + 1,
-                    f32::from_bits(result.snapshot.settings.parameter_bits)
-                )
-                .into_bytes(),
-            );
         }
         let selected = match p.and_then(|p| self.target(p)) {
             Some(Target::Browser(id)) => Some(id),
@@ -760,7 +811,7 @@ impl Route {
         };
         self.roster_panel.browser(
             renderer,
-            &heading,
+            &decode(&self.map, &heading)?,
             &lines,
             &controls,
             selected,
@@ -772,6 +823,157 @@ impl Route {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn session_row_uses_the_original_two_decimal_version_format() {
+        assert_eq!(session_row(b"Player one"), b"Player one (v1.40)");
+    }
+    #[test]
+    fn direct_ip_default_port_and_explicit_override() {
+        assert_eq!(host_address().port(), 2310);
+        assert_eq!(direct_address("127.0.0.1").unwrap().port(), 2310);
+        assert_eq!(direct_address("::1").unwrap().port(), 2310);
+        assert_eq!(direct_address("127.0.0.1:2500").unwrap().port(), 2500);
+        assert!(direct_address("invalid").is_err());
+    }
+    #[test]
+    fn browser_controls_use_language_ids_and_join_needs_selection() {
+        let mut route = test_route();
+        route.strings = (0..2240).map(|id| format!("id{id}").into_bytes()).collect();
+        for (id, expected) in [(0, 0x6a5), (4, 0x6a4), (5, 0x59f)] {
+            let control = route
+                .browser_controls()
+                .into_iter()
+                .find(|c| c.0 == id)
+                .unwrap();
+            assert_eq!(control.2, format!("id{expected}").as_bytes());
+            assert_eq!(control.3, id != 4);
+        }
+    }
+    #[test]
+    fn waiting_cancel_uses_language_id_even_without_a_map_prompt() {
+        let mut route = test_route();
+        route.strings[0x59c] = encode(&route.map, b"localized cancel").unwrap();
+        assert_eq!(route.waiting_controls()[0].2, b"localized cancel");
+        for (prompt, ids) in [
+            (MapStatus::Downloading, vec![0x59c]),
+            (MapStatus::Overwrite, vec![0x664, 0x665]),
+        ] {
+            route.map_prompt = Some(prompt);
+            for id in &ids {
+                route.strings[*id] = encode(&route.map, format!("id{id}").as_bytes()).unwrap();
+            }
+            let controls = route.waiting_controls();
+            for (control, id) in controls.iter().zip(ids) {
+                assert_eq!(control.2, format!("id{id}").as_bytes());
+            }
+        }
+    }
+    #[test]
+    fn selected_session_fills_map_players_localized_scenario_difficulty_and_description() {
+        let mut route = test_route();
+        route
+            .catalog
+            .register(
+                openmt2001::level_catalog::Registration {
+                    id: 300001,
+                    directory: b"net1".to_vec(),
+                    labels: Labels::Localized {
+                        title: 101,
+                        description: 102,
+                    },
+                    checksum: 0,
+                },
+                false,
+                true,
+            )
+            .unwrap();
+        route.strings[101] = vec![21, 22];
+        route.strings[102] = vec![23, 24];
+        for id in [1654, 1655, 1658] {
+            route.strings[id] = vec![(id - 1600) as u8];
+        }
+        route.browser.address = "127.0.0.1:2310".into();
+        route.browser.result = Some(Selection {
+            address: route.browser.address.parse().unwrap(),
+            session: [1; 16],
+            snapshot: Snapshot::host(
+                Settings {
+                    name: b"Player one".to_vec(),
+                    level: 300001,
+                    parameter_bits: 10000f32.to_bits(),
+                    difficulty: 0,
+                    map: b"empty.lua".to_vec(),
+                },
+                b"Host".to_vec(),
+                0,
+            )
+            .unwrap(),
+        });
+        assert_eq!(
+            route.browser_info().unwrap(),
+            std::array::from_fn::<_, 5, _>(|_| Vec::<u8>::new())
+        );
+        route
+            .activate_inner(Some(Target::Browser(3)), None)
+            .unwrap();
+        assert!(
+            route
+                .browser_controls()
+                .iter()
+                .find(|c| c.0 == 4)
+                .unwrap()
+                .3
+        );
+        for (difficulty, id) in [1654, 1655, 1658].into_iter().enumerate() {
+            route
+                .browser
+                .result
+                .as_mut()
+                .unwrap()
+                .snapshot
+                .settings
+                .difficulty = difficulty as u8;
+            let info = route.browser_info().unwrap();
+            assert_eq!(
+                info,
+                [
+                    encode(&route.map, b"empty.lua").unwrap(),
+                    encode(&route.map, b"1/6").unwrap(),
+                    route.strings[101].clone(),
+                    route.strings[id].clone(),
+                    route.strings[102].clone()
+                ]
+            );
+        }
+        route.catalog.levels.clear();
+        route
+            .catalog
+            .register(
+                openmt2001::level_catalog::Registration {
+                    id: 300001,
+                    directory: b"net1".to_vec(),
+                    labels: Labels::Literal {
+                        title: b"Custom scenario".to_vec(),
+                        description: b"Custom description".to_vec(),
+                    },
+                    checksum: 0,
+                },
+                false,
+                true,
+            )
+            .unwrap();
+        let info = route.browser_info().unwrap();
+        assert_eq!(info[2], encode(&route.map, b"Custom scenario").unwrap());
+        assert_eq!(info[4], encode(&route.map, b"Custom description").unwrap());
+    }
+    #[test]
+    fn engine_failures_return_to_browser_without_drawing_an_english_notice() {
+        let mut route = test_route();
+        route.finish(Some("synthetic engine failure".into()));
+        assert!(route.page == Page::Browser);
+        assert!(route.notice.is_none());
+        assert!(route.title(999999).unwrap().is_empty());
+    }
     #[test]
     fn join_requires_a_selected_probe_for_the_current_address_and_capacity() {
         let snapshot = Snapshot::host(
@@ -787,7 +989,7 @@ mod tests {
         )
         .unwrap();
         let mut b = Browser {
-            address: "127.0.0.1:2300".into(),
+            address: "127.0.0.1:2310".into(),
             ..Default::default()
         };
         assert!(b.selection().is_none());
@@ -799,7 +1001,7 @@ mod tests {
         assert!(b.selection().is_none());
         b.selected = true;
         assert!(b.selection().is_some());
-        b.address = "127.0.0.1:2301".into();
+        b.address = "127.0.0.1:2311".into();
         assert!(b.selection().is_none());
         b.invalidate();
         assert!(b.result.is_none());
@@ -828,8 +1030,7 @@ mod tests {
         assert_eq!(input, vec![b'i'; 50], "the byte cap still applies");
     }
 
-    #[test]
-    fn lobby_chat_input_holds_typed_text_and_enter_sends_one_echo() {
+    fn test_route() -> Route {
         // Only the setup options need a PE here; seven empty synthetic rows
         // keep this chat/worker integration test independent of original files.
         let mut exe = vec![0u8; 0x200 + 7 * 24];
@@ -845,7 +1046,7 @@ mod tests {
         exe[0x8c..0x90].copy_from_slice(&0x200u32.to_le_bytes());
         let image = openmt2001::pe::PeImage::parse(&exe).unwrap();
         let options = openmt2001::skirmish::Options::from_pe(&image).unwrap();
-        let mut route = Route {
+        Route {
             request: None,
             busy: false,
             cancellation: None,
@@ -867,10 +1068,14 @@ mod tests {
             name: b"Host".to_vec(),
             token: 1,
             press: None,
-            status: String::new(),
+            browser_panel: BrowserPanel::inert(),
             chat_input: vec![],
             map_prompt: None,
-        };
+        }
+    }
+    #[test]
+    fn lobby_chat_input_holds_typed_text_and_enter_sends_one_echo() {
+        let mut route = test_route();
         route.worker = Some(
             Handle::open(Open::Host {
                 address: "127.0.0.1:0".parse().unwrap(),
