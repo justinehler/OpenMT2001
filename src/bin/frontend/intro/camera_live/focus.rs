@@ -17,6 +17,9 @@ struct Primary {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChildKey {
     Toolbar(usize),
+    MainToggle,
+    MainTab(usize),
+    ComparisonToggle,
     Locator(u32),
     Compass,
     Time(crate::time_panel::Button),
@@ -199,7 +202,10 @@ pub fn present(
         None
     };
     let toolbar = menu.and_then(|menu| view.toolbar_target(menu, &assets.selection.blocks));
-    let child = if let Some((button, id)) = view.time_tooltip(&assets.time_panel) {
+    let panel = menu.and_then(|menu| view.panel_tooltip(menu, &assets.selection.blocks));
+    let child = if let Some(panel) = panel {
+        Some(panel)
+    } else if let Some((button, id)) = view.time_tooltip(&assets.time_panel) {
         Some((ChildKey::Time(button), id))
     } else if let Some(action) = toolbar {
         Some((ChildKey::Toolbar(action.index()), action.tooltip()))
@@ -234,4 +240,34 @@ pub fn present(
         view.tooltip_state = next;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod panel_tests {
+    use super::{ChildKey, Focus};
+
+    #[test]
+    fn city_panel_children_need_26_interface_updates_and_reset_between_close_buttons() {
+        let mut focus = Focus::default();
+        for (key, id) in [
+            (ChildKey::MainTab(0), 1157),
+            (ChildKey::MainTab(4), 1161),
+            (ChildKey::MainToggle, 2),
+            (ChildKey::ComparisonToggle, 2),
+            (ChildKey::ComparisonToggle, 1),
+        ] {
+            focus.show_child(key, id, false).unwrap();
+            assert_eq!(focus.caption(), None);
+            for _ in 0..25 {
+                focus.show_child(key, id, false).unwrap();
+                focus.advance();
+                assert_eq!(focus.caption(), None);
+            }
+            focus.show_child(key, id, false).unwrap();
+            focus.advance();
+            assert_eq!(focus.caption(), Some(id));
+        }
+        focus.clear_child();
+        assert_eq!(focus.caption(), None);
+    }
 }

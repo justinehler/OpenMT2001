@@ -280,6 +280,66 @@ impl Inspection {
             .and_then(|point| self.time_target(assets, point, auction))
             == Some(crate::time_panel::Button::Options)
     }
+    /// Ordinary city panel children share the 43e310 focus/dwell owner.
+    pub(super) fn panel_tooltip(
+        &self,
+        menu: &crate::menu::Menu,
+        blocks: &[openmt2001::board::Block],
+    ) -> Option<(camera_live::focus::ChildKey, u32)> {
+        use camera_live::{focus::ChildKey, ui_graph::PanelId};
+        if !self.city_layers().hud_visible()
+            || self.settings_visible()
+            || self.save_visible()
+            || self.planning.is_some()
+            || self.adjustment.is_some()
+            || self.auction.scene.is_some()
+            || self.chat_panel.open
+            || self.prompts.request().is_some()
+            || self
+                .live_status
+                .as_ref()
+                .is_some_and(|s| s.market_share.is_some() || s.tutorial_controls.all_disabled)
+        {
+            return None;
+        }
+        let point = self.pointer?;
+        if self.main_panel_visible() && (self.ui_graph.is_none() || self.graph_input(PanelId::A)) {
+            if self.over_details() {
+                return Some((
+                    ChildKey::MainToggle,
+                    if self.details_visible { 2 } else { 1 },
+                ));
+            }
+            if !self.strategic && self.details_visible && self.operations.building.is_none() {
+                let tab = self.utility_category(blocks).and_then(|category| {
+                    menu.locator_assets().property_tab_tooltip_at(
+                        &self.utility_report,
+                        point,
+                        self.block_information.as_ref()?,
+                        category,
+                    )
+                });
+                if let Some((index, id)) = tab
+                    && self.live_status.as_ref().is_none_or(|s| {
+                        !s.tutorial_session
+                            || s.tutorial_enabled_controls.contains(&(15 + index as u32))
+                    })
+                {
+                    return Some((ChildKey::MainTab(index), id));
+                }
+            }
+        }
+        if !self.city_view()
+            && self.statistics_visible()
+            && (self.ui_graph.is_none() || self.graph_input(PanelId::Comparison))
+        {
+            let comparison = self.comparison.as_ref()?;
+            return comparison
+                .toggle_tooltip_at(menu.comparison_assets(), point)
+                .map(|id| (ChildKey::ComparisonToggle, id));
+        }
+        None
+    }
     pub(super) fn time_tooltip(
         &self,
         assets: &crate::time_panel::Assets,

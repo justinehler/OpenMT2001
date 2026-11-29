@@ -803,6 +803,27 @@ impl Assets {
         }
         None
     }
+    /// 4024b0 installs the fixed 533254 caption IDs on the block tabs.
+    /// Row1161 includes both prices; ownership never changes this caption.
+    pub fn property_tab_tooltip_at(
+        &self,
+        state: &crate::utility_report::View,
+        point: [i32; 2],
+        report: &crate::block_information::Report,
+        category: usize,
+    ) -> Option<(usize, u32)> {
+        if state.property_offer_open() || state.property_rights_open() {
+            return None;
+        }
+        // Special-property tab2 has its own classification-dependent caption.
+        // Do not substitute an ordinary Land Rent caption for that control.
+        let count = if report.categories[category].is_some() {
+            self.property_tab_count(report, category)
+        } else {
+            1
+        };
+        crate::tooltip::block_tab_at(&self.city_layout.buttons, count, point)
+    }
     fn property_control_at(
         &self,
         state: &crate::utility_report::View,
