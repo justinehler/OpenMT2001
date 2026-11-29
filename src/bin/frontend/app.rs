@@ -15,7 +15,6 @@ use winit::{
 };
 type Error = Box<dyn std::error::Error>;
 const FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 60);
-const MENU_INTERVAL: Duration = Duration::from_millis(20);
 
 /// Menu coordinates in the presented 640x480 frame. Positions in the black
 /// bars or outside the window map outside 0..640 x 0..480, as they always have
@@ -216,7 +215,6 @@ struct App {
     launched: Instant,
     frame_profile: Option<FrameProfile>,
     next_redraw: Instant,
-    occluded: bool,
     desktop_keys: crate::menu::desktop_quit::Keys,
     participant_left: ParticipantLeft,
     window_focus: Option<bool>,
@@ -485,9 +483,6 @@ impl ApplicationHandler for App {
         {
             return;
         }
-        if let WindowEvent::Occluded(occluded) = &event {
-            self.occluded = *occluded;
-        }
         let redraw = matches!(&event, WindowEvent::RedrawRequested);
         // All early returns are confined to the inner dispatcher. Actual menu
         // edits/profile identity changes commit before the next event's prefix.
@@ -596,12 +591,7 @@ impl App {
             }
         }
         if matches!(&event, WindowEvent::RedrawRequested) {
-            let interval = if self.intro.as_ref().is_some_and(|intro| !intro.inspecting()) {
-                MENU_INTERVAL
-            } else {
-                FRAME_INTERVAL
-            };
-            self.next_redraw = Instant::now() + interval;
+            self.next_redraw = Instant::now() + FRAME_INTERVAL;
         }
         let participant_down = if let Some(sample) =
             crate::intro::process_frontend::PhysicalSample::from_event(&event)
@@ -1063,26 +1053,10 @@ impl App {
                     }
                 }
             }
-            if now >= self.next_redraw {
-                // The original mode15 orbit (483750/4e02d0) always animates
-                // behind the menus, including an idle main panel. Preserve it
-                // at50Hz along with pulses/carets/highlights. Hidden windows
-                // need timer service, but no surface redraws or busy polling.
-                if !self.occluded
-                    && let Some(p) = &self.presenter
-                {
-                    let size = p.window.inner_size();
-                    if size.width != 0
-                        && size.height != 0
-                        && !p.window.is_minimized().unwrap_or(false)
-                    {
-                        p.window.request_redraw();
-                    }
-                }
-                self.next_redraw = now + MENU_INTERVAL;
-            }
-            event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_redraw));
-            return;
+            // Redraws stay display-paced below: 0x4e0590 presents the fractional
+            // phase of the menu orbit, so a 50Hz cap would make it less smooth.
+            // Drawing also polls the lobby, network launch and city loading, so
+            // a hidden window must keep requesting frames.
         }
         if self.intro.is_some() {
             // Fifo surface acquisition supplies display pacing. A second
@@ -1318,7 +1292,6 @@ pub fn run() -> Result<(), Error> {
         window_size,
         launched: now,
         next_redraw: now,
-        occluded: false,
         desktop_keys: Default::default(),
         participant_left: Default::default(),
         window_focus: None,
