@@ -287,16 +287,78 @@ impl<'data> Session<'data> {
         submit: bool,
         event: impl FnMut(crate::live_commands::Event) -> Result<(), String>,
     ) -> BuildReply {
+        self.clear_build_preview(assets.image)?;
         let category = usize::try_from(request.category).map_err(|_| "negative build category")?;
         if self.planning_exits(category)? {
             return Ok(None);
         }
-        if submit {
-            self.submit_build_with_quote(request, assets, Some(request.displayed_quote), event)
-                .map(Some)
+        let result = if submit {
+            self.submit_build_with_quote(request, assets, Some(request.displayed_quote), event)?
         } else {
-            self.inspect_build(request, assets).map(Some)
+            self.inspect_build(request, assets)?
+        };
+        // 0x424170 has no network descriptor. Keep connected admission
+        // unchanged until peer-local planner state is modeled separately.
+        if !result.submitted
+            && self.connected.is_none()
+            && let Some(preview) = &result.preview
+        {
+            let date = [
+                self.world.clock.calendar[2] as u8,
+                self.world.clock.calendar[1] as u8,
+            ];
+            let city = &mut self.world.city;
+            crate::construction_preview::reserve_scene(
+                &mut city.categories,
+                &mut city.buildings,
+                &result.command,
+                preview,
+                &city.building_parameters,
+                date,
+            )?;
+            self.refresh_preview_bounds(category)?;
         }
+        Ok(Some(result))
+    }
+
+    pub fn clear_build_preview(&mut self, image: &crate::pe::PeImage<'_>) -> Result<(), String> {
+        if let Some(record) = crate::construction_preview::take(
+            &mut self.world.city.categories,
+            &mut self.world.city.buildings,
+        )? {
+            self.refresh_preview_bounds(crate::construction_preview::category(&record)?)?;
+            crate::ai_space::refresh_all(
+                &mut self.world.city.category_footprints,
+                &self.world.city.categories,
+                image,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn refresh_preview_bounds(&mut self, category: usize) -> Result<(), String> {
+        let chains = crate::building_pool::category_chains(
+            &self.world.categories,
+            &self.world.buildings,
+            0x591318,
+        )?;
+        let mut height = 10_f32;
+        for &slot in &chains[category] {
+            let record = &self.world.buildings[slot];
+            let value = if slot == crate::building_pool::COUNT {
+                f32::from_le_bytes(record[0x168..0x16c].try_into().unwrap())
+            } else {
+                let handle = u32::from_le_bytes(record[0x170..0x174].try_into().unwrap());
+                let model = handle
+                    .checked_sub(1)
+                    .and_then(|i| self.models.models.get(i as usize))
+                    .ok_or("preview property model missing")?;
+                f32::from_le_bytes(model.definition[88..92].try_into().unwrap())
+            };
+            height = height.max(value);
+        }
+        crate::building_pool::refresh_category_bounds(&mut self.world.categories[category], height);
+        Ok(())
     }
 
     /// Read the authoritative city for the frontend's original construction
@@ -315,6 +377,7 @@ impl<'data> Session<'data> {
         assets: &CommandAssets<'_, '_>,
         displayed_quote: Option<f32>,
     ) -> Result<BuildInspection, String> {
+        self.clear_build_preview(assets.image)?;
         let category = usize::try_from(request.category).map_err(|_| "negative build category")?;
         let row = self
             .world

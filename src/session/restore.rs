@@ -1206,6 +1206,7 @@ impl<'data> Session<'data> {
         // with the owned building arena before 447bf0's reset pass.
         //447bf0 calls445d10 on category-list heads before4456b0. Tree
         // identities must be retired before their owning tails are zeroed.
+        self.clear_build_preview(assets.image)?;
         let tree_state = self.models.tree_state.clone();
         if tree_state.is_some() {
             let mut visited = [false; 600];

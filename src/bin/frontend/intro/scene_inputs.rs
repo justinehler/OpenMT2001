@@ -974,6 +974,7 @@ impl SceneInputs {
                             }
                             FreshRequest::BuildDrag { category, reply } => {
                                 let result = (|| {
+                                    session.clear_build_preview(assets.image)?;
                                     if session.planning_exits(category)? {
                                         return Ok(None);
                                     }
@@ -983,6 +984,11 @@ impl SceneInputs {
                                     host.fail(error.clone());
                                 }
                                 let _ = reply.send(result);
+                            }
+                            FreshRequest::ClearBuildPreview => {
+                                if let Err(error) = session.clear_build_preview(assets.image) {
+                                    host.fail(error);
+                                }
                             }
                             FreshRequest::Build {
                                 form,

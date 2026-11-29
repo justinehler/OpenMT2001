@@ -530,11 +530,11 @@ fn assemble_with_style_internal(
                 records,
                 category_base,
             } => {
-                if records.len() != 600 || category_base == 0 {
+                if !crate::building_pool::valid_storage(records) || category_base == 0 {
                     return Err("runtime scene requires initialized600-building arena".into());
                 }
                 saved_phase = request.phase;
-                records
+                crate::building_pool::indexed(records)
                     .iter()
                     .enumerate()
                     .filter(|(_, r)| r[0x3f] != 0)
