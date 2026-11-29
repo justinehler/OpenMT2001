@@ -214,6 +214,107 @@ fn different_ticks_are_ignored_until_a_matching_sample_arrives() {
     });
     assert_eq!(samples.status.mismatch_count, 5);
 }
+
+#[test]
+fn mismatch_dialogs_are_ordered_individual_blocking_warnings() {
+    let mut samples = sample::Samples::default();
+    samples.retain(sample(200));
+    samples.compare(Sample {
+        sums: [0; 5],
+        round: 2,
+        precision: 2,
+        ..sample(200)
+    });
+    assert_eq!(
+        samples
+            .status
+            .last_mismatches
+            .iter()
+            .map(|m| m.field)
+            .collect::<Vec<_>>(),
+        [
+            Field::Round,
+            Field::Precision,
+            Field::People,
+            Field::Traffic,
+            Field::Buildings,
+            Field::Businesses,
+            Field::Players
+        ]
+    );
+    // Literal IDs established by 0x481520's seven dispatcher calls. More
+    // than four must survive, despite the frontend prompt owner's capacity.
+    for id in [
+        0x5419a4, 0x541988, 0x541974, 0x541960, 0x541948, 0x541930, 0x54191c,
+    ] {
+        let request = samples.dialogs.next_request().unwrap();
+        let dialog = request.dialog.unwrap();
+        assert_eq!((request.title, request.body), (0x55a0c0, id));
+        assert_eq!((dialog.title, dialog.body), (request.title, request.body));
+        assert_eq!(dialog.portrait, crate::human_dialog::NO_PORTRAIT);
+        assert_eq!(dialog.buttons[0], 1437);
+        assert_eq!(dialog.button_count, 1);
+        assert!(!dialog.timeout);
+        assert!(samples.dialogs.is_active());
+        assert!(samples.dialogs.next_request().is_none());
+        let mut ui = crate::prompt_queue::State::default();
+        ui.submit(request);
+        assert!(ui.blocks_controls());
+        for _ in 0..1001 {
+            ui.tick();
+        }
+        assert!(ui.take_dialog_replies().is_empty());
+        ui.dialog_event1([false; 2]);
+        // Both Return and Backspace acknowledge a one-button notice.
+        ui.dialog_event1(if id == 0x541988 {
+            [false, true]
+        } else {
+            [true, false]
+        });
+        let replies = ui.take_dialog_replies();
+        assert_eq!(replies.len(), 1);
+        assert!(samples.dialogs.dismiss(replies[0]));
+        assert!(!samples.dialogs.is_active());
+    }
+    assert!(samples.dialogs.next_request().is_none());
+    assert_eq!(samples.retained(200), Some(sample(200)));
+}
+
+#[test]
+fn only_differing_available_components_produce_dialogs() {
+    let mut samples = sample::Samples::default();
+    samples.retain(sample(200));
+    samples.compare(sample(200));
+    samples.compare(Sample {
+        sums: [0; 5],
+        ..sample(400)
+    });
+    assert!(samples.dialogs.next_request().is_none());
+    samples.compare(Sample {
+        sums: [10, 21, 30, 41, 50],
+        ..sample(200)
+    });
+    samples.compare(Sample {
+        available: 0,
+        sums: [0; 5],
+        ..sample(200)
+    });
+    for id in [0x541960, 0x541930] {
+        let dialog = samples.dialogs.next_request().unwrap().dialog.unwrap();
+        assert_eq!(dialog.body, id);
+        assert!(!samples.dialogs.dismiss(crate::human_dialog::Reply {
+            callback: 1,
+            context: dialog.context,
+            button: 0,
+        }));
+        assert!(samples.dialogs.dismiss(crate::human_dialog::Reply {
+            callback: dialog.callback,
+            context: dialog.context,
+            button: 0,
+        }));
+    }
+    assert!(samples.dialogs.next_request().is_none());
+}
 #[test]
 fn codec_round_trip_and_bad_sender_rejected_against_adopted_connection() {
     let (owner, binding, connection) = owner();
@@ -268,6 +369,42 @@ fn codec_round_trip_and_bad_sender_rejected_against_adopted_connection() {
         })
         .is_err()
     );
+}
+
+#[test]
+fn admitted_client_sample_produces_authority_dialogs() {
+    let (owner, binding, connection) = owner();
+    let mut sync = Synchronization::new(binding, true, 0, vec![Some(0), Some(4)]).unwrap();
+    sync.samples.retain(sample(200));
+    let bytes = codec::encode(&Frame {
+        session: [7; 16],
+        sequence: 0,
+        message: Message::StateSample(Sample {
+            sums: [10, 20, 31, 40, 50],
+            ..sample(200)
+        }),
+    })
+    .unwrap();
+    let message = owner.receive(connection, Some(binding), &bytes).unwrap();
+    let mut pause = crate::pause::State::default();
+    assert!(
+        !sync
+            .receive(
+                &owner,
+                Ingress {
+                    binding,
+                    connection,
+                    message
+                },
+                &mut pause,
+                &mut [],
+            )
+            .unwrap()
+    );
+    let dialog = sync.samples.dialogs.next_request().unwrap().dialog.unwrap();
+    assert_eq!(dialog.body, 0x541948);
+    assert_eq!(sync.samples.status.mismatch_count, 1);
+    assert!(!pause.has_reason());
 }
 #[test]
 fn inactive_buildings_businesses_and_players_are_excluded_and_cash_is_signed() {

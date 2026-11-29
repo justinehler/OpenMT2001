@@ -21,6 +21,13 @@ fn property_refresh_broadcast(packet: &openmt2001::player_messages::Packet) -> b
     u32::from_le_bytes(packet[4..8].try_into().unwrap()) == 0x26
 }
 
+fn synchronization_dialog_active(session: &Session<'_>) -> bool {
+    session
+        .connected
+        .as_ref()
+        .is_some_and(|c| c.synchronization.samples.dialogs.is_active())
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Status {
     pub autosave: Option<openmt2001::save_menu::AutosaveStatus>,
@@ -123,17 +130,6 @@ pub fn report_status(status: &Status, previous: Option<&Status>) {
         eprintln!(
             "[presentation] Pending callbacks: {:x?}",
             status.pending_presentation
-        );
-    }
-    if let Some(synchronization) = &status.synchronization
-        && synchronization.mismatch_count
-            != previous
-                .and_then(|s| s.synchronization.as_ref())
-                .map_or(0, |s| s.mismatch_count)
-    {
-        eprintln!(
-            "[network] {} desync differences reported; session continues.",
-            synchronization.mismatch_count
         );
     }
     let key = |s: &Status| {
@@ -2869,6 +2865,12 @@ impl Host {
         assets: &CommandAssets<'_, '_>,
         reply: openmt2001::human_dialog::Reply,
     ) -> Result<(), String> {
+        if let Some(connection) = &mut session.connected
+            && connection.synchronization.samples.dialogs.dismiss(reply)
+        {
+            self.collect_synchronization_dialog(session);
+            return Ok(());
+        }
         if reply.callback == openmt2001::human_dialog::quit::CITY_CALLBACK {
             let (connected, timer, timers) = (
                 &mut session.connected,
@@ -3449,6 +3451,12 @@ impl Host {
         if self.stop_retired_camera() || self.failure.is_some() || self.result_completed {
             return;
         }
+        self.collect_synchronization_dialog(session);
+        // The native warning dispatcher blocks until OK. Retain the city and
+        // its timers while the frontend owns the modal, then play on.
+        if synchronization_dialog_active(session) {
+            return;
+        }
         // Network ingress must remain live while group2 logic timers wait.
         if let Err(error) = session.pump_connected_commands(&mut self.policy) {
             self.fail(error);
@@ -3561,6 +3569,9 @@ impl Host {
         // arbitrary failure is tested/suppressed based on the retirement flag.
         let mut cancelled = false;
         let result = openmt2001::timers::dispatch(&mut tasks, elapsed, |_, address, tasks| {
+            if synchronization_dialog_active(session) {
+                return Ok(());
+            }
             for (i, index) in indices.iter().enumerate() {
                 session.hooks.timers[*index] = tasks[i];
             }
@@ -3585,6 +3596,7 @@ impl Host {
                             if closed {
                                 self.synchronize_time = true;
                             }
+                            self.collect_synchronization_dialog(session);
                         })
                         .map_err(camera_bridge::RequestError::Failed),
                     0x481680 => {
@@ -3664,6 +3676,13 @@ impl Host {
                     self.camera_error(error);
                 }
             }
+        }
+    }
+    fn collect_synchronization_dialog(&mut self, session: &mut Session<'_>) {
+        if let Some(connection) = &mut session.connected
+            && let Some(request) = connection.synchronization.samples.dialogs.next_request()
+        {
+            self.pending_prompts.push(request);
         }
     }
 }
