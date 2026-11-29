@@ -37,6 +37,7 @@ fn synchronization_dialog_active(session: &Session<'_>) -> bool {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Status {
+    pub hover_colour: openmt2001::hover_colour::Handle,
     pub autosave: Option<openmt2001::save_menu::AutosaveStatus>,
     pub time_display: openmt2001::time_panel::DisplayState,
     pub cash_arrow: openmt2001::cash_arrow::State,
@@ -305,6 +306,7 @@ pub enum CameraSuppliers {
 }
 
 pub struct Host {
+    hover_colour: openmt2001::hover_colour::Handle,
     /// Barrier completion requests 0x4ebaa0 on the retained process clock.
     pub synchronize_time: bool,
     ai_warnings: AiWarnings,
@@ -588,6 +590,7 @@ impl Host {
         Self {
             synchronize_time: false,
             ai_warnings: AiWarnings::default(),
+            hover_colour: Default::default(),
             process_runtime: None,
             camera_bridge: None,
             ui_camera_source: None,
@@ -1638,6 +1641,7 @@ impl Host {
             time_display,
             cash_arrow: self.cash_arrow,
             window_texture: session.window_texture.pending(),
+            hover_colour: self.hover_colour.clone(),
             pulse_lights: session.pulse_lights.clone(),
             chimney_smoke: session.chimney_smoke.clone(),
             demolition_points: session.demolition_points.clone(),
@@ -3615,27 +3619,30 @@ impl Host {
             .filter_map(|(index, task)| {
                 matches!(
                     u32::from_le_bytes(task[16..20].try_into().unwrap()),
-                    0x4baa10 | 0x4ba580 | 0x481680 | 0x450410
+                    0x4baa10 | 0x4ba4d0 | 0x4ba580 | 0x481680 | 0x450410
                 )
                 .then_some(index)
             })
             .collect();
-        if indices.len() != 3 + usize::from(session.connected.is_some())
-            || [0x4baa10, 0x4ba580, 0x481680].into_iter().any(|address| {
-                indices
-                    .iter()
-                    .filter(|i| {
-                        u32::from_le_bytes(session.hooks.timers[**i][16..20].try_into().unwrap())
-                            == address
-                    })
-                    .count()
-                    != 1
-            })
+        if indices.len() != 4 + usize::from(session.connected.is_some())
+            || [0x4baa10, 0x4ba4d0, 0x4ba580, 0x481680]
+                .into_iter()
+                .any(|address| {
+                    indices
+                        .iter()
+                        .filter(|i| {
+                            u32::from_le_bytes(
+                                session.hooks.timers[**i][16..20].try_into().unwrap(),
+                            ) == address
+                        })
+                        .count()
+                        != 1
+                })
         {
             self.fail("Missing unique original activity/interface/logic timer registration".into());
             return;
         }
-        // The omitted presentation row does not accumulate or dispatch here.
+        // Colour-only presentation uses the original registered 10 Hz row.
         // Keep original indices/order and stop on unsupported structural
         // edits rather than silently dropping/reidentifying task registrations.
         let identities: Vec<[u8; 4]> = session
@@ -3682,6 +3689,31 @@ impl Host {
                 Err(camera_bridge::RequestError::Retired)
             } else {
                 match address {
+                    // 4ba4d0 updates only the retained descriptor colour.
+                    0x4ba4d0 => {
+                        let gates = self
+                            .process_runtime
+                            .as_ref()
+                            .map(|process| {
+                                Ok::<_, String>((
+                                    process
+                                        .byte(process_runtime::Byte::Suppressed8b0700)
+                                        .map_err(|e| e.to_string())?
+                                        != 0,
+                                    process
+                                        .byte(process_runtime::Byte::Controller920888)
+                                        .map_err(|e| e.to_string())?
+                                        != 0,
+                                ))
+                            })
+                            .transpose();
+                        gates
+                            .and_then(|gates| {
+                                let (sequence, enabled) = gates.unwrap_or((false, true));
+                                self.hover_colour.tick(sequence, enabled)
+                            })
+                            .map_err(camera_bridge::RequestError::Failed)
+                    }
                     // 4baa10 delivers event11 every two seconds, independent
                     // of logic speed, rendering, and asynchronous status polls.
                     0x4baa10 => self

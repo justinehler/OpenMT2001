@@ -404,6 +404,39 @@ impl Intro {
             } else {
                 None
             };
+            let colour_target =
+                caption_hit
+                    .or(hovered.map(Into::into))
+                    .map(|target| match target {
+                        crate::tooltip::world::Target::City(hit) => {
+                            crate::selection::hover_colour::property(hit.category)
+                        }
+                        crate::tooltip::world::Target::Descriptor { kind, id } => {
+                            openmt2001::render_scene::DescriptorId { kind, id }
+                        }
+                    });
+            if let Some(status) = &view.live_status {
+                view.hover_colour.clock = status.hover_colour.clone();
+            }
+            let ui_occupied = if view.ui_graph.is_some() {
+                self.assets.activity.presentation4c2bdc() != 0
+            } else {
+                view.pointer.is_some()
+                    && view
+                        .world_caption_pointer(&self.assets.time_panel, self.menu.as_ref())
+                        .is_none()
+            };
+            let mode = view
+                .camera_navigation
+                .as_ref()
+                .map_or(if view.strategic { 3 } else { 0 }, |n| n.mode());
+            view.hover_colour.clock.publish(
+                colour_target,
+                view.selected
+                    .map(|hit| crate::selection::hover_colour::property(hit.category)),
+                mode,
+                ui_occupied,
+            )?;
             if caption_hit != view.camera_focus.world_target() {
                 let text =
                     if let Some(crate::tooltip::world::Target::Descriptor { kind: 1 | 2, id }) =
@@ -576,16 +609,22 @@ impl Intro {
                 self.renderer
                     .update_dynamic_vertices_batch(&mut view.prepared, &updates)?;
             }
+            view.hover_colour
+                .upload(&self.renderer, &mut view.prepared, &view.scene)?;
             if view.strategic {
                 let colors = view
                     .block_information
                     .as_ref()
-                    .map(|report| &report.title_colors);
+                    .map(|report| report.title_colors)
+                    .unwrap_or_else(|| {
+                        std::array::from_fn(|i| self.assets.selection.blocks[i].pavement_color)
+                    });
+                let colors = view.hover_colour.property_colours(colors)?;
                 let map = self.strategic_scene.prepare(
                     &self.assets.strategic_scene,
                     &self.renderer,
                     view.scene.camera,
-                    colors,
+                    Some(&colors),
                 )?;
                 self.renderer.draw_prepared(
                     &self.frame_target.world_color_view,
