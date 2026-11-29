@@ -11,6 +11,7 @@ pub(super) struct State {
     applied: bool,
     next_step: usize,
     menu: Option<ResultMenu>,
+    presentation: Vec<camera_bridge::EndPresentation>,
 }
 struct Played {
     index: usize,
@@ -22,6 +23,10 @@ struct Played {
     statistics_menu: ResultMenu,
 }
 impl State {
+    pub(super) fn take_presentation(&mut self) -> Vec<camera_bridge::EndPresentation> {
+        std::mem::take(&mut self.presentation)
+    }
+
     fn bind(&mut self, catalog: &Catalog, difficulty: u32, profile: Option<&Path>, option: u32) {
         if self.played.is_some() {
             return;
@@ -139,8 +144,8 @@ impl Host {
         }
         true
     }
-    /// Advance only after an acknowledged effect. In particular a persistence
-    /// retry never samples the final history or applies an award twice.
+    /// Advance after applying a worker effect or admitting a UI effect to its
+    /// ordered publication. A retry never samples history or awards twice.
     fn run_end_steps(
         &mut self,
         mut apply: impl FnMut(&mut Host, Step) -> Result<(), String>,
@@ -156,6 +161,12 @@ impl Host {
         session: &Session<'_>,
         step: camera_bridge::EndPresentation,
     ) -> Result<(), String> {
+        if self.camera_bridge.is_none() {
+            // Ordinary gameplay has no private camera-review channel. Carry
+            // its ordered UI effects with the next real status publication.
+            self.direct_end.presentation.push(step);
+            return Ok(());
+        }
         self.request_camera(camera_bridge::Operation::Apply {
             operation: camera_bridge::NativeOperation::EndPresentation(step),
             admission: self.camera_admission(session),
@@ -181,19 +192,10 @@ impl Host {
                 )?;
             }
             Step::StopFireworks => {
-                if self.camera_bridge.is_some() {
-                    self.end_presentation(session, Ui::StopFireworks)?;
-                } else {
-                    gameplay_requests::enqueue(
-                        &self.gameplay_sound,
-                        gameplay_requests::Operation::StopResultFireworks,
-                    )?;
-                }
+                self.end_presentation(session, Ui::StopFireworks)?;
             }
             Step::HideScenes => {
-                if self.camera_bridge.is_some() {
-                    self.end_presentation(session, Ui::HideScenes)?;
-                }
+                self.end_presentation(session, Ui::HideScenes)?;
                 self.time_runtime
                     .lock()
                     .map_err(|_| "Time runtime poisoned")?
@@ -206,14 +208,7 @@ impl Host {
                 self.event_list_opening = false;
             }
             Step::ResetTransport => {
-                if self.camera_bridge.is_some() {
-                    self.end_presentation(session, Ui::ResetTransport)?;
-                } else {
-                    transport_requests::submit(
-                        &self.transport_audio,
-                        transport_requests::Operation::Reset,
-                    )?;
-                }
+                self.end_presentation(session, Ui::ResetTransport)?;
             }
             Step::InputPause => {
                 //4ba1f3: unlike Pause(), this increments reason0 only if the
@@ -226,23 +221,17 @@ impl Host {
                 }
             }
             Step::Mode0 => {
-                if self.camera_bridge.is_some() {
-                    self.end_presentation(session, Ui::Mode0)?;
-                }
+                self.end_presentation(session, Ui::Mode0)?;
             }
             Step::Mode4 => {
-                if self.camera_bridge.is_some() {
-                    self.end_presentation(session, Ui::Mode4)?;
-                }
+                self.end_presentation(session, Ui::Mode4)?;
             }
             Step::Inactive => {
                 self.game_active = false;
                 self.running = false;
             }
             Step::Frontend => {
-                if self.camera_bridge.is_some() {
-                    self.end_presentation(session, Ui::Frontend)?;
-                }
+                self.end_presentation(session, Ui::Frontend)?;
             }
             Step::Destination => {
                 let needs_stats = self.direct_end.requested.is_some_and(|r| r.0)

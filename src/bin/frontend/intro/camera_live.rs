@@ -117,4 +117,4 @@ pub(crate) mod visual_construction;
 pub(crate) mod host_primary_containing_tests;
 
 #[path = "camera_live/direct_end.rs"]
-mod direct_end;
+pub(crate) mod direct_end;

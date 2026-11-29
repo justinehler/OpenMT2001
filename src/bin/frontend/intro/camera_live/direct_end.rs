@@ -1,4 +1,4 @@
-//! UI-owned effects of 4ba1d0, acknowledged in order by the live Host.
+//! UI-owned effects of 4ba1d0, consumed in Host publication order.
 use super::{
     super::{Assets, Inspection},
     main_panel::ProcessTextAccess,
@@ -12,6 +12,24 @@ pub(super) fn present(
     view: &mut Inspection,
     assets: &mut Assets,
     owner: &mut Owner,
+    step: EndPresentation,
+) -> Result<(), String> {
+    present_inner(view, assets, Some(owner), step)
+}
+
+/// Normal public gameplay publishes its ordered effects with Status; it does
+/// not install the separate private camera-review endpoint.
+pub(crate) fn legacy(
+    view: &mut Inspection,
+    assets: &mut Assets,
+    step: EndPresentation,
+) -> Result<(), String> {
+    present_inner(view, assets, None, step)
+}
+fn present_inner(
+    view: &mut Inspection,
+    assets: &mut Assets,
+    mut owner: Option<&mut Owner>,
     step: EndPresentation,
 ) -> Result<(), String> {
     match step {
@@ -29,6 +47,9 @@ pub(super) fn present(
             // 43c690 traverses the real normal group head->next. Reload links
             // after each callback rather than substituting a visibility vector.
             if view.ui_graph.is_some() {
+                let owner = owner
+                    .as_deref_mut()
+                    .ok_or("Installed native graph requires its camera owner for End")?;
                 let mut access = ProcessTextAccess {
                     view,
                     resources: &mut assets.ui_text,
@@ -90,6 +111,9 @@ pub(super) fn present(
             // Use the same concrete group reset/input and panel consumers as
             // startup/restoration; setting only a final mode misses callbacks.
             if view.camera_navigation.is_some() {
+                let owner = owner
+                    .as_deref_mut()
+                    .ok_or("Installed native modes require their camera owner for End")?;
                 navigation::install_mode_command(
                     view,
                     &mut assets.ui_text,
@@ -103,14 +127,19 @@ pub(super) fn present(
         }
         EndPresentation::Frontend => {
             view.era_audio_player.start_frontend_music()?;
-            let current = owner.current();
-            owner.set_kind(15);
-            assets.end_menu_camera = Some(openmt2001::flyby::CameraSample {
-                eye: current.eye.map(f32::from_bits),
-                target: current.target.map(f32::from_bits),
-                up: current.up.map(f32::from_bits),
-                vertical_fov: view.camera.vertical_fov,
-            });
+            let camera = if let Some(owner) = owner {
+                let current = owner.current();
+                owner.set_kind(15);
+                openmt2001::flyby::CameraSample {
+                    eye: current.eye.map(f32::from_bits),
+                    target: current.target.map(f32::from_bits),
+                    up: current.up.map(f32::from_bits),
+                    vertical_fov: view.camera.vertical_fov,
+                }
+            } else {
+                view.camera
+            };
+            assets.end_menu_camera = Some(camera);
             if let Some(result) = &mut view.result {
                 result.music = None;
             }

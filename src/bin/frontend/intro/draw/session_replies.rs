@@ -115,6 +115,9 @@ impl Intro {
             if let Some(receiver) = &view.status_pending {
                 match receiver.try_recv() {
                     Ok(mut status) => {
+                        for step in status.end_presentation.drain(..) {
+                            camera_live::direct_end::legacy(view, &mut self.assets, step)?;
+                        }
                         // Advance existing slots before admitting requests from
                         // this snapshot: they did not exist in earlier updates.
                         apply_prompt_updates(
