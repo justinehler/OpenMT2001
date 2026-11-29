@@ -55,6 +55,15 @@ pub struct UnresolvedOutcome {
     pub objective_kind: i32,
     pub target_bits: u32,
 }
+impl std::fmt::Display for UnresolvedOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Unresolved outcome: player {}, reason {}, roster length {}, objective kind {}, target bits {:#010x}; command retained without presenting a result",
+            self.winner, self.reason, self.roster_len, self.objective_kind, self.target_bits,
+        )
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PresentationError {
     Unresolved(UnresolvedOutcome),
@@ -80,9 +89,9 @@ pub fn preflight(
     Ok(winner as u32)
 }
 
-/// Proposed checked boundary, deliberately not wired into command/Host paths.
-/// Returning Unresolved must propagate out of queue dispatch (which retains
-/// failed payloads); the host recovery disposition is a separate contract.
+/// Checked presentation for callers without a separate command observation.
+/// Returning Unresolved must propagate out of queue dispatch, which retains
+/// failed payloads. Live commands preflight before their observation as well.
 pub fn present_checked(
     winner: i32,
     reason: u32,
@@ -115,9 +124,9 @@ pub fn present(
     call(Call::Timeout(30))?;
     call(Call::Clear(Title))?;
     call(Call::Clear(Body))?;
-    // A tie (0x489df0 winner -1) has no presentation: 0x48b560 reads
-    // players[-1], the manager's remaining count at +0x0c, as a player and
-    // faults on its character. Every peer stops here at the same tick.
+    // 0x48b560 reads players[-1] (the active count) as a player pointer
+    // before selecting text. This does not establish a supported draw dialog.
+    // Live commands reject unresolved identities before calling this function.
     if player as i32 == -1 {
         return Err(
             "Tied result (winner -1): the original outcome dialog (0x48b560) faults on it".into(),
