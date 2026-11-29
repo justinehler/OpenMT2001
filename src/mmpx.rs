@@ -233,20 +233,8 @@ mod tests {
                     .iter()
                     .all(|pixel| palette.contains(pixel))
             );
-            assert!(
-                output
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .any(|pixel| *pixel == palette[0])
-            );
-            assert!(
-                output
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .any(|pixel| *pixel == palette[1])
-            );
+            assert!(output.as_chunks::<4>().0.contains(&palette[0]));
+            assert!(output.as_chunks::<4>().0.contains(&palette[1]));
         }
     }
     #[test]

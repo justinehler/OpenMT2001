@@ -758,11 +758,16 @@ impl App {
                     if self.intro.is_none() {
                         match self.intro_loading.try_recv() {
                             Ok(Ok(mut assets)) => {
-                                self.cursors =
-                                    assets.cursors.take().map(crate::cursor::Cursors::new);
+                                self.cursors = assets.cursors.take().map(|images| {
+                                    crate::cursor::Cursors::new(
+                                        images,
+                                        self.render_settings.ui_filter,
+                                    )
+                                });
                                 let result = crate::intro::Intro::new(
                                     self.presenter.as_ref().unwrap(),
                                     assets,
+                                    self.render_settings.ui_filter,
                                 );
                                 match result {
                                     Ok(mut intro) => {

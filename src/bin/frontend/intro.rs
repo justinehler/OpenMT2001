@@ -1849,7 +1849,11 @@ impl Intro {
         }
         Ok(())
     }
-    pub fn new(presenter: &Presenter, assets: Assets) -> Result<Self, String> {
+    pub fn new(
+        presenter: &Presenter,
+        assets: Assets,
+        ui_filter: crate::render_settings::UiFilter,
+    ) -> Result<Self, String> {
         let sidewalk_camera = assets.flyby.sample(0.)?;
         let mut renderer = Renderer::from_device(
             presenter.device.clone(),
@@ -1859,6 +1863,7 @@ impl Intro {
         if let Some(profile) = &presenter.frame_profile {
             renderer.submission_profile = Some(profile.renderer_hook());
         }
+        renderer.set_ui_mmpx(ui_filter == crate::render_settings::UiFilter::Mmpx2x);
         let draws: Vec<_> = assets.scene.draws.iter().map(|d| d.borrowed()).collect();
         let prepared = renderer.prepare(&draws, assets.scene.camera, assets.scene.fog)?;
         // Original normal city render 4b3870 calls 4b3130; the executable's

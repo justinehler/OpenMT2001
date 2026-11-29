@@ -61,8 +61,7 @@ pub struct RenderSettings {
     #[allow(dead_code)]
     pub anisotropy: u8,
     pub present_filter: PresentFilter,
-    /// Consumed by the MMPX UI-filter follow-up to #653.
-    #[allow(dead_code)]
+    /// CPU-side UI atlas and cursor magnification, applied before upload.
     pub ui_filter: UiFilter,
     /// Consumed by the draw-distance follow-up to #653.
     #[allow(dead_code)]

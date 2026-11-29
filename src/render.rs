@@ -186,7 +186,7 @@ fn texture_upload_pixels(
 }
 
 #[cfg(test)]
-mod ui_filter_upload_tests {
+mod ui_mmpx_upload_tests {
     use super::*;
     #[test]
     fn original_upload_bytes_and_dimensions_are_unchanged() {
@@ -1904,6 +1904,54 @@ mod depth_tests {
             .device
             .poll(wgpu::PollType::wait_indefinitely())
             .unwrap();
+    }
+
+    #[test]
+    fn ui_mmpx_only_filters_ui_and_caches_enlarged_images() {
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        if cfg!(windows) {
+            descriptor.backends = wgpu::Backends::DX12;
+        }
+        let mut renderer = pollster::block_on(Renderer::new(descriptor)).unwrap();
+        let image = [12, 34, 56, 255].repeat(16);
+        let draw = |mode| TexturedDraw {
+            view_projection: None,
+            vertices: &[],
+            specular: None,
+            diffuse_alpha: None,
+            mode,
+            width: 4,
+            height: 4,
+            rgba: &image,
+            mipmaps: false,
+            secondary: None,
+        };
+        let original = renderer
+            .upload_primary(&draw(SurfaceMode::Overlay))
+            .unwrap()
+            .0;
+        assert_eq!((original.width(), original.height()), (4, 4));
+        renderer.set_ui_mmpx(true);
+        let enhanced = renderer
+            .upload_primary(&draw(SurfaceMode::Overlay))
+            .unwrap()
+            .0;
+        assert_eq!((enhanced.width(), enhanced.height()), (8, 8));
+        assert_ne!(original, enhanced);
+        for mode in [SurfaceMode::Overlay, SurfaceMode::UiDepth] {
+            assert_eq!(renderer.upload_primary(&draw(mode)).unwrap().0, enhanced);
+        }
+        for mode in [
+            SurfaceMode::StaticLit,
+            SurfaceMode::TreeFoliage,
+            SurfaceMode::WaterBase,
+            SurfaceMode::LandlordMedallion,
+            SurfaceMode::ResultFireworks,
+            SurfaceMode::Diagnostic,
+        ] {
+            assert_eq!(renderer.upload_primary(&draw(mode)).unwrap().0, original);
+        }
+        assert_eq!(renderer.texture_cache.borrow().entries.len(), 2);
     }
 
     #[test]
