@@ -11,6 +11,8 @@ mod direct_end;
 use auction_camera::AuctionCamera;
 #[path = "live_host/process_runtime.rs"]
 pub mod process_runtime;
+#[path = "live_host/result_finish.rs"]
+mod result_finish;
 use openmt2001::auction_panel::Auction;
 use openmt2001::{
     audio_requests::auction as auction_audio, audio_requests::era as era_requests,
@@ -327,6 +329,7 @@ pub struct Host {
     game_active: bool,
     stats: Option<openmt2001::stats_panel::State>,
     comparison: Option<openmt2001::comparison::Runtime>,
+    pub report_activity: Option<openmt2001::business_report::activity::Subscription>,
     market_share: openmt2001::market_share_panel::State,
     pub cash_arrow: openmt2001::cash_arrow::State,
     player_panels: [bool; 2],
@@ -596,6 +599,7 @@ impl Host {
             game_active: false,
             stats: None,
             comparison: None,
+            report_activity: None,
             market_share: Default::default(),
             cash_arrow: openmt2001::cash_arrow::State::default(),
             player_panels: [true; 2],
@@ -1462,6 +1466,65 @@ impl Host {
             runtime.refresh(data);
         } else {
             self.comparison = Some(openmt2001::comparison::Runtime::new(data));
+        }
+        Ok(())
+    }
+    fn refresh_reports(
+        &mut self,
+        session: &mut Session<'_>,
+        assets: &CommandAssets<'_, '_>,
+    ) -> Result<(), String> {
+        let blocked = self
+            .process_runtime
+            .as_ref()
+            .map(|process| process.byte(process_runtime::Byte::Media8fca98))
+            .transpose()
+            .map_err(|e| e.to_string())?
+            .unwrap_or(0)
+            != 0;
+        if let Some(report) = &self.report_activity {
+            let mut closed = false;
+            let retained = report.tick(blocked, || {
+                let sample = report.sample(session);
+                closed = matches!(sample, Ok(None));
+                sample
+            });
+            if !retained {
+                self.report_activity = None;
+            }
+            if closed {
+                // 43bed0 clears open345, then B418f70/H40c500 hide callbacks
+                // submit the current player's pending terms and restore A.
+                // Automatic invalidation emits no click sound or tutorial event.
+                let player = session
+                    .roster
+                    .manager
+                    .players
+                    .iter()
+                    .find(|p| p.reference == session.roster.status.current_player)
+                    .ok_or("Report close current player missing")?;
+                let player = i32::from(player.bytes[0x1bc]);
+                let mut commands = Vec::new();
+                openmt2001::economy::submit_business_terms(
+                    &mut session.world.ledgers.businesses,
+                    player,
+                    |command, _| {
+                        commands.push(command);
+                        Ok(())
+                    },
+                )?;
+                for command in commands {
+                    session.submit_command(
+                        openmt2001::live_commands::Command::Terms(command),
+                        assets,
+                        |event| {
+                            Err(format!(
+                                "Immediate report-close callback requires {event:?}"
+                            ))
+                        },
+                    )?;
+                }
+            }
         }
         Ok(())
     }
@@ -2357,26 +2420,7 @@ impl Host {
                 }
                 Event::Command(openmt2001::live_commands::Event::OutcomeNotice { .. }) => Ok(0),
                 Event::Command(openmt2001::live_commands::Event::Outcome(call)) => {
-                    use openmt2001::outcome_notice::Call;
-                    match call {
-                        Call::Show => human_dialog_ui(prompts, 0x43be20, [0; 4], 0, None)?,
-                        Call::Pause | Call::Timers(_) => return Err(
-                            "Outcome pause/timers reached presentation before Session application"
-                                .into(),
-                        ),
-                        Call::Handler { callback, context } => {
-                            if callback == Some(0x48b490) { *outcome_callback_seen = true; }
-                            if let Some(context) = context { *outcome_context = Some(context); }
-                            prompts.iter_mut().rev().find_map(|r| r.dialog.as_mut())
-                                .ok_or("Outcome modal missing allocated prompt")?.outcome(call)?;
-                        }
-                        other => prompts
-                            .iter_mut()
-                            .rev()
-                            .find_map(|r| r.dialog.as_mut())
-                            .ok_or("Outcome modal missing allocated prompt")?
-                            .outcome(other)?,
-                    }
+                    outcome_ui(call, prompts, outcome_callback_seen, outcome_context)?;
                     Ok(0)
                 }
                 Event::HumanDialog { call, name } => {
@@ -3101,6 +3145,17 @@ impl Host {
         &mut self,
         session: &mut Session<'_>,
     ) -> Result<openmt2001::outcome_notice::Sequence, String> {
+        if session
+            .result_presentation()
+            .is_some_and(|result| result.cut_scene_unhandled)
+        {
+            session.end_connected(&mut self.policy)?;
+            return self.finish_unhandled_cut_scene(
+                &mut session.catalog,
+                session.campaign_profile.as_deref(),
+                session.session_option_word,
+            );
+        }
         let end_requested = session
             .result_presentation()
             .and_then(|result| result.end_requested);
@@ -3629,7 +3684,8 @@ impl Host {
                     // 4baa10 delivers event11 every two seconds, independent
                     // of logic speed, rendering, and asynchronous status polls.
                     0x4baa10 => self
-                        .refresh_comparison(session, assets)
+                        .refresh_reports(session, assets)
+                        .and_then(|()| self.refresh_comparison(session, assets))
                         .map_err(camera_bridge::RequestError::Failed),
                     // All successful UI early returns converge here. One tail
                     // per actual central callback, never scheduler.iterations.
@@ -3958,6 +4014,18 @@ fn human_dialog_ui(
 #[cfg(test)]
 #[path = "live_host/property_status_tests.rs"]
 mod property_status_tests;
+
+#[path = "live_host/outcome.rs"]
+mod outcome;
+use outcome::outcome_ui;
+
+#[cfg(test)]
+#[path = "live_host/outcome_tests.rs"]
+mod outcome_tests;
+
+#[cfg(test)]
+#[path = "live_host/report_activity_tests.rs"]
+mod report_activity_tests;
 
 #[cfg(test)]
 mod tests {
