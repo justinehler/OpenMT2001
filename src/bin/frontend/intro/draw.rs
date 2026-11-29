@@ -81,7 +81,11 @@ impl Intro {
                             view.camera,
                         )?;
                         if let Some(trees) = &mut view.trees {
-                            changed.extend(trees.reframe(&mut view.scene, view.camera)?);
+                            changed.extend(trees.reframe(
+                                &mut view.scene,
+                                view.camera,
+                                view.settings_menu.graphics.detail,
+                            )?);
                         }
                         for index in changed {
                             let draw = &view.scene.draws[index];
@@ -335,7 +339,11 @@ impl Intro {
                 }
                 let mut changed = view.scene.reframe(sample)?;
                 if let Some(trees) = &mut view.trees {
-                    changed.extend(trees.reframe(&mut view.scene, sample)?);
+                    changed.extend(trees.reframe(
+                        &mut view.scene,
+                        sample,
+                        view.settings_menu.graphics.detail,
+                    )?);
                 }
                 let draw_distance = u32::from(view.settings_menu.graphics.distance);
                 changed.extend(view.detail_visibility.reframe(
@@ -605,6 +613,24 @@ impl Intro {
                 &mut view.prepared,
                 view.settings_menu.graphics,
             )?;
+            // Options updates are live even while the city camera and clock
+            // are stationary. Tree retention makes unchanged frames cheap.
+            if let Some(trees) = &mut view.trees {
+                for index in trees.set_detail(
+                    &mut view.scene,
+                    view.camera,
+                    view.settings_menu.graphics.detail,
+                )? {
+                    let draw = &view.scene.draws[index];
+                    self.renderer.update_dynamic_surface(
+                        &mut view.prepared,
+                        index,
+                        &draw.borrowed(),
+                        draw.view_projection.unwrap_or(view.scene.camera),
+                        view.scene.fog,
+                    )?;
+                }
+            }
         }
         let graphics = self
             .menu

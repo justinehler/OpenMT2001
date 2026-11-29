@@ -142,7 +142,7 @@ impl Intro {
                             &scene.draws[i].borrowed())?;
                     }
                     if let Some(trees) = &mut trees {
-                        for i in trees.reframe(&mut scene, inspection_camera)? {
+                        for i in trees.reframe(&mut scene, inspection_camera, graphics_levels.detail)? {
                             let draw = &scene.draws[i];
                             self.renderer.update_dynamic_surface(
                                 &mut prepared, i, &draw.borrowed(),
