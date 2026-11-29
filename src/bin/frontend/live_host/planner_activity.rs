@@ -24,7 +24,8 @@ impl Host {
         let blocked = media_blocked(self.process_runtime.as_ref())?;
         let mut activity = activity.lock().map_err(|_| "Planner activity poisoned")?;
         sample(&mut activity, blocked, |category, request| {
-            let context = openmt2001::build_panel::Context::from_session(session, category)?;
+            let mut context = openmt2001::build_panel::Context::from_session(session, category)?;
+            without_preview_occupancy(&mut context, &session.world.buildings)?;
             let quote = if openmt2001::build_panel::controller_exits(
                 context.category_record[0x6c],
                 context.player_active,
@@ -45,6 +46,28 @@ impl Host {
         });
         Ok(())
     }
+}
+
+/// The retained preview occupies real cells for AI/world queries. The form's
+/// next drag must see those cells as free, as after G's 0x423490 leave/reset.
+/// Clear only the snapshot; keep the world's reservation intact.
+fn without_preview_occupancy(
+    context: &mut openmt2001::build_panel::Context,
+    records: &[[u8; 916]],
+) -> Result<(), String> {
+    let Some(preview) = records.get(openmt2001::building_pool::COUNT) else {
+        return Ok(());
+    };
+    if openmt2001::construction_preview::category(preview)? == context.category {
+        openmt2001::building_pool::fill_occupancy(
+            (&mut context.category_record[0x9c..0xcd])
+                .try_into()
+                .unwrap(),
+            std::array::from_fn(|index| i32::from(preview[4 + index])),
+            0,
+        )?;
+    }
+    Ok(())
 }
 
 fn media_blocked(process: Option<&process_runtime::Handle>) -> Result<bool, String> {
@@ -210,6 +233,40 @@ mod tests {
             sample.context.category_record[0x6c],
             sample.context.player_active
         ));
+    }
+
+    #[test]
+    fn planner_activity_snapshot_does_not_block_redragging_its_own_preview() {
+        let mut context = context(0, true);
+        let mut records = vec![[0; 916]; openmt2001::building_pool::COUNT + 1];
+        let preview = records.last_mut().unwrap();
+        preview[..4].copy_from_slice(&u32::MAX.to_le_bytes());
+        preview[4..8].copy_from_slice(&[0, 0, 1, 1]);
+        preview[0x40..0x44].copy_from_slice(&0x617628u32.to_le_bytes());
+        openmt2001::building_pool::fill_occupancy(
+            (&mut context.category_record[0x9c..0xcd])
+                .try_into()
+                .unwrap(),
+            [0, 0, 1, 1],
+            2,
+        )
+        .unwrap();
+        context.category_record[0x9c + 48] = 3;
+        let world = context.clone();
+        without_preview_occupancy(&mut context, &records).unwrap();
+        assert!(openmt2001::building_pool::can_place(
+            context.category_record[0x9c..0xcd].try_into().unwrap(),
+            [0, 0, 1, 1]
+        ));
+        assert_eq!(
+            context.category_record[0x9c + 48],
+            3,
+            "other occupancy stays live"
+        );
+        assert_eq!(
+            world.category_record[0x9c], 2,
+            "world reservation is unchanged"
+        );
     }
 
     #[test]
