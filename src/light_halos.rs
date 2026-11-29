@@ -90,8 +90,10 @@ pub(crate) struct Layer {
     pub viewport: [f32; 2],
     signals: Option<SignalGlows>,
     pub signal_meshes: Vec<SignalMesh>,
-    pub signal_era: u32,
-    pub signal_distance: u8,
+    pub furniture_meshes: Vec<FurnitureMesh>,
+    pub furniture_era: u32,
+    pub furniture_detail: u8,
+    pub furniture_distance: u8,
     pub draw_distance_scale: f32,
 }
 
@@ -104,6 +106,36 @@ pub(crate) struct SignalMesh {
     pub post: usize,
     pub late: bool,
     pub bounds: crate::render_scene::InspectionObject,
+}
+
+/// One material of a bench or street-lamp post, using its placed origin.
+#[cfg(feature = "graphics")]
+#[derive(Clone)]
+pub(crate) struct FurnitureMesh {
+    pub draw: usize,
+    pub kind: crate::street_furniture::Kind,
+    pub origin: [f32; 3],
+    pub bounds: crate::render_scene::InspectionObject,
+}
+
+#[cfg(feature = "graphics")]
+fn mesh_visible(
+    bounds: &crate::render_scene::InspectionObject,
+    origin: [f32; 3],
+    view: &[f32; 12],
+    far: f32,
+    projection: Option<&crate::picking::QueryProjection>,
+) -> bool {
+    crate::camera::object_within_distance(origin, view, far)
+        && projection.is_some_and(|projection| {
+            projection.visible(
+                &bounds
+                    .bounds
+                    .map(|p| crate::camera::transform_scene_point(*view, p)),
+                crate::camera::transform_scene_point(*view, bounds.center),
+                bounds.radius,
+            )
+        })
 }
 
 /// 0x44dbe0's junction traffic-light glow points. Unlike the lamps they have
@@ -200,8 +232,10 @@ impl Layer {
             viewport: viewport.map(|v| v as f32),
             signals,
             signal_meshes: Vec::new(),
-            signal_era: 0,
-            signal_distance: 35,
+            furniture_meshes: Vec::new(),
+            furniture_era: 0,
+            furniture_detail: 2,
+            furniture_distance: 35,
             draw_distance_scale: 1.,
         })
     }
@@ -250,6 +284,54 @@ impl Layer {
         )
     }
 
+    fn distance_projection(
+        &self,
+        near: f32,
+        far: f32,
+    ) -> Result<Option<crate::picking::QueryProjection>, String> {
+        (near < far)
+            .then(|| {
+                crate::picking::QueryProjection::new(
+                    self.viewport[0],
+                    self.viewport[1],
+                    self.camera.vertical_fov,
+                    near,
+                    far,
+                )
+            })
+            .transpose()
+    }
+
+    fn fill_furniture(
+        &self,
+        draws: &mut [crate::render_scene::OwnedDraw],
+        near: f32,
+    ) -> Result<Vec<usize>, String> {
+        use crate::street_furniture::Kind;
+        let view =
+            crate::camera::scene_view_with_up(self.camera.eye, self.camera.target, self.camera.up);
+        let mut changed = Vec::new();
+        for kind in [Kind::EarlyLamp, Kind::LateLamp, Kind::Bench] {
+            let far = kind.far_distance(self.furniture_distance, self.draw_distance_scale)?;
+            let projection = self.distance_projection(near, far)?;
+            for mesh in self
+                .furniture_meshes
+                .iter()
+                .filter(|mesh| mesh.kind == kind)
+            {
+                let visible = kind.visible(self.furniture_era, self.furniture_detail)
+                    && mesh_visible(&mesh.bounds, mesh.origin, &view, far, projection.as_ref());
+                let draw = draws
+                    .get_mut(mesh.draw)
+                    .ok_or("furniture mesh surface missing")?;
+                if draw.set_visible(visible) {
+                    changed.push(mesh.draw);
+                }
+            }
+        }
+        Ok(changed)
+    }
+
     fn fill_signals(
         &self,
         draws: &mut [crate::render_scene::OwnedDraw],
@@ -264,18 +346,8 @@ impl Layer {
         let scene_view =
             crate::camera::scene_view_with_up(self.camera.eye, self.camera.target, self.camera.up);
         let signal_far =
-            crate::traffic_lights::far_distance(self.signal_distance, self.draw_distance_scale)?;
-        let visibility = (near < signal_far)
-            .then(|| {
-                crate::picking::QueryProjection::new(
-                    self.viewport[0],
-                    self.viewport[1],
-                    self.camera.vertical_fov,
-                    near,
-                    signal_far,
-                )
-            })
-            .transpose()?;
+            crate::traffic_lights::far_distance(self.furniture_distance, self.draw_distance_scale)?;
+        let visibility = self.distance_projection(near, signal_far)?;
         let mut visible_posts = vec![false; signals.posts.len()];
         let mut changed = Vec::new();
         for mesh in &self.signal_meshes {
@@ -283,18 +355,14 @@ impl Layer {
                 .posts
                 .get(mesh.post)
                 .ok_or("signal mesh post missing")?;
-            let visible = mesh.late == ((self.signal_era as i32) >= 2)
-                && post.within_distance(&scene_view, signal_far)
-                && visibility.as_ref().is_some_and(|visibility| {
-                    visibility.visible(
-                        &mesh
-                            .bounds
-                            .bounds
-                            .map(|p| crate::camera::transform_scene_point(scene_view, p)),
-                        crate::camera::transform_scene_point(scene_view, mesh.bounds.center),
-                        mesh.bounds.radius,
-                    )
-                });
+            let visible = mesh.late == ((self.furniture_era as i32) >= 2)
+                && mesh_visible(
+                    &mesh.bounds,
+                    post.position,
+                    &scene_view,
+                    signal_far,
+                    visibility.as_ref(),
+                );
             visible_posts[mesh.post] |= visible;
             let draw = draws
                 .get_mut(mesh.draw)
@@ -375,6 +443,7 @@ impl Layer {
                 .resize(draw.vertices.len(), [0.; 3]);
             changed.push(*index);
         }
+        changed.extend(self.fill_furniture(draws, near)?);
         changed.extend(self.fill_signals(draws, view, projection, near, far)?);
         Ok(changed)
     }
@@ -526,8 +595,10 @@ mod tests {
             pools: None,
             signals: None,
             signal_meshes: Vec::new(),
-            signal_era: 0,
-            signal_distance: 35,
+            furniture_meshes: Vec::new(),
+            furniture_era: 0,
+            furniture_detail: 2,
+            furniture_distance: 35,
             draw_distance_scale: 1.,
             camera: crate::flyby::CameraSample {
                 eye: [0., 17., 0.],
@@ -558,6 +629,113 @@ mod tests {
             layer.threshold = threshold;
             layer.fill(&mut draws).unwrap();
             assert_eq!(draws[0].borrowed().vertices.len(), count);
+        }
+    }
+
+    #[cfg(feature = "graphics")]
+    #[test]
+    fn synthetic_furniture_instances_follow_origin_distance_detail_and_era() {
+        use crate::{
+            render::SurfaceMode,
+            render_scene::{InspectionObject, OwnedDraw},
+            street_furniture::Kind,
+        };
+        let mut post =
+            OwnedDraw::texture_page(SurfaceMode::StaticOpaque, 1, 1, vec![255; 4].into());
+        post.vertices = vec![[0.; 8]; 3];
+        let mut halo = OwnedDraw::texture_page(SurfaceMode::LightHalos, 1, 1, vec![255; 4].into());
+        halo.diffuse_alpha = Some(Vec::new());
+        let mut draws = vec![post.clone(), post.clone(), post.clone(), post, halo];
+        let mut layer = Layer {
+            groups: vec![(
+                4,
+                vec![Halo {
+                    position: [0., 10., 30.],
+                    threshold: 100,
+                    radius: 5.,
+                    depth_offset: -1.,
+                    argb: 0xffffffff,
+                }],
+            )],
+            threshold: 0,
+            enabled: true,
+            detail: 2,
+            road_draw: None,
+            pools: None,
+            signals: None,
+            signal_meshes: Vec::new(),
+            furniture_meshes: Vec::new(),
+            furniture_era: 0,
+            furniture_detail: 2,
+            furniture_distance: 0,
+            draw_distance_scale: 1.,
+            camera: crate::flyby::CameraSample {
+                eye: [0., 10., 0.],
+                target: [0., 10., 1.],
+                up: [0., 1., 0.],
+                vertical_fov: 53.,
+            },
+            viewport: [640., 480.],
+        };
+        layer.fill(&mut draws).unwrap();
+        let lamp_halo = draws[4].vertices.clone();
+        for distance in [0, 100] {
+            layer.furniture_distance = distance;
+            for scale in [1., 2.] {
+                layer.draw_distance_scale = scale;
+                for kind in [Kind::Bench, Kind::EarlyLamp, Kind::LateLamp] {
+                    let far = kind.far_distance(distance, scale).unwrap();
+                    layer.furniture_meshes = [far - 1., far, far + 1., -1.]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(draw, depth)| FurnitureMesh {
+                            draw,
+                            kind,
+                            origin: [0., 0., depth],
+                            // The center remains inside even for the outside origin.
+                            bounds: InspectionObject {
+                                kind: 0,
+                                bounds: [[0., 10., depth - 2.]; 8],
+                                center: [0., 10., depth - 2.],
+                                radius: 3.,
+                            },
+                        })
+                        .collect();
+                    for era in [1, 2] {
+                        layer.furniture_era = era;
+                        for detail in [0, 1, 2] {
+                            layer.furniture_detail = detail;
+                            layer.fill(&mut draws).unwrap();
+                            for (i, draw) in draws[..4].iter().enumerate() {
+                                let enabled = match kind {
+                                    Kind::Bench => detail > 0,
+                                    Kind::EarlyLamp => era < 2,
+                                    Kind::LateLamp => era >= 2,
+                                    _ => unreachable!(),
+                                };
+                                assert_eq!(
+                                    !draw.borrowed().vertices.is_empty(),
+                                    i == 0 && enabled,
+                                    "{kind:?}, distance {distance}, detail {detail}, era {era}, scale {scale}, instance {i}"
+                                );
+                                assert_eq!(draw.vertices.len(), 3, "culling retains geometry");
+                            }
+                            assert_eq!(
+                                draws[4].vertices, lamp_halo,
+                                "post gates leave lamp halos unchanged"
+                            );
+                        }
+                    }
+                    // Moving the camera changes admission without rebuilding.
+                    layer.camera.eye[2] = 2.;
+                    layer.camera.target[2] = 3.;
+                    layer.fill(&mut draws).unwrap();
+                    let enabled = kind != Kind::EarlyLamp;
+                    assert_eq!(!draws[2].borrowed().vertices.is_empty(), enabled);
+                    layer.camera.eye[2] = 0.;
+                    layer.camera.target[2] = 1.;
+                }
+            }
         }
     }
 
@@ -605,8 +783,10 @@ mod tests {
             camera,
             viewport: [640., 480.],
             signal_meshes: Vec::new(),
-            signal_era: 0,
-            signal_distance: 0,
+            furniture_meshes: Vec::new(),
+            furniture_era: 0,
+            furniture_detail: 2,
+            furniture_distance: 0,
             draw_distance_scale: 1.,
             signals: Some(SignalGlows {
                 draw: 2,
@@ -622,11 +802,11 @@ mod tests {
         };
         for detail in [0, 100] {
             for scale in [1., 2.] {
-                layer.signal_distance = detail;
+                layer.furniture_distance = detail;
                 layer.draw_distance_scale = scale;
                 let far = crate::traffic_lights::far_distance(detail, scale).unwrap();
                 for era in [1, 2] {
-                    layer.signal_era = era;
+                    layer.furniture_era = era;
                     for (depth, expected) in [
                         (far.next_down(), true),
                         (far, false),
@@ -691,7 +871,7 @@ mod tests {
         layer.fill(&mut draws).unwrap();
         assert!(draws[2].vertices.is_empty());
         // Neighboring posts sharing a material are admitted independently.
-        layer.signal_distance = 0;
+        layer.furniture_distance = 0;
         layer.draw_distance_scale = 1.;
         layer.signals.as_mut().unwrap().posts[0].position[2] = 120.;
         let mut neighbor = layer.signals.as_ref().unwrap().posts[0];

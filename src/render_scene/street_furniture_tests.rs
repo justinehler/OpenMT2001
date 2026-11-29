@@ -156,8 +156,8 @@ fn original_street_furniture_reaches_city_draws_and_options() {
     for (era, detail) in [(0, 0), (2, 1), (6, 2), (0, 2)] {
         scene.apply_street_furniture_options(era, detail).unwrap();
         for &(kind, i) in &scene.street_furniture {
-            if matches!(kind, Kind::EarlySignal | Kind::LateSignal) {
-                // Signals also have a per-post camera-depth/frustum gate.
+            if kind != Kind::Entrance {
+                // Posts and benches also have a per-instance camera-depth/frustum gate.
                 assert!(scene.draws[i].borrowed().vertices.is_empty() || kind.visible(era, detail));
                 continue;
             }
@@ -169,6 +169,57 @@ fn original_street_furniture_reaches_city_draws_and_options() {
                     0
                 })
             );
+        }
+    }
+    // The real city assembler keeps independent draws and placed origins for
+    // both lamp eras and benches; camera/settings updates apply their gates.
+    for (kind, poses, era) in [
+        (Kind::EarlyLamp, &lamps, 1),
+        (Kind::LateLamp, &lamps, 2),
+        (Kind::Bench, &benches, 2),
+    ] {
+        let meshes = scene
+            .halos
+            .as_ref()
+            .unwrap()
+            .furniture_meshes
+            .iter()
+            .filter(|mesh| mesh.kind == kind)
+            .cloned()
+            .collect::<Vec<_>>();
+        assert!(!meshes.is_empty());
+        assert!(
+            poses
+                .iter()
+                .all(|pose| meshes.iter().any(|mesh| mesh.origin == pose.position))
+        );
+        let mesh = &meshes[0];
+        for distance in [0, 100] {
+            scene.set_street_furniture_distance(distance).unwrap();
+            let far = kind.far_distance(distance, 1.).unwrap();
+            for detail in [0, 1, 2] {
+                scene.apply_street_furniture_options(era, detail).unwrap();
+                for (depth, visible) in [
+                    (far - 1., true),
+                    (far, false),
+                    (far + 1., false),
+                    (-1., false),
+                ] {
+                    let sample = crate::flyby::CameraSample {
+                        eye: [mesh.origin[0], 2., mesh.origin[2] - depth],
+                        target: [mesh.origin[0], 2., mesh.origin[2] - depth + 1.],
+                        up: [0., 1., 0.],
+                        vertical_fov: 53.,
+                    };
+                    scene.reframe(sample).unwrap();
+                    let expected = visible && (kind != Kind::Bench || detail > 0);
+                    assert_eq!(
+                        !scene.draws[mesh.draw].borrowed().vertices.is_empty(),
+                        expected,
+                        "{kind:?}, distance {distance}, detail {detail}, depth {depth}"
+                    );
+                }
+            }
         }
     }
     let retained: Vec<_> = scene
@@ -348,7 +399,7 @@ fn original_junction_traffic_lights_reach_city_draws_era_models_and_glows() {
         .find(|m| m.post == post_index && m.late)
         .unwrap()
         .draw;
-    scene.set_signal_distance(0).unwrap();
+    scene.set_street_furniture_distance(0).unwrap();
     for (depth, visible) in [(119., true), (120., false), (121., false)] {
         let camera = crate::flyby::CameraSample {
             eye: [post.position[0], 10., post.position[2] - depth],
