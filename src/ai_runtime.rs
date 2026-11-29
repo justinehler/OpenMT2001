@@ -39,6 +39,7 @@ pub struct World<'a> {
     pub buildings: &'a [[u8; 0x394]],
     pub businesses: &'a mut [[u8; 0x220]],
     pub ownership: &'a mut crate::ai_ownership::Storage,
+    pub removed_business_kind: u32,
     pub allocation_next: &'a mut u32,
     pub message_routing: Option<crate::player_messages::Routing>,
     pub global_reset: &'a mut u8,
@@ -703,6 +704,7 @@ fn liquidation_finalize(
             businesses: world.businesses,
             catalog: world.catalog,
             ownership: world.ownership,
+            removed_business_kind: world.removed_business_kind,
             residents: world.residents,
             commodity_active: &world.commodity_active,
         },
@@ -1066,6 +1068,7 @@ fn developed_target(
         businesses: world.businesses,
         catalog: world.catalog,
         ownership: world.ownership,
+        removed_business_kind: world.removed_business_kind,
         residents: world.residents,
         commodity_active: &world.commodity_active,
     };

@@ -284,6 +284,7 @@ mod tests {
                     businesses: &businesses,
                     catalog: &catalog,
                     ownership: &ownership,
+                    removed_business_kind: 0,
                     residents: &residents,
                     commodity_active: &[false; 32],
                 },

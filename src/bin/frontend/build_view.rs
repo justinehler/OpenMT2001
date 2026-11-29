@@ -1157,6 +1157,18 @@ impl State {
         let file = openmt2001::build_file::BuildFile::parse(build_bytes)?;
         self.model_variants = openmt2001::scene::SceneBuilding::model_variant_count(&spec, &file)?;
         self.model_query_key = Some(key);
+        // Original423c20 updates the slider range;432600 clamps its retained
+        // index and sends event25 to424600, which stores the selected quality's
+        // choice and rebuilds the preview. Keep requests and the caption on
+        // that same choice, without rerolling the other quality banks.
+        let count = self.styles.qualities[self.quality].len() * self.model_variants;
+        if count > 0 {
+            let choice = self.choices[self.quality].clamp(0, count as i32 - 1);
+            if choice != self.choices[self.quality] {
+                self.choices[self.quality] = choice;
+                self.changed();
+            }
+        }
         self.dirty = true;
         Ok(())
     }
@@ -3697,6 +3709,102 @@ mod plate_readout_tests {
             dirty: true,
             prepared: None,
         }
+    }
+
+    // Minimal version-9 model table: larger plates and taller buildings have
+    // three templates at Low quality, but two at High quality.
+    fn style_models() -> Vec<u8> {
+        let mut models = Vec::new();
+        for (width, height, quality, count) in
+            [(4, 4, 1, 3), (4, 3, 1, 2), (3, 4, 1, 2), (4, 4, 3, 2)]
+        {
+            for _ in 0..count {
+                let mut model = [0u8; 28];
+                model[21] = width;
+                model[22] = 4;
+                model[24] = 1;
+                model[25] = quality;
+                model[26] = height;
+                model[27] = 1;
+                models.extend_from_slice(&model);
+            }
+        }
+        let mut bytes = vec![0u8; 100];
+        for (index, value) in [
+            (0, 0x4c6d4266),
+            (1, 9),
+            (2, 100 + models.len() as u32),
+            (21, models.len() as u32 / 28),
+            (22, 100),
+        ] {
+            bytes[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        bytes.extend(models);
+        bytes
+    }
+
+    fn style_planner() -> State {
+        let mut state = planner();
+        state.step = 3;
+        state.rectangle = Some([0, 0, 3, 3]);
+        state.height = 9;
+        state.styles.qualities = std::array::from_fn(|_| vec![0x10, 0x20, 0x30]);
+        state
+    }
+
+    fn assert_displayed_style_is_requested(state: &State, expected: i32) {
+        let choice = state.choices[state.quality];
+        assert_eq!(choice, expected);
+        assert!(choice >= 0 && (choice as usize) < state.design_count());
+        let variants = &state.styles.qualities[state.quality];
+        assert_eq!(
+            state.request().unwrap().packed_model,
+            variants[choice as usize % variants.len()]
+                + (((choice as usize / variants.len()) as u32) << 16)
+        );
+    }
+
+    #[test]
+    fn build_style_selection_tracks_floor_quality_and_plate_counts() {
+        let models = style_models();
+        for change in 0..3 {
+            let mut state = style_planner();
+            state.sync_model_variants(&models).unwrap();
+            assert_eq!(state.design_count(), 9);
+            state.choices = [8; 3];
+            assert_displayed_style_is_requested(&state, 8);
+            match change {
+                0 => state.height = 3,
+                1 => state.quality = 2,
+                _ => state.rectangle = Some([0, 0, 2, 3]),
+            }
+            state.changed();
+            state.sync_model_variants(&models).unwrap();
+            assert_eq!(state.design_count(), 6);
+            assert_displayed_style_is_requested(&state, 5);
+            assert_eq!(state.choices[1], 8, "inactive quality retains its choice");
+            assert!(
+                state.needs_quote,
+                "corrected choice needs an authoritative quote"
+            );
+        }
+    }
+
+    #[test]
+    fn build_style_selection_keeps_valid_choices_when_counts_change() {
+        let models = style_models();
+        let mut state = style_planner();
+        state.choices = [2; 3];
+        state.sync_model_variants(&models).unwrap();
+        assert_displayed_style_is_requested(&state, 2);
+        state.height = 3;
+        state.changed();
+        state.sync_model_variants(&models).unwrap();
+        assert_displayed_style_is_requested(&state, 2);
+        state.height = 9;
+        state.changed();
+        state.sync_model_variants(&models).unwrap();
+        assert_displayed_style_is_requested(&state, 2);
     }
 
     #[test]
