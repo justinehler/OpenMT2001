@@ -532,7 +532,7 @@ mod tests {
 
     #[test]
     fn frame_layout_wide_projection_picks_the_right_edge() {
-        use crate::render_settings::FrameLayout::Stretch;
+        use crate::render_settings::FrameLayout::{Aspect, Stretch};
         use glam::{Mat4, Vec3, Vec4};
         use openmt2001::camera;
         let sample = openmt2001::flyby::CameraSample {
@@ -541,37 +541,43 @@ mod tests {
             up: [0., 1., 0.],
             vertical_fov: 53.,
         };
-        let size = crate::frame_target::world_logical_size([1920, 1080], Stretch);
-        let [near, far] = camera::city_clip(sample.eye[1]).unwrap();
-        let projection =
-            camera::projection_for_size(sample.vertical_fov, near, far, size, [0., 1., 0., 1.])
+        for layout in [Stretch, Aspect] {
+            let size = crate::frame_target::world_logical_size([1920, 1080], layout);
+            let [near, far] = camera::city_clip(sample.eye[1]).unwrap();
+            let projection =
+                camera::projection_for_size(sample.vertical_fov, near, far, size, [0., 1., 0., 1.])
+                    .unwrap();
+            let matrix = Mat4::from_cols_array(&projection)
+                * Mat4::from_cols_array(&camera::view_with_up(
+                    sample.eye,
+                    sample.target,
+                    sample.up,
+                ));
+            // At 94% NDC X this category lies outside the old 4:3 frustum.
+            let x = 0.94 * 800. / projection[0];
+            let center = [x, 800.];
+            let frustum = CategoryFrustum::with_distance_scale(sample, 1., size).unwrap();
+            let (bounds, visible) = frustum.category(0, center, Some(200.)).unwrap();
+            assert!(visible);
+            let clip = matrix * Vec3::new(x, 100., 800.).extend(1.);
+            let ui = [(clip.x / clip.w + 1.) * 640., (1. - clip.y / clip.w) * 480.];
+            assert!((clip.x / clip.w - 0.94).abs() < 0.00001);
+            let point = world_pointer(ui.map(|v| v.round() as i32), size);
+            let categories = [openmt2001::picking::QueryCategory {
+                bounds,
+                visible,
+                buildings: vec![],
+            }];
+            let hit = openmt2001::picking::hover(&frustum.projection, &categories, None, point)
+                .unwrap()
                 .unwrap();
-        let matrix = Mat4::from_cols_array(&projection)
-            * Mat4::from_cols_array(&camera::view_with_up(sample.eye, sample.target, sample.up));
-        // At 94% NDC X this category lies outside the old 4:3 frustum.
-        let x = 0.94 * 800. / projection[0];
-        let center = [x, 800.];
-        let frustum = CategoryFrustum::with_distance_scale(sample, 1., size).unwrap();
-        let (bounds, visible) = frustum.category(0, center, Some(200.)).unwrap();
-        assert!(visible);
-        let clip = matrix * Vec3::new(x, 100., 800.).extend(1.);
-        let ui = [(clip.x / clip.w + 1.) * 640., (1. - clip.y / clip.w) * 480.];
-        assert!((clip.x / clip.w - 0.94).abs() < 0.00001);
-        let point = world_pointer(ui.map(|v| v.round() as i32), size);
-        let categories = [openmt2001::picking::QueryCategory {
-            bounds,
-            visible,
-            buildings: vec![],
-        }];
-        let hit = openmt2001::picking::hover(&frustum.projection, &categories, None, point)
-            .unwrap()
-            .unwrap();
-        assert_eq!(hit.category, 0);
-        // Unproject the same edge and depth back to the original world point.
-        let restored =
-            matrix.inverse() * Vec4::new(clip.x / clip.w, clip.y / clip.w, clip.z / clip.w, 1.);
-        assert!((restored.x / restored.w - x).abs() < 0.1);
-        assert!((restored.z / restored.w - 800.).abs() < 0.1);
+            assert_eq!(hit.category, 0);
+            // Unproject the same edge and depth back to the original world point.
+            let restored =
+                matrix.inverse() * Vec4::new(clip.x / clip.w, clip.y / clip.w, clip.z / clip.w, 1.);
+            assert!((restored.x / restored.w - x).abs() < 0.1);
+            assert!((restored.z / restored.w - 800.).abs() < 0.1);
+        }
     }
 
     #[test]
