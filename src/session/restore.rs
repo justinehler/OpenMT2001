@@ -2,6 +2,7 @@
 //! supplies bytes; this module never opens the original profile or save path.
 use super::{CommandAssets, Inputs, Policy, Session};
 
+mod business_actions;
 mod construction;
 use construction::QueuedCommand;
 
@@ -1301,6 +1302,14 @@ impl<'data> Session<'data> {
                         return Err("priced saved self-transfer requires normal original load without auction activation".into());
                     }
                 } else {
+                    //41bdf0 has a separate modal tail and targeted sound;
+                    //801dec only suppresses demand callbacks, not those UI calls.
+                    if event
+                        .packet
+                        .is_some_and(|packet| packet[4..8] == 0x1au32.to_le_bytes())
+                    {
+                        return Err("saved immediate event card requires synchronous modal and targeted presentation owners".into());
+                    }
                     // Other packets still require a synchronous native owner.
                     return Err(
                         "saved immediate packet needs native 4810e0/450a30 synchronous dispatch"
@@ -1507,7 +1516,7 @@ impl<'data> Session<'data> {
                 .insert(saved.slot, identity);
         }
         // The original queue precedes the saved catalog/commodity tail. Keep
-        // the scripted values for construction/demolition consumers there.
+        // the scripted values for structural consumers there.
         let pre_queue_catalog = self.world.catalog.info.clone();
         let pre_queue_commodities = self.world.commodities.rows;
         self.world.catalog.info =
@@ -1610,6 +1619,8 @@ impl<'data> Session<'data> {
                 record.command,
                 crate::live_commands::Command::Build(_)
                     | crate::live_commands::Command::Demolish(_)
+                    | crate::live_commands::Command::Convert(_)
+                    | crate::live_commands::Command::Takeover(_)
             ) {
                 if !record.immediate {
                     record.restore(&mut self.live_commands, |_| {
@@ -1636,6 +1647,36 @@ impl<'data> Session<'data> {
                 let saved_commodities =
                     std::mem::replace(&mut self.world.commodities.rows, pre_queue_commodities);
                 let result = record.restore(&mut self.live_commands, |command| {
+                    if matches!(
+                        command,
+                        crate::live_commands::Command::Convert(_)
+                            | crate::live_commands::Command::Takeover(_)
+                    ) {
+                        let mut messages = crate::player_messages::Context {
+                            arena: crate::player_messages::Arena {
+                                next: self.allocation_next,
+                            },
+                            current_player: self.roster.status.current_player,
+                            network: [false, false],
+                            prior: [0; 48],
+                        };
+                        let result = business_actions::apply(
+                            command,
+                            &mut self.world.city,
+                            &mut self.roster,
+                            &mut self.population.business_counts,
+                            &mut self.hooks.utilities,
+                            &mut messages,
+                            &self.world.clock,
+                            assets.image,
+                            presentation.as_deref_mut(),
+                            |building, row| {
+                                business_actions::appearance(geometry.registrar(), building, row)
+                            },
+                        );
+                        self.allocation_next = messages.arena.next;
+                        return result;
+                    }
                     construction::apply(
                         command,
                         &mut self.world.city,
