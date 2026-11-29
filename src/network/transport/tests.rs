@@ -497,6 +497,33 @@ fn reusing_a_disconnected_slot_does_not_revalidate_its_old_connection() {
 }
 
 #[test]
+fn construction_flush_retains_peer_write_failure_for_ordered_loss_after_binding() {
+    let (host, ha, hp, client, ca, cp) = pair();
+    client.send_reliable(cp, Message::StartFailure).unwrap();
+    client.flush(ca).unwrap();
+    client.retire(ca).unwrap();
+    // Without reading ingress, drive the closed socket until it rejects a
+    // write. This must leave the failure for pump and never end the session.
+    until(|| {
+        host.send_reliable(hp, start(1)).unwrap();
+        host.flush(ha).unwrap();
+        host.lock().unwrap().transport.as_ref().unwrap().links[hp.slot() as usize]
+            .as_ref()
+            .unwrap()
+            .write_failure
+            .is_some()
+    });
+    host.begin_start(ha).unwrap();
+    let binding = host.bind_world(ha, 1).unwrap();
+    let events = host.pump(ha, Some(binding)).unwrap();
+    assert!(matches!(&events[..], [
+        Event::Message { connection, message }, Event::Failed { connection: Some(lost), .. }
+    ] if *connection == hp && message.as_ref() == &Message::StartFailure && *lost == hp));
+    assert_eq!(host.phase(), Ok(Phase::Playing));
+    assert!(host.pump(ha, Some(binding)).unwrap().is_empty());
+}
+
+#[test]
 fn reliable_burst_waits_behind_write_window_without_losing_order_or_sequence() {
     let (host, ha, hp, client, ca, cp) = pair();
     for seed in 0..MAX_OUTPUT_FRAMES as u32 {

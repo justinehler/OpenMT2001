@@ -83,6 +83,8 @@ struct Link {
     admission: Admission,
     deadline: Instant,
     next_out: u64,
+    /// A construction-time flush failure, reported after ingress on the next pump.
+    write_failure: Option<Error>,
     /// Reliable application frames waiting behind the bounded write window.
     pending: VecDeque<Vec<u8>>,
 }
@@ -93,6 +95,7 @@ impl Link {
             admission,
             deadline: Instant::now() + HANDSHAKE_TIMEOUT,
             next_out: 0,
+            write_failure: None,
             pending: VecDeque::new(),
         })
     }
@@ -170,11 +173,13 @@ impl Transport {
                 continue;
             }
             let batch = link.stream.read();
-            let mut failure = if matches!(link.admission, Admission::WelcomePending) {
-                state.phase(Phase::Lobby).err().map(Error::from)
-            } else {
-                None
-            };
+            let mut failure = link.write_failure.take().or_else(|| {
+                if matches!(link.admission, Admission::WelcomePending) {
+                    state.phase(Phase::Lobby).err().map(Error::from)
+                } else {
+                    None
+                }
+            });
             for bytes in batch.frames {
                 if let Err(error) =
                     self.receive(state, &mut link, slot as u8, binding, &bytes, &mut events)
@@ -554,7 +559,12 @@ impl Owner {
         state.attempt(attempt)?;
         let transport = state.transport.as_mut().ok_or(Error::Unavailable)?;
         for link in transport.links.iter_mut().flatten() {
-            link.flush()?;
+            // Do not end the session, or block other peers' StartCommit, for
+            // one failed write. Pump reports this link's loss after its unread
+            // frames once the constructed world has a binding.
+            if let Err(error) = link.flush() {
+                link.write_failure.get_or_insert(error);
+            }
         }
         Ok(())
     }
