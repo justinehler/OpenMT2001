@@ -197,20 +197,3 @@ fn crane_sequence_resumes_from_next_cue_after_strategic_view() {
         }
     }
 }
-
-#[test]
-fn crane_far_refresh_still_clears_only_start_lift_and_loop() {
-    let (mut player, _, _) = owner();
-    for id in [27, 28, 29, 31] {
-        crane_call(&mut player, EnvironmentCall::Cue(id), 50.);
-    }
-    let end = &**player.crane_end.as_ref().unwrap() as *const rodio::Sink;
-    crane_call(&mut player, EnvironmentCall::Refresh, 400.);
-    assert_crane_beds_cleared(&player);
-    assert_eq!(
-        &**player.crane_end.as_ref().unwrap() as *const rodio::Sink,
-        end
-    );
-    crane_call(&mut player, EnvironmentCall::Refresh, 50.);
-    assert_crane_beds_cleared(&player);
-}

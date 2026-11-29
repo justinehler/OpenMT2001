@@ -11,6 +11,18 @@ use winit::{
 };
 
 pub(crate) type Owner = Rc<RefCell<ProcessFrontend>>;
+/// Only a read-only, event-local UI gate can be skipped safely. Failed process
+/// ownership, focus delivery or retained camera state ends the frontend session.
+#[derive(Debug)]
+pub(crate) enum PhysicalInputError {
+    GateRead { gate: &'static str, cause: String },
+    Fatal(String),
+}
+impl From<String> for PhysicalInputError {
+    fn from(cause: String) -> Self {
+        Self::Fatal(cause)
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Phase {
     Menu,
@@ -122,6 +134,7 @@ pub(crate) struct ProcessFrontend {
     activation: Activation,
     pub(crate) audio: audio::SharedAudio,
     frontend: audio::Frontend,
+    preferences: crate::settings_menu::Levels,
     pub(crate) phase: Phase,
     custody: Option<DispatchCustody>,
     process: crate::live_host::process_runtime::Handle,
@@ -176,6 +189,7 @@ impl ProcessFrontend {
             activation,
             audio,
             frontend,
+            preferences: levels,
             phase: Phase::Menu,
             custody: Some(DispatchCustody::startup(receipt.pause)?),
             process,
@@ -445,19 +459,33 @@ impl ProcessFrontend {
         }
     }
     pub(crate) fn complete_physical(&mut self, completed: u64) {
-        while self.physical.front().is_some_and(|d| d.fence <= completed) {
-            let d = self.physical.pop_front().unwrap();
+        while let Some(d) = self.physical.pop_front() {
+            if d.fence > completed {
+                self.physical.push_front(d);
+                break;
+            }
             self.admit(d.sample);
         }
     }
     pub(crate) fn take_samples(&mut self) -> Vec<PhysicalSample> {
         self.ready.drain(..).collect()
     }
+    pub(crate) fn city_audio_enabled(&self) -> bool {
+        let guards = self.activation.guards();
+        guards.active && guards.sound_enabled
+    }
     pub(crate) fn commit_levels(&mut self, levels: crate::settings_menu::Levels) {
-        if self.activation.guards().music_enabled {
-            self.audio.set_music(levels.music);
-        }
-        self.audio.set_effects(levels.effects);
+        self.audio.commit_levels(
+            Some(self.preferences),
+            levels,
+            self.activation.guards().music_enabled,
+        );
+        self.preferences = levels;
+    }
+    pub(crate) fn restore_levels(&mut self, levels: crate::settings_menu::Levels) {
+        self.audio
+            .commit_levels(None, levels, self.activation.guards().music_enabled);
+        self.preferences = levels;
     }
     pub(crate) fn stop_menu(&mut self) -> Result<(), String> {
         self.menu_owner.cancel()?;
@@ -577,7 +605,7 @@ pub(crate) fn project_camera_sample(
     physical: &mut super::camera_live::PhysicalInput,
     mut view: Option<&mut super::Inspection>,
     sample: PhysicalSample,
-) {
+) -> Result<(), String> {
     match sample {
         PhysicalSample::Key { key, down, .. } | PhysicalSample::SyntheticKey { key, down } => {
             physical.key(key, down);
@@ -602,10 +630,10 @@ pub(crate) fn project_camera_sample(
         // The camera ignores absolute window positions (0x4e4f50).
         PhysicalSample::Pointer => (),
         PhysicalSample::Motion(movement) => {
-            let before = physical.snapshot().ok().map(|s| s.2);
+            let before = physical.snapshot()?.2;
             physical.motion(movement);
-            if let (Some(before), Ok((_, buttons, after))) = (before, physical.snapshot())
-                && let Some(view) = view.as_deref_mut()
+            let (_, buttons, after) = physical.snapshot()?;
+            if let Some(view) = view.as_deref_mut()
                 && view.camera_ui.is_none()
                 && buttons[1]
                 && view.adjustment.is_none()
@@ -632,4 +660,9 @@ pub(crate) fn project_camera_sample(
             }
         }
     }
+    Ok(())
 }
+
+#[cfg(test)]
+#[path = "physical_input_tests.rs"]
+mod physical_input_tests;

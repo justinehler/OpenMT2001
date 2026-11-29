@@ -195,8 +195,8 @@ pub fn script_field(
     // The original row bridge displays even a failed gatherer's emitted prefix.
     Ok(Some(vec![output.glyphs]))
 }
-/// Original41c88f..41c966 presentation data. Names remain original ASCII until
-/// insertion into the encoded language text; the amount preserves its float bits.
+/// Original41c88f..41c966 presentation data. Names retain their code-page bytes
+/// until insertion into the glyph stream; the amount preserves its float bits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CardText {
     pub portrait: u32,

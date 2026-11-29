@@ -135,6 +135,36 @@ pub enum SurfaceMode {
     WaterQuality,
 }
 
+// 004b3928 submits pavement names before 004b3c37's lamp pools. Their
+// DESTCOLOR/SRCALPHA pass must see the already painted letters in the target.
+fn pavement_draw_order<'a, T>(
+    city: &'a [T],
+    lettering: &'a [T],
+    mode: impl Fn(&T) -> SurfaceMode,
+) -> impl Iterator<Item = &'a T> + Clone {
+    let at = city
+        .iter()
+        .position(|draw| {
+            matches!(
+                mode(draw),
+                SurfaceMode::LightPoolVolume | SurfaceMode::LightPoolGlow
+            )
+        })
+        .unwrap_or(city.len());
+    city[..at].iter().chain(lettering).chain(&city[at..])
+}
+
+fn diffuse_fragment_constants(mode: SurfaceMode) -> &'static [(&'static str, f64)] {
+    // State1 UI and state4 halos use -0.5, while state12 fireworks use zero
+    // (00458fb0). These draws share their color/alpha shader, not their mip bias.
+    match mode {
+        SurfaceMode::Overlay | SurfaceMode::UiDepth | SurfaceMode::LightHalos => {
+            &[("diffuse_mip_bias", -0.5)]
+        }
+        _ => &[],
+    }
+}
+
 /// Vertices contain position xyz, diffuse RGB, then UV. Optional specular RGB
 /// is added after texturing. Facade blend supplies its original diffuse alpha
 /// and secondary coordinates explicitly; ordinary static draws are opaque in alpha.
@@ -251,10 +281,11 @@ pub struct Renderer {
     pipeline: wgpu::RenderPipeline,
     overlay_pipeline: wgpu::RenderPipeline,
     ui_depth_pipeline: wgpu::RenderPipeline,
+    single_sample_ui: Option<[wgpu::RenderPipeline; 2]>,
     static_pipeline: wgpu::RenderPipeline,
     sky_pipeline: wgpu::RenderPipeline,
     star_pipeline: wgpu::RenderPipeline,
-    scaled_stars: bool,
+    star_size: Option<wgpu::Buffer>,
     result_particle_pipeline: wgpu::RenderPipeline,
     result_firework_pipeline: wgpu::RenderPipeline,
     halo_pipeline: wgpu::RenderPipeline,
@@ -362,14 +393,49 @@ impl Renderer {
             label: Some("diagnostic surfaces"),
             source: wgpu::ShaderSource::Wgsl(include_str!("surface.wgsl").into()),
         });
-        let make_pipeline = |mode: SurfaceMode| {
-            let scaled_stars = mode == SurfaceMode::Stars && logical_size.is_some();
-            let star_constants = logical_size.map(|[width, height]| {
-                [
-                    ("star_half_width", 1. / f64::from(width.max(1))),
-                    ("star_half_height", 1. / f64::from(height.max(1))),
-                ]
+        // Prepared UI bindings must work with both sample counts. Automatic
+        // layouts are pipeline-exclusive, so MSAA variants share an explicit
+        // layout. Original keeps its existing automatic pipeline descriptors.
+        let ui_layout = (sample_count > 1).then(|| {
+            let bindings = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("shared UI bindings"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: std::num::NonZeroU64::new(96),
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                ],
             });
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("shared UI pipeline layout"),
+                bind_group_layouts: &[Some(&bindings)],
+                immediate_size: 0,
+            })
+        });
+        let make_pipeline = |mode: SurfaceMode, sample_count| {
+            let scaled_stars = mode == SurfaceMode::Stars && logical_size.is_some();
             let water = matches!(
                 mode,
                 SurfaceMode::WaterBase
@@ -450,7 +516,11 @@ impl Renderer {
             };
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("scene surfaces"),
-                layout: None,
+                layout: if matches!(mode, SurfaceMode::Overlay | SurfaceMode::UiDepth) {
+                    ui_layout.as_ref()
+                } else {
+                    None
+                },
                 vertex: wgpu::VertexState {
                     module: &shader,
                     entry_point: Some(if scaled_stars {
@@ -459,15 +529,13 @@ impl Renderer {
                         "vertex_main"
                     }),
                     compilation_options: wgpu::PipelineCompilationOptions {
-                        // Only single-sample frames, as in the original: the
+                        // Only single-sample attachments, as in the original: the
                         // offset puts pixel-aligned edges on pixel centers, so
                         // multisampling would blend every UI and screen edge.
                         constants: if sample_count == 1
                             && matches!(mode, SurfaceMode::Overlay | SurfaceMode::UiDepth)
                         {
                             &[("d3d_pixel_centers", 1.)]
-                        } else if scaled_stars {
-                            star_constants.as_ref().map_or(&[], |v| v.as_slice())
                         } else {
                             &[]
                         },
@@ -593,7 +661,10 @@ impl Renderer {
                         SurfaceMode::LightPoolVolume => "light_pool_volume_fragment",
                         SurfaceMode::LightPoolGlow => "light_pool_glow_fragment",
                     }),
-                    compilation_options: Default::default(),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: diffuse_fragment_constants(mode),
+                        ..Default::default()
+                    },
                     targets: &[Some(wgpu::ColorTargetState {
                         format: COLOR_FORMAT,
                         blend,
@@ -604,28 +675,35 @@ impl Renderer {
                 cache: None,
             })
         };
-        let overlay_pipeline = make_pipeline(SurfaceMode::Overlay);
-        let ui_depth_pipeline = make_pipeline(SurfaceMode::UiDepth);
-        let pipeline = make_pipeline(SurfaceMode::Diagnostic);
-        let water_pipeline = make_pipeline(SurfaceMode::WaterBase);
-        let water_fallback_pipeline = make_pipeline(SurfaceMode::WaterFallback);
-        let water_first_pipeline = make_pipeline(SurfaceMode::WaterFirst);
-        let water_quality_pipeline = make_pipeline(SurfaceMode::WaterQuality);
-        let static_pipeline = make_pipeline(SurfaceMode::StaticLit);
-        let sky_pipeline = make_pipeline(SurfaceMode::Sky);
-        let star_pipeline = make_pipeline(SurfaceMode::Stars);
-        let result_particle_pipeline = make_pipeline(SurfaceMode::ResultParticles);
-        let result_firework_pipeline = make_pipeline(SurfaceMode::ResultFireworks);
-        let halo_pipeline = make_pipeline(SurfaceMode::LightHalos);
-        let light_pool_volume_pipeline = make_pipeline(SurfaceMode::LightPoolVolume);
-        let light_pool_glow_pipeline = make_pipeline(SurfaceMode::LightPoolGlow);
-        let chimney_smoke_pipeline = make_pipeline(SurfaceMode::ChimneySmoke);
-        let tree_foliage_pipeline = make_pipeline(SurfaceMode::TreeFoliage);
-        let celestial_pipeline = make_pipeline(SurfaceMode::Celestial);
-        let cloud_pipeline = make_pipeline(SurfaceMode::Clouds);
-        let static_opaque_pipeline = make_pipeline(SurfaceMode::StaticOpaque);
-        let facade_pipeline = make_pipeline(SurfaceMode::FacadeBlend);
-        let landlord_medallion_pipeline = make_pipeline(SurfaceMode::LandlordMedallion);
+        let overlay_pipeline = make_pipeline(SurfaceMode::Overlay, sample_count);
+        let ui_depth_pipeline = make_pipeline(SurfaceMode::UiDepth, sample_count);
+        let single_sample_ui = (sample_count > 1).then(|| {
+            [
+                make_pipeline(SurfaceMode::Overlay, 1),
+                make_pipeline(SurfaceMode::UiDepth, 1),
+            ]
+        });
+        let pipeline = make_pipeline(SurfaceMode::Diagnostic, sample_count);
+        let water_pipeline = make_pipeline(SurfaceMode::WaterBase, sample_count);
+        let water_fallback_pipeline = make_pipeline(SurfaceMode::WaterFallback, sample_count);
+        let water_first_pipeline = make_pipeline(SurfaceMode::WaterFirst, sample_count);
+        let water_quality_pipeline = make_pipeline(SurfaceMode::WaterQuality, sample_count);
+        let static_pipeline = make_pipeline(SurfaceMode::StaticLit, sample_count);
+        let sky_pipeline = make_pipeline(SurfaceMode::Sky, sample_count);
+        let star_pipeline = make_pipeline(SurfaceMode::Stars, sample_count);
+        let result_particle_pipeline = make_pipeline(SurfaceMode::ResultParticles, sample_count);
+        let result_firework_pipeline = make_pipeline(SurfaceMode::ResultFireworks, sample_count);
+        let halo_pipeline = make_pipeline(SurfaceMode::LightHalos, sample_count);
+        let light_pool_volume_pipeline = make_pipeline(SurfaceMode::LightPoolVolume, sample_count);
+        let light_pool_glow_pipeline = make_pipeline(SurfaceMode::LightPoolGlow, sample_count);
+        let chimney_smoke_pipeline = make_pipeline(SurfaceMode::ChimneySmoke, sample_count);
+        let tree_foliage_pipeline = make_pipeline(SurfaceMode::TreeFoliage, sample_count);
+        let celestial_pipeline = make_pipeline(SurfaceMode::Celestial, sample_count);
+        let cloud_pipeline = make_pipeline(SurfaceMode::Clouds, sample_count);
+        let static_opaque_pipeline = make_pipeline(SurfaceMode::StaticOpaque, sample_count);
+        let facade_pipeline = make_pipeline(SurfaceMode::FacadeBlend, sample_count);
+        let landlord_medallion_pipeline =
+            make_pipeline(SurfaceMode::LandlordMedallion, sample_count);
         let surface_sampler = device.create_sampler(&surface_sampler_descriptor(1));
         Self {
             submission_profile: None,
@@ -640,9 +718,18 @@ impl Renderer {
             bypass_texture_cache: std::cell::Cell::new(false),
             overlay_pipeline,
             ui_depth_pipeline,
+            single_sample_ui,
             sky_pipeline,
             star_pipeline,
-            scaled_stars: logical_size.is_some(),
+            star_size: logical_size.map(|size| {
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("scaled star half extents"),
+                    contents: bytemuck::cast_slice(
+                        &size.map(|v| (1. / f64::from(v.max(1))) as f32),
+                    ),
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                })
+            }),
             result_particle_pipeline,
             result_firework_pipeline,
             halo_pipeline,
@@ -665,6 +752,16 @@ impl Renderer {
             pipeline,
             adapter_name,
             sample_count,
+        }
+    }
+
+    /// Update scaled stars in retained scenes without rebuilding their pipeline.
+    /// The point-primitive path has no size uniform and remains untouched.
+    pub fn set_star_logical_size(&self, logical_size: [f32; 2]) {
+        if let Some(buffer) = &self.star_size {
+            let half_extents = logical_size.map(|v| (1. / f64::from(v.max(1.))) as f32);
+            self.queue
+                .write_buffer(buffer, 0, bytemuck::cast_slice(&half_extents));
         }
     }
 
@@ -807,6 +904,25 @@ impl Renderer {
         self.submit(target, depth, &scene.draws, false, false);
     }
 
+    /// Paint depth-tested pavement names before the city's lamp pools so
+    /// their destination-color blending brightens the names with the pavement.
+    /// Other world overlays retain their separate submission order.
+    pub fn draw_prepared_with_pavement_labels(
+        &self,
+        target: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+        city: &PreparedScene,
+        lettering: &PreparedScene,
+    ) {
+        self.submit(
+            target,
+            depth,
+            pavement_draw_order(&city.draws, &lettering.draws, |draw| draw.mode),
+            false,
+            false,
+        );
+    }
+
     /// Refresh a GUI scene, retaining camera/vertex buffers and bindings for
     /// unchanged materials. Different textures or modes replace only that draw;
     /// a different draw count prepares the complete new layout.
@@ -858,8 +974,8 @@ impl Renderer {
     }
 
     /// Draw world geometry after the base scene using its retained depth.
-    /// Pavement lettering uses this so buildings and other nearer surfaces
-    /// occlude it exactly as they do other ground geometry.
+    /// Pavement lettering uses `draw_prepared_with_pavement_labels` instead
+    /// so the lamp pools can modify its already painted destination color.
     pub fn draw_world_overlay(
         &self,
         target: &wgpu::TextureView,
@@ -1077,7 +1193,10 @@ impl Renderer {
                 );
             }
         }
-        self.queue.submit(Some(encoder.finish()));
+        {
+            let _stage = crate::stall_stage!("queue submit");
+            self.queue.submit(Some(encoder.finish()))
+        };
         Ok(())
     }
 
@@ -1256,6 +1375,14 @@ impl Renderer {
             entries.push(wgpu::BindGroupEntry {
                 binding: 3,
                 resource: wgpu::BindingResource::TextureView(view),
+            });
+        }
+        if draw.mode == SurfaceMode::Stars
+            && let Some(buffer) = &self.star_size
+        {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 4,
+                resource: buffer.as_entire_binding(),
             });
         }
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1581,11 +1708,11 @@ impl Renderer {
         }
     }
 
-    fn submit(
+    fn submit<'a>(
         &self,
         target: &wgpu::TextureView,
         depth: &wgpu::TextureView,
-        draws: &[GpuDraw],
+        draws: impl IntoIterator<Item = &'a GpuDraw> + Clone,
         overlay: bool,
         preserve_depth: bool,
     ) {
@@ -1602,8 +1729,8 @@ impl Renderer {
             1. / target.texture().width() as f32,
             -1. / target.texture().height() as f32,
         ];
-        for draw in draws {
-            if self.sample_count == 1
+        for draw in draws.clone() {
+            if target.texture().sample_count() == 1
                 && matches!(draw.mode, SurfaceMode::Overlay | SurfaceMode::UiDepth)
             {
                 self.queue.write_buffer(
@@ -1674,7 +1801,16 @@ impl Renderer {
                 if draw.count == 0 {
                     continue;
                 }
-                pass.set_pipeline(self.pipeline_for(draw.mode));
+                let pipeline = match (
+                    &self.single_sample_ui,
+                    target.texture().sample_count(),
+                    draw.mode,
+                ) {
+                    (Some([overlay, _]), 1, SurfaceMode::Overlay) => overlay,
+                    (Some([_, ui_depth]), 1, SurfaceMode::UiDepth) => ui_depth,
+                    _ => self.pipeline_for(draw.mode),
+                };
+                pass.set_pipeline(pipeline);
                 // Keep texture, view, and sampler owned until submission; the
                 // bind group references each resource for this pass.
                 let _keep_alive = (
@@ -1685,7 +1821,7 @@ impl Renderer {
                 );
                 pass.set_bind_group(0, &draw.bind_group, &[]);
                 pass.set_vertex_buffer(0, draw.vertices.slice(..));
-                if draw.mode == SurfaceMode::Stars && self.scaled_stars {
+                if draw.mode == SurfaceMode::Stars && self.star_size.is_some() {
                     pass.draw(0..6, 0..draw.count);
                 } else {
                     pass.draw(0..draw.count, 0..1);
@@ -1694,7 +1830,10 @@ impl Renderer {
         }
         let commands = encoder.finish();
         let submit_started = encode_started.map(|_| std::time::Instant::now());
-        self.queue.submit([commands]);
+        {
+            let _stage = crate::stall_stage!("queue submit");
+            self.queue.submit([commands])
+        };
         if let (Some(profile), Some(encode), Some(submit)) =
             (&self.submission_profile, encode_started, submit_started)
         {
@@ -1703,6 +1842,10 @@ impl Renderer {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "render/pavement_tests.rs"]
+mod pavement_tests;
 
 #[cfg(test)]
 mod anisotropy_tests;
@@ -2448,7 +2591,7 @@ mod depth_tests {
         let build = read("OPENMT2001_BUILD_FILE");
         let suncols = read("OPENMT2001_SUNCOLS");
         let save = read("OPENMT2001_SAVE_ONE");
-        let assemble = |phase, cache: Option<&mut crate::texture::LoaderCache>| {
+        let assemble = |phase, cached_entry| {
             let request = crate::render_scene::Request {
                 build_file: &build,
                 source: crate::render_scene::Source::Save(&save),
@@ -2464,20 +2607,19 @@ mod depth_tests {
                 height: 960,
                 animated: true,
             };
-            if let Some(cache) = cache {
-                crate::render_scene::assemble_with_style_cached(request, None, cache).unwrap()
+            if cached_entry {
+                crate::render_scene::assemble_with_style_cached(request, None).unwrap()
             } else {
                 crate::render_scene::assemble(request).unwrap()
             }
         };
-        let mut converted = crate::texture::LoaderCache::default();
-        let scene = assemble(9, Some(&mut converted));
+        let scene = assemble(9, true);
         for phase in [10, 21] {
             let started = std::time::Instant::now();
-            let plain = assemble(phase, None);
+            let plain = assemble(phase, false);
             let uncached = started.elapsed();
             let started = std::time::Instant::now();
-            let cached = assemble(phase, Some(&mut converted));
+            let cached = assemble(phase, true);
             let elapsed = started.elapsed();
             assert_eq!(plain.draws.len(), cached.draws.len());
             for (a, b) in plain.draws.iter().zip(&cached.draws) {
@@ -2498,7 +2640,7 @@ mod depth_tests {
                 }
             }
             eprintln!(
-                "Original city hour {phase} assembly: uncached {uncached:?}, cached original conversions {elapsed:?}; all draw vertices/colors/specular/textures equal"
+                "Original city hour {phase} assembly: uncached {uncached:?}, cached entry {elapsed:?}; all draw vertices/colors/specular/textures equal"
             );
         }
         let started = std::time::Instant::now();

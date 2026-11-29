@@ -2,6 +2,7 @@
 //! Simulation inputs arrive through nonblocking drains. City audio uses the
 //! current pose published before Sample; city and music service once per draw.
 use super::super::Inspection;
+use openmt2001::stall::SenderExt;
 use std::time::Instant;
 
 /// Draw-owned audio service. Request drains also poll decoding, but only this
@@ -38,18 +39,26 @@ pub(crate) fn service_with_music_poll(
     view: &mut Inspection,
     allow_music_poll: bool,
 ) -> Result<(), String> {
+    let _stage = openmt2001::stall_stage!("UI audio request service");
     while !view.auction_audio_player.output_pending()
         && let Some(request) = view
             .auction_audio_requests
             .as_ref()
             .and_then(|receiver| receiver.try_recv().ok())
     {
-        let _ = request
-            .reply
-            .send(view.auction_audio_player.apply(request.operation));
+        let _ = request.reply.stall_send(
+            view.auction_audio_player.apply(request.operation),
+            openmt2001::stall_site!("channel send"),
+        );
     }
+    // 465516 switches to mode 1 once the prepared auction room is active.
+    let auction_active = view
+        .auction
+        .scene
+        .as_ref()
+        .is_some_and(|(_, active)| *active);
     view.transport_audio_player
-        .set_interface_mode(if view.strategic { 3 } else { 0 });
+        .set_interface_mode(transport_interface_mode(auction_active, view.strategic));
     view.transport_audio_player
         .drain_requests(view.transport_audio_requests.as_ref());
     while !view.era_audio_player.output_pending()
@@ -58,9 +67,10 @@ pub(crate) fn service_with_music_poll(
             .as_ref()
             .and_then(|receiver| receiver.try_recv().ok())
     {
-        let _ = request
-            .reply
-            .send(view.era_audio_player.apply(request.operation));
+        let _ = request.reply.stall_send(
+            view.era_audio_player.apply(request.operation),
+            openmt2001::stall_site!("channel send"),
+        );
     }
     let admitted = music_admitted(view, allow_music_poll);
     if admitted && let Err(error) = view.era_audio_player.poll() {
@@ -78,8 +88,17 @@ pub(crate) fn service_with_music_poll(
         ) {
             view.last_status_query = Instant::now() - std::time::Duration::from_secs(1);
         }
-        let result = view.gameplay_sound_player.apply(request.operation);
-        if request.reply.send(result.clone()).is_err()
+        let result = if request.operation == crate::gameplay_sound::Operation::AuctionAmbientCreate
+        {
+            view.gameplay_sound_player
+                .enter_auction(&mut view.transport_audio_player)
+        } else {
+            view.gameplay_sound_player.apply(request.operation)
+        };
+        if request
+            .reply
+            .stall_send(result.clone(), openmt2001::stall_site!("channel send"))
+            .is_err()
             && let Err(error) = result
         {
             eprintln!("Script sound unavailable: {error}");
@@ -87,3 +106,17 @@ pub(crate) fn service_with_music_poll(
     }
     Ok(())
 }
+
+fn transport_interface_mode(auction_active: bool, strategic: bool) -> u32 {
+    if auction_active {
+        1
+    } else if strategic {
+        3
+    } else {
+        0
+    }
+}
+
+#[cfg(test)]
+#[path = "audio_transport_tests.rs"]
+mod transport_tests;

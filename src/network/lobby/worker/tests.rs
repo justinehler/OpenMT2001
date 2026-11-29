@@ -483,6 +483,90 @@ pub(crate) fn playing_peers(count: usize) -> (Handle, Vec<(Handle, u8)>) {
     (host, clients)
 }
 
+/// Replace one advertised standby address with a raw peer that reads Resume
+/// and then either closes or sends an explicit rejection. The other peers keep
+/// their real workers and the original admission ranks.
+pub(crate) fn replace_standby_candidate(
+    clients: &[&Handle],
+    candidate: u8,
+    reply: Option<Message>,
+) -> thread::JoinHandle<()> {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+    let session = clients[0].owner.lock().unwrap().session.unwrap();
+    for client in clients {
+        let mut state = client.owner.lock().unwrap();
+        state
+            .directory
+            .iter_mut()
+            .find(|e| e.0 == candidate)
+            .unwrap()
+            .2 = address;
+    }
+    let count = clients.len();
+    thread::spawn(move || {
+        let end = Instant::now() + WAIT;
+        for _ in 0..count {
+            let mut socket = loop {
+                match listener.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(Instant::now() < end, "candidate was not contacted");
+                        thread::sleep(Duration::from_millis(1));
+                    }
+                    Err(error) => panic!("{error}"),
+                }
+            };
+            socket.set_read_timeout(Some(WAIT)).unwrap();
+            socket.set_write_timeout(Some(WAIT)).unwrap();
+            let mut bytes = [0; network::codec::HEADER + 13];
+            socket.read_exact(&mut bytes).unwrap();
+            let frame = network::codec::decode(&bytes).unwrap();
+            assert_eq!(frame.session, session);
+            assert_eq!(frame.sequence, 0);
+            assert!(matches!(frame.message, Message::Resume { .. }));
+            if let Some(message) = &reply {
+                socket
+                    .write_all(
+                        &network::codec::encode(&network::Frame {
+                            session,
+                            sequence: 0,
+                            message: message.clone(),
+                        })
+                        .unwrap(),
+                    )
+                    .unwrap();
+            }
+        }
+    })
+}
+
+#[test]
+fn explicit_standby_rejection_ends_the_survivor_with_the_existing_error() {
+    for ahead in [false, true] {
+        let (host, mut clients) = playing_peers(2);
+        let (survivor, _) = clients.pop().unwrap();
+        let (candidate, candidate_slot) = clients.pop().unwrap();
+        host.bind_world(1).unwrap();
+        let binding = survivor.bind_world(2).unwrap();
+        let responder = replace_standby_candidate(
+            &[&survivor],
+            candidate_slot,
+            Some(Message::ResumeRejected { ahead }),
+        );
+        drop(candidate);
+        drop(host);
+        let Update::Failed(error) = wait(&survivor, |u| matches!(u, Update::Failed(_))) else {
+            panic!("expected explicit resume rejection");
+        };
+        assert_eq!(error, migration::rejected(ahead));
+        assert_eq!(survivor.validate_binding(binding), Err(error));
+        responder.join().unwrap();
+    }
+}
+
 /// Keep the admitted compact player order: the lost row is removed by the
 /// same Gameplay::Lost path as a departure during play, never replaced by AI.
 pub(crate) fn startup_departure(count: usize) -> (Handle, Vec<(Handle, u8)>, u8) {

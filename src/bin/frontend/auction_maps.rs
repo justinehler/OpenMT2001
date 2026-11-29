@@ -295,6 +295,222 @@ mod tests {
             },
         )
     }
+    fn active_bidder() -> crate::auction_controls::Bidder {
+        crate::auction_controls::Bidder {
+            current: 2,
+            winner: u32::MAX,
+            price: 1250,
+            passed: 0,
+            withdrawn: 0,
+        }
+    }
+
+    fn assert_bid_panel(state: &crate::auction_controls::State, enabled: bool, caption: bool) {
+        let assets = assets();
+        let auction = openmt2001::auction_panel::Auction {
+            visible: true,
+            controls: state.clone(),
+            ..Default::default()
+        };
+        // Isolate the bid panel from the separate turn-timer window.
+        let mut bid = state.clone();
+        bid.timer_visible = false;
+        let surfaces = assets
+            .surfaces_with_info(&bid, None, false, None, None, &[], None, [1024., 768.])
+            .unwrap();
+        for (i, &[l, t, r, b]) in assets.buttons.iter().enumerate() {
+            let drawn = surfaces.iter().any(|s| {
+                let e = extent(s);
+                !s.vertices.is_empty() && e[0] >= l && e[1] >= t && e[2] <= r && e[3] <= b
+            });
+            assert_eq!(drawn, enabled, "button {i} drawing");
+            let point = Some([(l + r) * 0.5, (t + b) * 0.5]);
+            let mut view = View::default();
+            assert_eq!(
+                view.tutorial_control_at(&assets, point, &auction),
+                enabled.then_some([65, 66, 67, 70, 69][i]),
+                "button {i} hover"
+            );
+            assert_eq!(view.mouse(&assets, &auction, point, true), None);
+            assert_eq!(view.pointer_click_cue(&assets, &auction, point), enabled);
+            assert_eq!(
+                view.mouse(&assets, &auction, point, false),
+                enabled.then_some(i as u32),
+                "button {i} click"
+            );
+            // A held control cannot fire if the eligibility changes before release.
+            let mut shown = auction.clone();
+            shown.controls.buttons_enabled = 31;
+            view.mouse(&assets, &shown, point, true);
+            assert_eq!(
+                view.mouse(&assets, &auction, point, false),
+                enabled.then_some(i as u32)
+            );
+        }
+        let mut title = Vec::new();
+        assets.bid_title(&mut title, 1549).unwrap();
+        let glyphs = title.iter().find(|s| !s.vertices.is_empty()).unwrap();
+        assert_eq!(
+            surfaces.iter().any(|s| s.vertices == glyphs.vertices),
+            caption,
+            "Your Bid caption follows the current bidder, independently of controls"
+        );
+    }
+
+    #[test]
+    fn bid_controls_draw_and_accept_input_only_for_eligible_current_participant() {
+        use crate::auction_controls::{Bidder, State};
+        let active = active_bidder();
+        // 414b80..414b9d: current local player, not local winner, neither
+        // passed nor withdrawn. There is no cash or separate finished gate.
+        for (name, bidder, enabled, caption) in [
+            ("current", active, true, true),
+            (
+                "other turn",
+                Bidder {
+                    current: 1,
+                    ..active
+                },
+                false,
+                false,
+            ),
+            (
+                "passed",
+                Bidder {
+                    passed: 1,
+                    ..active
+                },
+                false,
+                true,
+            ),
+            (
+                "pulled out",
+                Bidder {
+                    withdrawn: 1,
+                    ..active
+                },
+                false,
+                true,
+            ),
+            (
+                "local winner",
+                Bidder {
+                    winner: 2,
+                    ..active
+                },
+                false,
+                true,
+            ),
+            (
+                "other winner",
+                Bidder {
+                    current: 1,
+                    winner: 1,
+                    ..active
+                },
+                false,
+                false,
+            ),
+            (
+                "no current participant",
+                Bidder {
+                    current: u32::MAX,
+                    ..active
+                },
+                false,
+                false,
+            ),
+            (
+                "other winner with local current",
+                Bidder {
+                    winner: 1,
+                    ..active
+                },
+                true,
+                true,
+            ),
+        ] {
+            let mut state = State::default();
+            state.tick(bidder, 2, 0, |_| Ok(None)).unwrap();
+            assert_eq!(
+                state.buttons_enabled,
+                if enabled { 31 } else { 0 },
+                "{name}"
+            );
+            assert_eq!(state.price_label, caption.then_some(1250), "{name}");
+            assert_bid_panel(&state, enabled, caption);
+        }
+    }
+
+    #[test]
+    fn bid_panel_hides_after_pull_out_button_and_auto_pull_out_timer() {
+        use crate::auction_controls::{Call, State, TickCall};
+        let active = active_bidder();
+        let withdrawn = crate::auction_controls::Bidder {
+            current: 1,
+            withdrawn: 1,
+            ..active
+        };
+        let mut state = State::default();
+        state.tick(active, 2, 0, |_| Ok(None)).unwrap();
+        assert_bid_panel(&state, true, true);
+        let mut actions = Vec::new();
+        state
+            .button(3, active.current, 2, active.price, |call| {
+                if let Call::Action(command) = call {
+                    actions.push(command);
+                }
+                Ok(true)
+            })
+            .unwrap();
+        assert_eq!(actions.len(), 1);
+        assert_eq!((actions[0].action, actions[0].participant), (2, 2));
+        assert_bid_panel(&state, false, true); // caption clears on the next tick
+        state.tick(withdrawn, 2, 0, |_| Ok(None)).unwrap();
+        assert_bid_panel(&state, false, false);
+
+        state.tick(active, 2, 0, |_| Ok(None)).unwrap();
+        state.timer.remaining = 0;
+        let mut withdrawals = 0;
+        state
+            .tick(active, 2, 0, |call| {
+                if let TickCall::Withdraw(player) = call {
+                    assert_eq!(player, 2);
+                    withdrawals += 1;
+                    return Ok(Some(withdrawn));
+                }
+                Ok(None)
+            })
+            .unwrap();
+        assert_eq!(withdrawals, 1);
+        assert_eq!(state.timer.remaining, 800);
+        assert_bid_panel(&state, false, true); // original writes caption before withdrawing
+        state.tick(withdrawn, 2, 0, |_| Ok(None)).unwrap();
+        assert_bid_panel(&state, false, false);
+    }
+
+    #[test]
+    fn unaffordable_bid_keeps_controls_visible_and_clickable() {
+        use crate::auction_controls::{Call, State};
+        let active = active_bidder();
+        for button in 0..3 {
+            let mut state = State::default();
+            state.tick(active, 2, 0, |_| Ok(None)).unwrap();
+            let mut checks = 0;
+            state
+                .button(button, active.current, 2, active.price, |call| {
+                    match call {
+                        Call::Affordable(_) => checks += 1,
+                        Call::Action(_) => panic!("unaffordable bid dispatched"),
+                        _ => {}
+                    }
+                    Ok(false)
+                })
+                .unwrap();
+            assert_eq!(checks, 1);
+            assert_bid_panel(&state, true, true);
+        }
+    }
     #[test]
     fn production_auction_hud_draws_both_maps_footprints_and_bid_labels() {
         let assets = assets();

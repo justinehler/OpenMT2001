@@ -397,6 +397,10 @@ impl Session<'_> {
                 .hooks
                 .script_prompt()
                 .is_some_and(|r| r.dismissal_id == argument as u32);
+        let procedural = std::cell::RefCell::new(crate::map_script::procedural::Context {
+            random: &mut self.procedural_random_state,
+            selected: &mut self.building_selection,
+        });
         let script_random = std::cell::RefCell::new(&mut self.script_random_state);
         let mut context = self.world.script_context(
             assets.image,
@@ -412,6 +416,7 @@ impl Session<'_> {
             },
         )?;
         context.script_random = Some(&script_random);
+        context.procedural = Some(&procedural);
         let mut geometry = crate::building_geometry::BuildingGeometry::new(
             assets.board,
             assets.file,
@@ -523,6 +528,10 @@ impl Session<'_> {
             ],
             prior: policy.player_message_prior,
         });
+        let procedural = std::cell::RefCell::new(crate::map_script::procedural::Context {
+            random: &mut self.procedural_random_state,
+            selected: &mut self.building_selection,
+        });
         let script_random = std::cell::RefCell::new(&mut self.script_random_state);
         let mut script_context = self.world.script_context(
             image,
@@ -538,6 +547,7 @@ impl Session<'_> {
             },
         )?;
         script_context.script_random = Some(&script_random);
+        script_context.procedural = Some(&procedural);
         let mut geometry = crate::building_geometry::BuildingGeometry::new(
             board,
             assets.file,
@@ -694,12 +704,13 @@ impl Session<'_> {
                                                 tutorial_state: self.tutorial_state,
                                                 result_present: self.result_presentation.is_some(),
                                                 script_random_state: **script_random.borrow(),
+                                                procedural_random_state: *procedural.borrow().random,
                                                 credit_random_state: self.credit_random_state,
                                                 particle_random_state: self.particle_random_state,
                                                 allocation_next: messages.borrow().arena.next,
                                                 static_rng_tail_next: self.static_rng_tail_next,
                                                 build_random_state: self.build_random_state,
-                                                building_selection: self.building_selection,
+                                                building_selection: *procedural.borrow().selected,
                                             };
                                             let mut request=crate::session_save::SaveRequest {projection:Some(projection),image};
                                             boundary(Event::Autosave(&mut request),clock)?;
@@ -1192,7 +1203,7 @@ impl Session<'_> {
                                 city,
                                 roster: &self.roster,
                                 commands: &mut self.live_commands,
-                                selected: &mut self.building_selection,
+                                selected: procedural.borrow_mut().selected,
                             }
                             .advance_with_submission(
                                 clock.timing[0],

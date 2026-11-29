@@ -68,7 +68,8 @@ fn auction_voice_name(image: &PeImage<'_>, character: u32, kind: usize) -> Resul
 
 pub fn pcm16(path: &Path) -> Result<Vec<f32>, String> {
     let path = crate::transport_audio::original_case_path(path)?;
-    let bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let bytes = openmt2001::stall::read(&path, openmt2001::stall_site!("scenario/audio file read"))
+        .map_err(|error| format!("{}: {error}", path.display()))?;
     if bytes.len() < 44
         || &bytes[..4] != b"RIFF"
         || &bytes[8..12] != b"WAVE"
@@ -317,6 +318,19 @@ impl Player {
 
     pub fn output_pending(&mut self) -> bool {
         self.bus.output_pending()
+    }
+
+    /// Both new and restored auction activation reach this UI-owned entry.
+    pub fn enter_auction(
+        &mut self,
+        transport: &mut crate::transport_audio::Player,
+    ) -> Result<u32, String> {
+        // 464aaa -> 4af140 stops cached/streamed effects and clears city
+        // owner slots before 464ac5 requests the murmur. Music is retained.
+        transport.apply(crate::transport_audio::Operation::Reset);
+        self.apply(Operation::Reset)?;
+        self.ambient = None;
+        self.apply(Operation::AuctionAmbientCreate)
     }
 
     pub fn apply(&mut self, operation: Operation) -> Result<u32, String> {
@@ -1109,4 +1123,9 @@ mod card_open_gain_tests {
 #[cfg(test)]
 mod focus_tests {
     include!("gameplay_sound_focus_tests.rs");
+}
+
+#[cfg(test)]
+mod auction_entry_tests {
+    include!("gameplay_sound_auction_entry_tests.rs");
 }

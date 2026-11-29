@@ -29,6 +29,7 @@ pub(crate) struct Ui {
 }
 fn input() -> Input {
     Input {
+        flight: Default::default(),
         mode12: Mode12Input {
             build_visible: false,
             enable_translation: true,
@@ -747,6 +748,11 @@ fn camera_sample_and_ready_result_keep_pcm_behind_unavailable_newer_focus_prefix
                 fireworks_seed: None,
                 medallion_characters: [None; 52],
                 cut_scene_identifier: None,
+                cut_scene_string: None,
+                logos: false,
+                cut_scene_end_requested: false,
+                cut_scene_unhandled: false,
+                title_revision: 0,
                 credits: false,
                 credit_rows: 0,
                 credit_lines: vec![],
