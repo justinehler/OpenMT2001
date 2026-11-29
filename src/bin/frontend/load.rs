@@ -14,7 +14,9 @@ pub(crate) use refusal::Failure;
 // The level text helpers are library code (#99).
 pub(crate) use openmt2001::level_text::{LevelTextCatalog, ascii, level_labels, wrap_lines};
 
-const LIST_SCROLL: [f32; 4] = [305., 70., 321., 383.];
+// 4945c6 / 497153 use BACKING3 (region 8), below the title,
+// after restoring the 25 units removed from the list viewport.
+const LIST_SCROLL: [f32; 4] = [303., 95., 319., 382.];
 const INFO_SCROLL: [f32; 4] = [588., 287., 604., 378.];
 
 struct Entry {
@@ -825,26 +827,17 @@ impl Load {
                 .then_some(self.pointer_position)
                 .flatten(),
             };
-            if index == 1 {
-                // 431ba0→4326d0 keeps the selected information list's
-                // paint extent positive even when its scroll offset is 0.
-                // Native 432a80 then gives the short list a half-track blue
-                // handle. The actual scroll limit remains `maximum` above.
-                let rows = self.info_rows();
-                let extent = if rows > 0 {
-                    rows.max(self.info_layout.visible_rows()) - self.info_layout.visible_rows() + 1
-                } else {
-                    0
-                };
-                slider.paint_with_extent(
-                    &mut slider_shapes,
-                    &mut controls,
-                    &self.slider_textures,
-                    extent as i32,
-                );
+            let (rows, visible) = if index == 1 {
+                (self.info_rows(), self.info_layout.visible_rows())
             } else {
-                slider.paint(&mut slider_shapes, &mut controls, &self.slider_textures);
-            }
+                (self.entries.len(), self.list_layout.visible_rows())
+            };
+            slider.paint_with_extent(
+                &mut slider_shapes,
+                &mut controls,
+                &self.slider_textures,
+                ui::list_slider_extent(rows, visible),
+            );
         }
         for (i, part) in [23, 24, 22].iter().enumerate() {
             let b = self.bounds[*part];
@@ -917,6 +910,18 @@ mod tests {
                 true,
             )
             .unwrap();
+    }
+
+    #[test]
+    fn load_list_arrows_start_below_the_header() {
+        assert_eq!(
+            ui::slider_arrows(LIST_SCROLL, true),
+            [[303., 95., 319., 111.], [303., 366., 319., 382.]]
+        );
+        assert_eq!(
+            ui::slider_track(LIST_SCROLL, true),
+            [303., 113., 319., 364.]
+        );
     }
 
     #[test]
@@ -1053,7 +1058,7 @@ mod tests {
             let height = (parent[3] - parent[1]).trunc();
             [x, y, x + 16., y + height]
         };
-        assert_eq!(native_slider(bounds[7]), LIST_SCROLL);
+        assert_eq!(native_slider(bounds[8]), LIST_SCROLL);
         assert_eq!(native_slider(bounds[21]), INFO_SCROLL);
         // v1.4 4321e0→432a80, recorded by native_load_info_slider.py for
         // the original Load information track with paint extent one. Its

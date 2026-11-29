@@ -50,7 +50,10 @@ fn contained(root: &Path, name: &str) -> Result<Option<PathBuf>, String> {
 
 pub fn read_optional(root: &Path, relative: &str) -> Result<Option<Vec<u8>>, String> {
     contained(root, relative)?
-        .map(|p| fs::read(&p).map_err(|e| format!("{}: {e}", p.display())))
+        .map(|p| {
+            crate::stall::read(&p, crate::stall_site!("scenario script file read"))
+                .map_err(|e| format!("{}: {e}", p.display()))
+        })
         .transpose()
 }
 
@@ -107,7 +110,9 @@ pub fn register_sources(runtime: &mut Runtime, root: &Path, directory: &str) -> 
             if size > 2 * 1024 * 1024 {
                 return Err("custom script exceeds source bound".into());
             }
-            let bytes = fs::read(&checked).map_err(|e| e.to_string())?;
+            let bytes =
+                crate::stall::read(&checked, crate::stall_site!("scenario script file read"))
+                    .map_err(|e| e.to_string())?;
             total = total
                 .checked_add(bytes.len())
                 .ok_or("custom bundle size overflow")?;

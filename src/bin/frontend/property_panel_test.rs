@@ -146,10 +146,13 @@ fn property_reports_and_offer_input() {
                 businesses: &businesses,
                 info: &info,
                 products: &products,
-                hour: 6,
-                tick: 0,
+                clock: &openmt2001::clock::Clock {
+                    calendar: [6, 0, 0, 0, 0],
+                    timing: [0; 6],
+                },
             },
             report.names.len(),
+            0,
             &image,
         )
         .unwrap(),

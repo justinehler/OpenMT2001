@@ -91,6 +91,7 @@ pub enum PickingWrite {
     DisableAll,
     EnableAll,
     CameraDisable,
+    CameraEnable,
     Block(Option<i32>),
     Building(Option<i32>),
 }
@@ -461,6 +462,7 @@ impl Handle {
                 PickingWrite::DisableAll => r.picking.common = 0,
                 PickingWrite::EnableAll => r.picking.common = 1,
                 PickingWrite::CameraDisable => r.picking.camera = 0,
+                PickingWrite::CameraEnable => r.picking.camera = 1,
                 PickingWrite::Block(id) => {
                     r.picking.common = 1;
                     r.picking.block = 1;
