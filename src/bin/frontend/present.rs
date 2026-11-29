@@ -52,6 +52,7 @@ struct PresentProfile {
 
 pub struct Presenter {
     pub window: Arc<Window>,
+    pub cursor_pointer: std::cell::Cell<Option<[f64; 2]>>,
     surface: wgpu::Surface<'static>,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
@@ -143,6 +144,7 @@ impl Presenter {
         );
         Ok(Self {
             window,
+            cursor_pointer: std::cell::Cell::new(None),
             surface,
             device,
             queue,
