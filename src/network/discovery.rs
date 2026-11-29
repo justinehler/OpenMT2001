@@ -161,11 +161,49 @@ impl Drop for ProbeSlot {
 }
 
 struct Entry {
-    address: SocketAddr,
+    addresses: Vec<SocketAddr>,
     seen: u64,
     probed: Option<Instant>,
     selection: Option<Selection>,
     probe: Option<JoinHandle<Result<Selection, String>>>,
+}
+// Keep the earliest endpoint when multiple TCP probes identify one session.
+// All its verified aliases refresh the same expiry clock.
+fn merge_sessions(entries: &mut Vec<Entry>) -> bool {
+    let mut changed = false;
+    let mut first = 0;
+    while first < entries.len() {
+        let Some(session) = entries[first].selection.as_ref().map(|s| s.session) else {
+            first += 1;
+            continue;
+        };
+        let mut next = first + 1;
+        while next < entries.len() {
+            if entries[next].selection.as_ref().map(|s| s.session) == Some(session) {
+                let duplicate = entries.remove(next);
+                entries[first].addresses.extend(duplicate.addresses);
+                entries[first].seen = entries[first].seen.max(duplicate.seen);
+                changed = true;
+            } else {
+                next += 1;
+            }
+        }
+        first += 1;
+    }
+    changed
+}
+fn record_reply(entries: &mut Vec<Entry>, address: SocketAddr, epoch: u64) {
+    if let Some(entry) = entries.iter_mut().find(|e| e.addresses.contains(&address)) {
+        entry.seen = epoch;
+    } else if entries.len() < MAX_SESSIONS {
+        entries.push(Entry {
+            addresses: vec![address],
+            seen: epoch,
+            probed: None,
+            selection: None,
+            probe: None,
+        });
+    }
 }
 fn enumerate(
     targets: Vec<SocketAddr>,
@@ -204,17 +242,7 @@ fn enumerate(
                     let Some(address) = endpoint(&bytes[..size], source) else {
                         continue;
                     };
-                    if let Some(entry) = entries.iter_mut().find(|e| e.address == address) {
-                        entry.seen = epoch;
-                    } else if entries.len() < MAX_SESSIONS {
-                        entries.push(Entry {
-                            address,
-                            seen: epoch,
-                            probed: None,
-                            selection: None,
-                            probe: None,
-                        });
-                    }
+                    record_reply(&mut entries, address, epoch);
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
@@ -232,6 +260,7 @@ fn enumerate(
                 dirty = true;
             }
         }
+        dirty |= merge_sessions(&mut entries);
         for entry in &mut entries {
             if entry.probe.is_none()
                 && entry.probed.is_none_or(|last| last.elapsed() >= interval)
@@ -241,7 +270,7 @@ fn enumerate(
                     break;
                 };
                 entry.probed = Some(Instant::now());
-                let address = entry.address;
+                let address = entry.addresses[0];
                 match thread::Builder::new()
                     .name("LAN session probe".into())
                     .spawn(move || {

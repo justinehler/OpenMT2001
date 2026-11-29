@@ -41,7 +41,7 @@ enum Page {
 struct Browser {
     address: String,
     results: Vec<Selection>,
-    direct: Vec<std::net::SocketAddr>,
+    direct: Vec<[u8; 16]>,
     discovery: Option<discovery::Browser>,
     discovery_started: bool,
     selected: Option<usize>,
@@ -85,23 +85,23 @@ impl Browser {
         let selected = self
             .selected
             .and_then(|i| self.results.get(i))
-            .map(|r| r.address);
+            .map(|r| r.session);
         self.results.retain(|r| {
-            self.direct.contains(&r.address) || selections.iter().any(|s| s.address == r.address)
+            self.direct.contains(&r.session) || selections.iter().any(|s| s.session == r.session)
         });
         for selection in selections {
             if let Some(row) = self
                 .results
                 .iter_mut()
-                .find(|r| r.address == selection.address)
+                .find(|r| r.session == selection.session)
             {
-                *row = selection;
+                row.snapshot = selection.snapshot;
             } else if self.results.len() < discovery::MAX_SESSIONS {
                 self.results.push(selection);
             }
         }
         self.selected =
-            selected.and_then(|address| self.results.iter().position(|r| r.address == address));
+            selected.and_then(|session| self.results.iter().position(|r| r.session == session));
         if self.selected.is_none() {
             self.map_missing = false;
             self.scroll.description_first = 0;
@@ -313,27 +313,27 @@ impl Route {
     fn probed(&mut self, selection: Selection) {
         self.worker = None;
         self.browser.map_missing = self.map_missing(&selection);
-        if !self.browser.direct.contains(&selection.address) {
+        if !self.browser.direct.contains(&selection.session) {
             // Explicitly probed sessions persist when LAN discovery expires.
             if self.browser.direct.len() >= discovery::MAX_SESSIONS {
                 return;
             }
-            self.browser.direct.push(selection.address);
+            self.browser.direct.push(selection.session);
         }
         if let Some(row) = self
             .browser
             .results
             .iter()
-            .position(|r| r.address == selection.address)
+            .position(|r| r.session == selection.session)
         {
-            self.browser.results[row] = selection;
+            self.browser.results[row].snapshot = selection.snapshot;
         } else {
             if self.browser.results.len() >= discovery::MAX_SESSIONS {
                 if let Some(row) = self
                     .browser
                     .results
                     .iter()
-                    .rposition(|r| !self.browser.direct.contains(&r.address))
+                    .rposition(|r| !self.browser.direct.contains(&r.session))
                 {
                     self.browser.results.remove(row);
                 } else {
@@ -1087,7 +1087,11 @@ mod tests {
     fn probe_selection(map: &[u8], port: u16) -> Selection {
         Selection {
             address: (std::net::Ipv4Addr::LOCALHOST, port).into(),
-            session: [1; 16],
+            session: {
+                let mut session = [1; 16];
+                session[..2].copy_from_slice(&port.to_le_bytes());
+                session
+            },
             snapshot: Snapshot::host(
                 Settings {
                     name: b"Test session".to_vec(),
@@ -1631,6 +1635,44 @@ mod tests {
         assert_eq!(route.browser.results.len(), discovery::MAX_SESSIONS);
         route.browser.discovered(vec![]);
         assert_eq!(route.browser.results, vec![direct]);
+    }
+    #[test]
+    fn session_aliases_share_one_row_and_direct_ip_retention() {
+        let first = probe_selection(b"default", 2310);
+        let mut alias = first.clone();
+        alias.address = (std::net::Ipv4Addr::new(192, 168, 1, 2), 2310).into();
+        for direct_first in [false, true] {
+            let mut route = test_route();
+            if direct_first {
+                route.probed(first.clone());
+                route.browser.discovered(vec![alias.clone()]);
+            } else {
+                route.browser.discovered(vec![first.clone(), alias.clone()]);
+                assert_eq!(route.browser.results, vec![first.clone()]);
+                route.probed(alias.clone());
+            }
+            assert_eq!(route.browser.results, vec![first.clone()]);
+            route
+                .activate_inner(Some(Target::BrowserRow(0)), None)
+                .unwrap();
+            let mut updated = alias.clone();
+            updated.snapshot.settings.name = b"Updated session".to_vec();
+            route.browser.discovered(vec![updated]);
+            assert_eq!(route.browser.results.len(), 1);
+            assert_eq!(route.browser.results[0].address, first.address);
+            assert_eq!(route.browser.selected, Some(0));
+            assert_eq!(
+                route.browser.selection().unwrap().snapshot.settings.name,
+                b"Updated session"
+            );
+            route.browser.discovered(vec![]);
+            assert_eq!(route.browser.results.len(), 1);
+            assert_eq!(route.browser.results[0].session, first.session);
+            assert!(route.browser.selection().is_some());
+            route.probed(alias.clone());
+            assert_eq!(route.browser.direct, vec![first.session]);
+            assert_eq!(route.browser.results, vec![first.clone()]);
+        }
     }
     #[test]
     fn ready_host_keeps_character_arrows_and_cannot_stay_unticked() {

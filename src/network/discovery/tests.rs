@@ -190,3 +190,57 @@ fn replies_require_exact_size_magic_version_and_nonzero_port() {
     reply[6..].fill(0);
     assert!(endpoint(&reply, source).is_none());
 }
+
+#[test]
+fn two_addresses_for_one_session_keep_first_address_and_share_expiry() {
+    // A deterministic alternative to relying on a second loopback IP, whose
+    // routing differs across the Linux, macOS and Windows CI runners.
+    let snapshot = Snapshot::host(
+        Settings {
+            name: b"One session".to_vec(),
+            level: 300001,
+            parameter_bits: 2f32.to_bits(),
+            difficulty: 0,
+            map: b"default".to_vec(),
+            map_checksum: 0,
+        },
+        b"Host".to_vec(),
+        0,
+    )
+    .unwrap();
+    let first = (Ipv4Addr::LOCALHOST, 2310).into();
+    let second = (Ipv4Addr::new(192, 168, 1, 2), 2310).into();
+    let third = (Ipv4Addr::LOCALHOST, 2312).into();
+    let mut entries = Vec::new();
+    for (address, session, seen) in [
+        (first, [1; 16], 1),
+        (second, [1; 16], 2),
+        (third, [2; 16], 1),
+    ] {
+        record_reply(&mut entries, address, seen);
+        entries.last_mut().unwrap().selection = Some(Selection {
+            address,
+            session,
+            snapshot: snapshot.clone(),
+        });
+    }
+    assert!(merge_sessions(&mut entries));
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].selection.as_ref().unwrap().address, first);
+    assert_eq!(entries[0].addresses, vec![first, second]);
+    assert_eq!(entries[0].seen, 2);
+    assert_eq!(entries[1].selection.as_ref().unwrap().address, third);
+    entries.pop();
+    assert_eq!(entries.len(), 1);
+    assert!(!merge_sessions(&mut entries));
+    for epoch in 3..10 {
+        // The first endpoint is silent; replies from the alias keep the row.
+        record_reply(&mut entries, second, epoch);
+        assert_eq!(entries.len(), 1);
+        assert!(epoch.saturating_sub(entries[0].seen) < MISSED_QUERIES);
+        assert_eq!(entries[0].selection.as_ref().unwrap().address, first);
+    }
+    record_reply(&mut entries, first, 10);
+    assert_eq!(entries[0].seen, 10);
+    assert!(13u64.saturating_sub(entries[0].seen) >= MISSED_QUERIES);
+}
