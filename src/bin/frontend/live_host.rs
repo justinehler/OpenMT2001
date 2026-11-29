@@ -1762,17 +1762,13 @@ impl Host {
         if self.failure.is_some() {
             return Ok(false);
         }
-        if pick.is_action() && (session.world.pause.bytes[3] as i8) > 0 {
-            // Central 4ba95a suppresses the double-click action while reason3
-            // is positive. Selection itself does not use this signed gate.
-            return Ok(false);
-        }
         self.collect_script_prompts(session);
         // 4c38d0/4c3b80 have no tutorial-byte or active-prompt gate. The
         // admitted world pick and the live picking flags own this callback.
-        let dispatched = self.dispatch_picked3d(pick, |callback| {
-            session.dispatch_session_event("Picked3D", callback, assets, false)
-        })?;
+        let dispatched =
+            self.dispatch_picked3d(pick, session.world.pause.bytes[3] as i8, |callback| {
+                session.dispatch_session_event("Picked3D", callback, assets, false)
+            })?;
         self.collect_script_prompts(session);
         self.settle_direct_end(session);
         Ok(dispatched)
@@ -1780,8 +1776,14 @@ impl Host {
     fn dispatch_picked3d(
         &self,
         pick: openmt2001::tutorial_two_interaction::Pick,
+        reason3: i8,
         mut dispatch: impl FnMut(i32) -> Result<(), String>,
     ) -> Result<bool, String> {
+        // Central 4ba95a suppresses actions for a positive signed pause byte.
+        // Selection itself does not use this gate.
+        if pick.is_action() && reason3 > 0 {
+            return Ok(false);
+        }
         let Some(callback) = self.tutorial_pick_callback(pick) else {
             return Ok(false);
         };

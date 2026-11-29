@@ -2,7 +2,7 @@ use super::*;
 use openmt2001::tutorial_two_interaction::{Pick, State};
 
 fn dispatch(host: &Host, vm: &mut openmt2001::lua4::Runtime, pick: Pick) -> bool {
-    host.dispatch_picked3d(pick, |value| {
+    host.dispatch_picked3d(pick, 0, |value| {
         // Same optional retained-function dispatch used by the session. Lua's
         // return value is ignored; only errors stop the modern host.
         if let Some(reference) = vm.reference_function("CATCHEVENT_Picked3D")? {
@@ -89,4 +89,29 @@ fn picked3d_missing_handler_does_not_cancel_native_suffix() {
     let host = Host::new([0.; 3]);
     let mut vm = openmt2001::lua4::Runtime::new().unwrap();
     assert!(dispatch(&host, &mut vm, Pick::BuildingAction { slot: 1 }));
+}
+
+#[test]
+fn picked3d_action_pause_is_signed_and_does_not_gate_selection() {
+    let host = Host::new([0.; 3]);
+    for pick in [Pick::Block { category_id: 8 }, Pick::Building { slot: 7 }] {
+        for reason3 in [i8::MIN, -1, 0, 1, i8::MAX] {
+            let mut values = Vec::new();
+            assert!(
+                host.dispatch_picked3d(pick, reason3, |value| {
+                    values.push(value);
+                    Ok(())
+                })
+                .unwrap()
+            );
+            let admitted = host
+                .dispatch_picked3d(pick.action(), reason3, |value| {
+                    values.push(value);
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(admitted, reason3 <= 0);
+            assert_eq!(values.len(), if admitted { 2 } else { 1 });
+        }
+    }
 }
