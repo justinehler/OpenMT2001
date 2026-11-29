@@ -15,6 +15,7 @@ use winit::{
 };
 type Error = Box<dyn std::error::Error>;
 const FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 60);
+const MENU_INTERVAL: Duration = Duration::from_millis(20);
 
 /// Menu coordinates in the presented 640x480 frame. Positions in the black
 /// bars or outside the window map outside 0..640 x 0..480, as they always have
@@ -215,6 +216,7 @@ struct App {
     launched: Instant,
     frame_profile: Option<FrameProfile>,
     next_redraw: Instant,
+    occluded: bool,
     desktop_keys: crate::menu::desktop_quit::Keys,
     participant_left: ParticipantLeft,
     window_focus: Option<bool>,
@@ -254,6 +256,24 @@ impl FrameProfile {
     }
 }
 impl App {
+    fn deliver_menu_event1(&mut self, before_session: bool) -> Result<(), String> {
+        // Sample on each delivery: a catch-up batch must consume a physical
+        // edge only once, while held state remains available on later ticks.
+        let sample = self.desktop_keys.sample();
+        if let Some(intro) = &mut self.intro {
+            intro.dialog_ui_event1()?;
+            if let Some(menu) = &mut intro.menu {
+                menu.desktop_ui_event1(sample, before_session);
+                if menu.take_desktop_exit() {
+                    intro.request_process_exit(
+                        crate::live_host::process_runtime::QuitWriter::Menu,
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn play_menu_light_click(&mut self) {
         if let Some(mixer) = self.audio_bus.combined_mixer() {
             self.ui_click_sinks.retain(|sink| !sink.empty());
@@ -465,6 +485,9 @@ impl ApplicationHandler for App {
         {
             return;
         }
+        if let WindowEvent::Occluded(occluded) = &event {
+            self.occluded = *occluded;
+        }
         let redraw = matches!(&event, WindowEvent::RedrawRequested);
         // All early returns are confined to the inner dispatcher. Actual menu
         // edits/profile identity changes commit before the next event's prefix.
@@ -573,7 +596,12 @@ impl App {
             }
         }
         if matches!(&event, WindowEvent::RedrawRequested) {
-            self.next_redraw = Instant::now() + FRAME_INTERVAL;
+            let interval = if self.intro.as_ref().is_some_and(|intro| !intro.inspecting()) {
+                MENU_INTERVAL
+            } else {
+                FRAME_INTERVAL
+            };
+            self.next_redraw = Instant::now() + interval;
         }
         let participant_down = if let Some(sample) =
             crate::intro::process_frontend::PhysicalSample::from_event(&event)
@@ -865,33 +893,15 @@ impl App {
                         event_loop.exit();
                         return;
                     }
-                    // One sampled UI event1 per menu redraw; current/previous
-                    // survive opening and closing. Camera50Hz is a separate clock.
-                    let sample = self.desktop_keys.sample();
-                    if let Some(intro) = &mut self.intro
-                        && let Err(error) = intro.dialog_ui_event1()
+                    // Keep the in-city dialog/menu path at its existing cadence.
+                    // Pre-city event1 is serviced by the timer in about_to_wait,
+                    // even when the window cannot redraw.
+                    if self.intro.as_ref().is_some_and(|intro| intro.inspecting())
+                        && let Err(error) = self.deliver_menu_event1(false)
                     {
                         self.failure = Some(error);
                         event_loop.exit();
                         return;
-                    }
-                    let before_session =
-                        self.intro.as_ref().is_some_and(|intro| !intro.inspecting());
-                    if let Some(menu) = self.intro.as_mut().and_then(|intro| intro.menu.as_mut()) {
-                        menu.desktop_ui_event1(sample, before_session);
-                        if menu.take_desktop_exit() {
-                            //Writer only; an in-progress central quit still waits
-                            //for its actual tail. Normal menu exit has no tail.
-                            if let Some(intro) = &self.intro {
-                                if let Err(error) = intro.request_process_exit(
-                                    crate::live_host::process_runtime::QuitWriter::Menu,
-                                ) {
-                                    self.failure = Some(error);
-                                    event_loop.exit();
-                                    return;
-                                }
-                            }
-                        }
                     }
                     if let Some(intro) = &self.intro {
                         match intro.process_exit_ready() {
@@ -1023,6 +1033,57 @@ impl App {
             return;
         }
         let now = Instant::now();
+        if self.intro.as_ref().is_some_and(|intro| !intro.inspecting()) {
+            let steps = match self.process_frontend.as_ref() {
+                Some(process) => process.borrow_mut().menu_event1_steps(),
+                None => Ok(0),
+            };
+            let result = steps.and_then(|steps| {
+                for _ in 0..steps {
+                    self.deliver_menu_event1(true)?;
+                }
+                Ok(())
+            });
+            if let Err(error) = result {
+                self.failure = Some(error);
+                event_loop.exit();
+                return;
+            }
+            if let Some(intro) = &self.intro {
+                match intro.process_exit_ready() {
+                    Ok(true) => {
+                        event_loop.exit();
+                        return;
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        self.failure = Some(error);
+                        event_loop.exit();
+                        return;
+                    }
+                }
+            }
+            if now >= self.next_redraw {
+                // The original mode15 orbit (483750/4e02d0) always animates
+                // behind the menus, including an idle main panel. Preserve it
+                // at50Hz along with pulses/carets/highlights. Hidden windows
+                // need timer service, but no surface redraws or busy polling.
+                if !self.occluded
+                    && let Some(p) = &self.presenter
+                {
+                    let size = p.window.inner_size();
+                    if size.width != 0
+                        && size.height != 0
+                        && !p.window.is_minimized().unwrap_or(false)
+                    {
+                        p.window.request_redraw();
+                    }
+                }
+                self.next_redraw = now + MENU_INTERVAL;
+            }
+            event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_redraw));
+            return;
+        }
         if self.intro.is_some() {
             // Fifo surface acquisition supplies display pacing. A second
             // fixed 60Hz wait can miss refresh intervals on other monitors.
@@ -1257,6 +1318,7 @@ pub fn run() -> Result<(), Error> {
         window_size,
         launched: now,
         next_redraw: now,
+        occluded: false,
         desktop_keys: Default::default(),
         participant_left: Default::default(),
         window_focus: None,

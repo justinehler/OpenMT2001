@@ -42,9 +42,9 @@ impl Timing {
     /// Begin a city's frame loop, whether it was started fresh or loaded.
     /// The original ends every city start with4ebaa0 (call at4ba1b4), and its
     /// main loop samples this clock every frame (4b9c74), menus included, so no
-    /// menu or loading time ever reaches a city. This process clock is not
-    /// sampled between cities, so the first frame would otherwise replay the
-    /// whole frontend interval as logic ticks. Registrations, accumulators and
+    /// menu or loading time ever reaches a city. Loading may leave this clock
+    /// unsampled, so the first frame would otherwise replay the frontend
+    /// interval as logic ticks. Registrations, accumulators and
     /// pending adjustments are retained.
     pub fn start_city(&mut self) {
         self.synchronize_now();
@@ -72,6 +72,28 @@ impl DispatchCustody {
         })?;
         Ok(value)
     }
+    /// Menu event1 uses the same retained frame clock and central task that
+    /// the city samples for 822d38. Inject process milliseconds, as in4eb8b0.
+    pub fn menu_event1_steps(&mut self, milliseconds: u32) -> Result<u32, String> {
+        let index = self
+            .tasks
+            .iter()
+            .position(|task| task[16..20] == 0x4ba580_u32.to_le_bytes())
+            .ok_or("Menu central timer missing")?;
+        let elapsed = self.frame.elapsed(Some(milliseconds));
+        //4b98cf..4b98e2 registers50Hz.4eb9b6..4eba6e catches up all
+        // elapsed20ms chunks without a limit. Bound the frontend to ten ticks
+        // after a stall; discard excess time rather than freezing input.
+        let mut central = vec![self.tasks[index]];
+        let mut steps = 0;
+        timers::dispatch(&mut central, elapsed.clamp(0, 200), |_, _, _| {
+            steps += 1;
+            Ok(())
+        })?;
+        self.tasks[index] = central[0];
+        Ok(steps)
+    }
+
     pub fn prepare_start(self, fresh: bool) -> Result<(Seed, Timing), String> {
         if fresh && (self.pause.bytes[0] as i8) < 0 {
             return Err("Unsupported native nonterminating fresh start: negative reason0".into());
@@ -154,6 +176,43 @@ mod tests {
     use std::time::Duration;
 
     const LOGIC_TICK: u32 = 0x481680;
+
+    #[test]
+    fn menu_event1_delivers_50_updates_at_30_and_144_hz() {
+        for hz in [30, 144] {
+            let mut custody = DispatchCustody::startup(pause::State::default()).unwrap();
+            let before = custody.tasks.clone();
+            let mut deliveries = 0;
+            for frame in 1..=hz {
+                let milliseconds = frame * 1000 / hz;
+                let steps = custody.menu_event1_steps(milliseconds).unwrap();
+                if hz == 144 {
+                    assert!(steps <= 1);
+                }
+                deliveries += steps;
+                assert_eq!(custody.menu_event1_steps(milliseconds).unwrap(), 0);
+            }
+            assert_eq!(deliveries, 50, "{hz}Hz redraws");
+            assert_eq!(
+                custody.tasks, before,
+                "no other task advances; no remainder"
+            );
+        }
+    }
+
+    #[test]
+    fn menu_event1_retains_subtick_time_and_bounds_stall_catchup() {
+        let mut custody = DispatchCustody::startup(pause::State::default()).unwrap();
+        assert_eq!(custody.menu_event1_steps(19).unwrap(), 0);
+        assert_eq!(custody.menu_event1_steps(20).unwrap(), 1);
+        assert_eq!(custody.menu_event1_steps(55).unwrap(), 1);
+        assert_eq!(custody.menu_event1_steps(60).unwrap(), 1);
+        assert_eq!(custody.menu_event1_steps(65).unwrap(), 0);
+        assert_eq!(custody.menu_event1_steps(180_065).unwrap(), 10);
+        assert_eq!(custody.menu_event1_steps(180_065).unwrap(), 0);
+        assert_eq!(custody.menu_event1_steps(180_079).unwrap(), 0);
+        assert_eq!(custody.menu_event1_steps(180_080).unwrap(), 1);
+    }
 
     fn logic_ticks(tasks: &mut Vec<timers::Task>, elapsed: i32) -> u32 {
         let mut ticks = 0;
