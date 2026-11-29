@@ -149,6 +149,9 @@ impl Intro {
                     })
                 });
             if let (Some(locator), Some(menu)) = (&mut view.locator, &self.menu) {
+                // 4b7770 samples822d40 published by the session interface
+                // replies. Reapply it after scene refreshes replace this view.
+                locator.observe_flash_tick(view.environment_tick);
                 locator.refresh_scene(&view.scene);
                 if let Some(category) = locator.take_category_selection() {
                     view.selected = inspection_hit(&self.assets.selection.blocks, category, None);

@@ -2264,6 +2264,7 @@ impl Assets {
             pressed: None,
             hover: None,
             tutorial_activated: None,
+            flash_tick: 0,
             dirty: true,
             prepared: None,
         })
@@ -2653,6 +2654,7 @@ impl Assets {
                 )?);
             }
             if state.body_open() && state.poll_info {
+                surfaces.extend(self.navigator_title(&self.strings[11])?);
                 self.poll_report(state, scene, &mut fonts)?;
             } else if state.body_open() && state.city_info {
                 solid.rect(self.city_header, [self.text_palette[17]; 4]);
@@ -2700,14 +2702,7 @@ impl Assets {
             } else if state.body_open() && state.player_info {
                 surfaces.extend(self.player_report(state, &mut fonts)?);
             } else if state.body_open() {
-                ui::text(
-                    &mut fonts,
-                    &self.tab,
-                    &self.strings[1451],
-                    [32., 7., 187., 21.],
-                    false,
-                    self.text_palette[0],
-                )?;
+                surfaces.extend(self.navigator_title(&self.strings[1451])?);
                 let mode = if state.my_business {
                     0
                 } else if state.commodity {
@@ -2743,113 +2738,7 @@ impl Assets {
                 }
                 solid.rect(self.city_header, [self.text_palette[17]; 4]);
                 self.city_bar_title(&mut fonts, &self.strings[1447 + mode])?;
-                if state.my_business {
-                    let list = self.owned_list();
-                    let mut owned_fonts = self.ownership_fonts.clone();
-                    for (index, row) in state
-                        .owned_rows
-                        .iter()
-                        .skip(state.owned_scroll)
-                        .take(self.owned_visible())
-                        .enumerate()
-                    {
-                        if row.label == u32::MAX {
-                            continue;
-                        }
-                        let label = if row.label & 0x8000_0000 != 0 {
-                            &self.block_labels[(row.label & 0x7fff_ffff) as usize]
-                        } else {
-                            self.strings
-                                .get(row.label as usize)
-                                .ok_or("owned-business Locator label outside language")?
-                        };
-                        let y = list[1] + 3. + index as f32 * 10.;
-                        let bounds = [
-                            list[0] + if row.building.is_some() { 2. } else { 0. },
-                            y,
-                            list[2],
-                            y + 10.,
-                        ];
-                        ui::text_fit(
-                            &mut owned_fonts,
-                            &self.ownership_tab,
-                            label,
-                            bounds,
-                            false,
-                            self.text_palette[if row.building.is_some() { 3 } else { 0 }],
-                        )?;
-                    }
-                    surfaces.extend(owned_fonts);
-                } else {
-                    let mut type_fonts = self.ownership_fonts.clone();
-                    let mut type_selection = Surface::solid();
-                    for (n, row) in state
-                        .rows
-                        .iter()
-                        .skip(state.scroll)
-                        .take(self.visible())
-                        .enumerate()
-                    {
-                        let y = self.list[1] + n as f32 * 10.;
-                        if state.selected == Some(row.kind) && row.kind != u32::MAX {
-                            type_selection
-                                .rect(type_selection_bounds(self.list, n), [0xff288be1; 4]);
-                        }
-                        if row.label != u32::MAX {
-                            let text = self
-                                .strings
-                                .get(row.label as usize)
-                                .ok_or("Locator label leaves language")?;
-                            ui::text(
-                                &mut type_fonts,
-                                &self.ownership_tab,
-                                text,
-                                [self.list[0] + 2., y + 3., self.list[2], self.list[3]],
-                                false,
-                                if row.kind == u32::MAX {
-                                    self.text_palette[16]
-                                } else {
-                                    self.text_palette[0]
-                                },
-                            )?;
-                        }
-                    }
-                    surfaces.push(type_selection);
-                    surfaces.extend(type_fonts);
-                    let maximum = state.rows.len().saturating_sub(self.visible()) as i32;
-                    let enabled = maximum > 0;
-                    ui::Slider {
-                        bounds: self.scrollbar,
-                        vertical: true,
-                        value: state.scroll as f32,
-                        range: [0., maximum as f32],
-                        pointer: None,
-                        pressed: None,
-                    }
-                    .paint_handle(&mut solid);
-                    for (side, bounds) in ui::slider_arrows(self.scrollbar, true)
-                        .into_iter()
-                        .enumerate()
-                    {
-                        let action = Action::Scroll(if side == 0 { -1 } else { 1 });
-                        let texture = ui::slider_arrow_texture(
-                            side,
-                            state.pressed == Some(action),
-                            state.hover == Some(action),
-                            enabled,
-                            true,
-                        );
-                        let mut icon =
-                            self.scrollbar_textures[side][texture - [105, 93][side]].clone();
-                        let [l, t, r, b] = bounds;
-                        icon.quad(
-                            [[l, t], [l, b], [r, b], [r, t]],
-                            [[0., 0.], [0., 1.], [1., 1.], [1., 0.]],
-                            [0xffffffff; 4],
-                        );
-                        surfaces.push(icon);
-                    }
-                }
+                surfaces.extend(self.locate_list(state)?);
             }
             surfaces.push(solid);
             surfaces.extend(fonts);
@@ -2888,42 +2777,111 @@ impl Assets {
             None,
         )
     }
+    // 40d080 creates the common font1/style4 page title; 40fe50 selects
+    // LOCATOR (1451) or COMMISSION POLL (11) in that same widget.
+    fn navigator_title(&self, text: &[u8]) -> Result<Vec<Surface>, String> {
+        navigator_report::paint_title(
+            &self.property_title_fonts,
+            &self.property_title_tab,
+            text,
+            self.navigator_title_bounds,
+            self.text_palette[0],
+        )
+    }
+    // 40d080/40df1f configure the poll name with centred style1; 40f550
+    // replaces its initial text with the selected block or prompt1465.
+    fn poll_caption(
+        &self,
+        fonts: &mut [Surface],
+        text: &[u8],
+        bounds: [f32; 4],
+    ) -> Result<(), String> {
+        paint_poll_caption(fonts, &self.tab, text, bounds, self.text_palette[0])
+    }
+
+    fn locate_list(&self, state: &Locator) -> Result<Vec<Surface>, String> {
+        let bounds = if state.my_business {
+            self.owned_list()
+        } else {
+            self.list
+        };
+        let layout = navigator_report::Layout {
+            list: report_text::Layout { bounds },
+            scrollbar: self.scrollbar,
+        };
+        let (count, scroll) = if state.my_business {
+            (state.owned_rows.len(), state.owned_scroll)
+        } else {
+            (state.rows.len(), state.scroll)
+        };
+        let mut pages = self.fonts.clone();
+        let mut solid = Surface::solid();
+        for i in 0..layout.list.visible_rows().min(count.saturating_sub(scroll)) {
+            let (label, heading, selected) = if state.my_business {
+                let row = &state.owned_rows[scroll + i];
+                if row.label == u32::MAX {
+                    continue;
+                }
+                let heading = row.label & 0x8000_0000 != 0;
+                let label = if heading {
+                    &self.block_labels[(row.label & 0x7fff_ffff) as usize]
+                } else {
+                    self.strings
+                        .get(row.label as usize)
+                        .ok_or("owned-business Locator label outside language")?
+                };
+                (label.as_slice(), heading, false)
+            } else {
+                let row = &state.rows[scroll + i];
+                if row.label == u32::MAX {
+                    continue;
+                }
+                (
+                    self.strings
+                        .get(row.label as usize)
+                        .ok_or("Locator label leaves language")?
+                        .as_slice(),
+                    row.kind == u32::MAX,
+                    state.selected == Some(row.kind) && row.kind != u32::MAX,
+                )
+            };
+            paint_locate_row(
+                &mut pages,
+                &self.tab,
+                &mut solid,
+                &layout.list,
+                i,
+                label,
+                heading,
+                selected,
+                &self.text_palette,
+            )?;
+        }
+        let mut out = self.navigator_list().paint_scrollbar(
+            solid,
+            &layout,
+            count,
+            scroll,
+            state.hover,
+            state.pressed,
+        );
+        out.extend(pages);
+        Ok(out)
+    }
     fn poll_report(
         &self,
         state: &Locator,
         scene: &Scene,
         fonts: &mut [Surface],
     ) -> Result<(), String> {
-        ui::text_fit(
-            fonts,
-            &self.tab,
-            &self.strings[11],
-            [32., 7., 187., 21.],
-            false,
-            0xffffffff,
-        )?;
         let Some(poll) = state
             .poll_category
             .and_then(|i| state.polls.as_ref().and_then(|p| p.get(i)))
         else {
-            return ui::text_fit(
-                fonts,
-                &self.tab,
-                &self.strings[1465],
-                [32., 32., 187., 48.],
-                false,
-                0xffffffff,
-            );
+            return self.poll_caption(fonts, &self.strings[1465], [32., 32., 187., 48.]);
         };
         if let Some(label) = state.poll_category.and_then(|i| self.block_labels.get(i)) {
-            ui::text_fit(
-                fonts,
-                &self.tab,
-                label,
-                [32., 23., 187., 35.],
-                false,
-                0xffffd080,
-            )?;
+            self.poll_caption(fonts, label, [32., 23., 187., 35.])?;
         }
         ui::text_fit(
             fonts,
@@ -3262,6 +3220,16 @@ impl Assets {
             );
         }
         let selected = state.world_selected()?;
+        let catalog = state
+            .strategic_state
+            .as_ref()
+            .map(|s| &s.input.catalog)
+            .or(state.catalog.as_ref())
+            .or(scene.saved_business_catalog.as_ref());
+        let owned = state
+            .strategic_state
+            .as_ref()
+            .and_then(|s| (s.owned_index != u32::MAX).then_some(s.owned_index));
         for building in &scene.inspection_buildings {
             let base = if let Some(colors) = colors {
                 let slot = building
@@ -3274,31 +3242,15 @@ impl Assets {
             } else {
                 owner_color(&self.owner_palette, building.saved_owner_character)?
             };
-            let color = if let Some(business) = building.business() {
-                if state.commodity {
-                    let mask = if let Some(native) = &state.strategic_state {
-                        let row = native
-                            .input
-                            .catalog
-                            .rows()
-                            .get(business.business_type as usize)
-                            .ok_or("C current footprint business type outside actual catalog")?;
-                        u32::from_le_bytes(row[0x70..0x74].try_into().unwrap())
-                    } else {
-                        scene
-                            .saved_business_catalog
-                            .as_ref()
-                            .and_then(|c| c.rows().get(business.business_type as usize))
-                            .map(|r| u32::from_le_bytes(r[0x70..0x74].try_into().unwrap()))
-                            .unwrap_or(0)
-                    };
-                    commodity_color(base, mask, selected, 0)
-                } else {
-                    type_color(base, business.business_type, selected, 0)
-                }
-            } else {
-                0xffffffff
-            };
+            let color = locate_footprint_color(
+                building,
+                catalog,
+                base,
+                state.commodity,
+                selected,
+                owned,
+                state.flash_tick,
+            );
             append_footprint(&mut surface, building, color);
         }
         Ok(surface)
@@ -3307,7 +3259,7 @@ impl Assets {
         [self.visible(), self.owned_visible()]
     }
     fn visible(&self) -> usize {
-        ((self.list[3] - self.list[1]) / 10.) as usize
+        report_text::Layout { bounds: self.list }.visible_rows()
     }
     // Original40e830: body top+40, body bottom-5, width reduced by
     // generic texture105; both linked text columns use native font3.
@@ -3321,7 +3273,7 @@ impl Assets {
     }
     fn owned_visible(&self) -> usize {
         let bounds = self.owned_list();
-        ((bounds[3] - bounds[1] - 3.) / 10.) as usize
+        report_text::Layout { bounds }.visible_rows()
     }
     pub fn contains(&self, state: &Locator, p: [i32; 2]) -> bool {
         let p = p.map(|x| x as f32 * 0.5);
@@ -3395,36 +3347,34 @@ impl Assets {
                 return Action::Mode(index);
             }
         }
+        let (bounds, count) = if state.my_business {
+            (self.owned_list(), state.owned_rows.len())
+        } else {
+            (self.list, state.rows.len())
+        };
+        let layout = navigator_report::Layout {
+            list: report_text::Layout { bounds },
+            scrollbar: self.scrollbar,
+        };
+        if let Some(action) = layout.hit(p, count) {
+            return action;
+        }
         if state.my_business {
-            let list = self.owned_list();
-            if inside(p, list) && p[1] >= list[1] + 3. {
-                let row = state.owned_scroll + ((p[1] - list[1] - 3.) / 10.) as usize;
-                if let Some(building) = state.owned_rows.get(row).and_then(|row| row.building) {
-                    return Action::OwnedBusiness(building);
-                }
+            if let Some(row) = layout
+                .row_at(p)
+                .and_then(|i| state.owned_rows.get(state.owned_scroll + i))
+                && let Some(building) = row.building
+            {
+                return Action::OwnedBusiness(building);
             }
             return Action::None;
         }
-        if state.rows.len() > self.visible() {
-            for (side, arrow) in ui::slider_arrows(self.scrollbar, true)
-                .into_iter()
-                .enumerate()
-            {
-                if inside(p, arrow) {
-                    return Action::Scroll(if side == 0 { -1 } else { 1 });
-                }
-            }
-            if inside(p, ui::slider_track(self.scrollbar, true)) {
-                return Action::ScrollTrack;
-            }
-        }
-        if inside(p, self.list) {
-            let n = state.scroll + ((p[1] - self.list[1] - 3.) / 10.) as usize;
-            if let Some(row) = state.rows.get(n)
-                && row.kind != u32::MAX
-            {
-                return Action::Select(row.kind);
-            }
+        if let Some(row) = layout
+            .row_at(p)
+            .and_then(|i| state.rows.get(state.scroll + i))
+            && row.kind != u32::MAX
+        {
+            return Action::Select(row.kind);
         }
         Action::None
     }
@@ -3507,6 +3457,7 @@ pub struct Locator {
     pressed: Option<Action>,
     hover: Option<Action>,
     tutorial_activated: Option<u32>,
+    flash_tick: u32,
     pub dirty: bool,
     pub prepared: Option<PreparedScene>,
 }
@@ -3532,6 +3483,14 @@ fn remap_scroll<T, K: PartialEq>(
 }
 
 impl Locator {
+    /// Observe the session clock at an interface update, never render wall time.
+    /// 4b7770 samples global822d40, including while game time is paused.
+    pub fn observe_flash_tick(&mut self, tick: u32) {
+        if flash_white(tick) != flash_white(self.flash_tick) {
+            self.dirty = true;
+        }
+        self.flash_tick = tick;
+    }
     pub(crate) fn navigation_report_mode(&self) -> u32 {
         if let Some(state) = &self.strategic_state {
             return state.report_mode;
@@ -3607,6 +3566,7 @@ impl Locator {
         visible: usize,
         owned_visible: usize,
     ) -> Result<(), String> {
+        self.flash_tick = old.flash_tick;
         // Resolve the financial roster slot, never the old roster position.
         let selected = old
             .player
@@ -4095,6 +4055,13 @@ impl Locator {
                         self.player.scroll = assets
                             .finance_layout()
                             .selection(point[1] as f32 * 0.5, self.player.line_count());
+                    } else if self.my_business {
+                        self.owned_scroll = ui::slider_selection(
+                            ui::slider_track(assets.scrollbar, true),
+                            point[1] as f32 * 0.5,
+                            self.owned_rows.len().saturating_sub(assets.owned_visible()) as i32,
+                            true,
+                        ) as usize;
                     } else {
                         self.scroll = ui::slider_selection(
                             ui::slider_track(assets.scrollbar, true),
@@ -4161,8 +4128,97 @@ fn commodity_rows(
     }
     Ok(out)
 }
+fn paint_poll_caption(
+    pages: &mut [Surface],
+    tab: &[u8],
+    text: &[u8],
+    bounds: [f32; 4],
+    color: u32,
+) -> Result<(), String> {
+    report_text::paint_title(pages, tab, bounds, text, report_text::Align::Centre, color)?;
+    Ok(())
+}
+
+// 40e320/40e4f0/40e830 select font3. 430d8f paints row bands before
+// text at 430b50; the shared layout and scrollbar also serve City/Player Info.
+#[allow(clippy::too_many_arguments)]
+fn paint_locate_row(
+    pages: &mut [Surface],
+    tab: &[u8],
+    solid: &mut Surface,
+    layout: &report_text::Layout,
+    row: usize,
+    text: &[u8],
+    heading: bool,
+    selected: bool,
+    palette: &[u32; 18],
+) -> Result<(), String> {
+    if heading {
+        solid.rect(layout.heading(row), [palette[17]; 4]);
+    } else if selected {
+        solid.rect(
+            type_selection_bounds(layout.bounds, row, report_text::ROW_PITCH),
+            [0xff288be1; 4],
+        );
+    }
+    let mut bounds = layout.line(row, false);
+    bounds[3] += report_text::ROW_PITCH;
+    ui::text(
+        pages,
+        tab,
+        text,
+        bounds,
+        false,
+        palette[if heading { 16 } else { 0 }],
+    )
+}
+
+// 4b7950 resolves apartments as well as retail/landscape businesses. Match
+// every building by business+4, offered commodity, or selected business+210.
+fn locate_footprint_color(
+    building: &openmt2001::render_scene::InspectionBuilding,
+    catalog: Option<&BusinessCatalog>,
+    base: u32,
+    commodity: bool,
+    selected: Option<u32>,
+    owned: Option<u32>,
+    tick: u32,
+) -> u32 {
+    let record = building
+        .business()
+        .map(|b| &b.record)
+        .or_else(|| building.initialized_apartment.as_ref().map(|b| &b.record));
+    let Some(record) = record else {
+        // 4b7a8d: scenery without a business link retains the white fallback.
+        return 0xffffffff;
+    };
+    let kind = u32::from_le_bytes(record[4..8].try_into().unwrap());
+    if let Some(owned) = owned {
+        return if u32::from_le_bytes(record[0x210..0x214].try_into().unwrap()) == owned
+            && flash_white(tick)
+        {
+            0xffffffff
+        } else {
+            base
+        };
+    }
+    if commodity {
+        let mask = catalog
+            .and_then(|c| c.rows().get(kind as usize))
+            .map(|r| u32::from_le_bytes(r[0x70..0x74].try_into().unwrap()))
+            .unwrap_or(0);
+        commodity_color(base, mask, selected, tick)
+    } else {
+        type_color(base, kind, selected, tick)
+    }
+}
+// 4b77b5..4b77ce: white for 17..31, owner colour for 0..16.
+fn flash_white(tick: u32) -> bool {
+    tick & 31 > 16
+}
+
 fn commodity_color(base: u32, mask: u32, selected: Option<u32>, tick: u32) -> u32 {
-    if selected.is_some_and(|id| id < 32 && mask & (1 << id) != 0) && tick & 31 > 16 {
+    if selected.is_some_and(|id| id < 32 && mask & (1 << id) != 0) && flash_white(tick) {
         0xffffffff
     } else {
         base
@@ -4177,7 +4233,7 @@ fn owner_color(palette: &[u32; 10], character: Option<u32>) -> Result<u32, Strin
     })
 }
 fn type_color(base: u32, kind: u32, selected: Option<u32>, tick: u32) -> u32 {
-    if Some(kind) == selected && tick & 31 > 16 {
+    if Some(kind) == selected && flash_white(tick) {
         0xffffffff
     } else {
         base
@@ -4331,12 +4387,12 @@ pub fn paint_rights_caption(
 }
 
 //430d8f..430e53 submits selected rows before4419f0, using the full list widget.
-fn type_selection_bounds([l, t, r, _]: [f32; 4], row: usize) -> [f32; 4] {
+fn type_selection_bounds([l, t, r, _]: [f32; 4], row: usize, pitch: f32) -> [f32; 4] {
     [
         l + 1.,
-        t + row as f32 * 10. + 4.,
+        t + row as f32 * pitch + 4.,
         r - 1.,
-        t + row as f32 * 10. + 13.,
+        t + row as f32 * pitch + (pitch + 3.),
     ]
 }
 /// Original40e328/43ac10 and40e448; scroll width comes from texture105.
@@ -4590,7 +4646,9 @@ mod tests {
                 continue;
             }
             assert_eq!(count, 1);
-            for value in super::type_selection_bounds(list, selection as usize) {
+            // This painter oracle explicitly supplies a ten-unit row advance;
+            // installed font3 lists instead use report_text::ROW_PITCH.
+            for value in super::type_selection_bounds(list, selection as usize, 10.) {
                 assert_eq!(value.to_bits(), word(&mut at));
             }
             assert_eq!(word(&mut at), 0.5f32.to_bits());
@@ -5570,7 +5628,9 @@ mod tests {
             state.scroll = row.saturating_sub(3);
             let point = [
                 (assets.list[0] * 2. + 6.) as i32,
-                (assets.list[1] * 2. + (row - state.scroll) as f32 * 20. + 8.) as i32,
+                (assets.list[1] * 2.
+                    + (row - state.scroll) as f32 * report_text::ROW_PITCH * 2.
+                    + 8.) as i32,
             ];
             state.mouse(&assets, &scene, Some(point), true);
             state.mouse(&assets, &scene, Some(point), false);
@@ -5932,6 +5992,7 @@ pub mod refresh_ui_tests {
             pressed: None,
             hover: None,
             tutorial_activated: None,
+            flash_tick: 0,
             dirty: true,
             prepared: None,
         }
@@ -6487,3 +6548,7 @@ mod main_title_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "locator/fidelity_tests.rs"]
+mod fidelity_tests;
