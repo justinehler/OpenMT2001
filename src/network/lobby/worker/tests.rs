@@ -531,6 +531,30 @@ fn startup_peer_loss_commits_host_and_remaining_client_and_retains_removal() {
 }
 
 #[test]
+fn startup_directory_excludes_client_lost_before_ready_and_retains_removal() {
+    let (host, clients, departed) = startup_departure(2);
+    let [(client, own_slot)] = clients.as_slice() else {
+        panic!("one client must survive");
+    };
+    // startup_departure has received Validated from both survivors: the
+    // directory arrived before StartCommit even with a departed human row.
+    assert_eq!(host.owner.phase(), Ok(network::Phase::Starting));
+    assert_eq!(client.owner.phase(), Ok(network::Phase::Starting));
+    let directory = host.owner.lock().unwrap().directory.clone();
+    assert_eq!(directory.len(), 1);
+    assert_eq!(directory[0].0, *own_slot);
+    assert_eq!(client.owner.lock().unwrap().directory, directory);
+    let frozen = host.chat_view().unwrap().snapshot;
+    assert!(frozen.local_row(departed).is_some());
+    assert_eq!(frozen.capacity().0, 3);
+    assert!(host.poll_gameplay().is_none());
+    client.bind_world(2).unwrap();
+    let binding = host.bind_world(1).unwrap();
+    wait_startup_loss(&host, binding, departed);
+    assert_eq!(host.validate_binding(binding), Ok(()));
+}
+
+#[test]
 fn startup_last_client_loss_commits_host_and_retains_removal() {
     let (host, clients, peer) = startup_departure(1);
     assert!(clients.is_empty());
