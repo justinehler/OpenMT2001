@@ -254,7 +254,7 @@ pub struct Renderer {
     static_pipeline: wgpu::RenderPipeline,
     sky_pipeline: wgpu::RenderPipeline,
     star_pipeline: wgpu::RenderPipeline,
-    scaled_stars: bool,
+    star_size: Option<wgpu::Buffer>,
     result_particle_pipeline: wgpu::RenderPipeline,
     result_firework_pipeline: wgpu::RenderPipeline,
     halo_pipeline: wgpu::RenderPipeline,
@@ -357,12 +357,6 @@ impl Renderer {
         });
         let make_pipeline = |mode: SurfaceMode| {
             let scaled_stars = mode == SurfaceMode::Stars && logical_size.is_some();
-            let star_constants = logical_size.map(|[width, height]| {
-                [
-                    ("star_half_width", 1. / f64::from(width.max(1))),
-                    ("star_half_height", 1. / f64::from(height.max(1))),
-                ]
-            });
             let water = matches!(
                 mode,
                 SurfaceMode::WaterBase
@@ -459,8 +453,6 @@ impl Renderer {
                             && matches!(mode, SurfaceMode::Overlay | SurfaceMode::UiDepth)
                         {
                             &[("d3d_pixel_centers", 1.)]
-                        } else if scaled_stars {
-                            star_constants.as_ref().map_or(&[], |v| v.as_slice())
                         } else {
                             &[]
                         },
@@ -634,7 +626,15 @@ impl Renderer {
             ui_depth_pipeline,
             sky_pipeline,
             star_pipeline,
-            scaled_stars: logical_size.is_some(),
+            star_size: logical_size.map(|size| {
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("scaled star half extents"),
+                    contents: bytemuck::cast_slice(
+                        &size.map(|v| (1. / f64::from(v.max(1))) as f32),
+                    ),
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                })
+            }),
             result_particle_pipeline,
             result_firework_pipeline,
             halo_pipeline,
@@ -657,6 +657,16 @@ impl Renderer {
             pipeline,
             adapter_name,
             sample_count,
+        }
+    }
+
+    /// Update scaled stars in retained scenes without rebuilding their pipeline.
+    /// The point-primitive path has no size uniform and remains untouched.
+    pub fn set_star_logical_size(&self, logical_size: [f32; 2]) {
+        if let Some(buffer) = &self.star_size {
+            let half_extents = logical_size.map(|v| (1. / f64::from(v.max(1.))) as f32);
+            self.queue
+                .write_buffer(buffer, 0, bytemuck::cast_slice(&half_extents));
         }
     }
 
@@ -1250,6 +1260,14 @@ impl Renderer {
                 resource: wgpu::BindingResource::TextureView(view),
             });
         }
+        if draw.mode == SurfaceMode::Stars
+            && let Some(buffer) = &self.star_size
+        {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 4,
+                resource: buffer.as_entire_binding(),
+            });
+        }
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("surface texture bindings"),
             layout: &self.pipeline_for(draw.mode).get_bind_group_layout(0),
@@ -1661,7 +1679,7 @@ impl Renderer {
                 );
                 pass.set_bind_group(0, &draw.bind_group, &[]);
                 pass.set_vertex_buffer(0, draw.vertices.slice(..));
-                if draw.mode == SurfaceMode::Stars && self.scaled_stars {
+                if draw.mode == SurfaceMode::Stars && self.star_size.is_some() {
                     pass.draw(0..6, 0..draw.count);
                 } else {
                     pass.draw(0..draw.count, 0..1);
