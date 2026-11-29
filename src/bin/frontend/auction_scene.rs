@@ -282,25 +282,29 @@ impl Assets {
         renderer: &openmt2001::render::Renderer,
         poses: &[Pose],
         scene: &mut openmt2001::render::PreparedScene,
+        world_size: [f32; 2],
     ) -> Result<(), String> {
         let draws = self.draws(poses)?;
         renderer.refresh_prepared(
             scene,
             &draws.iter().map(OwnedDraw::borrowed).collect::<Vec<_>>(),
-            Self::camera_matrix()?,
+            Self::camera_matrix_for_size(world_size)?,
             None,
         )
     }
 
     pub(crate) fn camera_matrix() -> Result<[f32; 16], String> {
+        Self::camera_matrix_for_size([1280., 960.])
+    }
+
+    pub(crate) fn camera_matrix_for_size(world_size: [f32; 2]) -> Result<[f32; 16], String> {
         let sample = initial_camera();
         let [near, far] = openmt2001::camera::city_clip(sample.eye[1])?;
-        let projection = openmt2001::camera::projection(
+        let projection = openmt2001::camera::projection_for_size(
             sample.vertical_fov,
             near,
             far,
-            crate::frame_target::LOGICAL_SIZE[0] as i32,
-            crate::frame_target::LOGICAL_SIZE[1] as i32,
+            world_size,
             [0., 1., 0., 1.],
         )?;
         let view = openmt2001::camera::view_with_up(sample.eye, sample.target, sample.up);

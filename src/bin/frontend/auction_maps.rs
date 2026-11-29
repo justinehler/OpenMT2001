@@ -370,7 +370,16 @@ mod tests {
             ..Default::default()
         };
         let hud = assets
-            .surfaces_with_info(&state, None, false, Some(&info), Some(&maps), &[], None)
+            .surfaces_with_info(
+                &state,
+                None,
+                false,
+                Some(&info),
+                Some(&maps),
+                &[],
+                None,
+                [1280., 960.],
+            )
             .unwrap();
         let title = hud
             .iter()
