@@ -389,7 +389,10 @@ impl World<'_> {
         new_owner_slot: usize,
         seams: &mut impl FnMut(&mut Self, Seam) -> Result<(), String>,
     ) -> Result<(), String> {
-        if building_index >= BUILDING_COUNT {
+        if building_index >= BUILDING_COUNT
+            && !(building_index == BUILDING_COUNT
+                && crate::building_pool::valid_storage(self.buildings))
+        {
             return Err("category chain building leaves600 records".into());
         }
         if building_index >= self.buildings.len() {
@@ -416,7 +419,11 @@ impl World<'_> {
             // the synchronous appearance callback before calling462b00.
             let owner = self.players[new_owner_slot].bytes[PLAYER_SLOT_OFFSET].wrapping_add(1);
             let business = word(&self.buildings[building_index], BUILDING_BUSINESS_OFFSET) as usize;
-            self.transfer_linked_business(business, owner)?;
+            // The temporary planner node participates in the property chain
+            // but has no business to transfer.
+            if building_index != BUILDING_COUNT || business != u32::MAX as usize {
+                self.transfer_linked_business(business, owner)?;
+            }
         }
         if self.appearance_needed(building_index) {
             seams(

@@ -166,7 +166,7 @@ impl Layer {
             SurfaceMode::LightPoolGlow,
             texture.width,
             texture.height,
-            crate::texture::loader_pixels(texture).into(),
+            texture.texels.into(),
         );
         inner.diffuse_alpha = Some(Vec::new());
         draws.push(inner);

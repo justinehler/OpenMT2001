@@ -156,7 +156,7 @@ impl Layer {
                 SurfaceMode::LightHalos,
                 texture.width,
                 texture.height,
-                crate::texture::loader_pixels(texture).into(),
+                texture.texels.into(),
             );
             draw.diffuse_alpha = Some(Vec::new());
             draws.push(draw);

@@ -547,8 +547,8 @@ impl BusinessDayInputs<'_> {
         records: &[[u8; 544]],
     ) -> Result<Vec<Option<BusinessDayParameters>>, String> {
         if records.len() != 600
-            || self.buildings.len() != 600
-            || self.building_categories.len() != 600
+            || !(600..=601).contains(&self.buildings.len())
+            || !(600..=601).contains(&self.building_categories.len())
         {
             return Err("daily world inputs require original 600-slot pools".into());
         }

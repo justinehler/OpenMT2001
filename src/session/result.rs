@@ -1,6 +1,5 @@
 //! Original result hubs execute in the retained scenario VM and city.
 use super::{CommandAssets, Session};
-use crate::level_script::random::zero_to as random_zero_to;
 use crate::{business_binding, level_script, level_startup, lua4::Value, outcome_notice::Sequence};
 
 /// One original4b1b20 record: optional localized heading plus up to five
@@ -205,7 +204,8 @@ impl Session<'_> {
         events: &[&str],
         assets: &CommandAssets<'_, '_>,
     ) -> Result<(), String> {
-        let context = self.world.script_context(
+        let script_random = std::cell::RefCell::new(&mut self.script_random_state);
+        let mut context = self.world.script_context(
             assets.image,
             &self.resident_models,
             level_startup::HostContext {
@@ -218,6 +218,7 @@ impl Session<'_> {
                 building_base: 0x591318,
             },
         )?;
+        context.script_random = Some(&script_random);
         let mut geometry = crate::building_geometry::BuildingGeometry::new(
             assets.board,
             assets.file,
@@ -249,13 +250,13 @@ impl Session<'_> {
                 self.scripts
                     .runtime
                     .execute(label, source, &mut |id, args| {
-                        if id == 708 {
-                            return random_zero_to(&mut self.script_random_state, args).map(Some);
-                        }
                         self.scripts.bindings.handle(
                             id,
                             args,
-                            &mut self.world.script_state(&players),
+                            &mut self
+                                .world
+                                .script_state(&players)
+                                .with_current_player(self.roster.status.current_player),
                             &mut self.scripts.events,
                             &context,
                             &mut geometry,
@@ -266,13 +267,13 @@ impl Session<'_> {
             for event in events {
                 if *event == "EVENTINITIALISE_Level" || *event == "EVENT_Level" {
                     self.scripts.runtime.call(event, &[0.], &mut |id, args| {
-                        if id == 708 {
-                            return random_zero_to(&mut self.script_random_state, args).map(Some);
-                        }
                         self.scripts.bindings.handle(
                             id,
                             args,
-                            &mut self.world.script_state(&players),
+                            &mut self
+                                .world
+                                .script_state(&players)
+                                .with_current_player(self.roster.status.current_player),
                             &mut self.scripts.events,
                             &context,
                             &mut geometry,
@@ -292,7 +293,10 @@ impl Session<'_> {
                 } else {
                     self.scripts.dispatch_catch_event(
                         (event, 0),
-                        &mut self.world.script_state(&players),
+                        &mut self
+                            .world
+                            .script_state(&players)
+                            .with_current_player(self.roster.status.current_player),
                         &context,
                         &mut geometry,
                         &mut self.hooks,
