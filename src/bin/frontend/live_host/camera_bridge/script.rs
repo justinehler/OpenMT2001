@@ -37,6 +37,9 @@ fn script_handler(
                 openmt2001::stall_site!("script camera send"),
             )
             .map_err(|_| "script camera owner disconnected")?;
+        // Keep one stall stage across the retirement polling slices: resetting
+        // its heartbeat every 20ms would hide the complete blocked Lua call.
+        let _stage = openmt2001::stall_stage!("script camera reply");
         loop {
             if retired.load(Ordering::Acquire) {
                 return Err("script camera generation retired".into());
@@ -45,10 +48,7 @@ fn script_handler(
             if remaining.is_zero() {
                 return Err("script camera owner did not service request within 5 seconds".into());
             }
-            match response.stall_recv_timeout(
-                remaining.min(std::time::Duration::from_millis(20)),
-                openmt2001::stall_site!("script camera reply"),
-            ) {
+            match response.recv_timeout(remaining.min(std::time::Duration::from_millis(20))) {
                 Ok(result) => {
                     if retired.load(Ordering::Acquire) {
                         return Err("script camera generation retired".into());
