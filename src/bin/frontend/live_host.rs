@@ -8,6 +8,8 @@ pub mod camera_bridge;
 pub mod camera_session_service;
 #[path = "live_host/direct_end.rs"]
 mod direct_end;
+#[path = "live_host/planner_activity.rs"]
+mod planner_activity;
 use auction_camera::AuctionCamera;
 #[path = "live_host/process_runtime.rs"]
 pub mod process_runtime;
@@ -327,6 +329,7 @@ pub struct Host {
     game_active: bool,
     stats: Option<openmt2001::stats_panel::State>,
     comparison: Option<openmt2001::comparison::Runtime>,
+    planner_activity: Option<std::sync::Weak<std::sync::Mutex<openmt2001::build_panel::Activity>>>,
     market_share: openmt2001::market_share_panel::State,
     pub cash_arrow: openmt2001::cash_arrow::State,
     player_panels: [bool; 2],
@@ -580,6 +583,7 @@ impl Host {
             game_active: false,
             stats: None,
             comparison: None,
+            planner_activity: None,
             market_share: Default::default(),
             cash_arrow: openmt2001::cash_arrow::State::default(),
             player_panels: [true; 2],
@@ -3606,6 +3610,7 @@ impl Host {
                     // of logic speed, rendering, and asynchronous status polls.
                     0x4baa10 => self
                         .refresh_comparison(session, assets)
+                        .and_then(|()| self.refresh_planner(session, assets))
                         .map_err(camera_bridge::RequestError::Failed),
                     // All successful UI early returns converge here. One tail
                     // per actual central callback, never scheduler.iterations.
