@@ -1396,6 +1396,12 @@ mod tests {
             .unwrap()
             .join("US/language/usa");
         let assets = Assets::load(&index, &archive, installer, &language).unwrap();
+        let entry = index.find("FRONT_END_BLUE_BOARD.TT").unwrap();
+        let frame = TextureSet::parse(
+            &archive[entry.offset as usize..(entry.offset + entry.length) as usize],
+        )
+        .unwrap();
+        assert_eq!(assets.base[0].pixels, frame.textures[0].texels);
         let saved = fs::read(openmt2001::fixtures::path("SAVE_ONE")).unwrap();
         let metadata = openmt2001::save::SaveFile::parse(&saved)
             .unwrap()

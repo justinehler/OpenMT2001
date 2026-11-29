@@ -1166,7 +1166,7 @@ mod bid_facing_tests {
         let uv = mesh.uvs();
         let texture =
             TextureSet::parse(payload(mesh.texture_names[border.texture as usize])).unwrap();
-        let mut expected_border = Surface::new(&texture.textures[0]);
+        let mut expected_border = Surface::from_cached_texture(&texture.textures[0]);
         for &i in &border_ids {
             expected_border
                 .vertices
