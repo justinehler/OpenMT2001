@@ -187,6 +187,7 @@ struct App {
     cursors: Option<crate::cursor::Cursors>,
     cursor_kind: Option<usize>,
     menu_onload: bool,
+    multiplayer_launch: Option<crate::multiplayer_launch::Options>,
     modifiers: ModifiersState,
     assets: Assets,
     presenter: Option<Presenter>,
@@ -780,6 +781,9 @@ impl App {
                                         if self.menu_onload {
                                             intro.open_menu();
                                         }
+                                        if let Some(options) = self.multiplayer_launch.take() {
+                                            intro.launch_multiplayer(options);
+                                        }
                                         if let Err(error) = intro.birth_process_frontend(
                                             self.presenter.as_ref().unwrap().window.id(),
                                         ) {
@@ -1015,8 +1019,12 @@ pub fn run() -> Result<(), Error> {
     let mut preset = None;
     let mut render_overrides = Vec::new();
     let mut spatial_audio = true;
-    let mut args = std::env::args().skip(1);
+    let mut multiplayer_launch = crate::multiplayer_launch::Options::default();
+    let mut args = std::env::args().skip(1).peekable();
     while let Some(arg) = args.next() {
+        if multiplayer_launch.consume(&arg, &mut args, |line| eprintln!("{line}")) {
+            continue;
+        }
         match arg.as_str() {
             "--scene-root" => {
                 scene_root = args
@@ -1111,12 +1119,16 @@ pub fn run() -> Result<(), Error> {
             }
             "--help" => {
                 println!(
-                    "OpenMT2001 native frontend milestone\n--preset <original|enhanced> (override engine.ini preset)\n--render <key=value> (repeatable; applied after preset, in order)\n--no-3d (original NO3D fallback sound presentation)\n--strict-v14 (disable documented blocker fixes; default uses modern compatibility)\n--source-options <native options> (DEBUGSTUFF / TESTMODE source parser)\n--assets <extracted-installer-directory>\n--ffmpeg <decoder-executable> (or OPENMT2001_FFMPEG)\n--exit-after <seconds> (smoke check)\n--window-size <WIDTHxHEIGHT> (initial physical window size; captures under Xvfb should start at their target size instead of resizing the window)\nEscape/Space/Enter skips the publisher movie. Escape closes during loading; Escape/Space/Enter opens the menu during the intro.\n--scene-root <original-max-directory>\n--executable <v1.4-mc.exe>\n--intro-map <intromap.lua>\n--intro-quality <low|medium|high> (default: live process performance, no cap; explicit low=0, medium=1, high=2 cap)\n--skip-splash (intro smoke check)\n--menu (direct menu smoke check)\n--language <patched-language-directory>\n--save-dir <directory-containing-original-saves> (default V2-profile-directory/saves)\n--profile-dir <V2-profile-directory> (default per-user application data)\nNAME: creates/selects V2 player profiles; names take Windows-1252 characters up to the width of the name box, except \" * / : < > ? \\ |. Backspace edits; Return commits.\nMenu: mouse only, like the original. Quit: physical main Return confirms Yes; Backspace selects No. LOAD GAME restores original saves into a live retained city and its saved view; arrows pan, PgUp/PgDn change height, Escape returns. Scroll over scenario information to read more. SINGLE PLAYER launches supported unlocked campaign scenarios, Bonus, and Sandbox with difficulty/character setup; campaign results update V2 progression. Win/Lose/Complete result hubs use the retained city and original end callback; credits text uses original records. Winner/loser music uses original source assets. Water and clouds advance with the live logic clock."
+                    "OpenMT2001 native frontend milestone\n--preset <original|enhanced> (override engine.ini preset)\n--render <key=value> (repeatable; applied after preset, in order)\n--no-3d (original NO3D fallback sound presentation)\n--strict-v14 (disable documented blocker fixes; default uses modern compatibility)\n--source-options <native options> (DEBUGSTUFF / TESTMODE source parser)\n--assets <extracted-installer-directory>\n--ffmpeg <decoder-executable> (or OPENMT2001_FFMPEG)\n--exit-after <seconds> (smoke check)\n--window-size <WIDTHxHEIGHT> (initial physical window size; captures under Xvfb should start at their target size instead of resizing the window)\nEscape/Space/Enter skips the publisher movie. Escape closes during loading; Escape/Space/Enter opens the menu during the intro.\n--scene-root <original-max-directory>\n--executable <v1.4-mc.exe>\n--intro-map <intromap.lua>\n--intro-quality <low|medium|high> (default: live process performance, no cap; explicit low=0, medium=1, high=2 cap)\n--skip-splash (intro smoke check)\n-host [-sessionname <name>] (open New Network Session)\n-join <IP> (probe and open Network Game with Host disabled)\n-port <1..65535> (GUI network port; default 2310)\n--menu (direct menu smoke check)\n--language <patched-language-directory>\n--save-dir <directory-containing-original-saves> (default V2-profile-directory/saves)\n--profile-dir <V2-profile-directory> (default per-user application data)\nNAME: creates/selects V2 player profiles; names take Windows-1252 characters up to the width of the name box, except \" * / : < > ? \\ |. Backspace edits; Return commits.\nMenu: mouse only, like the original. Quit: physical main Return confirms Yes; Backspace selects No. LOAD GAME restores original saves into a live retained city and its saved view; arrows pan, PgUp/PgDn change height, Escape returns. Scroll over scenario information to read more. SINGLE PLAYER launches supported unlocked campaign scenarios, Bonus, and Sandbox with difficulty/character setup; campaign results update V2 progression. Win/Lose/Complete result hubs use the retained city and original end callback; credits text uses original records. Winner/loser music uses original source assets. Water and clouds advance with the live logic clock."
                 );
                 return Ok(());
             }
             _ => return Err(format!("Unknown argument {arg}").into()),
         }
+    }
+    if multiplayer_launch.mode.is_some() {
+        skip_splash = true;
+        menu_onload = true;
     }
     if let Some(quality) = quality.as_deref()
         && !matches!(quality, "low" | "medium" | "high")
@@ -1175,6 +1187,7 @@ pub fn run() -> Result<(), Error> {
         cursors: None,
         cursor_kind: None,
         menu_onload,
+        multiplayer_launch: Some(multiplayer_launch),
         modifiers: ModifiersState::default(),
         assets,
         presenter: None,
