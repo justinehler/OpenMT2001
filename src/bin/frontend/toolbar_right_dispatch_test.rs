@@ -197,7 +197,7 @@ fn prompt_swallowed_right_edges_block_whitelisted_collapsed_info_dispatch() {
             let mut intro = Intro::new(
                 &presenter,
                 assets,
-                crate::render_settings::UiFilter::Original,
+                &crate::render_settings::RenderSettings::original(),
             )
             .unwrap();
             intro.open_menu();
@@ -373,7 +373,7 @@ fn modal_arrow_releases_retire_held_state_and_preserve_admitted_taps() {
             let mut intro = Intro::new(
                 &presenter,
                 assets,
-                crate::render_settings::UiFilter::Original,
+                &crate::render_settings::RenderSettings::original(),
             )
             .unwrap();
             intro.open_menu();
@@ -403,7 +403,10 @@ fn modal_arrow_releases_retire_held_state_and_preserve_admitted_taps() {
                 assert!(!status.tutorial_controls.all_disabled);
                 assert!(!status.tutorial_controls.camera_disabled);
                 assert!(view.prompts.request().is_none());
-                assert!(view.saved_camera, "supplied snapshot uses the existing saved helper");
+                assert!(
+                    view.saved_camera,
+                    "supplied snapshot uses the existing saved helper"
+                );
                 assert_eq!(view.keys, [false; 4]);
                 assert_eq!(view.taps, [false; 4]);
             }
@@ -419,14 +422,24 @@ fn modal_arrow_releases_retire_held_state_and_preserve_admitted_taps() {
                 intro.inspection_update().unwrap();
                 assert!(intro.inspection.as_ref().unwrap().tick > due);
             }
-            for (index, key) in [NamedKey::ArrowRight, NamedKey::ArrowLeft,
-                NamedKey::ArrowDown, NamedKey::ArrowUp].into_iter().enumerate() {
+            for (index, key) in [
+                NamedKey::ArrowRight,
+                NamedKey::ArrowLeft,
+                NamedKey::ArrowDown,
+                NamedKey::ArrowUp,
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 intro.inspection_key(key, true).unwrap();
                 assert!(intro.inspection.as_ref().unwrap().keys[index]);
                 assert!(intro.inspection.as_ref().unwrap().taps[index]);
                 due_callback(&mut intro);
-                assert_eq!(intro.inspection.as_ref().unwrap().taps, [false; 4],
-                    "initial admitted tap must be consumed before modal release");
+                assert_eq!(
+                    intro.inspection.as_ref().unwrap().taps,
+                    [false; 4],
+                    "initial admitted tap must be consumed before modal release"
+                );
 
                 // This is the actual unconditional Stats-request key gate,
                 // controlled explicitly; no naturally opened Stats claim.
@@ -444,8 +457,11 @@ fn modal_arrow_releases_retire_held_state_and_preserve_admitted_taps() {
                 let center = view.controls.center;
                 due_callback(&mut intro);
                 due_callback(&mut intro);
-                assert_eq!(intro.inspection.as_ref().unwrap().controls.center, center,
-                    "released held input must not apply new control translation");
+                assert_eq!(
+                    intro.inspection.as_ref().unwrap().controls.center,
+                    center,
+                    "released held input must not apply new control translation"
+                );
                 intro.inspection.as_mut().unwrap().stats_requested = false;
                 due_callback(&mut intro);
                 assert_eq!(intro.inspection.as_ref().unwrap().controls.center, center);
@@ -462,11 +478,17 @@ fn modal_arrow_releases_retire_held_state_and_preserve_admitted_taps() {
                 due_callback(&mut intro);
                 let view = intro.inspection.as_ref().unwrap();
                 assert_eq!(view.taps, [false; 4]);
-                assert_ne!(view.controls.center, center, "actual callback must consume the tap");
+                assert_ne!(
+                    view.controls.center, center,
+                    "actual callback must consume the tap"
+                );
                 let after = view.controls.center;
                 due_callback(&mut intro);
-                assert_eq!(intro.inspection.as_ref().unwrap().controls.center, after,
-                    "consumed tap must not translate again");
+                assert_eq!(
+                    intro.inspection.as_ref().unwrap().controls.center,
+                    after,
+                    "consumed tap must not translate again"
+                );
             }
             intro.inspection_key(NamedKey::ArrowRight, true).unwrap();
             assert!(intro.inspection.as_ref().unwrap().keys[0]);
@@ -478,19 +500,31 @@ fn modal_arrow_releases_retire_held_state_and_preserve_admitted_taps() {
             // shortcuts must share the existing compass/parent-block controls.
             use winit::keyboard::{KeyCode, PhysicalKey};
             fn sample(intro: &mut Intro, code: KeyCode, down: bool, repeat: bool) {
-                intro.camera_physical_sample(process_frontend::PhysicalSample::Key {
-                    key: PhysicalKey::Code(code), down, repeat,
-                }).unwrap();
+                intro
+                    .camera_physical_sample(process_frontend::PhysicalSample::Key {
+                        key: PhysicalKey::Code(code),
+                        down,
+                        repeat,
+                    })
+                    .unwrap();
             }
             for code in [KeyCode::Tab, KeyCode::Home] {
                 let view = intro.inspection.as_mut().unwrap();
-                view.live_status.as_mut().unwrap().tutorial_controls.camera_disabled = true;
+                view.live_status
+                    .as_mut()
+                    .unwrap()
+                    .tutorial_controls
+                    .camera_disabled = true;
                 let before = camera_producer::Controls::read(view);
                 sample(&mut intro, code, true, false);
                 let view = intro.inspection.as_mut().unwrap();
                 assert_eq!(view.camera.eye, before.camera.eye);
                 assert!(!view.strategic);
-                view.live_status.as_mut().unwrap().tutorial_controls.camera_disabled = false;
+                view.live_status
+                    .as_mut()
+                    .unwrap()
+                    .tutorial_controls
+                    .camera_disabled = false;
                 sample(&mut intro, code, true, true);
                 assert!(!intro.inspection.as_ref().unwrap().strategic);
                 sample(&mut intro, code, false, false);
@@ -510,9 +544,21 @@ fn modal_arrow_releases_retire_held_state_and_preserve_admitted_taps() {
             assert_eq!(view.controls.height, before.controls.height);
             assert_eq!(view.controls.radius, before.controls.radius);
             assert_eq!(view.selected, before.selected);
-            let hit = intro.inspection.as_ref().unwrap().scene.inspection_buildings
-                .iter().enumerate().find_map(|(index, building)|
-                    inspection_hit(&intro.assets.selection.blocks, building.category, Some(index)))
+            let hit = intro
+                .inspection
+                .as_ref()
+                .unwrap()
+                .scene
+                .inspection_buildings
+                .iter()
+                .enumerate()
+                .find_map(|(index, building)| {
+                    inspection_hit(
+                        &intro.assets.selection.blocks,
+                        building.category,
+                        Some(index),
+                    )
+                })
                 .expect("supplied snapshot has a building with a parent block");
             intro.inspection.as_mut().unwrap().selected = Some(hit);
             intro.inspection.as_mut().unwrap().stats_requested = true;
@@ -525,8 +571,17 @@ fn modal_arrow_releases_retire_held_state_and_preserve_admitted_taps() {
             sample(&mut intro, KeyCode::Home, true, false);
             sample(&mut intro, KeyCode::Home, false, false);
             let view = intro.inspection.as_ref().unwrap();
-            assert_eq!(view.selected, Some(crate::selection::Hit { category: hit.category, building: None }));
-            assert_eq!(view.controls.center, intro.assets.selection.center(hit.category));
+            assert_eq!(
+                view.selected,
+                Some(crate::selection::Hit {
+                    category: hit.category,
+                    building: None
+                })
+            );
+            assert_eq!(
+                view.controls.center,
+                intro.assets.selection.center(hit.category)
+            );
             assert_eq!(view.controls.radius, 80.);
             assert_eq!(view.controls.height, 120.);
             assert!(!view.building_camera);
@@ -554,7 +609,10 @@ fn escape_and_options_button_open_options_over_a_prompt_and_continue_returns_to_
         .stack_size(32 * 1024 * 1024)
         .spawn(|| {
             let root = openmt2001::fixtures::scratch("TOOLBAR_RIGHT_TEST_ROOT");
-            assert!(root.is_dir(), "supply an existing owned disk scratch parent");
+            assert!(
+                root.is_dir(),
+                "supply an existing owned disk scratch parent"
+            );
             let scratch = root.join(format!(
                 "options-over-prompt-{}-{}",
                 std::process::id(),
@@ -572,7 +630,11 @@ fn escape_and_options_button_open_options_over_a_prompt_and_continue_returns_to_
             }
             let cleanup = Cleanup(scratch.clone());
             let save = scratch.join("fixture.sav");
-            fs::write(&save, fs::read(openmt2001::fixtures::path("SAVE_ONE")).unwrap()).unwrap();
+            fs::write(
+                &save,
+                fs::read(openmt2001::fixtures::path("SAVE_ONE")).unwrap(),
+            )
+            .unwrap();
             let exe = openmt2001::fixtures::path("EXE");
             let params = openmt2001::fixtures::path("PARAMETERS");
             let directory = openmt2001::fixtures::path("ARCHIVE_DIR");
@@ -599,7 +661,12 @@ fn escape_and_options_button_open_options_over_a_prompt_and_continue_returns_to_
                 executable: exe.clone(),
                 map: openmt2001::fixtures::path("MAP"),
                 quality: Some("low".into()),
-                language: exe.parent().unwrap().parent().unwrap().join("US/language/usa"),
+                language: exe
+                    .parent()
+                    .unwrap()
+                    .parent()
+                    .unwrap()
+                    .join("US/language/usa"),
                 profile_root: scratch.join("profiles"),
                 save_root: scratch.join("saves"),
             })
@@ -607,7 +674,7 @@ fn escape_and_options_button_open_options_over_a_prompt_and_continue_returns_to_
             let mut intro = Intro::new(
                 &presenter,
                 assets,
-                crate::render_settings::UiFilter::Original,
+                &crate::render_settings::RenderSettings::original(),
             )
             .unwrap();
             intro.open_menu();
@@ -623,14 +690,18 @@ fn escape_and_options_button_open_options_over_a_prompt_and_continue_returns_to_
                 let mut timers = openmt2001::timers::startup_tasks([0; 20]);
                 while let Ok(request) = rx.recv() {
                     if let FreshRequest::Options { open, reply } = request {
-                        reply.send(host.options(&mut pause, &mut timers, open)).unwrap();
+                        reply
+                            .send(host.options(&mut pause, &mut timers, open))
+                            .unwrap();
                         pause_tx.send((pause.clone(), host.running)).unwrap();
                     }
                 }
             });
             let unpaused = (openmt2001::pause::State::default(), true);
             let pause_after = |pauses: &mpsc::Receiver<(openmt2001::pause::State, bool)>| {
-                pauses.recv_timeout(std::time::Duration::from_secs(5)).unwrap()
+                pauses
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap()
             };
             {
                 let view = intro.inspection.as_mut().unwrap();
@@ -641,10 +712,18 @@ fn escape_and_options_button_open_options_over_a_prompt_and_continue_returns_to_
                 assert!(view.prompts.blocks_controls());
                 assert!(!view.options_visible());
             }
-            let prompt = intro.inspection.as_ref().unwrap().prompts.request().unwrap();
+            let prompt = intro
+                .inspection
+                .as_ref()
+                .unwrap()
+                .prompts
+                .request()
+                .unwrap();
             let escape = |intro: &mut Intro, pressed: bool| {
                 let admitted = intro.admit_city_key(NamedKey::Escape, pressed, false, false);
-                intro.inspection_keyboard(NamedKey::Escape, pressed, admitted).unwrap();
+                intro
+                    .inspection_keyboard(NamedKey::Escape, pressed, admitted)
+                    .unwrap();
             };
             use process_frontend::PhysicalSample;
             use winit::keyboard::{KeyCode, NamedKey, PhysicalKey};
@@ -662,7 +741,10 @@ fn escape_and_options_button_open_options_over_a_prompt_and_continue_returns_to_
             // Escape over the prompt opens Options and holds reason 0 once.
             escape(&mut intro, true);
             let view = intro.inspection.as_ref().unwrap();
-            assert!(view.options_visible(), "Escape opens Options over the prompt");
+            assert!(
+                view.options_visible(),
+                "Escape opens Options over the prompt"
+            );
             assert_eq!(view.prompts.request(), Some(prompt.clone()));
             let (held, running) = pause_after(&pauses);
             assert_eq!(&held.bytes[..4], &[1, 0, 0, 0]);
@@ -698,7 +780,15 @@ fn escape_and_options_button_open_options_over_a_prompt_and_continue_returns_to_
             // The clock's Options button also opens Options over the prompt,
             // with the tutorial's controls disabled.
             assert!(
-                intro.inspection.as_ref().unwrap().live_status.as_ref().unwrap().time_display.visible,
+                intro
+                    .inspection
+                    .as_ref()
+                    .unwrap()
+                    .live_status
+                    .as_ref()
+                    .unwrap()
+                    .time_display
+                    .visible,
                 "fixture shows the clock"
             );
             let options_point = internal_pointer([880., 26.], [960, 720])

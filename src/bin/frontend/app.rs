@@ -751,6 +751,9 @@ impl App {
             WindowEvent::Resized(size) => {
                 if let Some(p) = &mut self.presenter {
                     p.resize(size.width, size.height);
+                    if let Some(intro) = &mut self.intro {
+                        intro.resize(p, [size.width, size.height]);
+                    }
                 }
             }
             WindowEvent::RedrawRequested => {
@@ -767,7 +770,7 @@ impl App {
                                 let result = crate::intro::Intro::new(
                                     self.presenter.as_ref().unwrap(),
                                     assets,
-                                    self.render_settings.ui_filter,
+                                    &self.render_settings,
                                 );
                                 match result {
                                     Ok(mut intro) => {
@@ -1277,6 +1280,34 @@ pub(crate) fn apply_desktop_sample(
 #[cfg(test)]
 mod pointer_tests {
     use super::menu_pointer;
+
+    #[test]
+    fn pointer_mapping_stays_logical_at_every_render_scale() {
+        use crate::{frame_target::physical_size, render_settings::RenderScale};
+        for scale in [
+            RenderScale::Fixed,
+            RenderScale::Factor(0.5),
+            RenderScale::Factor(1.),
+            RenderScale::Factor(2.),
+            RenderScale::Native,
+        ] {
+            let window = [1920, 1080];
+            let target = physical_size(scale, window, 8192);
+            assert!(target.into_iter().all(|v| v > 0));
+            // Input consumes window coordinates, never the attachment dimensions.
+            assert_eq!(menu_pointer([960., 540.], window), Some([320., 240.]));
+            assert_eq!(
+                crate::intro::internal_pointer([960., 540.], window),
+                Some([640, 480])
+            );
+            assert_eq!(menu_pointer([600., 270.], window), Some([160., 120.]));
+            assert_eq!(
+                crate::intro::internal_pointer([600., 270.], window),
+                Some([320, 240])
+            );
+            assert_eq!(crate::intro::internal_pointer([0., 540.], window), None);
+        }
+    }
 
     #[test]
     fn menu_pointer_is_unchanged_at_four_by_three() {

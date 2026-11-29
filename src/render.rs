@@ -219,6 +219,7 @@ pub struct Renderer {
     static_pipeline: wgpu::RenderPipeline,
     sky_pipeline: wgpu::RenderPipeline,
     star_pipeline: wgpu::RenderPipeline,
+    scaled_stars: bool,
     result_particle_pipeline: wgpu::RenderPipeline,
     result_firework_pipeline: wgpu::RenderPipeline,
     halo_pipeline: wgpu::RenderPipeline,
@@ -292,11 +293,29 @@ impl Renderer {
 
     /// Use the host surface's device rather than creating another graphics context.
     pub fn from_device(device: wgpu::Device, queue: wgpu::Queue, adapter_name: String) -> Self {
+        Self::from_device_with_scaled_stars(device, queue, adapter_name, None)
+    }
+
+    /// Expand stars to one logical pixel when rendering at a different resolution.
+    /// None retains the original point pipeline, vertex uploads and draw calls.
+    pub fn from_device_with_scaled_stars(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        adapter_name: String,
+        logical_size: Option<[u32; 2]>,
+    ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("diagnostic surfaces"),
             source: wgpu::ShaderSource::Wgsl(include_str!("surface.wgsl").into()),
         });
         let make_pipeline = |mode: SurfaceMode| {
+            let scaled_stars = mode == SurfaceMode::Stars && logical_size.is_some();
+            let star_constants = logical_size.map(|[width, height]| {
+                [
+                    ("star_half_width", 1. / f64::from(width.max(1))),
+                    ("star_half_height", 1. / f64::from(height.max(1))),
+                ]
+            });
             let water = matches!(
                 mode,
                 SurfaceMode::WaterBase
@@ -380,11 +399,26 @@ impl Renderer {
                 layout: None,
                 vertex: wgpu::VertexState {
                     module: &shader,
-                    entry_point: Some("vertex_main"),
-                    compilation_options: Default::default(),
+                    entry_point: Some(if scaled_stars {
+                        "star_vertex"
+                    } else {
+                        "vertex_main"
+                    }),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: if scaled_stars {
+                            star_constants.as_ref().map_or(&[], |v| v.as_slice())
+                        } else {
+                            &[]
+                        },
+                        ..Default::default()
+                    },
                     buffers: &[Some(wgpu::VertexBufferLayout {
                         array_stride: 56,
-                        step_mode: wgpu::VertexStepMode::Vertex,
+                        step_mode: if scaled_stars {
+                            wgpu::VertexStepMode::Instance
+                        } else {
+                            wgpu::VertexStepMode::Vertex
+                        },
                         attributes: &wgpu::vertex_attr_array![
                             0 => Float32x3,
                             1 => Float32x3,
@@ -396,7 +430,7 @@ impl Renderer {
                     })],
                 },
                 primitive: wgpu::PrimitiveState {
-                    topology: if mode == SurfaceMode::Stars {
+                    topology: if mode == SurfaceMode::Stars && !scaled_stars {
                         wgpu::PrimitiveTopology::PointList
                     } else {
                         wgpu::PrimitiveTopology::TriangleList
@@ -550,6 +584,7 @@ impl Renderer {
             ui_depth_pipeline,
             sky_pipeline,
             star_pipeline,
+            scaled_stars: logical_size.is_some(),
             result_particle_pipeline,
             result_firework_pipeline,
             halo_pipeline,
@@ -1467,7 +1502,11 @@ impl Renderer {
                 );
                 pass.set_bind_group(0, &draw.bind_group, &[]);
                 pass.set_vertex_buffer(0, draw.vertices.slice(..));
-                pass.draw(0..draw.count, 0..1);
+                if draw.mode == SurfaceMode::Stars && self.scaled_stars {
+                    pass.draw(0..6, 0..draw.count);
+                } else {
+                    pass.draw(0..draw.count, 0..1);
+                }
             }
         }
         let commands = encoder.finish();
