@@ -42,6 +42,15 @@ impl Resources {
         index: &openmt2001::archive::ArchiveIndex,
         archive: &[u8],
     ) -> Result<Self, String> {
+        Self::from_models(&session.vehicle_models, image, index, archive)
+    }
+
+    fn from_models(
+        vehicle_models: &openmt2001::traffic::road::models::Models<'_>,
+        image: &openmt2001::pe::PeImage<'_>,
+        index: &openmt2001::archive::ArchiveIndex,
+        archive: &[u8],
+    ) -> Result<Self, String> {
         use openmt2001::{render::SurfaceMode, scene_assets};
         let textures = scene_assets::vehicle_textures(image, index, archive, 1280)?;
         let (pages, regions) = scene_assets::scenery_pages(&textures)?;
@@ -63,7 +72,7 @@ impl Resources {
         let mut models = Vec::with_capacity(87 * 2);
         for slot in 0..87 {
             for lod in [false, true] {
-                let Some(source) = session.vehicle_models.source(slot, lod) else {
+                let Some(source) = vehicle_models.source(slot, lod) else {
                     models.push(None);
                     continue;
                 };
@@ -177,6 +186,21 @@ impl Layer {
             .daylight_time()
             .ok_or("moving layer needs original scene daylight")?;
         let light = self.suncolors.sample(time.0, time.1)?;
+        let draws = scene
+            .draws
+            .get_mut(self.range.clone())
+            .ok_or("road layer is not attached")?;
+        self.fill(draws, sample, detail, &light)?;
+        Ok(self.range.clone())
+    }
+
+    fn fill(
+        &self,
+        draws: &mut [OwnedDraw],
+        sample: openmt2001::flyby::CameraSample,
+        detail: u32,
+        light: &openmt2001::lighting::SceneLight,
+    ) -> Result<(), String> {
         let palette = openmt2001::lighting::Palette::new(
             light.diffuse,
             light.ambient,
@@ -184,10 +208,6 @@ impl Layer {
             0,
             light.scale,
         );
-        let draws = scene
-            .draws
-            .get_mut(self.range.clone())
-            .ok_or("road layer is not attached")?;
         for draw in draws.iter_mut() {
             draw.vertices.clear();
             draw.specular.as_mut().unwrap().clear();
@@ -196,7 +216,7 @@ impl Layer {
         let view = camera::scene_view_with_up(sample.eye, sample.target, sample.up);
         let [near, _] = camera::city_clip(sample.eye[1])?;
         if near >= policy.far_distance {
-            return Ok(self.range.clone());
+            return Ok(());
         }
         let projection = QueryProjection::new(
             crate::frame_target::LOGICAL_SIZE[0] as f32,
@@ -239,27 +259,348 @@ impl Layer {
                 .ok_or("visible road model LOD absent")?;
             let matrix = crate::people_scene::object_matrix(auxiliary)?;
             let transform = crate::people_scene::transform(auxiliary)?;
-            let light = crate::people_scene::sunlight(matrix, light.direction);
+            let sun = crate::people_scene::sunlight(matrix, light.direction);
+            // 004b3a37 enables specular before 0044d4b0 submits road vehicles.
+            // 004f2390 uses the descriptor position (+4), in world coordinates,
+            // then transforms both eye direction and sunlight into object space.
+            let position = std::array::from_fn(|axis| {
+                let at = 4 + axis * 4;
+                f32::from_le_bytes(std::array::from_fn(|byte| auxiliary[at + byte]))
+            });
+            let eye = openmt2001::lighting::eye_direction(sample.eye, position)?;
+            let half = openmt2001::lighting::specular_half_vector(
+                sun,
+                crate::people_scene::sunlight(matrix, eye),
+            );
             for part in &model.parts {
                 let draw = &mut draws[part.page];
                 for (vertex, &normal) in part.vertices.iter().zip(&part.normals) {
                     let mut vertex = *vertex;
                     let position = transform.position([vertex[0], vertex[1], vertex[2]]);
                     vertex[..3].copy_from_slice(&position);
-                    let shades = palette.shade_static(normal, light)?;
+                    let shades = palette.shade_specular(normal, sun, half)?;
                     vertex[3..6].copy_from_slice(&color(shades[0]));
                     draw.vertices.push(vertex);
                     draw.specular.as_mut().unwrap().push(color(shades[1]));
                 }
             }
         }
-        Ok(self.range.clone())
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn synthetic_suncols() -> Vec<u8> {
+        let mut tga = vec![0; 18 + 384 * 177 * 4];
+        tga[2] = 2;
+        tga[12..14].copy_from_slice(&384_u16.to_le_bytes());
+        tga[14..16].copy_from_slice(&177_u16.to_le_bytes());
+        tga[16..18].copy_from_slice(&[32, 8]);
+        let markers = 18 + (177 - 97) * 384 * 4;
+        tga[markers] = 64;
+        tga[markers + 4] = 192;
+        tga
+    }
+
+    #[test]
+    fn road_submission_uses_object_position_and_rotated_eye_and_sun() {
+        use openmt2001::{lighting, render::SurfaceMode};
+        let mut auxiliary = [0; 284];
+        auxiliary[..4].copy_from_slice(&0x689080_u32.to_le_bytes());
+        auxiliary[0xb8] = 1;
+        for (at, value) in [
+            (4, 10_f32),
+            (8, 2.),
+            (12, 30.),
+            (0x14, 90.),
+            (0x1c, 1.),
+            (0x20, 1.),
+            (0x24, 1.),
+        ] {
+            auxiliary[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        let mut definition = [0; 116];
+        for corner in 0..8 {
+            for axis in 0..3 {
+                let value = if corner & (1 << axis) == 0 {
+                    -32_f32
+                } else {
+                    32.
+                };
+                let at = corner * 12 + axis * 4;
+                definition[at..at + 4].copy_from_slice(&value.to_le_bytes());
+            }
+        }
+        definition[112..].copy_from_slice(&55_f32.to_le_bytes());
+        let mut records: Box<[[u8; 208]; 200]> =
+            vec![[0; 208]; 200].into_boxed_slice().try_into().unwrap();
+        records[0][0x14] = 1;
+        let mut layer = Layer {
+            records,
+            auxiliaries: vec![auxiliary],
+            definitions: vec![Some(definition)],
+            models: Arc::new(vec![Some(Model {
+                parts: vec![crate::object_scene::Part {
+                    page: 0,
+                    vertices: vec![[1., 20., 3., 0., 0., 0., 0.25, 0.75]; 3],
+                    normals: vec![[0., 0., 1.]; 3],
+                }],
+            })]),
+            suncolors: lighting::SunColors::parse(&synthetic_suncols()).unwrap(),
+            surfaces: vec![],
+            range: 0..1,
+            signal_lanes: vec![],
+        };
+        let light = lighting::SceneLight {
+            direction: [1., 0., 0.],
+            diffuse: 0x808080,
+            ambient: 0x202020,
+            scale: 1.,
+            night_threshold: 0,
+            fog: lighting::SceneFog {
+                color: 0,
+                start_fraction: 0.,
+                range_fraction: 1.,
+            },
+        };
+        let mut draws = vec![OwnedDraw::texture_page(
+            SurfaceMode::StaticOpaque,
+            1,
+            1,
+            vec![255; 4].into(),
+        )];
+        let sample = openmt2001::flyby::CameraSample {
+            eye: [110., 2., 30.],
+            target: [10., 2., 30.],
+            up: [0., 1., 0.],
+            vertical_fov: 45.,
+        };
+        layer.fill(&mut draws, sample, 50, &light).unwrap();
+        assert_eq!(draws[0].vertices.len(), 3);
+        assert_eq!(draws[0].vertices[0][3..6], [159. / 255.; 3]);
+        assert_eq!(draws[0].vertices[0][6..], [0.25, 0.75]);
+        assert_eq!(
+            draws[0].specular.as_ref().unwrap(),
+            &vec![[128. / 255.; 3]; 3]
+        );
+        // Move this object across the same eye: its eye direction now opposes
+        // the sun. This also catches using the world origin or the vertex
+        // position instead of the descriptor's per-object position.
+        layer.auxiliaries[0][4..8].copy_from_slice(&210_f32.to_le_bytes());
+        let away = openmt2001::flyby::CameraSample {
+            target: [210., 2., 30.],
+            ..sample
+        };
+        layer.fill(&mut draws, away, 50, &light).unwrap();
+        assert_eq!(draws[0].vertices.len(), 3);
+        assert_eq!(draws[0].vertices[0][3..6], [159. / 255.; 3]);
+        assert_eq!(draws[0].specular.as_ref().unwrap(), &vec![[0.; 3]; 3]);
+    }
+
+    #[test]
+    #[cfg(feature = "capture")]
+    #[ignore = "requires original city assets and GPU capture path"]
+    fn captures_road_vehicles_at_midday() {
+        use openmt2001::{
+            render_scene::{self, OriginalAssets, Request, Source},
+            traffic::road::{construction, models, routes, runtime},
+        };
+        let read = |key| std::fs::read(openmt2001::fixtures::path(key)).unwrap();
+        let exe = read("EXE");
+        let directory = read("ARCHIVE_DIR");
+        let archive = read("ARCHIVE_BIN");
+        let image = openmt2001::pe::PeImage::parse(&exe).unwrap();
+        let index =
+            openmt2001::archive::ArchiveIndex::parse(&directory, archive.len() as u64).unwrap();
+        let board = openmt2001::board::Board::from_v14(&image).unwrap();
+        let (roads, segment_count) = board.traffic_roads().unwrap();
+        let mut categories = [[0; 380]; 52];
+        for (i, row) in categories.iter_mut().enumerate() {
+            row[4] = board.category_enabled()[i];
+            for (axis, value) in board.category_geometry().centers[i].into_iter().enumerate() {
+                let at = 0xe0 + axis * 4;
+                row[at..at + 4].copy_from_slice(&value.to_le_bytes());
+            }
+        }
+        let mut network = construction::RoadNetwork::build(
+            &roads,
+            segment_count,
+            &mut categories,
+            52,
+            &construction::ConstructionSettings::from_v14(&image).unwrap(),
+        )
+        .unwrap();
+        let table = read("ROAD_ROUTE_TABLE");
+        let routes = routes::RoadRoutes::from_bytes(&table, segment_count as u32).unwrap();
+        let mut models = models::Models::from_original(&image, &index, &archive).unwrap();
+        let resources = Resources::from_models(&models, &image, &index, &archive).unwrap();
+        let mut traffic = runtime::RoadTraffic::fresh(
+            &image,
+            network.entry_count,
+            [1, 2, 3],
+            &mut [0; 284],
+            0x700000,
+            &mut models,
+        )
+        .unwrap();
+        for _ in 0..500 {
+            traffic
+                .advance(
+                    &mut network,
+                    &routes,
+                    runtime::Tick {
+                        hour: 12,
+                        era: 3,
+                        frequencies: &[[10; 6], [0; 6], [6; 6]],
+                        camera: [0.; 3],
+                    },
+                    &mut models,
+                )
+                .unwrap();
+        }
+        traffic.project(&mut network, 0.).unwrap();
+        let suncols = read("SUNCOLS");
+        let mut layer = Layer {
+            records: traffic.records,
+            auxiliaries: traffic.auxiliaries.slots()[..traffic.auxiliaries.used()].to_vec(),
+            definitions: (0..87)
+                .map(|slot| models.definition(slot).copied())
+                .collect(),
+            models: Arc::clone(&resources.models),
+            suncolors: openmt2001::lighting::SunColors::parse(&suncols).unwrap(),
+            surfaces: resources.surfaces,
+            range: 0..0,
+            signal_lanes: network.lanes,
+        };
+        let focus = layer.first_active_position().unwrap();
+        let sample = openmt2001::flyby::CameraSample {
+            eye: [focus[0] + 6., focus[1] + 12., focus[2] - 8.],
+            target: focus,
+            up: [0., 1., 0.],
+            vertical_fov: 45.,
+        };
+        let build_file = read("BUILD_FILE");
+        let map = read("MAP");
+        let mut scene = render_scene::assemble(Request {
+            build_file: &build_file,
+            source: Source::Map(std::str::from_utf8(&map).unwrap()),
+            original: Some(OriginalAssets {
+                executable: &exe,
+                directory: &directory,
+                archive: &archive,
+            }),
+            suncols: Some(&suncols),
+            phase: Some(12),
+            camera: Some(sample),
+            width: 1280,
+            height: 960,
+            animated: true,
+        })
+        .unwrap();
+        layer.attach(&mut scene);
+        let range = layer.reframe(&mut scene, sample, 50).unwrap();
+        assert!(
+            scene.draws[range.clone()]
+                .iter()
+                .any(|draw| !draw.vertices.is_empty())
+        );
+        assert!(scene.draws[range.clone()].iter().any(|draw| {
+            draw.specular
+                .as_ref()
+                .unwrap()
+                .iter()
+                .any(|color| color.iter().any(|&c| c > 0.))
+        }));
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        if cfg!(windows) {
+            descriptor.backends = wgpu::Backends::DX12;
+        }
+        let renderer = pollster::block_on(openmt2001::render::Renderer::new(descriptor)).unwrap();
+        let out = openmt2001::fixtures::scratch("road-specular");
+        crate::capture_test::capture(
+            &renderer,
+            None,
+            &scene,
+            out.join("midday-specular.png").to_str().unwrap(),
+        );
+        // Rebuild only the comparison's secondary words with the former plain
+        // diffuse path. Keep the same geometry, time, camera and palette.
+        let light = layer.suncolors.sample(12, 0).unwrap();
+        let palette = openmt2001::lighting::Palette::new(
+            light.diffuse,
+            light.ambient,
+            light.diffuse,
+            0,
+            light.scale,
+        );
+        let distances = Policy::from_detail(50).unwrap().distances;
+        let view = camera::scene_view_with_up(sample.eye, sample.target, sample.up);
+        let near = camera::city_clip(sample.eye[1]).unwrap()[0];
+        let projection = QueryProjection::new(
+            1280.,
+            960.,
+            sample.vertical_fov,
+            near,
+            distances.far_distance,
+        )
+        .unwrap();
+        let mut secondary = vec![Vec::new(); range.len()];
+        for auxiliary in &layer.auxiliaries {
+            let vehicle = u32::from_le_bytes(auxiliary[0x38..0x3c].try_into().unwrap()) as usize;
+            let y = f32::from_le_bytes(auxiliary[8..12].try_into().unwrap());
+            if layer.records[vehicle][0x14] == 0 || !visible_height(y) {
+                continue;
+            }
+            let handle = u32::from_le_bytes(auxiliary[..4].try_into().unwrap());
+            let slot = ((handle - 0x689080) / 16) as usize;
+            let Some(lod) = distances
+                .initial_pose(
+                    auxiliary,
+                    layer.definitions[slot].as_ref().unwrap(),
+                    view,
+                    &projection,
+                )
+                .unwrap()
+            else {
+                continue;
+            };
+            let sun = crate::people_scene::sunlight(
+                crate::people_scene::object_matrix(auxiliary).unwrap(),
+                light.direction,
+            );
+            for part in &layer.models[slot * 2 + lod].as_ref().unwrap().parts {
+                for &normal in &part.normals {
+                    let color = palette.shade_static(normal, sun).unwrap()[1];
+                    secondary[part.page]
+                        .push([16, 8, 0].map(|shift| ((color >> shift) & 255) as f32 / 255.));
+                }
+            }
+        }
+        let mut highlighted = 0;
+        for (draw, colors) in scene.draws[range].iter_mut().zip(secondary) {
+            assert_eq!(draw.vertices.len(), colors.len());
+            highlighted += draw
+                .specular
+                .as_ref()
+                .unwrap()
+                .iter()
+                .zip(&colors)
+                .filter(|(actual, plain)| actual != plain)
+                .count();
+            draw.specular = Some(colors);
+        }
+        assert!(highlighted > 0, "no car vertices gained a midday highlight");
+        eprintln!("midday road capture: focus {focus:?}, {highlighted} highlighted vertices");
+        crate::capture_test::capture(
+            &renderer,
+            None,
+            &scene,
+            out.join("midday-plain.png").to_str().unwrap(),
+        );
+    }
 
     #[test]
     fn road_vehicle_drawing_distances() {
