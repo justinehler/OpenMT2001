@@ -19,7 +19,7 @@ pub(super) fn present(
 
 /// Normal public gameplay publishes its ordered effects with Status; it does
 /// not install the separate private camera-review endpoint.
-pub(crate) fn legacy(
+pub(in crate::intro) fn legacy(
     view: &mut Inspection,
     assets: &mut Assets,
     step: EndPresentation,
