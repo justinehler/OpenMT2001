@@ -30,10 +30,32 @@ fn bound_height(
 /// Original445350 uses live BusinessInfo+34 and adds image5251b8 (0.999)
 /// before FTOL. This differs from the later stock-capacity calculation.
 pub fn capacity(record: &[u8; RECORD_SIZE], rate: f32) -> i32 {
+    capacity_with_precision(record, rate, crate::x87::Precision::Pc64)
+}
+
+/// Startup map construction can run before the first PC64 reset. Keep that
+/// caller context explicit, while ordinary simulation and planner queries use
+/// `capacity` after the reset.
+pub fn capacity_with_precision(
+    record: &[u8; RECORD_SIZE],
+    rate: f32,
+    precision: crate::x87::Precision,
+) -> i32 {
+    use crate::x87::Sum;
     let volume = (i32::from(record[7]) - i32::from(record[5]) + 1)
         .wrapping_mul(i32::from(record[6]) - i32::from(record[4]) + 1)
         .wrapping_mul(i32::from(record[8]));
-    crate::economy::ftol_low_word(f64::from(volume) * f64::from(rate) + 0.999)
+    let Ok(rate) = Sum::from_f32(rate) else {
+        return 0; // Native invalid FTOL returns integer-indefinite's low word.
+    };
+    // 44537f..44539c: FILD volume, FMUL density, FADD binary64 bias,
+    // then FTOL directly from ST0. There is no intermediate float store.
+    precision
+        .add(
+            precision.mul(Sum::from_i32(volume), rate),
+            Sum::from_f64(0.999).expect("finite capacity bias"),
+        )
+        .ftol_low_word()
 }
 
 /// Original4456b0 resets both the temporary record and all600 indexed slots.
