@@ -1433,7 +1433,7 @@ mod tests {
                     id: format!("{i}.sav"),
                     name: String::new(),
                     modified: None,
-                    metadata: Ok([300005, 1995, 1000f32.to_bits()]),
+                    metadata: Ok([300005, 1995, 1000f32.to_bits(), 0]),
                 })
                 .collect();
             view.selected = (count > 0).then_some(0);
