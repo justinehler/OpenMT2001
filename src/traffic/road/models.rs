@@ -196,6 +196,28 @@ mod tests {
     use super::*;
     #[test]
     #[ignore = "requires original vehicle assets"]
+    fn shipped_road_meshes_skip_origin_depth_gate() {
+        let read = |key| std::fs::read(crate::fixtures::path(key)).unwrap();
+        let exe = read("EXE");
+        let archive = read("ARCHIVE_BIN");
+        let index = ArchiveIndex::parse(&read("ARCHIVE_DIR"), archive.len() as u64).unwrap();
+        let image = PeImage::parse(&exe).unwrap();
+        let models = Models::from_original(&image, &index, &archive).unwrap();
+        let mut count = 0;
+        for slot in 0..87 {
+            for lod in [false, true] {
+                if let Some(mesh) = models.source(slot, lod) {
+                    assert_eq!(mesh.flags, 0x1001, "slot {slot}, lod {lod}");
+                    assert_eq!(mesh.flags & 8, 0);
+                    count += 1;
+                }
+            }
+        }
+        assert_eq!(count, 126);
+    }
+
+    #[test]
+    #[ignore = "requires original vehicle assets"]
     fn loads_road_admission_models() {
         let read = |key| std::fs::read(crate::fixtures::path(key)).unwrap();
         let exe = read("OPENMT2001_EXE");
