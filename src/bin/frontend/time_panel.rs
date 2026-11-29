@@ -838,6 +838,10 @@ pub struct View {
     normal: bool,
 }
 impl View {
+    /// Latest authoritative interface sample, including lightweight replies.
+    pub(crate) fn interface_ticks(&self) -> Option<u64> {
+        self.clock.latest.map(|sample| sample.interface_ticks)
+    }
     fn speed_disabled(&self) -> bool {
         self.network_enabled || self.graph_speed_disabled
     }
@@ -846,6 +850,10 @@ impl View {
             self.network_enabled = network_enabled;
             self.key = None;
         }
+    }
+    /// Native 822d40 animation phase, including lightweight clock replies.
+    pub fn animation_tick(&self) -> Option<u32> {
+        self.clock.latest.map(|sample| sample.ticks)
     }
     pub(crate) fn displayed_speed(&self) -> Option<u32> {
         self.clock.latest.map(|sample| sample.speed)

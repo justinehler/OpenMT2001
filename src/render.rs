@@ -247,6 +247,7 @@ pub struct Renderer {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub adapter_name: String,
+    sample_count: u32,
     pipeline: wgpu::RenderPipeline,
     overlay_pipeline: wgpu::RenderPipeline,
     ui_depth_pipeline: wgpu::RenderPipeline,
@@ -336,16 +337,19 @@ impl Renderer {
 
     /// Use the host surface's device rather than creating another graphics context.
     pub fn from_device(device: wgpu::Device, queue: wgpu::Queue, adapter_name: String) -> Self {
-        Self::from_device_with_scaled_stars(device, queue, adapter_name, None)
+        Self::from_device_with_scaled_stars(device, queue, adapter_name, None, 1)
     }
 
     /// Expand stars to one logical pixel when rendering at a different resolution.
     /// None retains the original point pipeline, vertex uploads and draw calls.
+    /// The caller clamps sample_count to the device's color/depth capabilities.
+    /// Recreate the renderer and its prepared scenes when changing these options.
     pub fn from_device_with_scaled_stars(
         device: wgpu::Device,
         queue: wgpu::Queue,
         adapter_name: String,
         logical_size: Option<[u32; 2]>,
+        sample_count: u32,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("diagnostic surfaces"),
@@ -544,7 +548,10 @@ impl Renderer {
                         Default::default()
                     },
                 }),
-                multisample: Default::default(),
+                multisample: wgpu::MultisampleState {
+                    count: sample_count,
+                    ..Default::default()
+                },
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
                     entry_point: Some(match mode {
@@ -642,6 +649,7 @@ impl Renderer {
             queue,
             pipeline,
             adapter_name,
+            sample_count,
         }
     }
 
@@ -672,6 +680,10 @@ impl Renderer {
         } else {
             &self.surface_sampler
         }
+    }
+
+    pub fn sample_count(&self) -> u32 {
+        self.sample_count
     }
 
     /// Vertices contain world position followed by diagnostic RGB color.

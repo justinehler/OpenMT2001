@@ -279,6 +279,37 @@ impl City<'_> {
             .take(layout.list.visible_rows())
             .enumerate()
         {
+            if let CityRow::Block(category) = row {
+                let selected = if let Some(owner) = &state.strategic_state {
+                    let selected = if state.prestige_mode {
+                        owner.prestige_selection
+                    } else {
+                        owner.ownership_selection
+                    };
+                    usize::try_from(selected).ok() == Some(state.ownership_scroll + i)
+                } else {
+                    state.city_selection[usize::from(state.ownership_mode)] == Some(*category)
+                };
+                let hovered = state.hover == Some(Action::OwnershipBlock(*category));
+                // 0x430c46..0x430d0f paints hover first; 0x430d82..0x430e53
+                // paints selection over it. Only enabled block rows are clickable.
+                let color = if selected {
+                    Some(self.list.palette[3]) // 0x536294
+                } else if hovered {
+                    let alpha = u32::from(openmt2001::frontend_list::pulse_alpha(state.hover_tick));
+                    Some((self.list.palette[9] & 0x00ff_ffff) | (alpha << 24)) // 0x5362ac
+                } else {
+                    None
+                };
+                if let Some(color) = color {
+                    let [l, t, r, _] = layout.list.bounds;
+                    let top = t + 4. + i as f32 * report_text::ROW_PITCH;
+                    solid.rect(
+                        [l + 1., top, r - 1., top + report_text::ROW_PITCH - 1.],
+                        [color; 4],
+                    );
+                }
+            }
             let heading = matches!(row, CityRow::Grade(_) | CityRow::Player(_));
             let text = match row {
                 CityRow::Space => continue,
@@ -382,7 +413,7 @@ pub(super) struct Rights<'a> {
     pub(super) color: u32,
 }
 impl Rights<'_> {
-    pub(super) fn paint(&self, main: [f32; 4]) -> Result<Vec<Surface>, String> {
+    pub(super) fn paint(&self, main: [f32; 4], tick: u32) -> Result<Vec<Surface>, String> {
         let [l, t, r, _] = main;
         let mut out = Vec::new();
         let mut pages = self.pages.to_vec();
@@ -401,7 +432,7 @@ impl Rights<'_> {
                 owned,
                 [l + 20., t + y + 17.],
                 [self.icon.width, self.icon.height],
-                0,
+                tick,
             ) {
                 out.extend(paint_rights_badge(self.icon, badge));
             }
@@ -570,7 +601,7 @@ mod tests {
         }
         // The legend takes no player data: 40ecd0 builds only the eight
         // fixed captions, so no player-name line can appear above them.
-        let legend = assets.rights_report(&mut assets.fonts.clone()).unwrap();
+        let legend = assets.rights_report(&mut assets.fonts.clone(), 0).unwrap();
         let rule = &legend[8];
         assert_eq!(rule.vertices.len(), 24);
         for (address, value) in [
@@ -634,6 +665,8 @@ mod tests {
         strings[43] = encoded("%d Star");
         strings[19] = encoded("No blocks owned");
         let mut palette = [0xffffffff; 18];
+        palette[3] = 0xff288be1;
+        palette[9] = 0x996ed1e1;
         palette[16] = 0xff00ff00;
         palette[17] = 0xff123456;
         let arrows = std::array::from_fn(|_| std::array::from_fn(|_| Surface::solid()));
@@ -703,6 +736,10 @@ mod tests {
                     ownership_labels[0].len()
                 }
             );
+            // Synthetic draw coverage for both city lists, including a heading
+            // that cannot acquire either clickable-row highlight (0x430b50).
+            let row = if prestige { 1 } else { 3 };
+            palette_highlight_checks(&city, &mut state, &layout, row);
             assert_eq!(
                 city_hit(&state, &layout, [190., 80.]),
                 Some(Action::Scroll(-1))
@@ -743,6 +780,89 @@ mod tests {
             compact.maximum(30) > layout.maximum(30),
             "capacity follows panel bounds"
         );
+    }
+
+    fn palette_highlight_checks(
+        city: &City<'_>,
+        state: &mut super::super::Locator,
+        layout: &Layout,
+        row: usize,
+    ) {
+        let rgb = |color: u32| {
+            [
+                (color >> 16 & 255) as f32 / 255.,
+                (color >> 8 & 255) as f32 / 255.,
+                (color & 255) as f32 / 255.,
+            ]
+        };
+        let index = usize::from(state.ownership_mode);
+        state.hover = Some(Action::OwnershipBlock(0));
+        for (tick, alpha) in [(0, 247), (15, 127), (31, 255), (32, 247)] {
+            state.observe_animation_ticks(tick, tick);
+            let output = city.paint(state, layout).unwrap();
+            let quad = output[0]
+                .vertices
+                .iter()
+                .filter(|v| v[3..6] == rgb(city.list.palette[9]))
+                .collect::<Vec<_>>();
+            assert_eq!(quad.len(), 6);
+            assert!(
+                output[0]
+                    .vertices
+                    .iter()
+                    .zip(&output[0].alpha)
+                    .filter(|(v, _)| v[3..6] == rgb(city.list.palette[9]))
+                    .all(|(_, &a)| a == alpha)
+            );
+            assert_eq!(
+                quad.iter().map(|v| v[0]).reduce(f32::min),
+                Some(layout.list.bounds[0] + 1.)
+            );
+            assert_eq!(
+                quad.iter().map(|v| v[1]).reduce(f32::min),
+                Some(layout.list.bounds[1] + 4. + row as f32 * 11.)
+            );
+        }
+        state.city_selection[index] = Some(0);
+        let output = city.paint(state, layout).unwrap();
+        assert_eq!(
+            output[0]
+                .vertices
+                .iter()
+                .zip(&output[0].alpha)
+                .filter(|(v, a)| v[3..6] == rgb(city.list.palette[3]) && **a == 255)
+                .count(),
+            6
+        );
+        state.hover = None;
+        assert_eq!(
+            city.paint(state, layout).unwrap()[0].vertices,
+            output[0].vertices,
+            "selection survives leaving the row"
+        );
+        let mut owner = strategic::selector_boundary_tests::state_fixture(
+            crate::compatibility::Mode::Modern,
+            EnabledBufferProvenance::Unrepresented,
+        );
+        // The actual list owner wins over a stale preview selection. A native
+        // rebuild resets its index to -1; painting must then remove the bar.
+        owner.prestige_selection = row as i32;
+        owner.ownership_selection = row as i32;
+        state.strategic_state = Some(owner);
+        let selected_count = |state: &super::super::Locator| {
+            city.paint(state, layout).unwrap()[0]
+                .vertices
+                .iter()
+                .filter(|v| v[3..6] == rgb(city.list.palette[3]))
+                .count()
+        };
+        assert_eq!(selected_count(state), 6);
+        let owner = state.strategic_state.as_mut().unwrap();
+        owner.prestige_selection = -1;
+        owner.ownership_selection = -1;
+        assert_eq!(selected_count(state), 0);
+        state.strategic_state = None;
+        state.city_selection[index] = None;
     }
 
     #[test]
@@ -813,7 +933,18 @@ mod tests {
             icon: &Surface::solid(),
             color: 0xffffffff,
         };
-        let output = legend.paint([30., 30., 198., 290.]).unwrap();
+        let output = legend.paint([30., 30., 198., 290.], 0).unwrap();
+        // Both pulsing backgrounds use the supplied native counter; their
+        // icons retain the distinct original Pending/Sole Rights opacity.
+        for tick in [0u32, 1, 15, 31, 64, 127, 128, u32::MAX] {
+            let output = legend.paint([30., 30., 198., 290.], tick).unwrap();
+            let alpha = (tick.wrapping_mul(10) & 255) as u8;
+            for index in [2, 4] {
+                assert!(output[index].alpha.iter().all(|&a| a == alpha));
+            }
+            assert!(output[3].alpha.iter().all(|&a| a == alpha));
+            assert!(output[5].alpha.iter().all(|&a| a == 255));
+        }
         let rules = &output[8]; // four badge background/icon pairs
         assert_eq!(rules.vertices.len(), 24);
         let (quads, remainder) = rules.vertices.as_chunks::<6>();
@@ -836,6 +967,58 @@ mod tests {
             assert_eq!(glyph[2][1], 72.5 + [0., 50., 110., 170.][i]);
             assert_eq!(glyph[0][1] - glyph[2][1], 9.);
         }
+    }
+
+    #[test]
+    fn navigator_shared_rights_badges_draw_original_alpha_cycle_and_mode_two_green() {
+        let icon = Surface::solid();
+        for mode in [1, 2] {
+            for owned in [false, true] {
+                for tick in 0..128u32 {
+                    let draw = |tick| {
+                        paint_rights_badge(
+                            &icon,
+                            crate::city_rights::badge(mode, owned, [80., 90.], [17, 19], tick)
+                                .unwrap(),
+                        )
+                    };
+                    let output = draw(tick);
+                    let alpha = ((tick * 10) & 255) as u8;
+                    assert_eq!(output[0].vertices.len(), 6);
+                    assert!(output[0].alpha.iter().all(|&a| a == alpha));
+                    let rgb = if mode == 2 || owned {
+                        [0., 1., 0.]
+                    } else {
+                        [1., 0., 0.]
+                    };
+                    assert!(output[0].vertices.iter().all(|v| v[3..6] == rgb));
+                    assert!(
+                        output[1]
+                            .alpha
+                            .iter()
+                            .all(|&a| a == if mode == 1 && owned { 255 } else { alpha })
+                    );
+                    assert_eq!(output[0].alpha, draw(tick + 128)[0].alpha);
+                    assert_ne!(output[0].alpha, draw(tick + 1)[0].alpha);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn navigator_native_ticks_invalidate_cached_city_draws() {
+        let mut state = city_locator();
+        state.dirty = false;
+        state.observe_animation_ticks(1, 1);
+        assert!(state.dirty);
+        state.dirty = false;
+        state.observe_animation_ticks(1, 1);
+        assert!(!state.dirty, "same tick keeps the cached draw");
+        state.observe_animation_ticks(2, 1);
+        assert!(state.dirty);
+        state.dirty = false;
+        state.observe_animation_ticks(2, 2);
+        assert!(state.dirty, "hover phase also invalidates the cached draw");
     }
 
     fn finance_owner() -> strategic::State {

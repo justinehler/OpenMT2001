@@ -1,6 +1,12 @@
 //! Physical frame attachments; projection, picking and UI stay in logical units.
-use crate::{present::Presenter, render_settings::RenderScale};
+use crate::{
+    present::Presenter,
+    render_settings::{PostAa, RenderScale},
+};
 use openmt2001::render::{COLOR_FORMAT, DEPTH_FORMAT, Renderer};
+
+#[path = "fxaa.rs"]
+mod fxaa;
 
 pub const LOGICAL_SIZE: [u32; 2] = [1280, 960];
 
@@ -22,8 +28,13 @@ impl FramePresenter for Presenter {
 }
 
 pub struct FrameTarget {
+    fxaa: Option<fxaa::Fxaa>,
+    /// Single-sample image used for presentation and readback, including MSAA.
     pub color: wgpu::Texture,
     _depth: wgpu::Texture,
+    multisampled_color: Option<wgpu::Texture>,
+    resolved_view: wgpu::TextureView,
+    /// Draw attachment: multisampled only when the renderer requests MSAA.
     pub color_view: wgpu::TextureView,
     _display_view: wgpu::TextureView,
     pub depth_view: wgpu::TextureView,
@@ -32,7 +43,7 @@ pub struct FrameTarget {
 
 impl FrameTarget {
     pub fn new(presenter: &impl FramePresenter, renderer: &Renderer, physical: [u32; 2]) -> Self {
-        let make_texture = |format, usage, view_formats: &[wgpu::TextureFormat]| {
+        let make_texture = |format, usage, view_formats: &[wgpu::TextureFormat], sample_count| {
             renderer.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("Intro render target"),
                 size: wgpu::Extent3d {
@@ -41,7 +52,7 @@ impl FrameTarget {
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
-                sample_count: 1,
+                sample_count,
                 dimension: wgpu::TextureDimension::D2,
                 format,
                 usage,
@@ -54,9 +65,27 @@ impl FrameTarget {
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_SRC,
             &[wgpu::TextureFormat::Rgba8UnormSrgb],
+            1,
         );
-        let depth = make_texture(DEPTH_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT, &[]);
-        let color_view = color.create_view(&Default::default());
+        let depth = make_texture(
+            DEPTH_FORMAT,
+            wgpu::TextureUsages::RENDER_ATTACHMENT,
+            &[],
+            renderer.sample_count(),
+        );
+        let multisampled_color = (renderer.sample_count() > 1).then(|| {
+            make_texture(
+                COLOR_FORMAT,
+                wgpu::TextureUsages::RENDER_ATTACHMENT,
+                &[],
+                renderer.sample_count(),
+            )
+        });
+        let resolved_view = color.create_view(&Default::default());
+        let color_view = multisampled_color.as_ref().map_or_else(
+            || resolved_view.clone(),
+            |texture| texture.create_view(&Default::default()),
+        );
         let display_view = color.create_view(&wgpu::TextureViewDescriptor {
             format: Some(presenter.scene_view_format()),
             ..Default::default()
@@ -64,13 +93,33 @@ impl FrameTarget {
         let depth_view = depth.create_view(&Default::default());
         let binding = presenter.image_binding(&display_view);
         Self {
+            fxaa: None,
             color,
             _depth: depth,
+            multisampled_color,
+            resolved_view,
             color_view,
             _display_view: display_view,
             depth_view,
             binding,
         }
+    }
+
+    /// Opt-in allocation only: Original retains its texture and pipeline descriptors.
+    pub fn set_post_aa(&mut self, renderer: &Renderer, post_aa: PostAa) {
+        self.fxaa = match post_aa {
+            PostAa::Off => None,
+            PostAa::Fxaa => Some(fxaa::Fxaa::new(renderer, self.physical_size())),
+        };
+    }
+
+    /// Call exactly at the world/UI boundary. With MSAA, the filtered image is
+    /// broadcast into every color sample so existing UI load passes retain it.
+    /// No depth attachment is touched; world depth remains available.
+    pub fn finish_world(&self, renderer: &Renderer) {
+        let Some(fxaa) = &self.fxaa else { return };
+        self.resolve(renderer);
+        fxaa.apply(renderer, &self.color, &self.color_view);
     }
 
     pub fn for_scale(
@@ -79,7 +128,7 @@ impl FrameTarget {
         scale: RenderScale,
         window: [u32; 2],
     ) -> Self {
-        if scale == RenderScale::Fixed {
+        if scale == RenderScale::Fixed && renderer.sample_count() == 1 {
             return Self::original(presenter, renderer);
         }
         Self::new(
@@ -94,7 +143,39 @@ impl FrameTarget {
     }
 
     pub fn original(presenter: &impl FramePresenter, renderer: &Renderer) -> Self {
+        assert_eq!(
+            renderer.sample_count(),
+            1,
+            "Original requires single sampling"
+        );
         Self::new(presenter, renderer, LOGICAL_SIZE)
+    }
+
+    /// Scene and UI passes store the multisampled color between layers. Resolve
+    /// after the last draw, before any presentation, sampling or capture. FXAA
+    /// also resolves at the world/UI boundary to sample world color.
+    /// Original does not create an encoder or add a pass.
+    pub fn resolve(&self, renderer: &Renderer) {
+        if self.multisampled_color.is_none() {
+            return;
+        }
+        let mut encoder = renderer.device.create_command_encoder(&Default::default());
+        {
+            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Resolve completed frame"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.color_view,
+                    depth_slice: None,
+                    resolve_target: Some(&self.resolved_view),
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+        }
+        renderer.queue.submit([encoder.finish()]);
     }
 
     /// Only Native follows window resizes; Fixed and factors retain their targets.
@@ -114,7 +195,13 @@ impl FrameTarget {
             renderer.device.limits().max_texture_dimension_2d,
         );
         if size != self.physical_size() {
+            let post_aa = if self.fxaa.is_some() {
+                PostAa::Fxaa
+            } else {
+                PostAa::Off
+            };
             *self = Self::new(presenter, renderer, size);
+            self.set_post_aa(renderer, post_aa);
         }
     }
 

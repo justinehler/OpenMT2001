@@ -1305,6 +1305,8 @@ struct Inspection {
     tutorial_go_to_block_pressed: bool,
     tooltip: Option<PreparedScene>,
     tooltip_state: Option<(u32, [i32; 2])>,
+    world_tooltip: Option<PreparedScene>,
+    world_tooltip_state: Option<(Vec<u8>, [i32; 2])>,
     pause_banner: crate::pause_banner::View,
     icon_tooltip_dwell: crate::tooltip::IconDwell,
     navigation: [PreparedScene; 3],
@@ -1875,6 +1877,7 @@ impl Intro {
             "native surface device".into(),
             (settings.render_scale != crate::render_settings::RenderScale::Fixed)
                 .then_some(crate::frame_target::LOGICAL_SIZE),
+            presenter.sample_count(),
         );
         // Original passes None, so the override directory is never listed.
         renderer.set_texture_overrides(
@@ -1903,12 +1906,13 @@ impl Intro {
         )?;
         let (sidewalk_labels, _) = assets.sidewalk_labels.prepare(&renderer, &assets.scene)?;
         let window = presenter.window.inner_size();
-        let frame_target = FrameTarget::for_scale(
+        let mut frame_target = FrameTarget::for_scale(
             presenter,
             &renderer,
             settings.render_scale,
             [window.width, window.height],
         );
+        frame_target.set_post_aa(&renderer, settings.post_aa);
         Ok(Self {
             camera_worker: None,
             camera_worker_failure: None,
@@ -2574,6 +2578,7 @@ impl Intro {
                         &self.frame_target.depth_view,
                         &self.mr_monopoly,
                     );
+                    self.frame_target.finish_world(&self.renderer);
                     if self.menu.is_none() && self.assets.opening_logos {
                         let overlay = self.assets.opening.prepare(&self.renderer, &self.opening)?;
                         self.renderer.draw_overlay(
@@ -2628,6 +2633,7 @@ impl Intro {
             }
         }
         presenter.profile_menu_submit(submit_started);
+        self.frame_target.resolve(&self.renderer);
         presenter
             .present_binding(&self.frame_target.binding)
             .map_err(|e| e.to_string())

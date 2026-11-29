@@ -47,6 +47,7 @@ impl Intro {
                     lights,
                 );
             }
+            self.frame_target.finish_world(&self.renderer);
             if let Some(status) = &view.live_status {
                 if view.prompts.request().is_some()
                     || view.stats_requested
@@ -151,6 +152,7 @@ impl Intro {
                         .map_or(String::new(), |e| format!(" - stopped: {e}"))
                 ));
             }
+            self.frame_target.resolve(&self.renderer);
             presenter
                 .present_binding(&self.frame_target.binding)
                 .map_err(|e| e.to_string())?;

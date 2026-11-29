@@ -74,6 +74,7 @@ pub struct Load {
     description_first: usize,
     over_description: bool,
     pointer_position: Option<[f32; 2]>,
+    pub ui_tick: u32,
     pub visible: bool,
     pub busy: bool,
     pub request: Option<PathBuf>,
@@ -85,6 +86,13 @@ pub struct Load {
     refusal_prompt: Option<crate::prompt::Request>,
 }
 impl Load {
+    pub fn hover_pulses(&self, hovered: Option<usize>) -> bool {
+        self.visible
+            && hovered
+                .and_then(|i| i.checked_sub(3))
+                .is_some_and(|row| row < self.entries.len() && self.chosen != Some(row))
+    }
+
     /// Glyphs for a save name in `tab`'s font, mapped through language row 0
     /// as the Save list does, so é draws rather than `?`.
     fn name_glyphs(&self, tab: &[u8], name: &str) -> Vec<u8> {
@@ -189,6 +197,7 @@ impl Load {
             description_first: 0,
             over_description: false,
             pointer_position: None,
+            ui_tick: 0,
             visible: false,
             busy: false,
             request: None,
@@ -667,6 +676,7 @@ impl Load {
                 i - self.first,
                 self.chosen == Some(i),
                 selected == Some(3 + i),
+                self.ui_tick,
             );
             let (name, timestamp) = row_columns(row);
             ui::text_fit(
@@ -1092,6 +1102,7 @@ mod tests {
             description_first: 0,
             over_description: false,
             pointer_position: None,
+            ui_tick: 0,
             visible: false,
             busy: false,
             request: None,

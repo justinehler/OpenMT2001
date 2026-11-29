@@ -1,4 +1,4 @@
-//! Native load-stage construction and demolition, before derived city rebuilds.
+//! Native load-stage structural actions, before derived city rebuilds.
 use crate::{
     clock::Clock,
     live_commands::{self, Command, Event},
@@ -43,12 +43,13 @@ pub(super) fn decode(
     event: &SavedScheduled<'_>,
     offset: usize,
     clock: &crate::save::SavedClock,
+    defer_to_runtime: bool,
 ) -> Result<Option<QueuedCommand>, String> {
     let Some(packet) = event.packet else {
         return Ok(None);
     };
     let word = |bytes: &[u8], at| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
-    if !matches!(word(packet, 4), 0x0f | 0x10) {
+    if !matches!(word(packet, 4), 0x0f | 0x10 | 0x11 | 0x12 | 0x15) {
         return Ok(None);
     }
     let domain = match word(event.header, 4) {
@@ -68,9 +69,11 @@ pub(super) fn decode(
     // A future inner -1 recursively readmits itself through480900/450a30;
     // it never reaches the command switch. Reject that invalid recursion.
     if outer_immediate && admission_due == u32::MAX && admission_due > clock.timing[0] {
-        return Err("saved construction packet has recursive immediate inner deadline".into());
+        return Err("saved structural packet has recursive immediate inner deadline".into());
     }
-    let immediate = outer_immediate && !readmitted;
+    // Modern record9 replaces this native queue after preparation. Keep its
+    // verified actions pending here so the runtime consumer runs them once.
+    let immediate = outer_immediate && !readmitted && !defer_to_runtime;
     if immediate
         && (!super::immediate_open_after_required_records(save, offset)
             || !save
@@ -83,8 +86,7 @@ pub(super) fn decode(
                 .any(|s| matches!(s.tag, 0x40000 | 0x200000) && s.offset < offset))
     {
         return Err(
-            "saved immediate construction/demolition requires original pools-before-queue order"
-                .into(),
+            "saved immediate structural action requires original pools-before-queue order".into(),
         );
     }
     Ok(Some(QueuedCommand {
@@ -168,4 +170,4 @@ pub(super) fn apply(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

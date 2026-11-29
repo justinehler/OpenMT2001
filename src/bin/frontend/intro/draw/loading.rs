@@ -359,6 +359,8 @@ impl Intro {
                         tutorial_go_to_block_pressed: false,
                         tooltip: None,
                         tooltip_state: None,
+                        world_tooltip: None,
+                        world_tooltip_state: None,
                         pause_banner: Default::default(),
                         icon_tooltip_dwell: crate::tooltip::IconDwell::default(),
                         navigation: if refreshing && self.inspection.is_some() {
@@ -674,9 +676,7 @@ impl Intro {
                                 if view._fresh_session.is_some()
                                     && let Some(era) = pending_music_era
                                 {
-                                    view.era_audio_player.apply(
-                                        crate::era_audio::Operation::Select { era, repeat: true },
-                                    )?;
+                                    view.era_audio_player.start_city_music(era)?;
                                 }
                             }
                             let focus_sender = (!refreshing && self.focus.enabled())

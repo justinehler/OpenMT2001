@@ -82,9 +82,7 @@ pub struct Badge {
     pub icon_color: u32,
 }
 pub fn badge(mode: i32, owned: bool, point: [f32; 2], size: [u32; 2], tick: u32) -> Option<Badge> {
-    if mode == 2 {
-        return None;
-    }
+    // 0x42b3ae..0x42b3b5: ten alpha steps per native 822d40 tick, period 128.
     let alpha = tick.wrapping_mul(10) & 255;
     let color = match mode {
         0 => {
@@ -95,6 +93,8 @@ pub fn badge(mode: i32, owned: bool, point: [f32; 2], size: [u32; 2], tick: u32)
             }
         }
         1 => (alpha << 24) | if owned { 0xff00 } else { 0xff0000 },
+        // 0x42b467..0x42b478 uses the same pulsing green regardless of owner.
+        2 => (alpha << 24) | 0xff00,
         _ => 0xffffff,
     };
     let icon_color = if mode == 0 || mode == 1 && owned {
@@ -149,7 +149,11 @@ mod tests {
             let tick = word(&mut at);
             let point = std::array::from_fn(|_| f32::from_bits(word(&mut at)) * 0.5);
             let rows = word(&mut at);
-            let actual = badge(mode, owner == 1, point, [17, 19], tick);
+            // This oracle records 0x42b690, whose 0x42b773 guard skips
+            // mode 2 before invoking the shared marker painter.
+            let actual = (mode != 2)
+                .then(|| badge(mode, owner == 1, point, [17, 19], tick))
+                .flatten();
             assert_eq!(
                 rows,
                 if actual.is_none() {

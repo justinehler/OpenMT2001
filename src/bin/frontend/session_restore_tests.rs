@@ -755,11 +755,17 @@ fn loads_supplied_original_saves_into_sessions_inner() {
             let mut zero_payload = [0u8; 60];
             zero_payload[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
             zero_payload[24..].copy_from_slice(&zero_packet);
-            let mut zero_open_save = zero_model_save[..zero_model_save.len() - 8].to_vec();
+            let opening_queue_at = source
+                .sections
+                .iter()
+                .find(|section| section.tag == 0x10000)
+                .unwrap()
+                .offset;
+            let mut zero_open_save = zero_model_save[..opening_queue_at].to_vec();
             zero_open_save.extend_from_slice(&0x4000u32.to_le_bytes());
             zero_open_save.extend_from_slice(&(zero_payload.len() as u32).to_le_bytes());
             zero_open_save.extend_from_slice(&zero_payload);
-            zero_open_save.extend_from_slice(&zero_model_save[zero_model_save.len() - 8..]);
+            zero_open_save.extend_from_slice(&zero_model_save[opening_queue_at..]);
             let mut zero_open = load(&zero_open_save).unwrap();
             assert_eq!(zero_open.models.appearance_candidates[&15].descriptor, 1744);
             assert!(
@@ -926,19 +932,22 @@ fn loads_supplied_original_saves_into_sessions_inner() {
                 + 42 * 0x74
                 + 0x60;
             changed_catalog[catalog_at] ^= 1;
-            assert!(
-                load(&changed_catalog)
-                    .err()
-                    .unwrap()
-                    .contains("pre-queue BusinessInfo differs"),
-                "a later saved catalog change must not be used at the queue's earlier position",
+            let changed = load(&changed_catalog).unwrap();
+            assert_eq!(
+                changed.world.ledgers.businesses[opened],
+                canonical_open.world.ledgers.businesses[opened],
+                "opening consumes the scripted catalog before the saved trailing table"
+            );
+            assert_ne!(
+                changed.world.catalog.info.row(42),
+                canonical_open.world.catalog.info.row(42)
             );
             // 450a30's future-inner gate is shared by command11. The
             // outer -1 event may be immediate while its open waits on
             // the total clock; opening at load would bind too early.
             let mut deferred_open_save = zero_open_save.clone();
             let deferred_due = original_clock.timing[0] + 2;
-            let packet_due_at = deferred_open_save.len() - 8 - 36 + 12;
+            let packet_due_at = opening_queue_at + 8 + 24 + 12;
             deferred_open_save[packet_due_at..packet_due_at + 4]
                 .copy_from_slice(&deferred_due.to_le_bytes());
             let mut deferred_open = load(&deferred_open_save).unwrap();
@@ -992,10 +1001,25 @@ fn loads_supplied_original_saves_into_sessions_inner() {
             positive_building[0x1c..0x20].fill(0xff);
             positive[building_at + 15 * 64..building_at + 16 * 64]
                 .copy_from_slice(&positive_building);
-            let positive_error = load(&positive).err().unwrap();
+            let positive_open = load(&positive).unwrap();
             assert!(
-                positive_error.contains("native zero-detail model1744"),
-                "{positive_error}"
+                !positive_open.models.appearance_candidates[&15]
+                    .renderer_templates
+                    .is_empty()
+            );
+            assert!(
+                openmt2001::session::restore::checked_positive_sale_appearance(
+                    &positive_open.models.appearance_candidates[&15],
+                    positive_open.world.buildings[15][8]
+                )
+            );
+            assert_eq!(
+                u32::from_le_bytes(
+                    positive_open.world.buildings[15][0x1c..0x20]
+                        .try_into()
+                        .unwrap()
+                ),
+                opened as u32
             );
             let mut pending = [0u8; 24];
             pending[..4].copy_from_slice(&1u32.to_le_bytes());
@@ -1048,8 +1072,8 @@ fn loads_supplied_original_saves_into_sessions_inner() {
             }
 
             // Native 4810e0 enters 450a30 command11 immediately for
-            // the sentinel/equal outer deadline. The retained narrow
-            // owner requires an active, prepared zero-detail building.
+            // the sentinel/equal outer deadline. Inactive building targets
+            // are invalid even though their array slot exists.
             let mut open_packet = [0u8; 0x24];
             open_packet[4..8].copy_from_slice(&0x11u32.to_le_bytes());
             open_packet[8..12].copy_from_slice(&0x24u32.to_le_bytes());
@@ -1060,11 +1084,16 @@ fn loads_supplied_original_saves_into_sessions_inner() {
             open_header[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
             let mut open_payload = open_header.to_vec();
             open_payload.extend_from_slice(&open_packet);
+            let mut inactive_open = saved[..opening_queue_at].to_vec();
+            inactive_open.extend_from_slice(&0x4000u32.to_le_bytes());
+            inactive_open.extend_from_slice(&(open_payload.len() as u32).to_le_bytes());
+            inactive_open.extend_from_slice(&open_payload);
+            inactive_open.extend_from_slice(&saved[opening_queue_at..]);
             assert!(
-                load(&append(0x4000, &open_payload))
+                load(&inactive_open)
                     .err()
                     .unwrap()
-                    .contains("lacks prepared model identity")
+                    .contains("active prepared building")
             );
             open_header[8..12]
                 .copy_from_slice(&original_clock.timing[0].wrapping_add(2).to_le_bytes());

@@ -79,7 +79,14 @@ fn readback(renderer: &Renderer, texture: &wgpu::Texture) -> Vec<u8> {
 
 #[test]
 fn original_matches_hand_built_single_sample_target() {
-    let renderer = renderer();
+    let original_renderer = renderer();
+    let renderer = Renderer::from_device_with_scaled_stars(
+        original_renderer.device.clone(),
+        original_renderer.queue.clone(),
+        "explicit 1x offscreen test".into(),
+        None,
+        1,
+    );
     // The synthetic textured triangle used by Intro's refresh equivalence test.
     let identity = glam::Mat4::IDENTITY.to_cols_array();
     let triangle = [
@@ -109,9 +116,19 @@ fn original_matches_hand_built_single_sample_target() {
             blit: Blit::new(&renderer.device, format),
             format,
         };
-        let frame = FrameTarget::for_scale(&presenter, &renderer, RenderScale::Fixed, [1920, 1080]);
+        let mut frame =
+            FrameTarget::for_scale(&presenter, &renderer, RenderScale::Fixed, [1920, 1080]);
+        frame.set_post_aa(&renderer, PostAa::Off);
         let original = FrameTarget::original(&presenter, &renderer);
         assert_eq!(frame.physical_size(), [1280, 960]);
+        assert_eq!(renderer.sample_count(), 1);
+        assert!(frame.multisampled_color.is_none());
+        assert_eq!(frame.color.sample_count(), 1);
+        assert_eq!(frame.depth_view.texture().sample_count(), 1);
+        frame.finish_world(&renderer);
+        assert!(frame.fxaa.is_none());
+        // Original's resolve is a no-op, including before any drawing.
+        frame.resolve(&renderer);
         // Independent copy of the old Intro descriptors: deliberately do not
         // use FrameTarget's builder or LOGICAL_SIZE for the reference target.
         let make_texture = |format, usage, view_formats: &[wgpu::TextureFormat]| {
@@ -149,7 +166,14 @@ fn original_matches_hand_built_single_sample_target() {
             &prepared,
         );
         renderer.draw_prepared(&frame.color_view, &frame.depth_view, &prepared);
-        renderer.draw_prepared(&original.color_view, &original.depth_view, &prepared);
+        frame.finish_world(&renderer);
+        frame.resolve(&renderer);
+        let original_prepared = original_renderer.prepare(&[draw], identity, None).unwrap();
+        original_renderer.draw_prepared(
+            &original.color_view,
+            &original.depth_view,
+            &original_prepared,
+        );
         assert_eq!(
             readback(&renderer, &frame.color),
             readback(&renderer, &original.color)
@@ -273,6 +297,7 @@ fn double_scale_preserves_scene_and_star_size() {
         original_renderer.queue.clone(),
         "scaled offscreen test".into(),
         Some(LOGICAL_SIZE),
+        1,
     );
     let identity = glam::Mat4::IDENTITY.to_cols_array();
     let triangle = [
@@ -374,5 +399,269 @@ fn double_scale_preserves_scene_and_star_size() {
             &scaled[(y * 2560 + x) * 4..(y * 2560 + x) * 4 + 3],
             background
         );
+    }
+}
+
+#[test]
+fn msaa_resolves_diagonal_edges_and_retains_world_and_ui_layers() {
+    let original_renderer = renderer();
+    let identity = glam::Mat4::IDENTITY.to_cols_array();
+    let triangle = [
+        [-0.8, -0.8, 0.2, 1., 1., 1., 0., 0.],
+        [0.8, -0.8, 0.2, 1., 1., 1., 1., 0.],
+        [-0.8, 0.8, 0.2, 1., 1., 1., 0., 1.],
+    ];
+    fn solid<'a>(vertices: &'a [[f32; 8]], mode: SurfaceMode, rgba: &'a [u8]) -> TexturedDraw<'a> {
+        TexturedDraw {
+            view_projection: None,
+            vertices,
+            specular: None,
+            diffuse_alpha: None,
+            mode,
+            width: 1,
+            height: 1,
+            rgba,
+            mipmaps: false,
+            secondary: None,
+        }
+    }
+    let rectangle = |[left, bottom, right, top]: [f32; 4], z| {
+        [
+            [left, bottom, z, 1., 1., 1., 0., 0.],
+            [right, bottom, z, 1., 1., 1., 1., 0.],
+            [left, top, z, 1., 1., 1., 0., 1.],
+            [left, top, z, 1., 1., 1., 0., 1.],
+            [right, bottom, z, 1., 1., 1., 1., 0.],
+            [right, top, z, 1., 1., 1., 1., 1.],
+        ]
+    };
+    let mut single_sample = None;
+    for count in [1, 4] {
+        // Exercise the same constructor used by Intro, including explicit 1x.
+        let renderer = Renderer::from_device_with_scaled_stars(
+            original_renderer.device.clone(),
+            original_renderer.queue.clone(),
+            "MSAA offscreen test".into(),
+            None,
+            count,
+        );
+        let presenter = OffscreenPresenter {
+            renderer: &renderer,
+            blit: Blit::new(&renderer.device, COLOR_FORMAT),
+            format: COLOR_FORMAT,
+        };
+        let mut frame = FrameTarget::new(&presenter, &renderer, [64, 48]);
+        assert_eq!(frame.color.sample_count(), 1);
+        assert_eq!(frame.color_view.texture().sample_count(), count);
+        assert_eq!(frame.depth_view.texture().sample_count(), count);
+        assert_eq!(frame.multisampled_color.is_some(), count > 1);
+        let base = renderer
+            .prepare(
+                &[solid(&triangle, SurfaceMode::StaticOpaque, &[255; 4])],
+                identity,
+                None,
+            )
+            .unwrap();
+        renderer.draw_prepared(&frame.color_view, &frame.depth_view, &base);
+        frame.resolve(&renderer);
+        let pixels = readback(&renderer, &frame.color);
+        let background = pixels[0];
+        let intermediate = pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|pixel| pixel[0] > background && pixel[0] < 255)
+            .count();
+        if count == 1 {
+            assert_eq!(intermediate, 0, "1x must have binary triangle coverage");
+            single_sample = Some(pixels);
+        } else {
+            assert!(intermediate > 20, "4x must smooth diagonal edges");
+            assert_ne!(single_sample.as_ref().unwrap(), &pixels);
+        }
+        let behind = rectangle([-1., -1., 1., 1.], 0.8);
+        let ui = rectangle([0., -1., 1., 0.], 0.9);
+        let overlay = rectangle([-1., 0.5, -0.5, 1.], 0.9);
+        let world = renderer
+            .prepare(
+                &[solid(&behind, SurfaceMode::StaticOpaque, &[0, 255, 0, 255])],
+                identity,
+                None,
+            )
+            .unwrap();
+        let ui = renderer
+            .prepare(
+                &[solid(&ui, SurfaceMode::UiDepth, &[0, 0, 255, 255])],
+                identity,
+                None,
+            )
+            .unwrap();
+        let overlay = renderer
+            .prepare(
+                &[solid(&overlay, SurfaceMode::Overlay, &[255, 0, 0, 255])],
+                identity,
+                None,
+            )
+            .unwrap();
+        renderer.draw_world_overlay(&frame.color_view, &frame.depth_view, &world);
+        renderer.draw_overlay(&frame.color_view, &frame.depth_view, &ui);
+        renderer.draw_overlay(&frame.color_view, &frame.depth_view, &overlay);
+        frame.resolve(&renderer);
+        let pixels = readback(&renderer, &frame.color);
+        for (x, y, expected) in [
+            (16, 36, [255; 4]), // The retained scene depth occludes the world overlay.
+            (48, 12, [0, 255, 0, 255]),
+            (48, 36, [0, 0, 255, 255]), // UI clears depth and draws over the world.
+            (8, 6, [255, 0, 0, 255]),   // The final overlay survives the resolve.
+        ] {
+            assert_eq!(
+                &pixels[(y * 64 + x) * 4..][..4],
+                &expected,
+                "{count}x at {x},{y}"
+            );
+        }
+        assert_eq!(
+            presenter
+                .blit
+                .capture(&renderer.device, &renderer.queue, &frame.binding, 64, 48)
+                .unwrap()
+                .rgba,
+            pixels,
+            "presentation and captures must sample the resolved image",
+        );
+        let old_color = frame.color.clone();
+        let old_depth = frame._depth.clone();
+        let old_msaa = frame.multisampled_color.clone();
+        frame.resize(&presenter, &renderer, RenderScale::Native, [80, 60]);
+        assert_eq!(frame.physical_size(), [80, 60]);
+        assert_ne!(frame.color, old_color);
+        assert_ne!(frame._depth, old_depth);
+        if count > 1 {
+            assert_ne!(frame.multisampled_color, old_msaa);
+            assert_eq!(
+                frame.multisampled_color.as_ref().unwrap().sample_count(),
+                count
+            );
+        }
+        assert_eq!(frame.depth_view.texture().sample_count(), count);
+        renderer.draw_prepared(&frame.color_view, &frame.depth_view, &base);
+        frame.resolve(&renderer);
+        assert_eq!(readback(&renderer, &frame.color).len(), 80 * 60 * 4);
+    }
+}
+
+#[test]
+fn fxaa_smooths_world_edges_and_preserves_ui_with_and_without_msaa() {
+    let original_renderer = renderer();
+    let identity = glam::Mat4::IDENTITY.to_cols_array();
+    let triangle = [
+        [-0.8, -0.8, 0.2, 1., 1., 1., 0., 0.],
+        [0.8, -0.8, 0.2, 1., 1., 1., 1., 0.],
+        [-0.8, 0.8, 0.2, 1., 1., 1., 0., 1.],
+    ];
+    let overlay = [
+        [-0.75, -0.25, 0., 1., 1., 1., 0., 0.],
+        [0.75, -0.25, 0., 1., 1., 1., 1., 0.],
+        [-0.75, 0.5, 0., 1., 1., 1., 0., 1.],
+        [-0.75, 0.5, 0., 1., 1., 1., 0., 1.],
+        [0.75, -0.25, 0., 1., 1., 1., 1., 0.],
+        [0.75, 0.5, 0., 1., 1., 1., 1., 1.],
+    ];
+    fn solid<'a>(vertices: &'a [[f32; 8]], mode: SurfaceMode, rgba: &'a [u8]) -> TexturedDraw<'a> {
+        TexturedDraw {
+            view_projection: None,
+            vertices,
+            specular: None,
+            diffuse_alpha: None,
+            mode,
+            width: 1,
+            height: 1,
+            rgba,
+            mipmaps: false,
+            secondary: None,
+        }
+    }
+    for count in [1, 4] {
+        let renderer = Renderer::from_device_with_scaled_stars(
+            original_renderer.device.clone(),
+            original_renderer.queue.clone(),
+            "FXAA offscreen test".into(),
+            None,
+            count,
+        );
+        let presenter = OffscreenPresenter {
+            renderer: &renderer,
+            blit: Blit::new(&renderer.device, COLOR_FORMAT),
+            format: COLOR_FORMAT,
+        };
+        let world = renderer
+            .prepare(
+                &[solid(&triangle, SurfaceMode::StaticOpaque, &[255; 4])],
+                identity,
+                None,
+            )
+            .unwrap();
+        let ui = renderer
+            .prepare(
+                &[solid(&overlay, SurfaceMode::Overlay, &[35, 190, 75, 255])],
+                identity,
+                None,
+            )
+            .unwrap();
+        let capture = |post_aa| {
+            let mut frame = FrameTarget::new(&presenter, &renderer, [64, 48]);
+            frame.set_post_aa(&renderer, post_aa);
+            assert_eq!(frame.fxaa.is_some(), post_aa == PostAa::Fxaa);
+            renderer.draw_prepared(&frame.color_view, &frame.depth_view, &world);
+            frame.finish_world(&renderer);
+            frame.resolve(&renderer);
+            let world_pixels = readback(&renderer, &frame.color);
+            renderer.draw_overlay(&frame.color_view, &frame.depth_view, &ui);
+            frame.resolve(&renderer);
+            (world_pixels, readback(&renderer, &frame.color))
+        };
+        let (off, off_ui) = capture(PostAa::Off);
+        let (filtered, filtered_ui) = capture(PostAa::Fxaa);
+        assert_eq!(&off[..4], &[6, 9, 13, 255]);
+        assert_ne!(off, filtered, "FXAA must affect world at {count}x");
+        assert!(
+            off.as_chunks::<4>()
+                .0
+                .iter()
+                .zip(filtered.as_chunks::<4>().0)
+                .any(|(before, after)| before != after && after[0] > 6 && after[0] < 255)
+        );
+        for (x, y) in [(16, 32), (20, 36), (48, 12), (0, 0)] {
+            let pixel = (y * 64 + x) * 4;
+            assert_eq!(
+                &off[pixel..pixel + 4],
+                &filtered[pixel..pixel + 4],
+                "interior {x},{y}"
+            );
+        }
+        assert_eq!(
+            &filtered[(32 * 64 + 16) * 4..(32 * 64 + 16) * 4 + 4],
+            &[255; 4]
+        );
+        // Pixel-aligned opaque UI, crossing both the world edge and its background.
+        // Compare its complete extent (including its perimeter) with FXAA off.
+        for y in 12..30 {
+            for x in 8..56 {
+                let pixel = (y * 64 + x) * 4;
+                assert_eq!(&off_ui[pixel..pixel + 4], &[35, 190, 75, 255]);
+                assert_eq!(&off_ui[pixel..pixel + 4], &filtered_ui[pixel..pixel + 4]);
+            }
+        }
+        let mut resized = FrameTarget::new(&presenter, &renderer, [64, 48]);
+        resized.set_post_aa(&renderer, PostAa::Fxaa);
+        resized.resize(&presenter, &renderer, RenderScale::Native, [160, 120]);
+        let scratch = &resized.fxaa.as_ref().unwrap().scratch;
+        assert_eq!([scratch.width(), scratch.height()], resized.physical_size());
+        assert_eq!(resized.physical_size(), [160, 120]);
+        renderer.draw_prepared(&resized.color_view, &resized.depth_view, &world);
+        resized.finish_world(&renderer);
+        renderer.draw_overlay(&resized.color_view, &resized.depth_view, &ui);
+        resized.resolve(&renderer);
+        assert_eq!(readback(&renderer, &resized.color).len(), 160 * 120 * 4);
     }
 }

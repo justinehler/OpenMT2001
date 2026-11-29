@@ -1,11 +1,11 @@
 use super::*;
 use crate::{economy, level_startup, resident, save::writer};
 
-fn put(bytes: &mut [u8], at: usize, value: u32) {
+pub(in crate::session::restore) fn put(bytes: &mut [u8], at: usize, value: u32) {
     bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
 }
 
-fn image_bytes() -> Vec<u8> {
+pub(in crate::session::restore) fn image_bytes() -> Vec<u8> {
     let mut bytes = vec![0; 0x200200];
     bytes[..2].copy_from_slice(b"MZ");
     put(&mut bytes, 0x3c, 0x80);
@@ -37,7 +37,9 @@ impl crate::building_pool::GeometryBinding for Geometry {
     }
 }
 
-fn world(image: &crate::pe::PeImage<'_>) -> (level_startup::World, level_startup::Roster) {
+pub(in crate::session::restore) fn world(
+    image: &crate::pe::PeImage<'_>,
+) -> (level_startup::World, level_startup::Roster) {
     let board = crate::board::Board::from_v14(image).unwrap();
     let timetable = [
         "ADULT",
@@ -80,7 +82,7 @@ fn world(image: &crate::pe::PeImage<'_>) -> (level_startup::World, level_startup
     (world, roster)
 }
 
-fn build() -> Command {
+pub(in crate::session::restore) fn build() -> Command {
     Command::Build(crate::construction::Command {
         category: 0,
         rectangle: [1, 1, 1, 1],
@@ -101,7 +103,7 @@ fn demolish() -> Command {
     })
 }
 
-fn save(
+pub(in crate::session::restore) fn save(
     world: &mut level_startup::World,
     roster: &level_startup::Roster,
     entries: &[(Command, ClockDomain, u32, u32)],
@@ -179,6 +181,17 @@ fn restore(
     let clock = save.clock()?;
     let mut queue = live_commands::Queue::default();
     let mut postings = Vec::new();
+    let mut counts = crate::player_metrics::BusinessCounts {
+        age: 0,
+        values: [0; 6],
+    };
+    let mut utilities = economy::Utilities::new([0; 4]);
+    let mut messages = crate::player_messages::Context {
+        arena: crate::player_messages::Arena { next: 0x30000000 },
+        current_player: roster.status.current_player,
+        network: [false; 2],
+        prior: [0; 48],
+    };
     // These are the production decoder, admission gate and synchronous live
     // consumer used by restore_original_state before its derived-state pass.
     for (event, section) in save
@@ -186,9 +199,29 @@ fn restore(
         .iter()
         .zip(save.sections.iter().filter(|s| s.tag == 0x4000))
     {
-        decode(&save, event, section.offset, &clock)?
+        decode(&save, event, section.offset, &clock, false)?
             .unwrap()
             .restore(&mut queue, |command| {
+                if matches!(command, Command::Convert(_) | Command::Takeover(_)) {
+                    return super::super::business_actions::apply(
+                        command,
+                        &mut world.city,
+                        roster,
+                        &mut counts,
+                        &mut utilities,
+                        &mut messages,
+                        &world.clock,
+                        image,
+                        Some(&mut postings),
+                        |building, row| {
+                            super::super::business_actions::appearance(
+                                &crate::building_models::Models::default(),
+                                building,
+                                row,
+                            )
+                        },
+                    );
+                }
                 apply(
                     command,
                     &mut world.city,
@@ -201,6 +234,157 @@ fn restore(
             })?;
     }
     Ok((queue, postings))
+}
+
+fn business_image_bytes() -> Vec<u8> {
+    let mut bytes = image_bytes();
+    for (address, value) in [(0x525034, 1f32), (0x525af4, 1.), (0x5251e8, 1.)] {
+        put(&mut bytes, address - 0x400000 + 0x200, value.to_bits());
+    }
+    bytes[0x525b08 - 0x400000 + 0x200..0x525b10 - 0x400000 + 0x200]
+        .copy_from_slice(&1f64.to_le_bytes());
+    bytes
+}
+
+fn convert(kind: u32) -> Command {
+    Command::Convert(crate::business_conversion::Command {
+        kind,
+        building: 0,
+        owner: 1,
+    })
+}
+
+#[test]
+fn native_load_converts_once_in_saved_order_around_construction() {
+    let bytes = business_image_bytes();
+    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    for (reverse, domain, outer) in [
+        (false, ClockDomain::Total, 100),
+        (true, ClockDomain::Total, 100),
+        (false, ClockDomain::Normal, 79),
+        (true, ClockDomain::Normal, 79),
+    ] {
+        let (mut world, mut roster) = world(&image);
+        for (kind, cost) in [(42, 3), (43, 7)] {
+            let info = world.catalog.info.row_mut(kind).unwrap();
+            put(info, 0x0c, 1);
+            put(info, 0x54, cost);
+        }
+        put(&mut world.buildings[0], 0x24, 1);
+        let kinds = if reverse { [43, 42] } else { [42, 43] };
+        let bytes = save(
+            &mut world,
+            &roster,
+            &[
+                (convert(kinds[0]), domain, outer, 100),
+                (build(), ClockDomain::Normal, 79, 90),
+                (convert(kinds[1]), ClockDomain::Total, u32::MAX, 0),
+                (convert(42), ClockDomain::Total, 200, 200),
+            ],
+        );
+        let (mut queue, postings) = restore(&bytes, &mut world, &mut roster, &image).unwrap();
+        let amounts: Vec<_> = postings.iter().map(|p| p.amount).collect();
+        assert_eq!(
+            amounts,
+            if reverse {
+                vec![-7., -10., -30., -20., -40., -3.]
+            } else {
+                vec![-3., -10., -30., -20., -40., -7.]
+            }
+        );
+        assert_eq!(world.ledgers.players[0].cash, 9890.);
+        let business = crate::player_manager::word(&world.buildings[0], 0x1c) as usize;
+        assert_eq!(
+            crate::player_manager::word(&world.ledgers.businesses[business], 4),
+            kinds[1]
+        );
+        assert_eq!(
+            crate::player_manager::word(&roster.manager.players[0].bytes, 0x214),
+            2
+        );
+        assert_eq!(world.pending_world.count, 1);
+        assert_eq!(queue.snapshot().unwrap().len(), 1);
+        queue
+            .drain(&mut [101, 81], |_| panic!("conversion ran twice"))
+            .unwrap();
+        assert_eq!(world.ledgers.players[0].cash, 9890.);
+    }
+}
+
+#[test]
+fn native_load_takes_over_once_in_saved_order_around_construction() {
+    let bytes = business_image_bytes();
+    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    for (reverse, domain, outer) in [
+        (false, ClockDomain::Total, 100),
+        (true, ClockDomain::Total, 100),
+        (false, ClockDomain::Normal, 79),
+        (true, ClockDomain::Normal, 79),
+    ] {
+        let (mut world, mut roster) = world(&image);
+        let mut buyer = crate::player_manager::Player {
+            reference: 0x2000,
+            bytes: roster.manager.players[0].bytes.clone(),
+            auxiliaries: vec![],
+        };
+        buyer.bytes[0x1bc] = 1;
+        roster.manager.players.push(buyer);
+        roster.collect_accounts(&mut world.city).unwrap();
+        world.categories[0][5] = 2;
+        for (building, business, price) in [(0, 0, 11f32), (2, 1, 19f32)] {
+            world.buildings[building] = world.buildings[0];
+            put(&mut world.buildings[building], 0x1c, business as u32);
+            put(&mut world.buildings[building], 0x38, price.to_bits());
+            world.buildings[building][0x2d] = 1;
+            let row = &mut world.ledgers.businesses[business];
+            put(row, 0, 1);
+            row[8..10].copy_from_slice(&(building as u16).to_le_bytes());
+            row[10] = 1;
+            row[0x21c] = 1;
+        }
+        let ids = if reverse { [2, 0] } else { [0, 2] };
+        let takeover = |building| Command::Takeover(crate::business_takeover::Command { building });
+        let bytes = save(
+            &mut world,
+            &roster,
+            &[
+                (takeover(ids[0]), domain, outer, 90),
+                (build(), ClockDomain::Total, 100, 100),
+                (takeover(ids[1]), ClockDomain::Total, u32::MAX, 0),
+                (takeover(0), ClockDomain::Total, 200, 200),
+            ],
+        );
+        let (mut queue, postings) = restore(&bytes, &mut world, &mut roster, &image).unwrap();
+        assert_eq!(
+            postings.iter().map(|p| p.amount).collect::<Vec<_>>(),
+            if reverse {
+                vec![19., -10., -30., -20., -40., 11.]
+            } else {
+                vec![11., -10., -30., -20., -40., 19.]
+            }
+        );
+        assert_eq!(world.ledgers.players[0].cash, 9930.);
+        assert_eq!(world.ledgers.players[1].cash, 9970.);
+        for business in 0..2 {
+            assert_eq!(world.ledgers.businesses[business][10], 2);
+        }
+        for building in [0, 2] {
+            assert_eq!(world.buildings[building][0x2d], 2);
+            assert_eq!(
+                crate::player_manager::word(&world.buildings[building], 0x30),
+                80
+            );
+        }
+        assert_eq!(
+            crate::player_manager::word(&roster.manager.players[0].bytes, 0x214),
+            2
+        );
+        assert_eq!(queue.snapshot().unwrap().len(), 1);
+        queue
+            .drain(&mut [101, 81], |_| panic!("takeover ran twice"))
+            .unwrap();
+        assert_eq!(world.ledgers.players[0].cash, 9930.);
+    }
 }
 
 #[test]
@@ -279,33 +463,43 @@ fn native_load_handles_overdue_normal_and_outer_immediate_sentinel() {
 fn native_load_keeps_future_actions_and_readmits_future_inner_deadlines() {
     let bytes = image_bytes();
     let image = crate::pe::PeImage::parse(&bytes).unwrap();
-    for (domain, outer, inner, expected_domain, expected_due) in [
-        (ClockDomain::Total, 101, 101, ClockDomain::Total, 101),
-        (ClockDomain::Total, 99, 90, ClockDomain::Total, 99),
-        (ClockDomain::Normal, 81, 90, ClockDomain::Normal, 81),
-        (ClockDomain::Normal, 79, 120, ClockDomain::Total, 120),
-        (ClockDomain::Total, u32::MAX, 120, ClockDomain::Total, 120),
+    for command in [
+        build(),
+        convert(42),
+        Command::Takeover(crate::business_takeover::Command { building: 0 }),
     ] {
-        let (mut world, mut roster) = world(&image);
-        let bytes = save(&mut world, &roster, &[(build(), domain, outer, inner)]);
-        let (queue, postings) = restore(&bytes, &mut world, &mut roster, &image).unwrap();
-        assert_eq!(world.pending_world.count, 0);
-        assert_eq!(world.ledgers.players[0].cash, 10000.);
-        assert!(postings.is_empty());
-        let queued = queue.snapshot().unwrap();
-        assert_eq!(queued.len(), 1);
-        assert_eq!(
-            (
-                matches!(queued[0].0, ClockDomain::Normal),
-                queued[0].1,
-                queued[0].2
-            ),
-            (
-                matches!(expected_domain, ClockDomain::Normal),
-                expected_due,
-                inner
-            )
-        );
+        for (domain, outer, inner, expected_domain, expected_due) in [
+            (ClockDomain::Total, 101, 101, ClockDomain::Total, 101),
+            (ClockDomain::Total, 99, 90, ClockDomain::Total, 99),
+            (ClockDomain::Normal, 81, 90, ClockDomain::Normal, 81),
+            (ClockDomain::Normal, 79, 120, ClockDomain::Total, 120),
+            (ClockDomain::Total, u32::MAX, 120, ClockDomain::Total, 120),
+        ] {
+            let (mut world, mut roster) = world(&image);
+            let bytes = save(
+                &mut world,
+                &roster,
+                &[(command.clone(), domain, outer, inner)],
+            );
+            let (queue, postings) = restore(&bytes, &mut world, &mut roster, &image).unwrap();
+            assert_eq!(world.pending_world.count, 0);
+            assert_eq!(world.ledgers.players[0].cash, 10000.);
+            assert!(postings.is_empty());
+            let queued = queue.snapshot().unwrap();
+            assert_eq!(queued.len(), 1);
+            assert_eq!(
+                (
+                    matches!(queued[0].0, ClockDomain::Normal),
+                    queued[0].1,
+                    queued[0].2
+                ),
+                (
+                    matches!(expected_domain, ClockDomain::Normal),
+                    expected_due,
+                    inner
+                )
+            );
+        }
     }
 }
 
@@ -323,6 +517,23 @@ fn native_load_rejects_invalid_targets_and_recursive_inner_sentinel() {
             100,
         ),
         (build(), u32::MAX),
+        (convert(42), u32::MAX),
+        (
+            Command::Takeover(crate::business_takeover::Command { building: 0 }),
+            u32::MAX,
+        ),
+        (
+            Command::Convert(crate::business_conversion::Command {
+                kind: 42,
+                building: 600,
+                owner: 1,
+            }),
+            100,
+        ),
+        (
+            Command::Takeover(crate::business_takeover::Command { building: 600 }),
+            100,
+        ),
     ] {
         let (mut world, mut roster) = world(&image);
         let bytes = save(
@@ -364,3 +575,5 @@ fn native_load_rejects_queue_after_saved_catalog_tail() {
     );
     assert_eq!(world.pending_world.count, 0);
 }
+
+mod session_save;
