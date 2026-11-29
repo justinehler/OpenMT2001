@@ -296,9 +296,7 @@ impl City<'_> {
                 let color = if selected {
                     Some(self.list.palette[3]) // 0x536294
                 } else if hovered {
-                    // 0x4b4e90(255, tick): triangular alpha, 32 ticks.
-                    let phase = ((state.hover_tick & 31) as i32 - 15).unsigned_abs();
-                    let alpha = (255. * (f64::from(phase) / 32. + 0.5)) as u32;
+                    let alpha = u32::from(openmt2001::frontend_list::pulse_alpha(state.hover_tick));
                     Some((self.list.palette[9] & 0x00ff_ffff) | (alpha << 24)) // 0x5362ac
                 } else {
                     None
