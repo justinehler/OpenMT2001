@@ -735,8 +735,13 @@ impl Layer {
             self.fill(&mut scene.draws[self.range.clone()], &[], time)?;
             return Ok(self.range.clone());
         }
-        let projection =
-            QueryProjection::new(1280., 960., sample.vertical_fov, near, policy.far_distance)?;
+        let projection = QueryProjection::new(
+            crate::frame_target::LOGICAL_SIZE[0] as f32,
+            crate::frame_target::LOGICAL_SIZE[1] as f32,
+            sample.vertical_fov,
+            near,
+            policy.far_distance,
+        )?;
         let mut requests = Vec::new();
         for (slot, resident) in self.residents.iter().enumerate() {
             let Some(lod) = policy.initial_pose(

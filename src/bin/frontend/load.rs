@@ -1365,8 +1365,8 @@ mod tests {
                 up: [0., 1., 0.],
                 vertical_fov: 45.,
             }),
-            width: 1280,
-            height: 960,
+            width: crate::frame_target::LOGICAL_SIZE[0],
+            height: crate::frame_target::LOGICAL_SIZE[1],
             animated: true,
         })
         .unwrap();

@@ -192,8 +192,8 @@ fn property_reports_and_offer_input() {
                 .unwrap()
                 .camera,
         ),
-        width: 1280,
-        height: 960,
+        width: crate::frame_target::LOGICAL_SIZE[0],
+        height: crate::frame_target::LOGICAL_SIZE[1],
         animated: false,
     })
     .unwrap();
@@ -209,9 +209,14 @@ fn property_reports_and_offer_input() {
     let [near, far] = openmt2001::camera::city_clip(camera.eye[1]).unwrap();
     // Since #103 the category picker projects with the camera's own FOV
     // (gameplay 0x545acc), so aim with the same projection.
-    let projection =
-        openmt2001::picking::QueryProjection::new(1280., 960., camera.vertical_fov, near, far)
-            .unwrap();
+    let projection = openmt2001::picking::QueryProjection::new(
+        crate::frame_target::LOGICAL_SIZE[0] as f32,
+        crate::frame_target::LOGICAL_SIZE[1] as f32,
+        camera.vertical_fov,
+        near,
+        far,
+    )
+    .unwrap();
     let (hit, native) = selection
         .blocks
         .iter()

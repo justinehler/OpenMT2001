@@ -1238,8 +1238,8 @@ impl State {
                 suncols: Some(files.suncols),
                 phase: Some(files.phase),
                 camera: None,
-                width: 1280,
-                height: 960,
+                width: crate::frame_target::LOGICAL_SIZE[0],
+                height: crate::frame_target::LOGICAL_SIZE[1],
                 animated: false,
             })
             .and_then(|scene| {
@@ -1309,8 +1309,13 @@ impl State {
         );
         let bounds = picking::category_bounds([])?.map(|p| cpu::transform_scene_point(view, p));
         let [near, far] = cpu::city_clip(camera.eye[1])?;
-        let projection =
-            picking::QueryProjection::new(1280., 960., camera.vertical_fov, near, far)?;
+        let projection = picking::QueryProjection::new(
+            crate::frame_target::LOGICAL_SIZE[0] as f32,
+            crate::frame_target::LOGICAL_SIZE[1] as f32,
+            camera.vertical_fov,
+            near,
+            far,
+        )?;
         self.grid =
             Some(build_panel::grid_points(&bounds)?.map(|p| projection.project_coordinates(p)));
         Ok(())

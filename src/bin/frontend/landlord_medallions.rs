@@ -343,8 +343,8 @@ mod tests {
             suncols: Some(&suncols),
             phase: Some(12),
             camera: Some(camera),
-            width: 1280,
-            height: 960,
+            width: crate::frame_target::LOGICAL_SIZE[0],
+            height: crate::frame_target::LOGICAL_SIZE[1],
             animated: true,
         })
         .unwrap();

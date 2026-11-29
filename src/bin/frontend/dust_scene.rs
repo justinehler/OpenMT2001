@@ -198,8 +198,15 @@ mod tests {
             up: [0., 1., 0.],
             vertical_fov: 45.,
         };
-        let projection =
-            openmt2001::camera::projection(45., 1., 2000., 1280, 960, [0., 1., 0., 1.]).unwrap();
+        let projection = openmt2001::camera::projection(
+            45.,
+            1.,
+            2000.,
+            crate::frame_target::LOGICAL_SIZE[0] as i32,
+            crate::frame_target::LOGICAL_SIZE[1] as i32,
+            [0., 1., 0., 1.],
+        )
+        .unwrap();
         let view_matrix = openmt2001::camera::view_with_up(camera.eye, camera.target, camera.up);
         let vp = (glam::Mat4::from_cols_array(&projection)
             * glam::Mat4::from_cols_array(&view_matrix))

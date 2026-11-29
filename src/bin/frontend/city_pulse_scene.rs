@@ -218,8 +218,15 @@ mod tests {
             let mut draw = assets.empty_draw(&flare);
             assets.fill(&mut draw, &state, camera).unwrap();
             let [near, far] = camera::city_clip(eye[1]).unwrap();
-            let projection =
-                camera::projection(45., near, far, 1280, 960, [0., 1., 0., 1.]).unwrap();
+            let projection = camera::projection(
+                45.,
+                near,
+                far,
+                crate::frame_target::LOGICAL_SIZE[0] as i32,
+                crate::frame_target::LOGICAL_SIZE[1] as i32,
+                [0., 1., 0., 1.],
+            )
+            .unwrap();
             let view = camera::view_with_up(eye, target, camera.up);
             let vp =
                 (Mat4::from_cols_array(&projection) * Mat4::from_cols_array(&view)).to_cols_array();

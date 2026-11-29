@@ -42,8 +42,8 @@ impl CategoryFrustum {
         Ok(Self {
             view: openmt2001::camera::scene_view_with_up(camera.eye, camera.target, camera.up),
             projection: openmt2001::picking::QueryProjection::new(
-                1280.,
-                960.,
+                crate::frame_target::LOGICAL_SIZE[0] as f32,
+                crate::frame_target::LOGICAL_SIZE[1] as f32,
                 camera.vertical_fov,
                 near,
                 far,
@@ -456,8 +456,8 @@ mod tests {
             suncols: None,
             phase: None,
             camera: None,
-            width: 1280,
-            height: 960,
+            width: crate::frame_target::LOGICAL_SIZE[0],
+            height: crate::frame_target::LOGICAL_SIZE[1],
             animated: false,
         })
         .unwrap();
@@ -584,8 +584,8 @@ mod tests {
                     (1. - clip.y / clip.w) * height as f32 * 0.5,
                 ];
                 let point = [
-                    (pixel[0] * 1280. / width as f32) as i32,
-                    (pixel[1] * 960. / height as f32) as i32,
+                    (pixel[0] * crate::frame_target::LOGICAL_SIZE[0] as f32 / width as f32) as i32,
+                    (pixel[1] * crate::frame_target::LOGICAL_SIZE[1] as f32 / height as f32) as i32,
                 ];
                 let hit = picking::hover(&frustum.projection, &categories, None, point)
                     .unwrap()

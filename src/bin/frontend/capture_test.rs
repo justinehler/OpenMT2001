@@ -102,7 +102,15 @@ fn capture_impl(
     prepared: Option<&PreparedScene>,
     path: &str,
 ) {
-    capture_impl_at_size(renderer, world, panels, scene, prepared, path, [1280, 960]);
+    capture_impl_at_size(
+        renderer,
+        world,
+        panels,
+        scene,
+        prepared,
+        path,
+        crate::frame_target::LOGICAL_SIZE,
+    );
 }
 
 pub fn capture_scene_at_size(renderer: &Renderer, scene: &Scene, path: &str, size: [u32; 2]) {

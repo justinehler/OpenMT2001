@@ -87,8 +87,8 @@ fn live_building_records_match_map_scene() {
         suncols: Some(&suncols),
         phase: Some(9),
         camera: None,
-        width: 1280,
-        height: 960,
+        width: crate::frame_target::LOGICAL_SIZE[0],
+        height: crate::frame_target::LOGICAL_SIZE[1],
         animated: false,
     };
     let expected = render_scene::assemble(request(Source::Map(map))).unwrap();

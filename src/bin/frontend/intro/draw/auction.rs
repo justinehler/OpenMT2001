@@ -10,8 +10,11 @@ impl Intro {
                 .is_none_or(|g| g.group_enabled(camera_live::navigation::Group::Tertiary))
             && let Some((scene, true)) = &view.auction.scene
         {
-            self.renderer
-                .draw_prepared(&self.color_view, &self.depth_view, scene);
+            self.renderer.draw_prepared(
+                &self.frame_target.color_view,
+                &self.frame_target.depth_view,
+                scene,
+            );
             if let Some(status) = &view.live_status {
                 if view.prompts.request().is_some()
                     || view.stats_requested
@@ -23,8 +26,11 @@ impl Intro {
                 view.time_panel
                     .update(&self.assets.time_panel, &self.renderer, status)?;
                 if let Some(panel) = &view.time_panel.prepared {
-                    self.renderer
-                        .draw_overlay(&self.color_view, &self.depth_view, panel);
+                    self.renderer.draw_overlay(
+                        &self.frame_target.color_view,
+                        &self.frame_target.depth_view,
+                        panel,
+                    );
                 }
             }
             if let Some(menu) = &self.menu {
@@ -35,16 +41,19 @@ impl Intro {
                     view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
                 )?;
                 if let Some(panel) = &view.auction_panel.prepared {
-                    self.renderer
-                        .draw_overlay(&self.color_view, &self.depth_view, panel);
+                    self.renderer.draw_overlay(
+                        &self.frame_target.color_view,
+                        &self.frame_target.depth_view,
+                        panel,
+                    );
                 }
             }
             Self::draw_tutorial_visual(
                 &self.assets,
                 &self.menu,
                 &self.renderer,
-                &self.color_view,
-                &self.depth_view,
+                &self.frame_target.color_view,
+                &self.frame_target.depth_view,
                 view,
             )?;
             if let Some(menu) = &self.menu {
@@ -56,8 +65,11 @@ impl Intro {
                         .and_then(|status| status.stats.as_ref()),
                 )?;
                 if let Some(panel) = &view.stats_panel.prepared {
-                    self.renderer
-                        .draw_overlay(&self.color_view, &self.depth_view, panel);
+                    self.renderer.draw_overlay(
+                        &self.frame_target.color_view,
+                        &self.frame_target.depth_view,
+                        panel,
+                    );
                 }
             }
             if let Some(menu) = &self.menu {
@@ -69,8 +81,11 @@ impl Intro {
                         .and_then(|s| s.market_share.as_ref()),
                 )?;
                 if let Some(panel) = &view.market_share_panel.prepared {
-                    self.renderer
-                        .draw_overlay(&self.color_view, &self.depth_view, panel);
+                    self.renderer.draw_overlay(
+                        &self.frame_target.color_view,
+                        &self.frame_target.depth_view,
+                        panel,
+                    );
                 }
             }
             if view.prompts.visible()
@@ -88,8 +103,11 @@ impl Intro {
                         status.tutorial_interaction.prompt_offset()
                     }),
                 )?;
-                self.renderer
-                    .draw_overlay(&self.color_view, &self.depth_view, &panel);
+                self.renderer.draw_overlay(
+                    &self.frame_target.color_view,
+                    &self.frame_target.depth_view,
+                    &panel,
+                );
             }
 
             if let Some(status) = &view.live_status {
@@ -102,7 +120,7 @@ impl Intro {
                 ));
             }
             presenter
-                .present_binding(&self.binding)
+                .present_binding(&self.frame_target.binding)
                 .map_err(|e| e.to_string())?;
             return Ok(true);
         }

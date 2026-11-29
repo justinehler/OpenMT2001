@@ -1,6 +1,6 @@
 #[path = "intro/connected_start.rs"]
 pub(crate) mod connected_start;
-use crate::present::Presenter;
+use crate::{frame_target::FrameTarget, present::Presenter};
 
 #[path = "intro/attract.rs"]
 mod attract;
@@ -38,7 +38,7 @@ mod result_cut_scene;
 mod screenshot;
 use openmt2001::{
     flyby::{CameraSample, Flyby, Playback},
-    render::{COLOR_FORMAT, DEPTH_FORMAT, PreparedScene, Renderer},
+    render::{PreparedScene, Renderer},
     render_scene::{self, OriginalAssets, Request, Scene, Source},
 };
 use std::{
@@ -417,8 +417,8 @@ impl Assets {
                 suncols: Some(&suncols),
                 phase: Some(phase),
                 camera: Some(flyby.sample(0.)?),
-                width: 1280,
-                height: 960,
+                width: crate::frame_target::LOGICAL_SIZE[0],
+                height: crate::frame_target::LOGICAL_SIZE[1],
                 animated: true,
             },
             Some(&style),
@@ -594,15 +594,16 @@ fn page_height(height: f32, up: bool) -> f32 {
 }
 
 pub(crate) fn internal_pointer(position: [f64; 2], size: [u32; 2]) -> Option<[i32; 2]> {
-    let scale = (f64::from(size[0]) / 1280.).min(f64::from(size[1]) / 960.);
+    let [width, height] = crate::frame_target::LOGICAL_SIZE.map(f64::from);
+    let scale = (f64::from(size[0]) / width).min(f64::from(size[1]) / height);
     if scale <= 0. {
         return None;
     }
     let point = [
-        (position[0] - (f64::from(size[0]) - 1280. * scale) / 2.) / scale,
-        (position[1] - (f64::from(size[1]) - 960. * scale) / 2.) / scale,
+        (position[0] - (f64::from(size[0]) - width * scale) / 2.) / scale,
+        (position[1] - (f64::from(size[1]) - height * scale) / 2.) / scale,
     ];
-    if point[0] >= 0. && point[0] < 1280. && point[1] >= 0. && point[1] < 960. {
+    if point[0] >= 0. && point[0] < width && point[1] >= 0. && point[1] < height {
         Some(point.map(|v| v.round() as i32))
     } else {
         None
@@ -1489,11 +1490,7 @@ pub struct Intro {
     sidewalk_camera: CameraSample,
     strategic_scene: crate::strategic_scene::View,
     /// The presented frame; Alt+F5 reads it back (0x458af0).
-    color: wgpu::Texture,
-    _depth: wgpu::Texture,
-    color_view: wgpu::TextureView,
-    depth_view: wgpu::TextureView,
-    binding: wgpu::BindGroup,
+    frame_target: FrameTarget,
     started: Instant,
     last_sample: Option<usize>,
     ended: bool,
@@ -1879,37 +1876,7 @@ impl Intro {
             assets.scene.fog,
         )?;
         let (sidewalk_labels, _) = assets.sidewalk_labels.prepare(&renderer, &assets.scene)?;
-        let make_texture = |format, usage, view_formats: &[wgpu::TextureFormat]| {
-            renderer.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("Intro render target"),
-                size: wgpu::Extent3d {
-                    width: 1280,
-                    height: 960,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage,
-                view_formats,
-            })
-        };
-        let color = make_texture(
-            COLOR_FORMAT,
-            wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_SRC,
-            &[wgpu::TextureFormat::Rgba8UnormSrgb],
-        );
-        let depth = make_texture(DEPTH_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT, &[]);
-        let color_view = color.create_view(&Default::default());
-        let display_view = color.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(presenter.scene_view_format()),
-            ..Default::default()
-        });
-        let depth_view = depth.create_view(&Default::default());
-        let binding = presenter.image_binding(&display_view);
+        let frame_target = FrameTarget::original(presenter, &renderer);
         Ok(Self {
             camera_worker: None,
             camera_worker_failure: None,
@@ -1924,11 +1891,7 @@ impl Intro {
             sidewalk_shading: crate::block_sidewalk_labels::FadeState::default(),
             sidewalk_camera,
             strategic_scene: crate::strategic_scene::View::default(),
-            color,
-            _depth: depth,
-            color_view,
-            depth_view,
-            binding,
+            frame_target,
             started: Instant::now(),
             last_sample: None,
             ended: false,
@@ -2547,22 +2510,28 @@ impl Intro {
         for layer in frontend_draw::layers(review) {
             match layer {
                 frontend_draw::Layer::Background => {
-                    self.renderer
-                        .draw_prepared(&self.color_view, &self.depth_view, &self.prepared);
+                    self.renderer.draw_prepared(
+                        &self.frame_target.color_view,
+                        &self.frame_target.depth_view,
+                        &self.prepared,
+                    );
                     self.renderer.draw_world_overlay(
-                        &self.color_view,
-                        &self.depth_view,
+                        &self.frame_target.color_view,
+                        &self.frame_target.depth_view,
                         &self.sidewalk_labels,
                     );
                     self.renderer.draw_world_overlay(
-                        &self.color_view,
-                        &self.depth_view,
+                        &self.frame_target.color_view,
+                        &self.frame_target.depth_view,
                         &self.mr_monopoly,
                     );
                     if self.menu.is_none() && self.assets.opening_logos {
                         let overlay = self.assets.opening.prepare(&self.renderer, &self.opening)?;
-                        self.renderer
-                            .draw_overlay(&self.color_view, &self.depth_view, &overlay);
+                        self.renderer.draw_overlay(
+                            &self.frame_target.color_view,
+                            &self.frame_target.depth_view,
+                            &overlay,
+                        );
                         if let Some((row, alpha)) = self.opening.credit_row()
                             && let Some(overlay) = self.assets.result_text.prepare_credit_rows(
                                 &self.renderer,
@@ -2572,8 +2541,8 @@ impl Intro {
                             )?
                         {
                             self.renderer.draw_overlay(
-                                &self.color_view,
-                                &self.depth_view,
+                                &self.frame_target.color_view,
+                                &self.frame_target.depth_view,
                                 &overlay,
                             );
                         }
@@ -2581,7 +2550,11 @@ impl Intro {
                 }
                 frontend_draw::Layer::Menu => {
                     if let Some(menu) = &mut self.menu {
-                        menu.draw(&self.renderer, &self.color_view, &self.depth_view)?;
+                        menu.draw(
+                            &self.renderer,
+                            &self.frame_target.color_view,
+                            &self.frame_target.depth_view,
+                        )?;
                     }
                 }
                 frontend_draw::Layer::Statistics => {
@@ -2596,15 +2569,18 @@ impl Intro {
                         view.live_status.as_ref().and_then(|s| s.stats.as_ref()),
                     )?;
                     if let Some(panel) = &view.stats_panel.prepared {
-                        self.renderer
-                            .draw_overlay(&self.color_view, &self.depth_view, panel);
+                        self.renderer.draw_overlay(
+                            &self.frame_target.color_view,
+                            &self.frame_target.depth_view,
+                            panel,
+                        );
                     }
                 }
             }
         }
         presenter.profile_menu_submit(submit_started);
         presenter
-            .present_binding(&self.binding)
+            .present_binding(&self.frame_target.binding)
             .map_err(|e| e.to_string())
     }
 }
