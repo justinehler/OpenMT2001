@@ -368,8 +368,8 @@ impl Intro {
                         .selection
                         .pick(view.camera, &view.scene, point, view.selected)
                 });
-            // Strategic mode retains 4c2ba0's immediate business-only path.
-            // Normal mode also walks visible vehicle and entrance descriptors.
+            // 4c2ba0 walks property pool 688740 or the left-Shift person
+            // pool 6899a0, never road vehicles or entrance descriptors.
             let caption_hit = if let Some(point) =
                 view.world_caption_pointer(&self.assets.time_panel, self.menu.as_ref())
             {
@@ -385,14 +385,7 @@ impl Intro {
                         self.camera_physical.left_shift(),
                     )?
                 } else {
-                    self.assets.selection.caption_pick(
-                        view.camera,
-                        &view.scene,
-                        view.vehicles.as_ref(),
-                        u32::from(view.settings_menu.graphics.distance),
-                        point,
-                        hovered,
-                    )?
+                    hovered.map(Into::into)
                 }
             } else {
                 None
