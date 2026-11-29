@@ -205,6 +205,7 @@ pub struct Assets {
     buttons: Vec<Surface>,
     apply_buttons: Vec<Surface>,
     commodity_icons: Vec<Surface>,
+    housing_icon: Surface,
     arrows: Vec<Surface>,
     retail_numeric: Vec<(crate::business_edit::Action, [f32; 4])>,
     apartment_numeric: Vec<(crate::business_edit::Action, [f32; 4])>,
@@ -1038,6 +1039,9 @@ impl Assets {
             .collect();
         let generic = TextureSet::parse(payload("gamedata2/GenericTextures640/textures.gtd")?)
             .map_err(|e| e.to_string())?;
+        // 40c83e..40c851 draws global 68aedc, ordinal 45 in the
+        // generic texture bank registered at 68ae28 by 4c0f9f.
+        let housing_icon = Surface::from_cached_texture(&generic.textures[45]);
         let apply_buttons = APPLY_TEXTURES
             .iter()
             .map(|&i| Surface::from_cached_texture(&generic.textures[i]))
@@ -1121,6 +1125,7 @@ impl Assets {
             buttons,
             apply_buttons,
             commodity_icons,
+            housing_icon,
             arrows,
             retail_numeric,
             apartment_numeric,
@@ -1468,6 +1473,70 @@ impl Apartment {
     }
 }
 impl Assets {
+    fn apartment_row(
+        &self,
+        fonts: &mut [Surface],
+        surfaces: &mut Vec<Surface>,
+        apartment: &Apartment,
+    ) -> Result<(), String> {
+        let label = |id: usize| {
+            self.strings
+                .get(id)
+                .map(Vec::as_slice)
+                .ok_or("apartment language ID")
+        };
+        let symbol = label(2243)?;
+        let suffix = label(2244)?.first() != Some(&0x4c);
+        let values = [
+            (13, label(1427)?.to_vec()),
+            (
+                14,
+                ui::formatted_float_money(apartment.rent, symbol, suffix)?,
+            ),
+            (
+                15,
+                format!("{}/{}", apartment.tenants, apartment.capacity)
+                    .bytes()
+                    .map(|b| b - 32)
+                    .collect(),
+            ),
+            (
+                16,
+                ui::formatted_float_money(apartment.total_rent, symbol, suffix)?,
+            ),
+            (
+                17,
+                ui::integer_money(apartment.potential_rent, symbol, suffix),
+            ),
+        ];
+        // 40bef2..40c06f select style 4 for Housing and all four values.
+        // 40b1d0 retains that style on refresh, including either history mode.
+        // Use the entire mesh region, independent of rent-edit admission.
+        for (region, value) in values {
+            ui::text_widget_style4(
+                fonts,
+                &self.tab,
+                &value,
+                self.apartment_regions[region],
+                0xffffffff,
+            )?;
+        }
+        let b = self
+            .apartment_bounds
+            .iter()
+            .find(|(name, _)| name == "BAP_COM_COMM_ICON_ROW1")
+            .ok_or("missing apartment housing icon region")?
+            .1;
+        let mut icon = self.housing_icon.clone();
+        icon.quad(
+            [[b[0], b[1]], [b[0], b[3]], [b[2], b[3]], [b[2], b[1]]],
+            [[0., 0.], [0., 1.], [1., 1.], [1., 0.]],
+            [0xffffffff; 4],
+        );
+        surfaces.push(icon);
+        Ok(())
+    }
+
     fn prepare_apartment(
         &self,
         renderer: &Renderer,
@@ -1491,14 +1560,7 @@ impl Assets {
         title.extend_from_slice(&[0, b'-' - 32, 0]);
         title.extend_from_slice(label(state.block_name as usize)?);
         ui::text_fit(&mut fonts, &self.tab, &title, regions[6], false, 0xffffffff)?;
-        for (region, id) in [
-            (8, 1421),
-            (9, 1423),
-            (10, 1424),
-            (11, 1425),
-            (12, 1426),
-            (13, 1427),
-        ] {
+        for (region, id) in [(8, 1421), (9, 1423), (10, 1424), (11, 1425), (12, 1426)] {
             let b = regions[region];
             ui::text(
                 &mut fonts,
@@ -1519,45 +1581,7 @@ impl Assets {
                 0xffffffff,
             )?;
         }
-        let symbol = label(2243)?;
-        let suffix = label(2244)?.first() != Some(&0x4c);
-        let values = [
-            (
-                14,
-                ui::formatted_float_money(apartment.rent, symbol, suffix)?,
-            ),
-            (
-                15,
-                format!("{}/{}", apartment.tenants, apartment.capacity)
-                    .bytes()
-                    .map(|b| b - 32)
-                    .collect(),
-            ),
-            (
-                16,
-                ui::formatted_float_money(apartment.total_rent, symbol, suffix)?,
-            ),
-            (
-                17,
-                ui::integer_money(apartment.potential_rent, symbol, suffix),
-            ),
-        ];
-        for (region, value) in values {
-            let b = regions[region];
-            let inset = if region == 14 && state.edit_target.is_some() {
-                16.
-            } else {
-                4.
-            };
-            ui::text_fit(
-                &mut fonts,
-                &self.tab,
-                &value,
-                [b[0] + inset, b[1] + 4., b[2] - inset, b[3]],
-                true,
-                0xffffffff,
-            )?;
-        }
+        self.apartment_row(&mut fonts, &mut surfaces, apartment)?;
         for (i, region) in [21, 23, 24, 26, 4, 5].into_iter().enumerate() {
             let state_index = if state.arrow_hover == Some(i) {
                 if state.arrow_pressed == Some(i) { 2 } else { 1 }
@@ -1813,6 +1837,7 @@ pub fn refresh_assets_fixture() -> Assets {
         buttons: vec![],
         apply_buttons: vec![],
         commodity_icons: vec![],
+        housing_icon: Surface::solid(),
         arrows: vec![],
         retail_numeric: vec![],
         apartment_numeric: vec![],
@@ -1824,6 +1849,76 @@ pub fn refresh_assets_fixture() -> Assets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apartment_row_centers_values_and_draws_housing_icon_in_both_history_modes() {
+        let mut assets = refresh_assets_fixture();
+        assets.tab = ui::synthetic_text_font(7, 10);
+        assets.strings = vec![Vec::new(); 2245];
+        assets.strings[1427] = b"Housing".iter().map(|b| b - 32).collect();
+        assets.strings[2243] = vec![b'$' - 32];
+        assets.strings[2244] = vec![0x4c];
+        assets.apartment_regions = vec![[0.; 4]; 18];
+        // Fractional mesh bounds pin native integer rounding as well as
+        // centering. No edit controls or renderer are needed by this row.
+        for column in 0..5 {
+            let left = 40.75 + column as f32 * 115.;
+            assets.apartment_regions[13 + column] = [left, 150.75, left + 110.5, 176.25];
+        }
+        let icon_bounds = [43., 154., 57., 168.];
+        assets.apartment_bounds = vec![("BAP_COM_COMM_ICON_ROW1".into(), icon_bounds)];
+        assets.housing_icon.pixels = vec![21, 42, 63, 255];
+        let mut record = [0; 544];
+        record[0] = 1;
+        record[0xe..0x10].copy_from_slice(&45u16.to_le_bytes());
+        record[0x10..0x12].copy_from_slice(&17u16.to_le_bytes());
+        record[0x12..0x14].copy_from_slice(&16u16.to_le_bytes());
+        record[0x14..0x18].copy_from_slice(&288f32.to_le_bytes());
+        record[0x50..0x54].copy_from_slice(&306f32.to_le_bytes());
+        record[0x204..0x208].copy_from_slice(&18f32.to_le_bytes());
+        let mut apartment = Apartment::from_record(&record, false, false).unwrap();
+        for previous in [false, true] {
+            if previous {
+                apartment.toggle(0);
+                apartment.toggle(1);
+            }
+            let expected = [
+                "Housing",
+                "$18.00",
+                if previous { "16/45" } else { "17/45" },
+                if previous { "$288.00" } else { "$306.00" },
+                "$810",
+            ];
+            let mut fonts = [Surface::solid(), Surface::solid()];
+            let mut surfaces = Vec::new();
+            assets
+                .apartment_row(&mut fonts, &mut surfaces, &apartment)
+                .unwrap();
+            let mut glyph = 0;
+            for (column, text) in expected.into_iter().enumerate() {
+                let b = assets.apartment_regions[13 + column];
+                let x = b[0].trunc() + ((110.5 - text.len() as f32 * 6.) * 0.5 + 0.5).trunc();
+                // Native glyph quads subtract half a pixel from the origin.
+                let top = 156.5; // trunc(150.75) + trunc((25.5 - 10) / 2) - 0.5
+                for index in 0..text.len() {
+                    let quad = &fonts[0].vertices[(glyph + index) * 6..(glyph + index + 1) * 6];
+                    let left = quad.iter().map(|v| v[0]).fold(f32::INFINITY, f32::min);
+                    let y = quad.iter().map(|v| v[1]).fold(f32::INFINITY, f32::min);
+                    assert_eq!([left, y], [x + index as f32 * 6. - 0.5, top], "{text}");
+                    assert!(quad.iter().all(|v| v[3..6] == [1.; 3]));
+                }
+                glyph += text.len();
+            }
+            assert_eq!(fonts[0].vertices.len(), glyph * 6);
+            assert!(fonts[0].alpha.iter().all(|&alpha| alpha == 255));
+            assert!(fonts[1].vertices.is_empty());
+            assert_eq!(surfaces.len(), 1);
+            assert_eq!(surfaces[0].pixels, assets.housing_icon.pixels);
+            assert_eq!(surfaces[0].vertices.len(), 6);
+            assert_eq!(surfaces[0].vertices[0][..2], icon_bounds[..2]);
+            assert_eq!(surfaces[0].vertices[2][..2], icon_bounds[2..]);
+        }
+    }
 
     #[test]
     fn apartment_potential_rent_wraps_and_formats_integer_money() {
