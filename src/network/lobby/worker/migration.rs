@@ -112,7 +112,7 @@ impl Coordinator<'_> {
             // All connects and bounded handshake I/O run on the worker.
             let connected =
                 TcpStream::connect_timeout(&address, self.timeout).and_then(|mut socket| {
-                    socket.set_write_timeout(Some(self.timeout))?;
+                    socket.set_nonblocking(true)?;
                     let bytes = codec::encode(&Frame {
                         session,
                         sequence: 0,
@@ -123,7 +123,12 @@ impl Coordinator<'_> {
                         },
                     })
                     .map_err(std::io::Error::other)?;
-                    socket.write_all(&bytes)?;
+                    write_until(
+                        &mut socket,
+                        &bytes,
+                        Instant::now() + self.timeout,
+                        self.cancel,
+                    )?;
                     Ok(socket)
                 });
             match connected {
@@ -172,14 +177,17 @@ impl Coordinator<'_> {
             if remaining.is_zero() {
                 break;
             }
-            socket.set_nonblocking(false).map_err(|e| e.to_string())?;
-            socket
-                .set_read_timeout(Some(self.timeout.min(remaining)))
-                .map_err(|e| e.to_string())?;
             // Resume has a fixed 13-byte payload. Read exactly it, leaving any
             // following application bytes for the newly adopted transport.
             let mut bytes = [0; codec::HEADER + 13];
-            if socket.read_exact(&mut bytes).is_err() {
+            if read_until(
+                &mut socket,
+                &mut bytes,
+                end.min(Instant::now() + self.timeout),
+                self.cancel,
+            )
+            .is_err()
+            {
                 continue;
             }
             let Ok(frame) = codec::decode(&bytes) else {
@@ -202,16 +210,18 @@ impl Coordinator<'_> {
             }
             let tail = self.history.tail(next_enqueued);
             if let Err(ahead) = tail {
-                socket
-                    .set_write_timeout(Some(self.timeout.min(remaining)))
-                    .map_err(|e| e.to_string())?;
                 let bytes = codec::encode(&Frame {
                     session,
                     sequence: 0,
                     message: Message::ResumeRejected { ahead },
                 })
                 .map_err(|e| e.to_string())?;
-                let _ = socket.write_all(&bytes);
+                let _ = write_until(
+                    &mut socket,
+                    &bytes,
+                    end.min(Instant::now() + self.timeout),
+                    self.cancel,
+                );
                 self.departed[usize::from(slot)] = true;
                 // Count a rejected survivor as answered, but never send it grants.
                 resumed.push((slot, None));
@@ -263,9 +273,79 @@ impl Coordinator<'_> {
     }
 }
 
+/// Socket timeouts apply per read/write and restart after partial progress.
+/// Check one absolute deadline instead, so a fragmented handshake cannot
+/// stretch the ten-second resume window.
+fn wait_io<T>(
+    end: Instant,
+    cancel: &AtomicBool,
+    mut operation: impl FnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    loop {
+        if cancel.load(Ordering::Relaxed) || Instant::now() >= end {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        match operation() {
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(1))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => (),
+            result => return result,
+        }
+    }
+}
+fn read_until(
+    socket: &mut TcpStream,
+    mut bytes: &mut [u8],
+    end: Instant,
+    cancel: &AtomicBool,
+) -> std::io::Result<()> {
+    while !bytes.is_empty() {
+        let count = wait_io(end, cancel, || socket.read(bytes))?;
+        if count == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        bytes = &mut bytes[count..];
+    }
+    Ok(())
+}
+fn write_until(
+    socket: &mut TcpStream,
+    mut bytes: &[u8],
+    end: Instant,
+    cancel: &AtomicBool,
+) -> std::io::Result<()> {
+    while !bytes.is_empty() {
+        let count = wait_io(end, cancel, || socket.write(bytes))?;
+        if count == 0 {
+            return Err(std::io::ErrorKind::WriteZero.into());
+        }
+        bytes = &bytes[count..];
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_partial_handshake_obeys_one_wall_clock_deadline() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut server, _) = listener.accept().unwrap();
+        server.set_nonblocking(true).unwrap();
+        client.write_all(b"OMT1").unwrap();
+        let start = Instant::now();
+        let error = read_until(
+            &mut server,
+            &mut [0; codec::HEADER + 13],
+            start + Duration::from_millis(40),
+            &AtomicBool::new(false),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        assert!(start.elapsed() >= Duration::from_millis(40));
+    }
     #[test]
     fn bounded_history_detects_ahead_and_expired_prefixes() {
         let mut history = History::default();
