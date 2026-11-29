@@ -564,8 +564,9 @@ impl Intro {
                                     );
                                     state
                                 });
-                                let lost_building = previous.selected.is_some_and(|hit| hit.building.is_some())
-                                    && view.selected.is_some_and(|hit| hit.building.is_none());
+                                let lost_building =
+                                    previous.selected.is_some_and(|hit| hit.building.is_some())
+                                        && view.selected.is_some_and(|hit| hit.building.is_none());
                                 camera_producer::commit_refresh(previous, &mut view);
                                 if lost_building && let Some(hit) = view.selected {
                                     // The snapshot may precede the demolition status update.

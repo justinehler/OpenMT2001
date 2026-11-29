@@ -3471,7 +3471,8 @@ fn original_tutorial_six_management_flow() {
         "actual queued demolition removes the building"
     );
     assert_eq!(
-        demolition_updates, vec![owned_slot as u16],
+        demolition_updates,
+        vec![owned_slot as u16],
         "one applied command reaches the parent-block selection consumer"
     );
     assert!(
