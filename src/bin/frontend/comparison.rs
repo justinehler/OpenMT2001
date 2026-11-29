@@ -1,6 +1,6 @@
 //! Player comparison panel drawing and input (original 426ba0/427210/425900).
 //! The state lives in `openmt2001::comparison`.
-pub use openmt2001::comparison::{Data, Runtime, Snapshot, State, order};
+pub use openmt2001::comparison::{Data, Presentation, Runtime, Snapshot, State, order};
 
 /// Test helper: build the live comparison data and check it against the world.
 #[cfg(any(test, feature = "test-support"))]
@@ -60,6 +60,8 @@ pub struct View {
     dirty: bool,
     up: [[bool; 6]; 9],
     live: bool,
+    presentation: Presentation,
+    presentation_mode: usize,
     chat_pressed: Option<usize>,
     /// Original 427210 under interface mode 3 (City View): the panel is held
     /// open and its open/close toggle (row 8) is hidden.
@@ -72,6 +74,8 @@ pub struct View {
 impl View {
     pub fn new(data: Data) -> Self {
         Self {
+            presentation: Presentation::new(&data.values(State::new(data.objective).mode)),
+            presentation_mode: State::new(data.objective).mode,
             state: State::new(data.objective),
             data,
             prepared: None,
@@ -149,6 +153,11 @@ impl View {
         self.live = old.live;
         if self.live {
             self.data = old.data.clone();
+            self.presentation = old.presentation.clone();
+            self.presentation_mode = old.presentation_mode;
+        } else {
+            self.presentation = Presentation::new(&self.data.values(self.state.mode));
+            self.presentation_mode = self.state.mode;
         }
         self.cancel_press();
         self.prepared = None;
@@ -157,9 +166,13 @@ impl View {
         // A poll sent before a mode click can arrive after it. Wait for the
         // worker's selected-mode acknowledgement before accepting its rows.
         if snapshot.mode == self.state.mode {
-            self.dirty |= self.data != snapshot.data || self.up != snapshot.up;
+            self.dirty |= self.data != snapshot.data
+                || self.up != snapshot.up
+                || self.presentation != snapshot.presentation;
             self.data = snapshot.data.clone();
             self.up = snapshot.up;
+            self.presentation = snapshot.presentation.clone();
+            self.presentation_mode = snapshot.mode;
             self.live = true;
         }
     }
@@ -234,6 +247,11 @@ impl View {
         renderer: &openmt2001::render::Renderer,
         players: &[[u8; 440]],
     ) -> Result<(), String> {
+        if !self.live && self.presentation_mode != self.state.mode {
+            self.presentation.select(&self.data.values(self.state.mode));
+            self.presentation_mode = self.state.mode;
+            self.dirty = true;
+        }
         if self.dirty || self.prepared.is_none() {
             self.prepared = Some(assets.prepare(
                 renderer,
@@ -241,6 +259,7 @@ impl View {
                 players,
                 &self.data.values(self.state.mode),
                 &self.up[self.state.mode],
+                &self.presentation,
                 self.hover,
                 self.pressed,
                 self.toggle_visible(),
@@ -620,12 +639,22 @@ impl Assets {
         players: &[[u8; 440]],
         rows: &[(usize, f32)],
         up: &[bool; 6],
+        presentation: &Presentation,
         hover: Option<usize>,
         pressed: Option<usize>,
         toggle: bool,
         selector_colour: u32,
     ) -> Result<openmt2001::render::PreparedScene, String> {
-        let mut surfaces = self.surfaces(state, players, rows, up, hover, pressed, toggle)?;
+        let mut surfaces = self.surfaces(
+            state,
+            players,
+            rows,
+            up,
+            presentation,
+            hover,
+            pressed,
+            toggle,
+        )?;
         self.shade_selector(&mut surfaces, state.open, selector_colour);
         let draws: Vec<_> = surfaces.iter().map(crate::ui::Surface::draw).collect();
         renderer.prepare(
@@ -671,6 +700,7 @@ impl Assets {
         players: &[[u8; 440]],
         rows: &[(usize, f32)],
         up: &[bool; 6],
+        presentation: &Presentation,
         hover: Option<usize>,
         pressed: Option<usize>,
         toggle: bool,
@@ -745,10 +775,10 @@ impl Assets {
         }
         let values: Vec<_> = rows.iter().map(|r| r.1).collect();
         let order = order(&values);
-        let greatest = order.first().map_or(0., |&i| values[i]);
         for slot in 0..6 {
             let color = if let Some(&row) = order.get(slot) {
-                let (player, value) = rows[row];
+                let (player, _) = rows[row];
+                let value = presentation.amounts[row].displayed;
                 let p = players.get(player).ok_or("comparison player index")?;
                 let character = u32::from_le_bytes(p[0x14c..0x150].try_into().unwrap()) as usize;
                 let color = *self
@@ -820,11 +850,7 @@ impl Assets {
                         0xffffffff,
                     )?;
                     let mut bar = bounds[17 + slot * 7];
-                    let fraction = if greatest > 0. {
-                        value.max(0.) / greatest
-                    } else {
-                        0.
-                    };
+                    let fraction = presentation.bars[slot];
                     bar[2] = bar[0] + (bar[2] - bar[0]) * fraction;
                     let border = bounds[12 + slot * 7];
                     let width = f64::from(border[2] - border[0]).trunc();

@@ -3315,6 +3315,12 @@ impl Host {
             // 0x4207d0 ages the rival activity list, not modal "Card Used" notices.
             self.notices.tick();
             self.market_share.interface_tick();
+            // 43c8e0 delivers event1 to Comparison in the primary UI manager.
+            if mode != 1
+                && let Some(comparison) = &mut self.comparison
+            {
+                comparison.interface_tick();
+            }
         }
         let p = session
             .roster
