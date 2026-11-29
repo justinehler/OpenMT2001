@@ -1735,41 +1735,7 @@ impl<'data> Session<'data> {
         // The constructor has made the AI allocation and profile link; the
         // later reset consumes the saved player prefix and live city ownership.
         if self.roster.status.has_ai {
-            for player in &mut self.roster.manager.players {
-                if u32::from_le_bytes(player.bytes[0x154..0x158].try_into().unwrap()) != 1 {
-                    continue;
-                }
-                player.reset_ai(
-                    assets.image,
-                    &mut self.world.ai_demand.ready,
-                    &mut |reference| {
-                        self.roster.ai_ownership.lists.remove(&reference);
-                        Ok(())
-                    },
-                )?;
-                crate::ai_ownership::maintain_player(
-                    &mut self.roster.ai_ownership,
-                    player,
-                    &self.world.categories,
-                    &self.world.buildings,
-                    &self.world.ledgers.businesses,
-                    assets.image,
-                    &self.world.catalog.info,
-                    |size| {
-                        let reference = self.allocation_next;
-                        self.allocation_next = self
-                            .allocation_next
-                            .checked_add(
-                                (size as u32)
-                                    .checked_add(0xfff)
-                                    .ok_or("AI list allocation overflow")?
-                                    & !0xfff,
-                            )
-                            .ok_or("AI list arena overflow")?;
-                        Ok(reference)
-                    },
-                )?;
-            }
+            self.reactivate_computer_players(assets.image, true)?;
             let default_ai = std::fs::read(self.script_directory.join("DEFAULT/ai.lua"))
                 .map_err(|error| format!("DEFAULT/ai.lua: {error}"))?;
             let selected = self
