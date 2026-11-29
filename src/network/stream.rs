@@ -136,6 +136,12 @@ impl Stream {
             framing: Framing::default(),
         })
     }
+    pub fn local_addr(&self) -> Result<std::net::SocketAddr, Error> {
+        Ok(self.socket.local_addr()?)
+    }
+    pub fn peer_addr(&self) -> Result<std::net::SocketAddr, Error> {
+        Ok(self.socket.peer_addr()?)
+    }
     pub fn enqueue(&mut self, bytes: Vec<u8>) -> Result<(), Error> {
         self.framing.enqueue(bytes)
     }

@@ -259,6 +259,24 @@ impl FrameProfile {
     }
 }
 impl App {
+    fn deliver_menu_event1(&mut self, before_session: bool) -> Result<(), String> {
+        // Sample on each delivery: a catch-up batch must consume a physical
+        // edge only once, while held state remains available on later ticks.
+        let sample = self.desktop_keys.sample();
+        if let Some(intro) = &mut self.intro {
+            intro.dialog_ui_event1()?;
+            if let Some(menu) = &mut intro.menu {
+                menu.desktop_ui_event1(sample, before_session);
+                if menu.take_desktop_exit() {
+                    intro.request_process_exit(
+                        crate::live_host::process_runtime::QuitWriter::Menu,
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn update_movie_audio(&mut self) {
         if self.movie_sink.is_some()
             || self.assets.audio.is_empty()
@@ -893,33 +911,15 @@ impl App {
                         event_loop.exit();
                         return;
                     }
-                    // One sampled UI event1 per menu redraw; current/previous
-                    // survive opening and closing. Camera50Hz is a separate clock.
-                    let sample = self.desktop_keys.sample();
-                    if let Some(intro) = &mut self.intro
-                        && let Err(error) = intro.dialog_ui_event1()
+                    // Keep the in-city dialog/menu path at its existing cadence.
+                    // Pre-city event1 is serviced by the timer in about_to_wait,
+                    // even when the window cannot redraw.
+                    if self.intro.as_ref().is_some_and(|intro| intro.inspecting())
+                        && let Err(error) = self.deliver_menu_event1(false)
                     {
                         self.failure = Some(error);
                         event_loop.exit();
                         return;
-                    }
-                    let before_session =
-                        self.intro.as_ref().is_some_and(|intro| !intro.inspecting());
-                    if let Some(menu) = self.intro.as_mut().and_then(|intro| intro.menu.as_mut()) {
-                        menu.desktop_ui_event1(sample, before_session);
-                        if menu.take_desktop_exit() {
-                            //Writer only; an in-progress central quit still waits
-                            //for its actual tail. Normal menu exit has no tail.
-                            if let Some(intro) = &self.intro {
-                                if let Err(error) = intro.request_process_exit(
-                                    crate::live_host::process_runtime::QuitWriter::Menu,
-                                ) {
-                                    self.failure = Some(error);
-                                    event_loop.exit();
-                                    return;
-                                }
-                            }
-                        }
                     }
                     if let Some(intro) = &self.intro {
                         match intro.process_exit_ready() {
@@ -1060,6 +1060,41 @@ impl App {
             return;
         }
         let now = Instant::now();
+        if self.intro.as_ref().is_some_and(|intro| !intro.inspecting()) {
+            let steps = match self.process_frontend.as_ref() {
+                Some(process) => process.borrow_mut().menu_event1_steps(),
+                None => Ok(0),
+            };
+            let result = steps.and_then(|steps| {
+                for _ in 0..steps {
+                    self.deliver_menu_event1(true)?;
+                }
+                Ok(())
+            });
+            if let Err(error) = result {
+                self.failure = Some(error);
+                event_loop.exit();
+                return;
+            }
+            if let Some(intro) = &self.intro {
+                match intro.process_exit_ready() {
+                    Ok(true) => {
+                        event_loop.exit();
+                        return;
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        self.failure = Some(error);
+                        event_loop.exit();
+                        return;
+                    }
+                }
+            }
+            // Redraws stay display-paced below: 0x4e0590 presents the fractional
+            // phase of the menu orbit, so a 50Hz cap would make it less smooth.
+            // Drawing also polls the lobby, network launch and city loading, so
+            // a hidden window must keep requesting frames.
+        }
         if self.intro.is_some() {
             // Fifo surface acquisition supplies display pacing. A second
             // fixed 60Hz wait can miss refresh intervals on other monitors.

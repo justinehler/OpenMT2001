@@ -519,8 +519,8 @@ impl Menu {
         self.desktop_quit.right(down);
         self.profile.prompt_right(down);
     }
-    /// Current/previous physical samples arrive once per App menu redraw.
-    /// This is the host's eligible modal event1 cadence, not proven50Hz parity.
+    /// Before a city, App delivers each owed50Hz central timer update,
+    /// independently of redraws. Current/previous samples persist across ticks.
     pub fn desktop_ui_event1(&mut self, sample: desktop_quit::Sample, before_session: bool) {
         // Before a Session exists, the frontend's event1 is the UI tick
         // producer. Keep a retained counter rather than sampling wall time.

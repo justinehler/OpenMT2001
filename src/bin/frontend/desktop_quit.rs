@@ -1,5 +1,5 @@
 //! Original4958f4/495670 main-menu confirmation; ordinary single-modal owner.
-//! UI samples are supplied by App redraws, not OS keydown callbacks.
+//! UI samples are supplied by App event1 deliveries, not OS keydown callbacks.
 pub const OFFSET: [f32; 2] = [-40., 0.];
 pub const COLORS: [[u8; 3]; 2] = [[80, 148, 34], [175, 6, 6]];
 pub use openmt2001::human_dialog::quit::{DESKTOP_CALLBACK as CALLBACK, desktop as dialog};
