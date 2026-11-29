@@ -394,6 +394,7 @@ impl Host {
         runtime.bind_panels();
         runtime.show(cash, 0)?;
         drop(runtime);
+        self.notices = session.restored_notices.clone();
         self.presentation_started = true;
         self.game_active = true;
         self.restore_player_pause(&session.world.pause);
@@ -1627,13 +1628,9 @@ impl Host {
             prompts,
             auction_seconds: self.auction_seconds,
             auction_notice,
-            auction_locked_categories: session
-                .world
-                .categories
-                .iter()
-                .enumerate()
-                .filter_map(|(i, row)| (row[0x6c] == 1).then_some(i))
-                .collect(),
+            auction_locked_categories: openmt2001::property_status::locked_categories(
+                &session.world.categories,
+            ),
         }
     }
     pub fn take_prompts(&mut self, session: &Session<'_>) -> Vec<prompt_queue::Request> {
@@ -2001,7 +1998,7 @@ impl Host {
                     match request {
                         Ok(request) => {
                             self.tutorial_arrows.clear();
-                            self.pending_prompts.push(request);
+                            self.admit_script_prompt(request);
                         }
                         Err(error) => self.fail(error),
                     }
@@ -2553,7 +2550,8 @@ impl Host {
                 Event::Command(openmt2001::live_commands::Event::AuctionClosure(
                     openmt2001::ai_messages::offers::auction::closure::Call::CategoryStatus(_),
                 )) => {
-                    omitted.insert(0x41ed10);
+                    // Host::status publishes the cleared reservation to the
+                    // selected-property caption and controls on the UI thread.
                     Ok(0)
                 }
                 Event::Command(openmt2001::live_commands::Event::AuctionClosure(
@@ -2685,11 +2683,8 @@ impl Host {
                 Event::Command(openmt2001::live_commands::Event::AuctionAdmission(
                     openmt2001::ai_messages::offers::auction::admission::Call::CategoryStatus(_),
                 )) => {
-                    //41ed10 updates category text and disables/cancels its open
-                    //planning/business panels. Status publishes the authoritative
-                    //category+6c locks to the interface; original status label is
-                    //still an explicit presentation omission.
-                    omitted.insert(0x41ed10);
+                    // 41ed10 -> 405540/4053a0/407cd0: Host::status publishes
+                    // category+6c for the selected caption and editing controls.
                     Ok(0)
                 }
                 // These slices belong to Hooks.commands. The authoritative
@@ -3166,6 +3161,20 @@ impl Host {
         self.stats = Some(stats);
         Ok(sequence)
     }
+    fn admit_script_prompt(&mut self, request: prompt_queue::Request) {
+        self.policy.scheduler.modal_activated();
+        self.pending_prompts.push(request);
+    }
+    fn advance_prompt_updates(&mut self, pause: &openmt2001::pause::State) {
+        if !self.policy.calendar.suppress_rollover_query && pause.bytes[3] as i8 <= 0 {
+            self.prompt_updates = self.prompt_updates.wrapping_add(u64::from(
+                openmt2001::time_panel::instance_passes(
+                    self.interface_mode(),
+                    self.policy.scheduler.iterations,
+                )[0],
+            ));
+        }
+    }
     /// The UI mode 0x4b5370 leaves the interface groups in. Statistics
     /// (0x49dcb0) and Options (0x49e860) both switch to mode 4, whose
     /// passes are zero: a prompt under either keeps its timeout and arming
@@ -3224,19 +3233,18 @@ impl Host {
                 }
             },
         )?;
+        self.advance_prompt_updates(&session.world.city.pause);
         if self.policy.calendar.suppress_rollover_query
             || session.world.city.pause.bytes[3] as i8 > 0
         {
             return Ok(());
         }
         let mode = self.interface_mode();
-        self.prompt_updates = self.prompt_updates.wrapping_add(u64::from(
-            openmt2001::time_panel::instance_passes(mode, self.policy.scheduler.iterations)[0],
-        ));
         //465490 switches GUI8b1050 to1 before any auction widget is shown.
         //Normal GUI0/2/3 share the other manager. Hidden Time widgets do not
         //receive428dc0, and their Chance caches survive subsequent city loads.
         for _ in 0..self.policy.scheduler.iterations {
+            // 0x4207d0 ages the rival activity list, not modal "Card Used" notices.
             self.notices.tick();
             self.market_share.interface_tick();
         }
@@ -3926,6 +3934,10 @@ fn human_dialog_ui(
         .ok_or("Human modal write has no allocated prompt")?
         .ui(address, arguments, count, name)
 }
+
+#[cfg(test)]
+#[path = "live_host/property_status_tests.rs"]
+mod property_status_tests;
 
 #[cfg(test)]
 mod tests {

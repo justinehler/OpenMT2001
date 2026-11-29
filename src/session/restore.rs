@@ -4,6 +4,7 @@ use super::{CommandAssets, Inputs, Policy, Session};
 
 mod business_actions;
 mod construction;
+mod openings;
 use construction::QueuedCommand;
 
 /// 450a30 checks packet+0xc before its command-kind switch. Its unsigned JA
@@ -328,128 +329,6 @@ impl<'data> Session<'data> {
                 Err(error)
             }
         }
-    }
-
-    /// The 45110e command11 branch for one isolated due-now 0x4000 record.
-    /// This bounded case uses the original zero-detail model1744, so
-    /// 4450a0 -> 485520 returns without renderer replacement. Other models
-    /// still need a synchronous original appearance registry.
-    fn restore_immediate_open(
-        &mut self,
-        command: crate::business_open::Command,
-        session_option_word: u32,
-        canonical_queue_position: bool,
-        scripted_catalog_matches_saved: bool,
-        assets: &CommandAssets<'_, '_>,
-    ) -> Result<(), String> {
-        use crate::{
-            business_binding::Call,
-            live_commands::{self, Event},
-        };
-        let building = command.building as usize;
-        let row = self
-            .world
-            .buildings
-            .get(building)
-            .ok_or("saved immediate open building leaves pool")?;
-        let linked = u32::from_le_bytes(row[0x1c..0x20].try_into().unwrap());
-        let model = self
-            .models
-            .appearance_candidates
-            .get(&building)
-            .ok_or("saved immediate open lacks prepared model identity")?;
-        let category = &self.world.categories[13];
-        let building_reference = 0x591318 + (building * 916) as u32;
-        let category_word =
-            |at: usize| u32::from_le_bytes(category[at..at + 4].try_into().unwrap());
-        if canonical_queue_position && !scripted_catalog_matches_saved {
-            return Err(
-                "saved immediate open pre-queue BusinessInfo differs from restored row42".into(),
-            );
-        }
-        if session_option_word != 0
-            || command.kind != 42
-            || command.owner != 1
-            || command.stock_argument != 1
-            || row[0x3f] == 0
-            || linked != u32::MAX
-            || row[4..9] != [0, 0, 6, 0, 4]
-            || u32::from_le_bytes(row[0x24..0x28].try_into().unwrap()) != 1
-            || row[0x2c] != 2
-            || u32::from_le_bytes(row[0x40..0x44].try_into().unwrap()) != 0x617628 + 13 * 380
-            || model.descriptor != 1744
-            || !model.renderer_candidates.is_empty()
-            || !model.renderer_templates.is_empty()
-            || category_word(8) != 1
-            || category_word(0x15c) != building_reference
-            || category_word(0x160) != building_reference
-            || u32::from_le_bytes(row[0x44..0x48].try_into().unwrap()) != 0
-            || self
-                .world
-                .catalog
-                .info
-                .row(42)
-                .is_none_or(|row| row[0x4c] != 0)
-        {
-            return Err("saved immediate open requires native zero-detail model1744 case".into());
-        }
-        let context = live_commands::Context {
-            image: assets.image,
-            clock: &self.world.clock,
-            // Original 8b22dc is still zero during 4bc290's queue stream.
-            accounting_enabled: false,
-            // 801dec is still clear before 4b9f00 rebuilds demand.
-            notifications: false,
-            tutorial_state: 0,
-            network_enabled: false,
-            network_override: false,
-            utility_factor: self.world.settings.selected_income().multiplier,
-        };
-        let mut messages = crate::player_messages::Context {
-            arena: crate::player_messages::Arena {
-                next: self.allocation_next,
-            },
-            current_player: self.roster.status.current_player,
-            network: [false, false],
-            prior: [0; 48],
-        };
-        let mut appearance_refreshes = 0;
-        let result = live_commands::open(
-            &command,
-            &mut self.world.city,
-            &mut self.roster,
-            &mut self.population.business_counts,
-            &mut self.hooks.utilities,
-            &mut messages,
-            &context,
-            |event| match event {
-                Event::Business(Call::RefreshBuilding {
-                    building: refreshed,
-                }) if refreshed == building => {
-                    appearance_refreshes += 1;
-                    Ok(())
-                }
-                Event::RefreshInterface => Ok(()),
-                other => Err(format!(
-                    "saved immediate open callback {other:?} has no load-stage owner"
-                )),
-            },
-        );
-        self.allocation_next = messages.arena.next;
-        result?;
-        if appearance_refreshes != 1 {
-            return Err("saved immediate open missed synchronous 4450a0 appearance refresh".into());
-        }
-        restore::activate_zero_model_appearance(
-            building,
-            restore::AppearanceAlias::Business(u32::from_le_bytes(
-                self.world.buildings[building][0x1c..0x20]
-                    .try_into()
-                    .unwrap(),
-            ) as usize),
-            &self.world.buildings[building],
-        )?;
-        Ok(())
     }
 
     /// Modern imports recover the visual model from the saved resident identity.
@@ -1058,24 +937,10 @@ impl<'data> Session<'data> {
             return Err("saved level or difficulty differs from retained Session".into());
         }
         let saved_clock = save.clock()?;
-        // BusinessInfo+42 is set by native businesssettings.lua before
-        // 4bc290 reads queue tags. Tag 0x40000 then restores it afterward.
-        // A canonical due-now open is allowed only when this exact scripted
-        // pre-queue row equals the saved post-queue row it would otherwise use.
-        let scripted_catalog_matches_saved =
-            self.world.catalog.info.row(42) == Some(&save.business_catalog()?[42]);
         let scheduled = save.scheduled()?;
         let modern_presentation = crate::session_save::verified_modern_presentation_queue(save)?;
-        let last_non_queue_offset = save
-            .sections
-            .iter()
-            .filter(|section| section.tag != 0x4000)
-            .map(|section| section.offset)
-            .max()
-            .unwrap_or(0);
         let mut restored_commands = Vec::with_capacity(scheduled.len());
         let mut immediate_terms_topology = std::collections::VecDeque::new();
-        let mut immediate_open = None;
         let mut immediate_sale = None;
         for (queue_index, (event, section)) in scheduled
             .iter()
@@ -1213,34 +1078,6 @@ impl<'data> Session<'data> {
                         }
                     }
                     immediate_sale = Some(command);
-                    continue;
-                }
-                if event
-                    .packet
-                    .is_some_and(|packet| packet[4..8] == 0x11u32.to_le_bytes())
-                    && admission_due <= saved_clock.timing[0]
-                {
-                    // A nonzero overdue inner deadline also reaches 45110e
-                    // after 450a9e's diagnostic, before 4634c0 allocates.
-                    // For the original writer position, only independent
-                    // tail tables may follow. The exact scripted catalog
-                    // gate and one-building category gate are checked when
-                    // the restored model and list identities are available.
-                    let canonical_queue_position = section.offset <= last_non_queue_offset;
-                    if scheduled.len() != 1
-                        || (canonical_queue_position
-                            && !immediate_open_after_required_records(save, section.offset))
-                    {
-                        return Err(
-                            "saved immediate open needs isolated original queue order".into()
-                        );
-                    }
-                    let crate::live_commands::Command::Open(command) =
-                        saved_command(event.packet.unwrap())?
-                    else {
-                        unreachable!()
-                    };
-                    immediate_open = Some((command, canonical_queue_position));
                     continue;
                 }
                 // 450a30 enters 463f70 at the load stream's 0x4000 tag.
@@ -1521,7 +1358,7 @@ impl<'data> Session<'data> {
                 .insert(saved.slot, identity);
         }
         // The original queue precedes the saved catalog/commodity tail. Keep
-        // the scripted values for structural consumers there.
+        // the scripted values for these queue consumers there.
         let pre_queue_catalog = self.world.catalog.info.clone();
         let pre_queue_commodities = self.world.commodities.rows;
         self.world.catalog.info =
@@ -1601,15 +1438,6 @@ impl<'data> Session<'data> {
         // The stream's 0x4000 records follow the restored business,
         // building, resident and account records. 463f70 sees those rows
         // synchronously, before 4b9f00/4bbd20 rebuild derived state.
-        if let Some((command, canonical_queue_position)) = immediate_open {
-            self.restore_immediate_open(
-                command,
-                session_option_word,
-                canonical_queue_position,
-                scripted_catalog_matches_saved,
-                assets,
-            )?;
-        }
         if let Some(command) = immediate_sale {
             self.restore_immediate_sale(
                 command,
@@ -1624,6 +1452,7 @@ impl<'data> Session<'data> {
                 record.command,
                 crate::live_commands::Command::Build(_)
                     | crate::live_commands::Command::Demolish(_)
+                    | crate::live_commands::Command::Open(_)
                     | crate::live_commands::Command::Convert(_)
                     | crate::live_commands::Command::Takeover(_)
             ) {
@@ -1654,7 +1483,8 @@ impl<'data> Session<'data> {
                 let result = record.restore(&mut self.live_commands, |command| {
                     if matches!(
                         command,
-                        crate::live_commands::Command::Convert(_)
+                        crate::live_commands::Command::Open(_)
+                            | crate::live_commands::Command::Convert(_)
                             | crate::live_commands::Command::Takeover(_)
                     ) {
                         let mut messages = crate::player_messages::Context {
@@ -1665,20 +1495,42 @@ impl<'data> Session<'data> {
                             network: [false, false],
                             prior: [0; 48],
                         };
-                        let result = business_actions::apply(
-                            command,
-                            &mut self.world.city,
-                            &mut self.roster,
-                            &mut self.population.business_counts,
-                            &mut self.hooks.utilities,
-                            &mut messages,
-                            &self.world.clock,
-                            assets.image,
-                            presentation.as_deref_mut(),
-                            |building, row| {
-                                business_actions::appearance(geometry.registrar(), building, row)
-                            },
-                        );
+                        let result = if let crate::live_commands::Command::Open(open) = command {
+                            openings::apply(
+                                open,
+                                &mut self.world.city,
+                                &mut self.roster,
+                                &mut self.population.business_counts,
+                                &mut self.hooks.utilities,
+                                &mut messages,
+                                &self.world.clock,
+                                assets.image,
+                                &mut self.restored_notices,
+                                presentation.as_deref_mut(),
+                                |building, row| {
+                                    openings::appearance(geometry.registrar(), building, row)
+                                },
+                            )
+                        } else {
+                            business_actions::apply(
+                                command,
+                                &mut self.world.city,
+                                &mut self.roster,
+                                &mut self.population.business_counts,
+                                &mut self.hooks.utilities,
+                                &mut messages,
+                                &self.world.clock,
+                                assets.image,
+                                presentation.as_deref_mut(),
+                                |building, row| {
+                                    business_actions::appearance(
+                                        geometry.registrar(),
+                                        building,
+                                        row,
+                                    )
+                                },
+                            )
+                        };
                         self.allocation_next = messages.arena.next;
                         return result;
                     }

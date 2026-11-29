@@ -113,6 +113,26 @@ fn locate_rows_use_large_font_green_headers_and_white_items() {
 }
 
 #[test]
+fn locate_row_centres_survive_integer_pointer_coordinates() {
+    let layout = navigator_report::Layout {
+        list: report_text::Layout {
+            bounds: [30., 72.6, 170., 220.],
+        },
+        scrollbar: [174., 74., 190., 225.],
+    };
+    // The saved-flow test's former header.y + 24 lands above the second
+    // font3 row after rounding the window coordinate, on a disabled header.
+    let header_y = (layout.list.bounds[1] * 2. + 4.) as i32;
+    let old_point = [33., (header_y + 24) as f32 / 2.];
+    assert_eq!(layout.row_at(old_point), Some(0));
+    for row in 0..layout.list.visible_rows() {
+        let [l, t, r, b] = layout.list.line(row, false);
+        let pointer = [(l + r) as i32, (t + b) as i32];
+        assert_eq!(layout.row_at(pointer.map(|v| v as f32 / 2.)), Some(row));
+    }
+}
+
+#[test]
 fn locate_scrollbar_paints_the_entire_blue_track() {
     let pages = vec![Surface::solid()];
     let arrows = std::array::from_fn(|_| std::array::from_fn(|_| Surface::solid()));

@@ -187,6 +187,7 @@ pub mod notifications;
 pub mod people_markers;
 #[cfg(feature = "lua4")]
 pub mod player_info;
+pub mod property_status;
 #[cfg(feature = "lua4")]
 pub mod session;
 #[cfg(feature = "lua4")]
