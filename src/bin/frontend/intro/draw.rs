@@ -566,6 +566,16 @@ impl Intro {
 
     pub fn draw(&mut self, presenter: &Presenter) -> Result<(), String> {
         let _stage = openmt2001::stall_stage!("Intro draw");
+        // Failed/cancelled loads return to the frontend without a retained city.
+        // An accepted start below arms monitoring again in this same draw pass.
+        if self.loading.is_none()
+            && self
+                .inspection
+                .as_ref()
+                .is_none_or(|view| view._fresh_session.is_none())
+        {
+            openmt2001::stall::end_session();
+        }
         openmt2001::stall::dialog(self.inspection.as_ref().is_some_and(|view| {
             view.game_options.open
                 || view.settings_menu.page.is_some()
