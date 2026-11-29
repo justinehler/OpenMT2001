@@ -88,23 +88,6 @@ pub struct Owner {
     streamed: [Option<Entry>; 10],
 }
 impl Owner {
-    /// A successfully loaded resource occupies a group even with no voices.
-    /// 4aaa5f checks for a free group before looking up an existing name.
-    pub fn preload(&mut self, name: &str) -> bool {
-        if self.cached.len() >= 40 {
-            return false;
-        }
-        let path = Request {
-            name,
-            streamed: false,
-            looping: false,
-            unique: false,
-        }
-        .path();
-        self.cached.entry(path).or_default();
-        true
-    }
-
     pub fn set_listener(&mut self, listener: Listener) {
         self.listener.set(listener);
         for entry in self
@@ -144,11 +127,7 @@ impl Owner {
         {
             entry.handle.stop();
         }
-        // 4af14e calls StopAllSounds (4aa3c0): stop cells/streams without
-        // evicting the backend sample resources loaded by 4ad380/4aaa50.
-        for slots in self.cached.values_mut() {
-            *slots = Default::default();
-        }
+        self.cached.clear();
         self.streamed = Default::default();
     }
     pub fn request(
@@ -168,10 +147,6 @@ impl Owner {
         gain: f32,
         output_channels: u16,
     ) -> Option<Handle> {
-        // Even a cache hit fails when all forty groups are occupied.
-        if !request.streamed && self.cached.len() >= 40 {
-            return None;
-        }
         let path = request.path();
         let slots: &mut [Option<Entry>] = if request.streamed {
             &mut self.streamed
@@ -254,49 +229,6 @@ mod tests {
             looping: true,
             unique,
         }
-    }
-    #[test]
-    fn full_resource_pool_rejects_cache_hits_without_affecting_streams_or_evicting_groups() {
-        let (mixer, _output) = rodio::mixer::mixer(1, 22_050);
-        let mut owner = Owner::default();
-        for i in 0..39 {
-            assert!(owner.preload(&format!("sample{i}.wav")));
-        }
-        assert!(
-            owner
-                .request(&mixer, request("sample0.wav", false, false), &[0.5; 64], 1.)
-                .is_some()
-        );
-        let last = owner
-            .request(
-                &mixer,
-                request("sample39.wav", false, false),
-                &[0.5; 64],
-                1.,
-            )
-            .unwrap();
-        for name in ["sample0.wav", "sample40.wav"] {
-            assert!(
-                owner
-                    .request(&mixer, request(name, false, false), &[0.5; 64], 1.)
-                    .is_none()
-            );
-        }
-        last.stop();
-        owner.service();
-        owner.reset();
-        assert!(!owner.preload("sample0.wav"));
-        assert!(
-            owner
-                .request(&mixer, request("sample0.wav", false, false), &[0.5; 64], 1.)
-                .is_none()
-        );
-        assert!(
-            owner
-                .request(&mixer, request("sample0.wav", true, false), &[0.5; 64], 1.)
-                .is_some()
-        );
-        assert_eq!(owner.cached.len(), 40);
     }
     #[test]
     fn unique_full_paths_are_case_sensitive_and_released_handles_readmit_immediately() {

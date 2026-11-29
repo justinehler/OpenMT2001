@@ -157,12 +157,6 @@ impl SharedAudio {
     pub fn service_effects(&self) {
         self.0.borrow_mut().effects.service();
     }
-    pub fn preload_effects(&self, names: &[String]) {
-        let mut state = self.0.borrow_mut();
-        for name in names {
-            state.effects.preload(name);
-        }
-    }
     pub fn reset_effects(&self) {
         self.0.borrow_mut().effects.reset();
     }

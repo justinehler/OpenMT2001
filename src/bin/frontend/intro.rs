@@ -1719,15 +1719,6 @@ impl Intro {
             self.audio_levels,
         )?;
         self.install_focus_effects(Box::new(process_frontend::Provider(process.clone())))?;
-        if process.borrow().city_audio_enabled() {
-            process
-                .borrow()
-                .audio
-                .preload_effects(&crate::audio_bus::preload::names(
-                    &openmt2001::pe::PeImage::parse(&self.assets.inputs.executable)?,
-                    &self.assets.inputs.installer,
-                )?);
-        }
         self.process_frontend = Some(process);
         Ok(())
     }

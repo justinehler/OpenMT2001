@@ -108,9 +108,6 @@ struct OpenedOutput {
 #[path = "spatial_audio.rs"]
 pub mod spatial;
 
-#[path = "effect_preload.rs"]
-pub mod preload;
-
 #[path = "effect_voices.rs"]
 pub mod effects;
 
