@@ -135,6 +135,36 @@ pub enum SurfaceMode {
     WaterQuality,
 }
 
+// 004b3928 submits pavement names before 004b3c37's lamp pools. Their
+// DESTCOLOR/SRCALPHA pass must see the already painted letters in the target.
+fn pavement_draw_order<'a, T>(
+    city: &'a [T],
+    lettering: &'a [T],
+    mode: impl Fn(&T) -> SurfaceMode,
+) -> impl Iterator<Item = &'a T> + Clone {
+    let at = city
+        .iter()
+        .position(|draw| {
+            matches!(
+                mode(draw),
+                SurfaceMode::LightPoolVolume | SurfaceMode::LightPoolGlow
+            )
+        })
+        .unwrap_or(city.len());
+    city[..at].iter().chain(lettering).chain(&city[at..])
+}
+
+fn diffuse_fragment_constants(mode: SurfaceMode) -> &'static [(&'static str, f64)] {
+    // State1 UI and state4 halos use -0.5, while state12 fireworks use zero
+    // (00458fb0). These draws share their color/alpha shader, not their mip bias.
+    match mode {
+        SurfaceMode::Overlay | SurfaceMode::UiDepth | SurfaceMode::LightHalos => {
+            &[("diffuse_mip_bias", -0.5)]
+        }
+        _ => &[],
+    }
+}
+
 /// Vertices contain position xyz, diffuse RGB, then UV. Optional specular RGB
 /// is added after texturing. Facade blend supplies its original diffuse alpha
 /// and secondary coordinates explicitly; ordinary static draws are opaque in alpha.
@@ -254,7 +284,7 @@ pub struct Renderer {
     static_pipeline: wgpu::RenderPipeline,
     sky_pipeline: wgpu::RenderPipeline,
     star_pipeline: wgpu::RenderPipeline,
-    scaled_stars: bool,
+    star_size: Option<wgpu::Buffer>,
     result_particle_pipeline: wgpu::RenderPipeline,
     result_firework_pipeline: wgpu::RenderPipeline,
     halo_pipeline: wgpu::RenderPipeline,
@@ -364,12 +394,6 @@ impl Renderer {
         });
         let make_pipeline = |mode: SurfaceMode| {
             let scaled_stars = mode == SurfaceMode::Stars && logical_size.is_some();
-            let star_constants = logical_size.map(|[width, height]| {
-                [
-                    ("star_half_width", 1. / f64::from(width.max(1))),
-                    ("star_half_height", 1. / f64::from(height.max(1))),
-                ]
-            });
             let water = matches!(
                 mode,
                 SurfaceMode::WaterBase
@@ -466,8 +490,6 @@ impl Renderer {
                             && matches!(mode, SurfaceMode::Overlay | SurfaceMode::UiDepth)
                         {
                             &[("d3d_pixel_centers", 1.)]
-                        } else if scaled_stars {
-                            star_constants.as_ref().map_or(&[], |v| v.as_slice())
                         } else {
                             &[]
                         },
@@ -593,7 +615,10 @@ impl Renderer {
                         SurfaceMode::LightPoolVolume => "light_pool_volume_fragment",
                         SurfaceMode::LightPoolGlow => "light_pool_glow_fragment",
                     }),
-                    compilation_options: Default::default(),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: diffuse_fragment_constants(mode),
+                        ..Default::default()
+                    },
                     targets: &[Some(wgpu::ColorTargetState {
                         format: COLOR_FORMAT,
                         blend,
@@ -642,7 +667,15 @@ impl Renderer {
             ui_depth_pipeline,
             sky_pipeline,
             star_pipeline,
-            scaled_stars: logical_size.is_some(),
+            star_size: logical_size.map(|size| {
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("scaled star half extents"),
+                    contents: bytemuck::cast_slice(
+                        &size.map(|v| (1. / f64::from(v.max(1))) as f32),
+                    ),
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                })
+            }),
             result_particle_pipeline,
             result_firework_pipeline,
             halo_pipeline,
@@ -665,6 +698,16 @@ impl Renderer {
             pipeline,
             adapter_name,
             sample_count,
+        }
+    }
+
+    /// Update scaled stars in retained scenes without rebuilding their pipeline.
+    /// The point-primitive path has no size uniform and remains untouched.
+    pub fn set_star_logical_size(&self, logical_size: [f32; 2]) {
+        if let Some(buffer) = &self.star_size {
+            let half_extents = logical_size.map(|v| (1. / f64::from(v.max(1.))) as f32);
+            self.queue
+                .write_buffer(buffer, 0, bytemuck::cast_slice(&half_extents));
         }
     }
 
@@ -807,6 +850,25 @@ impl Renderer {
         self.submit(target, depth, &scene.draws, false, false);
     }
 
+    /// Paint depth-tested pavement names before the city's lamp pools so
+    /// their destination-color blending brightens the names with the pavement.
+    /// Other world overlays retain their separate submission order.
+    pub fn draw_prepared_with_pavement_labels(
+        &self,
+        target: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+        city: &PreparedScene,
+        lettering: &PreparedScene,
+    ) {
+        self.submit(
+            target,
+            depth,
+            pavement_draw_order(&city.draws, &lettering.draws, |draw| draw.mode),
+            false,
+            false,
+        );
+    }
+
     /// Refresh a GUI scene, retaining camera/vertex buffers and bindings for
     /// unchanged materials. Different textures or modes replace only that draw;
     /// a different draw count prepares the complete new layout.
@@ -858,8 +920,8 @@ impl Renderer {
     }
 
     /// Draw world geometry after the base scene using its retained depth.
-    /// Pavement lettering uses this so buildings and other nearer surfaces
-    /// occlude it exactly as they do other ground geometry.
+    /// Pavement lettering uses `draw_prepared_with_pavement_labels` instead
+    /// so the lamp pools can modify its already painted destination color.
     pub fn draw_world_overlay(
         &self,
         target: &wgpu::TextureView,
@@ -1258,6 +1320,14 @@ impl Renderer {
                 resource: wgpu::BindingResource::TextureView(view),
             });
         }
+        if draw.mode == SurfaceMode::Stars
+            && let Some(buffer) = &self.star_size
+        {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 4,
+                resource: buffer.as_entire_binding(),
+            });
+        }
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("surface texture bindings"),
             layout: &self.pipeline_for(draw.mode).get_bind_group_layout(0),
@@ -1581,11 +1651,11 @@ impl Renderer {
         }
     }
 
-    fn submit(
+    fn submit<'a>(
         &self,
         target: &wgpu::TextureView,
         depth: &wgpu::TextureView,
-        draws: &[GpuDraw],
+        draws: impl IntoIterator<Item = &'a GpuDraw> + Clone,
         overlay: bool,
         preserve_depth: bool,
     ) {
@@ -1602,7 +1672,7 @@ impl Renderer {
             1. / target.texture().width() as f32,
             -1. / target.texture().height() as f32,
         ];
-        for draw in draws {
+        for draw in draws.clone() {
             if self.sample_count == 1
                 && matches!(draw.mode, SurfaceMode::Overlay | SurfaceMode::UiDepth)
             {
@@ -1685,7 +1755,7 @@ impl Renderer {
                 );
                 pass.set_bind_group(0, &draw.bind_group, &[]);
                 pass.set_vertex_buffer(0, draw.vertices.slice(..));
-                if draw.mode == SurfaceMode::Stars && self.scaled_stars {
+                if draw.mode == SurfaceMode::Stars && self.star_size.is_some() {
                     pass.draw(0..6, 0..draw.count);
                 } else {
                     pass.draw(0..draw.count, 0..1);
@@ -1703,6 +1773,10 @@ impl Renderer {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "render/pavement_tests.rs"]
+mod pavement_tests;
 
 #[cfg(test)]
 mod anisotropy_tests;

@@ -6,6 +6,8 @@ mod auction_camera;
 pub mod camera_bridge;
 #[path = "live_host/camera_session_service.rs"]
 pub mod camera_session_service;
+#[path = "live_host/direct_end.rs"]
+mod direct_end;
 use auction_camera::AuctionCamera;
 #[path = "live_host/process_runtime.rs"]
 pub mod process_runtime;
@@ -250,6 +252,7 @@ pub enum ResultReview {
 pub enum ResultMenu {
     Scenarios,
     Tutorials,
+    Custom,
     Main,
 }
 impl ResultMenu {
@@ -257,9 +260,8 @@ impl ResultMenu {
     /// (4ba1d0) with completed=false. A nonzero session option word (0x8fca9c:
     /// Skirmish 1, Custom 3) takes the main menu first. Otherwise a tutorial
     /// opens the tutorial picker (0x88d384) and a campaign scenario the
-    /// scenario picker (0x885e7c). The Custom picker (0x886338, mode-0 Custom
-    /// only) and the network session list (0x86da48) have no counterpart yet
-    /// and keep the main menu.
+    /// scenario picker (0x885e7c). This shared Options/network route retains
+    /// its existing main-menu fallback for Custom and network session lists.
     fn after_abandonment(
         level: &openmt2001::level_catalog::Level,
         session_option_word: u32,
@@ -357,6 +359,7 @@ pub struct Host {
     demolished_buildings: Vec<u16>,
     tutorial_build_type: i32,
     tutorial_build_use: i32,
+    direct_end: direct_end::State,
     tutorial_end_requested: Option<bool>,
     tutorial_completed: bool,
     event_list_visible: bool,
@@ -364,6 +367,8 @@ pub struct Host {
     tutorial_applied: bool,
     pending_presentation: std::collections::BTreeSet<u32>,
     pending_prompts: Vec<prompt_queue::Request>,
+    prompt_promotions_seen: usize,
+    announcement_dispatch: openmt2001::ai_messages::offers::auction::announcement::Dispatch,
     interface_ticks: u64,
     prompt_updates: u64,
     auction_seconds: Option<i32>,
@@ -389,6 +394,7 @@ impl Host {
         if self.presentation_started {
             return Ok(());
         }
+        self.bind_direct_end(session);
         let cash = current_cash(session)?;
         let mut runtime = self
             .time_runtime
@@ -398,6 +404,9 @@ impl Host {
         runtime.show(cash, 0)?;
         drop(runtime);
         self.notices = session.restored_notices.clone();
+        if session.world.city.auction.presentation.visible {
+            self.announcement_dispatch.show_announcement();
+        }
         self.presentation_started = true;
         self.game_active = true;
         self.restore_player_pause(&session.world.pause);
@@ -601,6 +610,7 @@ impl Host {
             demolished_buildings: Vec::new(),
             tutorial_build_type: -1,
             tutorial_build_use: 999,
+            direct_end: Default::default(),
             tutorial_end_requested: None,
             tutorial_completed: false,
             event_list_visible: false,
@@ -608,6 +618,8 @@ impl Host {
             tutorial_applied: false,
             pending_presentation: Default::default(),
             pending_prompts: Vec::new(),
+            prompt_promotions_seen: 0,
+            announcement_dispatch: Default::default(),
             interface_ticks: 0,
             prompt_updates: 0,
             auction_seconds: None,
@@ -1451,7 +1463,9 @@ impl Host {
     }
     pub fn status(&mut self, session: &Session<'_>) -> Status {
         self.collect_script_prompts(session);
+        self.collect_prompt_promotions();
         let prompts = std::mem::take(&mut self.pending_prompts);
+        self.prompt_promotions_seen = 0;
         let auction_notice =
             match openmt2001::auction_notice::Notice::from_session(session, self.auction_seconds) {
                 Ok(notice) => notice,
@@ -1640,6 +1654,8 @@ impl Host {
     }
     pub fn take_prompts(&mut self, session: &Session<'_>) -> Vec<prompt_queue::Request> {
         self.collect_script_prompts(session);
+        self.collect_prompt_promotions();
+        self.prompt_promotions_seen = 0;
         std::mem::take(&mut self.pending_prompts)
     }
     /// Deliver an enabled tutorial control action through the original Lua
@@ -1700,6 +1716,7 @@ impl Host {
         self.collect_script_prompts(session);
         session.dispatch_session_event("TutorialEvent", callback as i32, assets, false)?;
         self.collect_script_prompts(session);
+        self.settle_direct_end(session);
         Ok(())
     }
     /// A committed 3D navigation pick is admitted by the original tutorial
@@ -1738,6 +1755,7 @@ impl Host {
             .ok_or("Tutorial pick has no active prompt")?;
         session.dispatch_session_event("Picked3D", callback, assets, false)?;
         self.collect_script_prompts(session);
+        self.settle_direct_end(session);
         Ok(true)
     }
     pub fn human_card(
@@ -1963,19 +1981,15 @@ impl Host {
         if self.stop_retired_camera() || (self.camera_bridge.is_some() && self.failure.is_some()) {
             return;
         }
+        self.bind_direct_end(session);
         for index in self.commands_seen..session.hooks.commands.len() {
             self.collect_script_closes(session, index);
             let (command, arguments) = &session.hooks.commands[index];
-            if let Some(process) = &self.process_runtime {
-                if let Err(error) = apply_source_picking_command(process, command, arguments) {
-                    self.fail(error);
-                    return;
-                }
+            if let Err(error) = self.apply_tutorial_controls(command, arguments) {
+                self.fail(error);
+                return;
             }
             match command {
-                level_script::Command::TutorialEnableAllPicking => {
-                    self.tutorial_controls.picking_disabled = false;
-                }
                 level_script::Command::PlaySound => {
                     let result = match arguments.as_slice() {
                         [Value::Bytes(name)] => std::str::from_utf8(name)
@@ -2008,18 +2022,6 @@ impl Host {
                         Err(error) => self.fail(error),
                     }
                 }
-                level_script::Command::TutorialDisableAllControls => {
-                    self.tutorial_controls.all_disabled = true;
-                    self.tutorial_enabled_controls.clear();
-                }
-                level_script::Command::TutorialDisableAllPicking => {
-                    //Common enable toggles independently of retained block/
-                    //building policy. EnableAll must restore the same gate.
-                    self.tutorial_controls.picking_disabled = true;
-                }
-                level_script::Command::TutorialDisableCameraControl => {
-                    self.tutorial_controls.camera_disabled = true
-                }
                 level_script::Command::TutorialArrow => {
                     if let [Value::Number(x), Value::Number(y)] = arguments.as_slice() {
                         self.tutorial_arrows.push([*x as i32, *y as i32]);
@@ -2029,50 +2031,6 @@ impl Host {
                 }
                 level_script::Command::TutorialDismissPrompt => {
                     self.tutorial_arrows.clear();
-                }
-                level_script::Command::TutorialEnableControl
-                | level_script::Command::TutorialEnableControlAndChildren
-                | level_script::Command::TutorialDisableControl => {
-                    if let [Value::Number(value)] = arguments.as_slice() {
-                        let id = *value as u32;
-                        if matches!(
-                            command,
-                            level_script::Command::TutorialEnableControl
-                                | level_script::Command::TutorialEnableControlAndChildren
-                        ) {
-                            self.tutorial_enabled_controls.insert(id);
-                            // Native4db910/48dd60 recursively enables descendants.
-                            // The retained owned-business group30 contains hyperlink6.
-                            if matches!(id, 30 | 32)
-                                && matches!(
-                                    command,
-                                    level_script::Command::TutorialEnableControlAndChildren
-                                )
-                            {
-                                self.tutorial_enabled_controls.insert(6);
-                            }
-                            if id == 104
-                                && matches!(
-                                    command,
-                                    level_script::Command::TutorialEnableControlAndChildren
-                                )
-                            {
-                                // Native420f20..4228e9 publishes these same-manager
-                                // descendants before publishing manager104. Internal
-                                // callbacks88/99 and property-rights91 are not nodes.
-                                self.tutorial_enabled_controls.extend([
-                                    86, 87, 89, 90, 92, 93, 94, 95, 96, 97, 98, 100, 101, 102,
-                                ]);
-                            }
-                        } else {
-                            self.tutorial_enabled_controls.remove(&id);
-                            if matches!(id, 30 | 32) {
-                                self.tutorial_enabled_controls.remove(&6);
-                            }
-                        }
-                    } else {
-                        self.fail("Tutorial control identifier changed".into());
-                    }
                 }
                 level_script::Command::TutorialPositionPrompt => {
                     if let [x, y] = arguments.as_slice() {
@@ -2159,7 +2117,9 @@ impl Host {
                     if let Err(error) = hidden {
                         self.fail(error);
                     }
-                    if session.tutorial_state == 1 {
+                    if session.connected.is_none() && session.result_presentation().is_none() {
+                        self.observe_direct_end(arguments);
+                    } else if session.tutorial_state == 1 {
                         self.tutorial_end_requested = Some(matches!(arguments.first(),
                             Some(Value::Number(value)) if *value != 0.));
                     }
@@ -2173,7 +2133,9 @@ impl Host {
                 && matches!(
                     command,
                     level_script::Command::TutorialDisableAllControls
+                        | level_script::Command::TutorialEnableAllControls
                         | level_script::Command::TutorialDisableCameraControl
+                        | level_script::Command::TutorialEnableCameraControl
                         | level_script::Command::TutorialEnableControl
                         | level_script::Command::TutorialEnableControlAndChildren
                         | level_script::Command::TutorialDisableControl
@@ -2207,7 +2169,7 @@ impl Host {
             return;
         }
         self.collect_script_prompts(session);
-        if self.stop_retired_camera() {
+        if self.settle_direct_end(session) || self.stop_retired_camera() {
             return;
         }
         if !self.running || self.failure.is_some() || session.world.pause.has_reason() {
@@ -2254,6 +2216,7 @@ impl Host {
         let market_share = &mut self.market_share;
         let objective_kind = session.world.objective.kind;
         let prompts = &mut self.pending_prompts;
+        let announcement_dispatch = &mut self.announcement_dispatch;
         let auction_seconds = &mut self.auction_seconds;
         let auction_renderer = &self.auction_renderer;
         let auction_actor_events = std::cell::RefCell::new(self.auction_actor_events.take());
@@ -2684,6 +2647,7 @@ impl Host {
                     //43be20 visibility is already retained by the command adapter.
                     //41d700 opens compact with empty seconds until its first update.
                     *auction_seconds = None;
+                    announcement_dispatch.show_announcement();
                     Ok(0)
                 }
                 Event::Command(openmt2001::live_commands::Event::AuctionAdmission(
@@ -2854,6 +2818,9 @@ impl Host {
             return;
         }
         self.collect_script_prompts(session);
+        if self.settle_direct_end(session) {
+            return;
+        }
         let result = result.and_then(|()| {
             if let Some(auction) = &mut self.auction {
                 auction.refresh_participants(session)?;
@@ -3093,10 +3060,10 @@ impl Host {
     }
     fn result_review(&self, catalog: &openmt2001::level_catalog::Catalog) -> Option<ResultReview> {
         self.result_completed.then(|| {
-            if let Some(menu) = self.abandoned_menu {
-                ResultReview::Menu(menu)
-            } else if self.stats.is_some() {
+            if self.stats.is_some() {
                 ResultReview::Statistics
+            } else if let Some(menu) = self.abandoned_menu {
+                ResultReview::Menu(menu)
             } else {
                 ResultReview::Menu(ResultMenu::for_level(
                     catalog
@@ -3172,6 +3139,12 @@ impl Host {
         self.policy.scheduler.modal_activated();
         self.pending_prompts.push(request);
     }
+    fn collect_prompt_promotions(&mut self) {
+        if self.pending_prompts.len() > self.prompt_promotions_seen {
+            self.announcement_dispatch.show_message();
+        }
+        self.prompt_promotions_seen = self.pending_prompts.len();
+    }
     fn advance_prompt_updates(&mut self, pause: &openmt2001::pause::State) {
         if !self.policy.calendar.suppress_rollover_query && pause.bytes[3] as i8 <= 0 {
             self.prompt_updates = self.prompt_updates.wrapping_add(u64::from(
@@ -3204,8 +3177,17 @@ impl Host {
         if let Some(connection) = &session.connected {
             connection.worker.tick_chat();
         }
+        self.collect_prompt_promotions();
+        let announcement_updates = if self.policy.calendar.suppress_rollover_query
+            || session.world.city.pause.bytes[3] as i8 > 0
+        {
+            0
+        } else {
+            self.announcement_dispatch
+                .advance(self.policy.scheduler.iterations)
+        };
         session.advance_interface_tick(
-            self.policy.scheduler.iterations,
+            announcement_updates,
             self.policy.calendar.suppress_rollover_query,
             |event| {
                 use openmt2001::ai_messages::offers::auction::announcement::Call;
@@ -3486,6 +3468,9 @@ impl Host {
         if self.stop_retired_camera() || self.failure.is_some() || self.result_completed {
             return;
         }
+        if self.settle_direct_end(session) {
+            return;
+        }
         self.collect_synchronization_dialog(session);
         // The native warning dispatcher blocks until OK. Retain the city and
         // its timers while the frontend owns the modal, then play on.
@@ -3529,6 +3514,9 @@ impl Host {
                 return;
             }
             self.collect_script_prompts(session);
+            if self.settle_direct_end(session) {
+                return;
+            }
         }
         if self.stop_retired_camera() || self.failure.is_some() {
             return;
@@ -3898,6 +3886,7 @@ fn apply_source_picking_command(
         level_script::Command::TutorialDisableAllPicking => PickingWrite::DisableAll,
         level_script::Command::TutorialEnableAllPicking => PickingWrite::EnableAll,
         level_script::Command::TutorialDisableCameraControl => PickingWrite::CameraDisable,
+        level_script::Command::TutorialEnableCameraControl => PickingWrite::CameraEnable,
         level_script::Command::TutorialEnableBlockPicking => PickingWrite::Block(target()),
         level_script::Command::TutorialEnableBuildingPicking => PickingWrite::Building(target()),
         _ => return Ok(()),
@@ -4940,3 +4929,6 @@ mod prompt_dismiss_tests;
 #[cfg(test)]
 #[path = "../../account_posting_test_support.rs"]
 pub(super) mod account_posting_test_support;
+
+#[path = "live_host/interface_controls.rs"]
+mod interface_controls;
