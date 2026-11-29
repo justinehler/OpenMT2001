@@ -47,8 +47,11 @@ pub struct FrameTarget {
     pub color: wgpu::Texture,
     _depth: wgpu::Texture,
     multisampled_color: Option<wgpu::Texture>,
+    _ui_depth: Option<wgpu::Texture>,
     resolved_view: wgpu::TextureView,
-    /// Draw attachment: multisampled only when the renderer requests MSAA.
+    pub world_color_view: wgpu::TextureView,
+    pub world_depth_view: wgpu::TextureView,
+    /// UI attachments are always single-sampled.
     pub color_view: wgpu::TextureView,
     _display_view: wgpu::TextureView,
     pub depth_view: wgpu::TextureView,
@@ -95,8 +98,12 @@ impl FrameTarget {
                 renderer.sample_count(),
             )
         });
+        // draw_overlay clears depth for each UI scene; UiDepth only compares
+        // draws within that scene and never consumes world depth.
+        let ui_depth = (renderer.sample_count() > 1)
+            .then(|| make_texture(DEPTH_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT, &[], 1));
         let resolved_view = color.create_view(&Default::default());
-        let color_view = multisampled_color.as_ref().map_or_else(
+        let world_color_view = multisampled_color.as_ref().map_or_else(
             || resolved_view.clone(),
             |texture| texture.create_view(&Default::default()),
         );
@@ -104,15 +111,23 @@ impl FrameTarget {
             format: Some(presenter.scene_view_format()),
             ..Default::default()
         });
-        let depth_view = depth.create_view(&Default::default());
+        let world_depth_view = depth.create_view(&Default::default());
+        let depth_view = ui_depth.as_ref().map_or_else(
+            || world_depth_view.clone(),
+            |texture| texture.create_view(&Default::default()),
+        );
+        let color_view = resolved_view.clone();
         let binding = presenter.image_binding(&display_view);
         Self {
             fxaa: None,
             color,
             _depth: depth,
             multisampled_color,
+            _ui_depth: ui_depth,
             resolved_view,
             color_view,
+            world_color_view,
+            world_depth_view,
             _display_view: display_view,
             depth_view,
             binding,
@@ -127,13 +142,14 @@ impl FrameTarget {
         };
     }
 
-    /// Call exactly at the world/UI boundary. With MSAA, the filtered image is
-    /// broadcast into every color sample so existing UI load passes retain it.
-    /// No depth attachment is touched; world depth remains available.
+    /// Call exactly at the world/UI boundary, after depth-tested world overlays.
+    /// MSAA resolves once here; FXAA then filters that single-sample image.
+    /// UI draws directly into it, so presentation needs no final resolve.
     pub fn finish_world(&self, renderer: &Renderer) {
-        let Some(fxaa) = &self.fxaa else { return };
-        self.resolve(renderer);
-        fxaa.apply(renderer, &self.color, &self.color_view);
+        self.resolve_world(renderer);
+        if let Some(fxaa) = &self.fxaa {
+            fxaa.apply(renderer, &self.color, &self.color_view);
+        }
     }
 
     pub fn for_scale(
@@ -167,20 +183,17 @@ impl FrameTarget {
         Self::new(presenter, renderer, LOGICAL_SIZE)
     }
 
-    /// Scene and UI passes store the multisampled color between layers. Resolve
-    /// after the last draw, before any presentation, sampling or capture. FXAA
-    /// also resolves at the world/UI boundary to sample world color.
     /// Original does not create an encoder or add a pass.
-    pub fn resolve(&self, renderer: &Renderer) {
+    fn resolve_world(&self, renderer: &Renderer) {
         if self.multisampled_color.is_none() {
             return;
         }
         let mut encoder = renderer.device.create_command_encoder(&Default::default());
         {
             let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Resolve completed frame"),
+                label: Some("Resolve world before UI"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.color_view,
+                    view: &self.world_color_view,
                     depth_slice: None,
                     resolve_target: Some(&self.resolved_view),
                     ops: wgpu::Operations {

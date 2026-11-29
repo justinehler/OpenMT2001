@@ -487,13 +487,13 @@ impl Intro {
             &mut view.prepared,
         )?;
         self.renderer.draw_prepared(
-            &self.frame_target.color_view,
-            &self.frame_target.depth_view,
+            &self.frame_target.world_color_view,
+            &self.frame_target.world_depth_view,
             &view.prepared,
         );
         self.renderer.draw_world_overlay(
-            &self.frame_target.color_view,
-            &self.frame_target.depth_view,
+            &self.frame_target.world_color_view,
+            &self.frame_target.world_depth_view,
             &result.actors,
         );
         self.frame_target.finish_world(&self.renderer);
