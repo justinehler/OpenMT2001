@@ -396,6 +396,9 @@ impl Player {
     /// Request polling can happen several times per draw while the worker is
     /// waiting on other UI services. It must never advance city presentation.
     pub fn drain_requests(&mut self, receiver: Option<&mpsc::Receiver<Request>>) {
+        if self.bus.output_pending() {
+            return;
+        }
         while let Some(request) = receiver.and_then(|receiver| receiver.try_recv().ok()) {
             self.apply(request.operation);
         }
@@ -405,6 +408,9 @@ impl Player {
     /// (4b9c7e/4b9c94). Service once per draw with that captured pose,
     /// independently of simulation scheduling.
     pub fn service_frame(&mut self, camera: [f32; 3]) {
+        if self.bus.output_pending() {
+            return;
+        }
         self.audio.service_effects();
         let Some(mut inputs) = self.city.take() else {
             return;

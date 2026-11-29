@@ -538,9 +538,12 @@ fn run(
             .map_err(|e| e.to_string())?;
     }
     let mut peers: [Option<Connection>; SLOTS] = [None; SLOTS];
-    // Playing peers whose connection ended; sends to them are dropped, as
+    // Admitted peers whose connection ended; sends to them are dropped, as
     // the original ignores a failed directed send.
     let mut departed = [false; SLOTS];
+    // Startup has no world binding yet. Retain losses until construction binds
+    // one, then use the ordinary play-time status/removal path (0x450670).
+    let mut losses = Vec::new();
     let mut sent_revisions = [None; SLOTS];
     let mut local_peer = 0;
     let mut authority = 0;
@@ -877,9 +880,10 @@ fn run(
                     }
                     _ => return Err("Unexpected message in lobby.".into()),
                 },
-                Event::Failed { connection, .. } if committed => {
-                    // 0x451ba0 precedes 0x450670: the sole remaining human
-                    // becomes authority before handling the old host's loss.
+                Event::Failed { connection, .. } if committed || host && starting.is_some() => {
+                    // During play, 0x451ba0 precedes 0x450670: the sole remaining
+                    // human becomes authority before handling the old host's loss.
+                    // Before commit, only the host can enter this loss path.
                     if !host {
                         let lost_authority = connection.is_some_and(|c| {
                             c.slot() == authority && peers[usize::from(authority)] == Some(c)
@@ -905,17 +909,8 @@ fn run(
                     }
                     // The authority schedules the departed player's removal
                     // after every frame this connection delivered.
-                    if let Some(connection) = connection
-                        && peers[connection.slot() as usize] == Some(connection)
-                    {
-                        peers[connection.slot() as usize] = None;
-                        departed[connection.slot() as usize] = true;
-                        gameplay
-                            .send(network::commands::Gameplay::Lost {
-                                binding: binding.ok_or("Peer loss without a world")?,
-                                connection,
-                            })
-                            .map_err(|_| "Gameplay ingress queue is closed".to_string())?;
+                    if let Some(connection) = connection {
+                        retain_loss(connection, &mut peers, &mut departed, &mut losses);
                     }
                 }
                 Event::Failed { connection, error } => {
@@ -939,6 +934,16 @@ fn run(
                         changed |= roster.revision != revision;
                     }
                 }
+            }
+        }
+        if let Some(binding) = binding {
+            for connection in losses.drain(..) {
+                gameplay
+                    .send(network::commands::Gameplay::Lost {
+                        binding,
+                        connection,
+                    })
+                    .map_err(|_| "Gameplay ingress queue is closed".to_string())?;
             }
         }
         for command in actions.try_iter().chain(outgoing.try_iter()).take(32) {
@@ -1087,21 +1092,22 @@ fn run(
                             .filter_map(|r| r.peer)
                             .filter(|&p| p != authority)
                         {
-                            let connection =
-                                peers[peer as usize].ok_or("Admitted peer connection missing")?;
+                            let Some(connection) = peers[peer as usize] else {
+                                continue;
+                            };
                             // Publish the exact final revision before Start on this ordered stream.
-                            owner
-                                .send(connection, Message::Lobby(ticket.view.snapshot.clone()))
-                                .map_err(|e| e.to_string())?;
-                            owner
-                                .send(
-                                    connection,
-                                    Message::Start(network::Start {
-                                        content,
-                                        seed: ticket.seed,
-                                    }),
-                                )
-                                .map_err(|e| e.to_string())?;
+                            for message in [
+                                Message::Lobby(ticket.view.snapshot.clone()),
+                                Message::Start(network::Start {
+                                    content,
+                                    seed: ticket.seed,
+                                }),
+                            ] {
+                                if !send_startup(owner, connection, message)? {
+                                    retain_loss(connection, &mut peers, &mut departed, &mut losses);
+                                    break;
+                                }
+                            }
                         }
                         ready[usize::from(authority)] = true;
                     } else {
@@ -1178,6 +1184,7 @@ fn run(
         }
         // The authority sends each requested map as fast as the link drains;
         // a full queue keeps the next piece for the following pass.
+        uploads.retain(|(connection, _)| !departed[connection.slot() as usize]);
         for (connection, source) in &mut uploads {
             while let Some(chunk) = source.peek() {
                 match owner.send(*connection, Message::MapChunk(chunk)) {
@@ -1211,25 +1218,21 @@ fn run(
                     .rows
                     .iter()
                     .filter_map(|r| r.peer)
+                    .filter(|&p| p == authority || peers[p as usize].is_some())
                     .all(|p| ready[p as usize])
             })
         {
-            for peer in starting
-                .as_ref()
-                .unwrap()
-                .view
-                .snapshot
-                .rows
+            for connection in starting
                 .iter()
+                .flat_map(|ticket| &ticket.view.snapshot.rows)
                 .filter_map(|r| r.peer)
                 .filter(|&p| p != authority)
+                .filter_map(|p| peers[p as usize])
+                .collect::<Vec<_>>()
             {
-                owner
-                    .send(
-                        peers[peer as usize].ok_or("Admitted peer missing")?,
-                        Message::StartCommit,
-                    )
-                    .map_err(|e| e.to_string())?;
+                if !send_startup(owner, connection, Message::StartCommit)? {
+                    retain_loss(connection, &mut peers, &mut departed, &mut losses);
+                }
             }
             owner.begin_start(attempt).map_err(|e| e.to_string())?;
             committed = true;
@@ -1275,6 +1278,30 @@ fn run(
 }
 #[cfg(test)]
 pub(crate) mod tests;
+
+fn retain_loss(
+    connection: Connection,
+    peers: &mut [Option<Connection>; SLOTS],
+    departed: &mut [bool; SLOTS],
+    losses: &mut Vec<Connection>,
+) {
+    let slot = connection.slot() as usize;
+    if peers[slot] == Some(connection) {
+        peers[slot] = None;
+        departed[slot] = true;
+        losses.push(connection);
+    }
+}
+
+/// Like the reason-2 barrier (0x450210), a departed recipient is no longer
+/// waited for. Keep startup frames ordered even behind a full write window.
+fn send_startup(owner: &Owner, connection: Connection, message: Message) -> Result<bool, String> {
+    match owner.send_reliable(connection, message) {
+        Ok(()) => Ok(true),
+        Err(network::transport::Error::Protocol(network::Error::Peer)) => Ok(false),
+        Err(error) => Err(error.to_string()),
+    }
+}
 
 /// Tell every connected peer this player cannot start, and flush it.
 fn abandon_start(owner: &Owner, attempt: Attempt, peers: &[Option<Connection>; SLOTS]) {

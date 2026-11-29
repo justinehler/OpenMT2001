@@ -118,6 +118,35 @@ pub struct Request<'a> {
     pub animated: bool,
 }
 
+/// Static descriptor geometry retained before city meshes are material-batched.
+#[derive(Clone, Debug)]
+pub struct InspectionObject {
+    pub kind: u16,
+    pub bounds: [[f32; 3]; 8],
+    pub center: [f32; 3],
+    pub radius: f32,
+}
+impl InspectionObject {
+    pub fn from_definition(
+        kind: u16,
+        definition: &[u8; 116],
+        pose: crate::street_furniture::Pose,
+    ) -> Self {
+        let float = |at| f32::from_le_bytes(definition[at..at + 4].try_into().unwrap());
+        let transform = pose.transform();
+        // Definitions already negate model Z; the draw transform consumes raw XYZ.
+        let position = |[x, y, z]: [f32; 3]| transform.position([x, y, -z]);
+        Self {
+            kind,
+            bounds: std::array::from_fn(|i| {
+                position(std::array::from_fn(|axis| float(i * 12 + axis * 4)))
+            }),
+            center: position([float(96), float(100), float(104)]),
+            radius: float(112),
+        }
+    }
+}
+
 /// Owned surfaces retain decoded textures once per source image.
 #[derive(Clone)]
 pub struct Scene {
@@ -130,6 +159,8 @@ pub struct Scene {
     /// Upper model Y per category, before the scene object's Y translation.
     pub category_model_heights: BTreeMap<usize, f32>,
     pub inspection_buildings: Vec<InspectionBuilding>,
+    /// Unbatched descriptor bounds for subway and parking entrance hover.
+    pub inspection_objects: Vec<InspectionObject>,
     /// Original one-based category owner slots; absent for unsaved map previews.
     pub saved_category_owners: Option<[u8; 52]>,
     /// Snapshot catalog, including original availability; absent for map previews.
@@ -673,6 +704,7 @@ fn assemble_with_style_internal(
     let mut fallback_texture = None;
     let mut category_model_heights = BTreeMap::<usize, f32>::new();
     let mut inspection_buildings = Vec::new();
+    let mut inspection_objects = Vec::new();
     for (ordinal, (profile, variation, building)) in inputs.into_iter().enumerate() {
         let layers = geometry::prepare(&profile);
         let selection = materials.as_ref().map(|m| m.select(variation));
@@ -1188,7 +1220,17 @@ fn assemble_with_style_internal(
             } else {
                 vec![(Pose::identity([0.; 3]), 0xffffffff)]
             };
+            let caption_kind = match mesh_path {
+                street_furniture::SUBWAY => Some(5),  // 44fd50 descriptor+30
+                street_furniture::PARKING => Some(6), // 44a4a0 descriptor+30
+                _ => None,
+            };
+            let caption_definition = caption_kind.map(|_| mesh.model_definition()).transpose()?;
             for (pose, tint) in instances {
+                if let (Some(kind), Some(definition)) = (caption_kind, &caption_definition) {
+                    inspection_objects
+                        .push(InspectionObject::from_definition(kind, definition, pose));
+                }
                 let transform = pose.transform();
                 let colors = if !water_families.contains(&first_family) {
                     if let (Some(light), Some(palette)) = (&light, &palette) {
@@ -1996,6 +2038,7 @@ fn assemble_with_style_internal(
         city_structures,
         category_model_heights,
         inspection_buildings,
+        inspection_objects,
         saved_category_owners,
         saved_business_catalog,
         saved_commodity_rows,
