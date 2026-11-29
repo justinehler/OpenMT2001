@@ -1469,6 +1469,7 @@ mod tests {
             paths: super::super::Paths::from_fixtures(None, None).unwrap(),
             ticks: 1200,
             every: None,
+            fine_window: None,
             frame_ms: 40,
             dialogs: super::super::DialogPolicy::Last,
             auctions: super::super::AuctionPolicy::Pass,
