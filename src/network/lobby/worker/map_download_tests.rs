@@ -193,17 +193,17 @@ fn a_differing_map_asks_before_overwriting() {
         Some(map.clone())
     );
     finish_start(&peers, &client_scripts, &host_scripts);
-    // No: leaving keeps the local map and ends the start for the authority.
+    // No: leaving keeps the local map; the authority starts and removes this player.
     let client_scripts = Scripts::new().with(MAP, b"-- keep me");
     let peers = started(&host_scripts, &client_scripts, MAP);
     wait(&peers.join, |u| {
         matches!(u, Update::Map(MapStatus::Overwrite))
     });
+    let peer = peers.join.chat_view().unwrap().local_peer;
     drop(peers.join);
-    let Update::Failed(error) = wait(&peers.host, |u| matches!(u, Update::Failed(_))) else {
-        panic!()
-    };
-    assert!(error.contains("ended during connected startup"), "{error}");
+    wait(&peers.host, |u| matches!(u, Update::Validated));
+    let binding = peers.host.bind_world(1).unwrap();
+    wait_startup_loss(&peers.host, binding, peer);
     for copy in [format!("MAPS/{MAP}"), format!("MAPS/Multiplayer/{MAP}")] {
         assert_eq!(client_scripts.read(&copy), Some(b"-- keep me".to_vec()));
     }

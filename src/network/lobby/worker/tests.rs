@@ -409,8 +409,8 @@ pub(crate) fn playing_pair(with_ai: bool) -> (Handle, Handle, u8) {
     (host, client, view.local_peer)
 }
 
-/// A started host with `count` joined human clients, each with its peer slot.
-pub(crate) fn playing_peers(count: usize) -> (Handle, Vec<(Handle, u8)>) {
+/// Pause after Start is sent, before any client reports its content ready.
+fn preparing_peers(count: usize) -> (Handle, Vec<(Handle, u8)>, network::Content) {
     let host = spawn_worker(owner(), host_open(settings())).unwrap();
     let Update::Lobby(initial) = wait(&host, |u| matches!(u, Update::Lobby(_))) else {
         panic!()
@@ -452,9 +452,22 @@ pub(crate) fn playing_peers(count: usize) -> (Handle, Vec<(Handle, u8)>) {
         map_checksum: 0,
         fingerprint: [6; 32],
     };
+    (host, clients, content)
+}
+
+fn starting_peers(count: usize) -> (Handle, Vec<(Handle, u8)>, network::Content) {
+    let (host, clients, content) = preparing_peers(count);
     host.prepared(Ok(content)).unwrap();
     for (client, _) in &clients {
         wait(client, |u| matches!(u, Update::Prepare(_)));
+    }
+    (host, clients, content)
+}
+
+/// A started host with `count` joined human clients, each with its peer slot.
+pub(crate) fn playing_peers(count: usize) -> (Handle, Vec<(Handle, u8)>) {
+    let (host, clients, content) = starting_peers(count);
+    for (client, _) in &clients {
         client.prepared(Ok(content)).unwrap();
     }
     wait(&host, |u| matches!(u, Update::Validated));
@@ -462,6 +475,89 @@ pub(crate) fn playing_peers(count: usize) -> (Handle, Vec<(Handle, u8)>) {
         wait(client, |u| matches!(u, Update::Validated));
     }
     (host, clients)
+}
+
+/// Keep the admitted compact player order: the lost row is removed by the
+/// same Gameplay::Lost path as a departure during play, never replaced by AI.
+pub(crate) fn startup_departure(count: usize) -> (Handle, Vec<(Handle, u8)>, u8) {
+    let (host, mut clients, content) = starting_peers(count);
+    let (leaving, peer) = clients.pop().unwrap();
+    drop(leaving);
+    for (client, _) in &clients {
+        client.prepared(Ok(content)).unwrap();
+    }
+    wait(&host, |u| matches!(u, Update::Validated));
+    for (client, _) in &clients {
+        wait(client, |u| matches!(u, Update::Validated));
+    }
+    (host, clients, peer)
+}
+
+fn wait_startup_loss(host: &Handle, binding: network::SessionBinding, peer: u8) {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if let Some(item) = host.poll_gameplay() {
+            let network::commands::Gameplay::Lost {
+                binding: seen,
+                connection,
+            } = item
+            else {
+                panic!("unexpected gameplay before startup departure");
+            };
+            assert_eq!(seen, binding);
+            assert_eq!(connection.slot(), peer);
+            break;
+        }
+        if let Some(Update::Failed(error)) = host.poll() {
+            panic!("{error}");
+        }
+        assert!(
+            Instant::now() < deadline,
+            "startup departure was not retained"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn startup_peer_loss_commits_host_and_remaining_client_and_retains_removal() {
+    let (host, clients, peer) = startup_departure(2);
+    assert_eq!(clients.len(), 1);
+    clients[0].0.bind_world(2).unwrap();
+    let binding = host.bind_world(1).unwrap();
+    wait_startup_loss(&host, binding, peer);
+    assert_eq!(host.validate_binding(binding), Ok(()));
+    assert!(!host.host_lost());
+}
+
+#[test]
+fn startup_last_client_loss_commits_host_and_retains_removal() {
+    let (host, clients, peer) = startup_departure(1);
+    assert!(clients.is_empty());
+    let binding = host.bind_world(1).unwrap();
+    wait_startup_loss(&host, binding, peer);
+    assert_eq!(host.validate_binding(binding), Ok(()));
+    assert!(!host.host_lost());
+}
+
+#[test]
+fn startup_last_client_loss_before_host_prepared_still_commits_and_retains_removal() {
+    let (host, mut clients, content) = preparing_peers(1);
+    let (leaving, peer) = clients.pop().unwrap();
+    drop(leaving);
+    let deadline = Instant::now() + WAIT;
+    while host.owner.lock().unwrap().peers[peer as usize].is_some() {
+        if let Some(Update::Failed(error)) = host.poll() {
+            panic!("{error}");
+        }
+        assert!(Instant::now() < deadline, "connection end was not observed");
+        thread::sleep(Duration::from_millis(5));
+    }
+    host.prepared(Ok(content)).unwrap();
+    wait(&host, |u| matches!(u, Update::Validated));
+    let binding = host.bind_world(1).unwrap();
+    wait_startup_loss(&host, binding, peer);
+    assert_eq!(host.validate_binding(binding), Ok(()));
 }
 
 /// 0x450670 before start: losing a client opens its row (kind 6 notice: empty
