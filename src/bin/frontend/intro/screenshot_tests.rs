@@ -1,5 +1,5 @@
 use super::*;
-use crate::present::{Blit, letterbox};
+use crate::present::{Blit, frame_rect};
 use winit::keyboard::{KeyCode, PhysicalKey};
 
 fn key(code: KeyCode, down: bool, repeat: bool) -> PhysicalSample {
@@ -185,9 +185,9 @@ fn tga_pixel(bytes: &[u8], width: usize, height: usize, x: usize, y: usize) -> [
 
 #[test]
 fn letterbox_fills_4_3_windows_and_centres_wider_ones() {
-    assert_eq!(letterbox(1024, 768), [0., 0., 1024., 768.]);
-    assert_eq!(letterbox(1280, 720), [160., 0., 960., 720.]);
-    assert_eq!(letterbox(800, 800), [0., 100., 800., 600.]);
+    assert_eq!(frame_rect([1024, 768]), [0., 0., 1024., 768.]);
+    assert_eq!(frame_rect([1280, 720]), [160., 0., 960., 720.]);
+    assert_eq!(frame_rect([800, 800]), [0., 100., 800., 600.]);
 }
 
 #[test]

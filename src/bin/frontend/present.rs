@@ -322,10 +322,10 @@ impl Presenter {
     }
 }
 
-/// Where a 4:3 frame sits on a `width` x `height` target: the largest
+/// Where a 4:3 frame sits in a window: the largest
 /// centred 4:3 rectangle, as `[x, y, width, height]`. The rest stays black.
-pub fn letterbox(width: u32, height: u32) -> [f32; 4] {
-    let (width, height) = (width as f32, height as f32);
+pub fn frame_rect(window: [u32; 2]) -> [f32; 4] {
+    let [width, height] = window.map(|v| v as f32);
     let scale = (width / 4.).min(height / 3.);
     [
         (width - scale * 4.) / 2.,
@@ -475,7 +475,7 @@ impl Blit {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        let [x, y, w, h] = letterbox(width, height);
+        let [x, y, w, h] = frame_rect([width, height]);
         pass.set_viewport(x, y, w, h, 0., 1.);
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, binding, &[]);
@@ -567,5 +567,24 @@ impl Blit {
             height,
             rgba,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::frame_rect;
+
+    #[test]
+    fn frame_rect_centres_the_largest_four_by_three_frame() {
+        for (window, expected) in [
+            ([640, 480], [0., 0., 640., 480.]),
+            ([1024, 768], [0., 0., 1024., 768.]),
+            ([1920, 1080], [240., 0., 1440., 1080.]),
+            ([3440, 1440], [760., 0., 1920., 1440.]),
+            ([3840, 2160], [480., 0., 2880., 2160.]),
+            ([800, 800], [0., 100., 800., 600.]),
+        ] {
+            assert_eq!(frame_rect(window), expected, "{window:?}");
+        }
     }
 }

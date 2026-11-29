@@ -448,6 +448,49 @@ fn menu_camera_retains_flyby_and_uses_native_tenth_step() {
 }
 
 #[test]
+fn internal_pointer_is_unchanged_at_four_by_three() {
+    for size in [[640, 480], [960, 720], [1024, 768], [1280, 960]] {
+        let scale = (f64::from(size[0]) / 1280.).min(f64::from(size[1]) / 960.);
+        for position in [
+            [0., 0.],
+            [123.25, 234.75],
+            size.map(|v| f64::from(v) * 0.5),
+            size.map(|v| f64::from(v) - 1.),
+        ] {
+            let previous = [
+                (position[0] - (f64::from(size[0]) - 1280. * scale) / 2.) / scale,
+                (position[1] - (f64::from(size[1]) - 960. * scale) / 2.) / scale,
+            ];
+            assert_eq!(
+                internal_pointer(position, size),
+                Some(previous.map(|v| v.round() as i32)),
+                "{size:?}"
+            );
+        }
+        assert!(internal_pointer(size.map(f64::from), size).is_none());
+    }
+}
+
+#[test]
+fn internal_pointer_maps_the_frame_and_rejects_black_bars() {
+    // City coordinates are twice the 640x480 menu/UI coordinates.
+    assert_eq!(
+        internal_pointer([960., 540.], [1920, 1080]),
+        Some([640, 480])
+    );
+    assert_eq!(internal_pointer([240., 0.], [1920, 1080]), Some([0, 0]));
+    assert!(internal_pointer([239., 540.], [1920, 1080]).is_none());
+    assert!(internal_pointer([1680., 540.], [1920, 1080]).is_none());
+    assert!(internal_pointer([960., 1080.], [1920, 1080]).is_none());
+    assert_eq!(internal_pointer([400., 400.], [800, 800]), Some([640, 480]));
+    assert!(internal_pointer([400., 99.], [800, 800]).is_none());
+    assert!(internal_pointer([400., 700.], [800, 800]).is_none());
+    for size in [[0, 0], [0, 480], [640, 0]] {
+        assert!(internal_pointer([0., 0.], size).is_none());
+    }
+}
+
+#[test]
 #[ignore = "requires original top-right panel mesh"]
 fn time_panel_hitboxes_at_default_window_size() {
     let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
