@@ -596,7 +596,11 @@ pub(crate) fn restore_ai_runtime(
     if profiles.len() != roster.profiles.len() * 0x650 {
         return Err("V2 AI profile pool size invalid".into());
     }
-    for (dst, src) in roster.profiles.iter_mut().zip(profiles.chunks_exact(0x650)) {
+    for (dst, src) in roster
+        .profiles
+        .iter_mut()
+        .zip(profiles.as_chunks::<0x650>().0)
+    {
         if has_auction {
             dst.copy_from_slice(src);
         }
@@ -628,10 +632,7 @@ pub(crate) fn restore_ai_runtime(
         if b.len() % 28 != 0 || b.len() / 28 > usize::from(u16::MAX) {
             return Err("V2 AI ownership list invalid".into());
         }
-        let rows = b
-            .chunks_exact(28)
-            .map(|row| row.try_into().map_err(|_| "V2 AI ownership row invalid"))
-            .collect::<Result<Vec<[u8; 28]>, _>>()?;
+        let rows = b.as_chunks::<28>().0.to_vec();
         if ownership.insert(reference, rows).is_some() {
             return Err("duplicate V2 ownership reference".into());
         }
