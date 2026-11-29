@@ -145,6 +145,7 @@ mod tests {
             parameter_bits: 10000f32.to_bits(),
             difficulty: 0,
             map: b"Map".to_vec(),
+            map_checksum: 0,
         };
         let mut snapshot = Snapshot::host(settings, b"Host".to_vec(), 0).unwrap();
         snapshot
