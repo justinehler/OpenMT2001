@@ -10,6 +10,7 @@ pub mod cards;
 mod connected_messages;
 pub mod custom;
 pub mod property;
+mod reactivation;
 pub mod restore;
 pub mod result;
 pub mod scenarios;

@@ -47,7 +47,6 @@ fn open_worker(open: Open, scripts: Option<&std::path::Path>) -> Result<Handle, 
 /// This process's place in the started game.
 #[derive(Clone, Debug, Default)]
 pub struct Peer {
-    pub host: bool,
     /// Compact player slot (Sample sender, owner order).
     pub slot: u8,
     pub seed: u32,
@@ -69,7 +68,6 @@ impl Peer {
             .position(|r| r.peer == Some(ticket.view.local_peer))
             .ok_or("local peer absent from the started roster")?;
         Ok(Self {
-            host: ticket.view.host,
             slot: slot as u8,
             seed: ticket.seed,
             remote: rows
@@ -439,6 +437,10 @@ struct Samples {
     differences: u64,
     /// Senders whose sample for the final tick has been compared.
     finished: Vec<u8>,
+    /// Last observed adapter role, retained after a result closes the link.
+    host: bool,
+    promoted_at: Option<u32>,
+    result_kind: Option<String>,
 }
 impl Samples {
     fn report(
@@ -450,6 +452,16 @@ impl Samples {
         let Some(connection) = &session.connected else {
             return Ok(());
         };
+        let host = connection.commands.is_host();
+        if host && !self.host && self.promoted_at.is_none() {
+            let tick = session.world.clock.timing[0];
+            self.promoted_at = Some(tick);
+            line(
+                out,
+                &format!("{{\"tick\":{tick},\"role\":\"host\",\"event\":\"promoted\"}}"),
+            )?;
+        }
+        self.host = host;
         let comparisons = &connection.synchronization.samples.comparisons;
         for comparison in comparisons.since(self.seen) {
             line(out, &sample_line(comparison))?;
@@ -461,6 +473,36 @@ impl Samples {
         self.seen = comparisons.count;
         Ok(())
     }
+
+    fn summary(&self, end: &End, tick: u32) -> String {
+        let outcome = match end {
+            End::Menu => "returned to menu",
+            End::Result { .. } => "result shown",
+            End::Ticks if self.promoted_at.is_some() => "promoted",
+            End::Ticks => "tick budget reached",
+            End::Quit => "quit",
+            _ => "stopped",
+        };
+        let promotion = self
+            .promoted_at
+            .map_or(String::new(), |tick| format!(",\"promoted_at\":{tick}"));
+        let result = self
+            .result_kind
+            .as_ref()
+            .map_or(String::new(), |kind| format!(",\"result_kind\":\"{kind}\""));
+        format!(
+            "{{\"peer\":\"{}\",\"tick\":{tick},\"outcome\":\"{outcome}\"{promotion}{result}}}",
+            if self.host { "host" } else { "client" }
+        )
+    }
+}
+
+/// Authority can change while a connected session is being pumped.
+fn is_host(session: &crate::fresh_city::Session<'_>) -> bool {
+    session
+        .connected
+        .as_ref()
+        .is_some_and(|link| link.commands.is_host())
 }
 
 /// Advance one connected peer to the tick budget, then end together: the
@@ -480,7 +522,7 @@ pub fn advance(
         out,
         &format!(
             "{{\"connected\":\"{}\",\"slot\":{},\"seed\":{}}}",
-            if peer.host { "host" } else { "client" },
+            if is_host(session) { "host" } else { "client" },
             peer.slot,
             peer.seed
         ),
@@ -492,7 +534,10 @@ pub fn advance(
         options.shared_dir.as_deref(),
         out,
     )?;
-    let mut samples = Samples::default();
+    let mut samples = Samples {
+        host: is_host(session),
+        ..Samples::default()
+    };
     let mut script = options.actions.clone().map(super::actions::Runner::new);
     let mut last_tick = start;
     let mut last_hour = session.world.clock.hour();
@@ -538,8 +583,8 @@ pub fn advance(
                 break End::Failure(error);
             }
         }
-        if !peer.host && session.connected_host_lost_at_ceiling() {
-            break End::Failure("the host left before the end".into());
+        if !is_host(session) && session.connected_host_lost_at_ceiling() && !host.running {
+            break End::Menu;
         }
         let tick = session.world.clock.timing[0];
         if tick == last_tick {
@@ -574,7 +619,7 @@ pub fn advance(
         }
     };
     let end = match end {
-        End::Ticks | End::Result { .. } if samples.differences > 0 => End::Desync {
+        End::Ticks | End::Result { .. } | End::Menu if samples.differences > 0 => End::Desync {
             count: samples.differences,
         },
         end => end,
@@ -582,6 +627,7 @@ pub fn advance(
     if let Some(script) = &script {
         line(out, &script.summary_line())?;
     }
+    line(out, &samples.summary(&end, session.world.clock.timing[0]))?;
     super::end_line(out, &end, session.world.clock.timing[0] - start)?;
     Ok(end)
 }
@@ -630,7 +676,7 @@ fn play_result(
 ) -> Result<End, String> {
     let tick = session.world.clock.timing[0];
     let deadline = Instant::now() + STALL;
-    while peer.host
+    while is_host(session)
         && session.connected.as_ref().is_some_and(|link| {
             !peer
                 .remote
@@ -673,6 +719,7 @@ fn play_result(
             host.status(session).stats.is_some()
         ),
     )?;
+    samples.result_kind = Some(format!("{sequence:?}"));
     Ok(End::Result { context })
 }
 
@@ -692,12 +739,12 @@ fn finish(
         samples.report(session, target, out)?;
         // The host closing after this client's end is the normal end; the
         // session reports it as a lost host (0x4e2740) rather than an error.
-        if !peer.host && session.connected_host_lost() {
+        if !is_host(session) && session.connected_host_lost() {
             return Ok(End::Ticks);
         }
         match pumped {
             // The host closing after this client's end is the normal end.
-            Err(_) if !peer.host => return Ok(End::Ticks),
+            Err(_) if !is_host(session) => return Ok(End::Ticks),
             Err(error) => {
                 return Ok(End::Failure(format!(
                     "a peer left before its final sample: {error}"
@@ -715,7 +762,7 @@ fn finish(
                 .get(usize::from(*slot))
                 .is_some_and(|player| player.bytes.get(0x10) == Some(&0))
         };
-        if peer.host
+        if is_host(session)
             && peer
                 .remote
                 .iter()
@@ -724,7 +771,7 @@ fn finish(
             return Ok(End::Ticks);
         }
         if Instant::now() > deadline {
-            return Ok(End::Failure(if peer.host {
+            return Ok(End::Failure(if is_host(session) {
                 "a client never sent its final sample".into()
             } else {
                 "the host never closed the game".into()
@@ -771,7 +818,6 @@ fn hour(line: &str) -> Option<Hour<'_>> {
 fn hours(log: &str) -> Vec<Hour<'_>> {
     log.lines().filter_map(hour).collect()
 }
-/// The `{"end":…}` reason, if the peer got that far.
 /// The Total ticks a peer ran, from its final `{"end":…,"ticks":N}` line.
 fn end_ticks(log: &str) -> Option<u32> {
     log.lines()
@@ -803,16 +849,24 @@ pub fn compare_logs(host: &str, clients: &[&str]) -> Result<String, String> {
     compare_logs_with(host, clients, &[])
 }
 
-/// `compare_logs` for a run in which the clients numbered in `lost` (from 1)
-/// were cut off on purpose: each must agree with the host on every hour it
-/// printed, but need not reach the end.
+/// `compare_logs` for a run in which peers numbered in `lost` (0 is the host)
+/// were cut off on purpose. Compare through the lost peer's last hour;
+/// surviving clients must finish, including after the host's cut.
 pub fn compare_logs_with(host: &str, clients: &[&str], lost: &[usize]) -> Result<String, String> {
+    if clients.is_empty() || lost.iter().any(|peer| *peer > clients.len()) {
+        return Err("--lost needs a peer number from 0 (host) to the last client".into());
+    }
+    let host_cut = lost.contains(&0);
+    if host_cut && (1..=clients.len()).all(|peer| lost.contains(&peer)) {
+        return Err("host loss needs at least one surviving client".into());
+    }
     let host_hours = hours(host);
     let (first, last) = match (host_hours.first(), host_hours.last()) {
         (Some(first), Some(last)) => (first, last),
         _ => return Err("the host printed no hourly lines".into()),
     };
     let mut ticks = Vec::new();
+    let mut outcomes = Vec::new();
     let mut skipped = 0;
     for (index, client) in clients.iter().enumerate() {
         let name = format!("client {}", index + 1);
@@ -861,6 +915,12 @@ pub fn compare_logs_with(host: &str, clients: &[&str], lost: &[usize]) -> Result
         }
         match end_reason(client) {
             _ if cut => (),
+            Some("ticks" | "returned to menu") if host_cut => (),
+            Some(reason) if host_cut && reason.starts_with("result ") => {
+                if result_tick(client).is_none() {
+                    return Err(format!("{name} did not report the result tick"));
+                }
+            }
             Some("ticks") if !end_reason(host).is_some_and(|r| r.starts_with("result ")) => (),
             // A result must reach every peer at the host's tick.
             Some(reason) if reason.starts_with("result ") && end_reason(host) == Some(reason) => {
@@ -881,15 +941,58 @@ pub fn compare_logs_with(host: &str, clients: &[&str], lost: &[usize]) -> Result
             _ => client_hours.last().map_or(0, |h| h.tick),
         };
         ticks.push(format!("{name} tick {reached}"));
+        if host_cut && !cut {
+            let summary = client
+                .lines()
+                .rev()
+                .find(|line| line.starts_with("{\"peer\":"));
+            let promotion = summary.and_then(|line| field(line, "promoted_at"));
+            let kind = summary.and_then(|line| field(line, "result_kind"));
+            let outcome = match end_reason(client) {
+                Some("returned to menu") => "returned to menu".to_owned(),
+                Some(reason) if reason.starts_with("result ") => {
+                    let kind = kind
+                        .or_else(|| {
+                            client.lines().find_map(|line| {
+                                line.starts_with("{\"tick\":")
+                                    .then(|| field(line, "sequence"))
+                                    .flatten()
+                            })
+                        })
+                        .ok_or_else(|| format!("{name} did not report the result kind"))?;
+                    format!("result shown ({kind}, {reason})")
+                }
+                _ => "tick budget reached".to_owned(),
+            };
+            let promotion =
+                promotion.map_or(String::new(), |tick| format!("promoted at tick {tick}, "));
+            outcomes.push(format!("; {name} {promotion}{outcome} at tick {reached}"));
+        }
+    }
+    // A promoted client becomes the comparison authority. Its desyncs must
+    // fail the soak just as those printed by the original host do.
+    for (index, log) in std::iter::once(host)
+        .chain(clients.iter().copied())
+        .enumerate()
+    {
+        if let Some(desync) = log
+            .lines()
+            .find(|line| line.starts_with("{\"sample\":") && line.contains("\"desync\""))
+        {
+            let peer = if index == 0 {
+                "the host".to_owned()
+            } else {
+                format!("client {index}")
+            };
+            return Err(format!("{peer} reported a desync: {desync}"));
+        }
     }
     let samples: Vec<_> = host
         .lines()
         .filter(|line| line.starts_with("{\"sample\":"))
         .collect();
-    if let Some(desync) = samples.iter().find(|line| line.contains("\"desync\"")) {
-        return Err(format!("the host reported a desync: {desync}"));
-    }
     let result = match end_reason(host) {
+        _ if host_cut => format!("; host lost{}", outcomes.join("")),
         Some("ticks") => String::new(),
         Some(reason) if reason.starts_with("result ") => format!(
             "; {reason} at tick {} on every peer",
@@ -919,7 +1022,7 @@ pub fn compare_logs_with(host: &str, clients: &[&str], lost: &[usize]) -> Result
 
 /// `game headless --compare HOST_LOG CLIENT_LOG…`: print `compare_logs`.
 pub fn compare_main(arguments: &[String]) -> i32 {
-    // Leading `--lost N` options name clients cut off on purpose.
+    // Leading `--lost N` options name peers cut off on purpose (host is 0).
     let mut lost = Vec::new();
     let mut paths = arguments;
     while let [flag, number, rest @ ..] = paths
@@ -928,7 +1031,7 @@ pub fn compare_main(arguments: &[String]) -> i32 {
         match number.parse() {
             Ok(n) => lost.push(n),
             Err(_) => {
-                eprintln!("--lost needs a client number");
+                eprintln!("--lost needs a peer number (0 is the host)");
                 return 2;
             }
         }
@@ -1039,10 +1142,10 @@ mod tests {
             expected: None,
         };
         let host = Peer::from_ticket(&ticket(0)).unwrap();
-        assert_eq!((host.host, host.slot, host.seed), (true, 0, 7));
+        assert_eq!((host.slot, host.seed), (0, 7));
         assert_eq!(host.remote, [1, 3]);
         let client = Peer::from_ticket(&ticket(5)).unwrap();
-        assert_eq!((client.host, client.slot), (false, 3));
+        assert_eq!(client.slot, 3);
         assert_eq!(client.remote, [0, 1]);
         assert!(Peer::from_ticket(&ticket(4)).is_err());
     }
@@ -1158,6 +1261,81 @@ mod tests {
         assert_eq!(
             compare_logs(&host, &[&log(&day(None), "ticks")]),
             Err("client 1 ended with ticks".into())
+        );
+    }
+
+    #[test]
+    fn cut_host_compares_every_hour_before_the_cut_and_requires_a_clean_survivor() {
+        // SIGKILL leaves no end line. The surviving client can run beyond
+        // the host's last hour before returning to the menu at its ceiling.
+        let host = day(None)[..14].join("\n") + "\n";
+        let menu =
+            log(&day(None)[..14], "returned to menu").replace("\"ticks\":15000", "\"ticks\":8400");
+        assert_eq!(
+            compare_logs_with(&host, &[&menu], &[0]),
+            Ok("0 days in sync (host tick 8125, client 1 tick 8400; 0 of 0 samples compared and matched; host lost; client 1 returned to menu at tick 8400)".into())
+        );
+        // A graceful Options quit is also a cut host, with an end line.
+        let quit = host.clone() + "{\"end\":\"quit\",\"ticks\":8125}\n";
+        assert!(compare_logs_with(&quit, &[&menu], &[0]).is_ok());
+        assert!(compare_logs(&host, &[&menu]).is_err());
+
+        let divergent = log(&day(Some((7500, 3)))[..14], "returned to menu");
+        assert!(
+            compare_logs_with(&host, &[&divergent], &[0])
+                .unwrap_err()
+                .ends_with("shared tag 3")
+        );
+        let missing = log(&day(None)[..13], "returned to menu");
+        assert_eq!(
+            compare_logs_with(&host, &[&missing], &[0]),
+            Err("client 1 has no line for day 1 22:00".into())
+        );
+        for survivor in [host.clone(), log(&day(None), "failure: lost")] {
+            assert!(compare_logs_with(&host, &[&survivor], &[0]).is_err());
+        }
+        assert!(compare_logs_with(&host, &[&menu], &[0, 1]).is_err());
+        assert!(compare_logs_with(&host, &[&menu], &[2]).is_err());
+    }
+
+    #[test]
+    fn cut_host_allows_promotion_and_results_after_the_cut_but_rejects_desyncs() {
+        let host = day(None)[..14].join("\n") + "\n";
+        // State after the cut no longer has a host reference to compare.
+        let mut survivor = day(Some((8750, 3)));
+        let mut samples = Samples {
+            host: true,
+            promoted_at: Some(8400),
+            ..Samples::default()
+        };
+        survivor.push(samples.summary(&End::Ticks, 15000));
+        let promoted = log(&survivor, "ticks");
+        assert!(
+            compare_logs_with(&host, &[&promoted], &[0])
+                .unwrap()
+                .contains("client 1 promoted at tick 8400, tick budget reached at tick 15000")
+        );
+        survivor.pop();
+        samples.result_kind = Some("Win".into());
+        survivor
+            .push("{\"tick\":15000,\"result\":1,\"sequence\":\"Win\",\"statistics\":true}".into());
+        survivor.push(samples.summary(&End::Result { context: 1 }, 15000));
+        let result = log(&survivor, "result 1");
+        assert!(
+            compare_logs_with(&host, &[&result], &[0])
+                .unwrap()
+                .contains(
+                    "client 1 promoted at tick 8400, result shown (Win, result 1) at tick 15000"
+                )
+        );
+        let second = log(&day(Some((8750, 3))), "ticks");
+        assert!(compare_logs_with(&host, &[&result, &second], &[0]).is_ok());
+        let desync =
+            result + "{\"sample\":9000,\"player\":2,\"result\":\"desync\",\"differences\":[]}\n";
+        assert!(
+            compare_logs_with(&host, &[&desync], &[0])
+                .unwrap_err()
+                .starts_with("client 1 reported a desync")
         );
     }
 

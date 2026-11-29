@@ -1259,21 +1259,15 @@ fn loads_supplied_original_saves_into_sessions_inner() {
                 &readmitted.world.ledgers.businesses[0][0x1c4..0x1c8],
                 &4.0f32.to_le_bytes()
             );
-            for inner_due in [original_clock.timing[0], u32::MAX] {
-                readmitted_terms[24 + 12..24 + 16].copy_from_slice(&inner_due.to_le_bytes());
-                let error = load(&append(0x4000, &readmitted_terms)).err().unwrap();
-                assert!(
-                    error.contains(if inner_due == u32::MAX {
-                        "450a30 synchronous dispatch"
-                    } else {
-                        "synchronous tenant callbacks"
-                    }),
-                    "{error}"
-                );
-            }
-            // 463f70 completes synchronously for an unoccupied saved
-            // business. Slot 9 has no tenant chain in this supplied save;
-            // slot 0 still requires the original tenant callback path.
+            readmitted_terms[24 + 12..24 + 16].copy_from_slice(&u32::MAX.to_le_bytes());
+            assert!(
+                load(&append(0x4000, &readmitted_terms))
+                    .err()
+                    .unwrap()
+                    .contains("450a30 synchronous dispatch")
+            );
+            // 463f70 completes synchronously for both occupied and empty
+            // businesses; increases reevaluate linked tenants during load.
             let unoccupied = &session.world.ledgers.businesses[9];
             assert_eq!(&unoccupied[0x20c..0x210], &(-1i32).to_le_bytes());
             let mut now = terms_payload.clone();
@@ -1340,11 +1334,10 @@ fn loads_supplied_original_saves_into_sessions_inner() {
                     .contains("business-before-queue order")
             );
             now[24 + 20..24 + 24].copy_from_slice(&business[0x210..0x214]);
-            assert!(
-                load(&append(0x4000, &now))
-                    .err()
-                    .unwrap()
-                    .contains("synchronous tenant callbacks")
+            let increased = load(&append(0x4000, &now)).unwrap();
+            assert_eq!(
+                &increased.world.ledgers.businesses[0][0x1dc..0x1e0],
+                &20.0f32.to_le_bytes()
             );
             let mut auction = [0u8; 344];
             auction[0x7d] = 1;

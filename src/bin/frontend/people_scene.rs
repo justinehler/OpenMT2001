@@ -151,6 +151,7 @@ impl DrawingDistances {
         self.pose_with_matrix(
             auxiliary,
             definition,
+            8,
             view,
             projection,
             object_matrix(auxiliary)?,
@@ -158,11 +159,13 @@ impl DrawingDistances {
     }
 
     /// 4e0b50 also accepts a producer-supplied matrix when auxiliary flag
-    /// bit3 is clear. Trains and aircraft enter through that branch.
+    /// bit3 is clear. Mesh flag 8 gates the separate descriptor position,
+    /// before the supplied matrix is used for frustum and LOD selection.
     pub fn pose_with_matrix(
         &self,
         auxiliary: &[u8; 284],
         definition: &[u8; 116],
+        mesh_flags: u32,
         view: [f32; 12],
         projection: &QueryProjection,
         matrix: [[f32; 3]; 4],
@@ -170,7 +173,6 @@ impl DrawingDistances {
         if auxiliary[0xb8] & 1 == 0 {
             return Ok(None);
         }
-        let translation = matrix[3];
         if !matrix
             .iter()
             .flatten()
@@ -179,12 +181,24 @@ impl DrawingDistances {
         {
             return Err("non-finite moving-object pose".into());
         }
-        let [x, y, z] = translation.map(f64::from);
-        // Early depth gate has its own addition order, distinct from4e39c0.
-        let depth = (((z * f64::from(view[8]) + y * f64::from(view[5])) + f64::from(view[2]) * x)
-            + f64::from(view[11])) as f32;
-        if depth.is_sign_negative() || !(depth - self.far_distance).is_sign_negative() {
-            return Ok(None);
+        if mesh_flags & 8 != 0 {
+            // 4e0b96 reads XYZ at +4, not the producer matrix translation.
+            let [x, y, z] = std::array::from_fn(|axis| {
+                let at = 4 + axis * 4;
+                f64::from(f32::from_le_bytes(
+                    auxiliary[at..at + 4].try_into().unwrap(),
+                ))
+            });
+            if ![x, y, z].iter().all(|value| value.is_finite()) {
+                return Err("non-finite moving-object position".into());
+            }
+            // Early depth gate has its own addition order, distinct from4e39c0.
+            let depth = (((z * f64::from(view[8]) + y * f64::from(view[5]))
+                + f64::from(view[2]) * x)
+                + f64::from(view[11])) as f32;
+            if depth.is_sign_negative() || !(depth - self.far_distance).is_sign_negative() {
+                return Ok(None);
+            }
         }
         self.visible_with_matrix(definition, view, projection, matrix)
     }

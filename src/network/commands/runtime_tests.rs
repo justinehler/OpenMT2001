@@ -386,8 +386,10 @@ fn loopback_client_burst_applies_all_forty_requests_without_ending_either_game()
     let owners = vec![Some(0), Some(peer)];
     let mut authority = Adapter::new(hb, true, 0, owners.clone()).unwrap();
     let mut replica = Adapter::new(cb, false, peer, owners).unwrap();
-    authority.admit_deadline(0, 125).unwrap();
-    replica.admit_deadline(0, 125).unwrap();
+    // Tick 100 lies inside the granted window (ceiling 124), so commits minted
+    // now are due at 125, just beyond it, and the pump doesn't grant yet.
+    authority.admit_deadline(0, 124).unwrap();
+    replica.admit_deadline(0, 124).unwrap();
     // No adapter pump or waiting between submissions: this exceeds both the
     // 16-frame transport window and the old 32-command worker channel.
     for category in 0..40 {
@@ -1184,9 +1186,10 @@ fn event_cards_loopback_apply_once_at_125_with_identical_ledgers_targets_and_rng
     let owners = vec![Some(0), Some(peer), None];
     let mut authority = Adapter::new(hb, true, 0, owners.clone()).unwrap();
     let mut replica = Adapter::new(cb, false, peer, owners).unwrap();
-    // These sessions start at Total100, within an existing window ending125.
-    authority.admit_deadline(0, 125).unwrap();
-    replica.admit_deadline(0, 125).unwrap();
+    // Tick 100 lies inside the granted window (ceiling 124), so commits minted
+    // now are due at 125, just beyond it, and the pump doesn't grant yet.
+    authority.admit_deadline(0, 124).unwrap();
+    replica.admit_deadline(0, 124).unwrap();
     left.controls.network_override = true;
     for session in [&mut left, &mut right] {
         let mut player = player_manager::Player {
@@ -1941,7 +1944,7 @@ fn loopback_authority_completes_remote_human_building_without_client_rebroadcast
             .is_err()
     );
     // A closed authority window defers submission and stamps the next Total+25.
-    authority.closed_tick = Some(99);
+    authority.deadline = 124;
     authority
         .submit_completion(
             &host,
@@ -2188,7 +2191,9 @@ fn authority_drops_constructions_on_a_reserved_rectangle_like_the_original() {
     let mut authority = Adapter::new(hb, true, 0, owners.clone()).unwrap();
     let mut replica = Adapter::new(cb, false, peer, owners).unwrap();
     // Tick 100 stays open until the client's requests have crossed.
-    authority.admit_deadline(0, 125).unwrap();
+    // Tick 100 lies inside the granted window (ceiling 124), so commits minted
+    // now are due at 125, just beyond it, and the pump doesn't grant yet.
+    authority.admit_deadline(0, 124).unwrap();
     for session in [&mut left, &mut right] {
         for slot in [2, 3] {
             let mut player = player_manager::Player {
@@ -2323,7 +2328,7 @@ fn authority_drops_constructions_on_a_reserved_rectangle_like_the_original() {
 
     // Tick 100's deadline is published: a computer construction admitted now
     // keeps its reservation and commits at tick 101 without being rechecked.
-    authority.closed_tick = Some(100);
+    authority.deadline = 125;
     let mut late = construction(4);
     late.category = 9;
     assert!(build(&mut authority, &mut left, &late, 100));
@@ -2384,4 +2389,211 @@ fn authority_drops_constructions_on_a_reserved_rectangle_like_the_original() {
     }
     host.cancellation().cancel();
     client.cancellation().cancel();
+}
+
+/// Synthetic native records and the real queue-stage owner used by Session
+/// restoration. The two tenants are linked in reverse pool order; only the
+/// first callback can take the one vacant unit at the alternative property.
+#[test]
+fn saved_due_terms_restore_tenants_once_in_chain_and_action_order() {
+    saved_due_terms_with_tenants(100.);
+}
+
+#[test]
+fn saved_due_terms_decrease_keeps_tenants_and_accounts() {
+    saved_due_terms_with_tenants(5.);
+}
+
+#[test]
+fn saved_due_terms_unchanged_keeps_tenants_and_accounts() {
+    saved_due_terms_with_tenants(10.);
+}
+
+fn saved_due_terms_with_tenants(rent: f32) {
+    let bytes = image_bytes();
+    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let board = crate::board::Board::from_v14(&image).unwrap();
+    let mut restored = TestSession::new(&image, &board);
+    let mut live = TestSession::new(&image, &board);
+    let mut saved = Vec::new();
+    let mut section = |tag: u32, payload: &[u8]| {
+        saved.extend_from_slice(&tag.to_le_bytes());
+        saved.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        saved.extend_from_slice(payload);
+    };
+    for index in 0..2u16 {
+        let mut node = [0; 0x14a];
+        put(&mut node, 0, 2); // adult, class zero
+        node[0x148..0x14a].copy_from_slice(&index.to_le_bytes());
+        put(&mut node, 0xec, if index == 1 { 0 } else { u32::MAX });
+        section(0x10, &node);
+    }
+    section(0x1000, &vec![0x5a; 2000 * 0x90]);
+    // Increase then lower the same property's rent. A loader that delays or
+    // coalesces callbacks would leave both tenants in their original home.
+    for next_rent in [rent, 1.] {
+        let mut payload = [0; 24 + 64];
+        put(&mut payload, 8, u32::MAX);
+        put(&mut payload, 24 + 4, 0x18);
+        put(&mut payload, 24 + 8, 64);
+        put(&mut payload, 24 + 60, next_rent.to_bits());
+        section(0x4000, &payload);
+    }
+    saved.extend_from_slice(&u32::MAX.to_le_bytes());
+    saved.extend_from_slice(&[0; 4]);
+    let save = crate::save::SaveFile::parse(&saved).unwrap();
+    for session in [&mut restored, &mut live] {
+        let city = &mut session.world.city;
+        city.ledgers.residents = economy::ResidentAccounts::from_saved(&save.residents().unwrap());
+        city.welfare.amounts = [[100.; 5]; 3];
+        city.ledgers.players[0].housing_counter = 100;
+        session.population.housing_settings = crate::housing::Settings {
+            affordability_factor: 0.5,
+            weights: [[1.; 3]; 3],
+        };
+        session.population.market.dirty = false;
+        session.population.market.rent = 10.;
+        for index in 0..2 {
+            let building = &mut city.buildings[index];
+            put(building, 0x1c, index as u32);
+            put(building, 0x220, 1);
+            put(building, 0x44, if index == 0 { 0x591318 + 916 } else { 0 });
+            building[0x3f] = 1;
+            let business = &mut city.ledgers.businesses[index];
+            put(business, 0, 1);
+            put(business, 4, 42);
+            business[8..10].copy_from_slice(&(index as u16).to_le_bytes());
+            business[0xa] = 1;
+            business[0xe..0x10].copy_from_slice(&(if index == 0 { 2u16 } else { 1 }).to_le_bytes());
+            business[0x10..0x12]
+                .copy_from_slice(&(if index == 0 { 2u16 } else { 0 }).to_le_bytes());
+            put(business, 0x1dc, 10f32.to_bits());
+            put(business, 0x204, 10f32.to_bits());
+            put(business, 0x20c, if index == 0 { 1 } else { u32::MAX });
+        }
+        put(&mut city.categories[0], 0x15c, 0x591318);
+        put(&mut city.categories[0], 0x160, 0x591318 + 916);
+        city.available = vec![1];
+    }
+    let before_accounts: Vec<_> = restored
+        .world
+        .ledgers
+        .residents
+        .accounts
+        .iter()
+        .map(|a| *a.as_bytes())
+        .collect();
+    let before_rng = restored.world.creation.initialization_rng.objective;
+    if rent > 10. {
+        let live_commands::Command::Terms(pending) =
+            crate::session::restore::saved_command(save.scheduled().unwrap()[0].packet.unwrap())
+                .unwrap()
+        else {
+            panic!("saved terms did not decode")
+        };
+        let before = restored.world.ledgers.businesses.clone();
+        assert!(
+            crate::session::restore::apply_immediate_business_terms(
+                &mut restored.population,
+                &mut restored.world.city,
+                &board,
+                &pending,
+                false,
+            )
+            .unwrap_err()
+            .contains("resident pools before queue")
+        );
+        assert_eq!(restored.world.ledgers.businesses, before);
+        // No valid demand rows are installed: callbacks must honor the
+        // load-stage notification gate even if the prior session was ready.
+        restored.world.ai_demand.ready = 1;
+    }
+    for event in save.scheduled().unwrap() {
+        let live_commands::Command::Terms(pending) =
+            crate::session::restore::saved_command(event.packet.unwrap()).unwrap()
+        else {
+            panic!("saved terms did not decode")
+        };
+        crate::session::restore::apply_immediate_business_terms(
+            &mut restored.population,
+            &mut restored.world.city,
+            &board,
+            &pending,
+            rent > 10.,
+        )
+        .unwrap();
+        live.queue.restore_queued(
+            live_commands::Command::Terms(pending),
+            scheduler::ClockDomain::Total,
+            live.world.clock.timing[0],
+            0,
+            false,
+        );
+    }
+    assert_eq!(restored.world.ai_demand.ready, u8::from(rent > 10.));
+    assert_eq!(
+        &restored.world.ledgers.businesses[0][0x204..0x208],
+        &1f32.to_le_bytes()
+    );
+    // The normal consumer applies the identical two commands in one pass.
+    live.tick(&image, &board);
+    restored.tick(&image, &board);
+    assert_eq!(
+        restored.world.ledgers.businesses,
+        live.world.ledgers.businesses
+    );
+    assert_eq!(restored.world.available, live.world.available);
+    for (left, right) in restored
+        .world
+        .ledgers
+        .players
+        .iter()
+        .zip(&live.world.ledgers.players)
+    {
+        let mut left_bytes = [0; 0x1b8];
+        let mut right_bytes = [0; 0x1b8];
+        left.write_runtime(&mut left_bytes).unwrap();
+        right.write_runtime(&mut right_bytes).unwrap();
+        assert_eq!(left_bytes, right_bytes);
+    }
+    for (left, right) in restored
+        .world
+        .ledgers
+        .residents
+        .nodes
+        .iter()
+        .zip(&live.world.ledgers.residents.nodes)
+    {
+        assert_eq!(left.as_bytes(), right.as_bytes());
+    }
+    let city = &restored.world.city;
+    assert_eq!(
+        city.ledgers
+            .residents
+            .accounts
+            .iter()
+            .map(|a| *a.as_bytes())
+            .collect::<Vec<_>>(),
+        before_accounts
+    );
+    assert_eq!(city.ledgers.players[0].cash, 10000.);
+    if rent > 10. {
+        assert_eq!(city.ledgers.residents.nodes[1].housing_building(), 1);
+        assert_eq!(city.ledgers.residents.nodes[0].housing_building(), -1);
+        assert_eq!(city.ledgers.players[0].housing_counter, 0);
+        let mut expected_rng = before_rng;
+        for _ in 0..2 {
+            expected_rng = expected_rng.wrapping_mul(0x343fd).wrapping_add(0x269ec3);
+        }
+        assert_eq!(city.creation.initialization_rng.objective, expected_rng);
+    } else {
+        assert_eq!(city.ledgers.residents.nodes[0].housing_building(), 0);
+        assert_eq!(city.ledgers.residents.nodes[1].housing_building(), 0);
+        assert_eq!(city.ledgers.players[0].housing_counter, 100);
+        assert_eq!(city.creation.initialization_rng.objective, before_rng);
+    }
+    assert_eq!(
+        restored.world.creation.initialization_rng.objective,
+        live.world.creation.initialization_rng.objective
+    );
 }

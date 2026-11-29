@@ -194,7 +194,13 @@ fn prompt_swallowed_right_edges_block_whitelisted_collapsed_info_dispatch() {
                 save_root: scratch.join("saves"),
             })
             .unwrap();
-            let mut intro = Intro::new(&presenter, assets, None).unwrap();
+            let mut intro = Intro::new(
+                &presenter,
+                assets,
+                None,
+                crate::render_settings::UiFilter::Original,
+            )
+            .unwrap();
             intro.open_menu();
             install_snapshot(&mut intro, &presenter, &save, false);
             point_at_info(&mut intro);
@@ -365,7 +371,13 @@ fn modal_arrow_releases_retire_held_state_and_preserve_admitted_taps() {
                 save_root: scratch.join("saves"),
             })
             .unwrap();
-            let mut intro = Intro::new(&presenter, assets, None).unwrap();
+            let mut intro = Intro::new(
+                &presenter,
+                assets,
+                None,
+                crate::render_settings::UiFilter::Original,
+            )
+            .unwrap();
             intro.open_menu();
             install_snapshot(&mut intro, &presenter, &save, false);
             use winit::keyboard::NamedKey;
@@ -661,7 +673,13 @@ fn escape_and_options_button_open_options_over_a_prompt_and_continue_returns_to_
                 save_root: scratch.join("saves"),
             })
             .unwrap();
-            let mut intro = Intro::new(&presenter, assets, None).unwrap();
+            let mut intro = Intro::new(
+                &presenter,
+                assets,
+                None,
+                crate::render_settings::UiFilter::Original,
+            )
+            .unwrap();
             intro.open_menu();
             install_snapshot(&mut intro, &presenter, &save, false);
 

@@ -2,6 +2,9 @@
 //! supplies bytes; this module never opens the original profile or save path.
 use super::{CommandAssets, Inputs, Policy, Session};
 
+mod construction;
+use construction::QueuedCommand;
+
 /// 450a30 checks packet+0xc before its command-kind switch. Its unsigned JA
 /// readmits any future packet on the total-clock list. A value of -1 reaches
 /// 480900's immediate sentinel and recursively re-enters 450a30 instead.
@@ -46,6 +49,44 @@ fn immediate_open_after_required_records(save: &SaveFile<'_>, queue_offset: usiz
             .iter()
             .filter(|section| matches!(section.tag, 0x10 | 0x40))
             .all(|section| section.offset < queue_offset)
+}
+
+/// Queue-stage command18 owner. Row-only updates retain their broader native
+/// record-order support; callbacks require the restored resident/account pools.
+pub(crate) fn apply_immediate_business_terms(
+    population: &mut crate::level_runtime::Population,
+    city: &mut crate::level_startup::City,
+    board: &crate::board::Board,
+    pending: &crate::economy::PendingBusinessTerms,
+    restored_topology_ready: bool,
+) -> Result<(), String> {
+    let row = city
+        .ledgers
+        .businesses
+        .get(pending.business_index as usize)
+        .ok_or("saved immediate terms business leaves pool")?;
+    let old_rent = f32::from_le_bytes(row[0x1dc..0x1e0].try_into().unwrap());
+    let callbacks = i32::from_le_bytes(row[0x20c..0x210].try_into().unwrap()) != -1
+        && old_rent
+            .partial_cmp(&pending.terms.rent)
+            .is_none_or(|order| order.is_lt());
+    if !callbacks {
+        return restore::apply_business_terms_without_tenant_callback(
+            &mut city.ledgers.businesses,
+            pending.business_index,
+            &pending.terms,
+        );
+    }
+    if !restored_topology_ready {
+        return Err("saved immediate terms callbacks require resident pools before queue".into());
+    }
+    // 801dec remains clear during 4bc290. The later 4b9f00 rebuild owns
+    // demand initialization; resident moves and owner counters still apply.
+    let ready = city.ai_demand.ready;
+    city.ai_demand.ready = 0;
+    let result = population.apply_business_terms(city, board, pending);
+    city.ai_demand.ready = ready;
+    result
 }
 
 /// Command19 changes category fields and schedules a normal-clock expiry.
@@ -1032,7 +1073,7 @@ impl<'data> Session<'data> {
             .max()
             .unwrap_or(0);
         let mut restored_commands = Vec::with_capacity(scheduled.len());
-        let mut immediate_terms = Vec::new();
+        let mut immediate_terms_topology = std::collections::VecDeque::new();
         let mut immediate_open = None;
         let mut immediate_sale = None;
         for (queue_index, (event, section)) in scheduled
@@ -1040,6 +1081,11 @@ impl<'data> Session<'data> {
             .zip(save.sections.iter().filter(|section| section.tag == 0x4000))
             .enumerate()
         {
+            if let Some(command) = construction::decode(save, event, section.offset, &saved_clock)?
+            {
+                restored_commands.push(command);
+                continue;
+            }
             let word = |at: usize| u32::from_le_bytes(event.header[at..at + 4].try_into().unwrap());
             let kind = word(0);
             let domain = match word(4) {
@@ -1192,21 +1238,15 @@ impl<'data> Session<'data> {
                     continue;
                 }
                 // 450a30 enters 463f70 at the load stream's 0x4000 tag.
-                // Its branch without tenant callbacks changes only the
-                // restored business row; preserve packet order until the
-                // later queue stage after resident/account records load.
+                // Preserve source queue order until the resident/account
+                // records and runtime building links have been restored.
                 if event
                     .packet
                     .is_some_and(|packet| packet[4..8] == 0x18u32.to_le_bytes())
                     && admission_due <= saved_clock.timing[0]
                 {
-                    // A nonzero overdue inner deadline visits 450a9e's
-                    // diagnostic, then continues through 451522/463f70.
-                    // Its no-tenant-callback stores match the due-now path.
-                    // The retained loader reconstructs trailing singleton
-                    // tables first. Their original writer order leaves the
-                    // business row untouched, so this row-only branch has
-                    // the same effect at the canonical queue position.
+                    // Overdue inner deadlines also reach 463f70 after the
+                    // diagnostic. Independent writer tails commute with it.
                     if !immediate_terms_after_business_pool(save, section.offset) {
                         return Err(
                             "saved immediate terms require original business-before-queue order"
@@ -1218,7 +1258,16 @@ impl<'data> Session<'data> {
                     else {
                         unreachable!()
                     };
-                    immediate_terms.push(terms);
+                    immediate_terms_topology
+                        .push_back(immediate_open_after_required_records(save, section.offset));
+                    restored_commands.push(QueuedCommand {
+                        command: crate::live_commands::Command::Terms(terms),
+                        domain,
+                        queue_due: due,
+                        admission_due,
+                        direct: false,
+                        immediate: true,
+                    });
                     continue;
                 }
                 let wait = event
@@ -1273,14 +1322,14 @@ impl<'data> Session<'data> {
             } else {
                 (domain, due)
             };
-            restored_commands.push((
+            restored_commands.push(QueuedCommand {
                 command,
-                queue_domain,
+                domain: queue_domain,
                 queue_due,
                 admission_due,
-                kind == 1,
-                immediate && !readmitted_packet,
-            ));
+                direct: kind == 1,
+                immediate: immediate && !readmitted_packet,
+            });
         }
         let saved_auction = save.auction()?;
         let saved_players = save.players()?;
@@ -1457,6 +1506,10 @@ impl<'data> Session<'data> {
                 .appearance_candidates
                 .insert(saved.slot, identity);
         }
+        // The original queue precedes the saved catalog/commodity tail. Keep
+        // the scripted values for construction/demolition consumers there.
+        let pre_queue_catalog = self.world.catalog.info.clone();
+        let pre_queue_commodities = self.world.commodities.rows;
         self.world.catalog.info =
             crate::business_pool::BusinessCatalog::from_rows(save.business_catalog()?);
         self.world.commodities.rows = save.commodity_rows()?;
@@ -1534,13 +1587,6 @@ impl<'data> Session<'data> {
         // The stream's 0x4000 records follow the restored business,
         // building, resident and account records. 463f70 sees those rows
         // synchronously, before 4b9f00/4bbd20 rebuild derived state.
-        for pending in &immediate_terms {
-            restore::apply_business_terms_without_tenant_callback(
-                &mut self.world.ledgers.businesses,
-                pending.business_index,
-                &pending.terms,
-            )?;
-        }
         if let Some((command, canonical_queue_position)) = immediate_open {
             self.restore_immediate_open(
                 command,
@@ -1559,9 +1605,75 @@ impl<'data> Session<'data> {
                     .ok_or("saved immediate sale lost presentation owner")?,
             )?;
         }
-        for (command, domain, queue_due, admission_due, direct, immediate) in restored_commands {
+        for record in restored_commands {
+            if matches!(
+                record.command,
+                crate::live_commands::Command::Build(_)
+                    | crate::live_commands::Command::Demolish(_)
+            ) {
+                if !record.immediate {
+                    record.restore(&mut self.live_commands, |_| {
+                        Err("future construction unexpectedly entered load dispatch".into())
+                    })?;
+                    continue;
+                }
+                let mut geometry = BuildingGeometry::new(
+                    assets.board,
+                    assets.file,
+                    std::mem::take(&mut self.models),
+                );
+                for index in 0..geometry.registrar().models.len() {
+                    let definition = geometry.registrar().models[index].definition;
+                    geometry.retain_model(
+                        crate::building_geometry::RegisteredModel::from_definition(
+                            index as u32 + 1,
+                            &definition,
+                        )?,
+                    )?;
+                }
+                let saved_catalog =
+                    std::mem::replace(&mut self.world.catalog.info, pre_queue_catalog.clone());
+                let saved_commodities =
+                    std::mem::replace(&mut self.world.commodities.rows, pre_queue_commodities);
+                let result = record.restore(&mut self.live_commands, |command| {
+                    construction::apply(
+                        command,
+                        &mut self.world.city,
+                        &mut self.roster,
+                        &self.world.clock,
+                        assets.image,
+                        &mut geometry,
+                        presentation.as_deref_mut(),
+                    )
+                });
+                self.world.catalog.info = saved_catalog;
+                self.world.commodities.rows = saved_commodities;
+                self.models = std::mem::take(geometry.registrar_mut());
+                result?;
+                continue;
+            }
+            let QueuedCommand {
+                command,
+                domain,
+                queue_due,
+                admission_due,
+                direct,
+                immediate,
+            } = record;
             if immediate {
                 match command {
+                    crate::live_commands::Command::Terms(pending) => {
+                        apply_immediate_business_terms(
+                            &mut self.population,
+                            &mut self.world.city,
+                            assets.board,
+                            &pending,
+                            immediate_terms_topology
+                                .pop_front()
+                                .ok_or("saved immediate terms lost queue position")?,
+                        )?;
+                        self.roster.publish_accounts(&self.world.city)?;
+                    }
                     crate::live_commands::Command::CategoryReady { category } => {
                         crate::category_ownership::end_wait(
                             self.world
@@ -1735,41 +1847,7 @@ impl<'data> Session<'data> {
         // The constructor has made the AI allocation and profile link; the
         // later reset consumes the saved player prefix and live city ownership.
         if self.roster.status.has_ai {
-            for player in &mut self.roster.manager.players {
-                if u32::from_le_bytes(player.bytes[0x154..0x158].try_into().unwrap()) != 1 {
-                    continue;
-                }
-                player.reset_ai(
-                    assets.image,
-                    &mut self.world.ai_demand.ready,
-                    &mut |reference| {
-                        self.roster.ai_ownership.lists.remove(&reference);
-                        Ok(())
-                    },
-                )?;
-                crate::ai_ownership::maintain_player(
-                    &mut self.roster.ai_ownership,
-                    player,
-                    &self.world.categories,
-                    &self.world.buildings,
-                    &self.world.ledgers.businesses,
-                    assets.image,
-                    &self.world.catalog.info,
-                    |size| {
-                        let reference = self.allocation_next;
-                        self.allocation_next = self
-                            .allocation_next
-                            .checked_add(
-                                (size as u32)
-                                    .checked_add(0xfff)
-                                    .ok_or("AI list allocation overflow")?
-                                    & !0xfff,
-                            )
-                            .ok_or("AI list arena overflow")?;
-                        Ok(reference)
-                    },
-                )?;
-            }
+            self.reactivate_computer_players(assets.image, true)?;
             let default_ai = std::fs::read(self.script_directory.join("DEFAULT/ai.lua"))
                 .map_err(|error| format!("DEFAULT/ai.lua: {error}"))?;
             let selected = self

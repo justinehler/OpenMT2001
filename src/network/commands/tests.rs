@@ -38,6 +38,162 @@ fn transfer() -> Transfer {
 }
 
 #[test]
+fn deadline_gate_matches_normal_grants_and_protects_an_inherited_ceiling() {
+    let (owner, binding, _) = owner();
+    let mut adapter = Adapter::new(binding, true, 0, vec![Some(0), Some(4)]).unwrap();
+    for grant in (0..=100).step_by(25) {
+        // The initial ceiling is the implicit tick-0 grant; later grants go
+        // through the same sequence check as the live authority.
+        if grant != 0 {
+            let Message::CommandDeadline { after, tick } = adapter.advance_deadline(grant).unwrap()
+            else {
+                panic!()
+            };
+            adapter.admit_deadline(after, tick).unwrap();
+        }
+        for tick in grant..grant + 25 {
+            assert_eq!(adapter.commit_deferred(tick), tick == grant);
+        }
+    }
+    // A promoted client can be farther behind the inherited ceiling. Both
+    // strictly below and exactly on tick+25 == deadline must defer.
+    for (tick, deferred) in [(90, true), (100, true), (101, false)] {
+        let mut promoted = Adapter::new(binding, false, 4, vec![Some(0), Some(4)]).unwrap();
+        promoted.admit_deadline(0, 125).unwrap();
+        promoted.promote();
+        let request = promoted
+            .next_transfer(Transfer {
+                owner: 2,
+                ..transfer()
+            })
+            .unwrap();
+        let result = promoted.request(&owner, request, tick, Targets::default());
+        if deferred {
+            assert_eq!(result, Err(Error::Phase));
+            assert_eq!(promoted.next_commit, 0);
+        } else {
+            let Message::CommandCommit(commit) = result.unwrap() else {
+                panic!()
+            };
+            assert_eq!((commit.order, commit.due), (0, 126));
+        }
+    }
+    // Widen the arithmetic so the gate itself does not wrap near exhaustion.
+    assert!(!adapter.commit_deferred(u32::MAX));
+}
+
+#[cfg(feature = "lua4")]
+#[test]
+fn promoted_client_continues_commit_order_and_grants_at_its_inherited_ceiling() {
+    let (owner, binding, connection) = owner();
+    let owners = vec![Some(0), None, Some(4)];
+    let mut former = Adapter::new(binding, true, 0, owners.clone()).unwrap();
+    let mut promoted = Adapter::new(binding, false, 4, owners.clone()).unwrap();
+    let mut queue = crate::live_commands::Queue::default();
+    let mut categories = [[0; 380]; 52];
+    for serial in 0..2 {
+        let Message::CommandCommit(commit) = former
+            .request(
+                &owner,
+                Request::transfer(
+                    serial,
+                    Transfer {
+                        owner: 1,
+                        ..transfer()
+                    },
+                ),
+                99,
+                Targets::default(),
+            )
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(commit.order, serial);
+        promoted
+            .enqueue(&commit, &mut queue, &mut categories, 99)
+            .unwrap();
+    }
+    promoted.admit_deadline(2, 125).unwrap();
+    // Serial allocation also survives promotion: this request was already
+    // submitted as a client, before it takes over minting commits.
+    let first = promoted.next_transfer(transfer()).unwrap();
+    assert_eq!(
+        promoted.request(&owner, first.clone(), 100, Targets::default()),
+        Ok(Message::CommandRequest(first.clone()))
+    );
+    promoted.promote();
+    assert!(promoted.is_host());
+    assert_eq!(promoted.authority, 4);
+    assert_eq!(promoted.owners, owners);
+    assert_eq!(promoted.deadline(), 125);
+    assert_eq!(promoted.lose(binding, connection), Err(Error::Peer));
+    let mut controls = crate::player_tick::Controls {
+        network_enabled: false,
+        network_override: false,
+        current_player: 0,
+    };
+    promoted.configure_players(&mut controls);
+    assert!(controls.network_override);
+    let Message::CommandCommit(commit) = promoted
+        .request(&owner, first, 101, Targets::default())
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!((commit.order, commit.due), (2, 126));
+    promoted
+        .enqueue(&commit, &mut queue, &mut categories, 101)
+        .unwrap();
+    // Completion replay checks use the new authority's request history.
+    assert_eq!(
+        promoted.authorize_local(&Request::player_status(0, 2, DEPARTED), true),
+        Err(Error::Sequence)
+    );
+    let ai = promoted
+        .next_transfer(Transfer {
+            owner: 2,
+            ..transfer()
+        })
+        .unwrap();
+    assert_eq!(ai.serial, 1);
+    assert_eq!(promoted.authorize(0, &ai), Err(Error::Peer));
+    let Message::CommandCommit(commit) = promoted
+        .request(&owner, ai, 102, Targets::default())
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!((commit.order, commit.due), (3, 127));
+    promoted
+        .enqueue(&commit, &mut queue, &mut categories, 102)
+        .unwrap();
+    assert_eq!(promoted.advance_deadline(124), Err(Error::Phase));
+    assert_eq!(
+        promoted.advance_deadline(125),
+        Ok(Message::CommandDeadline {
+            after: 4,
+            tick: 150
+        })
+    );
+    promoted.admit_deadline(4, 150).unwrap();
+    assert!(promoted.commit_deferred(125));
+    let mut descriptor = [0; 52];
+    descriptor[4..8].copy_from_slice(&0x20u32.to_le_bytes());
+    descriptor[16] = 1;
+    let control = Request::auction(2, 0, descriptor, 0);
+    assert_eq!(promoted.authorize(4, &control), Ok(()));
+    assert_eq!(promoted.authorize(0, &control), Err(Error::Peer));
+    descriptor[4..8].copy_from_slice(&0x1fu32.to_le_bytes());
+    descriptor[16] = 0;
+    descriptor[20..24].copy_from_slice(&1u32.to_le_bytes());
+    descriptor[24..28].copy_from_slice(&1u32.to_le_bytes());
+    let ai_bid = Request::auction(2, 2, descriptor, 0);
+    assert_eq!(promoted.authorize(4, &ai_bid), Ok(()));
+    assert_eq!(promoted.authorize(0, &ai_bid), Err(Error::Peer));
+}
+
+#[test]
 fn deadline_grant_sequence_starts_at_25_and_waits_for_each_ceiling() {
     let (_, binding, _) = owner();
     let mut host = Adapter::new(binding, true, 0, vec![Some(0), Some(4)]).unwrap();

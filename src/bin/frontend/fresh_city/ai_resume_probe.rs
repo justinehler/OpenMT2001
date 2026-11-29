@@ -29,6 +29,7 @@ impl ProbeAuction {
                 self.bid_gate.set(false);
                 Ok(0) // Previous interface mode: city view.
             }
+            Event::AuctionActivation(activation::Call::CameraWord(_)) => Ok(0),
             Event::AuctionActivation(activation::Call::Camera) => {
                 if self.scene.is_none() || self.camera_active {
                     return Err("Auction camera requires an inactive prepared scene".into());

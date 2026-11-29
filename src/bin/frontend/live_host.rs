@@ -1,9 +1,12 @@
 //! Host controls for the retained session. A failed simulation boundary latches
 //! a stop: resuming must never replay a partially completed original tick.
+#[path = "live_host/auction_camera.rs"]
+mod auction_camera;
 #[path = "live_host/camera_bridge.rs"]
 pub mod camera_bridge;
 #[path = "live_host/camera_session_service.rs"]
 pub mod camera_session_service;
+use auction_camera::AuctionCamera;
 #[path = "live_host/process_runtime.rs"]
 pub mod process_runtime;
 use openmt2001::auction_panel::Auction;
@@ -485,6 +488,13 @@ impl Host {
         let auction = &mut self.auction;
         let cash = current_cash(session)?;
         let time_runtime = &self.time_runtime;
+        let camera_bridge = &mut self.camera_bridge;
+        let mut auction_camera = AuctionCamera::new(
+            self.ui_camera_source
+                .as_ref()
+                .map(|source| (source, session.world.topology.epoch())),
+            session.saved_cameras,
+        );
         openmt2001::ai_messages::offers::auction::activation::activate(
             &mut session.world.city.auction.controller,
             &mut session.world.city.auction.presentation,
@@ -498,6 +508,7 @@ impl Host {
                         gameplay_sound,
                         gameplay_requests::Operation::AuctionAmbientCreate,
                     ),
+                    Call::CameraWord(index) => auction_camera.word(index, camera_bridge),
                     Call::Camera => {
                         auction_requests::request(renderer, auction_requests::Operation::Activate)
                     }
@@ -2216,6 +2227,12 @@ impl Host {
         let ui_camera_source = &self.ui_camera_source;
         let fixed_save_cameras = self.fixed_save_cameras;
         let ui_camera_epoch = session.world.topology.epoch();
+        let mut auction_camera = AuctionCamera::new(
+            ui_camera_source
+                .as_ref()
+                .map(|source| (source, ui_camera_epoch)),
+            session.saved_cameras,
+        );
         let interface_ticks = self.interface_ticks;
         let mut autosave_retired = false;
         let mut autosave_fatal = None;
@@ -2483,6 +2500,9 @@ impl Host {
                     *auction = Some(Auction::default());
                     Ok(previous)
                 }
+                Event::Command(openmt2001::live_commands::Event::AuctionActivation(
+                    openmt2001::ai_messages::offers::auction::activation::Call::CameraWord(index),
+                )) => auction_camera.word(index, camera_bridge),
                 Event::Command(openmt2001::live_commands::Event::AuctionActivation(
                     openmt2001::ai_messages::offers::auction::activation::Call::Camera,
                 )) => auction_requests::request(

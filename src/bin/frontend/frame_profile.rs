@@ -1,0 +1,254 @@
+//! `OPENMT2001_PROFILE_PACE` adds FRAMEDIST and PHASES after FRAME/PRESENT/MENU.
+//! Draw samples span Intro::draw; n counts successful presents. Intervals are
+//! measured immediately after successive queue.present calls (not scanout).
+//! Host samples span each worker Host::frame, including due logic ticks; this
+//! runs concurrently with drawing and is not part of the draw-time sum.
+//! Scene is draw CPU preparation (city/menu/UI geometry, hourly lighting and
+//! materials, buffer uploads and worker-reply handling), excluding the measured
+//! encode/submit/acquire/present spans. Encode spans Renderer::submit and the
+//! surface blit through encoder.finish; submit spans only queue.submit. Acquire
+//! spans get_current_texture, including failed attempts. Present spans
+//! pre_present_notify + queue.present. Missing phases print '-'. GPU completion
+//! remains in the existing PRESENT line; these phases measure CPU wall time.
+use std::{
+    sync::{Arc, Mutex, OnceLock},
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Copy)]
+pub enum Phase {
+    Host,
+    Scene,
+    Encode,
+    Submit,
+    Acquire,
+    Present,
+}
+const PHASES: usize = 6;
+
+#[derive(Default)]
+struct Window {
+    draws: Vec<Duration>,
+    intervals: Vec<Duration>,
+    phases: [Vec<Duration>; PHASES],
+    presents: usize,
+}
+struct Frame {
+    started: Instant,
+    phases: [Option<Duration>; PHASES],
+    presented: bool,
+    interval: Option<Duration>,
+}
+#[derive(Default)]
+struct State {
+    windows: [Window; 2],
+    frame: Option<Frame>,
+    last_present: Option<Instant>,
+}
+#[derive(Clone, Default)]
+pub struct Profile(Arc<Mutex<State>>);
+
+impl Profile {
+    pub fn from_env() -> Option<Self> {
+        static PROFILE: OnceLock<Option<Profile>> = OnceLock::new();
+        PROFILE
+            .get_or_init(|| std::env::var_os("OPENMT2001_PROFILE_PACE").map(|_| Self::default()))
+            .clone()
+    }
+
+    pub fn begin_frame(&self) {
+        self.0.lock().unwrap().frame = Some(Frame {
+            started: Instant::now(),
+            phases: [None; PHASES],
+            presented: false,
+            interval: None,
+        });
+    }
+
+    pub fn end_frame(&self, city: bool) {
+        let mut state = self.0.lock().unwrap();
+        let Some(mut frame) = state.frame.take() else {
+            return;
+        };
+        let elapsed = frame.started.elapsed();
+        let other: Duration = frame.phases.iter().flatten().copied().sum();
+        frame.phases[Phase::Scene as usize] = Some(elapsed.saturating_sub(other));
+        // Loading or retiring an inspection can change the path during draw.
+        let window = &mut state.windows[usize::from(city)];
+        window.draws.push(elapsed);
+        window.presents += usize::from(frame.presented);
+        if let Some(interval) = frame.interval {
+            window.intervals.push(interval);
+        }
+        for (samples, elapsed) in window.phases.iter_mut().zip(frame.phases) {
+            if let Some(elapsed) = elapsed {
+                samples.push(elapsed);
+            }
+        }
+    }
+
+    pub fn record(&self, phase: Phase, elapsed: Duration) {
+        if let Some(frame) = &mut self.0.lock().unwrap().frame {
+            *frame.phases[phase as usize].get_or_insert(Duration::ZERO) += elapsed;
+        }
+    }
+
+    pub fn presented(&self, now: Instant) {
+        let mut state = self.0.lock().unwrap();
+        let last = state.last_present.replace(now);
+        if let Some(frame) = &mut state.frame {
+            frame.presented = true;
+            frame.interval = last.map(|last| now - last);
+        }
+    }
+
+    pub fn host(&self) -> HostSample<'_> {
+        HostSample(self, Instant::now())
+    }
+
+    pub fn renderer_hook(&self) -> openmt2001::render::SubmissionProfile {
+        let profile = self.clone();
+        Arc::new(move |encode, submit| {
+            profile.record(Phase::Encode, encode);
+            profile.record(Phase::Submit, submit);
+        })
+    }
+
+    pub fn report(&self) {
+        let mut state = self.0.lock().unwrap();
+        for (index, window) in state.windows.iter_mut().enumerate() {
+            if window.draws.is_empty() && window.phases.iter().all(Vec::is_empty) {
+                continue;
+            }
+            let label = if index == 1 { "city" } else { "intro/menu" };
+            let draw = Distribution::new(&mut window.draws);
+            let interval = Distribution::new(&mut window.intervals);
+            eprintln!(
+                "FRAMEDIST {label} n={} draw_p50={:.2}ms draw_p95={:.2}ms draw_p99={:.2}ms interval_p50={:.2}ms interval_p95={:.2}ms interval_p99={:.2}ms interval_max={:.2}ms",
+                window.presents,
+                draw.p50,
+                draw.p95,
+                draw.p99,
+                interval.p50,
+                interval.p95,
+                interval.p99,
+                interval.max,
+            );
+            let phases: Vec<_> = window
+                .phases
+                .iter_mut()
+                .map(|samples| {
+                    if samples.is_empty() {
+                        "-".to_owned()
+                    } else {
+                        let d = Distribution::new(samples);
+                        format!("{:.2}/{:.2}/{:.2}ms", d.mean, d.p95, d.p99)
+                    }
+                })
+                .collect();
+            eprintln!(
+                "PHASES {label} host={} scene={} encode={} submit={} acquire={} present={}",
+                phases[0], phases[1], phases[2], phases[3], phases[4], phases[5],
+            );
+            window.draws.clear();
+            window.intervals.clear();
+            window.phases.iter_mut().for_each(Vec::clear);
+            window.presents = 0;
+        }
+    }
+}
+
+pub struct HostSample<'a>(&'a Profile, Instant);
+impl Drop for HostSample<'_> {
+    fn drop(&mut self) {
+        let elapsed = self.1.elapsed();
+        self.0.0.lock().unwrap().windows[1].phases[Phase::Host as usize].push(elapsed);
+    }
+}
+
+/// Nearest rank of a sorted sample: ceil(n * percentile / 100), indexed from 1.
+fn percentile(sorted: &[Duration], percentile: usize) -> Duration {
+    assert!((1..=100).contains(&percentile));
+    if sorted.is_empty() {
+        Duration::ZERO
+    } else {
+        sorted[(sorted.len() * percentile).div_ceil(100) - 1]
+    }
+}
+struct Distribution {
+    mean: f64,
+    p50: f64,
+    p95: f64,
+    p99: f64,
+    max: f64,
+}
+impl Distribution {
+    fn new(samples: &mut [Duration]) -> Self {
+        samples.sort_unstable();
+        let ms = |duration: Duration| duration.as_secs_f64() * 1000.;
+        Self {
+            mean: ms(samples.iter().copied().sum()) / samples.len().max(1) as f64,
+            p50: ms(percentile(samples, 50)),
+            p95: ms(percentile(samples, 95)),
+            p99: ms(percentile(samples, 99)),
+            max: ms(samples.last().copied().unwrap_or_default()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nearest_rank_percentiles_cover_empty_single_even_and_tails() {
+        assert_eq!(percentile(&[], 99), Duration::ZERO);
+        let single = [Duration::from_nanos(7)];
+        for p in [1, 50, 95, 99, 100] {
+            assert_eq!(percentile(&single, p), single[0]);
+        }
+        let samples: Vec<_> = (1..=100).map(Duration::from_millis).collect();
+        for p in [1, 50, 95, 99, 100] {
+            assert_eq!(percentile(&samples, p), Duration::from_millis(p as u64));
+        }
+        assert_eq!(percentile(&samples[..4], 50), samples[1]);
+        assert_eq!(percentile(&samples[..3], 50), samples[1]);
+        assert_eq!(percentile(&samples[..3], 95), samples[2]);
+    }
+
+    #[test]
+    fn phases_sum_per_draw_and_absent_phases_stay_empty() {
+        let profile = Profile::default();
+        profile.begin_frame();
+        profile.record(Phase::Encode, Duration::from_nanos(2));
+        profile.record(Phase::Encode, Duration::from_nanos(3));
+        let now = Instant::now();
+        profile.presented(now);
+        profile.end_frame(false);
+        {
+            let state = profile.0.lock().unwrap();
+            let menu = &state.windows[0];
+            assert_eq!(
+                menu.phases[Phase::Encode as usize],
+                [Duration::from_nanos(5)]
+            );
+            assert!(menu.phases[Phase::Host as usize].is_empty());
+            assert!(menu.phases[Phase::Submit as usize].is_empty());
+            assert!(menu.intervals.is_empty());
+        }
+        profile.report();
+        profile.begin_frame();
+        profile.presented(now + Duration::from_millis(17));
+        profile.end_frame(true);
+        drop(profile.host());
+        let state = profile.0.lock().unwrap();
+        let menu = &state.windows[0];
+        assert!(menu.draws.is_empty());
+        let city = &state.windows[1];
+        assert_eq!(city.presents, 1);
+        assert_eq!(city.intervals, [Duration::from_millis(17)]);
+        assert_eq!(city.phases[Phase::Host as usize].len(), 1);
+        assert!(city.phases[Phase::Encode as usize].is_empty());
+        assert!(city.phases[Phase::Submit as usize].is_empty());
+    }
+}

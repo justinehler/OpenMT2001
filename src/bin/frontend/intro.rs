@@ -1853,6 +1853,7 @@ impl Intro {
         presenter: &Presenter,
         assets: Assets,
         texture_override_directory: Option<std::path::PathBuf>,
+        ui_filter: crate::render_settings::UiFilter,
     ) -> Result<Self, String> {
         let sidewalk_camera = assets.flyby.sample(0.)?;
         let mut renderer = Renderer::from_device(
@@ -1864,6 +1865,10 @@ impl Intro {
         renderer.set_texture_overrides(
             texture_override_directory.map(openmt2001::texture_override::OverrideIndex::new),
         );
+        if let Some(profile) = &presenter.frame_profile {
+            renderer.submission_profile = Some(profile.renderer_hook());
+        }
+        renderer.set_ui_mmpx(ui_filter == crate::render_settings::UiFilter::Mmpx2x);
         let draws: Vec<_> = assets.scene.draws.iter().map(|d| d.borrowed()).collect();
         let prepared = renderer.prepare(&draws, assets.scene.camera, assets.scene.fog)?;
         // Original normal city render 4b3870 calls 4b3130; the executable's

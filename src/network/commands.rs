@@ -594,13 +594,13 @@ pub struct Adapter {
     binding: SessionBinding,
     host: bool,
     local_peer: u8,
+    authority: u8,
     owners: Vec<Option<u8>>,
     next_request: u64,
     requests: [Option<u64>; SLOTS],
     next_commit: u64,
     next_enqueued: u64,
     deadline: u32,
-    closed_tick: Option<u32>,
     pending_local: std::collections::VecDeque<(Request, bool)>,
     received_messages: std::collections::VecDeque<crate::player_messages::Packet>,
     /// Peers whose connection ended; each is removed once.
@@ -618,11 +618,12 @@ impl Adapter {
         local_peer: u8,
         owners: Vec<Option<u8>>,
     ) -> Result<Self> {
+        let authority = 0;
         if owners.is_empty()
             || owners.len() > SLOTS
-            || owners.first() != Some(&Some(0))
+            || owners.first() != Some(&Some(authority))
             || local_peer as usize >= SLOTS
-            || host != (local_peer == 0)
+            || host != (local_peer == authority)
         {
             return Err(Error::Row);
         }
@@ -641,13 +642,13 @@ impl Adapter {
             binding,
             host,
             local_peer,
+            authority,
             owners,
             next_request: 0,
             requests: [None; SLOTS],
             next_commit: 0,
             next_enqueued: 0,
             deadline: 25,
-            closed_tick: Some(0),
             pending_local: Default::default(),
             received_messages: Default::default(),
             departed: [false; SLOTS],
@@ -660,6 +661,18 @@ impl Adapter {
     }
     pub fn is_host(&self) -> bool {
         self.host
+    }
+    /// Become the authority without changing peer numbers, commit order or the
+    /// already-granted ceiling. Connection migration is handled separately.
+    pub fn promote(&mut self) {
+        self.authority = self.local_peer;
+        self.host = true;
+    }
+    /// After a normal grant at g, deadline = g + 25. For ticks at or after g,
+    /// tick + 25 <= deadline is true exactly at g, like the old same-tick gate.
+    /// It also protects a promoted client's inherited, farther-ahead ceiling.
+    fn commit_deferred(&self, tick: u32) -> bool {
+        u64::from(tick) + 25 <= u64::from(self.deadline)
     }
     /// The authority has seen the connection of this player's peer end.
     pub fn connection_ended(&self, player: usize) -> bool {
@@ -692,7 +705,7 @@ impl Adapter {
         // AI rows have no connection. Only the authority may act for them;
         // remote peers can act only for their admitted compact human row.
         if !matches!(self.owners.get(player), Some(Some(p)) if *p == peer)
-            && !(peer == 0 && self.owners.get(player) == Some(&None))
+            && !(peer == self.authority && self.owners.get(player) == Some(&None))
         {
             return Err(Error::Peer);
         }
@@ -714,7 +727,7 @@ impl Adapter {
         owner.validate_binding(self.binding)?;
         self.authorize(self.local_peer, &request)?;
         targets.check(&request)?;
-        if self.host && self.closed_tick == Some(tick) {
+        if self.host && self.commit_deferred(tick) {
             return Err(Error::Phase);
         }
         if self.host {
@@ -889,7 +902,7 @@ impl Adapter {
             return Err(Error::World);
         }
         let peer = connection.slot();
-        if !self.host || peer == 0 {
+        if !self.host || peer == self.authority {
             return Err(Error::Peer);
         }
         let seen = self
@@ -917,7 +930,7 @@ impl Adapter {
         categories: &mut [[u8; 0x17c]; 52],
         tick: u32,
     ) -> std::result::Result<(), String> {
-        if !self.host || self.departures.is_empty() || self.closed_tick == Some(tick) {
+        if !self.host || self.departures.is_empty() || self.commit_deferred(tick) {
             return Ok(());
         }
         worker.validate_binding(self.binding)?;
@@ -1152,7 +1165,7 @@ impl Adapter {
         if !request.owner_admitted(&self.owners) {
             return Err(Error::Row);
         }
-        if self.requests[0].is_some_and(|last| request.serial <= last) {
+        if self.requests[usize::from(self.authority)].is_some_and(|last| request.serial <= last) {
             return Err(Error::Sequence);
         }
         Ok(())
@@ -1174,7 +1187,7 @@ impl Adapter {
             .map_err(|e| e.to_string())?;
         targets.check(&request).map_err(|e| e.to_string())?;
         if self.host
-            && ((self.closed_tick == Some(tick)
+            && ((self.commit_deferred(tick)
                 && request.command_due(tick).map_err(|e| e.to_string())? != 0)
                 || !self.pending_local.is_empty())
         {
@@ -1217,9 +1230,9 @@ impl Adapter {
         }
         worker.validate_binding(self.binding)?;
         // The previous kind8 already authorized clients through tick+25.
-        // Requests arriving in another frame at that same Total must wait for
-        // the next authority tick, whose original +25 due is strictly later.
-        if self.host && self.closed_tick == Some(tick) {
+        // Requests wait until their original +25 due is strictly beyond that
+        // ceiling, including a promoted client's inherited grant.
+        if self.host && self.commit_deferred(tick) {
             return Ok(());
         }
         while let Some((request, completion)) = self.pending_local.pop_front() {
@@ -1366,7 +1379,6 @@ impl Adapter {
             )?;
             self.admit_deadline(after, deadline)
                 .map_err(|e| e.to_string())?;
-            self.closed_tick = Some(tick);
         }
         Ok(())
     }

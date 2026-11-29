@@ -111,6 +111,7 @@ impl SceneInputs {
         exit_failures: camera_producer::ExitFailures,
         custody: Option<crate::process_dispatch::DispatchCustody>,
     ) -> Option<crate::process_dispatch::DispatchCustody> {
+        let frame_profile = crate::frame_profile::Profile::from_env();
         let joined = custody.is_some();
         let fresh_completion = matches!(
             &start,
@@ -548,7 +549,11 @@ impl SceneInputs {
                         if last_tick.elapsed() >= period {
                             let elapsed = timing.elapsed_now();
                             last_tick = Instant::now();
-                            host.frame(&mut session, &assets, elapsed);
+                            {
+                                let _host_profile =
+                                    frame_profile.as_ref().map(|profile| profile.host());
+                                host.frame(&mut session, &assets, elapsed);
+                            }
                             if std::mem::take(&mut host.synchronize_time) {
                                 timing.synchronize_now();
                             }
@@ -761,7 +766,11 @@ impl SceneInputs {
                                 // first, then draw road poses at the logic timer's
                                 // progress, so cars glide between 25 Hz ticks.
                                 let elapsed = timing.elapsed_now();
-                                host.frame(&mut session, &assets, elapsed);
+                                {
+                                    let _host_profile =
+                                        frame_profile.as_ref().map(|profile| profile.host());
+                                    host.frame(&mut session, &assets, elapsed);
+                                }
                                 if std::mem::take(&mut host.synchronize_time) {
                                     timing.synchronize_now();
                                 }
@@ -814,7 +823,11 @@ impl SceneInputs {
                             }
                             FreshRequest::Run(running) => {
                                 let elapsed = timing.elapsed_now();
-                                host.frame(&mut session, &assets, elapsed);
+                                {
+                                    let _host_profile =
+                                        frame_profile.as_ref().map(|profile| profile.host());
+                                    host.frame(&mut session, &assets, elapsed);
+                                }
                                 if std::mem::take(&mut host.synchronize_time) {
                                     timing.synchronize_now();
                                 }
@@ -826,7 +839,11 @@ impl SceneInputs {
                             }
                             FreshRequest::Options { open, reply } => {
                                 let elapsed = timing.elapsed_now();
-                                host.frame(&mut session, &assets, elapsed);
+                                {
+                                    let _host_profile =
+                                        frame_profile.as_ref().map(|profile| profile.host());
+                                    host.frame(&mut session, &assets, elapsed);
+                                }
                                 if std::mem::take(&mut host.synchronize_time) {
                                     timing.synchronize_now();
                                 }
@@ -872,7 +889,11 @@ impl SceneInputs {
                             }
                             FreshRequest::DismissPrompt(id, reply) => {
                                 let elapsed = timing.elapsed_now();
-                                host.frame(&mut session, &assets, elapsed);
+                                {
+                                    let _host_profile =
+                                        frame_profile.as_ref().map(|profile| profile.host());
+                                    host.frame(&mut session, &assets, elapsed);
+                                }
                                 if std::mem::take(&mut host.synchronize_time) {
                                     timing.synchronize_now();
                                 }

@@ -242,6 +242,9 @@ impl FrameProfile {
                 self.slowest.as_secs_f64() * 1000.,
             );
             presenter.report_presentation();
+            if let Some(profile) = &presenter.frame_profile {
+                profile.report();
+            }
             self.started = Instant::now();
             self.frames = 0;
             self.draw_time = Duration::ZERO;
@@ -757,12 +760,17 @@ impl App {
                     if self.intro.is_none() {
                         match self.intro_loading.try_recv() {
                             Ok(Ok(mut assets)) => {
-                                self.cursors =
-                                    assets.cursors.take().map(crate::cursor::Cursors::new);
+                                self.cursors = assets.cursors.take().map(|images| {
+                                    crate::cursor::Cursors::new(
+                                        images,
+                                        self.render_settings.ui_filter,
+                                    )
+                                });
                                 let result = crate::intro::Intro::new(
                                     self.presenter.as_ref().unwrap(),
                                     assets,
                                     self.texture_override_directory.clone(),
+                                    self.render_settings.ui_filter,
                                 );
                                 match result {
                                     Ok(mut intro) => {
@@ -865,10 +873,16 @@ impl App {
                         }
                     }
                     if let Some(intro) = &mut self.intro {
+                        if let Some(profile) = &self.presenter.as_ref().unwrap().frame_profile {
+                            profile.begin_frame();
+                        }
                         let draw_started = self.frame_profile.as_ref().map(|_| Instant::now());
                         if let Err(e) = intro.draw(self.presenter.as_ref().unwrap()) {
                             self.failure = Some(e);
                             event_loop.exit();
+                        }
+                        if let Some(profile) = &self.presenter.as_ref().unwrap().frame_profile {
+                            profile.end_frame(intro.inspecting());
                         }
                         if let (Some(profile), Some(started)) =
                             (&mut self.frame_profile, draw_started)

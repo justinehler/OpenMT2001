@@ -316,7 +316,11 @@ impl Assets {
         )?;
         if let Some(data) = &state.inspection {
             for (i, texture) in [66, 25, 67, 74, 23, 138].into_iter().enumerate() {
-                let enabled = data.permissions.modes[i];
+                // 0x407970 exposes only admitted modes at their existing
+                // rectangles; unavailable tabs leave the column empty.
+                if !data.permissions.modes[i] {
+                    continue;
+                }
                 let mut backing = self.textures[if i == 5 {
                     111
                 } else if state.mode == i {
@@ -325,18 +329,10 @@ impl Assets {
                     191
                 }]
                 .clone();
-                quad(
-                    &mut backing,
-                    self.modes[i],
-                    if enabled { 0xffffffff } else { 0xff606060 },
-                );
+                quad(&mut backing, self.modes[i], 0xffffffff);
                 surfaces.push(backing);
                 let mut icon = self.textures[texture].clone();
-                quad(
-                    &mut icon,
-                    self.modes[i],
-                    if enabled { 0xffffffff } else { 0xff606060 },
-                );
+                quad(&mut icon, self.modes[i], 0xffffffff);
                 surfaces.push(icon);
             }
             if state.mode == 0 {
