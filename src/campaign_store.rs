@@ -10,6 +10,10 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+#[cfg(test)]
+#[path = "campaign_store/skirmish_progress_tests.rs"]
+mod skirmish_progress_tests;
+
 /// Resolve original Windows filenames on case-sensitive hosts without allowing
 /// registration strings to escape the supplied scripts directory.
 const MAX_CUSTOM_DEPTH: usize = 32;
