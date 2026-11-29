@@ -14,6 +14,7 @@ pub struct View {
     saved_transition: Option<u32>,
     pub spotlights: Option<openmt2001::render::PreparedScene>,
     spotlight_key: Vec<openmt2001::auction_spotlights::Spotlight>,
+    world_size: Option<[f32; 2]>,
 }
 struct ActorView {
     assets: crate::auction_scene::Assets,
@@ -21,6 +22,27 @@ struct ActorView {
     events: mpsc::Receiver<ActorEvent>,
 }
 impl View {
+    /// Reframe the room at the same aspect as the city and participant labels.
+    pub fn reframe(
+        &mut self,
+        renderer: &openmt2001::render::Renderer,
+        size: [f32; 2],
+    ) -> Result<(), String> {
+        if self.world_size == Some(size) {
+            return Ok(());
+        }
+        if let Some(actors) = &self.actors {
+            let scene = &mut self.scene.as_mut().ok_or("Auction actor scene missing")?.0;
+            actors
+                .assets
+                .refresh(renderer, &actors.state.poses, scene, size)?;
+        }
+        self.world_size = Some(size);
+        // Rebuild the spotlight camera too, even if the light list is unchanged.
+        self.spotlight_key.clear();
+        self.spotlights = None;
+        Ok(())
+    }
     pub fn update_spotlights(
         &mut self,
         renderer: &openmt2001::render::Renderer,
@@ -36,7 +58,9 @@ impl View {
             self.spotlights = None;
         } else {
             let draw = crate::auction_scene::spotlight_draw(&actors.state.poses, lights)?;
-            let camera = crate::auction_scene::Assets::camera_matrix()?;
+            let camera = crate::auction_scene::Assets::camera_matrix_for_size(
+                self.world_size.unwrap_or([1280., 960.]),
+            )?;
             if let Some(scene) = &mut self.spotlights {
                 renderer.update_dynamic_surface(scene, 0, &draw.borrowed(), camera, None)?;
             } else {
@@ -76,9 +100,12 @@ impl View {
         }
         if changed {
             let scene = &mut self.scene.as_mut().ok_or("Auction actor scene missing")?.0;
-            actors
-                .assets
-                .refresh(renderer, &actors.state.poses, scene)?;
+            actors.assets.refresh(
+                renderer,
+                &actors.state.poses,
+                scene,
+                self.world_size.unwrap_or([1280., 960.]),
+            )?;
         }
         Ok(())
     }
@@ -111,6 +138,7 @@ impl View {
                 let state =
                     crate::auction_scene::Actors::from_original(&image, &assets, &characters)?;
                 self.scene = Some((assets.prepare(renderer, &characters)?, false));
+                self.world_size = None;
                 self.actors = Some(ActorView {
                     assets,
                     state,

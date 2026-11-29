@@ -753,8 +753,8 @@ impl Layer {
             return Ok(self.range.clone());
         }
         let projection = QueryProjection::new(
-            crate::frame_target::LOGICAL_SIZE[0] as f32,
-            crate::frame_target::LOGICAL_SIZE[1] as f32,
+            scene.world_size[0],
+            scene.world_size[1],
             sample.vertical_fov,
             near,
             policy.far_distance,

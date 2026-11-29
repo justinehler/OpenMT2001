@@ -43,6 +43,8 @@ impl Intro {
                     let star_detail = self.inspection.as_ref().map_or(Some(graphics_levels.detail),
                         Inspection::normal_star_detail);
                     let mut scene = loaded.scene;
+                    let world_size_changed = scene.world_size != self.world_size;
+                    scene.world_size = self.world_size;
                     scene.apply_water_options(graphics_levels.water_effects, graphics_levels.detail)?;
                     scene.apply_halo_options(graphics_levels.halos, graphics_levels.detail)?;
                     let mut detail_visibility = loaded.detail_visibility;
@@ -112,7 +114,7 @@ impl Intro {
                     }
                     // A cached scene may have been created from another view.
                     // Reapply normal admission before this second upload seam.
-                    if trees.is_some() || people.is_some() || vehicles.is_some() || transport.is_some() {
+                    if world_size_changed || trees.is_some() || people.is_some() || vehicles.is_some() || transport.is_some() {
                         let changed = scene.reframe(inspection_camera)?;
                         let changed = normal_city_scene_updates(
                             &mut scene, inspection_camera, star_detail, changed,

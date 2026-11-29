@@ -15,14 +15,15 @@ impl Intro {
         };
         match event {
             WindowEvent::CursorMoved { position, .. } => {
-                let [x, y, width, _] = crate::present::frame_rect(size);
-                let scale = width / 640.;
-                self.engine_page.pointer((scale > 0.).then(|| {
-                    [
-                        (position.x as f32 - x) / scale,
-                        (position.y as f32 - y) / scale,
-                    ]
-                }));
+                let [x, y, width, height] = crate::present::frame_rect(size, self.frame_layout);
+                let scale = [width / 640., height / 480.];
+                self.engine_page
+                    .pointer((scale[0] > 0. && scale[1] > 0.).then(|| {
+                        [
+                            (position.x as f32 - x) / scale[0],
+                            (position.y as f32 - y) / scale[1],
+                        ]
+                    }));
                 // Keep the original pointer current, so the first click after
                 // closing uses its actual position. Its held actions were cancelled.
                 return false;
@@ -84,10 +85,13 @@ impl Intro {
                         PhysicalKey::Code(KeyCode::ArrowLeft) => self.engine_page.cycle(-1),
                         PhysicalKey::Code(KeyCode::ArrowRight) => self.engine_page.cycle(1),
                         PhysicalKey::Code(KeyCode::ArrowUp) => {
-                            self.engine_page.selected = (self.engine_page.selected + 8) % 9
+                            let rows = crate::render_settings::EnginePage::LABELS.len();
+                            self.engine_page.selected =
+                                (self.engine_page.selected + rows - 1) % rows
                         }
                         PhysicalKey::Code(KeyCode::ArrowDown) => {
-                            self.engine_page.selected = (self.engine_page.selected + 1) % 9
+                            let rows = crate::render_settings::EnginePage::LABELS.len();
+                            self.engine_page.selected = (self.engine_page.selected + 1) % rows
                         }
                         _ => (),
                     }
@@ -506,7 +510,7 @@ impl Intro {
                 }
             }
             view.cursor = Some(position);
-            view.pointer = internal_pointer(position, size);
+            view.pointer = internal_pointer(position, size, self.frame_layout);
             let time_input = !view
                 .live_status
                 .as_ref()
