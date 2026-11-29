@@ -2140,7 +2140,7 @@ impl Intro {
                 pointer,
             )?;
         }
-        self.frame_target.resolve(&self.renderer);
+
         presenter
             .present_binding(&self.frame_target.binding)
             .map_err(|e| e.to_string())
@@ -2726,14 +2726,14 @@ impl Intro {
             match layer {
                 frontend_draw::Layer::Background => {
                     self.renderer.draw_prepared_with_pavement_labels(
-                        &self.frame_target.color_view,
-                        &self.frame_target.depth_view,
+                        &self.frame_target.world_color_view,
+                        &self.frame_target.world_depth_view,
                         &self.prepared,
                         &self.sidewalk_labels,
                     );
                     self.renderer.draw_world_overlay(
-                        &self.frame_target.color_view,
-                        &self.frame_target.depth_view,
+                        &self.frame_target.world_color_view,
+                        &self.frame_target.world_depth_view,
                         &self.mr_monopoly,
                     );
                     self.frame_target.finish_world(&self.renderer);
