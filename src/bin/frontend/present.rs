@@ -797,7 +797,9 @@ mod render_settings_gpu_tests {
         assert_ne!(sharp_pixels, linear_pixels);
         let transitions = |pixels: &[u8]| {
             pixels
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .filter(|p| p[0] > 0 && p[0] < 255)
                 .count()
         };
