@@ -175,7 +175,7 @@ impl BrowserPanel {
             .map_err(|e| e.to_string())?
             .textures
             .iter()
-            .map(Surface::new)
+            .map(Surface::from_cached_texture)
             .collect();
         let panel = Self {
             base,
