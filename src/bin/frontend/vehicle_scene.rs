@@ -490,21 +490,27 @@ mod tests {
             None
         );
         layer.auxiliaries[0][8..12].copy_from_slice(&2_f32.to_le_bytes());
-        // At 16:9 the pointer is in the wider world viewport, whose centre is
-        // not the 4:3 one; the 4:3 viewport has nothing at that point.
+        // The vertical FOV is fixed, so a 16:9 viewport moves the same pick
+        // region right by half the added width. A 4:3 pick would not move it.
         let wide = crate::frame_target::world_logical_size(
             [1920, 1080],
             crate::render_settings::FrameLayout::Stretch,
         );
-        let centre = [(wide[0] / 2.) as i32, 480];
-        for (size, expected) in [(wide, Some(0)), ([1280., 960.], None)] {
-            assert_eq!(
-                layer
-                    .pick(sample, 50, 1., size, centre, &mut 1_000_000.)
-                    .unwrap(),
-                expected
-            );
-        }
+        let region = |size: [f32; 2]| -> Vec<i32> {
+            (0..size[0] as i32)
+                .filter(|&x| {
+                    layer
+                        .pick(sample, 50, 1., size, [x, 480], &mut 1_000_000.)
+                        .unwrap()
+                        == Some(0)
+                })
+                .collect()
+        };
+        let (narrow, shifted) = (region([1280., 960.]), region(wide));
+        assert!(narrow[0] > 0, "the region must not be clipped at the edge");
+        let offset = ((wide[0] - 1280.) / 2.).round() as i32;
+        assert!((shifted[0] - narrow[0] - offset).abs() <= 1);
+        assert!((shifted[shifted.len() - 1] - narrow[narrow.len() - 1] - offset).abs() <= 1);
         layer
             .fill(&mut draws, sample, 50, 1., &light, [1280., 960.])
             .unwrap();
