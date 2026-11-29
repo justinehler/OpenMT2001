@@ -138,6 +138,7 @@ fn ordinary_script_rng_continues_after_save_without_touching_other_streams() {
             let streams = |session: &Session<'_>| {
                 (
                     session.event_cards.rng,
+                    session.procedural_random_state,
                     session.particle_random_state,
                     session.credit_random_state,
                     session.random_registry.process,
@@ -152,6 +153,7 @@ fn ordinary_script_rng_continues_after_save_without_touching_other_streams() {
             };
             define(&mut session);
             session.script_random_state = 0x1234_5678;
+            session.procedural_random_state = 0x8765_4321;
             let before = streams(&session);
             session
                 .dispatch_session_event("RandomTest", 0, &assets, false)
@@ -188,6 +190,7 @@ fn ordinary_script_rng_continues_after_save_without_touching_other_streams() {
                 .unwrap()
                 .unwrap();
             assert_eq!(resumed.script_random_state, session.script_random_state);
+            assert_eq!(resumed.procedural_random_state, 0x8765_4321);
             assert_eq!(streams(&resumed), streams(&session));
             assert_eq!(observe_player(&mut resumed), -42.5);
             resumed.roster.status.current_player = first;

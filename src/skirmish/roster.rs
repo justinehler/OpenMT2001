@@ -135,8 +135,9 @@ impl Roster {
         Ok(())
     }
 
+    ///4a2063 toggles Ready, then49f3a0 forces the offline local row ready.
     pub fn toggle_ready(&mut self) {
-        self.slots[0].ready = !self.slots[0].ready;
+        self.slots[0].ready = true;
     }
 
     ///49ead0: an unready human blocks Start; an AI or ready human counts.
@@ -198,10 +199,13 @@ mod tests {
         .unwrap()
     }
     #[test]
-    fn human_plus_one_explicit_ai_enables_start_and_ready_blocks_it() {
+    fn offline_ready_clicks_keep_local_human_ready_and_start_available() {
         let mut r = roster();
         assert_eq!(r.slots.iter().filter(|p| p.kind == Kind::Human).count(), 1);
         assert_eq!(r.slots.iter().filter(|p| p.kind == Kind::Empty).count(), 5);
+        assert!(!r.start_enabled());
+        r.toggle_ready();
+        assert!(r.slots[0].ready);
         assert!(!r.start_enabled());
         assert!(r.toggle_ai(0).is_err());
         r.toggle_ai(3).unwrap();
@@ -209,10 +213,11 @@ mod tests {
         assert_eq!(r.slots[3].name, b"Token0");
         assert_eq!(r.slots[3].difficulty, 3);
         assert!(r.start_enabled());
-        r.toggle_ready();
-        assert!(!r.start_enabled());
-        r.toggle_ready();
-        assert!(r.start_enabled());
+        for _ in 0..3 {
+            r.toggle_ready();
+            assert!(r.slots[0].ready);
+            assert!(r.start_enabled());
+        }
         r.toggle_ai(3).unwrap();
         assert!(!r.start_enabled());
         assert_eq!(r.slots[3], Participant::empty(3));

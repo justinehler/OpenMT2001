@@ -819,6 +819,39 @@ impl View {
         self.modal_pressed = None;
         Some(action)
     }
+    /// Native 0x432360 held input samples the pointer (0x432260) and
+    /// synchronizes the list (0x432600), including outside the captured track.
+    pub fn drag(&mut self, assets: &Assets, pointer: Option<[f32; 2]>) -> bool {
+        if !self.visible || !self.held || self.busy || self.modal.is_some() {
+            return false;
+        }
+        let Some((index, origin)) = self.scroll_capture else {
+            return false;
+        };
+        let track = ui::slider_track([LIST_SCROLL, INFO_SCROLL][index], true);
+        if !inside(track, origin) {
+            return false;
+        }
+        let Some(point) = pointer else { return false };
+        let maximum = if index == 0 {
+            self.slots
+                .len()
+                .saturating_sub(assets.list_layout.visible_rows())
+        } else {
+            assets
+                .info_rows(self)
+                .saturating_sub(assets.info_layout.visible_rows())
+        };
+        let next = ui::slider_selection(track, point[1], maximum as i32, true) as usize;
+        let first = if index == 0 {
+            &mut self.first
+        } else {
+            &mut self.info_first
+        };
+        let changed = *first != next;
+        *first = next;
+        changed
+    }
     pub fn mouse(
         &mut self,
         assets: &Assets,
@@ -879,10 +912,15 @@ impl View {
                 self.scroll_capture = Some((index, point));
                 self.pressed = None;
                 self.pressed_row = None;
+                self.drag(assets, pointer);
                 return None;
             }
-        } else if let Some((index, _)) = self.scroll_capture.take() {
+        } else if let Some((index, origin)) = self.scroll_capture.take() {
             let bounds = [LIST_SCROLL, INFO_SCROLL][index];
+            // Native event 6 only ends the press; keep the last held sample.
+            if inside(ui::slider_track(bounds, true), origin) {
+                return None;
+            }
             if let Some(point) = pointer.filter(|&point| inside(bounds, point)) {
                 let maximum = if index == 0 {
                     self.slots
@@ -1045,6 +1083,94 @@ mod save_list_order_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn both_scrollbars_follow_held_pointer_and_keep_the_last_sample_on_release() {
+        let tab = ui::synthetic_text_font(6, 10);
+        let mut bounds = vec![[0.; 4]; 26];
+        bounds[21] = [338., 287., 604., 379.];
+        let mut strings = vec![Vec::new(); 2002];
+        strings[2001] = [33, 28, 46].repeat(24);
+        let assets = Assets {
+            base: Vec::new(),
+            bounds,
+            list_layout: openmt2001::frontend_list::Layout::new([32., 95., 303., 357.], 12., 3.)
+                .unwrap(),
+            info_layout: openmt2001::frontend_list::Layout::new([338., 287., 588., 379.], 12., 3.)
+                .unwrap(),
+            font1: Vec::new(),
+            font2: Vec::new(),
+            font4: Vec::new(),
+            tab1: tab.clone(),
+            tab2: tab.clone(),
+            tab4: tab,
+            strings,
+            level_text: openmt2001::level_text::LevelTextCatalog::default(),
+            slider_textures: Vec::new(),
+        };
+        let mut view = View {
+            visible: true,
+            selected: Some(0),
+            slots: (0..40)
+                .map(|i| crate::save_menu::Slot {
+                    id: format!("{i}.sav"),
+                    name: format!("Slot{i}"),
+                    modified: None,
+                    metadata: Ok([300005, 0, 0, 0]),
+                })
+                .collect(),
+            ..View::default()
+        };
+        for (index, bounds, maximum) in [
+            (0, LIST_SCROLL, 40 - assets.list_layout.visible_rows()),
+            (
+                1,
+                INFO_SCROLL,
+                assets.info_rows(&view) - assets.info_layout.visible_rows(),
+            ),
+        ] {
+            assert!(maximum > 1);
+            let track = ui::slider_track(bounds, true);
+            let point = [(track[0] + track[2]) / 2., (track[1] + track[3]) / 2.];
+            let first = |view: &View| {
+                if index == 0 {
+                    view.first
+                } else {
+                    view.info_first
+                }
+            };
+            view.mouse(&assets, Some(point), true);
+            let middle = ui::slider_selection(track, point[1], maximum as i32, true) as usize;
+            assert_eq!(first(&view), middle, "press samples before release");
+            assert!(middle > 0 && middle < maximum);
+            view.drag(&assets, Some([700., track[3] + 50.]));
+            assert_eq!(first(&view), maximum, "held drag clamps outside the track");
+            view.drag(&assets, Some([-50., track[1] - 50.]));
+            assert_eq!(first(&view), 0);
+            view.drag(&assets, Some(point));
+            view.mouse(&assets, Some([700., -50.]), false);
+            assert_eq!(first(&view), middle, "release keeps the last held sample");
+            assert!(!view.drag(&assets, Some([700., 700.])));
+            assert_eq!(first(&view), middle, "movement after release is inert");
+            view.mouse(&assets, Some(point), true);
+            view.mouse(&assets, Some([point[0], track[1]]), false);
+            assert_eq!(
+                first(&view),
+                middle,
+                "release inside the track does not resample"
+            );
+        }
+        view.slots.truncate(1);
+        view.first = 0;
+        view.info_first = 0;
+        let mut assets = assets;
+        assets.strings[2001] = vec![33];
+        for bounds in [LIST_SCROLL, INFO_SCROLL] {
+            view.mouse(&assets, Some([bounds[0] + 8., bounds[1] + 30.]), true);
+            view.drag(&assets, Some([700., 700.]));
+            assert_eq!((view.first, view.info_first), (0, 0));
+            view.mouse(&assets, None, false);
+        }
+    }
     #[test]
     fn confirmation_fade_reaches_the_panel_model_only() {
         // 497f60/4981d0 raise the prompt with 43cb80, so 43bce0 fades the

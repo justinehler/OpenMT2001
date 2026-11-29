@@ -320,6 +320,19 @@ impl Player {
         self.bus.output_pending()
     }
 
+    /// Both new and restored auction activation reach this UI-owned entry.
+    pub fn enter_auction(
+        &mut self,
+        transport: &mut crate::transport_audio::Player,
+    ) -> Result<u32, String> {
+        // 464aaa -> 4af140 stops cached/streamed effects and clears city
+        // owner slots before 464ac5 requests the murmur. Music is retained.
+        transport.apply(crate::transport_audio::Operation::Reset);
+        self.apply(Operation::Reset)?;
+        self.ambient = None;
+        self.apply(Operation::AuctionAmbientCreate)
+    }
+
     pub fn apply(&mut self, operation: Operation) -> Result<u32, String> {
         self.one_shots.retain(|sink| !sink.empty());
         self.ledger_cues.retain(|cue| !cue.sink.empty());
@@ -1110,4 +1123,9 @@ mod card_open_gain_tests {
 #[cfg(test)]
 mod focus_tests {
     include!("gameplay_sound_focus_tests.rs");
+}
+
+#[cfg(test)]
+mod auction_entry_tests {
+    include!("gameplay_sound_auction_entry_tests.rs");
 }

@@ -894,6 +894,9 @@ impl SceneInputs {
                                 let _ = reply
                                     .stall_send(result, openmt2001::stall_site!("channel send"));
                             }
+                            FreshRequest::ReportActivity(subscription) => {
+                                host.report_activity = Some(subscription);
+                            }
                             FreshRequest::EditBusiness {
                                 target,
                                 action,

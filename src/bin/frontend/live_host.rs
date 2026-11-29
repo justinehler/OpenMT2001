@@ -329,6 +329,7 @@ pub struct Host {
     game_active: bool,
     stats: Option<openmt2001::stats_panel::State>,
     comparison: Option<openmt2001::comparison::Runtime>,
+    pub report_activity: Option<openmt2001::business_report::activity::Subscription>,
     market_share: openmt2001::market_share_panel::State,
     pub cash_arrow: openmt2001::cash_arrow::State,
     player_panels: [bool; 2],
@@ -445,6 +446,7 @@ impl Host {
                     self.pending_presentation.insert(0x485520);
                 }
                 Presentation::RefreshInterface => (),
+                Presentation::EventCardNotice(request) => self.admit_script_prompt(*request),
             }
         }
         Ok(())
@@ -598,6 +600,7 @@ impl Host {
             game_active: false,
             stats: None,
             comparison: None,
+            report_activity: None,
             market_share: Default::default(),
             cash_arrow: openmt2001::cash_arrow::State::default(),
             player_panels: [true; 2],
@@ -1464,6 +1467,65 @@ impl Host {
             runtime.refresh(data);
         } else {
             self.comparison = Some(openmt2001::comparison::Runtime::new(data));
+        }
+        Ok(())
+    }
+    fn refresh_reports(
+        &mut self,
+        session: &mut Session<'_>,
+        assets: &CommandAssets<'_, '_>,
+    ) -> Result<(), String> {
+        let blocked = self
+            .process_runtime
+            .as_ref()
+            .map(|process| process.byte(process_runtime::Byte::Media8fca98))
+            .transpose()
+            .map_err(|e| e.to_string())?
+            .unwrap_or(0)
+            != 0;
+        if let Some(report) = &self.report_activity {
+            let mut closed = false;
+            let retained = report.tick(blocked, || {
+                let sample = report.sample(session);
+                closed = matches!(sample, Ok(None));
+                sample
+            });
+            if !retained {
+                self.report_activity = None;
+            }
+            if closed {
+                // 43bed0 clears open345, then B418f70/H40c500 hide callbacks
+                // submit the current player's pending terms and restore A.
+                // Automatic invalidation emits no click sound or tutorial event.
+                let player = session
+                    .roster
+                    .manager
+                    .players
+                    .iter()
+                    .find(|p| p.reference == session.roster.status.current_player)
+                    .ok_or("Report close current player missing")?;
+                let player = i32::from(player.bytes[0x1bc]);
+                let mut commands = Vec::new();
+                openmt2001::economy::submit_business_terms(
+                    &mut session.world.ledgers.businesses,
+                    player,
+                    |command, _| {
+                        commands.push(command);
+                        Ok(())
+                    },
+                )?;
+                for command in commands {
+                    session.submit_command(
+                        openmt2001::live_commands::Command::Terms(command),
+                        assets,
+                        |event| {
+                            Err(format!(
+                                "Immediate report-close callback requires {event:?}"
+                            ))
+                        },
+                    )?;
+                }
+            }
         }
         Ok(())
     }
@@ -3637,7 +3699,8 @@ impl Host {
                     // 4baa10 delivers event11 every two seconds, independent
                     // of logic speed, rendering, and asynchronous status polls.
                     0x4baa10 => self
-                        .refresh_comparison(session, assets)
+                        .refresh_reports(session, assets)
+                        .and_then(|()| self.refresh_comparison(session, assets))
                         .map_err(camera_bridge::RequestError::Failed),
                     // All successful UI early returns converge here. One tail
                     // per actual central callback, never scheduler.iterations.
@@ -3974,6 +4037,10 @@ use outcome::outcome_ui;
 #[cfg(test)]
 #[path = "live_host/outcome_tests.rs"]
 mod outcome_tests;
+
+#[cfg(test)]
+#[path = "live_host/report_activity_tests.rs"]
+mod report_activity_tests;
 
 #[cfg(test)]
 mod tests {
@@ -4975,3 +5042,7 @@ mod interface_controls;
 #[cfg(test)]
 #[path = "live_host/picked3d_tests.rs"]
 mod picked3d_tests;
+
+#[cfg(test)]
+#[path = "live_host/restored_card_tests.rs"]
+mod restored_card_tests;
