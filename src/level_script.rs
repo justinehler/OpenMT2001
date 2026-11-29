@@ -5,6 +5,7 @@ pub mod camera;
 pub mod objective_selection;
 pub mod prompt_dismiss;
 pub mod random;
+mod result;
 
 use crate::{
     business_binding,
@@ -495,19 +496,6 @@ impl Bindings {
         ] {
             vm.set_number(name, value)?;
         }
-        // The active-level result hubs are loaded into this same VM by4b1800.
-        // Their host effects remain ordered commands for the presentation owner.
-        for (name, id, shape) in [
-            ("C_ResultFlyby", 700, "S"),
-            ("C_ResultFireworks", 702, "n"),
-            ("C_ResultCutSceneIdentifier", 703, "n"),
-            ("C_ResultCredits", 706, "n"),
-            ("C_ResultEnd", 707, "nn"),
-        ] {
-            vm.register_coerced(name, id, shape)?;
-        }
-        vm.register("C_ResultEnableBypass", 704)?;
-        vm.register("C_ResultDisableBypass", 705)?;
         // Original4db346 registers Random.ZeroTo at4db450. The result host
         // consumes its separate static RNG node (93aee8) in the same VM call.
         vm.register_coerced("C_RandomZeroTo", 708, "n")?;
@@ -536,6 +524,7 @@ impl Bindings {
         // Missing/invalid third arguments preserve the original flag.
         vm.register_coerced("SetObjective", 4, "nnN")?;
         register_game_performance(vm)?;
+        result::register(vm)?;
         // Install actual closures through protected raw table access. Runtime
         // intentionally has no Lua base-library rawset global.
         for (member, function) in [
@@ -544,12 +533,6 @@ impl Bindings {
             ("SetObjective", "SetObjective"),
             ("Pause", "Pause"),
             ("Unpause", "Unpause"),
-            ("StartFireworks", "C_ResultFireworks"),
-            ("SetCutSceneIdentifier", "C_ResultCutSceneIdentifier"),
-            ("EnableCutSceneBypass", "C_ResultEnableBypass"),
-            ("DisableCutSceneBypass", "C_ResultDisableBypass"),
-            ("SetCredits", "C_ResultCredits"),
-            ("End", "C_ResultEnd"),
         ] {
             vm.alias_function("Game", member, function)?;
         }

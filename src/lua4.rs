@@ -393,9 +393,12 @@ impl Runtime {
     /// Missing arguments are nil before conversion; extra arguments are ignored.
     /// A sole `S` converts the last supplied argument to string (original4daa60).
     /// Failed string conversion is passed as Nil so the owner can reject it safely.
+    /// A sole `E` uses Game.End's first-position numeric gates and stack-tail
+    /// reads, returning a completion bit and signed FTOL secondary (4dab70).
     pub fn register_coerced(&mut self, name: &str, id: u32, shape: &str) -> Result<(), String> {
         if shape.len() > 256
             || (shape != "S"
+                && shape != "E"
                 && !shape
                     .bytes()
                     .all(|b| matches!(b, b'n' | b'N' | b's' | b'p')))
