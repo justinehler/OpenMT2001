@@ -132,7 +132,7 @@ fn focus_changes_neither_press_nor_hold_keys() {
 /// A 1280x960 frame (the city frame texture's internal size) with one colour
 /// per quadrant: red, green / blue, white.
 fn quadrant_frame(device: &wgpu::Device, queue: &wgpu::Queue, blit: &Blit) -> wgpu::BindGroup {
-    let (width, height) = (1280u32, 960u32);
+    let [width, height] = crate::frame_target::LOGICAL_SIZE;
     let mut rgba = Vec::with_capacity((width * height * 4) as usize);
     for y in 0..height {
         for x in 0..width {

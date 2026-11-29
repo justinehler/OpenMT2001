@@ -457,8 +457,11 @@ impl Intro {
                     view.scene.camera,
                     colors,
                 )?;
-                self.renderer
-                    .draw_prepared(&self.color_view, &self.depth_view, map);
+                self.renderer.draw_prepared(
+                    &self.frame_target.color_view,
+                    &self.frame_target.depth_view,
+                    map,
+                );
             } else {
                 update_city_pulse(
                     &self.assets.city_pulse,
@@ -481,8 +484,11 @@ impl Intro {
                     &mut view.scene,
                     &mut view.prepared,
                 )?;
-                self.renderer
-                    .draw_prepared(&self.color_view, &self.depth_view, &view.prepared);
+                self.renderer.draw_prepared(
+                    &self.frame_target.color_view,
+                    &self.frame_target.depth_view,
+                    &view.prepared,
+                );
                 if view.dust.active && view.dust.prepared.is_some() {
                     // Recompute the billboard basis after camera movement, even
                     //between authoritative point updates from the worker.
@@ -496,8 +502,8 @@ impl Intro {
                         )?;
                     }
                     self.renderer.draw_world_overlay(
-                        &self.color_view,
-                        &self.depth_view,
+                        &self.frame_target.color_view,
+                        &self.frame_target.depth_view,
                         view.dust
                             .prepared
                             .as_ref()
@@ -513,8 +519,8 @@ impl Intro {
                     view.settings_menu.graphics.distance,
                 )?;
                 self.renderer.draw_world_overlay(
-                    &self.color_view,
-                    &self.depth_view,
+                    &self.frame_target.color_view,
+                    &self.frame_target.depth_view,
                     &self.sidewalk_labels,
                 );
                 for index in 0..self.mr_monopoly_draws {
@@ -526,8 +532,8 @@ impl Intro {
                     )?;
                 }
                 self.renderer.draw_world_overlay(
-                    &self.color_view,
-                    &self.depth_view,
+                    &self.frame_target.color_view,
+                    &self.frame_target.depth_view,
                     &self.mr_monopoly,
                 );
                 // The quoted model is world geometry. Composite it while the city
@@ -550,14 +556,14 @@ impl Intro {
                         files,
                     )? {
                         self.renderer.draw_world_overlay(
-                            &self.color_view,
-                            &self.depth_view,
+                            &self.frame_target.color_view,
+                            &self.frame_target.depth_view,
                             preview,
                         );
                         if let Some(marker) = planning.preview_marker() {
                             self.renderer.draw_world_overlay(
-                                &self.color_view,
-                                &self.depth_view,
+                                &self.frame_target.color_view,
+                                &self.frame_target.depth_view,
                                 marker,
                             );
                         }
@@ -565,8 +571,11 @@ impl Intro {
                 }
                 self.renderer
                     .update_camera(&view.markers, 0, view.scene.camera, view.scene.fog)?;
-                self.renderer
-                    .draw_overlay(&self.color_view, &self.depth_view, &view.markers);
+                self.renderer.draw_overlay(
+                    &self.frame_target.color_view,
+                    &self.frame_target.depth_view,
+                    &view.markers,
+                );
             }
             if view.city_layers().hud_visible()
                 && let (Some(menu), Some(status)) = (&self.menu, &view.live_status)
@@ -579,8 +588,11 @@ impl Intro {
                 )?;
                 if let Some(panel) = &view.event_list.prepared {
                     //43ce12 inserts model14, then13..0 move to head;43cb40 draws tail first.
-                    self.renderer
-                        .draw_overlay(&self.color_view, &self.depth_view, panel);
+                    self.renderer.draw_overlay(
+                        &self.frame_target.color_view,
+                        &self.frame_target.depth_view,
+                        panel,
+                    );
                 }
             }
             if view.city_layers().hud_visible() {
@@ -595,8 +607,11 @@ impl Intro {
                     && view.operations.building.is_none()
                     && let Some((panel, _)) = &view.information
                 {
-                    self.renderer
-                        .draw_overlay(&self.color_view, &self.depth_view, panel);
+                    self.renderer.draw_overlay(
+                        &self.frame_target.color_view,
+                        &self.frame_target.depth_view,
+                        panel,
+                    );
                 }
                 if base_panel_visible
                     && view.details_visible
@@ -610,8 +625,11 @@ impl Intro {
                         &view.operations,
                         data.demolition_label,
                     )?;
-                    self.renderer
-                        .draw_overlay(&self.color_view, &self.depth_view, &panel);
+                    self.renderer.draw_overlay(
+                        &self.frame_target.color_view,
+                        &self.frame_target.depth_view,
+                        &panel,
+                    );
                 }
                 if base_panel_visible
                     && let Some(menu) = &self.menu
@@ -626,13 +644,16 @@ impl Intro {
                         &view.utility_report,
                         view.details_visible,
                     )?;
-                    self.renderer
-                        .draw_overlay(&self.color_view, &self.depth_view, &panel);
+                    self.renderer.draw_overlay(
+                        &self.frame_target.color_view,
+                        &self.frame_target.depth_view,
+                        &panel,
+                    );
                 }
                 if base_panel_visible {
                     self.renderer.draw_overlay(
-                        &self.color_view,
-                        &self.depth_view,
+                        &self.frame_target.color_view,
+                        &self.frame_target.depth_view,
                         &view.detail_icons[usize::from(view.details_visible)],
                     );
                 }
@@ -645,20 +666,29 @@ impl Intro {
                             .as_ref()
                             .is_some_and(|g| g.shell(camera_live::ui_graph::PanelId::F)))
                 {
-                    self.renderer
-                        .draw_overlay(&self.color_view, &self.depth_view, &view.navigator);
+                    self.renderer.draw_overlay(
+                        &self.frame_target.color_view,
+                        &self.frame_target.depth_view,
+                        &view.navigator,
+                    );
                 }
                 if view.strategic
                     && let Some(panel) = view.locator.as_ref().and_then(|l| l.prepared.as_ref())
                 {
-                    self.renderer
-                        .draw_overlay(&self.color_view, &self.depth_view, panel);
+                    self.renderer.draw_overlay(
+                        &self.frame_target.color_view,
+                        &self.frame_target.depth_view,
+                        panel,
+                    );
                 }
                 if view.statistics_visible()
                     && let Some(panel) = view.comparison.as_ref().and_then(|c| c.prepared.as_ref())
                 {
-                    self.renderer
-                        .draw_overlay(&self.color_view, &self.depth_view, panel);
+                    self.renderer.draw_overlay(
+                        &self.frame_target.color_view,
+                        &self.frame_target.depth_view,
+                        panel,
+                    );
                 }
                 // Connected chat: retained lines along the bottom edge of the 3D view,
                 // and the Chat panel while it is open.
@@ -672,8 +702,11 @@ impl Intro {
                         chat,
                         &view.chat_panel,
                     )?;
-                    self.renderer
-                        .draw_overlay(&self.color_view, &self.depth_view, &panel);
+                    self.renderer.draw_overlay(
+                        &self.frame_target.color_view,
+                        &self.frame_target.depth_view,
+                        &panel,
+                    );
                 }
                 let icon = if view.navigation_pressed && view.over_navigation() {
                     2
@@ -684,8 +717,8 @@ impl Intro {
                 };
                 if view.ui_graph.is_none() || view.graph_body(camera_live::ui_graph::PanelId::E) {
                     self.renderer.draw_overlay(
-                        &self.color_view,
-                        &self.depth_view,
+                        &self.frame_target.color_view,
+                        &self.frame_target.depth_view,
                         &view.navigation[icon],
                     );
                 }
@@ -712,43 +745,64 @@ impl Intro {
                     view.time_panel
                         .prepare_graph(&self.assets.time_panel, &self.renderer)?;
                     if let Some(bottom) = &view.time_panel.bottom_prepared {
-                        self.renderer
-                            .draw_overlay(&self.color_view, &self.depth_view, bottom);
+                        self.renderer.draw_overlay(
+                            &self.frame_target.color_view,
+                            &self.frame_target.depth_view,
+                            bottom,
+                        );
                     }
                 }
                 if let Some(panel) = &view.time_panel.prepared {
-                    self.renderer
-                        .draw_overlay(&self.color_view, &self.depth_view, panel);
+                    self.renderer.draw_overlay(
+                        &self.frame_target.color_view,
+                        &self.frame_target.depth_view,
+                        panel,
+                    );
                 }
                 if view.cash_arrow.active
                     && let Some(arrow) = &view.cash_arrow.prepared
                 {
-                    self.renderer
-                        .draw_overlay(&self.color_view, &self.depth_view, arrow);
+                    self.renderer.draw_overlay(
+                        &self.frame_target.color_view,
+                        &self.frame_target.depth_view,
+                        arrow,
+                    );
                 }
                 if let Some(tooltip) = &view.tooltip {
-                    self.renderer
-                        .draw_overlay(&self.color_view, &self.depth_view, tooltip);
+                    self.renderer.draw_overlay(
+                        &self.frame_target.color_view,
+                        &self.frame_target.depth_view,
+                        tooltip,
+                    );
                 }
                 if let (Some(adjustment), Some(menu)) = (&mut view.adjustment, &self.menu) {
                     adjustment.pointer(menu.adjustment_assets(), view.pointer);
                     adjustment.prepare(menu.adjustment_assets(), &self.renderer)?;
                     if let Some(panel) = &adjustment.prepared {
-                        self.renderer
-                            .draw_overlay(&self.color_view, &self.depth_view, panel);
+                        self.renderer.draw_overlay(
+                            &self.frame_target.color_view,
+                            &self.frame_target.depth_view,
+                            panel,
+                        );
                     }
                 }
                 if let Some(menu) = &self.menu {
                     if let Some(planning) = &mut view.planning {
                         planning.sync_model_variants(&self.assets.inputs.build_file)?;
                         if let Some(grid) = planning.grid_overlay(&self.renderer)? {
-                            self.renderer
-                                .draw_overlay(&self.color_view, &self.depth_view, &grid);
+                            self.renderer.draw_overlay(
+                                &self.frame_target.color_view,
+                                &self.frame_target.depth_view,
+                                &grid,
+                            );
                         }
                         menu.planning_assets().prepare(&self.renderer, planning)?;
                         if let Some(panel) = &planning.prepared {
-                            self.renderer
-                                .draw_overlay(&self.color_view, &self.depth_view, panel);
+                            self.renderer.draw_overlay(
+                                &self.frame_target.color_view,
+                                &self.frame_target.depth_view,
+                                panel,
+                            );
                         }
                     } else if !view.strategic
                         && view.main_panel_visible()
@@ -772,8 +826,11 @@ impl Intro {
                             x >= l && x <= r && y >= t && y <= b
                         });
                         let icon = menu.planning_assets().entry(&self.renderer, hovered)?;
-                        self.renderer
-                            .draw_overlay(&self.color_view, &self.depth_view, &icon);
+                        self.renderer.draw_overlay(
+                            &self.frame_target.color_view,
+                            &self.frame_target.depth_view,
+                            &icon,
+                        );
                     }
                 }
                 if let Some(menu) = &self.menu {
@@ -783,8 +840,11 @@ impl Intro {
                         view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
                     )?;
                     if let Some(panel) = &view.auction_notice.prepared {
-                        self.renderer
-                            .draw_overlay(&self.color_view, &self.depth_view, panel);
+                        self.renderer.draw_overlay(
+                            &self.frame_target.color_view,
+                            &self.frame_target.depth_view,
+                            panel,
+                        );
                     }
                     let notices = view
                         .live_status
@@ -798,8 +858,11 @@ impl Intro {
                         view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
                     )?;
                     if let Some(panel) = &view.notifications.prepared {
-                        self.renderer
-                            .draw_overlay(&self.color_view, &self.depth_view, panel);
+                        self.renderer.draw_overlay(
+                            &self.frame_target.color_view,
+                            &self.frame_target.depth_view,
+                            panel,
+                        );
                     }
                 }
                 if let (Some(menu), Some(status)) = (&self.menu, &view.live_status) {
@@ -811,8 +874,11 @@ impl Intro {
                         &view.card_input,
                         pointer,
                     )?;
-                    self.renderer
-                        .draw_overlay(&self.color_view, &self.depth_view, &entry);
+                    self.renderer.draw_overlay(
+                        &self.frame_target.color_view,
+                        &self.frame_target.depth_view,
+                        &entry,
+                    );
                     if let Some(card) = status.card {
                         let panel = menu.card_assets().prepare(
                             &self.renderer,
@@ -820,16 +886,19 @@ impl Intro {
                             &view.card_input,
                             pointer,
                         )?;
-                        self.renderer
-                            .draw_overlay(&self.color_view, &self.depth_view, &panel);
+                        self.renderer.draw_overlay(
+                            &self.frame_target.color_view,
+                            &self.frame_target.depth_view,
+                            &panel,
+                        );
                     }
                 }
                 Self::draw_tutorial_visual(
                     &self.assets,
                     &self.menu,
                     &self.renderer,
-                    &self.color_view,
-                    &self.depth_view,
+                    &self.frame_target.color_view,
+                    &self.frame_target.depth_view,
                     view,
                 )?;
                 if let Some(menu) = &self.menu {
@@ -841,8 +910,11 @@ impl Intro {
                             .and_then(|s| s.market_share.as_ref()),
                     )?;
                     if let Some(panel) = &view.market_share_panel.prepared {
-                        self.renderer
-                            .draw_overlay(&self.color_view, &self.depth_view, panel);
+                        self.renderer.draw_overlay(
+                            &self.frame_target.color_view,
+                            &self.frame_target.depth_view,
+                            panel,
+                        );
                     }
                 }
                 if view.prompts.visible()
@@ -860,8 +932,11 @@ impl Intro {
                             status.tutorial_interaction.prompt_offset()
                         }),
                     )?;
-                    self.renderer
-                        .draw_overlay(&self.color_view, &self.depth_view, &panel);
+                    self.renderer.draw_overlay(
+                        &self.frame_target.color_view,
+                        &self.frame_target.depth_view,
+                        &panel,
+                    );
                 }
             }
             // Statistics is a secondary-group screen, like Options. Do not
@@ -876,8 +951,11 @@ impl Intro {
                         .and_then(|status| status.stats.as_ref()),
                 )?;
                 if let Some(panel) = &view.stats_panel.prepared {
-                    self.renderer
-                        .draw_overlay(&self.color_view, &self.depth_view, panel);
+                    self.renderer.draw_overlay(
+                        &self.frame_target.color_view,
+                        &self.frame_target.depth_view,
+                        panel,
+                    );
                 }
             }
             if view.options_visible() {
@@ -888,15 +966,21 @@ impl Intro {
                         view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
                         view.secondary_fade.alpha(),
                     )?;
-                    self.renderer
-                        .draw_overlay(&self.color_view, &self.depth_view, &panel);
+                    self.renderer.draw_overlay(
+                        &self.frame_target.color_view,
+                        &self.frame_target.depth_view,
+                        &panel,
+                    );
                     if let Some(modal) = self.assets.save_dialog.prepare_name_modal(
                         &self.renderer,
                         &view.save_dialog,
                         view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
                     )? {
-                        self.renderer
-                            .draw_overlay(&self.color_view, &self.depth_view, &modal);
+                        self.renderer.draw_overlay(
+                            &self.frame_target.color_view,
+                            &self.frame_target.depth_view,
+                            &modal,
+                        );
                     }
                     if let Some((dialog, pressed_button)) = view.save_dialog.generic_prompt()
                         && let Some(menu) = &self.menu
@@ -909,8 +993,11 @@ impl Intro {
                                 .unwrap_or([-1.; 2]),
                             pressed_button,
                         )?;
-                        self.renderer
-                            .draw_overlay(&self.color_view, &self.depth_view, &panel);
+                        self.renderer.draw_overlay(
+                            &self.frame_target.color_view,
+                            &self.frame_target.depth_view,
+                            &panel,
+                        );
                     }
                 } else if view.settings_visible() {
                     view.settings_menu.update_levels(
@@ -920,8 +1007,11 @@ impl Intro {
                         self.audio_levels,
                     )?;
                     if let Some(panel) = &view.settings_menu.prepared {
-                        self.renderer
-                            .draw_overlay(&self.color_view, &self.depth_view, panel);
+                        self.renderer.draw_overlay(
+                            &self.frame_target.color_view,
+                            &self.frame_target.depth_view,
+                            panel,
+                        );
                     }
                 } else {
                     view.game_options.update(
@@ -931,8 +1021,11 @@ impl Intro {
                         view.secondary_fade.alpha(),
                     )?;
                     if let Some(panel) = &view.game_options.prepared {
-                        self.renderer
-                            .draw_overlay(&self.color_view, &self.depth_view, panel);
+                        self.renderer.draw_overlay(
+                            &self.frame_target.color_view,
+                            &self.frame_target.depth_view,
+                            panel,
+                        );
                     }
                 }
             }
@@ -947,8 +1040,11 @@ impl Intro {
                 let panel = menu
                     .frontend_prompt_assets()
                     .prepare_frontend_prompt(&self.renderer, &view.game_options.quit_prompt)?;
-                self.renderer
-                    .draw_overlay(&self.color_view, &self.depth_view, &panel);
+                self.renderer.draw_overlay(
+                    &self.frame_target.color_view,
+                    &self.frame_target.depth_view,
+                    &panel,
+                );
             }
             // 4b4dae draws the pause banner after every interface group.
             if let Some(banner) = view.pause_banner.update(
@@ -956,15 +1052,18 @@ impl Intro {
                 &self.renderer,
                 view.live_status.as_ref().and_then(|s| s.pause_banner),
             )? {
-                self.renderer
-                    .draw_overlay(&self.color_view, &self.depth_view, banner);
+                self.renderer.draw_overlay(
+                    &self.frame_target.color_view,
+                    &self.frame_target.depth_view,
+                    banner,
+                );
             }
             // 0x458af0 captures the fully painted frame, interface included.
             if self.screenshot.take_pending() {
-                screenshot::capture(presenter, &self.binding);
+                screenshot::capture(presenter, &self.frame_target.binding);
             }
             presenter
-                .present_binding(&self.binding)
+                .present_binding(&self.frame_target.binding)
                 .map_err(|e| e.to_string())?;
             return Ok(true);
         }

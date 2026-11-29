@@ -63,6 +63,8 @@ pub mod dust_scene;
 pub mod era_audio;
 #[path = "../../../src/bin/frontend/event_list.rs"]
 pub mod event_list;
+#[path = "../../../src/bin/frontend/frame_target.rs"]
+pub mod frame_target;
 #[path = "../../../src/bin/frontend/game_options.rs"]
 pub mod game_options;
 #[path = "../../../src/bin/frontend/gameplay_sound.rs"]

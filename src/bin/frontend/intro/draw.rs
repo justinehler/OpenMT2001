@@ -486,10 +486,16 @@ impl Intro {
             &mut view.scene,
             &mut view.prepared,
         )?;
-        self.renderer
-            .draw_prepared(&self.color_view, &self.depth_view, &view.prepared);
-        self.renderer
-            .draw_world_overlay(&self.color_view, &self.depth_view, &result.actors);
+        self.renderer.draw_prepared(
+            &self.frame_target.color_view,
+            &self.frame_target.depth_view,
+            &view.prepared,
+        );
+        self.renderer.draw_world_overlay(
+            &self.frame_target.color_view,
+            &self.frame_target.depth_view,
+            &result.actors,
+        );
         // 4b27e0 draws the bars over the world, before the caption, and the
         // HUD stays hidden for the whole sequence.
         let height = result.controller.letterbox_height();
@@ -498,8 +504,11 @@ impl Intro {
             result.letterbox = Some((height, opening::prepare_overlay(&self.renderer, &[bars])?));
         }
         if let Some((_, bars)) = &result.letterbox {
-            self.renderer
-                .draw_overlay(&self.color_view, &self.depth_view, bars);
+            self.renderer.draw_overlay(
+                &self.frame_target.color_view,
+                &self.frame_target.depth_view,
+                bars,
+            );
         }
         let title_id = result
             .controller
@@ -528,11 +537,14 @@ impl Intro {
             result.title = scene.map(|scene| (title_id, credit_row, text_alpha, scene));
         }
         if let Some((_, _, _, title)) = &result.title {
-            self.renderer
-                .draw_overlay(&self.color_view, &self.depth_view, title);
+            self.renderer.draw_overlay(
+                &self.frame_target.color_view,
+                &self.frame_target.depth_view,
+                title,
+            );
         }
         presenter
-            .present_binding(&self.binding)
+            .present_binding(&self.frame_target.binding)
             .map_err(|e| e.to_string())?;
         Ok(true)
     }

@@ -198,8 +198,13 @@ impl Layer {
         if near >= policy.far_distance {
             return Ok(self.range.clone());
         }
-        let projection =
-            QueryProjection::new(1280., 960., sample.vertical_fov, near, policy.far_distance)?;
+        let projection = QueryProjection::new(
+            crate::frame_target::LOGICAL_SIZE[0] as f32,
+            crate::frame_target::LOGICAL_SIZE[1] as f32,
+            sample.vertical_fov,
+            near,
+            policy.far_distance,
+        )?;
         let color = |value: u32| [16, 8, 0].map(|shift| ((value >> shift) & 255) as f32 / 255.);
         for auxiliary in &self.auxiliaries {
             let vehicle = u32::from_le_bytes(auxiliary[0x38..0x3c].try_into().unwrap()) as usize;

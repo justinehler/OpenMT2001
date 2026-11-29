@@ -356,8 +356,8 @@ mod tests {
             sample.vertical_fov,
             near,
             far,
-            1280,
-            960,
+            crate::frame_target::LOGICAL_SIZE[0] as i32,
+            crate::frame_target::LOGICAL_SIZE[1] as i32,
             [0., 1., 0., 1.],
         )
         .unwrap();

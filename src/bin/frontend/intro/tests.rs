@@ -355,8 +355,8 @@ fn supplied_normal_city_camera_matches_pe_fov_and_projection() {
             sample.vertical_fov,
             near,
             far,
-            1280,
-            960,
+            crate::frame_target::LOGICAL_SIZE[0] as i32,
+            crate::frame_target::LOGICAL_SIZE[1] as i32,
             [0., 1., 0., 1.],
         )
         .unwrap();
@@ -887,8 +887,8 @@ fn original_city_refresh_matches_independent_prepare() {
                 suncols: Some(&suncols),
                 phase: Some(hour),
                 camera: None,
-                width: 1280,
-                height: 960,
+                width: crate::frame_target::LOGICAL_SIZE[0],
+                height: crate::frame_target::LOGICAL_SIZE[1],
                 animated: true,
             })
             .unwrap();
@@ -1121,8 +1121,8 @@ fn verify_menu_vertex_upload_phase(phase: u32) {
         suncols: Some(&suncols),
         phase: Some(phase),
         camera: Some(camera),
-        width: 1280,
-        height: 960,
+        width: crate::frame_target::LOGICAL_SIZE[0],
+        height: crate::frame_target::LOGICAL_SIZE[1],
         animated: true,
     })
     .unwrap();
@@ -1377,8 +1377,8 @@ fn menu_batch_camera_upload_matches_individual_updates() {
         suncols: Some(&suncols),
         phase: Some(12),
         camera: Some(camera),
-        width: 1280,
-        height: 960,
+        width: crate::frame_target::LOGICAL_SIZE[0],
+        height: crate::frame_target::LOGICAL_SIZE[1],
         animated: true,
     })
     .unwrap();
@@ -1614,8 +1614,8 @@ fn capture_mr_monopoly_in_intro_city() {
         suncols: Some(&suncols),
         phase: Some(12),
         camera: Some(camera),
-        width: 1280,
-        height: 960,
+        width: crate::frame_target::LOGICAL_SIZE[0],
+        height: crate::frame_target::LOGICAL_SIZE[1],
         animated: true,
     })
     .unwrap();
@@ -1874,8 +1874,8 @@ fn normal_city_star_uploads_apply_detail_before_borrowing() {
         suncols: Some(&suncols),
         phase: Some(20),
         camera: Some(camera),
-        width: 1280,
-        height: 960,
+        width: crate::frame_target::LOGICAL_SIZE[0],
+        height: crate::frame_target::LOGICAL_SIZE[1],
         animated: true,
     })
     .unwrap();
@@ -2024,8 +2024,8 @@ fn right_drag_mode12_reframes_retained_gpu_city() {
         suncols: Some(&suncols),
         phase: Some(12),
         camera: Some(camera),
-        width: 1280,
-        height: 960,
+        width: crate::frame_target::LOGICAL_SIZE[0],
+        height: crate::frame_target::LOGICAL_SIZE[1],
         animated: true,
     })
     .unwrap();

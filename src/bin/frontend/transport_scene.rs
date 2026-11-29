@@ -30,8 +30,8 @@ impl Policy {
             return Ok(None);
         }
         QueryProjection::new(
-            1280.,
-            960.,
+            crate::frame_target::LOGICAL_SIZE[0] as f32,
+            crate::frame_target::LOGICAL_SIZE[1] as f32,
             sample.vertical_fov,
             near,
             self.distances.far_distance,
@@ -667,8 +667,8 @@ mod tests {
             suncols: Some(&suncols),
             phase: Some(12),
             camera: Some(camera(1)),
-            width: 1280,
-            height: 960,
+            width: crate::frame_target::LOGICAL_SIZE[0],
+            height: crate::frame_target::LOGICAL_SIZE[1],
             animated: true,
         })
         .unwrap();
