@@ -5,6 +5,7 @@ use super::{CommandAssets, Inputs, Policy, Session};
 mod business_actions;
 mod construction;
 mod event_cards;
+mod held_cards;
 mod openings;
 pub mod presentation;
 use construction::QueuedCommand;
@@ -1084,6 +1085,7 @@ impl<'data> Session<'data> {
         let saved_clock = save.clock()?;
         let scheduled = save.scheduled()?;
         let modern_presentation = crate::session_save::verified_modern_presentation_queue(save)?;
+        let retained_runtime = crate::save::extension::Extension::parse(save)?.is_some();
         let mut restored_commands = Vec::with_capacity(scheduled.len());
         let mut immediate_terms_topology = std::collections::VecDeque::new();
         let mut immediate_sale = None;
@@ -1417,6 +1419,7 @@ impl<'data> Session<'data> {
                     Ok(())
                 },
             };
+            let mut held_card = None;
             restore::player(
                 player,
                 &mut self.roster.manager,
@@ -1427,22 +1430,33 @@ impl<'data> Session<'data> {
                     current_player: &mut current,
                     initial_cash: self.world.player_money,
                 },
-                |reference, card, manager| {
-                    // 48c800 calls 41bc30 after copying the prefix. Its 32
-                    // broadcast marks the card used, then 33 delivers it to
-                    // this player's newly constructed event auxiliary.
-                    deck.draw_specific(card, |dealt, _| {
-                        let row = manager
-                            .players
-                            .iter_mut()
-                            .find(|row| row.reference == reference)
-                            .ok_or("held-card player disappeared")?;
-                        let auxiliary =
-                            u32::from_le_bytes(row.bytes[0x21c..0x220].try_into().unwrap());
-                        crate::event_cards::lifecycle::receive(row, auxiliary, dealt)
-                    })
+                |_, card, _| {
+                    held_card = Some(card);
+                    Ok(())
                 },
             )?;
+            // 48c800's request follows prefix copy. The deck rebuilds now,
+            // but its 33 reply waits for the normal player inbox pass.
+            if let Some(card) = held_card {
+                let mut messages = crate::player_messages::Context {
+                    arena: crate::player_messages::Arena {
+                        next: self.allocation_next,
+                    },
+                    current_player: current,
+                    network: [false; 2],
+                    prior: [0; 48],
+                };
+                held_cards::restore(
+                    card,
+                    &mut self.roster.manager,
+                    deck,
+                    &mut messages,
+                    assets.image,
+                    saved_clock.calendar[4],
+                    retained_runtime,
+                )?;
+                self.allocation_next = messages.arena.next;
+            }
         }
         self.roster.status.current_player = current;
         self.roster.status.ai_count = self
