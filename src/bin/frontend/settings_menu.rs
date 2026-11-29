@@ -81,6 +81,7 @@ pub enum Button {
     DistanceRight,
     AutoRotate,
     InvertVertical,
+    HardwareCursor,
     SensitivityLeft,
     SensitivityTrack,
     SensitivityRight,
@@ -129,6 +130,7 @@ impl Default for GraphicsLevels {
 pub struct GameplayLevels {
     pub auto_rotate: bool,
     pub invert_vertical: bool,
+    /// Profile +0x428 / g_ProfileOptions.HardwareCursor (0x4c1dd0).
     pub hardware_cursor: bool,
     pub mouse_sensitivity: u8,
 }
@@ -137,6 +139,7 @@ impl Default for GameplayLevels {
         Self {
             auto_rotate: true,
             invert_vertical: false,
+            // 0x4c1c50: off for normal performance=2 (0x4b9140), on for 0.
             hardware_cursor: false,
             mouse_sensitivity: 50,
         }
@@ -441,6 +444,7 @@ impl Assets {
             (Page::Graphics, Button::Back) => 34,
             (Page::Gameplay, Button::AutoRotate) => 13,
             (Page::Gameplay, Button::InvertVertical) => 18,
+            (Page::Gameplay, Button::HardwareCursor) => 22,
             (Page::Gameplay, Button::Back) => 33,
             _ => return None,
         };
@@ -475,6 +479,7 @@ impl Assets {
             &[
                 Button::AutoRotate,
                 Button::InvertVertical,
+                Button::HardwareCursor,
                 Button::SensitivityLeft,
                 Button::SensitivityRight,
                 Button::SensitivityTrack,
@@ -1400,6 +1405,10 @@ impl View {
             Some(Button::InvertVertical) => {
                 self.gameplay.invert_vertical = !self.gameplay.invert_vertical
             }
+            // 0x493320 commits the third checkbox and applies its mode immediately.
+            Some(Button::HardwareCursor) => {
+                self.gameplay.hardware_cursor = !self.gameplay.hardware_cursor
+            }
             Some(Button::SensitivityLeft) => {
                 self.gameplay.mouse_sensitivity = self.gameplay.mouse_sensitivity.saturating_sub(1)
             }
@@ -1750,9 +1759,13 @@ mod graphics_tests {
         let [l, t, r, b] = assets.panel(Page::Gameplay).regions[22];
         assert_eq!(
             assets.button(Page::Gameplay, [(l + r) * 0.5, (t + b) * 0.5]),
-            None,
-            "native Hardware Cursor checkbox is disabled"
+            Some(Button::HardwareCursor),
+            "third Gameplay checkbox is interactive (0x493320)"
         );
+        click(&mut view, Button::HardwareCursor, &mut audio);
+        assert!(view.gameplay.hardware_cursor);
+        click(&mut view, Button::HardwareCursor, &mut audio);
+        assert!(!view.gameplay.hardware_cursor);
         click(&mut view, Button::AutoRotate, &mut audio);
         click(&mut view, Button::InvertVertical, &mut audio);
         assert!(!view.gameplay.auto_rotate && view.gameplay.invert_vertical);

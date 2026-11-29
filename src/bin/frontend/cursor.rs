@@ -17,6 +17,27 @@ struct Image {
 pub const COUNT: usize = 8;
 pub struct Images([Image; COUNT]);
 impl Images {
+    /// 0x439000 loads eight on-disk Windows cursors, in native state order.
+    /// Their art and hotspots differ from the software GTD collection.
+    pub fn load_hardware(installer: &std::path::Path) -> Result<Self, String> {
+        let names = [
+            "pointer", "rotate", "track", "hand", "block", "building", "people", "city",
+        ];
+        let images = names
+            .into_iter()
+            .map(|name| {
+                let path = installer
+                    .join("Standard/cursors")
+                    .join(format!("mono_cursor_{name}.cur"));
+                let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                Image::from_cur(&bytes)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self(
+            images.try_into().map_err(|_| "hardware cursor count")?,
+        ))
+    }
+
     pub fn load(index: &ArchiveIndex, archive: &[u8]) -> Result<Self, String> {
         // Original004bd677 registers this collection in file order at6874f0.
         let entry = index
@@ -71,7 +92,7 @@ impl Images {
 const UI_SPACE: [u32; 2] = [640, 480];
 
 /// Uniform scale of the software cursor in a window of `size` physical pixels.
-/// Hardware cursors (pending #66) stay at texel size.
+/// Hardware cursors stay at texel size, as loaded by 0x439000.
 fn ui_scale(size: [u32; 2], hardware_cursor: bool) -> [f64; 2] {
     if hardware_cursor || size[0] == 0 || size[1] == 0 {
         return [1.0, 1.0];
@@ -82,6 +103,84 @@ fn ui_scale(size: [u32; 2], hardware_cursor: bool) -> [f64; 2] {
 }
 
 impl Image {
+    /// Decode the original single-image, 4-bit palette Windows CUR format.
+    fn from_cur(bytes: &[u8]) -> Result<Self, String> {
+        let word = |at| -> Result<u16, String> {
+            Ok(u16::from_le_bytes(
+                bytes
+                    .get(at..at + 2)
+                    .ok_or("truncated cursor")?
+                    .try_into()
+                    .unwrap(),
+            ))
+        };
+        let dword = |at| -> Result<u32, String> {
+            Ok(u32::from_le_bytes(
+                bytes
+                    .get(at..at + 4)
+                    .ok_or("truncated cursor")?
+                    .try_into()
+                    .unwrap(),
+            ))
+        };
+        if word(0)? != 0 || word(2)? != 2 || word(4)? != 1 {
+            return Err("expected a single Windows cursor".into());
+        }
+        let at = dword(18)? as usize;
+        let data = bytes.get(at..).ok_or("cursor image outside file")?;
+        // All eight originals use a 40-byte DIB, 16 BGRA palette entries,
+        // bottom-up XOR rows followed by bottom-up 1-bit transparency rows.
+        let header = data.get(..104).ok_or("truncated cursor bitmap")?;
+        let w = u32::from_le_bytes(header[4..8].try_into().unwrap());
+        let h = u32::from_le_bytes(header[8..12].try_into().unwrap()) / 2;
+        if header[..4] != 40u32.to_le_bytes()
+            || header[12..16] != [1, 0, 4, 0]
+            || header[16..20] != [0; 4]
+            || w == 0
+            || h == 0
+            || w > 256
+            || h > 256
+        {
+            return Err("unsupported cursor bitmap".into());
+        }
+        let (w, h) = (w as usize, h as usize);
+        let xor_stride = (w * 4).div_ceil(32) * 4;
+        let and_stride = w.div_ceil(32) * 4;
+        let pixels = data
+            .get(104..104 + (xor_stride + and_stride) * h)
+            .ok_or("truncated cursor rows")?;
+        let hotspot = [word(10)?, word(12)?];
+        if usize::from(hotspot[0]) >= w || usize::from(hotspot[1]) >= h {
+            return Err("cursor hotspot outside image".into());
+        }
+        let mut rgba = Vec::with_capacity(w * h * 4);
+        for y in (0..h).rev() {
+            for x in 0..w {
+                let packed = pixels[y * xor_stride + x / 2];
+                let color = usize::from(if x.is_multiple_of(2) {
+                    packed >> 4
+                } else {
+                    packed & 15
+                });
+                let palette = &header[40 + color * 4..44 + color * 4];
+                let clear =
+                    pixels[xor_stride * h + y * and_stride + x / 8] & (0x80 >> (x % 8)) != 0;
+                rgba.extend_from_slice(&[
+                    palette[2],
+                    palette[1],
+                    palette[0],
+                    if clear { 0 } else { 255 },
+                ]);
+            }
+        }
+        Ok(Self {
+            width: w as u16,
+            height: h as u16,
+            rgba,
+            hotspot,
+        })
+    }
+
     /// Magnify the source art without changing the displayed size or hotspot.
     /// The existing bilinear presentation resampling still uses the same final
     /// physical dimensions. MMPX runs only when the cursor set is rebuilt.
@@ -168,8 +267,8 @@ impl Image {
     }
 }
 
-/// Native cursors for every original state, rebuilt when the window size or the
-/// hardware-cursor setting changes the scale they are shown at.
+/// Native cursors for the original hardware images. Software images use the
+/// rendered overlay below. Hardware uploads retain their original texel size.
 pub struct Cursors {
     images: Images,
     filter: UiFilter,
@@ -307,7 +406,7 @@ mod tests {
         assert_eq!(ui_scale([640, 480], false), [1.0, 1.0]);
         assert_eq!(ui_scale([1024, 768], false), [1.6, 1.6]);
         assert_eq!(ui_scale([1280, 960], false), [2.0, 2.0]);
-        // Hardware cursors stay at texel size until #66 decides their presentation.
+        // Hardware cursors keep their on-disk dimensions.
         assert_eq!(ui_scale([1024, 768], true), [1.0, 1.0]);
         // A minimised window keeps whatever cursors it has at texel size.
         assert_eq!(ui_scale([0, 0], false), [1.0, 1.0]);
@@ -455,6 +554,208 @@ mod tests {
                     u32::from(image.hotspot[1])
                 ],
                 std::array::from_fn(|j| word(at + 4 + j * 4))
+            );
+        }
+    }
+}
+
+/// The original 0x439060 software path submits the selected GTD quad last,
+/// in 640x480 UI coordinates. Keep this in the rendered frame, not the OS.
+pub struct Software {
+    scenes: Vec<openmt2001::render::PreparedScene>,
+}
+impl Software {
+    pub fn new(images: &Images, renderer: &openmt2001::render::Renderer) -> Result<Self, String> {
+        let scenes = images
+            .0
+            .iter()
+            .map(|image| {
+                let mut surface = crate::ui::Surface {
+                    vertices: Vec::new(),
+                    alpha: Vec::new(),
+                    width: u32::from(image.width),
+                    height: u32::from(image.height),
+                    pixels: image.rgba.clone(),
+                };
+                let [x, y] = image.hotspot.map(|v| -f32::from(v));
+                surface.quad(
+                    [
+                        [x, y],
+                        [x, y + f32::from(image.height)],
+                        [x + f32::from(image.width), y + f32::from(image.height)],
+                        [x + f32::from(image.width), y],
+                    ],
+                    [[0., 0.], [0., 1.], [1., 1.], [1., 0.]],
+                    [0xffffffff; 4],
+                );
+                renderer.prepare(&[surface.draw()], Self::projection([0.; 2]), None)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self { scenes })
+    }
+    fn projection([x, y]: [f32; 2]) -> [f32; 16] {
+        [
+            2. / 640.,
+            0.,
+            0.,
+            0.,
+            0.,
+            -2. / 480.,
+            0.,
+            0.,
+            0.,
+            0.,
+            1.,
+            0.,
+            -1. + x * 2. / 640.,
+            1. - y * 2. / 480.,
+            0.,
+            1.,
+        ]
+    }
+    pub fn draw(
+        &self,
+        renderer: &openmt2001::render::Renderer,
+        color: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+        kind: usize,
+        pointer: [f32; 2],
+    ) -> Result<(), String> {
+        if let Some(scene) = self.scenes.get(kind) {
+            renderer.update_camera(scene, 0, Self::projection(pointer), None)?;
+            renderer.draw_overlay(color, depth, scene);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Presentation {
+    System,
+    Hardware(usize),
+    Software(usize),
+}
+/// Show a desktop pointer outside the focused client, including its black bars.
+/// 0x4c6960 similarly restores the OS pointer for non-client mouse movement.
+pub fn presentation(
+    hardware: bool,
+    focused: bool,
+    pointer: Option<[f32; 2]>,
+    kind: Option<usize>,
+) -> Presentation {
+    match (focused, pointer, kind) {
+        (true, Some(_), Some(kind)) if hardware => Presentation::Hardware(kind),
+        (true, Some(_), Some(kind)) => Presentation::Software(kind),
+        _ => Presentation::System,
+    }
+}
+
+/// Map physical client coordinates to the cursor's virtual UI space.
+pub fn pointer(position: [f64; 2], size: [u32; 2]) -> Option<[f32; 2]> {
+    let [x, y, width, height] = crate::present::frame_rect(size);
+    let [px, py] = position.map(|v| v as f32);
+    if width <= 0. || height <= 0. || px < x || py < y || px >= x + width || py >= y + height {
+        return None;
+    }
+    Some([(px - x) * 640. / width, (py - y) * 480. / height])
+}
+
+#[cfg(test)]
+mod mode_tests {
+    use super::*;
+    #[test]
+    fn flag_selects_cursor_owner_and_focus_or_leaving_restores_system_pointer() {
+        for kind in 0..COUNT {
+            assert_eq!(
+                presentation(true, true, Some([20.; 2]), Some(kind)),
+                Presentation::Hardware(kind)
+            );
+            assert_eq!(
+                presentation(false, true, Some([20.; 2]), Some(kind)),
+                Presentation::Software(kind)
+            );
+            for flag in [false, true] {
+                assert_eq!(
+                    presentation(flag, false, Some([20.; 2]), Some(kind)),
+                    Presentation::System
+                );
+                assert_eq!(
+                    presentation(flag, true, None, Some(kind)),
+                    Presentation::System
+                );
+                assert_eq!(
+                    presentation(flag, true, Some([20.; 2]), None),
+                    Presentation::System
+                );
+            }
+        }
+        assert_eq!(pointer([960., 540.], [1920, 1080]), Some([320., 240.]));
+        assert_eq!(pointer([0., 540.], [1920, 1080]), None);
+        assert_eq!(pointer([0., 0.], [0, 0]), None);
+    }
+    #[test]
+    fn decodes_palette_transparency_bottom_up_rows_and_hardware_hotspot() {
+        let mut bytes = vec![0; 22 + 104 + 16];
+        bytes[2..4].copy_from_slice(&2u16.to_le_bytes());
+        bytes[4..6].copy_from_slice(&1u16.to_le_bytes());
+        bytes[10..12].copy_from_slice(&1u16.to_le_bytes());
+        bytes[18..22].copy_from_slice(&22u32.to_le_bytes());
+        bytes[22..26].copy_from_slice(&40u32.to_le_bytes());
+        bytes[26..30].copy_from_slice(&2u32.to_le_bytes());
+        bytes[30..34].copy_from_slice(&4u32.to_le_bytes());
+        bytes[34..38].copy_from_slice(&[1, 0, 4, 0]);
+        bytes[22 + 44..22 + 48].copy_from_slice(&[3, 2, 1, 0]);
+        bytes[126] = 0x10; // bottom: palette 1, palette 0.
+        bytes[130] = 0x01; // top: palette 0, palette 1.
+        bytes[138] = 0x80; // top left transparent.
+        let image = Image::from_cur(&bytes).unwrap();
+        assert_eq!(image.hotspot, [1, 0]);
+        assert_eq!([image.width, image.height], [2, 2]);
+        assert_eq!(
+            image.rgba,
+            [0, 0, 0, 0, 1, 2, 3, 255, 1, 2, 3, 255, 0, 0, 0, 255]
+        );
+        assert!(Image::from_cur(&bytes[..130]).is_err());
+        bytes[10..12].copy_from_slice(&2u16.to_le_bytes());
+        assert!(Image::from_cur(&bytes).is_err());
+    }
+}
+
+#[cfg(test)]
+mod hardware_asset_tests {
+    #[test]
+    #[ignore = "requires original installer cursors"]
+    fn original_hardware_images_keep_file_hotspots_in_host_state_order() {
+        let parameters = openmt2001::fixtures::path("PARAMETERS");
+        let installer = parameters.parent().unwrap().parent().unwrap();
+        let images = super::Images::load_hardware(installer).unwrap();
+        for (image, hotspot) in images.0.iter().zip([
+            [0, 0],
+            [7, 12],
+            [12, 12],
+            [3, 0],
+            [0, 0],
+            [0, 0],
+            [0, 0],
+            [0, 0],
+        ]) {
+            assert_eq!([image.width, image.height], [32, 32]);
+            assert_eq!(image.hotspot, hotspot);
+            assert!(
+                image
+                    .rgba
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|pixel| pixel[3] == 255)
+            );
+            assert!(
+                image
+                    .rgba
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|pixel| pixel[3] == 0)
             );
         }
     }
