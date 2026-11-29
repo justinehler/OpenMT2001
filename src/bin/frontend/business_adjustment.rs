@@ -1028,27 +1028,27 @@ impl Assets {
             .map_err(|e| e.to_string())?
             .textures[6..8]
             .iter()
-            .map(Surface::new)
+            .map(Surface::from_cached_texture)
             .collect();
         let buttons = TextureSet::parse(payload("gamedata2/GenericTextures640/textures.gtd")?)
             .map_err(|e| e.to_string())?
             .textures[79..82]
             .iter()
-            .map(Surface::new)
+            .map(Surface::from_cached_texture)
             .collect();
         let generic = TextureSet::parse(payload("gamedata2/GenericTextures640/textures.gtd")?)
             .map_err(|e| e.to_string())?;
         let apply_buttons = APPLY_TEXTURES
             .iter()
-            .map(|&i| Surface::new(&generic.textures[i]))
+            .map(|&i| Surface::from_cached_texture(&generic.textures[i]))
             .collect();
         let arrows = [97, 98, 99, 101, 102, 103]
             .iter()
-            .map(|&i| Surface::new(&generic.textures[i]))
+            .map(|&i| Surface::from_cached_texture(&generic.textures[i]))
             .collect();
         let numeric_arrows = RETAIL_ARROW_TEXTURES
             .iter()
-            .map(|&i| Surface::new(&generic.textures[i]))
+            .map(|&i| Surface::from_cached_texture(&generic.textures[i]))
             .collect();
         let tab = fs::read(installer.join("Standard/fonts/tahoma10bldnoantip.tab"))
             .map_err(|e| e.to_string())?;
@@ -1100,7 +1100,7 @@ impl Assets {
                 generic
                     .textures
                     .get(image)
-                    .map(Surface::new)
+                    .map(Surface::from_cached_texture)
                     .ok_or("adjustment commodity icon texture".to_string())
             })
             .collect::<Result<Vec<_>, _>>()?;

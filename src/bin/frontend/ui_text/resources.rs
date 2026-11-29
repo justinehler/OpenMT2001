@@ -120,7 +120,7 @@ impl UiTextResources {
             .map(|page| {
                 self.pages
                     .page(slot, page)
-                    .map(|record| crate::ui::Surface::new(&record))
+                    .map(|record| crate::ui::Surface::from_cached_texture(&record))
             })
             .collect()
     }

@@ -2,10 +2,7 @@
 //! images. The native host owns cursor presentation; no OS cursor API enters shared
 //! assets or simulation.
 use crate::render_settings::UiFilter;
-use openmt2001::{
-    archive::ArchiveIndex,
-    texture::{TextureSet, loader_pixels},
-};
+use openmt2001::{archive::ArchiveIndex, texture::TextureSet};
 use winit::{event_loop::ActiveEventLoop, window::CustomCursor};
 struct Image {
     width: u16,
@@ -42,7 +39,8 @@ impl Images {
             // Original004391e0 sets dimensions from the registered image and
             // these hotspots;004390a0 subtracts them from pointer coordinates.
             let image = set.textures.get(i).ok_or("missing inspection cursor")?;
-            let mut rgba = loader_pixels(image);
+            // #712: 0x4ff8a7 skips conversion for this archived collection.
+            let mut rgba = image.texels.to_vec();
             // Hotspot Y -1 (states 3-7): the image starts one pixel below the pointer.
             // Native custom cursors require a nonnegative hotspot, so prepend one clear row.
             let padded = hotspot_y < 0;
@@ -224,6 +222,42 @@ impl Cursors {
 #[cfg(test)]
 mod tests {
     use super::{Image, UiFilter, ui_scale};
+
+    #[test]
+    fn archived_cursor_loader_preserves_stored_rgba() {
+        // #712: 0x4bd550 loads this bank through 0x4ff880's cache-hit path.
+        let stored = [24, 56, 198, 128];
+        let mut archive = 8u32.to_le_bytes().to_vec();
+        for _ in 0..8 {
+            let mut record = [0u32; 14];
+            record[1] = 1;
+            record[2] = 1;
+            record[3] = 1f32.to_bits();
+            record[4] = 1f32.to_bits();
+            for word in record {
+                archive.extend(word.to_le_bytes());
+            }
+            archive.extend(stored);
+        }
+        let index = openmt2001::archive::ArchiveIndex {
+            header_words: [0; 8],
+            version: 3,
+            header_flags: 0,
+            entries: vec![openmt2001::archive::ArchiveEntry {
+                path: "gamedata2/Cursors/textures.gtd".into(),
+                offset: 0,
+                length: archive.len() as u64,
+                metadata: [0; 13],
+            }],
+        };
+        let images = super::Images::load(&index, &archive).unwrap();
+        for (i, image) in images.0.iter().enumerate() {
+            assert_eq!(image.width, 1);
+            assert_eq!(image.height, if [0, 1, 3].contains(&i) { 1 } else { 2 });
+            assert_eq!(&image.rgba[image.rgba.len() - 4..], stored);
+            assert!(image.rgba[..image.rgba.len() - 4].iter().all(|&b| b == 0));
+        }
+    }
 
     #[test]
     fn original_cursor_upload_bytes_are_unchanged() {
@@ -422,10 +456,8 @@ mod tests {
             assert_eq!(image.hotspot, [5, 0]);
             let row = usize::from(image.width) * 4;
             assert!(image.rgba[..row].iter().all(|&v| v == 0));
-            assert_eq!(
-                image.rgba[row..],
-                openmt2001::texture::loader_pixels(texture)[..]
-            );
+            // #712: cursor collection cache hits preserve the archived bytes.
+            assert_eq!(image.rgba[row..], texture.texels[..]);
         }
     }
     #[test]

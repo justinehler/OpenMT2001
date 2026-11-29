@@ -144,10 +144,20 @@ impl Assets {
         Ok(Self {
             main: regions[0],
             base,
-            textures: generic.textures.iter().map(Surface::new).collect(),
+            textures: generic
+                .textures
+                .iter()
+                .map(Surface::from_cached_texture)
+                .collect(),
             fonts: [
-                font.textures[..2].iter().map(Surface::new).collect(),
-                font.textures[6..8].iter().map(Surface::new).collect(),
+                font.textures[..2]
+                    .iter()
+                    .map(Surface::from_cached_texture)
+                    .collect(),
+                font.textures[6..8]
+                    .iter()
+                    .map(Surface::from_cached_texture)
+                    .collect(),
             ],
             tabs: [read("cust640p.tab")?, read("tahoma10bldnoantip.tab")?],
             strings: crate::tooltip::localized_strings(installer, strings)?,

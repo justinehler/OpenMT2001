@@ -178,7 +178,7 @@ impl Navigator {
                 .ok_or("Navigator arrow texture range")?,
         )
         .map_err(|e| e.to_string())?;
-        let mut map = Surface::new(
+        let mut map = Surface::from_cached_texture(
             textures
                 .textures
                 .first()
@@ -199,7 +199,7 @@ impl Navigator {
             );
         }
         surfaces.push(map);
-        let arrow = Surface::new(
+        let arrow = Surface::from_cached_texture(
             textures
                 .textures
                 .get(12)
@@ -212,7 +212,7 @@ impl Navigator {
             upper_backing_color: color,
             native_primitives,
             arrow,
-            ownership: Surface::new(
+            ownership: Surface::from_cached_texture(
                 textures
                     .textures
                     .get(13)

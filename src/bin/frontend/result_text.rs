@@ -67,7 +67,7 @@ impl Assets {
                 .get(8..10)
                 .ok_or("result font4 pages missing")?
                 .iter()
-                .map(Surface::new)
+                .map(Surface::from_cached_texture)
                 .collect();
             let tab = fs::read(installer.join("Standard/fonts/coppgoth23p.tab"))
                 .map_err(|e| e.to_string())?;
@@ -79,7 +79,7 @@ impl Assets {
                 .get(6..8)
                 .ok_or("result font3 pages missing")?
                 .iter()
-                .map(Surface::new)
+                .map(Surface::from_cached_texture)
                 .collect();
             let credit_heading_tab =
                 fs::read(installer.join("Standard/fonts/tahoma10bldnoantip.tab"))

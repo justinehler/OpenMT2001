@@ -407,7 +407,7 @@ impl Assets {
         )
         .map_err(|e| e.to_string())?;
         //42851d supplies normal texture82 for TIME_OPTIONS_ICON.
-        let options_button = Surface::new(
+        let options_button = Surface::from_cached_texture(
             generic
                 .textures
                 .get(82)
@@ -442,14 +442,14 @@ impl Assets {
                     .get(4..6)
                     .ok_or("shared font2 pages missing")?
                     .iter()
-                    .map(Surface::new)
+                    .map(Surface::from_cached_texture)
                     .collect(),
                 tab,
                 font.textures
                     .get(6..8)
                     .ok_or("shared font3 pages missing")?
                     .iter()
-                    .map(Surface::new)
+                    .map(Surface::from_cached_texture)
                     .collect(),
                 button_tab,
             )
@@ -496,7 +496,11 @@ impl Assets {
             manager_bounds,
             speed_bounds,
             options_button,
-            generic: generic.textures.iter().map(Surface::new).collect(),
+            generic: generic
+                .textures
+                .iter()
+                .map(Surface::from_cached_texture)
+                .collect(),
             font: font_pages,
             tab,
             button_font: button_pages,

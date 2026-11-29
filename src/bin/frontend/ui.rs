@@ -5,7 +5,7 @@ mod text_entry;
 pub mod text_field;
 use openmt2001::{
     render::{SurfaceMode, TexturedDraw},
-    texture::{TextureRecord, loader_pixels},
+    texture::TextureRecord,
 };
 pub use text_entry::{text_entry, text_entry_style0};
 
@@ -458,12 +458,11 @@ pub struct Surface {
     pub pixels: Vec<u8>,
 }
 impl Surface {
-    pub fn new(texture: &TextureRecord<'_>) -> Self {
-        Self::with_pixels(texture, loader_pixels(texture))
-    }
-    /// Archive records already contain the loader's colour conversion.
+    /// Archive records already contain the loader's colour conversion (#712).
     /// 0x4ffb42 skips 0x4ffb75 on a cache hit; 0x4ffd6f/0x4ffdb5
     /// reads the cached record and texels unchanged before registration.
+    /// Collections use the equivalent cache-hit branch at 0x4ff8a7.
+    /// Loose font .tab files contain metrics; their image pages are archived.
     pub fn from_cached_texture(texture: &TextureRecord<'_>) -> Self {
         Self::with_pixels(texture, texture.texels.to_vec())
     }
@@ -1393,6 +1392,68 @@ mod tests {
     }
 
     #[test]
+    fn cached_texture_keeps_saturation_sensitive_rgb_and_alpha() {
+        // #712: both single textures (0x4ffb42) and collections (0x4ff8a7)
+        // skip saturation when their records already exist in the archive.
+        let mut bytes = vec![0; 60];
+        for (offset, word) in [
+            (0, 1u32),
+            (8, 2),
+            (12, 1),
+            (16, 2f32.to_bits()),
+            (20, 1f32.to_bits()),
+        ] {
+            bytes[offset..offset + 4].copy_from_slice(&word.to_le_bytes());
+        }
+        let stored = [24, 56, 198, 128, 80, 90, 100, 0];
+        bytes.extend(stored);
+        let set = openmt2001::texture::TextureSet::parse(&bytes).unwrap();
+        let record = &set.textures[0];
+        assert_ne!(openmt2001::texture::loader_pixels(record), stored);
+        let surface = super::Surface::from_cached_texture(record);
+        assert_eq!((surface.width, surface.height), (2, 1));
+        assert_eq!(surface.pixels, stored);
+        assert!(surface.vertices.is_empty());
+        assert!(surface.alpha.is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires original archived font collections"]
+    fn archived_font_saturation_does_not_change_outline_or_alpha() {
+        use openmt2001::{archive::ArchiveIndex, texture::TextureSet};
+        let archive = std::fs::read(openmt2001::fixtures::path("ARCHIVE_BIN")).unwrap();
+        let directory = std::fs::read(openmt2001::fixtures::path("ARCHIVE_DIR")).unwrap();
+        let index = ArchiveIndex::parse(&directory, archive.len() as u64).unwrap();
+        for resolution in [640, 800, 1024] {
+            let entry = index
+                .find(&format!("gamedata2/font{resolution}/textures.gtd"))
+                .unwrap();
+            let set = TextureSet::parse(
+                &archive[entry.offset as usize..(entry.offset + entry.length) as usize],
+            )
+            .unwrap();
+            for (page, record) in set.textures.iter().enumerate() {
+                // #712/#232: the outline is embedded in grayscale font RGB.
+                // Saturation cannot restore missing black pixels or alpha.
+                assert!(
+                    record
+                        .texels
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .all(|p| p[0] == p[1] && p[1] == p[2])
+                );
+                let converted = openmt2001::texture::loader_pixels(record);
+                assert_eq!(converted, record.texels, "font{resolution} page {page}");
+                assert_eq!(
+                    super::Surface::from_cached_texture(record).pixels,
+                    record.texels
+                );
+            }
+        }
+    }
+
+    #[test]
     fn default_panel_loaders_cull_layout_quads_without_losing_texture_alpha_or_bounds() {
         // A front-facing textured triangle and a reverse-facing layout
         // triangle share a rectangle, as the original panel meshes do.
@@ -1454,7 +1515,7 @@ mod tests {
             assert_eq!(base.len(), 1);
             assert_eq!(base[0].vertices.len(), 3);
             assert_eq!(base[0].alpha, [255; 3]);
-            // This archive record is already converted. A second saturation
+            // #712: this archive record is already converted. A second saturation
             // pass would change RGB even though it preserves alpha.
             assert_eq!(base[0].pixels, [80, 90, 100, 128]);
             assert_eq!(bounds, [[0., -1., 1., -0.]]);
