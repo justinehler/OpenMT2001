@@ -166,7 +166,7 @@ pub fn bind_category(
             .ok_or("building link precedes arena")? as usize;
         if !offset.is_multiple_of(RECORD_SIZE)
             || offset / RECORD_SIZE >= records.len()
-            || visited >= COUNT
+            || visited >= records.len()
         {
             return Err("invalid or cyclic category building chain".into());
         }
@@ -342,7 +342,7 @@ pub fn remove_category_building(
         }
         reference = u32::from_le_bytes(records[slot][0x44..0x48].try_into().unwrap());
         visited += 1;
-        if visited >= COUNT {
+        if visited >= records.len() {
             return Err("cyclic category building chain".into());
         }
     }
@@ -425,7 +425,7 @@ pub fn remove_category_building(
         }
         reference = u32::from_le_bytes(records[remaining_slot][0x44..0x48].try_into().unwrap());
         visited += 1;
-        if visited >= COUNT {
+        if visited >= records.len() {
             return Err("cyclic category building chain".into());
         }
     }

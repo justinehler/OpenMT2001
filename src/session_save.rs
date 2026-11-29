@@ -1197,17 +1197,40 @@ struct OptionsContinuation {
 }
 impl SaveProjection<'_> {
     pub fn encode(
-        self,
+        mut self,
         image: &crate::pe::PeImage<'_>,
         cameras: [[u8; 196]; 2],
         game_mode: u32,
         host: Option<AuctionHostState>,
         interface_mode: u32,
     ) -> Result<Vec<u8>, String> {
-        self.encode_continuation(image, cameras, game_mode, host, interface_mode, None)
+        // Scheduled autosaves bypass Session's manual-save wrapper. They
+        // must omit the planner from the native and runtime save records too.
+        let ranges = self.city.category_footprints;
+        let preview =
+            crate::construction_preview::take(&mut self.city.categories, &mut self.city.buildings)?;
+        let result = (|| {
+            if preview.is_some() {
+                crate::ai_space::refresh_all(
+                    &mut self.city.category_footprints,
+                    &self.city.categories,
+                    image,
+                )?;
+            }
+            self.encode_continuation(image, cameras, game_mode, host, interface_mode, None)
+        })();
+        if let Some(record) = preview {
+            crate::construction_preview::restore(
+                &mut self.city.categories,
+                &mut self.city.buildings,
+                record,
+            )?;
+            self.city.category_footprints = ranges;
+        }
+        result
     }
     fn encode_continuation(
-        self,
+        &mut self,
         image: &crate::pe::PeImage<'_>,
         cameras: [[u8; 196]; 2],
         game_mode: u32,
@@ -1253,7 +1276,7 @@ impl SaveProjection<'_> {
             .selected_level()
             .ok_or("save has no selected level")?
             .id();
-        let prefixes = self.roster.account_prefixes(&self.city)?;
+        let prefixes = self.roster.account_prefixes(self.city)?;
         let current = self
             .roster
             .manager
