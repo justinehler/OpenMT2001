@@ -15,6 +15,9 @@ struct AiEvents<'a, 'b> {
     hour: i32,
 }
 impl crate::script_events::Host for AiEvents<'_, '_> {
+    fn admit_pending(&mut self, events: &mut crate::script_events::Events) {
+        self.roster.borrow_mut().scripts.admit_pending(events);
+    }
     fn invoke(
         &mut self,
         event: crate::script_events::Event,

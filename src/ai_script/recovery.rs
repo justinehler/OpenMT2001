@@ -19,6 +19,8 @@ impl AiScript {
                     players,
                     &mut self.scores,
                     &mut self.twiddle_thumbs,
+                    &mut self.globals,
+                    &mut |event| self.bootstrap_events.push(event),
                     id,
                     args,
                     current_hour,
