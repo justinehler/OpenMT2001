@@ -566,12 +566,15 @@ fn per_peer_players(record: &mut Vec<u8>) -> Result<(), String> {
                 bytes.fill(0);
             }
         }
-        // A computer row's controller (its offer delay +8 and everything
+        // A computer row's controller (its offer delay +8, context +0xc and everything
         // after the native account, from +0x1bc) runs on the authority alone
-        // (0x481680); every peer applies its commands, so its account stays
-        // compared.
+        // (0x48cea0). Offer execution stores its identity at +0xc (0x469c4c;
+        // negotiation also writes it at 0x477c0b). Messages carry that context
+        // (0x48cab0), but do not replicate the controller field; 0x481340
+        // samples only cash and share. Every peer applies gameplay commands,
+        // so the account stays compared.
         if player.get(8 + 0x154..8 + 0x158) == Some(&1u32.to_le_bytes()[..]) {
-            for range in [8..12, 0x1bc..length] {
+            for range in [8..16, 0x1bc..length] {
                 if let Some(bytes) = player.get_mut(8 + range.start..8 + range.end) {
                     bytes.fill(0);
                 }

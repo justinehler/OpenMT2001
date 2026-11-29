@@ -440,6 +440,95 @@ fn per_peer_player_state_is_blanked_and_shared_state_is_kept() {
     assert!(per_peer_players(&mut truncated).is_err());
 }
 
+/// An authority-only offer writes the AI's command context, not a human's
+/// +0x46c. Reproduce both #699 offsets with native-sized human/AI records.
+#[test]
+fn per_peer_ai_offer_context_is_blanked_and_accounts_are_kept() {
+    use openmt2001::{ai_messages::offers::execution, player_manager::Player};
+
+    fn put(bytes: &mut [u8], at: usize, value: u32) {
+        bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    fn roster(players: &[Player]) -> Vec<u8> {
+        let mut record = (players.len() as u32).to_le_bytes().to_vec();
+        record.extend_from_slice(&[0; 40]); // Manager bytes.
+        record.extend_from_slice(&players[0].reference.to_le_bytes());
+        for player in players {
+            record.extend_from_slice(&player.reference.to_le_bytes());
+            record.extend_from_slice(&(player.bytes.len() as u32).to_le_bytes());
+            record.extend_from_slice(&player.bytes);
+            record.extend_from_slice(&0u32.to_le_bytes()); // No auxiliaries.
+        }
+        record
+    }
+
+    for (ai_count, identity, offset) in [(1, 1, 1188), (2, 2, 8960)] {
+        let mut players: Vec<_> = (0..2 + ai_count)
+            .map(|slot| {
+                let mut bytes = vec![0; if slot < 2 { 0x224 } else { 0x1e50 }];
+                put(&mut bytes, 4, 1000f32.to_bits());
+                put(&mut bytes, 12, u32::MAX);
+                bytes[0x10] = 1;
+                put(&mut bytes, 0x154, u32::from(slot >= 2));
+                bytes[0x1bc] = slot as u8;
+                Player {
+                    reference: 0x1000_0000 + slot as u32 * 0x2000,
+                    bytes,
+                    auxiliaries: vec![],
+                }
+            })
+            .collect();
+        let slot = players.len() - 1;
+        let player = &mut players[slot];
+        put(&mut player.bytes, 0x248, identity);
+        put(&mut player.bytes, 0x248 + 8, 1); // Ready offer.
+        put(&mut player.bytes, 0x248 + 0x10, 1); // Buy property.
+        put(&mut player.bytes, 0x248 + 0x60, 25f32.to_bits());
+        let mut client = roster(&players);
+        let player = &mut players[slot];
+        let offer = player.reference + 0x248;
+        let mut world = execution::World {
+            category_owners: vec![0],
+            buildings: &[],
+            auction: None,
+            colors: None,
+            event_gate: false,
+        };
+        let mut submitted = 0;
+        execution::execute(player, offer, &mut world, |call, player, _| {
+            let execution::Call::Producer { address, .. } = call else {
+                panic!("unexpected offer callback: {call:?}");
+            };
+            assert_eq!(address, 0x48a640);
+            assert_eq!(player.bytes[12..16], identity.to_le_bytes());
+            submitted += 1;
+            Ok(execution::Reply::default())
+        })
+        .unwrap();
+        assert_eq!(submitted, 1);
+        let mut host = roster(&players);
+        assert_eq!(
+            host.iter().zip(&client).position(|(a, b)| a != b),
+            Some(offset)
+        );
+        assert_eq!(&host[offset..offset + 4], &identity.to_le_bytes());
+        assert_eq!(&client[offset..offset + 4], &u32::MAX.to_le_bytes());
+        assert_eq!(&host[offset + 4..offset + 8], &1u32.to_le_bytes());
+        per_peer_players(&mut host).unwrap();
+        per_peer_players(&mut client).unwrap();
+        assert_eq!(host, client);
+
+        // Keep shared account/active bytes and human context visible.
+        for (slot, at) in [(slot, 4), (slot, 0x10), (0, 12)] {
+            players[slot].bytes[at] ^= 1;
+            let mut changed = roster(&players);
+            per_peer_players(&mut changed).unwrap();
+            assert_ne!(changed, client, "player {slot}, field {at:#x}");
+            players[slot].bytes[at] ^= 1;
+        }
+    }
+}
+
 /// Construct one staged city and link it to its lobby worker exactly as
 /// `fresh_connected_joined` does.
 fn link<'s>(
