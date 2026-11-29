@@ -862,6 +862,25 @@ impl Assets {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn yesterday_costs_header_wraps_after_6am_at_full_font_height() {
+        use crate::ui::{self, Surface};
+        let tab = ui::synthetic_text_font(6, 9);
+        // 4269d9/4269e2: font3, style3, authored P_STATS label width.
+        let bounds = [0., 0., 93.42059, 30.];
+        let text = b"Yesterday's 6am costs".map(|b| b - 32);
+        let mut pages = [Surface::solid(), Surface::solid()];
+        ui::text_widget_style3(&mut pages, &tab, &text, bounds, 0xffffffff).unwrap();
+        let vertices = &pages[0].vertices;
+        let first = b"Yesterday's 6am".len();
+        assert_eq!(vertices.len(), (text.len() - 1) * 6);
+        for (index, glyph) in vertices.chunks_exact(6).enumerate() {
+            assert_eq!(glyph[0][1] - glyph[2][1], 9.);
+            assert_eq!(glyph[1][0] - glyph[0][0], 6.);
+            assert_eq!(glyph[2][1], 5.5 + if index < first { 0. } else { 9. });
+        }
+        assert_eq!(vertices[first * 6][0], 1.5);
+    }
 
     #[test]
     fn live_snapshot_survives_scene_refresh_and_rejects_old_mode_poll() {

@@ -3,7 +3,7 @@ use crate::ui::{self, Surface};
 #[path = "locator/navigator_report.rs"]
 mod navigator_report;
 #[path = "locator/report_text.rs"]
-pub(crate) mod report_text;
+pub mod report_text;
 #[path = "locator/strategic.rs"]
 pub mod strategic;
 #[path = "toolbar_collapse.rs"]
@@ -1846,10 +1846,30 @@ impl Assets {
             bounds: [
                 self.bounds[0],
                 self.bounds[1] + if period { 60. } else { 40. },
-                self.bounds[2] - 2.,
+                if matches!(rows, [Row::Empty]) {
+                    // 41f5ef: reserve the retained indicator's width even
+                    // when the empty list hides its scrollbar.
+                    self.bounds[2] - (self.scrollbar[2] - self.scrollbar[0])
+                } else {
+                    self.bounds[2] - 2.
+                },
                 self.bounds[3],
             ],
         };
+        if matches!(rows, [Row::Empty]) {
+            // 403327/403636/403aa1 append 1137 to the +8c rich-text
+            // list built at 4061db -> 41f64c (font3, style0, Y inset3).
+            // It has the whole body to wrap in, rather than one linked row.
+            report_text::paint_title(
+                fonts,
+                &self.tab,
+                layout.message_bounds(),
+                &self.strings[1137],
+                report_text::Align::Left,
+                self.text_palette[0],
+            )?;
+            return Ok(());
+        }
         let count = layout.visible_rows();
         for (index, row) in rows.iter().skip(state.scroll).take(count).enumerate() {
             let mut heading = false;

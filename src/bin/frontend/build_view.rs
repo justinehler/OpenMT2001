@@ -524,10 +524,17 @@ impl Assets {
             surfaces.push(icon);
         }
         if let Some(id) = state.message {
-            self.label(
+            // 404eb0 gates planner entry on the Build page. Its 1406
+            // message uses the font3/style0 title built at 405fe2..406008,
+            // with 148.4 units of wrap width, also in this fallback view.
+            crate::locator::report_text::paint_title(
                 &mut body,
-                id,
-                [30.4, 43.6, 188.8, 160.],
+                &self.tabs[1],
+                crate::locator::report_text::rights_message_bounds([30.4, 29.6, 188.8, 320.]),
+                self.strings
+                    .get(id as usize)
+                    .ok_or("Planning language ID")?,
+                crate::locator::report_text::Align::Left,
                 self.text_colors[0],
             )?;
         } else {
