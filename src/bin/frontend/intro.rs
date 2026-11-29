@@ -1862,6 +1862,7 @@ impl Intro {
             "native surface device".into(),
             (settings.render_scale != crate::render_settings::RenderScale::Fixed)
                 .then_some(crate::frame_target::LOGICAL_SIZE),
+            presenter.sample_count(),
         );
         renderer.set_surface_anisotropy(settings.anisotropy);
         if let Some(profile) = &presenter.frame_profile {
@@ -2600,6 +2601,7 @@ impl Intro {
             }
         }
         presenter.profile_menu_submit(submit_started);
+        self.frame_target.resolve(&self.renderer);
         presenter
             .present_binding(&self.frame_target.binding)
             .map_err(|e| e.to_string())

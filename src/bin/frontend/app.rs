@@ -422,10 +422,7 @@ impl ApplicationHandler for App {
         };
         let result = (|| -> Result<Presenter, Error> {
             let window = Arc::new(event_loop.create_window(attributes)?);
-            pollster::block_on(Presenter::with_filter(
-                window,
-                self.render_settings.present_filter,
-            ))
+            pollster::block_on(Presenter::with_settings(window, &self.render_settings))
         })();
         match result {
             Ok(p) => {
