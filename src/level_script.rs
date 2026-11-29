@@ -1,6 +1,7 @@
 //! Recovered level-script bindings over one live city and resident pool.
 //! The host owns script buffers, geometry registration, notifications and game
 //! objectives. This is the map/population stage, not the complete boot sequence.
+mod business;
 pub mod camera;
 pub mod objective_selection;
 pub mod prompt_dismiss;
@@ -272,25 +273,12 @@ impl Bindings {
         self.selected_objective.bind(level);
     }
 
-    /// Reserves callback IDs1..14,100..164,200..290,300..406,500..502,600..609,700..749. Host buffers
+    /// Reserves callback IDs1..14,100..164,200..290,300..406,500..502,600..609,700..749,800..810. Host buffers
     /// registered with Runtime::script_buffer satisfy nested C_RunScript calls.
     pub fn register(vm: &mut Runtime, image: &crate::pe::PeImage<'_>) -> Result<Self, String> {
         register_calendar(vm)?;
         let map = crate::map_script::Bindings::register(vm, 1, 2)?;
-        vm.execute("Business table", b"Business={}", &mut |_, _| {
-            Err("unexpected initialization callback".into())
-        })?;
-        for index in 0..600 {
-            vm.execute("Business entry", b"openmt_business={}", &mut |_, _| {
-                Err("unexpected initialization callback".into())
-            })?;
-            vm.register_indexed_method("openmt_business", "SetOwner", 734, index)?;
-            vm.execute(
-                "Business index",
-                format!("Business[{index}]=openmt_business; openmt_business=nil").as_bytes(),
-                &mut |_, _| Err("unexpected initialization callback".into()),
-            )?;
-        }
+        business::register(vm)?;
         let commodities = crate::commodity_script::Bindings::register(vm, image, 100)?;
         let properties = crate::initial_conditions::Bindings::register(vm, 300)?;
         crate::initial_conditions::Bindings::register_block_constants(vm, image)?;
@@ -570,6 +558,21 @@ impl Bindings {
         let mut live_context = *context;
         live_context.update_clock(state.clock);
         let context = &live_context;
+        if business::contains(id) {
+            return business::handle(
+                id,
+                arguments,
+                &mut business::World {
+                    businesses: state.businesses,
+                    buildings: state.buildings,
+                    categories: state.categories,
+                    catalog: state.catalog,
+                    commodities: state.commodities,
+                    category_base: context.category_base,
+                    precision: context.precision,
+                },
+            );
+        }
         if matches!(id, 747 | 748) {
             return game_performance_property(id, arguments, hooks);
         }
