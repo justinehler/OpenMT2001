@@ -1853,6 +1853,7 @@ impl Intro {
     pub fn new(
         presenter: &Presenter,
         assets: Assets,
+        texture_override_directory: Option<std::path::PathBuf>,
         settings: &crate::render_settings::RenderSettings,
     ) -> Result<Self, String> {
         let sidewalk_camera = assets.flyby.sample(0.)?;
@@ -1862,6 +1863,10 @@ impl Intro {
             "native surface device".into(),
             (settings.render_scale != crate::render_settings::RenderScale::Fixed)
                 .then_some(crate::frame_target::LOGICAL_SIZE),
+        );
+        // Original passes None, so the override directory is never listed.
+        renderer.set_texture_overrides(
+            texture_override_directory.map(openmt2001::texture_override::OverrideIndex::new),
         );
         renderer.set_surface_anisotropy(settings.anisotropy);
         if let Some(profile) = &presenter.frame_profile {

@@ -95,6 +95,28 @@ start, and one with a different copy is asked before it is replaced. The
 downloaded map is written to both `scripts/MAPS/multiplayer/` and
 `scripts/MAPS/` of that player's own scripts folder.
 
+## Local texture upscaling
+
+Build the optional tool without the window/audio stack and point it at your own files:
+
+```sh
+cargo run --locked --features texture-upscale --bin openmt-texture-upscale -- \
+  --assets "/path/to/extracted/installer" \
+  --scene-root "/path/to/game/max" --executable "/path/to/v1.4/mc.exe" \
+  --profile-dir "/path/to/writable/openmt2001-data" --scaler mmpx
+```
+
+The tool writes 2× MMPX PNGs and a source manifest under
+`<profile-dir>/texture-overrides/`. Use `--scaler lanczos --factor 2` (or `4`)
+for resampling, `--dump` for originals, or
+`--external 'your-upscaler -i {in} -o {out}' --factor 2` for a locally installed
+command. Leave the placeholders unquoted; the tool quotes their paths. No model
+weights are included or downloaded. Alpha is preserved; cutouts remain binary.
+Restart the game with the same profile directory and
+`--render texture_overrides=true` to load the cache. Larger outputs must fit the
+GPU's texture limits. The output derives from your own copy, for local use only;
+never redistribute it.
+
 Windows, Linux and macOS are the target native platforms. Fresh platform
 verification is in progress; this source import is not a tested binary release.
 Browser execution is not currently supported.

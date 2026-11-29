@@ -726,18 +726,20 @@ fn read_u32(bytes: &[u8], offset: usize) -> u32 {
 /// Original 004e4350/004e43c0 mip chain for a power-of-two texture page.
 /// Returns reduced levels only; the caller retains the original base level.
 /// Page packing and memory-budget reduction are separate upstream operations.
+/// Integer-scaled overrides may be non-power-of-two; halve those dimensions
+/// with the same box filter and rounding, dropping an unmatched edge texel.
 pub fn page_mipmaps(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<Vec<u8>>, String> {
-    if !width.is_power_of_two()
-        || !height.is_power_of_two()
+    if width == 0
+        || height == 0
         || (u64::from(width) * u64::from(height)).checked_mul(4) != Some(rgba.len() as u64)
     {
-        return Err("mipmaps require a complete power-of-two RGBA page".into());
+        return Err("mipmaps require a complete nonzero RGBA page".into());
     }
     let (mut w, mut h) = (width as usize, height as usize);
     let mut levels: Vec<Vec<u8>> = Vec::new();
     while w > 1 && h > 1 {
         let source = levels.last().map_or(rgba, Vec::as_slice);
-        let mut next = vec![0; w * h];
+        let mut next = vec![0; (w / 2) * (h / 2) * 4];
         for y in 0..h / 2 {
             for x in 0..w / 2 {
                 let at = (y * 2 * w + x * 2) * 4;
@@ -759,6 +761,18 @@ pub fn page_mipmaps(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<Vec<u8>>
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn page_mipmaps_supports_three_times_overrides() {
+        // 6x6 -> 3x3 -> 1x1 with native rounded 2x2 box filtering.
+        let pixels: Vec<u8> = (0..36).flat_map(|i| [i * 4, 0, 0, 255]).collect();
+        let levels = super::page_mipmaps(6, 6, &pixels).unwrap();
+        assert_eq!(levels.iter().map(Vec::len).collect::<Vec<_>>(), [36, 4]);
+        assert_eq!(levels[0][..4], [14, 0, 0, 255]);
+        assert_eq!(levels[1], [42, 0, 0, 255]);
+        assert!(super::page_mipmaps(0, 1, &[]).is_err());
+        assert!(super::page_mipmaps(6, 6, &pixels[..100]).is_err());
+    }
+
     #[test]
     fn atlas_row_copy_matches_clamped_pixels() {
         let mut checked = 0;

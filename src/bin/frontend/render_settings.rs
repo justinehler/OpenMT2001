@@ -63,8 +63,7 @@ pub struct RenderSettings {
     /// Consumed by the draw-distance follow-up to #653.
     #[allow(dead_code)]
     pub draw_distance_scale: f32,
-    /// Consumed by the texture-override loader follow-up to #653.
-    #[allow(dead_code)]
+    /// Load player-local PNG replacements during GPU texture upload.
     pub texture_overrides: bool,
 }
 impl Default for RenderSettings {

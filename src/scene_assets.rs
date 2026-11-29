@@ -228,6 +228,25 @@ pub(crate) fn scenery_pages_with_material_loader(
     Ok((pages, regions))
 }
 
+/// Original group-12 registration used by the landlord corner medallions.
+/// Keep its dedicated-page and two-pixel padding rules shared with local tools.
+pub fn landlord_medallion_pages(
+    set: &TextureSet<'_>,
+) -> Result<(Vec<SceneryPage>, Vec<SceneryRegion>), String> {
+    let records: Vec<_> = set
+        .textures
+        .iter()
+        .map(|texture| SceneryTexture {
+            name: None,
+            texture: texture.clone(),
+            group: 12,
+            padding: 2,
+            dedicated: texture.header[0] & 2 != 0,
+        })
+        .collect();
+    scenery_pages(&records)
+}
+
 pub fn scenery_textures<'a>(
     image: &PeImage<'_>,
     index: &ArchiveIndex,

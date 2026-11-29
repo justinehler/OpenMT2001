@@ -197,6 +197,7 @@ fn prompt_swallowed_right_edges_block_whitelisted_collapsed_info_dispatch() {
             let mut intro = Intro::new(
                 &presenter,
                 assets,
+                None,
                 &crate::render_settings::RenderSettings::original(),
             )
             .unwrap();
@@ -373,6 +374,7 @@ fn modal_arrow_releases_retire_held_state_and_preserve_admitted_taps() {
             let mut intro = Intro::new(
                 &presenter,
                 assets,
+                None,
                 &crate::render_settings::RenderSettings::original(),
             )
             .unwrap();
@@ -674,6 +676,7 @@ fn escape_and_options_button_open_options_over_a_prompt_and_continue_returns_to_
             let mut intro = Intro::new(
                 &presenter,
                 assets,
+                None,
                 &crate::render_settings::RenderSettings::original(),
             )
             .unwrap();

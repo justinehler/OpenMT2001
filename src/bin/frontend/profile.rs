@@ -153,29 +153,8 @@ fn valid_name(name: &str) -> bool {
             .chars()
             .all(|c| ui::text_field::windows_1252(c).is_some_and(|b| b >= 32))
 }
-pub fn default_directory() -> PathBuf {
-    if cfg!(windows) {
-        std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("OpenMT2001")
-    } else if cfg!(target_os = "macos") {
-        std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("Library/Application Support/OpenMT2001")
-    } else {
-        std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                std::env::var_os("HOME")
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| PathBuf::from("."))
-                    .join(".local/share")
-            })
-            .join("openmt2001")
-    }
-}
+pub use openmt2001::profile::default_directory;
+
 struct Assets {
     base: Vec<Surface>,
     modal: Vec<Surface>,

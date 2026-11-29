@@ -30,9 +30,10 @@ windows-sys = { version = "0.61", optional = true, features = ["Win32_Foundation
 # dev-dependencies enable it; normal builds never compile these items.
 test-support = []
 lua4 = []
-graphics = ["dep:wgpu", "dep:bytemuck", "dep:glam"]
+graphics = ["dep:wgpu", "dep:bytemuck", "dep:glam", "dep:png"]
 capture = ["graphics", "dep:pollster", "dep:png"]
-native = ["graphics", "lua4", "dep:pollster", "dep:winit", "dep:image", "dep:rodio", "dep:chrono", "dep:windows-sys"]
+texture-upscale = ["dep:image", "dep:png"]
+native = ["graphics", "lua4", "texture-upscale", "dep:pollster", "dep:winit", "dep:image", "dep:rodio", "dep:chrono", "dep:windows-sys"]
 
 [build-dependencies]
 cc = "1.4.5"
@@ -45,6 +46,11 @@ required-features = ["capture"]
 [[bin]]
 name = "inspect"
 path = "src/bin/inspect.rs"
+
+[[bin]]
+name = "openmt-texture-upscale"
+path = "src/bin/texture_upscale.rs"
+required-features = ["texture-upscale"]
 
 [dev-dependencies]
 syn = { version = "2", features = ["full", "visit"] }

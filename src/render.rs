@@ -1,4 +1,4 @@
-//! Shared GPU drawing. Host window creation, capture and file I/O live outside.
+//! Shared GPU drawing. Host window creation and capture live outside.
 //! Prepared lighting and material state are supplied by the scene caller.
 use std::{
     cell::RefCell,
@@ -257,6 +257,7 @@ pub struct Renderer {
     water_first_pipeline: wgpu::RenderPipeline,
     water_quality_pipeline: wgpu::RenderPipeline,
     texture_cache: RefCell<TextureCache>,
+    texture_overrides: Option<crate::texture_override::OverrideIndex>,
     window_texture: RefCell<Option<WindowTextureGpu>>,
     surface_sampler: wgpu::Sampler,
     ui_mmpx: bool,
@@ -266,6 +267,13 @@ pub struct Renderer {
 }
 
 impl Renderer {
+    /// Set before preparing scenes. Previously prepared scenes retain their GPU
+    /// bindings; new uploads use this startup index. `None` skips lookup entirely.
+    pub fn set_texture_overrides(&mut self, index: Option<crate::texture_override::OverrideIndex>) {
+        self.texture_overrides = index;
+        *self.texture_cache.get_mut() = TextureCache::default();
+    }
+
     /// Select the opt-in UI filter before preparing scenes. World material
     /// uploads always retain their original dimensions and bytes.
     pub fn set_ui_mmpx(&mut self, enabled: bool) {
@@ -587,6 +595,7 @@ impl Renderer {
         Self {
             submission_profile: None,
             texture_cache: RefCell::default(),
+            texture_overrides: None,
             window_texture: RefCell::default(),
             surface_sampler,
             ui_mmpx: false,
@@ -1233,14 +1242,30 @@ impl Renderer {
         if pixels.len() != 64 * 64 * 4 {
             return Err("window texture must be 64x64 RGBA".into());
         }
+        let replacement = self.texture_overrides.as_ref().and_then(|index| {
+            index.lookup(
+                64,
+                64,
+                &pixels,
+                self.device.limits().max_texture_dimension_2d,
+            )
+        });
+        let (width, height, rgba) = replacement
+            .as_ref()
+            .map_or((64, 64, pixels.as_ref()), |image| {
+                (image.width, image.height, image.rgba.as_slice())
+            });
         let mut current = self.window_texture.borrow_mut();
-        if let Some(image) = current.as_mut() {
-            let reduced = crate::texture::page_mipmaps(64, 64, &pixels)?;
-            for (level, bytes) in std::iter::once(pixels.as_ref())
+        if let Some(image) = current
+            .as_mut()
+            .filter(|image| image.texture.width() == width && image.texture.height() == height)
+        {
+            let reduced = crate::texture::page_mipmaps(width, height, rgba)?;
+            for (level, bytes) in std::iter::once(rgba)
                 .chain(reduced.iter().map(Vec::as_slice))
                 .enumerate()
             {
-                let side = 64 >> level;
+                let (width, height) = (width >> level, height >> level);
                 self.queue.write_texture(
                     wgpu::TexelCopyTextureInfo {
                         texture: &image.texture,
@@ -1251,19 +1276,20 @@ impl Renderer {
                     bytes,
                     wgpu::TexelCopyBufferLayout {
                         offset: 0,
-                        bytes_per_row: Some(side * 4),
-                        rows_per_image: Some(side),
+                        bytes_per_row: Some(width * 4),
+                        rows_per_image: Some(height),
                     },
                     wgpu::Extent3d {
-                        width: side,
-                        height: side,
+                        width,
+                        height,
                         depth_or_array_layers: 1,
                     },
                 );
             }
             image.pixels = pixels;
         } else {
-            let (texture, view) = self.upload_texture_uncached(64, 64, &pixels, true)?;
+            // Facade updates rebind if the replacement's dimensions changed.
+            let (texture, view) = self.upload_texture_pixels(width, height, rgba, true)?;
             *current = Some(WindowTextureGpu {
                 pixels,
                 texture,
@@ -1291,16 +1317,7 @@ impl Renderer {
         mipmaps: bool,
         mmpx: bool,
     ) -> Result<(wgpu::Texture, wgpu::TextureView), String> {
-        let upload = || {
-            let (width, height, pixels) = texture_upload_pixels(
-                width,
-                height,
-                rgba,
-                mmpx,
-                self.device.limits().max_texture_dimension_2d,
-            )?;
-            self.upload_texture_uncached(width, height, &pixels, mipmaps)
-        };
+        let upload = || self.upload_texture_uncached(width, height, rgba, mipmaps, mmpx);
         #[cfg(any(test, feature = "capture"))]
         if self.bypass_texture_cache.get() {
             return upload();
@@ -1335,13 +1352,11 @@ impl Renderer {
         let result = upload()?;
         // CPU copy plus an upper bound for GPU image/mips. Very large textures
         // can still render, but do not evict the entire working set to cache one.
-        let resident_bytes = rgba.len().saturating_mul(if mmpx {
-            if mipmaps { 9 } else { 5 }
-        } else if mipmaps {
-            3
-        } else {
-            2
-        });
+        let gpu_bytes = (result.0.width() as usize)
+            .saturating_mul(result.0.height() as usize)
+            .saturating_mul(4)
+            .saturating_mul(if mipmaps { 2 } else { 1 });
+        let resident_bytes = rgba.len().saturating_add(gpu_bytes);
         if resident_bytes <= TEXTURE_CACHE_BYTES {
             while cache.resident_bytes + resident_bytes > TEXTURE_CACHE_BYTES
                 || cache.entries.len() >= TEXTURE_CACHE_ENTRIES
@@ -1368,7 +1383,36 @@ impl Renderer {
         height: u32,
         rgba: &[u8],
         mipmaps: bool,
+        mmpx: bool,
     ) -> Result<(wgpu::Texture, wgpu::TextureView), String> {
+        // Validate the caller's original image before consulting replacements.
+        self.validate_texture(width, height, rgba)?;
+        let replacement = self.texture_overrides.as_ref().and_then(|index| {
+            index.lookup(
+                width,
+                height,
+                rgba,
+                self.device.limits().max_texture_dimension_2d,
+            )
+        });
+        match replacement {
+            Some(image) => {
+                self.upload_texture_pixels(image.width, image.height, &image.rgba, mipmaps)
+            }
+            None => {
+                let (width, height, pixels) = texture_upload_pixels(
+                    width,
+                    height,
+                    rgba,
+                    mmpx,
+                    self.device.limits().max_texture_dimension_2d,
+                )?;
+                self.upload_texture_pixels(width, height, &pixels, mipmaps)
+            }
+        }
+    }
+
+    fn validate_texture(&self, width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
         if width == 0 || height == 0 {
             return Err("textured draw dimensions must be nonzero".into());
         }
@@ -1383,7 +1427,7 @@ impl Renderer {
         let expected = texel_count.checked_mul(4).ok_or("RGBA length overflow")?;
         let expected_len =
             usize::try_from(expected).map_err(|_| "RGBA length exceeds host size")?;
-        let row_bytes = width.checked_mul(4).ok_or("texture row length overflow")?;
+        width.checked_mul(4).ok_or("texture row length overflow")?;
         if rgba.len() != expected_len {
             return Err(format!(
                 "RGBA length {} does not match {}x{} texture ({expected})",
@@ -1392,7 +1436,18 @@ impl Renderer {
                 height
             ));
         }
+        Ok(())
+    }
 
+    fn upload_texture_pixels(
+        &self,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+        mipmaps: bool,
+    ) -> Result<(wgpu::Texture, wgpu::TextureView), String> {
+        self.validate_texture(width, height, rgba)?;
+        let row_bytes = width * 4;
         let reduced = if mipmaps {
             crate::texture::page_mipmaps(width, height, rgba)?
         } else {
@@ -1651,6 +1706,234 @@ fn expand_vertices(draw: &TexturedDraw<'_>) -> Result<Vec<[f32; 14]>, String> {
         })
         .collect();
     Ok(expanded)
+}
+
+#[cfg(all(test, feature = "capture"))]
+mod texture_override_tests {
+    use super::*;
+    use crate::texture_override::{OverrideIndex, key, test_support::TempDirectory};
+
+    fn capture(renderer: &Renderer, scene: &PreparedScene) -> Vec<u8> {
+        let size = wgpu::Extent3d {
+            width: 8,
+            height: 8,
+            depth_or_array_layers: 1,
+        };
+        let texture = |format, usage| {
+            renderer.device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+            })
+        };
+        let color = texture(
+            COLOR_FORMAT,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        );
+        let depth = texture(DEPTH_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT);
+        renderer.draw_prepared(
+            &color.create_view(&Default::default()),
+            &depth.create_view(&Default::default()),
+            scene,
+        );
+        let buffer = renderer.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 256 * 8,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = renderer.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &color,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(256),
+                    rows_per_image: Some(8),
+                },
+            },
+            size,
+        );
+        renderer.queue.submit([encoder.finish()]);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                sender.send(result).unwrap()
+            });
+        renderer
+            .device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap();
+        receiver.recv().unwrap().unwrap();
+        let bytes = buffer.slice(..).get_mapped_range().unwrap();
+        (0..8)
+            .flat_map(|row| bytes[row * 256..row * 256 + 8 * 4].iter().copied())
+            .collect()
+    }
+
+    #[test]
+    fn texture_overrides_change_capture_and_original_is_identical() {
+        let directory = TempDirectory::new();
+        let original = [255, 0, 0, 255].repeat(4);
+        let key = key(2, 2, &original);
+        directory.png(
+            &key,
+            4,
+            4,
+            png::ColorType::Rgba,
+            &[0, 255, 0, 255].repeat(16),
+        );
+        let file = directory.0.join(format!("{key}.png"));
+        let png_before = std::fs::read(&file).unwrap();
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        if cfg!(windows) {
+            descriptor.backends = wgpu::Backends::DX12;
+        }
+        let mut renderer = pollster::block_on(Renderer::new(descriptor)).unwrap();
+        let identity = [
+            1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+        ];
+        let vertices = [
+            [-1., -1., 0.5, 1., 1., 1., 0., 0.],
+            [3., -1., 0.5, 1., 1., 1., 2., 0.],
+            [-1., 3., 0.5, 1., 1., 1., 0., 2.],
+        ];
+        let draw = TexturedDraw {
+            view_projection: None,
+            vertices: &vertices,
+            specular: None,
+            diffuse_alpha: None,
+            mode: SurfaceMode::Diagnostic,
+            width: 2,
+            height: 2,
+            rgba: &original,
+            mipmaps: true,
+            secondary: None,
+        };
+        let scene = renderer.prepare(&[draw], identity, None).unwrap();
+        // Diagnostic shading tints the texel, so check the dominant channel
+        // and that the whole target is one colour rather than exact values.
+        let uniform = |pixels: &[u8]| -> [u8; 4] {
+            let first: [u8; 4] = pixels[..4].try_into().unwrap();
+            assert!(
+                pixels
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|pixel| *pixel == first)
+            );
+            first
+        };
+        let baseline = capture(&renderer, &scene);
+        let red = uniform(&baseline);
+        assert!(red[0] > red[1] && red[0] > red[2], "{red:?}");
+        renderer.set_texture_overrides(OverrideIndex::for_setting(true, &directory.0));
+        let enhanced = renderer.prepare(&[draw], identity, None).unwrap();
+        assert_eq!(
+            (
+                enhanced.draws[0].texture.width(),
+                enhanced.draws[0].texture.height()
+            ),
+            (4, 4)
+        );
+        assert_eq!(enhanced.draws[0].texture.mip_level_count(), 3);
+        let green = uniform(&capture(&renderer, &enhanced));
+        assert!(green[1] > green[0] && green[1] > green[2], "{green:?}");
+        assert_eq!(
+            renderer.texture_cache.borrow().entries[0].rgba.as_ref(),
+            original
+        );
+        renderer.set_texture_overrides(OverrideIndex::for_setting(false, &directory.0));
+        let restored = renderer.prepare(&[draw], identity, None).unwrap();
+        assert_eq!(capture(&renderer, &restored), baseline);
+        assert_eq!(
+            (
+                restored.draws[0].texture.width(),
+                restored.draws[0].texture.height()
+            ),
+            (2, 2)
+        );
+        assert_eq!(png_before, std::fs::read(file).unwrap());
+        assert_eq!(std::fs::read_dir(&directory.0).unwrap().count(), 1);
+
+        // The tool keys the original decoded image, even with UI MMPX on.
+        // Overrides take precedence, without a second 2x magnification.
+        renderer.set_texture_overrides(Some(OverrideIndex::new(&directory.0)));
+        renderer.set_ui_mmpx(true);
+        let filtered = renderer
+            .prepare(
+                &[TexturedDraw {
+                    mode: SurfaceMode::Overlay,
+                    ..draw
+                }],
+                identity,
+                None,
+            )
+            .unwrap();
+        let green = uniform(&capture(&renderer, &filtered));
+        assert!(green[1] > green[0] && green[1] > green[2], "{green:?}");
+        assert_eq!(
+            (
+                filtered.draws[0].texture.width(),
+                filtered.draws[0].texture.height()
+            ),
+            (4, 4)
+        );
+        renderer.set_ui_mmpx(false);
+
+        // 3x also reaches the uncached GPU path and regenerates non-power-of-two mips.
+        directory.png(
+            &key,
+            6,
+            6,
+            png::ColorType::Rgba,
+            &[0, 0, 255, 255].repeat(36),
+        );
+        renderer.set_texture_overrides(Some(OverrideIndex::new(&directory.0)));
+        let (texture, _) = renderer
+            .upload_texture_uncached(2, 2, &original, true, false)
+            .unwrap();
+        assert_eq!(
+            (texture.width(), texture.height(), texture.mip_level_count()),
+            (6, 6, 3)
+        );
+
+        // Procedural window publications also replace only their GPU image,
+        // and return to native dimensions when the next pixels have no override.
+        let windows: Arc<[u8]> = vec![255; 64 * 64 * 4].into();
+        directory.png(
+            &crate::texture_override::key(64, 64, &windows),
+            128,
+            128,
+            png::ColorType::Rgba,
+            &vec![73; 128 * 128 * 4],
+        );
+        renderer.set_texture_overrides(Some(OverrideIndex::new(&directory.0)));
+        renderer.publish_window_texture(windows.clone()).unwrap();
+        let enhanced_windows = renderer.window_texture.borrow();
+        let image = enhanced_windows.as_ref().unwrap();
+        assert_eq!((image.texture.width(), image.texture.height()), (128, 128));
+        assert_eq!(image.pixels, windows);
+        drop(enhanced_windows);
+        renderer
+            .publish_window_texture(vec![0; 64 * 64 * 4].into())
+            .unwrap();
+        let native_windows = renderer.window_texture.borrow();
+        let image = native_windows.as_ref().unwrap();
+        assert_eq!((image.texture.width(), image.texture.height()), (64, 64));
+    }
 }
 
 #[cfg(all(test, feature = "capture"))]
