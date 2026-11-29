@@ -91,12 +91,13 @@ const STEP_BACK: [[f32; 4]; 3] = [
     [168.8038, 73., 180.8038, 85.],
     [168.8038, 101., 180.8038, 113.],
 ];
-// Original422fd0/43f510, frame9 body; font3 native4406a0 height9,
-// default interline gap0. Its91px list contains ten complete rows.
-const BUSINESS_ROWS: usize = 10;
+// 42311b/423124 sets both rich-text styles' interline gap to 2. Layout
+// 4406c1..4406d8 adds that to font3's 9px height; 440540 truncates the
+// list height / pitch for its capacity. The 91px list holds eight whole rows.
 const BUSINESS_ROW_TOP: f32 = 74.;
-const BUSINESS_ROW_HEIGHT: f32 = 9.;
+const BUSINESS_ROW_HEIGHT: f32 = 11.;
 const BUSINESS_LIST: [f32; 4] = [30.4, 71.6, 172.8038, 162.6];
+const BUSINESS_ROWS: usize = ((BUSINESS_LIST[3] - BUSINESS_LIST[1]) / BUSINESS_ROW_HEIGHT) as usize;
 const BUSINESS_SCROLL: [f32; 4] = [172., 71., 188., 166.];
 const BUSINESS_UP: [f32; 4] = [172., 71., 188., 87.];
 const BUSINESS_DOWN: [f32; 4] = [172., 150., 188., 166.];
@@ -131,6 +132,18 @@ fn business_selection(row: usize) -> ([f32; 4], u32) {
         ],
         0xff288be1,
     )
+}
+fn business_heading_band(row: BusinessRow, visible: usize) -> Option<([f32; 4], u32)> {
+    if !matches!(row, BusinessRow::Heading(_)) {
+        return None;
+    }
+    // 430e60..430f59 fills the preceding style1 heading when style2 begins.
+    // It uses palette 5362cc, the same solid green as the step headings.
+    let top = BUSINESS_LIST[1] + 2. + visible as f32 * BUSINESS_ROW_HEIGHT;
+    Some((
+        [BUSINESS_LIST[0], top, BUSINESS_LIST[2], top + 10.],
+        0xff01762f,
+    ))
 }
 const PROJECTION: [f32; 16] = [
     2. / 640.,
@@ -575,17 +588,11 @@ impl Assets {
                     {
                         let top = BUSINESS_ROW_TOP + n as f32 * BUSINESS_ROW_HEIGHT;
                         let bounds = [32., top, BUSINESS_LIST[2], BUSINESS_LIST[3]];
+                        if let Some((bounds, color)) = business_heading_band(row, n) {
+                            panel.rect(bounds, [color; 4]);
+                        }
                         let label = match row {
-                            BusinessRow::Heading(label) => {
-                                // Native 430e60 paints the style1 heading on
-                                // transition to the following style2 row.
-                                let top = BUSINESS_LIST[1] + 2. + n as f32 * BUSINESS_ROW_HEIGHT;
-                                panel.rect(
-                                    [BUSINESS_LIST[0], top, BUSINESS_LIST[2], top + 10.],
-                                    [0xff01762f; 4],
-                                );
-                                label
-                            }
+                            BusinessRow::Heading(label) => label,
                             BusinessRow::Separator => continue,
                             BusinessRow::Business(id) => {
                                 if state.preview_business == Some(id) {
@@ -1998,16 +2005,22 @@ fn verify_native_retail_rows(state: &State, data: &[u8]) {
             state.display_rows[current - 1],
             BusinessRow::Heading(_)
         ));
-        let top = BUSINESS_LIST[1] + 2. + visible as f32 * BUSINESS_ROW_HEIGHT;
-        let actual = [BUSINESS_LIST[0], top, BUSINESS_LIST[2], top + 10.];
+        let (actual, color) =
+            business_heading_band(state.display_rows[current - 1], visible).unwrap();
         for (axis, value) in actual.into_iter().enumerate() {
+            // This isolated row probe used gap0 too. Apply the live
+            // planner's 42311b/423124 gap2 to the captured heading position.
+            let mut expected = f32::from_bits(fixture_word(at + 8 + axis * 4));
+            if axis == 1 || axis == 3 {
+                expected += visible as f32 * 2.;
+            }
             assert_eq!(
                 value.to_bits(),
-                fixture_word(at + 8 + axis * 4),
+                expected.to_bits(),
                 "native green axis {axis}"
             );
         }
-        assert_eq!(fixture_word(at + 24), 0xff01762f);
+        assert_eq!(fixture_word(at + 24), color);
         at += 28;
     }
     assert_eq!(at, data.len());
@@ -2507,8 +2520,9 @@ pub fn verify_live_context(
     state.scroll(100);
     assert_eq!(state.scroll, 0);
     state.scroll = separator - 5;
+    let separator_y = ((BUSINESS_ROW_TOP + 5.5 * BUSINESS_ROW_HEIGHT) * 2.) as i32;
     assert!(
-        !click(&mut state, [200, 247]),
+        !click(&mut state, [200, separator_y]),
         "blank separator cannot select a business"
     );
     assert_eq!(state.step, 1);
@@ -3097,7 +3111,11 @@ mod slider_tests {
         assert_eq!(&font[..8], b"MTCFONT1");
         let fw = |at| u32::from_le_bytes(font[at..at + 4].try_into().unwrap());
         assert_eq!(fw(8), 0x037f);
-        assert_eq!(super::BUSINESS_ROW_HEIGHT, fw(12) as f32);
+        // This isolated font/list probe used gap0 (its font header records
+        // the 9px glyph height). The live planner sets gap2 at 42311b/423124.
+        let probe_pitch = fw(12) as f32;
+        let planner_gap = 2.;
+        assert_eq!(super::BUSINESS_ROW_HEIGHT, probe_pitch + planner_gap);
         assert_eq!(super::BUSINESS_ROW_TOP, fw(20) as f32);
         let list = std::fs::read(source.with_file_name("native-construction-list.bin")).unwrap();
         assert_eq!(&list[..8], b"MTCLIST1");
@@ -3121,9 +3139,16 @@ mod slider_tests {
         for i in 0..word(80) as usize {
             let y = word(84 + i * 8) as f32;
             if (super::BUSINESS_LIST[1]..=super::BUSINESS_LIST[3]).contains(&y) {
+                let row = word(88 + i * 8) as usize;
+                let inset = super::BUSINESS_LIST[1] + 3.;
+                let planner_y = if y < inset {
+                    y
+                } else {
+                    inset + (y - inset) * super::BUSINESS_ROW_HEIGHT / probe_pitch
+                };
                 assert_eq!(
-                    super::business_row([50., y]),
-                    Some(word(88 + i * 8) as usize)
+                    super::business_row([50., planner_y]),
+                    (row < super::BUSINESS_ROWS).then_some(row)
                 );
             }
         }
@@ -3139,7 +3164,9 @@ mod slider_tests {
                 "original hover fill precedes opaque selected fill"
             );
             for i in 0..fills {
-                let expected = rect(at);
+                let mut expected = rect(at);
+                expected[1] += row as f32 * planner_gap;
+                expected[3] += (row + 1) as f32 * planner_gap;
                 let (actual, color) = super::business_selection(row);
                 for (a, b) in actual.into_iter().zip(expected) {
                     assert!((a - b).abs() < 0.0001);
@@ -3904,5 +3931,77 @@ mod type_list_tests {
         assert_eq!(state.step, 0);
         assert!(click(&mut state, [200, 100]));
         assert_eq!((state.kind, state.step), (0, 1));
+    }
+
+    #[test]
+    fn business_list_uses_eight_whole_rows_at_the_original_pitch() {
+        assert_eq!(BUSINESS_ROW_HEIGHT, 11.);
+        assert!((BUSINESS_ROW_HEIGHT * 1.6 - 17.6).abs() < 0.001);
+        assert_eq!(BUSINESS_ROWS, 8);
+        let last_glyph_bottom = BUSINESS_ROW_TOP + 7. * BUSINESS_ROW_HEIGHT + 9.;
+        assert!(last_glyph_bottom <= BUSINESS_LIST[3]);
+        assert!(last_glyph_bottom + BUSINESS_ROW_HEIGHT > BUSINESS_LIST[3]);
+        for row in 0..8 {
+            let y = BUSINESS_ROW_TOP + row as f32 * 11.;
+            assert_eq!(business_row([100., y + 1.]), Some(row));
+            assert_eq!(business_row([100., y + 9.]), Some(row));
+        }
+        assert_eq!(
+            business_row([100., 162.]),
+            Some(7),
+            "last row's lower inset"
+        );
+        assert_eq!(business_row([100., 163.]), None, "below the last whole row");
+        assert_eq!(business_row([100., 164.]), None, "Provides heading");
+    }
+
+    #[test]
+    fn business_group_rows_keep_full_width_green_bands_after_scrolling() {
+        for id in [1526, 1527] {
+            for visible in [0, 3, 7] {
+                let (bounds, color) =
+                    business_heading_band(BusinessRow::Heading(id), visible).unwrap();
+                assert_eq!(bounds[0], BUSINESS_LIST[0]);
+                assert_eq!(bounds[2], BUSINESS_LIST[2]);
+                assert_eq!(bounds[1], 73.6 + visible as f32 * 11.);
+                assert_eq!(bounds[3] - bounds[1], 10.);
+                assert!(bounds[3] <= BUSINESS_LIST[3]);
+                assert_eq!(color, 0xff01762f);
+            }
+        }
+        assert_eq!(business_heading_band(BusinessRow::Business(0), 1), None);
+        assert_eq!(business_heading_band(BusinessRow::Separator, 2), None);
+    }
+
+    #[test]
+    fn business_hover_click_and_scroll_share_the_drawn_rows() {
+        let mut state = planner(1);
+        state.step = 1;
+        state.display_rows = vec![BusinessRow::Heading(1526)];
+        state
+            .display_rows
+            .extend((0..14).map(BusinessRow::Business));
+        for visible in 1..8 {
+            // State input coordinates are twice the 640x480 UI coordinates.
+            let point = [200, (2. * (74. + visible as f32 * 11. + 4.)) as i32];
+            state.pointer(Some(point));
+            assert_eq!(state.hovered_business(), Some(visible as u32 - 1));
+        }
+        state.pointer(Some([200, 326]));
+        assert_eq!(state.hovered_business(), None);
+        state.scroll(-100);
+        assert_eq!(state.scroll, 7);
+        state.pointer(Some([200, 310]));
+        assert_eq!(state.hovered_business(), Some(13));
+        assert!(click(&mut state, [200, 310]));
+        assert_eq!((state.business, state.step), (Some(13), 2));
+        state.step = 1;
+        state.scroll(100);
+        assert_eq!(state.scroll, 0);
+        assert!(!click(&mut state, [200, 156]), "heading is not selectable");
+        assert!(
+            !click(&mut state, [200, 326]),
+            "below the list is not selectable"
+        );
     }
 }
