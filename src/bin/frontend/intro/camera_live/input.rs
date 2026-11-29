@@ -10,6 +10,7 @@ use winit::{
 #[derive(Default)]
 pub struct PhysicalInput {
     left_shift: bool,
+    left_ctrl: bool,
     held: [bool; 4],
     taps: [bool; 4],
     buttons: [bool; 2],
@@ -20,6 +21,10 @@ pub struct PhysicalInput {
 
 impl PhysicalInput {
     pub fn key(&mut self, key: PhysicalKey, down: bool) {
+        if key == PhysicalKey::Code(KeyCode::ControlLeft) {
+            self.left_ctrl = down;
+            return;
+        }
         if key == PhysicalKey::Code(KeyCode::ShiftLeft) {
             self.left_shift = down;
             return;
@@ -46,6 +51,9 @@ impl PhysicalInput {
     /// 4c2ba0 reads scan 2a only; right Shift does not select the person pool.
     pub fn left_shift(&self) -> bool {
         self.left_shift
+    }
+    pub fn left_ctrl(&self) -> bool {
+        self.left_ctrl
     }
 
     /// Relative device motion (winit `DeviceEvent::MouseMotion`), standing in
@@ -95,6 +103,7 @@ impl PhysicalInput {
 
     pub fn unfocus(&mut self) {
         self.left_shift = false;
+        self.left_ctrl = false;
         self.held = [false; 4];
         self.taps = [false; 4];
         self.buttons = [false; 2];
@@ -120,6 +129,21 @@ mod tests {
         input.key(PhysicalKey::Code(KeyCode::ShiftLeft), true);
         input.unfocus();
         assert!(!input.left_shift());
+    }
+    #[test]
+    fn citizen_first_person_modifier_is_left_ctrl_only_and_clears_on_focus_loss() {
+        use winit::keyboard::{KeyCode, PhysicalKey};
+        let mut input = PhysicalInput::default();
+        input.key(PhysicalKey::Code(KeyCode::ControlRight), true);
+        assert!(!input.left_ctrl());
+        input.key(PhysicalKey::Code(KeyCode::ControlLeft), true);
+        input.consumed();
+        assert!(input.left_ctrl());
+        input.key(PhysicalKey::Code(KeyCode::ControlLeft), false);
+        assert!(!input.left_ctrl());
+        input.key(PhysicalKey::Code(KeyCode::ControlLeft), true);
+        input.unfocus();
+        assert!(!input.left_ctrl());
     }
     use crate::intro::process_frontend::{PhysicalSample, project_camera_sample};
     use openmt2001::camera::BlockCamera;

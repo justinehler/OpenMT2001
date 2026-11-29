@@ -482,6 +482,7 @@ impl Inspection {
         adjustment: Option<crate::business_adjustment::State>,
         open_adjustment: bool,
     ) -> Result<&mut camera_producer::Pending, String> {
+        self.close_citizen()?;
         let turn = camera_producer::Turn {
             epoch: self
                 .camera_epoch
@@ -1080,6 +1081,12 @@ impl Inspection {
                     && self.main_panel_visible()
                     && self.details_visible
                     && !self.strategic
+                    && *x >= 0
+                    && *x <= 392
+                    && *y >= 0
+                    && *y <= 640)
+                || (self.citizen.active.is_some()
+                    && self.details_visible
                     && *x >= 0
                     && *x <= 392
                     && *y >= 0

@@ -52,6 +52,8 @@ impl AngularTrig for MissingTrig {
 mod block_init_tests;
 #[cfg(test)]
 mod portable_tests;
+mod resident_follow;
+pub use resident_follow::ResidentFollow;
 
 impl Primary {
     /// Supported finite mode4/6/12/13/17 subset. Opaque bytes are never decoded as floats.
@@ -126,8 +128,8 @@ impl Primary {
         }
     }
     fn validate(&self) -> Result<()> {
-        if !matches!(self.word(0) as i32, 4 | 6 | 12 | 13 | 17) {
-            return Err("primary core supports only mode4/6/12/13/17");
+        if !matches!(self.word(0) as i32, 4 | 6 | 9 | 10 | 12 | 13 | 17) {
+            return Err("primary core supports only mode4/6/9/10/12/13/17");
         }
         for at in (4..0x1c)
             .step_by(4)

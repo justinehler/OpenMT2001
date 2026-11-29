@@ -750,6 +750,9 @@ impl SceneInputs {
                                     host.fail(error);
                                 }
                             }
+                            FreshRequest::Citizen { query, reply } => {
+                                let _ = reply.send(citizen::Snapshot::capture(&session, query));
+                            }
                             FreshRequest::Residents { reply } => {
                                 let result = crate::people_scene::Layer::from_resources(
                                     &session,

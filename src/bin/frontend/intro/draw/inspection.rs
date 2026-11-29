@@ -728,6 +728,23 @@ impl Intro {
                 let base_panel_visible = view.main_panel_visible() && view.planning.is_none();
                 if base_panel_visible
                     && view.details_visible
+                    && let Some(active) = &view.citizen.active
+                    && let Some(menu) = &self.menu
+                {
+                    let (panel, _) = menu.locator_assets().citizen_panel(
+                        &self.renderer,
+                        &active.snapshot.report,
+                        view.citizen.scroll,
+                    )?;
+                    self.renderer.draw_overlay(
+                        &self.frame_target.color_view,
+                        &self.frame_target.depth_view,
+                        &panel,
+                    );
+                }
+                if view.citizen.active.is_none()
+                    && base_panel_visible
+                    && view.details_visible
                     && !view.strategic
                     && view.operations.building.is_none()
                     && let Some((panel, _)) = &view.information
@@ -738,7 +755,8 @@ impl Intro {
                         panel,
                     );
                 }
-                if base_panel_visible
+                if view.citizen.active.is_none()
+                    && base_panel_visible
                     && view.details_visible
                     && !view.strategic
                     && view.adjustment.is_none()

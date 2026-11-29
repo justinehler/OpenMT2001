@@ -888,3 +888,102 @@ fn city_view_notice_click_leaves_city_view_for_the_hidden_rows_block() {
         );
     }
 }
+
+#[test]
+fn citizen_shift_click_publishes_picked_binding_and_exit_restores_business_and_raw_pair() {
+    use super::super::citizen::{Query, Snapshot};
+    use camera_live::ui_selection::{RelatedKey, Selected, SelectionKey, SelectionState};
+    use openmt2001::{camera::primary::ResidentFollow, resident::AuxiliaryPool};
+    let mut pool = AuxiliaryPool::from_slots(vec![[0; 284]; 3], 3).unwrap();
+    let source = crate::live_host::camera_bridge::ResidentSource::synthetic(580, &pool);
+    let binding = pool.bind(2).unwrap();
+    let report = openmt2001::citizen::Report {
+        name: [1, 2],
+        age: Some(0x462),
+        class: Some(0x678),
+        activity: 0x491,
+        home: None,
+        workplace: None,
+        home_amount: None,
+        cash: Some(45.),
+        desires: vec![],
+    };
+    let snapshot = Snapshot {
+        query: Query {
+            id: 29,
+            kind: 2,
+            binding: None,
+        },
+        source,
+        binding: binding.clone(),
+        report,
+        follow: ResidentFollow {
+            position: [10., 0., 20.],
+            heading: 0.,
+            local_xz: [40., 0.],
+            category_xz: [100., 200.],
+        },
+        indoor_category: None,
+    };
+    let mut owner = new_process_owner().unwrap();
+    owner.world_reset_final_fields();
+    let selected = Selected {
+        key: SelectionKey::NativeObject(0x1234),
+        kind: 4,
+        category: 7,
+        hit: Some(crate::selection::Hit {
+            category: 3,
+            building: Some(2),
+        }),
+    };
+    owner
+        .install_ui_selection(SelectionState::installed(
+            Some(selected),
+            Some(selected),
+            Some(selected),
+            RelatedKey::from_native_cell(0x4321),
+            Some(12),
+            None,
+            3,
+            4,
+        ))
+        .unwrap();
+    let mut core = Core::new(owner);
+    let before = core.capture();
+    for first_person in [false, true] {
+        let previous = core.select_citizen(&snapshot, first_person).unwrap();
+        assert_eq!(core.kind(), if first_person { 10 } else { 9 });
+        let selection = core.owner.ui_selection().unwrap();
+        let current = core.owner.current_ui_selected().unwrap().unwrap();
+        assert_eq!((current.kind, current.category), (2, 29));
+        assert_eq!(selection.published, Some(current));
+        assert_eq!(selection.transient, Some(current));
+        assert!(selection.related.is_none() && selection.selected_building.is_none());
+        let SelectionKey::ResidentDescriptor(handle) = current.key else {
+            panic!("expected resident binding")
+        };
+        assert_eq!(
+            core.owner
+                .resident_descriptors()
+                .unwrap()
+                .binding(handle)
+                .unwrap(),
+            &binding
+        );
+        core.restore_citizen(before, previous);
+        assert_eq!(core.capture(), before);
+        let restored = core.owner.ui_selection().unwrap();
+        assert_eq!(restored.current, Some(selected));
+        assert_eq!(restored.published, Some(selected));
+        assert_eq!(restored.related.unwrap().native_key(), 0x4321);
+        assert_eq!(restored.selected_building, Some(12));
+        assert_eq!((restored.list_business, restored.list_commodity), (3, 4));
+    }
+    pool.reset_for_residents();
+    assert!(core.select_citizen(&snapshot, false).is_err());
+    assert_eq!(
+        core.capture(),
+        before,
+        "revoked allocation cannot mutate the camera"
+    );
+}

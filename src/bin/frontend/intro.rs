@@ -10,6 +10,8 @@ mod camera_keys;
 pub(crate) mod camera_live;
 #[path = "intro/camera_producer.rs"]
 mod camera_producer;
+#[path = "intro/citizen.rs"]
+mod citizen;
 #[path = "intro/city_keys.rs"]
 mod city_keys;
 #[path = "intro/city_ui.rs"]
@@ -1179,6 +1181,10 @@ enum FreshRequest {
     Residents {
         reply: mpsc::Sender<Result<crate::people_scene::Layer, String>>,
     },
+    Citizen {
+        query: citizen::Query,
+        reply: mpsc::Sender<Result<citizen::Snapshot, String>>,
+    },
     Vehicles {
         reply: mpsc::Sender<Result<crate::vehicle_scene::Layer, String>>,
     },
@@ -1233,6 +1239,7 @@ enum FreshRequest {
 #[path = "intro/scene_inputs.rs"]
 mod scene_inputs;
 struct Inspection {
+    citizen: citizen::State,
     tutorial_start: camera_producer::TutorialStart,
     music_admission: Option<focus::MusicAdmission>,
     camera_epoch: Option<openmt2001::level_startup::SourceEpoch>,
@@ -1818,6 +1825,11 @@ impl Intro {
 
     fn retire_inspection(&mut self) {
         self.focus.detach();
+        if let Some(view) = &mut self.inspection
+            && let Err(error) = view.close_citizen()
+        {
+            eprintln!("Citizen inspection exit failed: {error}");
+        }
         if let Some(process) = &self.process_frontend {
             process.borrow_mut().draining();
         }
@@ -2482,6 +2494,17 @@ impl Intro {
             }
             let callback_time = view.started.elapsed().as_secs_f64() * 50.;
             let tick = callback_time.floor() as usize;
+            if view.citizen.active.is_some() {
+                while view.tick <= tick {
+                    view.update_citizen_camera(&self.assets.selection, 0.)?;
+                    view.tick += 1;
+                }
+                if let Some(producer) = &mut view.camera_producer {
+                    view.camera = producer.sample_citizen(callback_time.fract() as f32)?;
+                }
+                view.reframe_pending = true;
+                return self.refresh_inspection_projection();
+            }
             let previous = view.camera;
             // Interface.DisableCameraControl clears the camera-input byte at
             // 0x920889, but the camera callback keeps running: it still eases
