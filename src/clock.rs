@@ -63,8 +63,8 @@ impl Clock {
     /// have already passed.
     pub fn restore_load_timing(&mut self, saved: [u32; 6]) {
         let mut payload = [0; 24];
-        for (bytes, word) in payload.chunks_exact_mut(4).zip(saved) {
-            bytes.copy_from_slice(&word.to_le_bytes());
+        for (bytes, word) in payload.as_chunks_mut::<4>().0.iter_mut().zip(saved) {
+            *bytes = word.to_le_bytes();
         }
         self.restore_load_timing_record(&payload)
             .expect("six timing words have the native record length");
