@@ -107,6 +107,7 @@ fn sole_survivor_admits_old_commits_then_promotes_and_commits_departure() {
     let image = crate::pe::PeImage::parse(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut session = TestSession::new(&image, &board);
+    session.roster.status.current_player = session.roster.manager.players[1].reference;
     session.world.clock.timing[0] = 10;
     let (host, client, peer) = worker::tests::playing_pair(false);
     let hb = host.bind_world(1).unwrap();
@@ -207,6 +208,7 @@ fn promotion_releases_reason_one_at_the_inherited_ceiling() {
     let image = crate::pe::PeImage::parse(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut session = TestSession::new(&image, &board);
+    session.roster.status.current_player = session.roster.manager.players[1].reference;
     session.world.clock.timing[0] = 25;
     let (host, client, peer) = worker::tests::playing_pair(false);
     host.bind_world(1).unwrap();
@@ -239,6 +241,7 @@ fn promotion_drains_old_host_barrier_as_a_client_then_closes_reason_two() {
     let image = crate::pe::PeImage::parse(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut session = TestSession::new(&image, &board);
+    session.roster.status.current_player = session.roster.manager.players[1].reference;
     session.world.clock.timing[0] = 10;
     let (host, client, peer) = worker::tests::playing_pair(false);
     let hb = host.bind_world(1).unwrap();
@@ -311,6 +314,7 @@ fn requests_sent_to_the_dead_host_keep_their_pending_flags() {
     let image = crate::pe::PeImage::parse(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut session = TestSession::new(&image, &board);
+    session.roster.status.current_player = session.roster.manager.players[1].reference;
     session.world.clock.timing[0] = 10;
     ready_building(&mut session, 0, 2);
     session.world.city.buildings[0][0x3c] = 1;
