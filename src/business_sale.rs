@@ -117,6 +117,7 @@ pub fn apply(
         })
         .collect::<Result<Vec<_>, String>>()?;
     let input = crate::business_initialize::Inputs {
+        precision: crate::x87::Precision::Pc64,
         hour: controls.hour,
         timestamp: controls.timestamp,
         initializer: 0,

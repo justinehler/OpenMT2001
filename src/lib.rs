@@ -99,6 +99,7 @@ pub mod ai_rent;
 #[cfg(feature = "lua4")]
 pub mod ai_script;
 pub mod ai_tick;
+pub mod ai_trace;
 pub mod ai_valuation_queries;
 pub mod atlas;
 #[cfg(feature = "lua4")]
