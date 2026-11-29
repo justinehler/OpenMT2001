@@ -358,23 +358,6 @@ fn promotion_drains_old_host_barrier_as_a_client_then_closes_reason_two() {
 }
 
 #[test]
-fn three_humans_do_not_promote_when_the_host_drops() {
-    let (host, mut clients) = worker::tests::playing_peers(2);
-    host.bind_world(1).unwrap();
-    let (client, _) = clients.pop().unwrap();
-    client.bind_world(2).unwrap();
-    drop(host);
-    let limit = Instant::now() + WAIT;
-    while !client.host_lost() {
-        assert!(Instant::now() < limit);
-        thread::sleep(Duration::from_millis(5));
-    }
-    while let Some(item) = client.poll_gameplay() {
-        assert!(!matches!(item, Gameplay::Promoted { .. }));
-    }
-}
-
-#[test]
 fn requests_sent_to_the_dead_host_keep_their_pending_flags() {
     let bytes = image_bytes();
     let image = crate::pe::PeImage::parse(&bytes).unwrap();
@@ -428,4 +411,393 @@ fn requests_sent_to_the_dead_host_keep_their_pending_flags() {
     );
     assert_eq!(session.world.city.buildings[0][0x3c], 1);
     assert!(session.queue.snapshot().unwrap().is_empty());
+}
+
+fn three_session(
+    image: &crate::pe::PeImage<'_>,
+    board: &crate::board::Board,
+    local: usize,
+) -> TestSession {
+    let mut session = TestSession::new(image, board);
+    let mut player = player_manager::Player {
+        reference: 0x3000,
+        bytes: session.roster.manager.players[0].bytes.clone(),
+        auxiliaries: vec![],
+    };
+    player.bytes[0x1bc] = 2;
+    session.roster.manager.players.push(player);
+    session
+        .roster
+        .collect_accounts(&mut session.world.city)
+        .unwrap();
+    session.roster.status.current_player = session.roster.manager.players[local].reference;
+    session.world.clock.timing[0] = 10;
+    session
+}
+fn three_link(worker: worker::Handle, peer: u8, owners: &[Option<u8>]) -> SessionLink {
+    let binding = worker.bind_world(u64::from(peer) + 2).unwrap();
+    SessionLink {
+        binding,
+        commands: Adapter::new(binding, false, peer, owners.to_vec()).unwrap(),
+        synchronization: Synchronization::new(binding, false, peer, owners.to_vec()).unwrap(),
+        worker,
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Prefix {
+    Equal,
+    SuccessorAhead,
+    SurvivorAhead,
+}
+fn three_migration(reuse: bool, prefix: Prefix, farther_deadline: bool) {
+    let bytes = image_bytes();
+    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let board = crate::board::Board::from_v14(&image).unwrap();
+    let (host, mut clients) = if reuse {
+        worker::tests::playing_reused_slot()
+    } else {
+        worker::tests::playing_peers(2)
+    };
+    let (late, late_peer) = clients.pop().unwrap();
+    let (early, early_peer) = clients.pop().unwrap();
+    if reuse {
+        assert!(early_peer > late_peer);
+    }
+    let owners = [Some(0), Some(early_peer), Some(late_peer)];
+    let hb = host.bind_world(1).unwrap();
+    let mut early = three_link(early, early_peer, &owners);
+    let mut late = three_link(late, late_peer, &owners);
+    let mut left = three_session(&image, &board, 1);
+    let mut right = three_session(&image, &board, 2);
+    // Deliberately deliver a longer valid old-host prefix to only one survivor.
+    // Wait for actual gameplay ingress before killing the authority.
+    if prefix != Prefix::Equal {
+        let target_peer = if prefix == Prefix::SuccessorAhead {
+            early_peer
+        } else {
+            late_peer
+        };
+        let target = host.gameplay_owner().lock().unwrap().peers[usize::from(target_peer)]
+            .as_ref()
+            .map(|p| crate::network::Connection {
+                attempt: hb.attempt(),
+                slot: target_peer,
+                identity: p.identity,
+            })
+            .unwrap();
+        for order in 0..3 {
+            host.send_gameplay(
+                hb,
+                Some(target),
+                Message::CommandCommit(Commit {
+                    order,
+                    due: 35,
+                    request: Request::transfer(order, transfer()),
+                }),
+            )
+            .unwrap();
+        }
+        if prefix == Prefix::SurvivorAhead {
+            host.send_gameplay(
+                hb,
+                Some(target),
+                Message::CommandDeadline { after: 3, tick: 30 },
+            )
+            .unwrap();
+        }
+    }
+    if farther_deadline {
+        let state = host.gameplay_owner().lock().unwrap();
+        let peer = state.peers[usize::from(late_peer)].as_ref().unwrap();
+        let target = crate::network::Connection {
+            attempt: hb.attempt(),
+            slot: late_peer,
+            identity: peer.identity,
+        };
+        drop(state);
+        host.send_gameplay(
+            hb,
+            Some(target),
+            Message::CommandDeadline {
+                after: 0,
+                tick: 100,
+            },
+        )
+        .unwrap();
+        right.world.clock.timing[0] = 75;
+    }
+    // Chat uses a separate worker channel and cannot fence gameplay sends.
+    // Observe the actual ingress before cutting the old authority instead.
+    let limit = Instant::now() + WAIT;
+    let expected_early = if prefix == Prefix::SuccessorAhead {
+        3
+    } else {
+        0
+    };
+    let expected_late = if prefix == Prefix::SurvivorAhead {
+        3
+    } else {
+        0
+    };
+    loop {
+        pump(&mut early, &mut left);
+        pump(&mut late, &mut right);
+        if early.commands.next_enqueued == expected_early
+            && late.commands.next_enqueued == expected_late
+            && (!farther_deadline || late.commands.deadline() == 100)
+            && (prefix != Prefix::SurvivorAhead || late.commands.deadline() == 30)
+        {
+            break;
+        }
+        assert!(Instant::now() < limit);
+        thread::sleep(Duration::from_millis(5));
+    }
+    drop(host);
+    wait_for_handoff(&mut early, &mut left);
+    if prefix == Prefix::SurvivorAhead {
+        assert_eq!(
+            early.commands.next_enqueued, 3,
+            "adopt the old prefix before promotion"
+        );
+        assert_eq!(early.commands.deadline(), 30);
+    }
+    if farther_deadline {
+        assert_eq!(early.commands.deadline(), 100);
+        // New commits must be due beyond every survivor's inherited grant.
+        while left.world.clock.timing[0] <= 75 {
+            assert_eq!(early.commands.next_enqueued, 0);
+            advance(&mut early, &mut left, &image, &board);
+        }
+    }
+    wait_for_departure(&mut early, &mut left);
+    let expected = if prefix == Prefix::Equal { 2 } else { 5 };
+    while late.commands.next_enqueued < expected {
+        pump(&mut late, &mut right);
+        assert!(
+            Instant::now() < limit,
+            "survivor did not receive the catch-up and departure"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(late.commands.authority, early_peer);
+    assert!(!late.commands.is_host());
+    assert!(!late.worker.host_lost());
+    fn queued(session: &TestSession) -> Vec<(u32, String)> {
+        session
+            .queue
+            .snapshot()
+            .unwrap()
+            .iter()
+            .map(|(_, due, _, _, command)| {
+                let description = match command {
+                    live_commands::Command::OutcomeNotice { player, reason } => {
+                        format!("status {player} {reason}")
+                    }
+                    live_commands::Command::Eliminate { slot } => format!("remove {slot}"),
+                    live_commands::Command::PropertyTransfer {
+                        category,
+                        owner,
+                        amount,
+                    } => format!("transfer {category} {owner} {amount}"),
+                    _ => panic!("unexpected migration command"),
+                };
+                (*due, description)
+            })
+            .collect()
+    }
+    assert_eq!(queued(&left), queued(&right));
+    assert_eq!(early.commands.next_enqueued, late.commands.next_enqueued);
+    let limit = Instant::now() + WAIT;
+    let mut transfer_ticks = [Vec::new(), Vec::new()];
+    while left.world.clock.timing[0].min(right.world.clock.timing[0]) < 400 {
+        if left.world.clock.timing[0] < 400 {
+            advance(&mut early, &mut left, &image, &board);
+        }
+        if right.world.clock.timing[0] < 400 {
+            advance(&mut late, &mut right, &image, &board);
+        }
+        for (session, ticks) in [&left, &right].into_iter().zip(&mut transfer_ticks) {
+            let applied = session.applied.iter().filter(|&&kind| kind == 0x16).count();
+            while ticks.len() < applied {
+                ticks.push(session.world.clock.timing[0]);
+            }
+        }
+        assert!(Instant::now() < limit, "survivors stopped ticking");
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(left.world.clock.timing[0], right.world.clock.timing[0]);
+    assert_eq!(left.roster.manager.players[0].bytes[0x10], 0);
+    assert_eq!(right.roster.manager.players[0].bytes[0x10], 0);
+    assert_eq!(left.applied, right.applied);
+    if prefix != Prefix::Equal {
+        assert_eq!(transfer_ticks, [vec![35; 3], vec![35; 3]]);
+    }
+    assert_eq!(early.commands.next_enqueued, late.commands.next_enqueued);
+    // The remaining survivor can migrate again after the successor dies.
+    drop(early);
+    wait_for_handoff(&mut late, &mut right);
+    let limit = Instant::now() + WAIT;
+    while !late.commands.connection_ended(1) {
+        advance(&mut late, &mut right, &image, &board);
+        assert!(Instant::now() < limit);
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+#[test]
+fn three_humans_resume_and_tick_on_the_earliest_admitted_successor() {
+    three_migration(false, Prefix::Equal, false);
+}
+#[test]
+fn behind_survivor_receives_the_successors_retained_commit_tail() {
+    three_migration(false, Prefix::SuccessorAhead, false);
+}
+#[test]
+fn ahead_survivor_supplies_three_old_host_commits_before_successor_promotion() {
+    three_migration(false, Prefix::SurvivorAhead, false);
+}
+
+#[test]
+fn three_humans_choose_admission_rank_after_slot_reuse() {
+    three_migration(true, Prefix::Equal, false);
+}
+
+#[test]
+fn migration_removes_a_no_show_after_the_resume_window() {
+    let bytes = image_bytes();
+    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let board = crate::board::Board::from_v14(&image).unwrap();
+    let (host, mut clients) = worker::tests::playing_peers(2);
+    let (no_show, absent_peer) = clients.pop().unwrap();
+    // This peer never binds its world: its worker cannot reconnect during play.
+    let (early, early_peer) = clients.pop().unwrap();
+    host.bind_world(1).unwrap();
+    let mut early = three_link(
+        early,
+        early_peer,
+        &[Some(0), Some(early_peer), Some(absent_peer)],
+    );
+    let mut session = three_session(&image, &board, 1);
+    let started = Instant::now();
+    drop(host);
+    while started.elapsed() < Duration::from_millis(100) {
+        pump(&mut early, &mut session);
+        assert!(!early.commands.take_promotion());
+        assert!(!early.commands.is_host());
+        assert_eq!(early.commands.next_enqueued, 0);
+        thread::sleep(Duration::from_millis(5));
+    }
+    wait_for_handoff(&mut early, &mut session);
+    assert!(started.elapsed() >= Duration::from_secs(10));
+    wait_for_departure(&mut early, &mut session);
+    assert!(early.commands.connection_ended(2));
+    assert_eq!(session.queue.snapshot().unwrap().len(), 4);
+    while session.world.clock.timing[0] < 60 {
+        advance(&mut early, &mut session, &image, &board);
+    }
+    assert_eq!(session.roster.manager.players[0].bytes[0x10], 0);
+    assert_eq!(session.roster.manager.players[2].bytes[0x10], 0);
+    drop(no_show);
+}
+
+#[test]
+fn successor_inherits_the_farthest_grant_reported_during_resume() {
+    three_migration(false, Prefix::Equal, true);
+}
+
+#[test]
+fn failed_successor_connect_falls_back_to_the_next_admission_rank() {
+    let bytes = image_bytes();
+    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let board = crate::board::Board::from_v14(&image).unwrap();
+    let (host, mut clients) = worker::tests::playing_peers(2);
+    let (late, late_peer) = clients.pop().unwrap();
+    let (early, early_peer) = clients.pop().unwrap();
+    host.bind_world(1).unwrap();
+    early.bind_world(2).unwrap();
+    let mut late = three_link(
+        late,
+        late_peer,
+        &[Some(0), Some(early_peer), Some(late_peer)],
+    );
+    let mut session = three_session(&image, &board, 2);
+    drop(early);
+    drop(host);
+    wait_for_handoff(&mut late, &mut session);
+    wait_for_departure(&mut late, &mut session);
+    assert!(late.commands.connection_ended(1));
+    assert_eq!(session.queue.snapshot().unwrap().len(), 4);
+}
+
+#[test]
+fn ahead_survivor_is_rejected_when_no_retained_window_can_bridge_the_gap() {
+    let bytes = image_bytes();
+    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let board = crate::board::Board::from_v14(&image).unwrap();
+    let (host, mut clients) = worker::tests::playing_peers(2);
+    let (late, late_peer) = clients.pop().unwrap();
+    let (early, early_peer) = clients.pop().unwrap();
+    let hb = host.bind_world(1).unwrap();
+    let owners = [Some(0), Some(early_peer), Some(late_peer)];
+    let mut early = three_link(early, early_peer, &owners);
+    let late = three_link(late, late_peer, &owners);
+    let mut session = three_session(&image, &board, 1);
+    let state = host.gameplay_owner().lock().unwrap();
+    let target = crate::network::Connection {
+        attempt: hb.attempt(),
+        slot: late_peer,
+        identity: state.peers[usize::from(late_peer)]
+            .as_ref()
+            .unwrap()
+            .identity,
+    };
+    drop(state);
+    for order in 0..257 {
+        host.send_gameplay(
+            hb,
+            Some(target),
+            Message::CommandCommit(Commit {
+                order,
+                due: 35,
+                request: Request::transfer(order, transfer()),
+            }),
+        )
+        .unwrap();
+    }
+    let end = Instant::now() + WAIT;
+    let mut delivered = 0;
+    while delivered < 257 {
+        if let Some(Gameplay::Frame(ingress)) = late.worker.poll_gameplay()
+            && let Message::CommandCommit(commit) = ingress.message
+        {
+            assert_eq!(commit.order, delivered);
+            delivered += 1;
+        }
+        assert!(Instant::now() < end);
+        thread::sleep(Duration::from_millis(1));
+    }
+    drop(host);
+    wait_for_handoff(&mut early, &mut session);
+    assert_eq!(
+        early.commands.next_enqueued, 0,
+        "never adopt an incomplete tail"
+    );
+    wait_for_departure(&mut early, &mut session);
+    assert!(early.commands.connection_ended(2));
+    loop {
+        if let Some(worker::Update::Failed(error)) = late.worker.poll() {
+            assert!(
+                error.contains("every survivor's retained history"),
+                "{error}"
+            );
+            assert!(
+                late.worker
+                    .validate_binding(late.binding)
+                    .unwrap_err()
+                    .contains("every survivor's retained history")
+            );
+            break;
+        }
+        assert!(Instant::now() < end);
+        thread::sleep(Duration::from_millis(5));
+    }
 }

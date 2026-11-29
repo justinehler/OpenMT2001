@@ -115,6 +115,7 @@ pub struct Assets {
     star_bias: f64,
     category_centers: [[f32; 2]; 52],
     icon_backgrounds: [Surface; 3],
+    city_icon_backgrounds: [Surface; 4],
     fonts: Vec<Surface>,
     tab: Vec<u8>,
     strings: Vec<Vec<u8>>,
@@ -723,6 +724,10 @@ impl Assets {
             main_window: regions[9],
             // Original40d807..40d859: normal191, pressed192, hover193.
             icon_backgrounds: [191, 192, 193]
+                .map(|i| Surface::from_cached_texture(&generic.textures[i])),
+            // 40d807..40d859 also installs GenericTextures194 as the
+            // toggled image (+310), separate from the pressed image192.
+            city_icon_backgrounds: [191, 192, 193, 194]
                 .map(|i| Surface::from_cached_texture(&generic.textures[i])),
             fonts,
             tab,
@@ -2637,12 +2642,9 @@ impl Assets {
                 if action == Action::City && state.city_people.is_none() {
                     continue;
                 }
-                let mut background = self.icon_backgrounds[if state.hover == Some(action) {
-                    if state.pressed == Some(action) { 1 } else { 2 }
-                } else {
-                    0
-                }]
-                .clone();
+                let mut background = state
+                    .city_icon_background(&self.city_icon_backgrounds, action)
+                    .clone();
                 let [l, t, r, b] = bounds;
                 background.quad(
                     [[l, t], [l, b], [r, b], [r, t]],
@@ -3507,6 +3509,30 @@ fn remap_scroll<T, K: PartialEq>(
 }
 
 impl Locator {
+    fn city_icon_background<'a>(
+        &self,
+        backgrounds: &'a [Surface; 4],
+        action: Action,
+    ) -> &'a Surface {
+        // 40d067 initially toggles City Information; 411ace..411b23
+        // keeps the current tab on and clears the other three on selection.
+        // 44316f..443185 gives its toggled image priority over press/hover.
+        let selected = self.body_open()
+            && match action {
+                Action::City => self.city_info,
+                Action::Player => self.player_info,
+                Action::Toggle => !self.city_info && !self.player_info && !self.poll_info,
+                Action::Poll => self.poll_info,
+                _ => false,
+            };
+        &backgrounds[if selected {
+            3
+        } else if self.hover == Some(action) {
+            if self.pressed == Some(action) { 1 } else { 2 }
+        } else {
+            0
+        }]
+    }
     /// Observe the session clock at an interface update, never render wall time.
     /// 4b7770 samples global822d40, including while game time is paused.
     pub fn observe_flash_tick(&mut self, tick: u32) {
@@ -6012,6 +6038,58 @@ mod tests {
 #[cfg(any(test, feature = "test-support"))]
 pub mod refresh_ui_tests {
     use super::*;
+    #[test]
+    fn city_icon_background_selects_each_open_page_before_hover_and_press() {
+        let backgrounds = [191, 192, 193, 194].map(|texture| {
+            let mut surface = Surface::solid();
+            surface.pixels = vec![texture, 0, 0, 255];
+            surface
+        });
+        let actions = [Action::City, Action::Player, Action::Toggle, Action::Poll];
+        let mut state = fresh();
+        state.open = true;
+        for page in actions {
+            state.city_info = page == Action::City;
+            state.player_info = page == Action::Player;
+            state.poll_info = page == Action::Poll;
+            for hovered in [
+                None,
+                Some(Action::City),
+                Some(Action::Player),
+                Some(Action::Toggle),
+                Some(Action::Poll),
+            ] {
+                state.hover = hovered;
+                for pressed in [None, hovered, Some(page)] {
+                    state.pressed = pressed;
+                    for action in actions {
+                        let expected = if action == page {
+                            194
+                        } else if hovered == Some(action) {
+                            if pressed == Some(action) { 192 } else { 193 }
+                        } else {
+                            191
+                        };
+                        assert_eq!(
+                            state.city_icon_background(&backgrounds, action).pixels[0],
+                            expected,
+                            "page {page:?}, icon {action:?}, hover {hovered:?}, press {pressed:?}"
+                        );
+                    }
+                }
+            }
+            state.open = false;
+            state.hover = None;
+            state.pressed = None;
+            for action in actions {
+                assert_eq!(
+                    state.city_icon_background(&backgrounds, action).pixels[0],
+                    191
+                );
+            }
+            state.open = true;
+        }
+    }
     pub fn fresh() -> Locator {
         Locator {
             strategic_state: None,

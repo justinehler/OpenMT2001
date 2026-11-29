@@ -1,7 +1,7 @@
 //! Physical frame attachments; projection, picking and UI stay in logical units.
 use crate::{
     present::Presenter,
-    render_settings::{PostAa, RenderScale},
+    render_settings::{FrameLayout, PostAa, RenderScale},
 };
 use openmt2001::render::{COLOR_FORMAT, DEPTH_FORMAT, Renderer};
 
@@ -9,6 +9,20 @@ use openmt2001::render::{COLOR_FORMAT, DEPTH_FORMAT, Renderer};
 mod fxaa;
 
 pub const LOGICAL_SIZE: [u32; 2] = [1280, 960];
+
+/// World projection units only. UI layout and attachment sizes stay independent.
+/// The explicit 4:3 branch preserves the original projection inputs bit for bit.
+pub fn world_logical_size(window: [u32; 2], layout: FrameLayout) -> [f32; 2] {
+    let [width, height] = window;
+    if layout == FrameLayout::Pillarbox
+        || width == 0
+        || height == 0
+        || u64::from(width) * 3 == u64::from(height) * 4
+    {
+        return [1280., 960.];
+    }
+    [960. * width as f32 / height as f32, 960.]
+}
 
 /// The display view and binding policy, independent of a native window.
 /// Keeping this boundary small lets offscreen tests use the real frame target.
@@ -126,9 +140,16 @@ impl FrameTarget {
         presenter: &impl FramePresenter,
         renderer: &Renderer,
         scale: RenderScale,
+        layout: FrameLayout,
         window: [u32; 2],
     ) -> Self {
-        if scale == RenderScale::Fixed && renderer.sample_count() == 1 {
+        if scale != RenderScale::Fixed {
+            renderer.set_star_logical_size(world_logical_size(window, layout));
+        }
+        if layout != FrameLayout::Aspect
+            && scale == RenderScale::Fixed
+            && renderer.sample_count() == 1
+        {
             return Self::original(presenter, renderer);
         }
         Self::new(
@@ -136,6 +157,7 @@ impl FrameTarget {
             renderer,
             physical_size(
                 scale,
+                layout,
                 window,
                 renderer.device.limits().max_texture_dimension_2d,
             ),
@@ -181,19 +203,26 @@ impl FrameTarget {
         };
     }
 
-    /// Only Native follows window resizes; Fixed and factors retain their targets.
+    /// Native follows window size; Aspect also follows its ratio at fixed/factor scales.
     pub fn resize(
         &mut self,
         presenter: &impl FramePresenter,
         renderer: &Renderer,
         scale: RenderScale,
+        layout: FrameLayout,
         window: [u32; 2],
     ) {
-        if scale != RenderScale::Native {
+        // Factors retain their attachments, but their world projection also
+        // follows the window aspect. Retained star draws share this uniform.
+        if scale != RenderScale::Fixed {
+            renderer.set_star_logical_size(world_logical_size(window, layout));
+        }
+        if scale != RenderScale::Native && layout != FrameLayout::Aspect {
             return;
         }
         let size = physical_size(
             scale,
+            layout,
             window,
             renderer.device.limits().max_texture_dimension_2d,
         );
@@ -217,13 +246,28 @@ impl FrameTarget {
 #[path = "frame_target_tests.rs"]
 mod tests;
 
-/// Attachment dimensions only: CPU layout, projection and picking use LOGICAL_SIZE.
-pub fn physical_size(scale: RenderScale, window: [u32; 2], limit: u32) -> [u32; 2] {
+/// Attachment dimensions only; UI layout stays in LOGICAL_SIZE.
+pub fn physical_size(
+    scale: RenderScale,
+    layout: FrameLayout,
+    window: [u32; 2],
+    limit: u32,
+) -> [u32; 2] {
+    if layout == FrameLayout::Aspect {
+        let [width, height] = world_logical_size(window, layout);
+        let size = match scale {
+            RenderScale::Fixed => [width, height],
+            RenderScale::Factor(factor) => [width * factor, height * factor],
+            RenderScale::Native => window.map(|v| v.max(1) as f32),
+        };
+        let fit = (limit.max(1) as f32 / size[0].max(size[1]).max(1.)).min(1.);
+        return size.map(|v| (v * fit).round().max(1.) as u32);
+    }
     let size = match scale {
         RenderScale::Fixed => return LOGICAL_SIZE,
         RenderScale::Factor(factor) => LOGICAL_SIZE.map(|v| v as f32 * factor),
         RenderScale::Native => {
-            let [_, _, width, height] = crate::present::frame_rect(window);
+            let [_, _, width, height] = crate::present::frame_rect(window, layout);
             [width, height]
         }
     };

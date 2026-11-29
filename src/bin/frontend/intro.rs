@@ -600,18 +600,45 @@ fn page_height(height: f32, up: bool) -> f32 {
     (height + if up { -10. } else { 10. }).clamp(20., height.max(400.))
 }
 
-pub(crate) fn internal_pointer(position: [f64; 2], size: [u32; 2]) -> Option<[i32; 2]> {
-    let [x, y, width, _] = crate::present::frame_rect(size).map(f64::from);
-    let scale = width / 1280.;
-    if scale <= 0. {
+pub(crate) fn internal_pointer(
+    position: [f64; 2],
+    size: [u32; 2],
+    layout: crate::render_settings::FrameLayout,
+) -> Option<[i32; 2]> {
+    let [x, y, width, height] = crate::present::ui_rect(size, layout).map(f64::from);
+    let scale = [width / 1280., height / 960.];
+    if scale[0] <= 0. || scale[1] <= 0. {
         return None;
     }
-    let point = [(position[0] - x) / scale, (position[1] - y) / scale];
-    if point[0] >= 0. && point[0] < 1280. && point[1] >= 0. && point[1] < 960. {
+    let point = [(position[0] - x) / scale[0], (position[1] - y) / scale[1]];
+    let inside = if layout == crate::render_settings::FrameLayout::Aspect {
+        point[0] <= 1280. && point[1] <= 960.
+    } else {
+        point[0] < 1280. && point[1] < 960.
+    };
+    if point[0] >= 0. && point[1] >= 0. && inside {
         Some(point.map(|v| v.round() as i32))
     } else {
         None
     }
+}
+
+/// Picking retains the full-window stretch mapping in aspect mode.
+pub(crate) fn world_pointer(
+    position: [f64; 2],
+    size: [u32; 2],
+    layout: crate::render_settings::FrameLayout,
+) -> Option<[i32; 2]> {
+    internal_pointer(
+        position,
+        size,
+        match layout {
+            crate::render_settings::FrameLayout::Aspect => {
+                crate::render_settings::FrameLayout::Stretch
+            }
+            other => other,
+        },
+    )
 }
 
 /// Saved non-block views may start outside the normal block pan clamp.
@@ -838,6 +865,7 @@ impl DetailVisibility {
         let frustum = crate::selection::CategoryFrustum::with_distance_scale(
             camera,
             scene.draw_distance_scale(),
+            scene.world_size,
         )?;
         let mut visibility = std::collections::BTreeMap::new();
         let mut changed = Vec::new();
@@ -1346,6 +1374,8 @@ struct Inspection {
     mouse_buttons: [bool; 2],
     drag: [i32; 2],
     pointer: Option<[i32; 2]>,
+    /// Whole-window coordinates in the opt-in aspect layout, for world picking.
+    world_pointer: Option<[i32; 2]>,
     hovered: Option<crate::selection::Hit>,
     selected: Option<crate::selection::Hit>,
     title_state: Option<(Option<crate::selection::Hit>, Option<crate::selection::Hit>)>,
@@ -1399,7 +1429,7 @@ struct ResultView {
     fireworks: Option<crate::result_presentation::fireworks::Fireworks>,
     fireworks_draw: Option<usize>,
     fireworks_ticks: usize,
-    _music: Option<(rodio::OutputStream, crate::audio_bus::focus::Music)>,
+    music: Option<crate::result_presentation::audio::Playback>,
     samples: Vec<CameraSample>,
     started: Instant,
     phase: ResultPhase,
@@ -1506,6 +1536,8 @@ pub struct Intro {
     /// The presented frame; Alt+F5 reads it back (0x458af0).
     frame_target: FrameTarget,
     render_scale: crate::render_settings::RenderScale,
+    frame_layout: crate::render_settings::FrameLayout,
+    world_size: [f32; 2],
     engine_page: crate::render_settings::EnginePage,
     engine_page_prepared: Option<(
         crate::render_settings::RenderSettings,
@@ -1881,6 +1913,11 @@ impl Intro {
         texture_override_directory: Option<std::path::PathBuf>,
         settings: &crate::render_settings::RenderSettings,
     ) -> Result<Self, String> {
+        let window = presenter.window.inner_size();
+        assets.scene.world_size = crate::frame_target::world_logical_size(
+            [window.width, window.height],
+            settings.frame_layout,
+        );
         let sidewalk_camera = assets.flyby.sample(0.)?;
         if settings.draw_distance_scale != 1. {
             assets
@@ -1904,6 +1941,8 @@ impl Intro {
         if let Some(profile) = &presenter.frame_profile {
             renderer.submission_profile = Some(profile.renderer_hook());
         }
+        renderer
+            .set_aspect_ui(settings.frame_layout == crate::render_settings::FrameLayout::Aspect);
         renderer.set_ui_mmpx(settings.ui_filter == crate::render_settings::UiFilter::Mmpx2x);
         let software_cursor = assets
             .cursors
@@ -1932,6 +1971,7 @@ impl Intro {
             presenter,
             &renderer,
             settings.render_scale,
+            settings.frame_layout,
             [window.width, window.height],
         );
         frame_target.set_post_aa(&renderer, settings.post_aa);
@@ -1957,6 +1997,11 @@ impl Intro {
             strategic_scene: crate::strategic_scene::View::default(),
             frame_target,
             render_scale: settings.render_scale,
+            frame_layout: settings.frame_layout,
+            world_size: crate::frame_target::world_logical_size(
+                [window.width, window.height],
+                settings.frame_layout,
+            ),
             engine_page,
             engine_page_prepared: None,
             started: Instant::now(),
@@ -1996,8 +2041,14 @@ impl Intro {
         })
     }
     pub fn resize(&mut self, presenter: &Presenter, window: [u32; 2]) {
-        self.frame_target
-            .resize(presenter, &self.renderer, self.render_scale, window);
+        self.frame_target.resize(
+            presenter,
+            &self.renderer,
+            self.render_scale,
+            self.frame_layout,
+            window,
+        );
+        self.world_size = crate::frame_target::world_logical_size(window, self.frame_layout);
     }
 
     pub fn open_menu(&mut self) {
@@ -2071,10 +2122,9 @@ impl Intro {
     }
     fn present_frame(&self, presenter: &Presenter) -> Result<(), String> {
         let size = presenter.window.inner_size();
-        let pointer = presenter
-            .cursor_pointer
-            .get()
-            .and_then(|point| crate::cursor::pointer(point, [size.width, size.height]));
+        let pointer = presenter.cursor_pointer.get().and_then(|point| {
+            crate::cursor::pointer(point, [size.width, size.height], self.frame_layout)
+        });
         if let crate::cursor::Presentation::Software(kind) = crate::cursor::presentation(
             self.hardware_cursor(),
             presenter.window.has_focus(),

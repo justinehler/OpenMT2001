@@ -45,11 +45,21 @@ if [[ -n "${GITHUB_BASE_REF:-}" ]]; then
   # current tip, keeps commits that land on the base during the job out of the
   # diff (reverted, they would otherwise show up as "added" lines). The
   # checkout is shallow, so read the parent from the raw commit and fetch it.
+  #
+  # Only a checkout that is already shallow (CI) is fetched with --depth=1.
+  # In a full clone a shallow fetch writes a `shallow` boundary into the
+  # object store, which every worktree of that clone shares: history then
+  # looks one commit long and merges fail with "unrelated histories" (#792).
+  depth=()
+  [[ "$(git rev-parse --is-shallow-repository)" == true ]] && depth=(--depth=1)
   base=$(git cat-file -p HEAD | awk '/^parent /{n++; if (n == 1) p = $2} END {if (n == 2) print p}')
   if [[ -n "$base" ]]; then
-    git fetch -q --depth=1 origin "$base" || { echo "::error::cannot fetch merge base $base"; exit 1; }
+    git fetch -q "${depth[@]}" origin "$base" || { echo "::error::cannot fetch merge base $base"; exit 1; }
   else
-    git fetch -q --depth=1 origin "$GITHUB_BASE_REF" || { echo "::error::cannot fetch $GITHUB_BASE_REF"; exit 1; }
+    git fetch -q "${depth[@]}" origin "$GITHUB_BASE_REF" || { echo "::error::cannot fetch $GITHUB_BASE_REF"; exit 1; }
+    # A local run on a branch (GITHUB_BASE_REF set by hand): compare against
+    # where the branch left the base, not the base's current tip.
+    base=$(git merge-base FETCH_HEAD HEAD 2>/dev/null || true)
   fi
   # Lines that only moved (an added line matching a removed line anywhere in
   # the diff, ignoring whitespace, visibility and trailing commas) don't count:

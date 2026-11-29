@@ -1150,6 +1150,18 @@ impl State {
         let file = openmt2001::build_file::BuildFile::parse(build_bytes)?;
         self.model_variants = openmt2001::scene::SceneBuilding::model_variant_count(&spec, &file)?;
         self.model_query_key = Some(key);
+        // Original423c20 updates the slider range;432600 clamps its retained
+        // index and sends event25 to424600, which stores the selected quality's
+        // choice and rebuilds the preview. Keep requests and the caption on
+        // that same choice, without rerolling the other quality banks.
+        let count = self.styles.qualities[self.quality].len() * self.model_variants;
+        if count > 0 {
+            let choice = self.choices[self.quality].clamp(0, count as i32 - 1);
+            if choice != self.choices[self.quality] {
+                self.choices[self.quality] = choice;
+                self.changed();
+            }
+        }
         self.dirty = true;
         Ok(())
     }
@@ -1354,6 +1366,7 @@ impl State {
         &mut self,
         camera: openmt2001::flyby::CameraSample,
         center: [f32; 2],
+        world_size: [f32; 2],
     ) -> Result<(), String> {
         use openmt2001::{camera as cpu, picking};
         let view = cpu::translated_scene_view(
@@ -1363,14 +1376,20 @@ impl State {
         let bounds = picking::category_bounds([])?.map(|p| cpu::transform_scene_point(view, p));
         let [near, far] = cpu::city_clip(camera.eye[1])?;
         let projection = picking::QueryProjection::new(
-            crate::frame_target::LOGICAL_SIZE[0] as f32,
-            crate::frame_target::LOGICAL_SIZE[1] as f32,
+            world_size[0],
+            world_size[1],
             camera.vertical_fov,
             near,
             far,
         )?;
-        self.grid =
-            Some(build_panel::grid_points(&bounds)?.map(|p| projection.project_coordinates(p)));
+        self.grid = Some(build_panel::grid_points(&bounds)?.map(|p| {
+            let point = projection.project_coordinates(p);
+            // Grid hit testing and overlays remain in the fixed UI canvas.
+            [
+                point[0] / (world_size[0] / 1280.),
+                point[1] / (world_size[1] / 960.),
+            ]
+        }));
         Ok(())
     }
     fn footprint_allowed(&self, [x0, y0, x1, y1]: [i32; 4]) -> bool {
@@ -2234,13 +2253,20 @@ pub fn verify_live_context(
         };
         #[cfg(feature = "capture")]
         let capture_kind = format!("type{kind}");
-        let mapped = crate::intro::internal_pointer(screen, window).unwrap();
+        let mapped = crate::intro::internal_pointer(
+            screen,
+            window,
+            crate::render_settings::FrameLayout::Pillarbox,
+        )
+        .unwrap();
         assert_eq!(mapped, point, "visible native type row maps to its hitbox");
         assert!(click(&mut state, mapped));
         assert_eq!(state.kind, kind);
         assert_eq!(state.business, Some(business));
         assert_eq!(state.step, 2);
-        state.project_grid(camera, block.center).unwrap();
+        state
+            .project_grid(camera, block.center, [1280., 960.])
+            .unwrap();
         #[cfg(feature = "capture")]
         let typed_capture = std::env::var("OPENMT2001_PLANNER_CAPTURE")
             .ok()
@@ -2445,7 +2471,12 @@ pub fn verify_live_context(
         } else {
             [265., 414.]
         };
-        let accept = crate::intro::internal_pointer(accept_screen, window).unwrap();
+        let accept = crate::intro::internal_pointer(
+            accept_screen,
+            window,
+            crate::render_settings::FrameLayout::Pillarbox,
+        )
+        .unwrap();
         assert_eq!(accept, [140, 552]);
         assert!(
             click(&mut state, accept),
@@ -2548,7 +2579,12 @@ pub fn verify_live_context(
     // The retained completed-stage circle remains clickable under both
     // window transforms while the base-plate drag stage is open.
     for (size, screen) in [([960, 720], [25.5, 99.]), ([1280, 720], [185.5, 99.])] {
-        let pointer = crate::intro::internal_pointer(screen, size).unwrap();
+        let pointer = crate::intro::internal_pointer(
+            screen,
+            size,
+            crate::render_settings::FrameLayout::Pillarbox,
+        )
+        .unwrap();
         state.pointer(Some(pointer));
         assert!(!state.mouse(true));
         assert!(state.mouse(false));
@@ -2559,7 +2595,14 @@ pub fn verify_live_context(
     assert!(click(&mut state, [350, 158]));
     assert_eq!(state.step, 1);
     state.step = 2;
-    assert!(crate::intro::internal_pointer([50., 99.], [1280, 720]).is_none());
+    assert!(
+        crate::intro::internal_pointer(
+            [50., 99.],
+            [1280, 720],
+            crate::render_settings::FrameLayout::Pillarbox
+        )
+        .is_none()
+    );
     let row = state
         .context
         .catalog
@@ -2567,7 +2610,9 @@ pub fn verify_live_context(
         .unwrap()
         .to_vec();
     let capacity_rate = f32::from_bits(word(&row, 0x58));
-    state.project_grid(camera, block.center).unwrap();
+    state
+        .project_grid(camera, block.center, [1280., 960.])
+        .unwrap();
     let centers = build_panel::cell_centers(state.grid.as_ref().unwrap());
     let occupied = state.context.category_record[0x9c..0xcd]
         .try_into()
@@ -3657,6 +3702,102 @@ mod plate_readout_tests {
             dirty: true,
             prepared: None,
         }
+    }
+
+    // Minimal version-9 model table: larger plates and taller buildings have
+    // three templates at Low quality, but two at High quality.
+    fn style_models() -> Vec<u8> {
+        let mut models = Vec::new();
+        for (width, height, quality, count) in
+            [(4, 4, 1, 3), (4, 3, 1, 2), (3, 4, 1, 2), (4, 4, 3, 2)]
+        {
+            for _ in 0..count {
+                let mut model = [0u8; 28];
+                model[21] = width;
+                model[22] = 4;
+                model[24] = 1;
+                model[25] = quality;
+                model[26] = height;
+                model[27] = 1;
+                models.extend_from_slice(&model);
+            }
+        }
+        let mut bytes = vec![0u8; 100];
+        for (index, value) in [
+            (0, 0x4c6d4266),
+            (1, 9),
+            (2, 100 + models.len() as u32),
+            (21, models.len() as u32 / 28),
+            (22, 100),
+        ] {
+            bytes[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        bytes.extend(models);
+        bytes
+    }
+
+    fn style_planner() -> State {
+        let mut state = planner();
+        state.step = 3;
+        state.rectangle = Some([0, 0, 3, 3]);
+        state.height = 9;
+        state.styles.qualities = std::array::from_fn(|_| vec![0x10, 0x20, 0x30]);
+        state
+    }
+
+    fn assert_displayed_style_is_requested(state: &State, expected: i32) {
+        let choice = state.choices[state.quality];
+        assert_eq!(choice, expected);
+        assert!(choice >= 0 && (choice as usize) < state.design_count());
+        let variants = &state.styles.qualities[state.quality];
+        assert_eq!(
+            state.request().unwrap().packed_model,
+            variants[choice as usize % variants.len()]
+                + (((choice as usize / variants.len()) as u32) << 16)
+        );
+    }
+
+    #[test]
+    fn build_style_selection_tracks_floor_quality_and_plate_counts() {
+        let models = style_models();
+        for change in 0..3 {
+            let mut state = style_planner();
+            state.sync_model_variants(&models).unwrap();
+            assert_eq!(state.design_count(), 9);
+            state.choices = [8; 3];
+            assert_displayed_style_is_requested(&state, 8);
+            match change {
+                0 => state.height = 3,
+                1 => state.quality = 2,
+                _ => state.rectangle = Some([0, 0, 2, 3]),
+            }
+            state.changed();
+            state.sync_model_variants(&models).unwrap();
+            assert_eq!(state.design_count(), 6);
+            assert_displayed_style_is_requested(&state, 5);
+            assert_eq!(state.choices[1], 8, "inactive quality retains its choice");
+            assert!(
+                state.needs_quote,
+                "corrected choice needs an authoritative quote"
+            );
+        }
+    }
+
+    #[test]
+    fn build_style_selection_keeps_valid_choices_when_counts_change() {
+        let models = style_models();
+        let mut state = style_planner();
+        state.choices = [2; 3];
+        state.sync_model_variants(&models).unwrap();
+        assert_displayed_style_is_requested(&state, 2);
+        state.height = 3;
+        state.changed();
+        state.sync_model_variants(&models).unwrap();
+        assert_displayed_style_is_requested(&state, 2);
+        state.height = 9;
+        state.changed();
+        state.sync_model_variants(&models).unwrap();
+        assert_displayed_style_is_requested(&state, 2);
     }
 
     #[test]

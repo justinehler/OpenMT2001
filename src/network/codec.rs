@@ -7,7 +7,10 @@
 //! 10=validated startup content, 11=start commit, 12=start content failure,
 //! 13=command request, 14=ordered command commit, 15=kind8 deadline, 16=command rejected, 17=barrier, 18=state sample, 19=chat (payload sender, recipient mask, text),
 //! 20=player inbox message (the 48 descriptor bytes), 21=map request (name),
-//! 22=map piece (name, final u8, data length u16, data).
+//! 22=map piece (name, final u8, data length u16, data), 23=dropped command,
+//! 24=standby directory (count, slot/rank/address entries), 25=resume handshake
+//! (slot, next commit, deadline), 26=authority (slot, inherited deadline),
+//! 27=resume refusal (ahead u8), 28=standby tail request (from u64). StartReady includes a u16 standby port.
 //! Hello and Probe have a zero session and no payload; Welcome has the host's session and
 //! one assigned-slot byte (1 through 5). Both use sequence zero, outside the application
 //! sequence. Payloads are field encodings,
@@ -39,7 +42,11 @@ impl Decoder {
     pub(super) fn accept(&mut self, frame: &Frame) -> Result<()> {
         if matches!(
             frame.message,
-            Message::Hello | Message::Probe | Message::Welcome { .. }
+            Message::Hello
+                | Message::Probe
+                | Message::Welcome { .. }
+                | Message::Resume { .. }
+                | Message::ResumeTail { .. }
         ) {
             return Err(Error::Tag);
         }
@@ -92,7 +99,22 @@ fn validate(message: &Message) -> Result<()> {
             }
         }
         Message::Start(start) => start.content.validate()?,
-        Message::StartReady(content) => content.validate()?,
+        Message::StartReady {
+            content,
+            standby_port,
+        } => {
+            content.validate()?;
+            if *standby_port == 0 {
+                return Err(Error::Peer);
+            }
+        }
+        Message::Directory { entries } => super::directory::validate(entries)?,
+        Message::Resume { slot, .. } | Message::Authority { slot, .. } => {
+            if !(1..SLOTS as u8).contains(slot) {
+                return Err(Error::Peer);
+            }
+        }
+        Message::ResumeRejected { .. } | Message::ResumeTail { .. } => {}
         Message::CommandRequest(request) => {
             if request.payload.len() > 128 {
                 return Err(Error::Oversized);
@@ -195,9 +217,57 @@ pub fn encode(frame: &Frame) -> Result<Vec<u8>> {
             }
             7
         }
-        Message::StartReady(setup) => {
+        Message::Directory { entries } => {
+            payload.push(entries.len() as u8);
+            for (slot, rank, address) in entries {
+                payload.push(*slot);
+                payload.extend_from_slice(&rank.to_le_bytes());
+                match address {
+                    std::net::SocketAddr::V4(address) => {
+                        payload.push(4);
+                        payload.extend_from_slice(&address.ip().octets());
+                    }
+                    std::net::SocketAddr::V6(address) => {
+                        payload.push(6);
+                        payload.extend_from_slice(&address.ip().octets());
+                        payload.extend_from_slice(&address.flowinfo().to_le_bytes());
+                        payload.extend_from_slice(&address.scope_id().to_le_bytes());
+                    }
+                }
+                payload.extend_from_slice(&address.port().to_le_bytes());
+            }
+            24
+        }
+        Message::StartReady {
+            content: setup,
+            standby_port,
+        } => {
             content(&mut payload, *setup);
+            payload.extend_from_slice(&standby_port.to_le_bytes());
             10
+        }
+        Message::Resume {
+            slot,
+            next_enqueued,
+            deadline,
+        } => {
+            payload.push(*slot);
+            payload.extend_from_slice(&next_enqueued.to_le_bytes());
+            payload.extend_from_slice(&deadline.to_le_bytes());
+            25
+        }
+        Message::Authority { slot, deadline } => {
+            payload.push(*slot);
+            payload.extend_from_slice(&deadline.to_le_bytes());
+            26
+        }
+        Message::ResumeTail { from } => {
+            payload.extend_from_slice(&from.to_le_bytes());
+            28
+        }
+        Message::ResumeRejected { ahead } => {
+            payload.push(u8::from(*ahead));
+            27
         }
         Message::StartCommit => 11,
         Message::StartFailure => 12,
@@ -494,7 +564,56 @@ pub fn decode(bytes: &[u8]) -> Result<Frame> {
             kind: reader.word()?,
             payload: reader.blob()?,
         }),
-        10 => Message::StartReady(reader.content()?),
+        24 => {
+            let count = usize::from(reader.byte()?);
+            if count >= SLOTS {
+                return Err(Error::Oversized);
+            }
+            let mut entries = Vec::with_capacity(count);
+            for _ in 0..count {
+                let slot = reader.byte()?;
+                let rank = u64::from_le_bytes(reader.take()?);
+                let address = match reader.byte()? {
+                    4 => {
+                        let ip = std::net::Ipv4Addr::from(reader.take::<4>()?);
+                        std::net::SocketAddr::from((ip, u16::from_le_bytes(reader.take()?)))
+                    }
+                    6 => {
+                        let ip = std::net::Ipv6Addr::from(reader.take::<16>()?);
+                        let flowinfo = u32::from_le_bytes(reader.take()?);
+                        let scope_id = u32::from_le_bytes(reader.take()?);
+                        std::net::SocketAddr::V6(std::net::SocketAddrV6::new(
+                            ip,
+                            u16::from_le_bytes(reader.take()?),
+                            flowinfo,
+                            scope_id,
+                        ))
+                    }
+                    _ => return Err(Error::Tag),
+                };
+                entries.push((slot, rank, address));
+            }
+            Message::Directory { entries }
+        }
+        25 => Message::Resume {
+            slot: reader.byte()?,
+            next_enqueued: u64::from_le_bytes(reader.take()?),
+            deadline: reader.word()?,
+        },
+        26 => Message::Authority {
+            slot: reader.byte()?,
+            deadline: reader.word()?,
+        },
+        28 => Message::ResumeTail {
+            from: u64::from_le_bytes(reader.take()?),
+        },
+        27 => Message::ResumeRejected {
+            ahead: reader.boolean()?,
+        },
+        10 => Message::StartReady {
+            content: reader.content()?,
+            standby_port: u16::from_le_bytes(reader.take()?),
+        },
         11 => Message::StartCommit,
         12 => Message::StartFailure,
         6 => {
@@ -588,7 +707,11 @@ fn envelope(frame: &Frame) -> Result<()> {
     }
     if matches!(
         frame.message,
-        Message::Hello | Message::Probe | Message::Welcome { .. }
+        Message::Hello
+            | Message::Probe
+            | Message::Welcome { .. }
+            | Message::Resume { .. }
+            | Message::ResumeTail { .. }
     ) && frame.sequence != 0
     {
         return Err(Error::Sequence);

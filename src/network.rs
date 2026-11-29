@@ -14,6 +14,7 @@ pub mod chat;
 pub mod chat_ring;
 pub mod codec;
 pub mod commands;
+pub mod directory;
 pub mod lobby;
 pub mod map_transfer;
 pub mod stream;
@@ -125,6 +126,7 @@ struct State {
     binding: Option<SessionBinding>,
     peers: [Option<Peer>; SLOTS],
     departed: [Option<Departed>; SLOTS],
+    directory: Vec<directory::Entry>,
     next_connection: u64,
     transport: Option<transport::Transport>,
 }
@@ -162,6 +164,25 @@ impl State {
     fn adopt(&mut self, attempt: Attempt, slot: u8, authority: bool) -> Result<Connection> {
         self.attempt(attempt)?;
         self.phase(Phase::Lobby)?;
+        self.adopt_peer(attempt, slot, authority)
+    }
+    fn adopt_resume(
+        &mut self,
+        binding: SessionBinding,
+        session: [u8; 16],
+        slot: u8,
+        authority: bool,
+    ) -> Result<Connection> {
+        self.binding(binding)?;
+        if self.session != Some(session) {
+            return Err(Error::Session);
+        }
+        if !self.directory.iter().any(|entry| entry.0 == slot) {
+            return Err(Error::Peer);
+        }
+        self.adopt_peer(binding.attempt, slot, authority)
+    }
+    fn adopt_peer(&mut self, attempt: Attempt, slot: u8, authority: bool) -> Result<Connection> {
         let index = usize::from(slot);
         if index >= SLOTS
             || self.peers[index].is_some()
@@ -200,12 +221,17 @@ impl State {
             | Message::LobbyDenied
             | Message::MapRequest(_)
             | Message::MapChunk(_) => self.phase(Phase::Lobby)?,
-            Message::StartReady(_) | Message::StartCommit | Message::StartFailure => {
+            Message::Directory { .. }
+            | Message::StartReady { .. }
+            | Message::StartCommit
+            | Message::StartFailure => {
                 if !matches!(self.phase, Phase::Lobby | Phase::Starting | Phase::Playing) {
                     return Err(Error::Phase);
                 }
             }
-            Message::Transfer(_)
+            Message::Authority { .. }
+            | Message::ResumeRejected { .. }
+            | Message::Transfer(_)
             | Message::CommandRequest(_)
             | Message::CommandCommit(_)
             | Message::CommandDeadline { .. }
@@ -219,7 +245,13 @@ impl State {
                     return Err(Error::Phase);
                 }
             }
-            Message::Hello | Message::Probe | Message::Welcome { .. } => return Err(Error::Tag),
+            Message::Resume { .. }
+            | Message::ResumeTail { .. }
+            | Message::Hello
+            | Message::Probe
+            | Message::Welcome { .. } => {
+                return Err(Error::Tag);
+            }
         }
         let peer = self.peers[usize::from(connection.slot)]
             .as_mut()
@@ -232,7 +264,7 @@ impl State {
         let request = matches!(
             frame.message,
             Message::LobbyRequest(_)
-                | Message::StartReady(_)
+                | Message::StartReady { .. }
                 | Message::CommandRequest(_)
                 | Message::MapRequest(_)
         ) || (matches!(frame.message, Message::StartFailure) && !peer.authority);
@@ -274,6 +306,7 @@ impl Owner {
                 binding: None,
                 peers: std::array::from_fn(|_| None),
                 departed: [None; SLOTS],
+                directory: Vec::new(),
                 next_connection: 0,
                 transport: None,
             }),
@@ -304,6 +337,7 @@ impl Owner {
         state.binding = None;
         state.peers = std::array::from_fn(|_| None);
         state.departed = [None; SLOTS];
+        state.directory.clear();
         state.next_connection = 0;
         state.transport = None;
         Ok(state.attempt)
@@ -381,6 +415,7 @@ impl Owner {
         state.peers = std::array::from_fn(|_| None);
         state.departed = [None; SLOTS];
         state.transport = None;
+        state.directory.clear();
         Ok(())
     }
     /// Admit authority commits or client lobby requests from adopted connections. Rejected input
@@ -491,7 +526,33 @@ pub enum Message {
     /// Only the adopted client connection identifies the requester.
     LobbyRequest(lobby::Request),
     Start(Start),
-    StartReady(Content),
+    StartReady {
+        content: Content,
+        standby_port: u16,
+    },
+    /// Client standby addresses in lobby admission order; never world state.
+    Directory {
+        entries: Vec<directory::Entry>,
+    },
+    /// Playing-phase handshake; application sequences restart after admission.
+    Resume {
+        slot: u8,
+        next_enqueued: u64,
+        deadline: u32,
+    },
+    /// Standby handshake: request the old authority's commits from this order.
+    ResumeTail {
+        from: u64,
+    },
+    /// Catch-up is complete; requests now target this authority.
+    Authority {
+        slot: u8,
+        deadline: u32,
+    },
+    /// The retained prefix cannot repair this survivor (ahead or too far behind).
+    ResumeRejected {
+        ahead: bool,
+    },
     StartCommit,
     StartFailure,
     Transfer(Transfer),

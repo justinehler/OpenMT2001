@@ -1,7 +1,8 @@
 struct Scene {
     camera: mat4x4<f32>,
     fog_color: vec4<f32>,
-    fog_distances: vec4<f32>,
+    fog_distances: vec2<f32>,
+    ui_pixel_center: vec2<f32>,
 }
 @group(0) @binding(0) var<uniform> scene: Scene;
 @group(0) @binding(1) var surface_texture: texture_2d<f32>;
@@ -19,6 +20,8 @@ struct VertexOutput {
     @location(6) eye_depth: f32,
 }
 
+override d3d_pixel_centers: bool = false;
+
 @vertex
 fn vertex_main(
     @location(0) position: vec3<f32>,
@@ -30,6 +33,9 @@ fn vertex_main(
 ) -> VertexOutput {
     var out: VertexOutput;
     out.clip = scene.camera * vec4(position, 1.0);
+    if d3d_pixel_centers {
+        out.clip = vec4(out.clip.xy + scene.ui_pixel_center * out.clip.w, out.clip.zw);
+    }
     out.eye_depth = out.clip.w;
     out.world = position;
     out.color = color;
@@ -41,8 +47,7 @@ fn vertex_main(
 }
 
 // Half a logical pixel in clip space. The rasterizer supplies the physical scale.
-override star_half_width: f32 = 1.0;
-override star_half_height: f32 = 1.0;
+@group(0) @binding(4) var<uniform> star_half_extents: vec2<f32>;
 
 @vertex
 fn star_vertex(
@@ -61,7 +66,7 @@ fn star_vertex(
     var out: VertexOutput;
     out.clip = scene.camera * vec4(position, 1.0);
     out.clip = vec4(out.clip.xy + offsets[corner] *
-        vec2(star_half_width, star_half_height) * out.clip.w, out.clip.zw);
+        star_half_extents * out.clip.w, out.clip.zw);
     out.eye_depth = out.clip.w;
     out.world = position;
     out.color = color;

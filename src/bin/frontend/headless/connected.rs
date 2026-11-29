@@ -1055,6 +1055,20 @@ pub fn compare_logs_with(host: &str, clients: &[&str], lost: &[usize]) -> Result
             return Err(format!("{peer} reported a desync: {desync}"));
         }
     }
+    if host_cut {
+        let survivors: Vec<_> = clients
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !lost.contains(&(i + 1)))
+            .map(|(_, log)| *log)
+            .collect();
+        if let Some((reference, others)) = survivors.split_first()
+            && !others.is_empty()
+        {
+            compare_logs(reference, others)
+                .map_err(|error| format!("survivors after host loss: {error}"))?;
+        }
+    }
     let samples: Vec<_> = host
         .lines()
         .filter(|line| line.starts_with("{\"sample\":"))
@@ -1432,7 +1446,7 @@ mod tests {
                 )
         );
         let second = log(&day(Some((8750, 3))), "ticks");
-        assert!(compare_logs_with(&host, &[&result, &second], &[0]).is_ok());
+        assert!(compare_logs_with(&host, &[&result, &second], &[0]).is_err());
         let desync =
             result + "{\"sample\":9000,\"player\":2,\"result\":\"desync\",\"differences\":[]}\n";
         assert!(
@@ -1440,6 +1454,22 @@ mod tests {
                 .unwrap_err()
                 .starts_with("client 1 reported a desync")
         );
+    }
+
+    #[test]
+    fn host_cut_compares_survivors_after_the_hosts_last_hour() {
+        let host = day(None)[..14].join("\n") + "\n";
+        let left = log(&day(None), "ticks");
+        let same = log(&day(None), "ticks");
+        assert!(compare_logs_with(&host, &[&left, &same], &[0]).is_ok());
+        let different = log(&day(Some((8750, 3))), "ticks");
+        let error = compare_logs_with(&host, &[&left, &different], &[0]).unwrap_err();
+        assert!(
+            error.starts_with("survivors after host loss: first divergent hour"),
+            "{error}"
+        );
+        // A deliberately lost client isn't a comparison survivor.
+        assert!(compare_logs_with(&host, &[&left, &different], &[0, 2]).is_ok());
     }
 
     #[test]
@@ -1469,6 +1499,7 @@ mod tests {
             paths: super::super::Paths::from_fixtures(None, None).unwrap(),
             ticks: 1200,
             every: None,
+            fine_window: None,
             frame_ms: 40,
             dialogs: super::super::DialogPolicy::Last,
             auctions: super::super::AuctionPolicy::Pass,

@@ -739,11 +739,11 @@ impl RosterPanel {
                         self.bounds(&format!("3DPIC_P{row}"))?,
                     )?;
                     for id in [2 * i, 2 * i + 1] {
-                        // 49f3a0 hides remote human selectors, rather than
-                        // displaying their disabled textures. Keep the AI controls.
+                        // 49f3a0 clears visibility for remote humans and a
+                        // ready local client. The host keeps its selectors.
                         if view.network_host.is_some()
                             && p.kind == Kind::Human
-                            && i != view.local_row
+                            && (i != view.local_row || view.network_host == Some(false) && p.ready)
                         {
                             continue;
                         }
@@ -946,6 +946,10 @@ mod tests {
     fn network_lobby_headers_status_tokens_and_chat_match_host_and_client() {
         use openmt2001::network::lobby::{Request, Settings, Snapshot};
         let mut panel = synthetic_panel();
+        for id in [97, 101] {
+            panel.generic[id].pixels = vec![0, 100, 255, 255];
+            panel.generic[id + 3].pixels = vec![100, 100, 100, 255];
+        }
         for (id, text) in [
             (1615, "Scenario"),
             (1879, "Difficulty"),
@@ -984,7 +988,7 @@ mod tests {
             0,
         )
         .unwrap();
-        for phase in 0..3 {
+        for phase in 0..4 {
             if phase == 1 {
                 snapshot
                     .request(
@@ -995,13 +999,13 @@ mod tests {
                         },
                     )
                     .unwrap();
-            } else if phase == 2 {
+            } else if phase >= 2 {
                 snapshot
                     .request(
                         1,
                         Request::Edit {
                             token: 1,
-                            ready: true,
+                            ready: phase == 2,
                         },
                     )
                     .unwrap();
@@ -1026,7 +1030,7 @@ mod tests {
                 }
                 let local = usize::from(!host);
                 let enabled = std::array::from_fn(|id| match id {
-                    0..=11 => id / 2 == local,
+                    0..=11 => id / 2 == local && (host || !rows[local].ready),
                     25 => host && snapshot.start_enabled(),
                     _ => true,
                 });
@@ -1070,7 +1074,7 @@ mod tests {
                             .any(|v| v == expected[0].vertices)
                     );
                 }
-                let status = if phase < 2 {
+                let status = if phase != 2 {
                     1759
                 } else if host {
                     1757
@@ -1103,7 +1107,23 @@ mod tests {
                 };
                 for (i, participant) in rows.iter().enumerate() {
                     for id in [2 * i, 2 * i + 1] {
-                        assert_eq!(has_image(panel.action_bounds(id).unwrap()), i == local);
+                        let bounds = panel.action_bounds(id).unwrap();
+                        let visible = i == local && (host || !participant.ready);
+                        assert_eq!(has_image(bounds), visible, "host={host}, phase={phase}");
+                        if visible {
+                            let arrow = images
+                                .iter()
+                                .find(|s| {
+                                    s.vertices[0][..2] == bounds[..2]
+                                        && s.vertices[2][..2] == bounds[2..]
+                                })
+                                .unwrap();
+                            assert_eq!(
+                                arrow.pixels,
+                                [0, 100, 255, 255],
+                                "visible local arrows use their enabled artwork"
+                            );
+                        }
                     }
                     if participant.kind == Kind::Human {
                         let token = panel.bounds(&format!("TOKEN_P{}", i + 1)).unwrap();

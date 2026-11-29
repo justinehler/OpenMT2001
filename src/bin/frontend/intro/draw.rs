@@ -209,6 +209,7 @@ impl Intro {
                         .apply(crate::era_audio::Operation::Stop)?;
                     let music = match self.assets.result_audio.play_with_audio(
                         music_address,
+                        view.era_audio_player.music_output(),
                         &self
                             .process_frontend
                             .as_ref()
@@ -227,7 +228,7 @@ impl Intro {
                         fireworks,
                         fireworks_draw,
                         fireworks_ticks: 0,
-                        _music: music,
+                        music,
                         samples,
                         started: Instant::now(),
                         phase: ResultPhase::Flyby,
@@ -258,6 +259,11 @@ impl Intro {
         let Some(result) = view.result.as_mut() else {
             return Ok(false);
         };
+        if let Some(music) = &mut result.music
+            && let Err(error) = music.poll(view.era_audio_player.music_output())
+        {
+            eprintln!("{error}");
+        }
         let service_tick = (result.started.elapsed().as_secs_f64() * 50.) as usize;
         if let Some(fireworks) = &mut result.fireworks {
             while result.fireworks_ticks < service_tick {
@@ -584,6 +590,13 @@ impl Intro {
                 || view.result.is_some()
                 || view.auction.scene.is_some()
         }));
+        self.assets.scene.world_size = self.world_size;
+        if let Some(view) = &mut self.inspection
+            && view.scene.world_size != self.world_size
+        {
+            view.scene.world_size = self.world_size;
+            view.reframe_pending = true;
+        }
         self.service_attract(Instant::now())?;
         if let Some(view) = &mut self.inspection {
             sync_graphics_options(
@@ -670,6 +683,13 @@ impl Intro {
         self.start_requested_city(inspection_camera)?;
         self.receive_loading(presenter, inspection_camera, inspection_controls)?;
         self.service_camera_requests()?;
+        // Loading can replace the retained city during this frame.
+        if let Some(view) = &mut self.inspection
+            && view.scene.world_size != self.world_size
+        {
+            view.scene.world_size = self.world_size;
+            view.reframe_pending = true;
+        }
         self.refresh_inspection_projection()?;
         // A modal prompt does not stop the camera callback; inspection_update
         // removes the player's camera input while one is open instead.

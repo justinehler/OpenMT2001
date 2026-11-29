@@ -67,30 +67,47 @@ impl Assets {
         }
     }
 
-    pub fn play(
-        &self,
-        address: u32,
-        music_level: u8,
-    ) -> Result<(rodio::OutputStream, rodio::Sink), String> {
-        let samples = self.samples(address)?;
-        let stream = rodio::OutputStreamBuilder::open_default_stream()
-            .map_err(|error| format!("result audio device unavailable: {error}"))?;
-        let sink = connect(samples, stream.mixer(), music_level);
-        Ok((stream, sink))
-    }
-
     /// Complete focus adapter route. The process keeps `audio` across views;
-    /// result ownership keeps the existing stream and registered music Sink.
+    /// the city music Bus keeps its stream and result ownership keeps the song.
     pub fn play_with_audio(
         &self,
         address: u32,
+        bus: &mut crate::audio_bus::Bus,
         audio: &crate::audio_bus::focus::SharedAudio,
-    ) -> Result<(rodio::OutputStream, crate::audio_bus::focus::Music), String> {
-        let samples = self.samples(address)?;
-        let stream = rodio::OutputStreamBuilder::open_default_stream()
-            .map_err(|error| format!("result audio device unavailable: {error}"))?;
-        let sink = connect_managed(samples, stream.mixer(), audio)?;
-        Ok((stream, sink))
+    ) -> Result<Playback, String> {
+        let mut playback = Playback {
+            pending: Some(self.samples(address)?.to_vec()),
+            music: None,
+            audio: audio.clone(),
+        };
+        playback.poll(bus)?;
+        Ok(playback)
+    }
+}
+
+pub struct Playback {
+    pending: Option<Vec<f32>>,
+    music: Option<crate::audio_bus::focus::Music>,
+    audio: crate::audio_bus::focus::SharedAudio,
+}
+
+impl Playback {
+    /// Match gameplay's readiness gate: retain the first request while opening,
+    /// then consume it once, including silently after failure or the Bus timeout.
+    pub fn poll(&mut self, bus: &mut crate::audio_bus::Bus) -> Result<(), String> {
+        if self.pending.is_none() || bus.output_pending() {
+            return Ok(());
+        }
+        if let Some(samples) = self.pending.take() {
+            if let Some(mixer) = bus.combined_mixer() {
+                // SharedAudio already applies the music gain. Bypass the Bus
+                // master just as era music does, so it is not applied twice.
+                self.music = Some(connect_managed(&samples, mixer, &self.audio)?);
+            } else {
+                eprintln!("result audio device unavailable; playing result silently");
+            }
+        }
+        Ok(())
     }
 }
 
@@ -103,6 +120,144 @@ fn connect_managed(
     let sink = audio.music_sink(mixer, owner.token()?)?;
     sink.append(rodio::buffer::SamplesBuffer::new(2, 44100, samples.to_vec()).repeat_infinite())?;
     Ok(sink)
+}
+
+#[cfg(test)]
+mod output_tests {
+    use super::*;
+    use crate::audio_bus::{Bus, focus::SharedAudio};
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+            mpsc,
+        },
+        time::{Duration, Instant},
+    };
+
+    fn assets() -> Assets {
+        Assets {
+            winner: vec![0.5; 32768],
+            loser: vec![0.25; 32768],
+        }
+    }
+
+    fn wait_for_output(bus: &mut Bus) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while bus.output_pending() {
+            assert!(Instant::now() < deadline, "fake output did not complete");
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn result_attachment_does_not_wait_and_plays_once_when_probe_completes() {
+        for (address, expected) in [(0x541d0c, 0.017336843), (0x541cdc, 0.008668421)] {
+            let (output, mut rendered) = rodio::mixer::mixer(2, 44100);
+            output.add(rodio::source::Zero::new(2, 44100));
+            let (started_tx, started_rx) = mpsc::channel();
+            let (release_tx, release_rx) = mpsc::channel();
+            let mut bus = Bus::new();
+            // Managed result gain must bypass even a muted Bus master.
+            bus.set_music_level(0);
+            bus.probe_test_output(2, 44100, move || {
+                started_tx.send(()).unwrap();
+                // A timeout also bounds a regression that waits on this opener.
+                release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                Some(output)
+            });
+            started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let audio = SharedAudio::new(75, 100);
+            let start = Instant::now();
+            let mut playback = assets().play_with_audio(address, &mut bus, &audio).unwrap();
+            assert!(start.elapsed() < Duration::from_secs(1));
+            assert!(playback.pending.is_some());
+            assert!(playback.music.is_none());
+            assert!(rendered.by_ref().take(4096).all(|sample| sample == 0.));
+            // Settings changed during the probe apply before the first sample.
+            audio.set_music(25);
+            release_tx.send(()).unwrap();
+            wait_for_output(&mut bus);
+            playback.poll(&mut bus).unwrap();
+            let song = playback.music.as_ref().unwrap();
+            let identity = std::ptr::from_ref(&**song);
+            assert_eq!(song.len(), 1);
+            assert!(playback.pending.is_none());
+            for _ in 0..10 {
+                playback.poll(&mut bus).unwrap();
+            }
+            assert_eq!(
+                std::ptr::from_ref(&**playback.music.as_ref().unwrap()),
+                identity
+            );
+            assert_eq!(playback.music.as_ref().unwrap().len(), 1);
+            let pcm: Vec<_> = rendered.by_ref().take(4096).collect();
+            assert_eq!(pcm.len(), 4096);
+            assert!(
+                pcm.iter()
+                    .all(|sample| *sample == 0. || (*sample - expected).abs() < 1e-6)
+            );
+            assert!(
+                pcm[2048..]
+                    .iter()
+                    .all(|sample| (*sample - expected).abs() < 1e-6)
+            );
+        }
+    }
+
+    #[test]
+    fn failed_result_output_is_remembered_across_requests() {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let count = attempts.clone();
+        let mut bus = Bus::new();
+        bus.probe_test_output(2, 44100, move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            None
+        });
+        wait_for_output(&mut bus);
+        let audio = SharedAudio::new(100, 100);
+        for address in [0x541d0c, 0x541cdc] {
+            let mut playback = assets().play_with_audio(address, &mut bus, &audio).unwrap();
+            assert!(playback.pending.is_none());
+            assert!(playback.music.is_none());
+            playback.poll(&mut bus).unwrap();
+            let count = attempts.clone();
+            bus.probe_test_output(2, 44100, move || {
+                count.fetch_add(1, Ordering::SeqCst);
+                None
+            });
+        }
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn result_song_dropped_at_bus_timeout_stays_silent_when_device_opens_late() {
+        let (output, mut rendered) = rodio::mixer::mixer(2, 44100);
+        output.add(rodio::source::Zero::new(2, 44100));
+        let (release_tx, release_rx) = mpsc::channel();
+        let mut bus = Bus::new();
+        bus.probe_test_output(2, 44100, move || {
+            release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            Some(output)
+        });
+        let audio = SharedAudio::new(100, 100);
+        let mut playback = assets()
+            .play_with_audio(0x541d0c, &mut bus, &audio)
+            .unwrap();
+        assert!(playback.pending.is_some());
+        bus.expire_test_output();
+        playback.poll(&mut bus).unwrap();
+        assert!(playback.pending.is_none());
+        release_tx.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while bus.combined_mixer().is_none() {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        playback.poll(&mut bus).unwrap();
+        assert!(playback.music.is_none());
+        assert!(rendered.by_ref().take(8192).all(|sample| sample == 0.));
+    }
 }
 
 #[cfg(test)]
@@ -170,6 +325,7 @@ pub fn set_level(sink: &rodio::Sink, music_level: u8) {
     sink.set_volume(crate::music_gain::amplitude(music_level));
 }
 
+#[cfg(test)]
 fn connect(samples: &[f32], mixer: &rodio::mixer::Mixer, music_level: u8) -> rodio::Sink {
     let sink = rodio::Sink::connect_new(mixer);
     set_level(&sink, music_level);
@@ -553,7 +709,9 @@ mod repeat_tests {
     #[test]
     fn unsupported_result_address_is_rejected_before_opening_output() {
         let assets = assets();
-        match assets.play(0x542c20, 100) {
+        let mut bus = crate::audio_bus::Bus::new();
+        let audio = crate::audio_bus::focus::SharedAudio::new(100, 100);
+        match assets.play_with_audio(0x542c20, &mut bus, &audio) {
             Err(error) => assert_eq!(error, "unsupported result music address 00542c20"),
             Ok(_) => panic!("intro address must not be accepted as a result song"),
         }
