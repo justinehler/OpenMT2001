@@ -1231,16 +1231,7 @@ impl Renderer {
         mipmaps: bool,
         mmpx: bool,
     ) -> Result<(wgpu::Texture, wgpu::TextureView), String> {
-        let upload = || {
-            let (width, height, pixels) = texture_upload_pixels(
-                width,
-                height,
-                rgba,
-                mmpx,
-                self.device.limits().max_texture_dimension_2d,
-            )?;
-            self.upload_texture_uncached(width, height, &pixels, mipmaps)
-        };
+        let upload = || self.upload_texture_uncached(width, height, rgba, mipmaps, mmpx);
         #[cfg(any(test, feature = "capture"))]
         if self.bypass_texture_cache.get() {
             return upload();
@@ -1306,6 +1297,7 @@ impl Renderer {
         height: u32,
         rgba: &[u8],
         mipmaps: bool,
+        mmpx: bool,
     ) -> Result<(wgpu::Texture, wgpu::TextureView), String> {
         // Validate the caller's original image before consulting replacements.
         self.validate_texture(width, height, rgba)?;
@@ -1321,7 +1313,16 @@ impl Renderer {
             Some(image) => {
                 self.upload_texture_pixels(image.width, image.height, &image.rgba, mipmaps)
             }
-            None => self.upload_texture_pixels(width, height, rgba, mipmaps),
+            None => {
+                let (width, height, pixels) = texture_upload_pixels(
+                    width,
+                    height,
+                    rgba,
+                    mmpx,
+                    self.device.limits().max_texture_dimension_2d,
+                )?;
+                self.upload_texture_pixels(width, height, &pixels, mipmaps)
+            }
         }
     }
 
@@ -1774,6 +1775,31 @@ mod texture_override_tests {
         assert_eq!(png_before, std::fs::read(file).unwrap());
         assert_eq!(std::fs::read_dir(&directory.0).unwrap().count(), 1);
 
+        // The tool keys the original decoded image, even with UI MMPX on.
+        // Overrides take precedence, without a second 2x magnification.
+        renderer.set_texture_overrides(Some(OverrideIndex::new(&directory.0)));
+        renderer.set_ui_mmpx(true);
+        let filtered = renderer
+            .prepare(
+                &[TexturedDraw {
+                    mode: SurfaceMode::Overlay,
+                    ..draw
+                }],
+                identity,
+                None,
+            )
+            .unwrap();
+        let green = uniform(&capture(&renderer, &filtered));
+        assert!(green[1] > green[0] && green[1] > green[2], "{green:?}");
+        assert_eq!(
+            (
+                filtered.draws[0].texture.width(),
+                filtered.draws[0].texture.height()
+            ),
+            (4, 4)
+        );
+        renderer.set_ui_mmpx(false);
+
         // 3x also reaches the uncached GPU path and regenerates non-power-of-two mips.
         directory.png(
             &key,
@@ -1784,7 +1810,7 @@ mod texture_override_tests {
         );
         renderer.set_texture_overrides(Some(OverrideIndex::new(&directory.0)));
         let (texture, _) = renderer
-            .upload_texture_uncached(2, 2, &original, true)
+            .upload_texture_uncached(2, 2, &original, true, false)
             .unwrap();
         assert_eq!(
             (texture.width(), texture.height(), texture.mip_level_count()),

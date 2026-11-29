@@ -45,6 +45,7 @@ pub mod people;
 pub mod picking;
 pub mod player_startup;
 pub mod polygon;
+pub mod profile;
 pub mod prompt_format;
 pub mod prompt_queue;
 pub mod pulse_lights;
@@ -67,6 +68,8 @@ pub mod sky;
 pub mod street_furniture;
 pub mod texture;
 pub mod texture_override;
+#[cfg(feature = "texture-upscale")]
+pub mod texture_upscale;
 pub mod time_panel;
 pub mod timers;
 pub mod traffic;

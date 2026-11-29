@@ -7,7 +7,7 @@ use openmt2001::{
     pe::PeImage,
     render::SurfaceMode,
     render_scene::OwnedDraw,
-    scene_assets::{self, SceneryRegion, SceneryTexture},
+    scene_assets::{self, SceneryRegion},
     texture::TextureSet,
 };
 use std::sync::Arc;
@@ -51,20 +51,7 @@ impl Assets {
                 return Err("character medallion texture outside generic set".into());
             }
         }
-        // 4c0e70 registers this GTD under group 12 with two pixels of page
-        // padding. The vtable +13c draw resolves each slot's atlas rectangle.
-        let records = set
-            .textures
-            .iter()
-            .map(|source| SceneryTexture {
-                name: None,
-                texture: source.clone(),
-                group: 12,
-                padding: 2,
-                dedicated: source.header[0] & 2 != 0,
-            })
-            .collect::<Vec<_>>();
-        let (pages, regions) = scene_assets::scenery_pages(&records)?;
+        let (pages, regions) = scene_assets::landlord_medallion_pages(&set)?;
         let textures = pages
             .into_iter()
             .map(|page| Texture {
