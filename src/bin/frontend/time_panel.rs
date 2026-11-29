@@ -842,6 +842,10 @@ pub struct View {
     normal: bool,
 }
 impl View {
+    /// Latest authoritative interface sample, including lightweight replies.
+    pub(crate) fn interface_ticks(&self) -> Option<u64> {
+        self.clock.latest.map(|sample| sample.interface_ticks)
+    }
     fn speed_disabled(&self) -> bool {
         self.network_enabled || self.graph_speed_disabled
     }

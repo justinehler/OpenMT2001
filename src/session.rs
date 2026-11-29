@@ -177,6 +177,8 @@ pub struct Session<'data> {
     pub train_routes: [crate::traffic::RouteGeometry; 8],
     pub road_routes: Vec<u8>,
     pub live_commands: crate::live_commands::Queue,
+    /// Rival opening notices produced synchronously by native saved-action replay.
+    pub restored_notices: crate::notifications::Queue,
     pub building_selection: [u32; 2],
     /// Exact original presentation records, retained while headless.
     pub saved_cameras: Option<[[u8; 196]; 2]>,
@@ -2303,6 +2305,7 @@ impl<'data> Session<'data> {
             train_routes,
             road_routes: input.road_routes,
             live_commands: crate::live_commands::Queue::default(),
+            restored_notices: crate::notifications::Queue::default(),
             building_selection: [0; 2],
             saved_cameras: None,
             saved_player_metadata,

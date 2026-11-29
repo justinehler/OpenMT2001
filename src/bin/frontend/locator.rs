@@ -5577,7 +5577,15 @@ mod tests {
             state.mouse(&assets, &scene, Some(header), true);
             state.mouse(&assets, &scene, Some(header), false);
             assert_eq!(state.selected, None);
-            let apartment = [header[0], header[1] + 24];
+            let apartment_row = state.rows.iter().position(|row| row.kind == 42).unwrap();
+            // Font3 rows use the measured pitch (40e320/430b50), so choose
+            // their centre before converting to integer window coordinates.
+            let apartment = mouse_center(
+                report_text::Layout {
+                    bounds: assets.list,
+                }
+                .line(apartment_row - state.scroll, false),
+            );
             state.mouse(&assets, &scene, Some(apartment), true);
             state.mouse(&assets, &scene, Some(apartment), false);
             assert_eq!(state.selected, Some(42));
