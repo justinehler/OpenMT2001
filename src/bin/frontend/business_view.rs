@@ -1623,7 +1623,7 @@ pub(crate) mod facing_fixture {
                     TextureSet::parse(self.payload(mesh.texture_names[part.texture as usize]))
                         .unwrap();
                 if i < 9 {
-                    let mut expected = Surface::new(&tex.textures[0]);
+                    let mut expected = Surface::from_cached_texture(&tex.textures[0]);
                     for j in ids {
                         expected
                             .vertices

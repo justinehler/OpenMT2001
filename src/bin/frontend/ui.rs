@@ -416,7 +416,7 @@ pub fn panel_frame_base(
             mesh.texture_names[part.texture as usize],
         )?)
         .map_err(|e| e.to_string())?;
-        let mut s = Surface::new(&tex.textures[0]);
+        let mut s = Surface::from_cached_texture(&tex.textures[0]);
         let indices = part.vertex_indices().collect::<Vec<_>>();
         for triangle in indices.as_chunks::<3>().0 {
             if panel_triangle_visible(triangle.map(|v| pos[v])) {
@@ -443,12 +443,21 @@ pub struct Surface {
 }
 impl Surface {
     pub fn new(texture: &TextureRecord<'_>) -> Self {
+        Self::with_pixels(texture, loader_pixels(texture))
+    }
+    /// Archive records already contain the loader's colour conversion.
+    /// 0x4ffb42 skips 0x4ffb75 on a cache hit; 0x4ffd6f/0x4ffdb5
+    /// reads the cached record and texels unchanged before registration.
+    pub fn from_cached_texture(texture: &TextureRecord<'_>) -> Self {
+        Self::with_pixels(texture, texture.texels.to_vec())
+    }
+    fn with_pixels(texture: &TextureRecord<'_>, pixels: Vec<u8>) -> Self {
         Self {
             vertices: vec![],
             alpha: vec![],
             width: texture.width,
             height: texture.height,
-            pixels: loader_pixels(texture),
+            pixels,
         }
     }
     pub fn solid() -> Self {
@@ -1398,7 +1407,9 @@ mod tests {
             assert_eq!(base.len(), 1);
             assert_eq!(base[0].vertices.len(), 3);
             assert_eq!(base[0].alpha, [255; 3]);
-            assert_eq!(base[0].pixels[3], 128);
+            // This archive record is already converted. A second saturation
+            // pass would change RGB even though it preserves alpha.
+            assert_eq!(base[0].pixels, [80, 90, 100, 128]);
             assert_eq!(bounds, [[0., -1., 1., -0.]]);
         }
     }

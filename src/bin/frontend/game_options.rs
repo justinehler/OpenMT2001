@@ -129,7 +129,7 @@ impl Assets {
         for part in &mesh.parts {
             let tex = TextureSet::parse(payload(mesh.texture_names[part.texture as usize])?)
                 .map_err(|e| e.to_string())?;
-            let mut s = Surface::new(&tex.textures[0]);
+            let mut s = Surface::from_cached_texture(&tex.textures[0]);
             let indices = part.vertex_indices().collect::<Vec<_>>();
             for triangle in options_mesh_triangles(&pos, &indices) {
                 for i in triangle {
@@ -674,10 +674,10 @@ mod mesh_culling_tests {
             let tex =
                 TextureSet::parse(supplied.payload(mesh.texture_names[part.texture as usize]))
                     .unwrap();
-            let material = Surface::new(&tex.textures[0]);
+            let material = &tex.textures[0];
             assert_eq!(
-                (actual.width, actual.height, &actual.pixels),
-                (material.width, material.height, &material.pixels)
+                (actual.width, actual.height, actual.pixels.as_slice()),
+                (material.width, material.height, material.texels)
             );
             assert!(matches!(
                 actual.draw().mode,
