@@ -998,7 +998,13 @@ impl Assets {
             surfaces.push(indicator);
         }
         for i in 0..5 {
-            let over = hover == Some(i) && state.buttons_enabled & (1 << i) != 0;
+            // 414bb2/414c05 set each child's +0x1c visibility byte.
+            // 43e790/43e800 omit hidden children from drawing and hit testing;
+            // they have no disabled-but-visible appearance.
+            if state.buttons_enabled & (1 << i) == 0 {
+                continue;
+            }
+            let over = hover == Some(i);
             let mut surface =
                 self.textures[i][if over { if pressed { 2 } else { 1 } } else { 0 }].clone();
             let [l, t, r, b] = self.buttons[i];

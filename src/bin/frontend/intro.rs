@@ -112,6 +112,7 @@ fn sync_graphics_options(
 ) -> Result<(), String> {
     let mut changed = scene.apply_water_options(graphics.water_effects, graphics.detail)?;
     changed.extend(scene.apply_halo_options(graphics.halos, graphics.detail)?);
+    changed.extend(scene.set_signal_distance(graphics.distance)?);
     let updates = changed
         .into_iter()
         .map(|i| (i, scene.draws[i].borrowed()))
@@ -2448,7 +2449,11 @@ impl Intro {
             }
             let mut changed = view.scene.reframe(view.camera)?;
             if let Some(trees) = &mut view.trees {
-                changed.extend(trees.reframe(&mut view.scene, view.camera)?);
+                changed.extend(trees.reframe(
+                    &mut view.scene,
+                    view.camera,
+                    view.settings_menu.graphics.detail,
+                )?);
             }
             changed.extend(view.detail_visibility.reframe(
                 &mut view.scene,
@@ -2592,7 +2597,11 @@ impl Intro {
             view.reframe_pending = false;
             let mut changed = view.scene.reframe(view.camera)?;
             if let Some(trees) = &mut view.trees {
-                changed.extend(trees.reframe(&mut view.scene, view.camera)?);
+                changed.extend(trees.reframe(
+                    &mut view.scene,
+                    view.camera,
+                    view.settings_menu.graphics.detail,
+                )?);
             }
             changed.extend(view.detail_visibility.reframe(
                 &mut view.scene,

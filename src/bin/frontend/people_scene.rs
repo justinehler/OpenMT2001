@@ -140,11 +140,12 @@ impl Policy {
 
 impl DrawingDistances {
     /// 004e0d00 enable gate and004e0b50 visibility/LOD. The caller supplies the
-    /// normal model's original116-byte definition and current CPU view.
+    /// normal model's original definition, flags and current CPU view.
     pub fn initial_pose(
         &self,
         auxiliary: &[u8; 284],
         definition: &[u8; 116],
+        mesh_flags: u32,
         view: [f32; 12],
         projection: &QueryProjection,
     ) -> Result<Option<usize>, String> {
@@ -154,7 +155,7 @@ impl DrawingDistances {
         self.pose_with_matrix(
             auxiliary,
             definition,
-            8,
+            mesh_flags,
             view,
             projection,
             object_matrix(auxiliary)?,
@@ -281,6 +282,7 @@ pub fn initial_requests(
         let Some(lod) = policy.initial_pose(
             auxiliary,
             &session.resident_models[row].definition,
+            8,
             view,
             &projection,
         )?
@@ -783,7 +785,13 @@ impl Layer {
         let mut hit = None;
         for resident in &self.residents {
             if policy
-                .initial_pose(&resident.auxiliary, &resident.definition, view, &projection)?
+                .initial_pose(
+                    &resident.auxiliary,
+                    &resident.definition,
+                    8,
+                    view,
+                    &projection,
+                )?
                 .is_none()
             {
                 continue;
@@ -856,6 +864,7 @@ impl Layer {
             let Some(lod) = policy.initial_pose(
                 &resident.auxiliary,
                 &resident.definition,
+                8,
                 view,
                 &projection,
             )?
@@ -1434,6 +1443,7 @@ mod tests {
                 .initial_pose(
                     &auxiliary,
                     &definition,
+                    8,
                     [1., 0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0.],
                     &projection,
                 )
