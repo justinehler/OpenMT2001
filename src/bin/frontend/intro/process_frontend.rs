@@ -308,6 +308,21 @@ impl ProcessFrontend {
         }
         Ok(())
     }
+    pub(crate) fn menu_event1_steps(&mut self) -> Result<u32, String> {
+        self.live()?;
+        // Loading and the world own their dispatch elsewhere. Never sample
+        // their clock or advance their timer records from the event thread.
+        if self.phase != Phase::Menu {
+            return Ok(0);
+        }
+        let custody = self
+            .custody
+            .as_mut()
+            .ok_or("Menu has no dispatch custody")?;
+        let milliseconds = custody.epoch.elapsed().as_millis() as u32;
+        custody.menu_event1_steps(milliseconds)
+    }
+
     pub(crate) fn take_custody(&mut self, fresh: bool) -> Result<DispatchCustody, String> {
         self.live()?;
         if self.phase != Phase::Menu || !self.physical.is_empty() {
