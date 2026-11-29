@@ -2,6 +2,114 @@
 use super::*;
 
 #[test]
+fn promoted_synchronization_compares_remote_samples_and_stops_sending_its_own() {
+    use crate::network::{Message, synchronization::Synchronization};
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
+    let bytes = image_bytes();
+    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let board = crate::board::Board::from_v14(&image).unwrap();
+    let mut session = TestSession::new(&image, &board);
+    let roads = empty_roads(&image);
+    let (host, client, peer) = crate::network::lobby::worker::tests::playing_pair(false);
+    let hb = host.bind_world(1).unwrap();
+    let cb = client.bind_world(2).unwrap();
+    let mut sync = Synchronization::new(cb, false, peer, vec![Some(0), Some(peer)]).unwrap();
+    sync.capture(
+        &client,
+        200,
+        &mut session.world.city,
+        &roads,
+        &session.roster.manager.players,
+    )
+    .unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(ingress) = host.poll_synchronization() {
+            let Message::StateSample(sample) = ingress.message else {
+                panic!()
+            };
+            assert_eq!((sample.sender, sample.tick), (1, 200));
+            break;
+        }
+        assert!(Instant::now() < until, "client sample did not arrive");
+        thread::sleep(Duration::from_millis(2));
+    }
+    let retained = sync.samples.retained(200).unwrap();
+    sync.promote();
+    // The future migration flow also reclassifies transport connections.
+    // Supply that independent prerequisite here: peer 0 is now an ordinary
+    // sender, while this test exercises only adapter promotion and samples.
+    client.gameplay_owner().lock().unwrap().peers[0]
+        .as_mut()
+        .unwrap()
+        .authority = false;
+    assert_eq!(sync.samples.retained(200), Some(retained));
+    sync.capture(
+        &client,
+        400,
+        &mut session.world.city,
+        &roads,
+        &session.roster.manager.players,
+    )
+    .unwrap();
+    let mut remote = sync.samples.retained(400).unwrap();
+    remote.sender = 0;
+    remote.sums[0] = remote.sums[0].wrapping_add(1);
+    host.send_synchronization(hb, None, Message::StateSample(remote))
+        .unwrap();
+    // A later frame on the same ordered stream proves capture(400) sent no
+    // sample, without relying on an empty poll or a timing-based absence.
+    client
+        .send_synchronization(
+            cb,
+            None,
+            Message::Barrier {
+                sender: 1,
+                complete: 0,
+            },
+        )
+        .unwrap();
+    let mut marker = false;
+    while !marker || sync.samples.comparisons.count == 0 {
+        if let Some(ingress) = host.poll_synchronization() {
+            assert!(matches!(
+                ingress.message,
+                Message::Barrier {
+                    sender: 1,
+                    complete: 0
+                }
+            ));
+            marker = true;
+        }
+        sync.pump(
+            &client,
+            [false; 6],
+            &mut session.world.city.pause,
+            &mut session.tasks,
+        )
+        .unwrap();
+        assert!(
+            Instant::now() < until,
+            "promoted comparison or marker did not arrive"
+        );
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(sync.samples.status.mismatch_count, 1);
+    let comparison = sync.samples.comparisons.since(0).next().unwrap();
+    assert_eq!(
+        (comparison.sender, comparison.tick, comparison.local),
+        (0, 400, true)
+    );
+    assert_eq!(
+        comparison.differences[0].field,
+        crate::network::synchronization::Field::People
+    );
+}
+
+#[test]
 fn sample_reads_each_resident_through_its_auxiliary_slot() {
     let bytes = image_bytes();
     let image = crate::pe::PeImage::parse(&bytes).unwrap();

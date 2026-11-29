@@ -386,8 +386,10 @@ fn loopback_client_burst_applies_all_forty_requests_without_ending_either_game()
     let owners = vec![Some(0), Some(peer)];
     let mut authority = Adapter::new(hb, true, 0, owners.clone()).unwrap();
     let mut replica = Adapter::new(cb, false, peer, owners).unwrap();
-    authority.admit_deadline(0, 125).unwrap();
-    replica.admit_deadline(0, 125).unwrap();
+    // Tick 100 lies inside the granted window (ceiling 124), so commits minted
+    // now are due at 125, just beyond it, and the pump doesn't grant yet.
+    authority.admit_deadline(0, 124).unwrap();
+    replica.admit_deadline(0, 124).unwrap();
     // No adapter pump or waiting between submissions: this exceeds both the
     // 16-frame transport window and the old 32-command worker channel.
     for category in 0..40 {
@@ -1184,9 +1186,10 @@ fn event_cards_loopback_apply_once_at_125_with_identical_ledgers_targets_and_rng
     let owners = vec![Some(0), Some(peer), None];
     let mut authority = Adapter::new(hb, true, 0, owners.clone()).unwrap();
     let mut replica = Adapter::new(cb, false, peer, owners).unwrap();
-    // These sessions start at Total100, within an existing window ending125.
-    authority.admit_deadline(0, 125).unwrap();
-    replica.admit_deadline(0, 125).unwrap();
+    // Tick 100 lies inside the granted window (ceiling 124), so commits minted
+    // now are due at 125, just beyond it, and the pump doesn't grant yet.
+    authority.admit_deadline(0, 124).unwrap();
+    replica.admit_deadline(0, 124).unwrap();
     left.controls.network_override = true;
     for session in [&mut left, &mut right] {
         let mut player = player_manager::Player {
@@ -1941,7 +1944,7 @@ fn loopback_authority_completes_remote_human_building_without_client_rebroadcast
             .is_err()
     );
     // A closed authority window defers submission and stamps the next Total+25.
-    authority.closed_tick = Some(99);
+    authority.deadline = 124;
     authority
         .submit_completion(
             &host,
@@ -2188,7 +2191,9 @@ fn authority_drops_constructions_on_a_reserved_rectangle_like_the_original() {
     let mut authority = Adapter::new(hb, true, 0, owners.clone()).unwrap();
     let mut replica = Adapter::new(cb, false, peer, owners).unwrap();
     // Tick 100 stays open until the client's requests have crossed.
-    authority.admit_deadline(0, 125).unwrap();
+    // Tick 100 lies inside the granted window (ceiling 124), so commits minted
+    // now are due at 125, just beyond it, and the pump doesn't grant yet.
+    authority.admit_deadline(0, 124).unwrap();
     for session in [&mut left, &mut right] {
         for slot in [2, 3] {
             let mut player = player_manager::Player {
@@ -2323,7 +2328,7 @@ fn authority_drops_constructions_on_a_reserved_rectangle_like_the_original() {
 
     // Tick 100's deadline is published: a computer construction admitted now
     // keeps its reservation and commits at tick 101 without being rechecked.
-    authority.closed_tick = Some(100);
+    authority.deadline = 125;
     let mut late = construction(4);
     late.category = 9;
     assert!(build(&mut authority, &mut left, &late, 100));
