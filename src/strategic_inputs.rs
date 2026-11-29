@@ -200,7 +200,7 @@ impl Inputs {
                     .buildings
                     .get(slot)
                     .ok_or("C building link outside arena")?;
-                if visits >= 600 {
+                if visits >= world.buildings.len() {
                     return Err("C building link cycle".into());
                 }
                 visits += 1;
