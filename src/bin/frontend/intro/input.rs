@@ -2106,7 +2106,7 @@ impl Intro {
                             .is_some_and(|status| status.tutorial_controls.picking_disabled)
                         && view.scene_pointer().is_some()
                     {
-                        let picked = view.scene_pointer().and_then(|point| {
+                        let mut picked = view.scene_pointer().and_then(|point| {
                             self.assets.selection.pick(
                                 view.camera,
                                 &view.scene,
@@ -2115,24 +2115,34 @@ impl Intro {
                             )
                         });
                         let tutorial_pick = picked.and_then(|hit| {
-                            let pick = match (view.strategic, hit.building) {
-                                (false, Some(index)) => {
-                                    let building = &view.scene.inspection_buildings[index];
-                                    crate::tutorial_two_interaction::Pick::Building {
-                                        slot: building
-                                            .runtime_slot
-                                            .or(building.saved_slot)
-                                            .unwrap_or(index),
-                                    }
-                                }
-                                _ => crate::tutorial_two_interaction::Pick::Block {
-                                    category_id: self.assets.selection.blocks[hit.category].id
-                                        as u32,
-                                },
-                            };
-                            view.live_status.as_ref().and_then(|status| {
-                                status.tutorial_interaction.callback(pick).map(|_| pick)
-                            })
+                            let category_id = self.assets.selection.blocks[hit.category].id as u32;
+                            let slot = hit.building.map(|index| {
+                                let building = &view.scene.inspection_buildings[index];
+                                building
+                                    .runtime_slot
+                                    .or(building.saved_slot)
+                                    .unwrap_or(index)
+                            });
+                            let selected_category = view.selected.map(|selected| {
+                                self.assets.selection.blocks[selected.category].id as u32
+                            });
+                            let status = view.live_status.as_ref()?;
+                            let pick = status.tutorial_interaction.scene_pick(
+                                category_id,
+                                slot,
+                                view.strategic,
+                                selected_category,
+                            )?;
+                            if !matches!(
+                                pick,
+                                crate::tutorial_two_interaction::Pick::Building { .. }
+                            ) {
+                                picked = Some(crate::selection::Hit {
+                                    building: None,
+                                    ..hit
+                                });
+                            }
+                            Some(pick)
                         });
                         if view
                             .live_status

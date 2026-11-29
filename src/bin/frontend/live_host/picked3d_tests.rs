@@ -62,6 +62,8 @@ fn picked3d_host_rechecks_common_type_and_target_gates() {
         Pick::BlockEntry { category_id: 8 },
         Pick::Building { slot: 7 },
         Pick::BuildingAction { slot: 7 },
+        Pick::BlockPavement { category_id: 8 },
+        Pick::BlockAction { category_id: 8 },
     ];
     for pick in picks {
         host.tutorial_interaction = State::default();
@@ -72,8 +74,10 @@ fn picked3d_host_rechecks_common_type_and_target_gates() {
         assert!(!dispatch(&host, &mut vm, pick));
         host.tutorial_interaction.enable_block_picking(Some(99));
         assert!(!dispatch(&host, &mut vm, pick));
-        host.tutorial_interaction.enable_building_picking(Some(99));
-        assert!(!dispatch(&host, &mut vm, pick));
+        if !matches!(pick, Pick::Block { .. } | Pick::BlockEntry { .. }) {
+            host.tutorial_interaction.enable_building_picking(Some(99));
+            assert!(!dispatch(&host, &mut vm, pick));
+        }
     }
     assert_eq!(vm.number("calls").unwrap(), Some(0.));
     host.tutorial_interaction.enable_building_picking(None);
@@ -114,4 +118,28 @@ fn picked3d_action_pause_is_signed_and_does_not_gate_selection() {
             assert_eq!(values.len(), if admitted { 2 } else { 1 });
         }
     }
+}
+
+#[test]
+fn picked3d_ordinary_block_filter_without_an_id_dispatches_zero_and_one() {
+    let mut host = Host::new([0.; 3]);
+    host.tutorial_interaction.enable_block_picking(None);
+    let mut values = Vec::new();
+    for pick in [
+        Pick::BlockPavement { category_id: 8 },
+        Pick::BlockAction { category_id: 8 },
+    ] {
+        assert!(
+            host.dispatch_picked3d(pick, 0, |value| {
+                values.push(value);
+                Ok(())
+            })
+            .unwrap()
+        );
+    }
+    assert_eq!(values, [0, 1]);
+    assert_eq!(
+        host.tutorial_pick_callback(Pick::Block { category_id: 8 }),
+        None
+    );
 }
