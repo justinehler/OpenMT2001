@@ -20,34 +20,44 @@ impl<'a> DaySuffixes<'a> {
     }
 }
 
-/// Original 497708 uses CRT localtime for the displayed hour/minute, then
-/// FileTimeToSystemTime for the date, so the date remains UTC near a local
-/// day boundary. GetDateFormat uses the user's short-date format. The result
-/// is glyph text (ASCII minus 32, like the language rows it embeds).
+/// Format both date and time using the file's local modification timestamp.
+/// GetDateFormat uses the user's short-date format. The result is glyph text
+/// (ASCII minus 32, like the language rows it embeds).
 pub fn format_modified_local(
     modified: Option<SystemTime>,
     suffixes: DaySuffixes<'_>,
 ) -> Option<Vec<u8>> {
-    let utc: chrono::DateTime<chrono::Utc> = modified?.into();
-    Some(original_modified_label(
-        utc.with_timezone(&chrono::Local),
-        user_short_date,
-        suffixes,
-    ))
+    format_modified_with_offset(modified, local_offset, user_short_date, suffixes)
 }
 
-fn original_modified_label<Tz: chrono::TimeZone>(
-    local: chrono::DateTime<Tz>,
+fn local_offset(utc: &chrono::NaiveDateTime) -> Option<chrono::FixedOffset> {
+    use chrono::TimeZone;
+    // Chrono resolves the offset at the file's timestamp using the host's
+    // timezone/DST rules on Unix and Windows. Its public UTC-offset lookup
+    // panics if the OS lookup fails (notably on Windows); use UTC in that case.
+    std::panic::catch_unwind(|| chrono::Local.offset_from_utc_datetime(utc)).ok()
+}
+
+fn format_modified_with_offset(
+    modified: Option<SystemTime>,
+    resolve_offset: impl FnOnce(&chrono::NaiveDateTime) -> Option<chrono::FixedOffset>,
     format_date: impl FnOnce(chrono::NaiveDate) -> String,
     suffixes: DaySuffixes<'_>,
-) -> Vec<u8> {
+) -> Option<Vec<u8>> {
     use chrono::Timelike;
-    original_time_label(
+    let utc: chrono::DateTime<chrono::Utc> = modified?.into();
+    let utc = utc.naive_utc();
+    // Resolve once so date and time always use the same offset. If the host
+    // cannot resolve it, or it would overflow, keep both fields in UTC.
+    let local = resolve_offset(&utc)
+        .and_then(|offset| utc.checked_add_offset(offset))
+        .unwrap_or(utc);
+    Some(original_time_label(
         local.hour(),
         local.minute(),
-        &format_date(local.naive_utc().date()),
+        &format_date(local.date()),
         suffixes,
-    )
+    ))
 }
 
 #[cfg(windows)]
@@ -251,33 +261,79 @@ mod tests {
         assert_eq!(resolve([None, None, None]), None);
     }
 
-    #[test]
-    fn save_timestamp_keeps_utc_date_when_local_time_is_on_the_previous_day() {
-        let utc = chrono::DateTime::parse_from_rfc3339("2026-06-22T01:21:00Z").unwrap();
-        let local = utc.with_timezone(&chrono::FixedOffset::west_opt(4 * 3600).unwrap());
+    fn modified_label(
+        timestamp: &str,
+        offset: Option<chrono::FixedOffset>,
+        locale: &str,
+    ) -> Vec<u8> {
+        let modified = chrono::DateTime::parse_from_rfc3339(timestamp).unwrap();
         let (am, pm) = (glyphs("am"), glyphs("pm"));
+        format_modified_with_offset(
+            Some(modified.into()),
+            |utc| {
+                assert_eq!(*utc, modified.naive_utc());
+                offset
+            },
+            |date| short_date_for_locale(date, locale),
+            DaySuffixes { am: &am, pm: &pm },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn save_timestamp_uses_local_date_when_local_time_is_on_the_previous_day() {
         assert_eq!(
-            original_modified_label(
-                local,
-                |date| short_date_for_locale(date, "en_US"),
-                DaySuffixes { am: &am, pm: &pm }
+            modified_label(
+                "2026-11-29T00:13:00Z",
+                chrono::FixedOffset::west_opt(4 * 3600),
+                "en_US",
             ),
-            glyphs("9:21pm 6/22/2026")
+            glyphs("8:13pm 11/28/2026")
         );
     }
 
     #[test]
-    fn save_timestamp_keeps_utc_date_when_local_midnight_is_on_the_next_day() {
-        let utc = chrono::DateTime::parse_from_rfc3339("2026-06-21T22:05:00Z").unwrap();
-        let local = utc.with_timezone(&chrono::FixedOffset::east_opt(2 * 3600).unwrap());
-        let (am, pm) = (glyphs("am"), glyphs("pm"));
+    fn save_timestamp_uses_local_date_when_local_midnight_is_on_the_next_day() {
         assert_eq!(
-            original_modified_label(
-                local,
-                |date| short_date_for_locale(date, "de_DE"),
-                DaySuffixes { am: &am, pm: &pm }
+            modified_label(
+                "2026-06-21T22:05:00Z",
+                chrono::FixedOffset::east_opt(2 * 3600),
+                "de_DE",
             ),
-            glyphs("12:05am 21.06.2026")
+            glyphs("12:05am 22.06.2026")
+        );
+    }
+
+    #[test]
+    fn save_timestamp_uses_local_date_across_year_boundary_with_fractional_offset() {
+        assert_eq!(
+            modified_label(
+                "2026-12-31T18:45:00Z",
+                chrono::FixedOffset::east_opt(5 * 3600 + 30 * 60),
+                "en_US",
+            ),
+            glyphs("12:15am 1/1/2027")
+        );
+    }
+
+    #[test]
+    fn save_timestamp_falls_back_to_utc_for_both_fields_without_local_offset() {
+        assert_eq!(
+            modified_label("2026-11-29T00:13:00Z", None, "en_US"),
+            glyphs("12:13am 11/29/2026")
+        );
+    }
+
+    #[test]
+    fn missing_save_timestamp_has_no_label_or_timezone_lookup() {
+        assert_eq!(
+            format_modified_with_offset(
+                None,
+                |_| panic!("missing timestamp must not resolve an offset"),
+                |_| panic!("missing timestamp must not format a date"),
+                DaySuffixes { am: &[], pm: &[] },
+            ),
+            None
         );
     }
 
