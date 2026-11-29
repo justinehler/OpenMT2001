@@ -12,6 +12,12 @@ fn spawn_worker(owner: &'static Owner, open: Open) -> Result<Handle, String> {
 fn owner() -> &'static Owner {
     Box::leak(Box::new(Owner::new().unwrap()))
 }
+pub(crate) fn captured_owner(handle: &Handle) -> &'static Owner {
+    handle.owner
+}
+pub(crate) fn transport_closed(owner: &Owner) -> bool {
+    owner.lock().unwrap().transport.is_none()
+}
 fn wait(handle: &Handle, mut accept: impl FnMut(&Update) -> bool) -> Update {
     let deadline = Instant::now() + WAIT;
     loop {
