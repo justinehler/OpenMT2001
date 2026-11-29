@@ -62,8 +62,25 @@ impl Clock {
     /// saved global tick, and `C_TriggerEventAbsolute` drops deadlines that
     /// have already passed.
     pub fn restore_load_timing(&mut self, saved: [u32; 6]) {
-        self.timing[..4].copy_from_slice(&saved[..4]);
-        self.timing[5] = saved[5];
+        let mut payload = [0; 24];
+        for (bytes, word) in payload.as_chunks_mut::<4>().0.iter_mut().zip(saved) {
+            *bytes = word.to_le_bytes();
+        }
+        self.restore_load_timing_record(&payload)
+            .expect("six timing words have the native record length");
+    }
+
+    pub fn restore_load_timing_record(&mut self, payload: &[u8]) -> Result<(), String> {
+        crate::save::restore_timing400(
+            payload,
+            self,
+            |clock, index, value| {
+                clock.timing[index] = value;
+                Ok(())
+            },
+            |_| false, // The load reset has no current player.
+            |_, _| Err("preliminary timing cannot call the UI without a player".into()),
+        )
     }
 
     pub fn hour(&self) -> u32 {

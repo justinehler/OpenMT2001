@@ -6,6 +6,7 @@ use crate::{
     business_adjustment::{self, RefreshScene},
     locator::Locator,
 };
+use openmt2001::stall::SenderExt;
 use std::time::{Duration, Instant};
 
 /// Original 0x451458 refreshes the panel through 0x41f410 and 0x4077d0.
@@ -82,7 +83,10 @@ impl Retry {
         String,
     > {
         let (reply, result) = std::sync::mpsc::channel();
-        match sender.send(super::FreshRequest::Inspect { camera, reply }) {
+        match sender.stall_send(
+            super::FreshRequest::Inspect { camera, reply },
+            openmt2001::stall_site!("channel send"),
+        ) {
             Ok(()) => {
                 self.requested();
                 Ok(result)

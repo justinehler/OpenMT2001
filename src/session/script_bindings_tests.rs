@@ -1,6 +1,71 @@
 //! Original-backed coverage of the ordinary Session and V2 continuation paths.
 use super::*;
 
+fn player_rng_words(player: &crate::player_manager::Player) -> (Option<[u32; 5]>, [u32; 5]) {
+    let words = |bytes: &[u8]| {
+        std::array::from_fn(|i| u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap()))
+    };
+    // 48c5d0 allocates only 0x224 bytes for kind 0. The RNG at +0x224
+    // belongs to the 0x1e50-byte AI extension (466614), for kinds 1/2.
+    let ai = match crate::player_manager::word(&player.bytes, 0x154) {
+        0 => None,
+        1 | 2 => Some(words(&player.bytes[0x224..0x238])),
+        kind => panic!("unexpected player kind {kind}"),
+    };
+    // Every player owns an account at +0x21c; 41bae4 places its RNG at +0x1c.
+    let account = player
+        .auxiliaries
+        .iter()
+        .find(|a| a.reference == crate::player_manager::word(&player.bytes, 0x21c))
+        .unwrap();
+    (ai, words(&account.bytes[0x1c..0x30]))
+}
+
+#[test]
+fn player_rng_snapshot_handles_real_human_and_ai_record_lengths() {
+    use crate::player_manager::{Auxiliary, Player, put};
+
+    let account_words = [0x1234_5678, 0x343fd, 0x269ec3, 0x3000, 0x1000];
+    let ai_words = [0x8765_4321, 0x343fd, 0x269ec3, 0x5000, 0x2000];
+    for kind in 0..=2 {
+        let mut player = Player {
+            reference: 0x1000,
+            bytes: vec![0xa5; if kind == 0 { 0x224 } else { 0x1e50 }],
+            auxiliaries: vec![
+                Auxiliary {
+                    reference: 0x4000,
+                    bytes: [0xcc; 0x30],
+                },
+                Auxiliary {
+                    reference: 0x2000,
+                    bytes: [0x5a; 0x30],
+                },
+            ],
+        };
+        put(&mut player.bytes, 0x154, kind);
+        put(&mut player.bytes, 0x21c, 0x2000);
+        for (i, value) in account_words.into_iter().enumerate() {
+            put(&mut player.auxiliaries[1].bytes, 0x1c + i * 4, value);
+        }
+        if kind != 0 {
+            for (i, value) in ai_words.into_iter().enumerate() {
+                put(&mut player.bytes, 0x224 + i * 4, value);
+            }
+        }
+        let expected_ai = (kind != 0).then_some(ai_words);
+        assert_eq!(player_rng_words(&player), (expected_ai, account_words));
+        put(&mut player.auxiliaries[1].bytes, 0x1c, 7);
+        assert_eq!(
+            player_rng_words(&player),
+            (expected_ai, [7, 0x343fd, 0x269ec3, 0x3000, 0x1000])
+        );
+        if kind != 0 {
+            put(&mut player.bytes, 0x224, 9);
+            assert_eq!(player_rng_words(&player).0.unwrap()[0], 9);
+        }
+    }
+}
+
 #[test]
 #[ignore = "requires supplied v1.4 level scripts, archive, models and parameters"]
 fn ordinary_script_rng_continues_after_save_without_touching_other_streams() {
@@ -42,7 +107,8 @@ fn ordinary_script_rng_continues_after_save_without_touching_other_streams() {
                 era_styles: load_era_styles(crate::fixtures::path("PARAMETERS").parent().unwrap())
                     .unwrap(),
                 timetable: std::str::from_utf8(&timetable).unwrap(),
-                scenario: "SCENARIO3",
+                // SCENARIO5 supplies a human and an AI; SCENARIO3 has only a human.
+                scenario: "SCENARIO5",
                 difficulty: 0,
                 selected_character: 4,
                 profile_name: b"Level script bindings",
@@ -81,7 +147,7 @@ fn ordinary_script_rng_continues_after_save_without_touching_other_streams() {
                         .manager
                         .players
                         .iter()
-                        .map(|p| p.bytes[0x224..0x238].to_vec())
+                        .map(player_rng_words)
                         .collect::<Vec<_>>(),
                 )
             };
@@ -125,6 +191,7 @@ fn ordinary_script_rng_continues_after_save_without_touching_other_streams() {
                 .unwrap();
             assert_eq!(resumed.script_random_state, session.script_random_state);
             assert_eq!(resumed.procedural_random_state, 0x8765_4321);
+            assert_eq!(streams(&resumed), streams(&session));
             assert_eq!(observe_player(&mut resumed), -42.5);
             resumed.roster.status.current_player = first;
             assert_eq!(observe_player(&mut resumed), 123.75);

@@ -2,6 +2,7 @@ use super::*;
 use crate::audio_bus::focus::{Action, Guards};
 
 include!("transport_audio_construction_crane_tests.rs");
+include!("transport_audio_source_cache_tests.rs");
 include!("transport_audio_spatial_tests.rs");
 
 use super::test_owner as owner;
@@ -859,6 +860,7 @@ fn voice_admission_factory_categories_retain_only_one_shared_loop() {
     window(&mut output, 0.017098973, true);
     let mut moved = snapshot;
     moved.centers[2] = Some([1000., 1000.]);
+    moved.tick += 1;
     player.apply(Operation::Blocks(Box::new(moved)));
     assert!(player.block_sinks[2].is_none());
     assert!(
