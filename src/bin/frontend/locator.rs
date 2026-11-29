@@ -13,7 +13,7 @@ use openmt2001::{
     business_pool::BusinessCatalog,
     pe::PeImage,
     render::{PreparedScene, Renderer},
-    render_scene::Scene,
+    render_scene::{InspectionBuilding, Scene},
     texture::TextureSet,
 };
 use std::{fs, path::Path};
@@ -3193,8 +3193,15 @@ impl Assets {
         colors: Option<&[u32; 600]>,
     ) -> Result<Surface, String> {
         let mut surface = Surface::solid();
-        if !state.body_open() || state.city_info || state.poll_info {
+        if !state.body_open() || state.poll_info {
             return Ok(surface);
+        }
+        if state.city_info {
+            return city_information_footprints(
+                &self.owner_palette,
+                &scene.inspection_buildings,
+                colors,
+            );
         }
         let selected = state.world_selected()?;
         for building in &scene.inspection_buildings {
@@ -3234,24 +3241,7 @@ impl Assets {
             } else {
                 0xffffffff
             };
-            let bounds = building
-                .bounds
-                .map(|p| std::array::from_fn(|i| p[i] + building.translation[i]));
-            let points = footprint(bounds);
-            for i in [0, 1, 2, 0, 2, 3] {
-                let p = points[i];
-                surface.vertices.push([
-                    p[0],
-                    p[1],
-                    p[2],
-                    ((color >> 16) & 255) as f32 / 255.,
-                    ((color >> 8) & 255) as f32 / 255.,
-                    (color & 255) as f32 / 255.,
-                    0.,
-                    0.,
-                ]);
-                surface.alpha.push((color >> 24) as u8);
-            }
+            append_footprint(&mut surface, building, color);
         }
         Ok(surface)
     }
@@ -4135,6 +4125,53 @@ fn type_color(base: u32, kind: u32, selected: Option<u32>, tick: u32) -> u32 {
         base
     }
 }
+// City Information enables the mode-3 footprints at 0x410605. Its refreshed
+// building colours (0x42a600) retain the owner palette or unowned grey, including
+// apartments and city buildings, without Locator's selection highlighting.
+fn city_information_footprints(
+    palette: &[u32; 10],
+    buildings: &[InspectionBuilding],
+    colors: Option<&[u32; 600]>,
+) -> Result<Surface, String> {
+    let mut surface = Surface::solid();
+    for building in buildings {
+        let color = if let Some(colors) = colors {
+            let slot = building
+                .runtime_slot
+                .or(building.saved_slot)
+                .ok_or("City Information footprint has no building slot")?;
+            *colors
+                .get(slot)
+                .ok_or("City Information footprint slot leaves building arena")?
+        } else {
+            owner_color(palette, building.saved_owner_character)?
+        };
+        append_footprint(&mut surface, building, color);
+    }
+    Ok(surface)
+}
+
+fn append_footprint(surface: &mut Surface, building: &InspectionBuilding, color: u32) {
+    let bounds = building
+        .bounds
+        .map(|p| std::array::from_fn(|i| p[i] + building.translation[i]));
+    let points = footprint(bounds);
+    for i in [0, 1, 2, 0, 2, 3] {
+        let p = points[i];
+        surface.vertices.push([
+            p[0],
+            p[1],
+            p[2],
+            ((color >> 16) & 255) as f32 / 255.,
+            ((color >> 8) & 255) as f32 / 255.,
+            (color & 255) as f32 / 255.,
+            0.,
+            0.,
+        ]);
+        surface.alpha.push((color >> 24) as u8);
+    }
+}
+
 fn footprint(bounds: [[f32; 3]; 8]) -> [[f32; 3]; 4] {
     [(0, 2., 2.), (1, -2., 2.), (7, -2., -2.), (6, 2., -2.)].map(|(i, x, z)| {
         [
@@ -4278,6 +4315,119 @@ fn type_list_layout([l, t, r, b]: [f32; 4], scroll_width: f32) -> ([f32; 4], [f3
 
 #[cfg(test)]
 mod tests {
+    fn map_building(lot: [u8; 4], owner: Option<u32>, slot: usize) -> InspectionBuilding {
+        let [x, z, width, depth] = lot.map(f32::from);
+        // Synthetic model bounds for 10-unit lot cells on a block at (100, 200).
+        let bounds = std::array::from_fn(|corner| {
+            [
+                if corner & 1 == 0 {
+                    -width * 5.
+                } else {
+                    width * 5.
+                },
+                if corner & 2 == 0 { 0. } else { 20. },
+                if corner & 4 == 0 {
+                    -depth * 5.
+                } else {
+                    depth * 5.
+                },
+            ]
+        });
+        InspectionBuilding {
+            category: 0,
+            saved_slot: None,
+            runtime_slot: Some(slot),
+            lot,
+            height: 2,
+            kind: 0,
+            quality: 0,
+            saved_business: None,
+            initialized_business: owner.map(|character| {
+                openmt2001::render_scene::SavedBusinessInspection {
+                    slot,
+                    record: [0; 0x220],
+                    owner_character: Some(character),
+                    business_type: 0,
+                    name_text_id: 0,
+                    account: openmt2001::economy::BusinessAccount {
+                        cost_balance: 0.,
+                        balance: 0.,
+                    },
+                }
+            }),
+            initialized_apartment: None,
+            saved_owner_character: owner,
+            camera_entrance: None,
+            bounds,
+            center: [0.; 3],
+            radius: 0.,
+            translation: [65. + x * 10. + width * 5., 0.5, 165. + z * 10. + depth * 5.],
+        }
+    }
+
+    fn assert_map_rect(surface: &Surface, index: usize, rect: [f32; 4], color: u32) {
+        let [left, top, right, bottom] = rect;
+        let corners = [[left, top], [right, top], [right, bottom], [left, bottom]];
+        for (vertex, corner) in surface.vertices[index * 6..index * 6 + 6]
+            .iter()
+            .zip([0, 1, 2, 0, 2, 3])
+        {
+            assert_eq!(&vertex[..3], &[corners[corner][0], 0., corners[corner][1]]);
+            assert_eq!(
+                &vertex[3..6],
+                &[16, 8, 0].map(|shift| ((color >> shift) & 255) as f32 / 255.)
+            );
+        }
+        assert_eq!(
+            &surface.alpha[index * 6..index * 6 + 6],
+            &[(color >> 24) as u8; 6]
+        );
+    }
+
+    #[test]
+    fn city_information_footprints_follow_live_lots_and_owner_colors() {
+        let mut palette = [0; 10];
+        palette[0] = 0xffff0000;
+        palette[2] = 0xff00ff00;
+        palette[6] = 0xffffc0cb;
+        let mut buildings = vec![
+            map_building([0, 0, 2, 3], Some(0), 17),
+            map_building([3, 0, 1, 2], Some(2), 4),
+            map_building([4, 4, 3, 3], None, 99),
+            map_building([0, 5, 2, 2], Some(6), 5),
+        ];
+        buildings[2].kind = 2;
+        // Apartments retain their owner's colour even without a retail record.
+        buildings[3].kind = 1;
+        buildings[3].initialized_business = None;
+        let surface = city_information_footprints(&palette, &buildings, None).unwrap();
+        assert_eq!(surface.vertices.len(), 24);
+        assert_map_rect(&surface, 0, [67., 167., 83., 193.], palette[0]);
+        assert_map_rect(&surface, 1, [97., 167., 103., 183.], palette[2]);
+        assert_map_rect(&surface, 2, [107., 207., 133., 233.], 0xff808080);
+        assert_map_rect(&surface, 3, [67., 217., 83., 233.], palette[6]);
+
+        // Rebuilding the layer consumes the current records after demolition
+        // and ownership changes, with no retained stale rectangles.
+        buildings.remove(0);
+        buildings[0].saved_owner_character = Some(0);
+        let surface = city_information_footprints(&palette, &buildings, None).unwrap();
+        assert_eq!(surface.vertices.len(), 18);
+        assert_map_rect(&surface, 0, [97., 167., 103., 183.], palette[0]);
+
+        // The live graph's colours use pool slots, not the scene's draw order.
+        let mut colors = [0; 600];
+        colors[4] = 0xff123456;
+        colors[99] = 0xff808080;
+        colors[5] = palette[6];
+        buildings[0].saved_slot = Some(1);
+        buildings[2].saved_slot = buildings[2].runtime_slot.take();
+        let surface = city_information_footprints(&palette, &buildings, Some(&colors)).unwrap();
+        assert_map_rect(&surface, 0, [97., 167., 103., 183.], colors[4]);
+        assert_map_rect(&surface, 1, [107., 207., 133., 233.], colors[99]);
+        assert_map_rect(&surface, 2, [67., 217., 83., 233.], colors[5]);
+    }
+
     #[test]
     #[ignore = "requires original Locator list and vertical scrollbar fixture"]
     fn matches_native_locator_list_and_scrollbar() {
@@ -5032,13 +5182,21 @@ mod tests {
             state.mouse(&assets, &scene, Some(city_points[0]), false);
             assert!(!state.prestige_mode && !state.ownership_mode);
 
-            assert!(
-                assets
-                    .footprints(&state, &scene)
-                    .unwrap()
-                    .vertices
-                    .is_empty()
+            let footprints = assets.footprints(&state, &scene).unwrap();
+            assert_eq!(
+                footprints.vertices.len(),
+                scene.inspection_buildings.len() * 6
             );
+            for (building, vertices) in scene
+                .inspection_buildings
+                .iter()
+                .zip(footprints.vertices.as_chunks::<6>().0)
+            {
+                let color =
+                    owner_color(&assets.owner_palette, building.saved_owner_character).unwrap();
+                let rgb = [16, 8, 0].map(|shift| ((color >> shift) & 255) as f32 / 255.);
+                assert!(vertices.iter().all(|vertex| vertex[3..6] == rgb));
+            }
             for mode in 0..4 {
                 assert_eq!(state.people_mode, mode);
                 let prepared = assets.prepare(&renderer, &state, &scene).unwrap();
