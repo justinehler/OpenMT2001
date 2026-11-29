@@ -62,7 +62,7 @@ fn assets() -> Assets {
         title_fonts: vec![tagged(243); 2],
         title_tab: tab,
         strings,
-        modes: [[0., 0., 16., 16.]; 6],
+        modes: std::array::from_fn(|i| [0., i as f32 * 24., 16., i as f32 * 24. + 16.]),
         bounds,
         title_text_bounds: [32., 0., 196., 18.],
         layout: Layout::new(bounds, [64, 16]),
@@ -138,6 +138,138 @@ fn click(view: &mut View, assets: &Assets, rect: [f32; 4]) {
     let p = Some([(rect[0] + rect[2]) / 2., (rect[1] + rect[3]) / 2.]);
     view.mouse(assets, p, true);
     view.mouse(assets, p, false);
+}
+
+fn permissions(owner: u32) -> openmt2001::business_permissions::Permissions {
+    openmt2001::business_permissions::evaluate(&openmt2001::business_permissions::Inputs {
+        building_present: true,
+        business_class: Some(0),
+        business_kind: 0,
+        business_owner: owner,
+        category_owner: 0,
+        current_player: 1,
+        category_reserved: 0,
+        pending: [0; 3],
+    })
+}
+
+fn assert_action_tabs(assets: &Assets, view: &mut View, visible: &[usize]) {
+    let surfaces = assets.surfaces(view, 128).unwrap();
+    for (mode, texture) in [66, 25, 67, 74, 23].into_iter().enumerate() {
+        let mut icon = assets.textures[texture].clone();
+        quad(&mut icon, assets.modes[mode], 0xffffffff);
+        let same_rectangle = |s: &Surface| {
+            s.vertices.len() == icon.vertices.len()
+                && s.vertices
+                    .iter()
+                    .zip(&icon.vertices)
+                    .all(|(a, b)| a[..2] == b[..2])
+        };
+        assert_eq!(
+            surfaces
+                .iter()
+                .any(|s| s.pixels == icon.pixels && same_rectangle(s)),
+            visible.contains(&mode),
+            "mode {mode} icon must appear only when admitted, at its fixed rectangle"
+        );
+        let backing_count = surfaces
+            .iter()
+            .filter(|s| [191, 193].contains(&(s.pixels[0] as usize)) && same_rectangle(s))
+            .count();
+        assert_eq!(backing_count, usize::from(visible.contains(&mode)));
+
+        let [l, t, r, b] = assets.modes[mode];
+        let point = Some([(l + r) / 2., (t + b) / 2.]);
+        if visible.contains(&mode) {
+            assert_eq!(
+                view.tutorial_control_at(assets, point),
+                Some(9 + mode as u32)
+            );
+        } else {
+            let before = (
+                view.mode,
+                view.navigation,
+                view.action,
+                view.selected,
+                view.refresh,
+            );
+            assert_eq!(view.tutorial_control_at(assets, point), None);
+            assert_eq!(view.hovered, None);
+            click(view, assets, assets.modes[mode]);
+            assert_eq!(
+                (
+                    view.mode,
+                    view.navigation,
+                    view.action,
+                    view.selected,
+                    view.refresh
+                ),
+                before
+            );
+            assert_eq!(view.take_tutorial_control(), None);
+            assert!(!view.captured());
+        }
+    }
+}
+
+#[test]
+fn ownership_controls_visible_action_tabs_and_hidden_tabs_ignore_input() {
+    let assets = assets();
+    for (owner, visible) in [
+        (1, &[0, 1, 2, 3, 4][..]),
+        (0, &[0, 1][..]),
+        (2, &[0, 1][..]),
+    ] {
+        let mut data = inspection();
+        data.owned = owner == 1;
+        data.permissions = permissions(owner);
+        let mut view = View {
+            inspection: Some(data),
+            ..Default::default()
+        };
+        assert_action_tabs(&assets, &mut view, visible);
+    }
+}
+
+#[test]
+fn selling_while_panel_is_open_refreshes_tabs_and_cancels_a_hidden_tab_click() {
+    let assets = assets();
+    let mut view = View {
+        building: Some(0),
+        mode: 2,
+        inspection: Some(inspection()),
+        ..Default::default()
+    };
+    click(&mut view, &assets, assets.layout.action);
+    assert_eq!(
+        view.action.take(),
+        Some(openmt2001::business_controls::Action::Trade)
+    );
+    let (action_tx, action_rx) = mpsc::channel();
+    view.action_pending = Some(action_rx);
+    action_tx.send(Ok(true)).unwrap();
+    view.poll();
+    assert!(view.refresh);
+
+    // A tab pressed before the ownership update must not activate on release.
+    let [l, t, r, b] = assets.modes[3];
+    let point = Some([(l + r) / 2., (t + b) / 2.]);
+    view.mouse(&assets, point, true);
+    assert!(view.captured());
+    let mut sold = inspection();
+    sold.owned = false;
+    sold.owner_character = None;
+    sold.permissions = permissions(0);
+    let (tx, rx) = mpsc::channel();
+    view.pending = Some(rx);
+    tx.send(Ok(sold)).unwrap();
+    view.poll();
+    assert_eq!(view.mode, 0);
+    view.mouse(&assets, point, false);
+    assert_eq!(view.mode, 0);
+    assert_eq!(view.action, None);
+    assert_eq!(view.take_tutorial_control(), None);
+    assert_action_tabs(&assets, &mut view, &[0, 1]);
 }
 #[test]
 fn sell_draws_three_bold_rows_with_live_values_and_submits_trade() {
