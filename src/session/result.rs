@@ -26,6 +26,7 @@ pub struct ResultPresentation {
     pub cut_scene_string: Option<Vec<u8>>,
     pub logos: bool,
     pub cut_scene_end_requested: bool,
+    pub cut_scene_unhandled: bool,
     /// Invalidates the presentation cache when either title setter replaces it.
     pub title_revision: u64,
     pub credits: bool,
@@ -50,6 +51,7 @@ impl ResultPresentation {
             cut_scene_string: None,
             logos: false,
             cut_scene_end_requested: false,
+            cut_scene_unhandled: false,
             title_revision: 0,
             credits: false,
             credit_rows: 0,
@@ -248,6 +250,15 @@ impl Session<'_> {
         if !matches!(name, "FlybyEnded" | "CutSceneEnded") {
             return Err("unsupported result event".into());
         }
+        if name == "CutSceneEnded" && !has_cut_scene_end_handler(&mut self.scripts.runtime)? {
+            // 4b1ef4 calls finish(false,0) only when the handler is absent.
+            // The UI owner finishes teardown after the closing dispatch reply.
+            self.result_presentation
+                .as_mut()
+                .ok_or("cutscene state lost")?
+                .cut_scene_unhandled = true;
+            return Ok(());
+        }
         self.run_result(name, None, &[name], assets)
     }
 
@@ -386,6 +397,14 @@ impl Session<'_> {
     }
 }
 
+fn has_cut_scene_end_handler(runtime: &mut crate::lua4::Runtime) -> Result<bool, String> {
+    let Some(reference) = runtime.reference_function("CATCHEVENT_CutSceneEnded")? else {
+        return Ok(false);
+    };
+    runtime.release_reference(reference)?;
+    Ok(true)
+}
+
 /// Original4b1bc0 constructs one opening title, eleven shuffled programmer
 /// names from the table at545274, then these twenty fixed credit records.
 /// The RNG at8b06e8 is separate from Lua Random.ZeroTo's93aee8 node.
@@ -466,4 +485,22 @@ pub fn credit_lines(
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod cut_scene_tests {
+    #[test]
+    fn only_an_absent_handler_uses_native_finish_fallback() {
+        let mut vm = crate::lua4::Runtime::new().unwrap();
+        assert!(!super::has_cut_scene_end_handler(&mut vm).unwrap());
+        vm.execute(
+            "cutscene handler",
+            b"function CATCHEVENT_CutSceneEnded() end",
+            &mut |_, _| Ok(None),
+        )
+        .unwrap();
+        // A present handler that returns nil still suppresses the fallback.
+        assert!(super::has_cut_scene_end_handler(&mut vm).unwrap());
+        assert!(super::has_cut_scene_end_handler(&mut vm).unwrap());
+    }
 }

@@ -11,6 +11,8 @@ mod direct_end;
 use auction_camera::AuctionCamera;
 #[path = "live_host/process_runtime.rs"]
 pub mod process_runtime;
+#[path = "live_host/result_finish.rs"]
+mod result_finish;
 use openmt2001::auction_panel::Auction;
 use openmt2001::{
     audio_requests::auction as auction_audio, audio_requests::era as era_requests,
@@ -3078,6 +3080,17 @@ impl Host {
         &mut self,
         session: &mut Session<'_>,
     ) -> Result<openmt2001::outcome_notice::Sequence, String> {
+        if session
+            .result_presentation()
+            .is_some_and(|result| result.cut_scene_unhandled)
+        {
+            session.end_connected(&mut self.policy)?;
+            return self.finish_unhandled_cut_scene(
+                &mut session.catalog,
+                session.campaign_profile.as_deref(),
+                session.session_option_word,
+            );
+        }
         let end_requested = session
             .result_presentation()
             .and_then(|result| result.end_requested);

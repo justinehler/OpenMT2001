@@ -750,6 +750,7 @@ fn camera_sample_and_ready_result_keep_pcm_behind_unavailable_newer_focus_prefix
                 cut_scene_string: None,
                 logos: false,
                 cut_scene_end_requested: false,
+                cut_scene_unhandled: false,
                 title_revision: 0,
                 credits: false,
                 credit_rows: 0,

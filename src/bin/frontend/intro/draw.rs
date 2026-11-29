@@ -417,7 +417,7 @@ impl Intro {
                 Ok(state) => {
                     result.state = state?;
                     result.cutscene_pending = None;
-                    if result.state.end_requested.is_none() {
+                    if result.state.end_requested.is_none() && !result.state.cut_scene_unhandled {
                         return Err("Result CutSceneEnded did not request Game.End".into());
                     }
                     let sender = view
