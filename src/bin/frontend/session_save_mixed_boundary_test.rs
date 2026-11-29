@@ -352,7 +352,7 @@ fn run(boundary_hour: u32) {
                 let (tx, worker) = presenter(exe.clone(), directory.clone(), archive.clone());
                 loaded_host.auction_renderer = Some(tx);
                 loaded_host.activate_saved_auction(&mut loaded).unwrap();
-                continuation.apply(&mut loaded).unwrap();
+                continuation.apply_with_mode(&mut loaded, AuctionLoadMode::ExactContinuation).unwrap();
                 loaded_host.restore_auction_widgets(continuation.host.as_ref(), &loaded).unwrap();
                 equal(&mut source, &mut loaded);
                 for _ in 0..16 { step(&mut source, &mut host, &assets); step(&mut loaded, &mut loaded_host, &assets); equal(&mut source, &mut loaded); }
@@ -429,7 +429,7 @@ fn run(boundary_hour: u32) {
         loaded_host.auction_renderer = Some(tx);
         if let Some(continuation) = metadata.auction {
             loaded_host.activate_saved_auction(&mut loaded).unwrap();
-            continuation.apply(&mut loaded).unwrap();
+            continuation.apply_with_mode(&mut loaded, AuctionLoadMode::ExactContinuation).unwrap();
             loaded_host.restore_auction_widgets(continuation.host.as_ref(),&loaded).unwrap();
         }
         equal(&mut source,&mut loaded);

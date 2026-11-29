@@ -410,9 +410,9 @@ impl SceneInputs {
                         cancelled_session!();
                     }
                     if let Some(continuation) = saved_auction
-                        && let Err(error) = continuation.apply(&mut session).and_then(|()| {
-                            host.restore_auction_widgets(continuation.host.as_ref(), &session)
-                        })
+                        && let Err(error) = continuation
+                            .apply(&mut session)
+                            .and_then(|state| host.restore_auction_widgets(state, &session))
                     {
                         host.fail(error);
                     }
