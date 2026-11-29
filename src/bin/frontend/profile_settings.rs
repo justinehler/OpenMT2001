@@ -36,7 +36,7 @@ impl Snapshot {
         match fs::metadata(path) {
             Ok(_) => Self::load(path),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self {
-                audio: original_audio::load(profiles, name)?,
+                audio: original_audio::load(profiles, name),
                 ..Self::default()
             }),
             Err(error) => Err(format!("{}: {error}", path.display())),
