@@ -368,8 +368,7 @@ mod tests {
         });
         probe.started = Some(Instant::now() - OUTPUT_OPEN_TIMEOUT);
         assert!(probe.poll_with::<()>(|| panic!("probe retried")).is_none());
-        assert!(probe.ready.is_none());
-        assert!(probe.lifetime.is_none());
+        assert!(!probe.pending());
         for _ in 0..1000 {
             assert!(
                 probe
