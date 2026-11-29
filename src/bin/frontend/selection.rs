@@ -37,8 +37,16 @@ pub struct CategoryFrustum {
 }
 
 impl CategoryFrustum {
+    #[cfg(test)]
     pub fn new(camera: openmt2001::flyby::CameraSample) -> Result<Self, String> {
-        let [near, far] = openmt2001::camera::city_clip(camera.eye[1])?;
+        Self::with_distance_scale(camera, 1.)
+    }
+
+    pub fn with_distance_scale(
+        camera: openmt2001::flyby::CameraSample,
+        scale: f32,
+    ) -> Result<Self, String> {
+        let [near, far] = openmt2001::camera::city_clip_scaled(camera.eye[1], scale)?;
         Ok(Self {
             view: openmt2001::camera::scene_view_with_up(camera.eye, camera.target, camera.up),
             projection: openmt2001::picking::QueryProjection::new(
@@ -351,7 +359,8 @@ impl Assets {
         previous: Option<Hit>,
     ) -> Option<Hit> {
         use openmt2001::{camera as cpu, picking};
-        let frustum = CategoryFrustum::new(camera).ok()?;
+        let frustum =
+            CategoryFrustum::with_distance_scale(camera, scene.draw_distance_scale()).ok()?;
         let view = frustum.view;
         let projection = &frustum.projection;
         let mut categories = Vec::new();
@@ -408,6 +417,51 @@ impl Assets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn draw_distance_scale_extends_category_culling() {
+        let sample = openmt2001::flyby::CameraSample {
+            eye: [0., 10., 0.],
+            target: [0., 10., -1.],
+            up: [0., 1., 0.],
+            vertical_fov: 53.,
+        };
+        for (scale, far) in [(1., 3000.), (2., 6000.)] {
+            let frustum = CategoryFrustum::with_distance_scale(sample, scale).unwrap();
+            assert!(frustum.visible(0, [0., -2000.], Some(20.)).unwrap());
+            assert!(!frustum.visible(0, [0., -6500.], Some(20.)).unwrap());
+            assert_eq!(
+                frustum.visible(0, [0., -4500.], Some(20.)).unwrap(),
+                scale == 2.
+            );
+            // Tree foliage switches at the same submission depth under either
+            // policy: only the far clipping plane changes.
+            for (depth, expected) in [(299., 299), (300., 300)] {
+                let bounds = [[0., 0., depth]; 8];
+                let visible = frustum.projection.visible(&bounds, [0., 0., depth], 1.);
+                assert_eq!(
+                    openmt2001::trees::submission_depth(visible, depth).unwrap(),
+                    expected
+                );
+            }
+            let [near, _] = openmt2001::camera::city_clip(sample.eye[1]).unwrap();
+            let original_projection = openmt2001::picking::QueryProjection::new(
+                1280.,
+                960.,
+                sample.vertical_fov,
+                near,
+                far,
+            )
+            .unwrap();
+            for depth in [0.5, 1., 2999., 3001., 5999., 6001.] {
+                let bounds = [[0., 0., depth]; 8];
+                assert_eq!(
+                    frustum.projection.visible(&bounds, [0., 0., depth], 1.),
+                    original_projection.visible(&bounds, [0., 0., depth], 1.)
+                );
+            }
+        }
+    }
 
     #[test]
     fn marker_refresh_tracks_world_phase_without_animating_hover_or_render_frames() {

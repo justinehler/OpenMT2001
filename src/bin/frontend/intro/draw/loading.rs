@@ -57,6 +57,11 @@ impl Intro {
                     if let Some((hour, counter)) = loaded.environment_time {
                         environment_changed.extend(scene.advance_daylight(hour, counter, inspection_camera)?);
                     }
+                    let distance_scale = self.assets.scene.draw_distance_scale();
+                    if scene.draw_distance_scale() != distance_scale {
+                        scene.set_draw_distance_scale(distance_scale)?;
+                        environment_changed.extend(scene.reframe(inspection_camera)?);
+                    }
                     environment_changed.extend(loaded.updated_city_draws);
                     let environment_changed = normal_city_scene_updates(
                         &mut scene, inspection_camera, star_detail, environment_changed,

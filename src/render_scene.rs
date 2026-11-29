@@ -1905,6 +1905,8 @@ fn assemble_with_style_internal(
                 (index, crate::sky::CloudMotion::default(), coordinates)
             });
         Some(Animation {
+            draw_distance_scale: 1.,
+            original_fog: fog,
             width,
             height: height_pixels,
             facades,
@@ -2216,6 +2218,8 @@ fn relight_facades(
 
 #[derive(Clone)]
 struct Animation {
+    draw_distance_scale: f32,
+    original_fog: Option<crate::render::EyeFog>,
     width: u32,
     height: u32,
     facades: Vec<(usize, FacadeInputs)>,
@@ -2539,6 +2543,29 @@ impl Scene {
         Ok(Some(changed_draws))
     }
 
+    /// The retained city's opt-in far-distance setting, shared by CPU culling.
+    pub fn draw_distance_scale(&self) -> f32 {
+        self.animation
+            .as_ref()
+            .map_or(1., |state| state.draw_distance_scale)
+    }
+
+    /// Set before uploading a city. Reframe its camera afterward so projection
+    /// and CPU visibility use the same extended far plane. Keep unscaled fog
+    /// separately so daylight updates and cached-scene reuse never compound it.
+    pub fn set_draw_distance_scale(&mut self, scale: f32) -> Result<(), String> {
+        if !scale.is_finite() || !(1. ..=2.).contains(&scale) {
+            return Err("draw distance scale must be between 1 and 2".into());
+        }
+        let state = self
+            .animation
+            .as_mut()
+            .ok_or("scene was not prepared for animation")?;
+        state.draw_distance_scale = scale;
+        self.fog = state.original_fog.map(|fog| fog.with_distance_scale(scale));
+        Ok(())
+    }
+
     /// Immutable inputs shared by retained camera-dependent scene layers.
     pub fn viewport_size(&self) -> Option<[u32; 2]> {
         self.animation
@@ -2603,11 +2630,14 @@ impl Scene {
         ));
         state.daylight_time = Some((phase, counter));
         let [start, end] = light.fog.distances();
-        self.fog = Some(crate::render::EyeFog {
+        state.original_fog = Some(crate::render::EyeFog {
             color: light.fog.color,
             start,
             end,
         });
+        self.fog = state
+            .original_fog
+            .map(|fog| fog.with_distance_scale(state.draw_distance_scale));
         let sky = crate::sky::Sky::original();
         let sky_colors = sky.colors(sun);
         let cloud_colors = sky.cloud_colors(sun);
@@ -2783,7 +2813,8 @@ impl Scene {
             .animation
             .as_mut()
             .ok_or("scene was not prepared for animation")?;
-        let [near, far] = crate::camera::city_clip(sample.eye[1])?;
+        let [near, far] =
+            crate::camera::city_clip_scaled(sample.eye[1], state.draw_distance_scale)?;
         let projection = crate::camera::projection(
             sample.vertical_fov,
             near,
@@ -4376,3 +4407,7 @@ mod light_halos_tests;
 #[cfg(test)]
 #[path = "render_scene/road_era_tests.rs"]
 mod road_era_tests;
+
+#[cfg(test)]
+#[path = "render_scene/draw_distance_tests.rs"]
+mod draw_distance_tests;

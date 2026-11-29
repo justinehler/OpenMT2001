@@ -498,7 +498,7 @@ mod tests {
         let view = camera::scene_view_with_up(sample.eye, sample.target, sample.up);
         let projection = policy.projection(sample).unwrap().unwrap();
         for detail in [0, 100] {
-            let resident = crate::people_scene::Policy::from_detail(detail)
+            let resident = crate::people_scene::Policy::from_detail(detail, 1.)
                 .unwrap()
                 .distances;
             // This camera's near plane also exceeds the resident far distance.

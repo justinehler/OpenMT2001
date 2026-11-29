@@ -138,6 +138,22 @@ pub fn city_clip(eye_height: f32) -> Result<[f32; 2], String> {
     Ok([near, 3000.])
 }
 
+/// Apply the opt-in distance setting after the original threshold is stored.
+/// Original bypasses multiplication so its floating-point path is unchanged.
+pub fn scale_draw_distance(distance: f32, scale: f32) -> f32 {
+    if scale == 1. {
+        distance
+    } else {
+        distance * scale
+    }
+}
+
+/// City clipping with an extended far plane; the near plane stays original.
+pub fn city_clip_scaled(eye_height: f32, scale: f32) -> Result<[f32; 2], String> {
+    let [near, far] = city_clip(eye_height)?;
+    Ok([near, scale_draw_distance(far, scale)])
+}
+
 /// CPU scene camera, 004e2de0 via 004f13f0, with default up Y. Unlike the
 /// D3D view builder, X/Y intermediates remain on x87 until the final stores.
 /// The first nine cells interleave right/up/forward; translation follows.
@@ -345,6 +361,32 @@ pub fn projection(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn draw_distance_scale_keeps_near_and_doubles_city_far() {
+        for height in [-10., 0., 14.999, 15., 39.999, 40., 100., 1000.] {
+            let original = super::city_clip(height).unwrap();
+            assert_eq!(
+                super::city_clip_scaled(height, 1.)
+                    .unwrap()
+                    .map(f32::to_bits),
+                original.map(f32::to_bits)
+            );
+            assert_eq!(
+                super::city_clip_scaled(height, 2.)
+                    .unwrap()
+                    .map(f32::to_bits),
+                [original[0], original[1] * 2.].map(f32::to_bits)
+            );
+        }
+        // Bypassing multiplication also preserves floating-point payloads.
+        for bits in [0, 0x80000000, 1, 0x7f800001] {
+            assert_eq!(
+                super::scale_draw_distance(f32::from_bits(bits), 1.).to_bits(),
+                bits
+            );
+        }
+    }
+
     #[test]
     #[ignore = "requires original native mode12 inertia observations"]
     fn matches_native_camera_inertia() {

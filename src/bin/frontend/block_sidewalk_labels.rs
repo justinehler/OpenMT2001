@@ -107,6 +107,7 @@ pub struct FadeState {
 
 /// 4b3245..4b3321 fades the category's four sidewalk copies over the last
 /// 50 scene-depth units. Its distance source is the category object +0x118.
+#[cfg(test)]
 fn distance_alpha(depth: f32, factor: f32) -> u8 {
     crate::category_distance::Fade::from_factor(factor).pavement_alpha(depth)
 }
@@ -342,7 +343,12 @@ impl Assets {
         let colors = scene.ground_shading()?;
         let factor = crate::people_scene::Policy::distance_factor(u32::from(distance))?;
         let view = openmt2001::camera::scene_view_with_up(camera.eye, camera.target, camera.up);
-        let frustum = crate::selection::CategoryFrustum::new(camera)?;
+        let fade = crate::category_distance::Fade::from_factor(factor)
+            .with_distance_scale(scene.draw_distance_scale());
+        let frustum = crate::selection::CategoryFrustum::with_distance_scale(
+            camera,
+            scene.draw_distance_scale(),
+        )?;
         let alpha = self
             .centers
             .iter()
@@ -351,7 +357,7 @@ impl Assets {
                     return Ok(0);
                 }
                 let depth = openmt2001::camera::translated_scene_view(view, [x, 0., z])[11];
-                Ok(distance_alpha(depth, factor))
+                Ok(fade.pavement_alpha(depth))
             })
             .collect::<Result<Vec<_>, _>>()?;
         if previous.colors != Some(colors) || previous.alpha != alpha {

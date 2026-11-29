@@ -107,7 +107,7 @@ pub(crate) struct DrawingDistances {
 }
 impl Policy {
     /// 004c1920 default, mapped by00452470 and resident policy004524d0.
-    pub fn from_detail(detail: u32) -> Result<Self, String> {
+    pub fn from_detail(detail: u32, draw_distance_scale: f32) -> Result<Self, String> {
         let factor = Self::distance_factor(detail)?;
         // Each policy argument is stored as f32 before004e0b20 FTOL.
         let threshold =
@@ -115,7 +115,10 @@ impl Policy {
         Ok(Self {
             distances: DrawingDistances {
                 lod_distance: threshold(100., 50.),
-                far_distance: threshold(300., 80.),
+                far_distance: camera::scale_draw_distance(
+                    threshold(300., 80.),
+                    draw_distance_scale,
+                ),
             },
         })
     }
@@ -250,7 +253,7 @@ pub fn initial_requests(
     detail: u32,
     size: [u32; 2],
 ) -> Result<Vec<DrawRequest>, String> {
-    let policy = Policy::from_detail(detail)?.distances;
+    let policy = Policy::from_detail(detail, 1.)?.distances;
     let view = camera::scene_view_with_up(camera.eye, camera.target, camera.up);
     let [near, _] = camera::city_clip(camera.eye[1])?;
     if near >= policy.far_distance {
@@ -739,7 +742,7 @@ impl Layer {
         sample: openmt2001::flyby::CameraSample,
         detail: u32,
     ) -> Result<std::ops::Range<usize>, String> {
-        let policy = Policy::from_detail(detail)?.distances;
+        let policy = Policy::from_detail(detail, scene.draw_distance_scale())?.distances;
         let time = scene
             .daylight_time()
             .ok_or("resident layer needs original scene daylight")?;
@@ -803,6 +806,29 @@ pub fn initial_draws(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn draw_distance_scale_preserves_original_and_lod() {
+        for detail in 0..=100 {
+            let factor = Policy::distance_factor(detail).unwrap();
+            let lod = ((f64::from(factor) * 100. + 50.) as f32).trunc();
+            let far = ((f64::from(factor) * 300. + 80.) as f32).trunc();
+            for scale in [1., 1.5, 2.] {
+                let actual = Policy::from_detail(detail, scale).unwrap().distances;
+                assert_eq!(
+                    actual.lod_distance.to_bits(),
+                    lod.to_bits(),
+                    "LOD at {detail}/{scale}"
+                );
+                let expected_far = if scale == 1. { far } else { far * scale };
+                assert_eq!(
+                    actual.far_distance.to_bits(),
+                    expected_far.to_bits(),
+                    "far at {detail}/{scale}"
+                );
+            }
+        }
+    }
     fn shopper(age: u32, slot: u16, destination: u8) -> openmt2001::resident::Resident {
         let mut bytes = [0; 0x14a];
         bytes[..4].copy_from_slice(&age.to_le_bytes());
@@ -1013,7 +1039,7 @@ mod tests {
     #[test]
     fn resident_drawing_distances_are_unchanged() {
         for (detail, expected) in [(0, [50., 80.]), (50, [100., 230.]), (100, [200., 530.])] {
-            let distances = Policy::from_detail(detail).unwrap().distances;
+            let distances = Policy::from_detail(detail, 1.).unwrap().distances;
             assert_eq!([distances.lod_distance, distances.far_distance], expected);
         }
     }
@@ -1146,7 +1172,7 @@ mod tests {
         }
         for (index, case) in bytes[12..].chunks_exact(308).enumerate() {
             let detail = u32::from_le_bytes(case[..4].try_into().unwrap());
-            let policy = Policy::from_detail(detail).unwrap().distances;
+            let policy = Policy::from_detail(detail, 1.).unwrap().distances;
             let f = |at| f32::from_le_bytes(case[at..at + 4].try_into().unwrap());
             assert_eq!([policy.lod_distance, policy.far_distance], [f(16), f(20)]);
             let mut auxiliary: [u8; 284] = case[24..].try_into().unwrap();

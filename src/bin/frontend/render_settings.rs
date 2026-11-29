@@ -60,8 +60,7 @@ pub struct RenderSettings {
     pub present_filter: PresentFilter,
     /// CPU-side UI atlas and cursor magnification, applied before upload.
     pub ui_filter: UiFilter,
-    /// Consumed by the draw-distance follow-up to #653.
-    #[allow(dead_code)]
+    /// Far visibility and fog distances, on top of the in-game slider.
     pub draw_distance_scale: f32,
     /// Load player-local PNG replacements during GPU texture upload.
     pub texture_overrides: bool,
