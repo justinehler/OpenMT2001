@@ -63,7 +63,7 @@ impl Tooltip {
                 .get(..2)
                 .ok_or("tooltip font pages missing")?
                 .iter()
-                .map(Surface::new)
+                .map(Surface::from_cached_texture)
                 .collect();
             let tab = fs::read(installer.join("Standard/fonts/cust640p.tab"))
                 .map_err(|e| e.to_string())?;

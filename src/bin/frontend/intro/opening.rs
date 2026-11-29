@@ -30,7 +30,7 @@ impl Assets {
                 textures
                     .textures
                     .get(card.texture())
-                    .map(Surface::new)
+                    .map(Surface::from_cached_texture)
                     .ok_or_else(|| "opening logo missing from supplied images".to_owned())
             })
             .collect::<Result<_, _>>()?;

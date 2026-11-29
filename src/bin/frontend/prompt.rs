@@ -273,8 +273,9 @@ impl Assets {
         let generic = TextureSet::parse(payload("gamedata2/GenericTextures640/textures.gtd")?)
             .map_err(|e| e.to_string())?;
         let input_bounds = parent_input_bounds(payload(&name)?)?;
-        let mut portrait =
-            Surface::new(generic.textures.get(302).ok_or("prompt portrait missing")?);
+        let mut portrait = Surface::from_cached_texture(
+            generic.textures.get(302).ok_or("prompt portrait missing")?,
+        );
         textured_rect(&mut portrait, layout.portrait);
         let card_portraits = generic
             .textures
@@ -282,20 +283,26 @@ impl Assets {
             .ok_or("card portraits missing")?
             .iter()
             .map(|texture| {
-                let mut surface = Surface::new(texture);
+                let mut surface = Surface::from_cached_texture(texture);
                 textured_rect(&mut surface, layout.portrait);
                 surface
             })
             .collect();
         let buttons = generic.textures[79..82]
             .iter()
-            .map(Surface::new)
+            .map(Surface::from_cached_texture)
             .collect::<Vec<_>>();
         let textures = TextureSet::parse(payload("gamedata2/font640/textures.gtd")?)
             .map_err(|e| e.to_string())?;
         let fonts = vec![
-            textures.textures[..2].iter().map(Surface::new).collect(),
-            textures.textures[6..8].iter().map(Surface::new).collect(),
+            textures.textures[..2]
+                .iter()
+                .map(Surface::from_cached_texture)
+                .collect(),
+            textures.textures[6..8]
+                .iter()
+                .map(Surface::from_cached_texture)
+                .collect(),
         ];
         let tabs = ["cust640p.tab", "tahoma10bldnoantip.tab"]
             .iter()

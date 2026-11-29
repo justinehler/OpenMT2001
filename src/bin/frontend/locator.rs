@@ -345,7 +345,7 @@ impl Assets {
         let generic = TextureSet::parse(payload("gamedata2/GenericTextures640/textures.gtd")?)
             .map_err(|e| e.to_string())?;
         // Shared MPP mode1 icon, submitted by original 41edb0 at (35,5).
-        let mut property_title_icon = Surface::new(&generic.textures[20]);
+        let mut property_title_icon = Surface::from_cached_texture(&generic.textures[20]);
         let title_icon_bounds = [
             35.,
             5.,
@@ -363,14 +363,14 @@ impl Assets {
             [0xffffffff; 4],
         );
         // Original533764: P_MAIN_ICON4, texture198, tooltip1148(Locator), event22.
-        let mut icon = Surface::new(&generic.textures[198]);
+        let mut icon = Surface::from_cached_texture(&generic.textures[198]);
         let [l, t, r, b] = regions[16];
         icon.quad(
             [[l, t], [l, b], [r, b], [r, t]],
             [[0., 0.], [0., 1.], [1., 1.], [1., 0.]],
             [0xffffffff; 4],
         );
-        let mut player_icon = Surface::new(&generic.textures[68]);
+        let mut player_icon = Surface::from_cached_texture(&generic.textures[68]);
         let [l, t, r, b] = regions[15];
         player_icon.quad(
             [[l, t], [l, b], [r, b], [r, t]],
@@ -378,7 +378,7 @@ impl Assets {
             [0xffffffff; 4],
         );
         // Original533738: P_MAIN_ICON2, texture66, tooltip1146, event20.
-        let mut city_icon = Surface::new(&generic.textures[66]);
+        let mut city_icon = Surface::from_cached_texture(&generic.textures[66]);
         let [l, t, r, b] = regions[14];
         city_icon.quad(
             [[l, t], [l, b], [r, b], [r, t]],
@@ -386,7 +386,7 @@ impl Assets {
             [0xffffffff; 4],
         );
         // Original533774: P_MAIN_ICON5, texture26, tooltip12, event23.
-        let mut poll_icon = Surface::new(&generic.textures[26]);
+        let mut poll_icon = Surface::from_cached_texture(&generic.textures[26]);
         let [l, t, r, b] = regions[17];
         poll_icon.quad(
             [[l, t], [l, b], [r, b], [r, t]],
@@ -426,7 +426,7 @@ impl Assets {
         ];
         let people_selector = regions[46];
         let city_tabs = std::array::from_fn(|i| {
-            let mut icon = Surface::new(&generic.textures[[290, 75, 21, 70][i]]);
+            let mut icon = Surface::from_cached_texture(&generic.textures[[290, 75, 21, 70][i]]);
             let [l, t, r, b] = city_layout.icons[i];
             icon.quad(
                 [[l, t], [l, b], [r, b], [r, t]],
@@ -435,12 +435,13 @@ impl Assets {
             );
             icon
         });
-        let locator_tabs = [70, 24, 73].map(|i| Surface::new(&generic.textures[i]));
+        let locator_tabs = [70, 24, 73].map(|i| Surface::from_cached_texture(&generic.textures[i]));
         let mut owned_eligible = [false; 52];
         for block in openmt2001::board::Board::from_v14(&PeImage::parse(exe)?)?.blocks {
             owned_eligible[block.id] = block.flags & 1 == 0 && block.id <= 45;
         }
-        let property_tabs = [291, 197, 65, 64, 67].map(|i| Surface::new(&generic.textures[i]));
+        let property_tabs =
+            [291, 197, 65, 64, 67].map(|i| Surface::from_cached_texture(&generic.textures[i]));
         let mut property_lease_available = [false; 52];
         for block in openmt2001::board::Board::from_v14(&PeImage::parse(exe)?)?.blocks {
             property_lease_available[block.id] = block.kind != 0;
@@ -479,7 +480,7 @@ impl Assets {
         let bw = generic.textures[76].width as f32;
         let bx = (((r - l) * 0.5) - (bw as i32 / 2) as f32).trunc() + l;
         let offer_button_bounds = [bx, 117., bx + bw, 117. + generic.textures[76].height as f32];
-        let utility_tabs = [291, 301].map(|i| Surface::new(&generic.textures[i]));
+        let utility_tabs = [291, 301].map(|i| Surface::from_cached_texture(&generic.textures[i]));
         let font_textures = TextureSet::parse(payload("gamedata2/font640/textures.gtd")?)
             .map_err(|e| e.to_string())?;
         let (fonts, tab) = report_text::load_font(&font_textures.textures, |name| {
@@ -489,7 +490,7 @@ impl Assets {
             .map_err(|e| e.to_string())?
             .textures[2..4]
             .iter()
-            .map(Surface::new)
+            .map(Surface::from_cached_texture)
             .collect();
         let property_title_tab = fs::read(installer.join("Standard/fonts/tahoma12bldnoantip.tab"))
             .map_err(|e| e.to_string())?;
@@ -550,7 +551,7 @@ impl Assets {
             .map_err(|e| e.to_string())?
             .textures[..2]
             .iter()
-            .map(Surface::new)
+            .map(Surface::from_cached_texture)
             .collect();
         let names = crate::tooltip::board_strings(installer)?;
         let mut ownership_label_widths = [0.; 52];
@@ -580,15 +581,20 @@ impl Assets {
                 .get((block.text_id - 2242 + 4) as usize)
                 .ok_or("block uppercase short title missing")?
                 .clone();
-            civic_icons[block.id] = crate::strategic_labels::icon(&image, block.text_id)?
-                .map(|v| (Surface::new(&generic.textures[v.texture]), v.color));
+            civic_icons[block.id] =
+                crate::strategic_labels::icon(&image, block.text_id)?.map(|v| {
+                    (
+                        Surface::from_cached_texture(&generic.textures[v.texture]),
+                        v.color,
+                    )
+                });
             ownership_label_widths[block.id] = ui::text_width(&ownership_tab, name, 1.)? as f32;
         }
         let ownership_styles: Vec<_> = (0..11)
             .map(|i| crate::ownership_badges::style(&image, if i == 10 { None } else { Some(i) }))
             .collect::<Result<_, _>>()?;
         let ownership_icons = std::array::from_fn(|i| {
-            Surface::new(&generic.textures[ownership_styles[i].1.unwrap()])
+            Surface::from_cached_texture(&generic.textures[ownership_styles[i].1.unwrap()])
         });
         let mut player_buttons = Vec::new();
         for character in 0..10 {
@@ -596,7 +602,7 @@ impl Assets {
                 u32::from_le_bytes(image.at(0x541b0c + character * 40, 4)?.try_into().unwrap())
                     as usize;
             player_buttons.push(std::array::from_fn(|state| {
-                Surface::new(&generic.textures[base + state])
+                Surface::from_cached_texture(&generic.textures[base + state])
             }));
         }
         Ok(Self {
@@ -633,14 +639,16 @@ impl Assets {
             utility_tabs,
             property_tabs,
             property_lease_available,
-            property_side_icons: [66, 19, 18].map(|i| Surface::new(&generic.textures[i])),
+            property_side_icons: [66, 19, 18]
+                .map(|i| Surface::from_cached_texture(&generic.textures[i])),
             property_side_bounds: [regions[14], regions[15], regions[16]],
             toolbar_closed_base,
             // Original mode images[2]=68ae6c => generic17 for blocked(+333).
-            toolbar_disabled: Surface::new(&generic.textures[17]),
-            offer_buttons: [76, 78, 77].map(|i| Surface::new(&generic.textures[i])),
+            toolbar_disabled: Surface::from_cached_texture(&generic.textures[17]),
+            offer_buttons: [76, 78, 77].map(|i| Surface::from_cached_texture(&generic.textures[i])),
             offer_arrows: [118usize, 122].map(|first| {
-                [first, first + 2, first + 1].map(|i| Surface::new(&generic.textures[i]))
+                [first, first + 2, first + 1]
+                    .map(|i| Surface::from_cached_texture(&generic.textures[i]))
             }),
             period_bounds,
             amount_bounds,
@@ -656,7 +664,7 @@ impl Assets {
                 .map_err(|e| e.to_string())?
                 .textures[..2]
                 .iter()
-                .map(Surface::new)
+                .map(Surface::from_cached_texture)
                 .collect(),
             rights_tab: fs::read(installer.join("Standard/fonts/cust640p.tab"))
                 .map_err(|e| e.to_string())?,
@@ -666,7 +674,7 @@ impl Assets {
                 .get(4..6)
                 .ok_or("missing offer button font2 pages")?
                 .iter()
-                .map(Surface::new)
+                .map(Surface::from_cached_texture)
                 .collect(),
             offer_button_tab: fs::read(installer.join("Standard/fonts/tahoma11noantip.tab"))
                 .map_err(|e| e.to_string())?,
@@ -675,8 +683,8 @@ impl Assets {
             city_tab_heights,
             city_layout,
             people_selector,
-            prestige_star: Surface::new(&generic.textures[109]),
-            rights_icon: Surface::new(&generic.textures[91]),
+            prestige_star: Surface::from_cached_texture(&generic.textures[109]),
+            rights_icon: Surface::from_cached_texture(&generic.textures[91]),
             text_palette: std::array::from_fn(|i| {
                 u32::from_le_bytes(
                     image
@@ -695,23 +703,27 @@ impl Assets {
                         .unwrap(),
                 )
             }),
-            people_dot: Surface::new(
+            people_dot: Surface::from_cached_texture(
                 &TextureSet::parse(payload("gamedata2/GenericTextures/textures.gtd")?)
                     .map_err(|e| e.to_string())?
                     .textures[14],
             ),
             people_arrows: [97usize, 101].map(|first| {
-                [first, first + 2, first + 1].map(|i| Surface::new(&generic.textures[i]))
+                [first, first + 2, first + 1]
+                    .map(|i| Surface::from_cached_texture(&generic.textures[i]))
             }),
             star_size: [generic.textures[109].width, generic.textures[109].height],
             star_bias: f64::from_le_bytes(image.at(0x525050, 8)?.try_into().unwrap()),
             category_centers,
-            tab_backings: std::array::from_fn(|i| Surface::new(&generic.textures[13 + i])),
+            tab_backings: std::array::from_fn(|i| {
+                Surface::from_cached_texture(&generic.textures[13 + i])
+            }),
             strip_tabs: [ui::SELECTED_TAB_IMAGE, ui::TAB_IMAGE]
-                .map(|i| Surface::new(&generic.textures[i])),
+                .map(|i| Surface::from_cached_texture(&generic.textures[i])),
             main_window: regions[9],
             // Original40d807..40d859: normal191, pressed192, hover193.
-            icon_backgrounds: [191, 192, 193].map(|i| Surface::new(&generic.textures[i])),
+            icon_backgrounds: [191, 192, 193]
+                .map(|i| Surface::from_cached_texture(&generic.textures[i])),
             fonts,
             tab,
             strings: strings.iter().map(|s| s.to_vec()).collect(),
@@ -723,7 +735,9 @@ impl Assets {
             list,
             scrollbar,
             scrollbar_textures: [105, 93].map(|first| {
-                std::array::from_fn(|phase| Surface::new(&generic.textures[first + phase]))
+                std::array::from_fn(|phase| {
+                    Surface::from_cached_texture(&generic.textures[first + phase])
+                })
             }),
         })
     }

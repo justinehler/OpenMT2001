@@ -1687,7 +1687,7 @@ impl SinglePlayer {
             .map_err(|e| e.to_string())?
             .textures
             .iter()
-            .map(Surface::new)
+            .map(Surface::from_cached_texture)
             .collect();
         let pe = PeImage::parse(executable)?;
         let mut characters = vec![];
@@ -1720,19 +1720,31 @@ impl SinglePlayer {
             highlight: ui::LobbyHighlight::default(),
             generic,
             characters,
-            fonts: texture.textures[2..4].iter().map(Surface::new).collect(),
+            fonts: texture.textures[2..4]
+                .iter()
+                .map(Surface::from_cached_texture)
+                .collect(),
             tab: fs::read(installer.join("Standard/fonts/tahoma12bldnoantip.tab"))
                 .map_err(|e| e.to_string())?,
             // 4997d3/4997e5, 499904/499916 and 49c65a/49c72d select Font2
             // for the Scenario and Tutorial descriptions and list columns.
-            scenario_list_fonts: texture.textures[4..6].iter().map(Surface::new).collect(),
+            scenario_list_fonts: texture.textures[4..6]
+                .iter()
+                .map(Surface::from_cached_texture)
+                .collect(),
             scenario_list_tab: fs::read(installer.join("Standard/fonts/tahoma11noantip.tab"))
                 .map_err(|e| e.to_string())?,
             // 4a82ed..4a8388 select font3 for all six name/Locked widgets.
-            slot_fonts: texture.textures[6..8].iter().map(Surface::new).collect(),
+            slot_fonts: texture.textures[6..8]
+                .iter()
+                .map(Surface::from_cached_texture)
+                .collect(),
             slot_tab: fs::read(installer.join("Standard/fonts/tahoma10bldnoantip.tab"))
                 .map_err(|e| e.to_string())?,
-            title_fonts: texture.textures[8..10].iter().map(Surface::new).collect(),
+            title_fonts: texture.textures[8..10]
+                .iter()
+                .map(Surface::from_cached_texture)
+                .collect(),
             title_tab: fs::read(installer.join("Standard/fonts/coppgoth23p.tab"))
                 .map_err(|e| e.to_string())?,
             strings: strings
@@ -3885,7 +3897,8 @@ mod campaign_description_tests {
             .unwrap()
         );
         for (actual, original) in panel.slot_fonts.iter().zip(&font.textures[6..8]) {
-            assert_eq!(actual.pixels, Surface::new(original).pixels);
+            // #712: compare with stored archive texels, without another conversion.
+            assert_eq!(actual.pixels, original.texels);
         }
         // All six original campaign name controls explicitly select font3.
         for address in [0x4a82d9, 0x4a82f8, 0x4a8317, 0x4a8336, 0x4a8355, 0x4a8374] {
@@ -3894,7 +3907,8 @@ mod campaign_description_tests {
 
         assert_eq!(panel.scenario_list_fonts.len(), 2);
         for (actual, original) in panel.scenario_list_fonts.iter().zip(&font.textures[4..6]) {
-            let expected = Surface::new(original);
+            // #712: retain the cached record when constructing expected geometry.
+            let expected = Surface::from_cached_texture(original);
             assert_eq!(
                 (actual.width, actual.height, &actual.pixels),
                 (expected.width, expected.height, &expected.pixels)

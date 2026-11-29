@@ -222,7 +222,7 @@ impl Profile {
         for part in mesh.parts.iter().take(4).chain(mesh.parts.get(6)) {
             let tex = TextureSet::parse(payload(mesh.texture_names[part.texture as usize])?)
                 .map_err(|e| e.to_string())?;
-            let mut s = Surface::new(&tex.textures[0]);
+            let mut s = Surface::from_cached_texture(&tex.textures[0]);
             for i in part.vertex_indices() {
                 s.vertices
                     .push([pos[i][0], -pos[i][1], 0.5, 1., 1., 1., uv[i][0], uv[i][1]]);
@@ -235,7 +235,7 @@ impl Profile {
         let mut slider_textures = vec![Surface::solid(); 109];
         for first in [105, 93] {
             for state in 0..4 {
-                slider_textures[first + state] = Surface::new(
+                slider_textures[first + state] = Surface::from_cached_texture(
                     generic
                         .textures
                         .get(first + state)
@@ -244,7 +244,7 @@ impl Profile {
             }
         }
         for (part, texture) in [(7, 287), (8, 273), (9, 274)] {
-            let mut s = Surface::new(&generic.textures[texture]);
+            let mut s = Surface::from_cached_texture(&generic.textures[texture]);
             let [l, t, r, b] = regions[part].bounds;
             s.quad(
                 [[l, t], [l, b], [r, b], [r, t]],
@@ -261,7 +261,7 @@ impl Profile {
         let pos = mesh.positions(0)?;
         let uv = mesh.uvs();
         let tex = TextureSet::parse(payload(mesh.texture_names[0])?).map_err(|e| e.to_string())?;
-        let mut border = Surface::new(&tex.textures[0]);
+        let mut border = Surface::from_cached_texture(&tex.textures[0]);
         for i in mesh.parts[0].vertex_indices() {
             border
                 .vertices
@@ -272,7 +272,7 @@ impl Profile {
             .map_err(|e| e.to_string())?
             .textures[2..4]
             .iter()
-            .map(Surface::new)
+            .map(Surface::from_cached_texture)
             .collect();
         let tab = fs::read(installer.join("Standard/fonts/tahoma12bldnoantip.tab"))
             .map_err(|e| e.to_string())?;
@@ -282,7 +282,7 @@ impl Profile {
             .map_err(|e| e.to_string())?
             .textures[6..8]
             .iter()
-            .map(Surface::new)
+            .map(Surface::from_cached_texture)
             .collect();
         let mut list_bounds = regions[5].bounds;
         // 42e000 insets the text viewport vertically by one on each edge;

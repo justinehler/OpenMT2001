@@ -236,7 +236,7 @@ impl Assets {
                     .ok_or("missing Options border mesh")?;
                 let tex = TextureSet::parse(payload(mesh.texture_names[part.texture as usize])?)
                     .map_err(|e| e.to_string())?;
-                let mut surface = Surface::new(&tex.textures[0]);
+                let mut surface = Surface::from_cached_texture(&tex.textures[0]);
                 for i in part.vertex_indices() {
                     surface
                         .vertices
@@ -311,14 +311,23 @@ impl Assets {
         let panels: [Panel; 5] = panels.try_into().map_err(|_| "settings panel count")?;
         let atlas = TextureSet::parse(payload("gamedata2/font640/textures.gtd")?)
             .map_err(|e| e.to_string())?;
-        let fonts = atlas.textures[8..10].iter().map(Surface::new).collect();
-        let font1 = atlas.textures[2..4].iter().map(Surface::new).collect();
-        let font3 = atlas.textures[6..8].iter().map(Surface::new).collect();
+        let fonts = atlas.textures[8..10]
+            .iter()
+            .map(Surface::from_cached_texture)
+            .collect();
+        let font1 = atlas.textures[2..4]
+            .iter()
+            .map(Surface::from_cached_texture)
+            .collect();
+        let font3 = atlas.textures[6..8]
+            .iter()
+            .map(Surface::from_cached_texture)
+            .collect();
         let generic = TextureSet::parse(payload("gamedata2/GenericTextures640/textures.gtd")?)
             .map_err(|e| e.to_string())?;
         let mut slider_textures = vec![Surface::solid(); 113];
         for (i, slot) in slider_textures.iter_mut().enumerate().skip(93) {
-            *slot = Surface::new(
+            *slot = Surface::from_cached_texture(
                 generic
                     .textures
                     .get(i)
@@ -332,7 +341,7 @@ impl Assets {
                 generic
                     .textures
                     .get(i)
-                    .map(Surface::new)
+                    .map(Surface::from_cached_texture)
                     .ok_or("original Options radio missing")
             })
             .into_iter()
@@ -344,7 +353,7 @@ impl Assets {
                 generic
                     .textures
                     .get(i)
-                    .map(Surface::new)
+                    .map(Surface::from_cached_texture)
                     .ok_or("original Gameplay checkbox missing")
             })
             .into_iter()

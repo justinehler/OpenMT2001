@@ -427,8 +427,9 @@ impl Assets {
         let [a, b, c, d, e] = buttons;
         let generic = TextureSet::parse(payload("gamedata2/GenericTextures640/textures.gtd")?)
             .map_err(|e| e.to_string())?;
-        let textures = [128, 131, 134, 85, 82]
-            .map(|first| std::array::from_fn(|i| Surface::new(&generic.textures[first + i])));
+        let textures = [128, 131, 134, 85, 82].map(|first| {
+            std::array::from_fn(|i| Surface::from_cached_texture(&generic.textures[first + i]))
+        });
         let portraits = (0..10)
             .map(|character| {
                 let texture =
@@ -436,7 +437,7 @@ impl Assets {
                 generic
                     .textures
                     .get(texture as usize)
-                    .map(Surface::new)
+                    .map(Surface::from_cached_texture)
                     .ok_or("Auction high bidder portrait index".into())
             })
             .collect::<Result<Vec<_>, String>>()?;
@@ -479,14 +480,24 @@ impl Assets {
             textures,
             // 4141a0 selects globals68b274/68b278, entries275/276 in
             // the generic image bank initialized at4c0f9f.
-            toggle_indicators: [275, 276].map(|i| Surface::new(&generic.textures[i])),
+            toggle_indicators: [275, 276]
+                .map(|i| Surface::from_cached_texture(&generic.textures[i])),
             portraits,
             fonts: [
-                font.textures[2..4].iter().map(Surface::new).collect(),
-                font.textures[6..8].iter().map(Surface::new).collect(),
+                font.textures[2..4]
+                    .iter()
+                    .map(Surface::from_cached_texture)
+                    .collect(),
+                font.textures[6..8]
+                    .iter()
+                    .map(Surface::from_cached_texture)
+                    .collect(),
             ],
             tabs: [title?, body?],
-            label_font: font.textures[0..2].iter().map(Surface::new).collect(),
+            label_font: font.textures[0..2]
+                .iter()
+                .map(Surface::from_cached_texture)
+                .collect(),
             label_tab: fs::read(installer.join("Standard/fonts/cust640p.tab"))
                 .map_err(|e| e.to_string())?,
             text_colors: (0..18)
