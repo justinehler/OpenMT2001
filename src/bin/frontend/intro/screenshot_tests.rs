@@ -184,10 +184,25 @@ fn tga_pixel(bytes: &[u8], width: usize, height: usize, x: usize, y: usize) -> [
 }
 
 #[test]
-fn letterbox_fills_4_3_windows_and_centres_wider_ones() {
-    assert_eq!(frame_rect([1024, 768]), [0., 0., 1024., 768.]);
-    assert_eq!(frame_rect([1280, 720]), [160., 0., 960., 720.]);
-    assert_eq!(frame_rect([800, 800]), [0., 100., 800., 600.]);
+fn frame_layout_fills_4_3_windows_and_stretches_or_centres_wider_ones() {
+    for window in [[1024, 768], [1920, 1080], [3440, 1440]] {
+        assert_eq!(
+            frame_rect(window, crate::render_settings::FrameLayout::Stretch),
+            [0., 0., window[0] as f32, window[1] as f32]
+        );
+    }
+    assert_eq!(
+        frame_rect([1024, 768], crate::render_settings::FrameLayout::Pillarbox),
+        [0., 0., 1024., 768.]
+    );
+    assert_eq!(
+        frame_rect([1280, 720], crate::render_settings::FrameLayout::Pillarbox),
+        [160., 0., 960., 720.]
+    );
+    assert_eq!(
+        frame_rect([800, 800], crate::render_settings::FrameLayout::Pillarbox),
+        [0., 100., 800., 600.]
+    );
 }
 
 #[test]
@@ -222,15 +237,15 @@ fn capture_is_window_sized_whatever_the_frame_texture_size() {
     assert_eq!(tga_pixel(&bytes, 1024, 768, 768, 576), [255, 255, 255, 0]);
     assert_eq!(tga_pixel(&bytes, 1024, 768, 0, 0), [0, 0, 255, 0]);
 
-    // A 1280x720 window shows the frame pillarboxed; so does the screenshot.
+    // Original stretches the frame edge to edge at 1280x720, including captures.
     let shot = blit.capture(&device, &queue, &frame, 1280, 720).unwrap();
     let path = save(&dir, shot.width, shot.height, &shot.rgba).unwrap();
     assert_eq!(path, dir.join("tycoon0001.tga"));
     let bytes = fs::read(&path).unwrap();
     assert_eq!(bytes.len(), 18 + 1280 * 720 * 4);
     assert_eq!(bytes[12..16], [0x00, 0x05, 0xd0, 0x02]);
-    assert_eq!(tga_pixel(&bytes, 1280, 720, 80, 360), [0, 0, 0, 0]);
-    assert_eq!(tga_pixel(&bytes, 1280, 720, 1200, 360), [0, 0, 0, 0]);
+    assert_eq!(tga_pixel(&bytes, 1280, 720, 80, 180), [0, 0, 255, 0]);
+    assert_eq!(tga_pixel(&bytes, 1280, 720, 1200, 180), [0, 255, 0, 0]);
     assert_eq!(tga_pixel(&bytes, 1280, 720, 400, 180), [0, 0, 255, 0]);
 
     assert!(blit.capture(&device, &queue, &frame, 0, 768).is_err());

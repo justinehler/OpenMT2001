@@ -1,7 +1,7 @@
 //! Physical frame attachments; projection, picking and UI stay in logical units.
 use crate::{
     present::Presenter,
-    render_settings::{PostAa, RenderScale},
+    render_settings::{FrameLayout, PostAa, RenderScale},
 };
 use openmt2001::render::{COLOR_FORMAT, DEPTH_FORMAT, Renderer};
 
@@ -9,6 +9,20 @@ use openmt2001::render::{COLOR_FORMAT, DEPTH_FORMAT, Renderer};
 mod fxaa;
 
 pub const LOGICAL_SIZE: [u32; 2] = [1280, 960];
+
+/// World projection units only. UI layout and attachment sizes stay independent.
+/// The explicit 4:3 branch preserves the original projection inputs bit for bit.
+pub fn world_logical_size(window: [u32; 2], layout: FrameLayout) -> [f32; 2] {
+    let [width, height] = window;
+    if layout == FrameLayout::Pillarbox
+        || width == 0
+        || height == 0
+        || u64::from(width) * 3 == u64::from(height) * 4
+    {
+        return [1280., 960.];
+    }
+    [960. * width as f32 / height as f32, 960.]
+}
 
 /// The display view and binding policy, independent of a native window.
 /// Keeping this boundary small lets offscreen tests use the real frame target.
@@ -126,6 +140,7 @@ impl FrameTarget {
         presenter: &impl FramePresenter,
         renderer: &Renderer,
         scale: RenderScale,
+        layout: FrameLayout,
         window: [u32; 2],
     ) -> Self {
         if scale == RenderScale::Fixed && renderer.sample_count() == 1 {
@@ -136,6 +151,7 @@ impl FrameTarget {
             renderer,
             physical_size(
                 scale,
+                layout,
                 window,
                 renderer.device.limits().max_texture_dimension_2d,
             ),
@@ -184,6 +200,7 @@ impl FrameTarget {
         presenter: &impl FramePresenter,
         renderer: &Renderer,
         scale: RenderScale,
+        layout: FrameLayout,
         window: [u32; 2],
     ) {
         if scale != RenderScale::Native {
@@ -191,6 +208,7 @@ impl FrameTarget {
         }
         let size = physical_size(
             scale,
+            layout,
             window,
             renderer.device.limits().max_texture_dimension_2d,
         );
@@ -214,13 +232,18 @@ impl FrameTarget {
 #[path = "frame_target_tests.rs"]
 mod tests;
 
-/// Attachment dimensions only: CPU layout, projection and picking use LOGICAL_SIZE.
-pub fn physical_size(scale: RenderScale, window: [u32; 2], limit: u32) -> [u32; 2] {
+/// Attachment dimensions only; UI layout stays in LOGICAL_SIZE.
+pub fn physical_size(
+    scale: RenderScale,
+    layout: FrameLayout,
+    window: [u32; 2],
+    limit: u32,
+) -> [u32; 2] {
     let size = match scale {
         RenderScale::Fixed => return LOGICAL_SIZE,
         RenderScale::Factor(factor) => LOGICAL_SIZE.map(|v| v as f32 * factor),
         RenderScale::Native => {
-            let [_, _, width, height] = crate::present::frame_rect(window);
+            let [_, _, width, height] = crate::present::frame_rect(window, layout);
             [width, height]
         }
     };
