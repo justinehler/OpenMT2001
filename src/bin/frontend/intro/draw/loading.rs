@@ -48,6 +48,7 @@ impl Intro {
                     scene.world_size = self.world_size;
                     scene.apply_water_options(graphics_levels.water_effects, graphics_levels.detail)?;
                     scene.apply_halo_options(graphics_levels.halos, graphics_levels.detail)?;
+                    scene.set_signal_distance(graphics_levels.distance)?;
                     let mut detail_visibility = loaded.detail_visibility;
                     if refreshing && let Some(previous) = &self.inspection {
                         scene.retain_environment(&previous.scene)?;
@@ -142,7 +143,7 @@ impl Intro {
                             &scene.draws[i].borrowed())?;
                     }
                     if let Some(trees) = &mut trees {
-                        for i in trees.reframe(&mut scene, inspection_camera)? {
+                        for i in trees.reframe(&mut scene, inspection_camera, graphics_levels.detail)? {
                             let draw = &scene.draws[i];
                             self.renderer.update_dynamic_surface(
                                 &mut prepared, i, &draw.borrowed(),

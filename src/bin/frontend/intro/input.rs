@@ -625,6 +625,7 @@ impl Intro {
             }
             if view.save_visible() {
                 let pointer = view.pointer.map(|p| p.map(|v| v as f32 * 0.5));
+                view.save_dialog.drag(&self.assets.save_dialog, pointer);
                 let cue = if view.save_dialog.generic_prompt().is_some() {
                     self.menu.as_ref().is_some_and(|menu| {
                         let bounds = menu.frontend_prompt_assets().frontend_dialog_buttons(2);
