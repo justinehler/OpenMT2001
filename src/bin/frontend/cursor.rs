@@ -64,19 +64,20 @@ impl Images {
 }
 
 /// Size of the original's virtual UI space. With `HardwareCursor = false` the original
-/// hides the OS pointer (0x438fd0) and 0x4390a0 draws the cursor quad in this space, so
-/// the 2D path stretches the image and its hotspot by the client size over 640x480.
-/// The X and Y factors are independent: the input layer scales the pointer by
-/// 640/client width and 480/client height separately.
+/// hides the OS pointer (0x438fd0) and 0x4390a0 draws the cursor quad in this space.
+/// The host scales the image and hotspot uniformly with the presented 4:3 frame,
+/// using the same rectangle as drawing and pointer input.
 const UI_SPACE: [u32; 2] = [640, 480];
 
-/// Per-axis factor the original's software cursor is stretched by in a window of
-/// `size` physical pixels. Hardware cursors (pending #66) stay at texel size.
+/// Uniform scale of the software cursor in a window of `size` physical pixels.
+/// Hardware cursors (pending #66) stay at texel size.
 fn ui_scale(size: [u32; 2], hardware_cursor: bool) -> [f64; 2] {
     if hardware_cursor || size[0] == 0 || size[1] == 0 {
         return [1.0, 1.0];
     }
-    [0, 1].map(|axis| f64::from(size[axis]) / f64::from(UI_SPACE[axis]))
+    let [_, _, width, _] = crate::present::frame_rect(size);
+    let scale = f64::from(width) / f64::from(UI_SPACE[0]);
+    [scale; 2]
 }
 
 impl Image {
@@ -230,16 +231,31 @@ mod tests {
     }
 
     #[test]
-    fn software_cursor_scales_each_axis_by_the_window_over_640_by_480() {
+    fn software_cursor_scale_is_unchanged_at_four_by_three() {
         assert_eq!(ui_scale([640, 480], false), [1.0, 1.0]);
         assert_eq!(ui_scale([1024, 768], false), [1.6, 1.6]);
         assert_eq!(ui_scale([1280, 960], false), [2.0, 2.0]);
-        // Not 4:3: the original's UI space stretches each axis on its own.
-        assert_eq!(ui_scale([1280, 480], false), [2.0, 1.0]);
         // Hardware cursors stay at texel size until #66 decides their presentation.
         assert_eq!(ui_scale([1024, 768], true), [1.0, 1.0]);
         // A minimised window keeps whatever cursors it has at texel size.
         assert_eq!(ui_scale([0, 0], false), [1.0, 1.0]);
+        assert_eq!(ui_scale([0, 480], false), [1.0, 1.0]);
+        assert_eq!(ui_scale([640, 0], false), [1.0, 1.0]);
+    }
+
+    #[test]
+    fn software_cursor_uses_the_uniform_frame_scale_in_wide_windows() {
+        for (window, expected) in [
+            ([1280, 480], 1.0),
+            ([1920, 1080], 2.25),
+            ([3440, 1440], 3.0),
+            ([3840, 2160], 4.5),
+        ] {
+            assert_eq!(ui_scale(window, false), [expected; 2], "{window:?}");
+        }
+        // A fractional frame width must not introduce per-axis rounding differences.
+        let scale = ui_scale([1920, 1079], false);
+        assert_eq!(scale[0], scale[1]);
     }
 
     #[test]
@@ -252,6 +268,7 @@ mod tests {
             ([640, 480], [36, 36], [5, 0], [30, 30], [5, 1], [12, 16]),
             ([1024, 768], [58, 58], [8, 0], [48, 48], [8, 2], [20, 25]),
             ([1280, 960], [72, 72], [10, 0], [60, 60], [10, 2], [24, 32]),
+            ([1920, 1080], [81, 81], [11, 0], [67, 67], [11, 2], [27, 36]),
         ] {
             let scale = ui_scale(window, false);
             let scaled = block.scaled(scale);

@@ -16,6 +16,21 @@ use winit::{
 type Error = Box<dyn std::error::Error>;
 const FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 60);
 
+/// Menu coordinates in the presented 640x480 frame. Positions in the black
+/// bars or outside the window map outside 0..640 x 0..480, as they always have
+/// at 4:3, so held drags keep their existing behaviour.
+fn menu_pointer(position: [f64; 2], size: [u32; 2]) -> Option<[f32; 2]> {
+    let [x, y, width, _] = crate::present::frame_rect(size);
+    let scale = width / 640.;
+    if scale <= 0. {
+        return None;
+    }
+    Some([
+        (position[0] as f32 - x) / scale,
+        (position[1] as f32 - y) / scale,
+    ])
+}
+
 /// Physical history belongs to App, ahead of every inspection/modal/pending
 /// return. The result is event-local, never queued across redraw/key events.
 #[derive(Default)]
@@ -686,12 +701,9 @@ impl App {
                     && (menu.pending.is_none() || menu.desktop_quit_active())
                 {
                     let size = p.window.inner_size();
-                    let scale = (size.width as f32 / 640.).min(size.height as f32 / 480.);
-                    if scale > 0. {
-                        let point = [
-                            (position.x as f32 - (size.width as f32 - scale * 640.) / 2.) / scale,
-                            (position.y as f32 - (size.height as f32 - scale * 480.) / 2.) / scale,
-                        ];
+                    if let Some(point) =
+                        menu_pointer([position.x, position.y], [size.width, size.height])
+                    {
                         menu.pointer(point);
                         light_click = menu.light_click_on_held_entry();
                     }
@@ -1227,6 +1239,53 @@ pub(crate) fn apply_desktop_sample(
         _ => {}
     }
     false
+}
+
+#[cfg(test)]
+mod pointer_tests {
+    use super::menu_pointer;
+
+    #[test]
+    fn menu_pointer_is_unchanged_at_four_by_three() {
+        for size in [[640, 480], [960, 720], [1024, 768], [1280, 960]] {
+            let scale = (size[0] as f32 / 640.).min(size[1] as f32 / 480.);
+            for position in [
+                [0., 0.],
+                [123.25, 234.75],
+                size.map(|v| f64::from(v) * 0.5),
+                size.map(f64::from),
+                [-15.5, f64::from(size[1]) + 40.],
+            ] {
+                let previous = [
+                    (position[0] as f32 - (size[0] as f32 - scale * 640.) / 2.) / scale,
+                    (position[1] as f32 - (size[1] as f32 - scale * 480.) / 2.) / scale,
+                ];
+                assert_eq!(menu_pointer(position, size), Some(previous), "{size:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn menu_pointer_maps_frame_centre_and_black_bars_outside_the_ui() {
+        assert_eq!(menu_pointer([960., 540.], [1920, 1080]), Some([320., 240.]));
+        assert_eq!(menu_pointer([240., 0.], [1920, 1080]), Some([0., 0.]));
+        assert_eq!(
+            menu_pointer([1680., 1080.], [1920, 1080]),
+            Some([640., 480.])
+        );
+        // Black bars land outside the UI rather than on its edge entries.
+        assert_eq!(
+            menu_pointer([0., 540.], [1920, 1080]),
+            Some([-240. / 2.25, 240.])
+        );
+        assert_eq!(
+            menu_pointer([400., 0.], [800, 800]),
+            Some([320., -100. / 1.25])
+        );
+        for size in [[0, 0], [0, 480], [640, 0]] {
+            assert_eq!(menu_pointer([0., 0.], size), None);
+        }
+    }
 }
 
 #[cfg(test)]
