@@ -1,11 +1,11 @@
-//! Direct-IP lobby route. Connect/probe work lives in network::lobby::worker;
+//! LAN and direct-IP lobby route. Connect/probe work lives in network::lobby::worker;
 //! no blocking socket calls, DNS or worker joins occur in this UI adapter.
 use super::skirmish_route::{decode, encode, objective};
 use crate::{skirmish_roster as roster, skirmish_setup as setup};
 use openmt2001::{
     level_catalog::{Catalog, Labels},
     network::{
-        RowKind,
+        RowKind, discovery,
         lobby::{
             Action, Settings, Snapshot,
             worker::{Handle, MapStatus, Open, Selection, Update, View},
@@ -41,6 +41,9 @@ enum Page {
 struct Browser {
     address: String,
     results: Vec<Selection>,
+    direct: Vec<std::net::SocketAddr>,
+    discovery: Option<discovery::Browser>,
+    discovery_started: bool,
     selected: Option<usize>,
     scroll: browser_panel::Scroll,
     editing: bool,
@@ -53,6 +56,9 @@ impl Default for Browser {
         Self {
             address: String::new(),
             results: Vec::new(),
+            direct: Vec::new(),
+            discovery: None,
+            discovery_started: false,
             selected: None,
             scroll: Default::default(),
             editing: false,
@@ -65,9 +71,41 @@ impl Default for Browser {
 impl Browser {
     fn invalidate(&mut self) {
         self.results.clear();
+        self.direct.clear();
+        self.stop_discovery();
         self.selected = None;
         self.scroll = Default::default();
         self.map_missing = false;
+    }
+    fn stop_discovery(&mut self) {
+        self.discovery = None;
+        self.discovery_started = false;
+    }
+    fn discovered(&mut self, selections: Vec<Selection>) {
+        let selected = self
+            .selected
+            .and_then(|i| self.results.get(i))
+            .map(|r| r.address);
+        self.results.retain(|r| {
+            self.direct.contains(&r.address) || selections.iter().any(|s| s.address == r.address)
+        });
+        for selection in selections {
+            if let Some(row) = self
+                .results
+                .iter_mut()
+                .find(|r| r.address == selection.address)
+            {
+                *row = selection;
+            } else if self.results.len() < discovery::MAX_SESSIONS {
+                self.results.push(selection);
+            }
+        }
+        self.selected =
+            selected.and_then(|address| self.results.iter().position(|r| r.address == address));
+        if self.selected.is_none() {
+            self.map_missing = false;
+            self.scroll.description_first = 0;
+        }
     }
     fn selection(&self) -> Option<&Selection> {
         self.selected.and_then(|i| self.results.get(i)).filter(|r| {
@@ -273,7 +311,15 @@ impl Route {
         Ok(())
     }
     fn probed(&mut self, selection: Selection) {
+        self.worker = None;
         self.browser.map_missing = self.map_missing(&selection);
+        if !self.browser.direct.contains(&selection.address) {
+            // Explicitly probed sessions persist when LAN discovery expires.
+            if self.browser.direct.len() >= discovery::MAX_SESSIONS {
+                return;
+            }
+            self.browser.direct.push(selection.address);
+        }
         if let Some(row) = self
             .browser
             .results
@@ -282,11 +328,22 @@ impl Route {
         {
             self.browser.results[row] = selection;
         } else {
+            if self.browser.results.len() >= discovery::MAX_SESSIONS {
+                if let Some(row) = self
+                    .browser
+                    .results
+                    .iter()
+                    .rposition(|r| !self.browser.direct.contains(&r.address))
+                {
+                    self.browser.results.remove(row);
+                } else {
+                    return;
+                }
+            }
             self.browser.results.push(selection);
         }
         self.browser.selected = None;
         self.browser.scroll.description_first = 0;
-        self.worker = None;
     }
     fn map_missing(&self, selection: &Selection) -> bool {
         let settings = &selection.snapshot.settings;
@@ -368,6 +425,32 @@ impl Route {
         }
     }
     pub fn poll(&mut self) {
+        if self.visible && self.page == Page::Browser {
+            if !self.browser.discovery_started {
+                self.browser.discovery_started = true;
+                match discovery::Browser::open() {
+                    Ok(discovery) => self.browser.discovery = Some(discovery),
+                    Err(error) => fail(error),
+                }
+            }
+            if let Some(selections) = self
+                .browser
+                .discovery
+                .as_ref()
+                .and_then(discovery::Browser::poll)
+            {
+                self.browser.discovered(selections);
+                if let Some(selection) = self
+                    .browser
+                    .selected
+                    .and_then(|i| self.browser.results.get(i))
+                {
+                    self.browser.map_missing = self.map_missing(selection);
+                }
+            }
+        } else {
+            self.browser.stop_discovery();
+        }
         while let Some(update) = self.worker.as_ref().and_then(Handle::poll) {
             match update {
                 Update::Prepare(ticket) => {
@@ -396,6 +479,9 @@ impl Route {
                 }
             }
         }
+        if self.page != Page::Browser || !self.visible {
+            self.browser.stop_discovery();
+        }
     }
     fn browser_controls(&self) -> Vec<(usize, [f32; 4], Vec<u8>, bool)> {
         let busy = self.worker.is_some();
@@ -414,6 +500,13 @@ impl Route {
             )
         })
         .collect()
+    }
+    fn browser_rows(&self) -> Result<Vec<Vec<u8>>, String> {
+        self.browser
+            .results
+            .iter()
+            .map(|r| encode(&self.map, &session_row(&r.snapshot.settings.name)))
+            .collect()
     }
     fn browser_info(&self) -> Result<[Vec<u8>; 5], String> {
         let Some(result) = self
@@ -704,6 +797,9 @@ impl Route {
                 .action(Action::Difficulty(row))?,
             _ => (),
         }
+        if self.page != Page::Browser || !self.visible {
+            self.browser.stop_discovery();
+        }
         self.press = None;
         Ok(())
     }
@@ -915,12 +1011,7 @@ impl Route {
                     address: &encode(&self.map, self.browser.address.as_bytes())?,
                     editing: self.browser.editing,
                     probing: self.worker.is_some(),
-                    rows: &self
-                        .browser
-                        .results
-                        .iter()
-                        .map(|r| encode(&self.map, &session_row(&r.snapshot.settings.name)))
-                        .collect::<Result<Vec<_>, _>>()?,
+                    rows: &self.browser_rows()?,
                     selected: self.browser.selected,
                     scroll: &self.browser.scroll,
                     scroll_press: match self.press {
@@ -1449,6 +1540,90 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "lobby update missing");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+    }
+    #[test]
+    fn browser_lists_discovered_row_without_a_typed_address() {
+        use std::{
+            net::Ipv4Addr,
+            time::{Duration, Instant},
+        };
+        let responder = discovery::Responder::bind((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+        let target = responder.local_addr().unwrap();
+        let host = Handle::open_isolated_with_discovery(
+            Open::Host {
+                address: (Ipv4Addr::LOCALHOST, 0).into(),
+                snapshot: probe_selection(b"default", 0).snapshot,
+                token_names: std::array::from_fn(|i| vec![b'A' + i as u8]),
+            },
+            responder,
+        )
+        .unwrap();
+        let mut route = test_route();
+        route.browser.discovery = Some(
+            discovery::Browser::with_targets(vec![target], Duration::from_millis(50)).unwrap(),
+        );
+        route.browser.discovery_started = true;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while route.browser.results.is_empty() {
+            assert!(Instant::now() < deadline, "discovered session row missing");
+            route.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(route.browser.address.is_empty());
+        assert!(route.worker.is_none());
+        assert_eq!(
+            route.browser_rows().unwrap(),
+            vec![encode(&route.map, b"Test session (v1.40)").unwrap()]
+        );
+        route
+            .activate_inner(Some(Target::BrowserRow(0)), None)
+            .unwrap();
+        assert!(route.browser.selection().is_some());
+        drop(host);
+        while !route.browser.results.is_empty() {
+            assert!(Instant::now() < deadline, "closed session row remained");
+            route.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(route.browser.selection().is_none());
+        route.back();
+        assert!(route.browser.discovery.is_none());
+    }
+    #[test]
+    fn discovery_expiry_preserves_direct_sessions_order_and_selection() {
+        let mut route = test_route();
+        let first = probe_selection(b"default", 2310);
+        let direct = probe_selection(b"default", 2311);
+        let third = probe_selection(b"default", 2312);
+        route.browser.discovered(vec![first.clone()]);
+        route.probed(direct.clone());
+        route.browser.discovered(vec![first.clone(), third.clone()]);
+        assert_eq!(
+            route.browser.results,
+            vec![first.clone(), direct.clone(), third.clone()]
+        );
+        route
+            .activate_inner(Some(Target::BrowserRow(1)), None)
+            .unwrap();
+        route.browser.discovered(vec![third.clone()]);
+        assert_eq!(route.browser.results, vec![direct.clone(), third]);
+        assert_eq!(route.browser.selected, Some(0));
+        assert_eq!(route.browser.selection(), Some(&direct));
+        route.browser.discovered(vec![]);
+        assert_eq!(route.browser.results, vec![direct]);
+
+        route.browser.invalidate();
+        route.browser.discovered(
+            (0..20)
+                .map(|i| probe_selection(b"default", 3000 + i))
+                .collect(),
+        );
+        assert_eq!(route.browser.results.len(), discovery::MAX_SESSIONS);
+        let direct = probe_selection(b"default", 4000);
+        route.probed(direct.clone());
+        assert_eq!(route.browser.results.len(), discovery::MAX_SESSIONS);
+        route.browser.discovered(vec![]);
+        assert_eq!(route.browser.results, vec![direct]);
     }
     #[test]
     fn ready_host_keeps_character_arrows_and_cannot_stay_unticked() {
