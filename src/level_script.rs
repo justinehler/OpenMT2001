@@ -999,6 +999,7 @@ mod registration_tests {
     #[test]
     #[ignore = "requires original business and commodity settings"]
     fn complete_registration_preserves_business_settings() {
+        let _warnings = crate::lua4::deny_warnings();
         let read = |key| std::fs::read(crate::fixtures::path(key)).unwrap();
         let executable = read("OPENMT2001_EXE");
         let image = crate::pe::PeImage::parse(&executable).unwrap();
