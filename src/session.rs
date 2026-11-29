@@ -1663,7 +1663,7 @@ impl<'data> Session<'data> {
         process: Option<crate::process_runtime::Handle>,
         mut dispatch: Option<crate::process_dispatch::Seed>,
         connected: Option<&crate::skirmish::launch::Staged>,
-        loaded_timing: Option<[u32; 6]>,
+        load_save: Option<&crate::save::SaveFile<'_>>,
     ) -> Result<Self, String> {
         if !load_mode
             && dispatch
@@ -1788,8 +1788,12 @@ impl<'data> Session<'data> {
         if let Some(style) = style {
             style.apply_categories(&mut world.categories);
         }
-        if let Some(saved) = loaded_timing {
-            world.clock.restore_load_timing(saved);
+        if let Some(save) = load_save {
+            // 4bcb90's preliminary mask-400 scan precedes script preparation.
+            // The world reset has removed the current player at this point.
+            for section in save.sections.iter().filter(|section| section.tag == 0x400) {
+                world.clock.restore_load_timing_record(section.payload)?;
+            }
         }
         let mut scripts = level_startup::Scripts::new(input.image)?;
         let read = |relative: &str| {
