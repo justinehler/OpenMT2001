@@ -727,3 +727,27 @@ fn original_save_pauses_and_resumes_with_p_and_f1() {
     let custody = run.finish().unwrap();
     owner.borrow_mut().return_custody(custody).unwrap();
 }
+
+#[test]
+#[ignore = "requires developed 2010 save and supplied v1.4 assets"]
+fn developed_2010_menu_load() {
+    let scratch = Scratch::new();
+    let (inputs, owner) = inputs(scratch.0.join("profiles"));
+    let save = scratch.0.join("developed.sav");
+    fs::copy(openmt2001::fixtures::path("DEVELOPED_2010_SAVE"), &save).unwrap();
+    let mut route = focus::Route::default();
+    for _ in 0..2 {
+        let mut running = Running::start_with_route(
+            Arc::clone(&inputs),
+            owner.clone(),
+            WorkerStart::Saved(save.clone(), None),
+            route,
+        );
+        let loaded = running.loaded.as_ref().unwrap();
+        assert!(!loaded.scene.inspection_buildings.is_empty());
+        assert_eq!(loaded.music_era, Some(8));
+        let custody = running.finish().unwrap();
+        owner.borrow_mut().return_custody(custody).unwrap();
+        route = std::mem::take(&mut running.route);
+    }
+}

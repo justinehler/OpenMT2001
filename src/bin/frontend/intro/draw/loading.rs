@@ -669,9 +669,7 @@ impl Intro {
                                 if view._fresh_session.is_some()
                                     && let Some(era) = pending_music_era
                                 {
-                                    view.era_audio_player.apply(
-                                        crate::era_audio::Operation::Select { era, repeat: true },
-                                    )?;
+                                    view.era_audio_player.start_city_music(era)?;
                                 }
                             }
                             let focus_sender = (!refreshing && self.focus.enabled())
