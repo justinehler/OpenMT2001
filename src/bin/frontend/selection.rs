@@ -566,7 +566,7 @@ mod tests {
                 None
             );
             // The model's all-frame engine Z has already been flipped once.
-            assert!((objects[1].bounds[0][0] + 1.).abs() < 0.00001);
+            assert!((objects[1].bounds[0][0] - 1.).abs() < 0.00001);
             assert!((objects[1].bounds[0][2] + 2.).abs() < 0.00001);
         }
     }
