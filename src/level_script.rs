@@ -289,14 +289,14 @@ impl Bindings {
         self.selected_objective.bind(level);
     }
 
-    /// Reserves callback IDs1..14,100..164,200..290,300..406,500..502,600..609,700..752,800..810. Host buffers
+    /// Reserves callback IDs1..14,100..164,200..290,300..406,500..502,600..609,700..756,800..810. Host buffers
     /// registered with Runtime::script_buffer satisfy nested C_RunScript calls.
     pub fn register(vm: &mut Runtime, image: &crate::pe::PeImage<'_>) -> Result<Self, String> {
         register_calendar(vm)?;
         vm.register_iterate()?;
         interface_controls::register(vm)?;
         let map = crate::map_script::Bindings::register(vm, 1, 2)?;
-        vm.register_coerced("C_BuildRandomCity", 751, "")?;
+        vm.register_coerced("C_BuildRandomCity", 756, "")?;
         business::register(vm)?;
         let commodities = crate::commodity_script::Bindings::register(vm, image, 100)?;
         let properties = crate::initial_conditions::Bindings::register(vm, 300)?;
@@ -632,7 +632,7 @@ impl Bindings {
                 },
             );
         }
-        if self.map.contains(id) || id == 751 {
+        if self.map.contains(id) || id == 756 {
             // Reborrow current resident storage for every map command. A map
             // mutation after People.Create therefore invalidates real residents.
             let mut utility_owners = [0; 4];
@@ -678,7 +678,7 @@ impl Bindings {
                 notifications: context.notifications,
                 construction_components: *state.construction_components,
             };
-            let result = if id == 751 {
+            let result = if id == 756 {
                 let owner = context
                     .procedural
                     .ok_or("C_BuildRandomCity requires its live generator RNG and selection")?;
