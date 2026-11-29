@@ -401,6 +401,9 @@ impl Assets {
         }
         None
     }
+    pub fn chat_text_width(&self, text: &[u8]) -> Result<i32, String> {
+        crate::ui::text_width(&self.tab, &crate::chat_panel::glyphs(text), 1.)
+    }
     pub fn prepare_chat(
         &self,
         renderer: &openmt2001::render::Renderer,
@@ -443,11 +446,7 @@ impl Assets {
         let mut fonts = self.fonts.clone();
         let mut shapes = Surface::solid();
         let mut surfaces = Vec::new();
-        let glyphs = |text: &[u8]| {
-            text.iter()
-                .map(|b| b.saturating_sub(32))
-                .collect::<Vec<_>>()
-        };
+        use crate::chat_panel::glyphs;
         let mut bottom = 478.;
         for line in chat.lines.iter().rev() {
             let color = line.color(&self.colors);

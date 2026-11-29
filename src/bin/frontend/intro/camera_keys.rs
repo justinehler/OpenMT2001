@@ -51,7 +51,8 @@ impl Input {
             && gates.active
             && !gates.modal
             && !gates.tutorial
-            && !gates.text_entry
+            // 4ba643 has no text-focus gate; Home keeps its current gate.
+            && (action == Action::CityView || !gates.text_entry)
             && (action != Action::CityView || gates.city_view && !self.left_alt))
             .then_some(action)
     }
@@ -104,10 +105,6 @@ mod tests {
                 tutorial: true,
                 ..open()
             },
-            Gates {
-                text_entry: true,
-                ..open()
-            },
         ] {
             for code in [KeyCode::Tab, KeyCode::Home] {
                 let mut input = Input::default();
@@ -118,6 +115,31 @@ mod tests {
                 assert!(input.sample(key(code, true, false), open()).is_some());
             }
         }
+    }
+    #[test]
+    fn tab_toggles_city_view_during_chat_without_editing_its_state() {
+        let mut chat = crate::chat_panel::Panel::default();
+        chat.text("abc", |_| Ok(0));
+        chat.open = true;
+        let gates = Gates {
+            text_entry: chat.open,
+            ..open()
+        };
+        let mut input = Input::default();
+        assert_eq!(
+            input.sample(key(KeyCode::Tab, true, false), gates),
+            Some(Action::CityView)
+        );
+        assert_eq!(input.sample(key(KeyCode::Tab, true, true), gates), None);
+        assert!(chat.open);
+        assert_eq!(chat.input, b"abc");
+        assert_eq!(input.sample(key(KeyCode::Home, true, false), gates), None);
+        assert_eq!(input.sample(key(KeyCode::Home, true, false), open()), None);
+        input.sample(key(KeyCode::Home, false, false), gates);
+        assert_eq!(
+            input.sample(key(KeyCode::Home, true, false), open()),
+            Some(Action::ParentBlock)
+        );
     }
     #[test]
     fn alt_tab_and_disabled_city_view_do_not_toggle() {

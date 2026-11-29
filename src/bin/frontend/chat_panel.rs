@@ -1,6 +1,36 @@
 //! In-game Chat panel opened from Player Comparison (0x41a920/0x427210): recipient
 //! toggles, All, Close and the input line.
 use openmt2001::network::chat::{Recipients, View};
+
+/// The common byte editor (443aa0) admits each character separately, including
+/// multi-character input events. Widths use the drawing font's reference units.
+pub fn append_text(
+    input: &mut Vec<u8>,
+    text: &str,
+    max_bytes: usize,
+    max_width: i32,
+    mut measure: impl FnMut(&[u8]) -> Result<i32, String>,
+) {
+    for byte in text
+        .chars()
+        .filter_map(|c| u8::try_from(c as u32).ok())
+        .filter(|&b| b >= 32 && b != 127)
+    {
+        if input.len() >= max_bytes {
+            break;
+        }
+        input.push(byte);
+        if !measure(input).is_ok_and(|width| width <= max_width) {
+            input.pop();
+        }
+    }
+}
+
+/// Glyph encoding used by the in-city chat's drawing and measurement paths.
+pub fn glyphs(text: &[u8]) -> Vec<u8> {
+    text.iter().map(|b| b.saturating_sub(32)).collect()
+}
+
 #[derive(Default)]
 pub struct Panel {
     pub open: bool,
@@ -39,22 +69,19 @@ impl Panel {
             self.recipients.0[row] = !self.recipients.0[row];
         }
     }
-    pub fn text(&mut self, text: &str) {
-        self.input.extend(
-            text.chars()
-                .filter_map(|c| u8::try_from(c as u32).ok())
-                .filter(|&b| b >= 32 && b != 127)
-                .take(128usize.saturating_sub(self.input.len())),
-        );
+    pub fn text(&mut self, text: &str, measure: impl FnMut(&[u8]) -> Result<i32, String>) {
+        append_text(&mut self.input, text, 128, 230, measure);
     }
-    /// Enter: the typed text and recipients to submit, clearing the input. Nothing is
-    /// taken when the text is empty or no player other than the local one is selected.
+    /// Enter always clears the input and keeps the panel focused (41aae0).
+    /// Only text addressed to another player is submitted, so no-recipient
+    /// commits produce neither a network message nor a local echo.
     pub fn take_submission(&mut self, chat: &View) -> Option<(Vec<u8>, Recipients)> {
+        let text = std::mem::take(&mut self.input);
         let local = chat.snapshot.local_row(chat.local_peer)?;
-        if self.input.is_empty() || self.recipients.mask(local) == 0 {
+        if text.is_empty() || self.recipients.mask(local) == 0 {
             return None;
         }
-        Some((std::mem::take(&mut self.input), self.recipients))
+        Some((text, self.recipients))
     }
     pub fn close(&mut self) {
         self.open = false;
@@ -172,6 +199,44 @@ impl Art {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn city_chat_refuses_overwidth_characters_and_admits_equality() {
+        let mut tab = crate::ui::synthetic_text_font(11, 12);
+        let at = 4 + usize::from(b'i' - 32) * 44 + 32;
+        tab[at..at + 4].copy_from_slice(&2i32.to_le_bytes());
+        let measure = |text: &[u8]| crate::ui::text_width(&tab, &glyphs(text), 1.);
+        let mut panel = Panel::default();
+        panel.text(&"w".repeat(22), measure);
+        panel.text(&"i".repeat(9), measure);
+        assert_eq!(measure(&panel.input).unwrap(), 229);
+        // A multi-character event applies admission to each character: the
+        // refused wide character does not prevent a later narrow one fitting.
+        panel.text("wiw", measure);
+        assert_eq!(
+            panel.input,
+            format!("{}{}", "w".repeat(22), "i".repeat(10)).as_bytes()
+        );
+        assert_eq!(measure(&panel.input).unwrap(), 230);
+        let mut typed = Panel::default();
+        for character in format!("{}{}wiw", "w".repeat(22), "i".repeat(9)).chars() {
+            typed.text(&character.to_string(), measure);
+        }
+        assert_eq!(typed.input, panel.input);
+    }
+
+    #[test]
+    fn city_chat_keeps_byte_cap_and_rejects_unmeasurable_input() {
+        let tab = crate::ui::synthetic_text_font(2, 12);
+        let mut panel = Panel::default();
+        panel.text(&"i".repeat(200), |text| {
+            crate::ui::text_width(&tab, &glyphs(text), 1.)
+        });
+        assert_eq!(panel.input, vec![b'i'; 128]);
+        panel.input.clear();
+        panel.text("hello", |_| Err("missing metric".into()));
+        assert!(panel.input.is_empty());
+    }
     #[test]
     fn chat_panel_selects_opponents_all_six_and_cancels_unsent_text() {
         use openmt2001::network::lobby::{Request, Settings, Snapshot};
@@ -224,7 +289,7 @@ mod tests {
         panel.mouse(Some([220, 40]), true, &layout, &chat);
         panel.mouse(Some([220, 40]), false, &layout, &chat);
         assert_eq!(panel.recipients.0, [true; 6]);
-        panel.text(&"x".repeat(200));
+        panel.text(&"x".repeat(200), |text| Ok(text.len() as i32));
         assert_eq!(panel.input.len(), 128);
         panel.mouse(Some([280, 40]), true, &layout, &chat);
         panel.mouse(Some([280, 40]), false, &layout, &chat);
@@ -234,7 +299,7 @@ mod tests {
         assert_eq!(panel.recipients.0, [true; 6]);
     }
     #[test]
-    fn enter_takes_text_only_for_a_recipient_other_than_self() {
+    fn enter_clears_and_keeps_focus_but_only_submits_for_another_player() {
         use openmt2001::network::lobby::{Request, Settings, Snapshot};
         let mut snapshot = Snapshot::host(
             Settings {
@@ -265,11 +330,17 @@ mod tests {
         let mut panel = Panel::default();
         panel.select_player(0, &chat);
         panel.recipients.clear();
-        panel.recipients.0[0] = true;
-        panel.text("hello");
+        panel.text("nobody", |_| Ok(0));
         assert_eq!(panel.take_submission(&chat), None);
-        assert_eq!(panel.input, b"hello");
+        assert!(panel.input.is_empty());
+        assert!(panel.open, "the open chat remains the text-entry target");
+        panel.recipients.0[0] = true;
+        panel.text("self only", |_| Ok(0));
+        assert_eq!(panel.take_submission(&chat), None);
+        assert!(panel.input.is_empty());
+        assert!(panel.open);
         panel.recipients.0[1] = true;
+        panel.text("hello", |_| Ok(0));
         let (text, recipients) = panel.take_submission(&chat).unwrap();
         assert_eq!((text.as_slice(), recipients.mask(0)), (&b"hello"[..], 0b10));
         assert!(panel.input.is_empty());

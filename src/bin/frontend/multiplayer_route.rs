@@ -106,6 +106,13 @@ fn original_text(executable: &[u8], address: u32) -> Result<Vec<u8>, String> {
 fn inside(b: [f32; 4], p: [f32; 2]) -> bool {
     p[0] >= b[0] && p[0] <= b[2] && p[1] >= b[1] && p[1] <= b[3]
 }
+fn type_chat_text(
+    input: &mut Vec<u8>,
+    text: &str,
+    measure: impl FnMut(&[u8]) -> Result<i32, String>,
+) {
+    crate::chat_panel::append_text(input, text, 50, 250, measure);
+}
 impl Route {
     pub(crate) fn apply_board(
         &mut self,
@@ -576,12 +583,10 @@ impl Route {
             return;
         }
         if self.page == Page::Lobby {
-            self.chat_input.extend(
-                text.chars()
-                    .filter_map(|c| u8::try_from(c as u32).ok())
-                    .filter(|&b| b >= 32 && b != 127)
-                    .take(50usize.saturating_sub(self.chat_input.len())),
-            );
+            type_chat_text(&mut self.chat_input, text, |candidate| {
+                self.roster_panel
+                    .chat_text_width(&encode(&self.map, candidate)?)
+            });
         } else if self.page == Page::Setup {
             if let Some(s) = &mut self.setup {
                 s.text(text);
@@ -801,9 +806,43 @@ mod tests {
         assert!(!b.selected);
     }
     #[test]
-    #[ignore = "original PE fixture for the inert setup panel's options"]
+    fn lobby_chat_limits_each_character_by_width_and_bytes() {
+        let tab = crate::ui::synthetic_text_font(11, 12);
+        let map = (0..95).collect::<Vec<_>>();
+        let measure = |text: &[u8]| crate::ui::text_width(&tab, &encode(&map, text)?, 1.);
+        let mut input = vec![];
+        type_chat_text(&mut input, &"w".repeat(45), measure);
+        assert_eq!(input, vec![b'w'; 25]);
+        assert_eq!(measure(&input).unwrap(), 250, "equality is admitted");
+        let mut typed = vec![];
+        for _ in 0..45 {
+            type_chat_text(&mut typed, "w", measure);
+        }
+        assert_eq!(input, typed, "multi-character events obey the same limits");
+
+        let narrow = crate::ui::synthetic_text_font(2, 12);
+        input.clear();
+        type_chat_text(&mut input, &"i".repeat(80), |text| {
+            crate::ui::text_width(&narrow, &encode(&map, text)?, 1.)
+        });
+        assert_eq!(input, vec![b'i'; 50], "the byte cap still applies");
+    }
+
+    #[test]
     fn lobby_chat_input_holds_typed_text_and_enter_sends_one_echo() {
-        let exe = std::fs::read(openmt2001::fixtures::path("EXE")).unwrap();
+        // Only the setup options need a PE here; seven empty synthetic rows
+        // keep this chat/worker integration test independent of original files.
+        let mut exe = vec![0u8; 0x200 + 7 * 24];
+        exe[..2].copy_from_slice(b"MZ");
+        exe[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+        exe[0x40..0x44].copy_from_slice(b"PE\0\0");
+        exe[0x44..0x46].copy_from_slice(&0x14cu16.to_le_bytes());
+        exe[0x46..0x48].copy_from_slice(&1u16.to_le_bytes());
+        exe[0x54..0x56].copy_from_slice(&32u16.to_le_bytes());
+        exe[0x58..0x5a].copy_from_slice(&0x10bu16.to_le_bytes());
+        exe[0x74..0x78].copy_from_slice(&openmt2001::skirmish::OPTION_BASE.to_le_bytes());
+        exe[0x88..0x8c].copy_from_slice(&(7u32 * 24).to_le_bytes());
+        exe[0x8c..0x90].copy_from_slice(&0x200u32.to_le_bytes());
         let image = openmt2001::pe::PeImage::parse(&exe).unwrap();
         let options = openmt2001::skirmish::Options::from_pe(&image).unwrap();
         let mut route = Route {
