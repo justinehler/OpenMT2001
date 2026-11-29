@@ -57,6 +57,7 @@ pub enum Action {
 pub struct Controller {
     pub sources: [Source; 52],
     random_state: u32,
+    source_tick: Option<u32>,
     previous_tick: u32,
     day_timer: u32,
     night_timer: u32,
@@ -67,6 +68,7 @@ impl Controller {
         Self {
             sources: [Source::default(); 52],
             random_state,
+            source_tick: None,
             previous_tick,
             day_timer: 0,
             night_timer: 0,
@@ -93,16 +95,22 @@ impl Controller {
         interface_mode: u32,
         mut playing: [bool; 52],
     ) -> Vec<Action> {
-        // 44faf0 stores each pavement instance's x/z from category+e0/+e4.
-        // 450080 retains inactive rows and fixes active source Y to 40.
-        for (source, center) in self.sources.iter_mut().zip(snapshot.centers) {
-            if let Some([x, z]) = center {
-                let position = [x, 40., z];
-                *source = Source {
-                    position,
-                    distance: distance(position, snapshot.camera) as f32,
-                };
+        // 450080 refreshes these rows during simulation, independently of
+        // the frame presenter (4ae7a0/4aec00). Repeated draws retain admission
+        // distances; fallback levels still use the current listener camera.
+        if self.source_tick != Some(snapshot.tick) {
+            // 44faf0 stores pavement x/z at category+e0/+e4. Inactive rows
+            // retain their prior source; active source Y is fixed at 40.
+            for (source, center) in self.sources.iter_mut().zip(snapshot.centers) {
+                if let Some([x, z]) = center {
+                    let position = [x, 40., z];
+                    *source = Source {
+                        position,
+                        distance: distance(position, snapshot.camera) as f32,
+                    };
+                }
             }
+            self.source_tick = Some(snapshot.tick);
         }
         let delta = snapshot.tick.wrapping_sub(self.previous_tick);
         let mut actions = Vec::new();
@@ -305,6 +313,25 @@ mod tests {
                 .iter()
                 .any(|(_, kind)| matches!(kind, ParkOne | ParkTwo))
         );
+    }
+
+    #[test]
+    fn owl_eligibility_retains_the_simulation_distance_at_the_same_tick() {
+        for (cached, moved, expected) in [(151., 149., false), (149., 151., true)] {
+            let mut input = snapshot(23, 0, 205, cached);
+            let mut controller = Controller::new(205, 100);
+            controller.advance(input, 3, [false; 52]);
+            controller.night_timer = 1500;
+            input.camera[0] = cached - moved;
+            let actions = plays(controller.advance(input, 0, [false; 52]));
+            assert_eq!(actions.contains(&(14, Kind::Owl)), expected);
+            assert_eq!(controller.sources[14].distance, cached);
+            input.tick += 1;
+            controller.night_timer = 1500;
+            let actions = plays(controller.advance(input, 0, [false; 52]));
+            assert_eq!(controller.sources[14].distance, moved);
+            assert_eq!(actions.contains(&(14, Kind::Owl)), !expected);
+        }
     }
 
     #[test]

@@ -129,12 +129,13 @@ fn original_matches_hand_built_single_sample_target() {
         assert_eq!(frame.physical_size(), [1280, 960]);
         assert_eq!(renderer.sample_count(), 1);
         assert!(frame.multisampled_color.is_none());
+        assert!(frame._ui_depth.is_none());
         assert_eq!(frame.color.sample_count(), 1);
         assert_eq!(frame.depth_view.texture().sample_count(), 1);
         frame.finish_world(&renderer);
         assert!(frame.fxaa.is_none());
         // Original's resolve is a no-op, including before any drawing.
-        frame.resolve(&renderer);
+        frame.resolve_world(&renderer);
         // Independent copy of the old Intro descriptors: deliberately do not
         // use FrameTarget's builder or LOGICAL_SIZE for the reference target.
         let make_texture = |format, usage, view_formats: &[wgpu::TextureFormat]| {
@@ -171,13 +172,13 @@ fn original_matches_hand_built_single_sample_target() {
             &depth.create_view(&Default::default()),
             &prepared,
         );
-        renderer.draw_prepared(&frame.color_view, &frame.depth_view, &prepared);
+        renderer.draw_prepared(&frame.world_color_view, &frame.world_depth_view, &prepared);
         frame.finish_world(&renderer);
-        frame.resolve(&renderer);
+        frame.resolve_world(&renderer);
         let original_prepared = original_renderer.prepare(&[draw], identity, None).unwrap();
         original_renderer.draw_prepared(
-            &original.color_view,
-            &original.depth_view,
+            &original.world_color_view,
+            &original.world_depth_view,
             &original_prepared,
         );
         assert_eq!(
@@ -226,7 +227,7 @@ fn physical_size_is_independent_of_logical_size() {
     let empty = renderer
         .prepare(&[], glam::Mat4::IDENTITY.to_cols_array(), None)
         .unwrap();
-    renderer.draw_prepared(&frame.color_view, &frame.depth_view, &empty);
+    renderer.draw_prepared(&frame.world_color_view, &frame.world_depth_view, &empty);
     assert_eq!(readback(&renderer, &frame.color).len(), 317 * 239 * 4);
 }
 
@@ -318,8 +319,12 @@ fn fixed_capture_is_original_and_only_native_rebuilds_on_resize() {
         crate::render_settings::FrameLayout::Pillarbox,
         [1920, 1080],
     );
-    renderer.draw_prepared(&original.color_view, &original.depth_view, &empty);
-    renderer.draw_prepared(&fixed.color_view, &fixed.depth_view, &empty);
+    renderer.draw_prepared(
+        &original.world_color_view,
+        &original.world_depth_view,
+        &empty,
+    );
+    renderer.draw_prepared(&fixed.world_color_view, &fixed.world_depth_view, &empty);
     assert_eq!(
         readback(&renderer, &fixed.color),
         readback(&renderer, &original.color)
@@ -425,7 +430,7 @@ fn double_scale_preserves_scene_and_star_size() {
             LOGICAL_SIZE,
         );
         let prepared = renderer.prepare(&draws, identity, None).unwrap();
-        renderer.draw_prepared(&frame.color_view, &frame.depth_view, &prepared);
+        renderer.draw_prepared(&frame.world_color_view, &frame.world_depth_view, &prepared);
         (frame.physical_size(), readback(renderer, &frame.color))
     };
     let (size, original) = capture(&original_renderer, RenderScale::Fixed);
@@ -695,8 +700,11 @@ fn msaa_resolves_diagonal_edges_and_retains_world_and_ui_layers() {
         };
         let mut frame = FrameTarget::new(&presenter, &renderer, [64, 48]);
         assert_eq!(frame.color.sample_count(), 1);
-        assert_eq!(frame.color_view.texture().sample_count(), count);
-        assert_eq!(frame.depth_view.texture().sample_count(), count);
+        assert_eq!(frame.world_color_view.texture().sample_count(), count);
+        assert_eq!(frame.world_depth_view.texture().sample_count(), count);
+        assert_eq!(frame.color_view.texture().sample_count(), 1);
+        assert_eq!(frame.depth_view.texture().sample_count(), 1);
+        assert_eq!(frame._ui_depth.is_some(), count > 1);
         assert_eq!(frame.multisampled_color.is_some(), count > 1);
         let base = renderer
             .prepare(
@@ -705,8 +713,8 @@ fn msaa_resolves_diagonal_edges_and_retains_world_and_ui_layers() {
                 None,
             )
             .unwrap();
-        renderer.draw_prepared(&frame.color_view, &frame.depth_view, &base);
-        frame.resolve(&renderer);
+        renderer.draw_prepared(&frame.world_color_view, &frame.world_depth_view, &base);
+        frame.resolve_world(&renderer);
         let pixels = readback(&renderer, &frame.color);
         let background = pixels[0];
         let intermediate = pixels
@@ -746,10 +754,10 @@ fn msaa_resolves_diagonal_edges_and_retains_world_and_ui_layers() {
                 None,
             )
             .unwrap();
-        renderer.draw_world_overlay(&frame.color_view, &frame.depth_view, &world);
+        renderer.draw_world_overlay(&frame.world_color_view, &frame.world_depth_view, &world);
+        frame.finish_world(&renderer);
         renderer.draw_overlay(&frame.color_view, &frame.depth_view, &ui);
         renderer.draw_overlay(&frame.color_view, &frame.depth_view, &overlay);
-        frame.resolve(&renderer);
         let pixels = readback(&renderer, &frame.color);
         for (x, y, expected) in [
             (16, 36, [255; 4]), // The retained scene depth occludes the world overlay.
@@ -792,9 +800,12 @@ fn msaa_resolves_diagonal_edges_and_retains_world_and_ui_layers() {
                 count
             );
         }
-        assert_eq!(frame.depth_view.texture().sample_count(), count);
-        renderer.draw_prepared(&frame.color_view, &frame.depth_view, &base);
-        frame.resolve(&renderer);
+        assert_eq!(frame.world_depth_view.texture().sample_count(), count);
+        assert_eq!(frame.color_view.texture().sample_count(), 1);
+        assert_eq!(frame.depth_view.texture().sample_count(), 1);
+        assert_eq!(frame._ui_depth.is_some(), count > 1);
+        renderer.draw_prepared(&frame.world_color_view, &frame.world_depth_view, &base);
+        frame.resolve_world(&renderer);
         assert_eq!(readback(&renderer, &frame.color).len(), 80 * 60 * 4);
     }
 }
@@ -820,6 +831,7 @@ fn pixel_aligned_ui_keeps_hard_edges_with_and_without_msaa() {
     let backdrop = quad(-1., 1., -1., 1.);
     let panel = quad(-0.75, 0.75, -0.25, 0.5);
     let (back, front) = ([200, 40, 20, 255], [35, 190, 75, 255]);
+    let mut single_sample = None;
     for count in [1, 4] {
         let renderer = Renderer::from_device_with_scaled_stars(
             original.device.clone(),
@@ -854,10 +866,15 @@ fn pixel_aligned_ui_keeps_hard_edges_with_and_without_msaa() {
             )
             .unwrap();
         let frame = FrameTarget::new(&presenter, &renderer, [64, 48]);
-        renderer.draw_prepared(&frame.color_view, &frame.depth_view, &world);
+        renderer.draw_prepared(&frame.world_color_view, &frame.world_depth_view, &world);
+        frame.finish_world(&renderer);
         renderer.draw_overlay(&frame.color_view, &frame.depth_view, &ui);
-        frame.resolve(&renderer);
         let pixels = readback(&renderer, &frame.color);
+        if let Some(reference) = &single_sample {
+            assert_eq!(&pixels, reference, "UI must be byte-identical at 1x and 4x");
+        } else {
+            single_sample = Some(pixels.clone());
+        }
         for y in 0..48 {
             for x in 0..64 {
                 let inside = (8..56).contains(&x) && (12..30).contains(&y);
@@ -978,12 +995,10 @@ fn fxaa_smooths_world_edges_and_preserves_ui_with_and_without_msaa() {
             let mut frame = FrameTarget::new(&presenter, &renderer, [64, 48]);
             frame.set_post_aa(&renderer, post_aa);
             assert_eq!(frame.fxaa.is_some(), post_aa == PostAa::Fxaa);
-            renderer.draw_prepared(&frame.color_view, &frame.depth_view, &world);
+            renderer.draw_prepared(&frame.world_color_view, &frame.world_depth_view, &world);
             frame.finish_world(&renderer);
-            frame.resolve(&renderer);
             let world_pixels = readback(&renderer, &frame.color);
             renderer.draw_overlay(&frame.color_view, &frame.depth_view, &ui);
-            frame.resolve(&renderer);
             (world_pixels, readback(&renderer, &frame.color))
         };
         let (off, off_ui) = capture(PostAa::Off);
@@ -1030,11 +1045,127 @@ fn fxaa_smooths_world_edges_and_preserves_ui_with_and_without_msaa() {
         let scratch = &resized.fxaa.as_ref().unwrap().scratch;
         assert_eq!([scratch.width(), scratch.height()], resized.physical_size());
         assert_eq!(resized.physical_size(), [160, 120]);
-        renderer.draw_prepared(&resized.color_view, &resized.depth_view, &world);
+        renderer.draw_prepared(&resized.world_color_view, &resized.world_depth_view, &world);
         resized.finish_world(&renderer);
         renderer.draw_overlay(&resized.color_view, &resized.depth_view, &ui);
-        resized.resolve(&renderer);
         assert_eq!(readback(&renderer, &resized.color).len(), 160 * 120 * 4);
+    }
+}
+
+#[test]
+fn one_texel_glyph_outline_survives_the_msaa_frame_target() {
+    let original = renderer();
+    for count in [1, 4] {
+        let renderer = Renderer::from_device_with_scaled_stars(
+            original.device.clone(),
+            original.queue.clone(),
+            "glyph frame target test".into(),
+            None,
+            count,
+        );
+        let presenter = OffscreenPresenter {
+            renderer: &renderer,
+            blit: Blit::new(&renderer.device, COLOR_FORMAT),
+            format: COLOR_FORMAT,
+        };
+        // A white face surrounded by an opaque, one-texel black outline. Use
+        // the real shared glyph layout, including 4554e0's -0.5 logical offset.
+        let mut rgba = [0, 0, 0, 255].repeat(9);
+        rgba[4 * 4..5 * 4].copy_from_slice(&[255; 4]);
+        let uv: [[f32; 2]; 4] = [[0., 1.], [1., 1.], [1., 0.], [0., 0.]];
+        let mut table = [0u8; 48];
+        table[..4].copy_from_slice(&1u32.to_le_bytes());
+        for (i, value) in uv.into_iter().flatten().enumerate() {
+            table[4 + i * 4..8 + i * 4].copy_from_slice(&value.to_le_bytes());
+        }
+        table[36..40].copy_from_slice(&3i32.to_le_bytes());
+        table[40..44].copy_from_slice(&3i32.to_le_bytes());
+        let glyph = openmt2001::font::Font::parse(&table)
+            .unwrap()
+            .layout(
+                &[0],
+                openmt2001::font::Layout {
+                    origin: [0., 0.],
+                    depth: 0.5,
+                    scale: 1.,
+                    gap: -1,
+                    baseline: 0,
+                },
+            )
+            .unwrap()
+            .remove(0);
+        assert_eq!(glyph.positions[3], [-0.5, -0.5, 0.5]);
+        let points = glyph.positions;
+        let vertices = [0, 1, 2, 0, 2, 3].map(|i| {
+            [
+                points[i][0],
+                points[i][1],
+                0.5,
+                58. / 255.,
+                253. / 255.,
+                135. / 255.,
+                uv[i][0],
+                uv[i][1],
+            ]
+        });
+        // The frontend's 1280x960 Original target projects a 640x480 UI:
+        // two target pixels per logical unit; render_scale=2 uses four.
+        for scale in [1u32, 2, 4] {
+            let side = 8. / scale as f32;
+            let camera = [
+                2. / side,
+                0.,
+                0.,
+                0.,
+                0.,
+                -2. / side,
+                0.,
+                0.,
+                0.,
+                0.,
+                1.,
+                0.,
+                -1.,
+                1.,
+                0.,
+                1.,
+            ];
+            for mode in [SurfaceMode::Overlay, SurfaceMode::UiDepth] {
+                let scene = renderer
+                    .prepare(
+                        &[TexturedDraw {
+                            view_projection: None,
+                            vertices: &vertices,
+                            specular: None,
+                            diffuse_alpha: None,
+                            mode,
+                            width: 3,
+                            height: 3,
+                            rgba: &rgba,
+                            mipmaps: false,
+                            secondary: None,
+                        }],
+                        camera,
+                        None,
+                    )
+                    .unwrap();
+                let frame = FrameTarget::new(&presenter, &renderer, [8, 8]);
+                let world = renderer.prepare(&[], camera, None).unwrap();
+                renderer.draw_prepared(&frame.world_color_view, &frame.world_depth_view, &world);
+                frame.finish_world(&renderer);
+                renderer.draw_overlay(&frame.color_view, &frame.depth_view, &scene);
+                let pixels = readback(&renderer, &frame.color);
+                let pixel = |x: usize, y: usize| &pixels[(y * 8 + x) * 4..(y * 8 + x) * 4 + 3];
+                let center = scale as usize;
+                let edge = 0;
+                assert_eq!(pixel(edge, center), [0, 0, 0], "{mode:?}, scale {scale}");
+                assert_eq!(
+                    pixel(center, center),
+                    [58, 253, 135],
+                    "{mode:?}, scale {scale}"
+                );
+            }
+        }
     }
 }
 
@@ -1100,10 +1231,9 @@ fn frame_layout_aspect_ui_quad_is_square_and_world_remains_visible_after_present
         RenderScale::Native,
     ] {
         let mut frame = FrameTarget::for_scale(&presenter, &renderer, scale, Aspect, [1920, 1080]);
-        renderer.draw_prepared(&frame.color_view, &frame.depth_view, &world);
+        renderer.draw_prepared(&frame.world_color_view, &frame.world_depth_view, &world);
         frame.finish_world(&renderer);
         renderer.draw_overlay(&frame.color_view, &frame.depth_view, &ui);
-        frame.resolve(&renderer);
         let pixels = presenter
             .blit
             .capture(
@@ -1202,4 +1332,78 @@ fn frame_layout_legacy_targets_match_the_reference_frame_bytes() {
             );
         }
     }
+}
+
+#[test]
+fn aspect_ui_pixel_centres_follow_the_ui_viewport() {
+    let mut renderer = renderer();
+    renderer.set_aspect_ui(true);
+    let presenter = OffscreenPresenter {
+        renderer: &renderer,
+        blit: Blit::new(&renderer.device, COLOR_FORMAT),
+        format: COLOR_FORMAT,
+    };
+    // A 12x6 target has an 8x6 UI viewport starting at x = 2: two target
+    // pixels per logical unit, as in the frontend's fixed-scale frame.
+    let frame = FrameTarget::new(&presenter, &renderer, [12, 6]);
+    // A white face inside an opaque one-texel black outline, placed half a
+    // logical unit before the origin like the original's glyph quads.
+    let mut rgba = [0, 0, 0, 255].repeat(9);
+    rgba[4 * 4..5 * 4].copy_from_slice(&[255; 4]);
+    let corners = [
+        [-0.5, 2.5, 0., 1.],
+        [2.5, 2.5, 1., 1.],
+        [2.5, -0.5, 1., 0.],
+        [-0.5, -0.5, 0., 0.],
+    ];
+    let vertices = [0, 1, 2, 0, 2, 3].map(|i: usize| {
+        let [x, y, u, v] = corners[i];
+        [x, y, 0.5, 58. / 255., 253. / 255., 135. / 255., u, v]
+    });
+    let camera = [
+        2. / 4.,
+        0.,
+        0.,
+        0.,
+        0.,
+        -2. / 3.,
+        0.,
+        0.,
+        0.,
+        0.,
+        1.,
+        0.,
+        -1.,
+        1.,
+        0.,
+        1.,
+    ];
+    let world = renderer.prepare(&[], camera, None).unwrap();
+    let scene = renderer
+        .prepare(
+            &[TexturedDraw {
+                view_projection: None,
+                vertices: &vertices,
+                specular: None,
+                diffuse_alpha: None,
+                mode: SurfaceMode::Overlay,
+                width: 3,
+                height: 3,
+                rgba: &rgba,
+                mipmaps: false,
+                secondary: None,
+            }],
+            camera,
+            None,
+        )
+        .unwrap();
+    renderer.draw_prepared(&frame.world_color_view, &frame.world_depth_view, &world);
+    frame.finish_world(&renderer);
+    renderer.draw_overlay(&frame.color_view, &frame.depth_view, &scene);
+    let pixels = readback(&renderer, &frame.color);
+    let pixel = |x: usize, y: usize| &pixels[(y * 12 + x) * 4..(y * 12 + x) * 4 + 3];
+    // With the offset taken from the 12-pixel target, these samples would sit
+    // a sixth of a pixel off the texel centres and blend outline with face.
+    assert_eq!(pixel(2, 2), [0, 0, 0], "outline texel");
+    assert_eq!(pixel(4, 2), [58, 253, 135], "face texel");
 }

@@ -176,7 +176,13 @@ pub(in crate::session::restore) fn restore(
     world: &mut level_startup::World,
     roster: &mut level_startup::Roster,
     image: &crate::pe::PeImage<'_>,
-) -> Result<(live_commands::Queue, Vec<economy::AccountPosting>), String> {
+) -> Result<
+    (
+        live_commands::Queue,
+        Vec<crate::session::restore::Presentation>,
+    ),
+    String,
+> {
     let save = SaveFile::parse(bytes)?;
     let clock = save.clock()?;
     let mut queue = live_commands::Queue::default();
@@ -211,9 +217,11 @@ pub(in crate::session::restore) fn restore(
                         roster,
                         &mut counts,
                         &mut utilities,
+                        &mut messages,
                         &world.clock,
                         image,
                         Some(&mut postings),
+                        |_, _| Ok(()),
                     );
                 }
                 if matches!(command, Command::Convert(_) | Command::Takeover(_)) {
@@ -297,7 +305,11 @@ fn native_load_converts_once_in_saved_order_around_construction() {
             ],
         );
         let (mut queue, postings) = restore(&bytes, &mut world, &mut roster, &image).unwrap();
-        let amounts: Vec<_> = postings.iter().map(|p| p.amount).collect();
+        let amounts: Vec<_> = postings
+            .iter()
+            .filter_map(crate::session::restore::Presentation::posting)
+            .map(|p| p.amount)
+            .collect();
         assert_eq!(
             amounts,
             if reverse {
@@ -370,7 +382,11 @@ fn native_load_takes_over_once_in_saved_order_around_construction() {
         );
         let (mut queue, postings) = restore(&bytes, &mut world, &mut roster, &image).unwrap();
         assert_eq!(
-            postings.iter().map(|p| p.amount).collect::<Vec<_>>(),
+            postings
+                .iter()
+                .filter_map(crate::session::restore::Presentation::posting)
+                .map(|p| p.amount)
+                .collect::<Vec<_>>(),
             if reverse {
                 vec![19., -10., -30., -20., -40., 11.]
             } else {
@@ -435,7 +451,11 @@ fn native_load_applies_construction_and_demolition_once_in_saved_order() {
         );
         assert_eq!(world.ledgers.players[0].cash, 9900.);
         assert_eq!(
-            postings.iter().map(|p| p.amount).collect::<Vec<_>>(),
+            postings
+                .iter()
+                .filter_map(crate::session::restore::Presentation::posting)
+                .map(|p| p.amount)
+                .collect::<Vec<_>>(),
             [-10., -30., -20., -40.]
         );
         assert_eq!(

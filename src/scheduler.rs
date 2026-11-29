@@ -228,6 +228,7 @@ pub fn advance(
     for _ in 0..iterations {
         callback(Event::Helper(0x4ed6f0), clock, controls)?;
         clock.timing[0] = clock.timing[0].wrapping_add(1);
+        crate::ai_trace::set_tick(clock.timing[0]);
         if clock.timing[0].is_multiple_of(200) {
             callback(Event::Helper(0x481340), clock, controls)?;
         }
