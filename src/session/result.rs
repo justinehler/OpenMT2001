@@ -22,6 +22,13 @@ pub struct ResultPresentation {
     /// player's +150 character kind to select its corner texture.
     pub medallion_characters: [Option<u8>; 52],
     pub cut_scene_identifier: Option<u32>,
+    /// 4dad10/4b17b0 copies a C string into the same +18 title buffer.
+    pub cut_scene_string: Option<Vec<u8>>,
+    pub logos: bool,
+    pub cut_scene_end_requested: bool,
+    pub cut_scene_unhandled: bool,
+    /// Invalidates the presentation cache when either title setter replaces it.
+    pub title_revision: u64,
     pub credits: bool,
     /// Original4b1bc0 constructs 21 fixed rows plus 11 shuffled entries.
     pub credit_rows: usize,
@@ -41,6 +48,11 @@ impl ResultPresentation {
             fireworks_seed: None,
             medallion_characters: [None; 52],
             cut_scene_identifier: None,
+            cut_scene_string: None,
+            logos: false,
+            cut_scene_end_requested: false,
+            cut_scene_unhandled: false,
+            title_revision: 0,
             credits: false,
             credit_rows: 0,
             credit_lines: Vec::new(),
@@ -59,6 +71,23 @@ impl ResultPresentation {
             Some(2) => Some(0x6e8),
             Some(3) => Some(0x6e9),
             _ => None,
+        }
+    }
+    pub fn has_title(&self) -> bool {
+        self.text_id().is_some()
+            || self
+                .cut_scene_string
+                .as_ref()
+                .is_some_and(|s| !s.is_empty())
+    }
+    /// Applies the retained script state whenever the presentation owner receives
+    /// a result snapshot, before servicing its next 50 Hz tick.
+    pub fn update_controller(&self, controller: &mut crate::result_controller::Controller) {
+        controller.set_text_present(self.has_title());
+        controller.set_bypass(self.bypass_enabled);
+        controller.set_logos(self.logos);
+        if self.cut_scene_end_requested {
+            controller.request_end();
         }
     }
     pub fn apply(&mut self, command: &level_script::Command, args: &[Value]) -> Result<(), String> {
@@ -92,7 +121,34 @@ impl ResultPresentation {
             level_script::Command::ResultCameraMode => self.fixed_camera = number(0)? == 3,
             level_script::Command::ResultFireworks => self.fireworks = Some(number(0)?),
             level_script::Command::ResultCutSceneIdentifier => {
-                self.cut_scene_identifier = Some(number(0)?)
+                let [Value::Number(value)] = args else {
+                    return Err("result title identifier is missing".into());
+                };
+                // 4dad30 ignores identifiers outside 1..3 after native FTOL.
+                let identifier = crate::economy::ftol_low_word(*value) as u32;
+                if (1..=3).contains(&identifier) {
+                    self.cut_scene_identifier = Some(identifier);
+                    self.cut_scene_string = None;
+                    self.title_revision = self.title_revision.wrapping_add(1);
+                }
+            }
+            level_script::Command::ResultCutSceneString => {
+                let [Value::Bytes(text)] = args else {
+                    // The original dereferences a null tostring pointer here.
+                    return Err("cutscene title must convert to a string".into());
+                };
+                let end = text.iter().position(|&b| b == 0).unwrap_or(text.len());
+                self.cut_scene_string = Some(text[..end].to_vec());
+                self.cut_scene_identifier = None;
+                self.title_revision = self.title_revision.wrapping_add(1);
+            }
+            level_script::Command::ResultEndCutScene => self.cut_scene_end_requested = true,
+            level_script::Command::ResultLogos => {
+                let [value] = args else {
+                    return Err("result logos argument is missing".into());
+                };
+                // 4dad90 tests lua_tostring's pointer, including zero/empty text.
+                self.logos = matches!(value, Value::Bytes(_));
             }
             level_script::Command::ResultCredits => {
                 // 4dadb0 tests the pointer returned by lua_tostring, including
@@ -195,6 +251,15 @@ impl Session<'_> {
         if !matches!(name, "FlybyEnded" | "CutSceneEnded") {
             return Err("unsupported result event".into());
         }
+        if name == "CutSceneEnded" && !has_cut_scene_end_handler(&mut self.scripts.runtime)? {
+            // 4b1ef4 calls finish(false,0) only when the handler is absent.
+            // The UI owner finishes teardown after the closing dispatch reply.
+            self.result_presentation
+                .as_mut()
+                .ok_or("cutscene state lost")?
+                .cut_scene_unhandled = true;
+            return Ok(());
+        }
         self.run_result(name, None, &[name], assets)
     }
 
@@ -205,6 +270,10 @@ impl Session<'_> {
         events: &[&str],
         assets: &CommandAssets<'_, '_>,
     ) -> Result<(), String> {
+        let procedural = std::cell::RefCell::new(crate::map_script::procedural::Context {
+            random: &mut self.procedural_random_state,
+            selected: &mut self.building_selection,
+        });
         let script_random = std::cell::RefCell::new(&mut self.script_random_state);
         let mut context = self.world.script_context(
             assets.image,
@@ -220,6 +289,7 @@ impl Session<'_> {
             },
         )?;
         context.script_random = Some(&script_random);
+        context.procedural = Some(&procedural);
         let mut geometry = crate::building_geometry::BuildingGeometry::new(
             assets.board,
             assets.file,
@@ -333,6 +403,14 @@ impl Session<'_> {
     }
 }
 
+fn has_cut_scene_end_handler(runtime: &mut crate::lua4::Runtime) -> Result<bool, String> {
+    let Some(reference) = runtime.reference_function("CATCHEVENT_CutSceneEnded")? else {
+        return Ok(false);
+    };
+    runtime.release_reference(reference)?;
+    Ok(true)
+}
+
 /// Original4b1bc0 constructs one opening title, eleven shuffled programmer
 /// names from the table at545274, then these twenty fixed credit records.
 /// The RNG at8b06e8 is separate from Lua Random.ZeroTo's93aee8 node.
@@ -413,4 +491,22 @@ pub fn credit_lines(
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod cut_scene_tests {
+    #[test]
+    fn only_an_absent_handler_uses_native_finish_fallback() {
+        let mut vm = crate::lua4::Runtime::new().unwrap();
+        assert!(!super::has_cut_scene_end_handler(&mut vm).unwrap());
+        vm.execute(
+            "cutscene handler",
+            b"function CATCHEVENT_CutSceneEnded() end",
+            &mut |_, _| Ok(None),
+        )
+        .unwrap();
+        // A present handler that returns nil still suppresses the fallback.
+        assert!(super::has_cut_scene_end_handler(&mut vm).unwrap());
+        assert!(super::has_cut_scene_end_handler(&mut vm).unwrap());
+    }
 }

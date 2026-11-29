@@ -2,6 +2,18 @@
 use super::{Input, Output, Session, put, word};
 use crate::auction_controls::{State, TimerText, TurnTimer};
 
+/// Player loads restart an open room; checkpoint comparisons can explicitly
+/// resume the engine's extra runtime snapshot instead (0x465810).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AuctionLoadMode {
+    #[default]
+    RestartRoom,
+    ExactContinuation,
+}
+
+#[cfg(test)]
+mod tests;
+
 #[derive(Clone, Debug)]
 pub struct AuctionHostState {
     pub controls: State,
@@ -276,24 +288,51 @@ impl AuctionContinuation {
     }
     /// Invoke after original activation has rebuilt the bidding scene and sound.
     /// Countdown mode1 has no scene yet, so the host's activation hook is a no-op.
-    pub fn apply(&self, session: &mut Session<'_>) -> Result<(), String> {
+    /// Return only the widgets appropriate to this load. A restarted room keeps
+    /// its freshly constructed controls, including the full human turn timer.
+    pub fn apply(&self, session: &mut Session<'_>) -> Result<Option<&AuctionHostState>, String> {
+        self.apply_with_mode(session, AuctionLoadMode::RestartRoom)
+    }
+
+    pub fn apply_with_mode(
+        &self,
+        session: &mut Session<'_>,
+        mode: AuctionLoadMode,
+    ) -> Result<Option<&AuctionHostState>, String> {
+        self.apply_runtime(
+            &mut session.world.city.auction,
+            &mut session.roster.manager.players,
+            session.saved_logic_mode,
+            mode,
+        )
+    }
+
+    fn apply_runtime(
+        &self,
+        auction: &mut crate::ai_messages::offers::auction::State,
+        players: &mut [crate::player_manager::Player],
+        saved_logic_mode: Option<u32>,
+        mode: AuctionLoadMode,
+    ) -> Result<Option<&AuctionHostState>, String> {
         let dormant = self.record[0x7c] == 0 && self.record[0x7d] == 0;
-        if session.saved_logic_mode != Some(self.game_mode)
-            || (!dormant && session.world.auction.controller.reference == 0)
+        if saved_logic_mode != Some(self.game_mode)
+            || (!dormant && auction.controller.reference == 0)
         {
             return Err("V2 auction continuation has no checked native restored controller".into());
         }
+        if self.restarts_room(mode) {
+            // 465810 -> 465240 -> 464970/4648f0 already reset the copied
+            // record. 465490/464aa0 then prepared it and marked AI bidders
+            // joined. Keep all of those stores and the new host controls.
+            return Ok(None);
+        }
         for (reference, flag) in &self.activation_player_flags {
-            let player = session
-                .roster
-                .manager
-                .players
+            let player = players
                 .iter_mut()
                 .find(|p| p.reference == *reference)
                 .ok_or("V2 auction activation player is absent")?;
             player.bytes[0x1df8] = *flag;
         }
-        let auction = &mut session.world.city.auction;
         // Native writer omits a settled controller whose two phase flags are
         // clear. Its audited fixed object survives closure in live sessions.
         if dormant {
@@ -309,7 +348,11 @@ impl AuctionContinuation {
         auction.bid_ui = self.bid_ui;
         auction.opening = self.opening;
         self.apply_presentation(&mut auction.presentation);
-        Ok(())
+        Ok(self.host.as_ref())
+    }
+
+    fn restarts_room(&self, mode: AuctionLoadMode) -> bool {
+        mode == AuctionLoadMode::RestartRoom && self.game_mode == 2
     }
 
     pub fn apply_presentation(

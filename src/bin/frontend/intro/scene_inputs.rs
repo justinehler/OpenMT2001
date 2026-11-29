@@ -410,9 +410,9 @@ impl SceneInputs {
                         cancelled_session!();
                     }
                     if let Some(continuation) = saved_auction
-                        && let Err(error) = continuation.apply(&mut session).and_then(|()| {
-                            host.restore_auction_widgets(continuation.host.as_ref(), &session)
-                        })
+                        && let Err(error) = continuation
+                            .apply(&mut session)
+                            .and_then(|state| host.restore_auction_widgets(state, &session))
                     {
                         host.fail(error);
                     }
@@ -861,6 +861,9 @@ impl SceneInputs {
                                 let _ = reply
                                     .stall_send(result, openmt2001::stall_site!("channel send"));
                             }
+                            FreshRequest::ReportActivity(subscription) => {
+                                host.report_activity = Some(subscription);
+                            }
                             FreshRequest::EditBusiness {
                                 target,
                                 action,
@@ -1148,6 +1151,10 @@ impl SceneInputs {
         cache: &mut SnapshotCache,
         dispatch: Option<crate::process_dispatch::Seed>,
     ) -> Result<(LoadedInspection, crate::fresh_city::Session<'_>), String> {
+        // Original 0x4ba3af writes Skirmish progression too. Recover the
+        // selected profile from its save destination, never the editable name.
+        let profile_path =
+            crate::save_menu::progress_for_profile_root(&self.profile_root, &request.save_root);
         let directory = request.launch.directory.clone();
         let profile_name = request.launch.participants[0].name.clone();
         let difficulty = request.launch.difficulty;
@@ -1227,7 +1234,7 @@ impl SceneInputs {
                 auxiliary_prior_bytes: [0; 0x11c],
             },
             Some(request.catalog),
-            None,
+            profile_path,
             false,
             Some(&self.style),
             crate::compatibility::Mode::StrictV14,

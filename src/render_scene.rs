@@ -2368,8 +2368,8 @@ impl Scene {
         layer.set_signal_lanes(lanes, &mut self.draws)
     }
 
-    /// 0x4525d0/0x452600 read the drawing-distance percentage for signals,
-    /// lamp posts and benches. Geometry detail separately gates benches.
+    /// 0x4525d0/0x452600 read the drawing-distance percentage for lamp
+    /// posts and benches. Geometry detail separately gates benches.
     pub fn set_street_furniture_distance(&mut self, distance: u8) -> Result<Vec<usize>, String> {
         if distance > 100 {
             return Err("unsupported drawing-distance percentage".into());
@@ -2381,6 +2381,22 @@ impl Scene {
             return Ok(Vec::new());
         }
         layer.furniture_distance = distance;
+        layer.fill(&mut self.draws)
+    }
+
+    /// 0x4525d0 reads the drawing-distance percentage, independently of the
+    /// Low/Medium/High geometry-detail and Halos options.
+    pub fn set_signal_distance(&mut self, distance: u8) -> Result<Vec<usize>, String> {
+        if distance > 100 {
+            return Err("unsupported traffic-light distance percentage".into());
+        }
+        let Some(layer) = &mut self.halos else {
+            return Ok(Vec::new());
+        };
+        if layer.signal_distance == distance {
+            return Ok(Vec::new());
+        }
+        layer.signal_distance = distance;
         layer.fill(&mut self.draws)
     }
 
@@ -2422,8 +2438,11 @@ impl Scene {
         self.street_furniture_era = era;
         self.street_furniture_detail = detail;
         if let Some(layer) = &mut self.halos
-            && (layer.furniture_era != era || layer.furniture_detail != detail)
+            && (layer.signal_era != era
+                || layer.furniture_era != era
+                || layer.furniture_detail != detail)
         {
+            layer.signal_era = era;
             layer.furniture_era = era;
             layer.furniture_detail = detail;
             changed.extend(layer.fill(&mut self.draws)?);

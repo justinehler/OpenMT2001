@@ -90,6 +90,8 @@ pub(crate) struct Layer {
     pub viewport: [f32; 2],
     signals: Option<SignalGlows>,
     pub signal_meshes: Vec<SignalMesh>,
+    pub signal_era: u32,
+    pub signal_distance: u8,
     pub furniture_meshes: Vec<FurnitureMesh>,
     pub furniture_era: u32,
     pub furniture_detail: u8,
@@ -232,6 +234,8 @@ impl Layer {
             viewport: viewport.map(|v| v as f32),
             signals,
             signal_meshes: Vec::new(),
+            signal_era: 0,
+            signal_distance: 35,
             furniture_meshes: Vec::new(),
             furniture_era: 0,
             furniture_detail: 2,
@@ -346,8 +350,18 @@ impl Layer {
         let scene_view =
             crate::camera::scene_view_with_up(self.camera.eye, self.camera.target, self.camera.up);
         let signal_far =
-            crate::traffic_lights::far_distance(self.furniture_distance, self.draw_distance_scale)?;
-        let visibility = self.distance_projection(near, signal_far)?;
+            crate::traffic_lights::far_distance(self.signal_distance, self.draw_distance_scale)?;
+        let visibility = (near < signal_far)
+            .then(|| {
+                crate::picking::QueryProjection::new(
+                    self.viewport[0],
+                    self.viewport[1],
+                    self.camera.vertical_fov,
+                    near,
+                    signal_far,
+                )
+            })
+            .transpose()?;
         let mut visible_posts = vec![false; signals.posts.len()];
         let mut changed = Vec::new();
         for mesh in &self.signal_meshes {
@@ -355,14 +369,18 @@ impl Layer {
                 .posts
                 .get(mesh.post)
                 .ok_or("signal mesh post missing")?;
-            let visible = mesh.late == ((self.furniture_era as i32) >= 2)
-                && mesh_visible(
-                    &mesh.bounds,
-                    post.position,
-                    &scene_view,
-                    signal_far,
-                    visibility.as_ref(),
-                );
+            let visible = mesh.late == ((self.signal_era as i32) >= 2)
+                && post.within_distance(&scene_view, signal_far)
+                && visibility.as_ref().is_some_and(|visibility| {
+                    visibility.visible(
+                        &mesh
+                            .bounds
+                            .bounds
+                            .map(|p| crate::camera::transform_scene_point(scene_view, p)),
+                        crate::camera::transform_scene_point(scene_view, mesh.bounds.center),
+                        mesh.bounds.radius,
+                    )
+                });
             visible_posts[mesh.post] |= visible;
             let draw = draws
                 .get_mut(mesh.draw)
@@ -595,6 +613,8 @@ mod tests {
             pools: None,
             signals: None,
             signal_meshes: Vec::new(),
+            signal_era: 0,
+            signal_distance: 35,
             furniture_meshes: Vec::new(),
             furniture_era: 0,
             furniture_detail: 2,
@@ -665,6 +685,8 @@ mod tests {
             pools: None,
             signals: None,
             signal_meshes: Vec::new(),
+            signal_era: 0,
+            signal_distance: 35,
             furniture_meshes: Vec::new(),
             furniture_era: 0,
             furniture_detail: 2,
@@ -787,7 +809,9 @@ mod tests {
             furniture_meshes: Vec::new(),
             furniture_era: 0,
             furniture_detail: 2,
-            furniture_distance: 0,
+            furniture_distance: 35,
+            signal_era: 0,
+            signal_distance: 0,
             draw_distance_scale: 1.,
             signals: Some(SignalGlows {
                 draw: 2,
@@ -803,11 +827,11 @@ mod tests {
         };
         for detail in [0, 100] {
             for scale in [1., 2.] {
-                layer.furniture_distance = detail;
+                layer.signal_distance = detail;
                 layer.draw_distance_scale = scale;
                 let far = crate::traffic_lights::far_distance(detail, scale).unwrap();
                 for era in [1, 2] {
-                    layer.furniture_era = era;
+                    layer.signal_era = era;
                     for (depth, expected) in [
                         (far.next_down(), true),
                         (far, false),
@@ -872,7 +896,7 @@ mod tests {
         layer.fill(&mut draws).unwrap();
         assert!(draws[2].vertices.is_empty());
         // Neighboring posts sharing a material are admitted independently.
-        layer.furniture_distance = 0;
+        layer.signal_distance = 0;
         layer.draw_distance_scale = 1.;
         layer.signals.as_mut().unwrap().posts[0].position[2] = 120.;
         let mut neighbor = layer.signals.as_ref().unwrap().posts[0];

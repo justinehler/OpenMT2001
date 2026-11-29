@@ -150,6 +150,7 @@ pub fn scale_draw_distance(distance: f32, scale: f32) -> f32 {
 
 /// 0x452470's distance factor, a pass's cutoff, then 0x4e0b20's integer store.
 /// The optional extension scales the quantized original cutoff.
+#[cfg(any(feature = "graphics", test))]
 pub(crate) fn object_far_distance(
     detail: u8,
     multiplier: f64,
@@ -171,6 +172,7 @@ pub(crate) fn object_far_distance(
 /// Model flag 8's origin-depth gate in 0x4e0b50, before model bounds.
 /// Preserve addition order, binary32 stores and the sign-bit tests, including
 /// rejection of negative zero and equality at the far boundary.
+#[cfg(feature = "graphics")]
 pub(crate) fn object_within_distance(position: [f32; 3], view: &[f32; 12], far: f32) -> bool {
     let [x, y, z] = position.map(f64::from);
     let depth = (((z * f64::from(view[8]) + y * f64::from(view[5])) + f64::from(view[2]) * x)

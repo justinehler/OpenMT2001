@@ -23,6 +23,7 @@ fn bank(mode: u8) -> Bank {
 }
 fn input() -> Input {
     Input {
+        flight: Default::default(),
         mode12: Mode12Input {
             build_visible: false,
             enable_translation: true,
@@ -151,4 +152,44 @@ fn split_strategic_stores_preserve_real_ui_pre_and_post_boundaries() {
         1,
         "return copy does not run the kind setter"
     );
+}
+
+#[test]
+fn flight_enters_from_requested_eye_and_tab_restores_every_primary_byte() {
+    let mut owner = Owner::new(bank(6), 0);
+    let before = owner.capture();
+    let eye = std::array::from_fn(|axis| owner.continuation_target_word(axis).unwrap());
+    owner.target(eye);
+    owner.set_kind(0);
+    assert_eq!(owner.kind(), 0);
+    assert_eq!(
+        &owner.capture().records()[0][0x34..0x40],
+        &before.records()[0][0x34..0x40]
+    );
+    assert_eq!(owner.capture().records()[1], before.records()[1]);
+    // Initialized process divisors are retained outside the target setter mask.
+    owner
+        .bank
+        .try_update_primary(|raw| {
+            put(raw, 0xa0, 100.);
+            put(raw, 0xa4, 200.);
+            Ok::<_, String>(())
+        })
+        .unwrap();
+    let mut i = input();
+    i.flight.enabled = true;
+    i.flight.keys[3] = true;
+    owner.central(i).unwrap();
+    owner.sample(0.5).unwrap();
+    let flight = owner.capture();
+    owner.strategic_after_ui_clear();
+    assert_eq!(owner.kind(), 4);
+    assert_eq!(owner.capture().records()[1], flight.records()[0]);
+    owner.strategic_after_ui_clear();
+    assert_eq!(owner.kind(), 0);
+    assert_eq!(owner.capture().records()[0], flight.records()[0]);
+    // Ordinary block selection can leave flight without touching the return row.
+    owner.set_kind(12);
+    assert_eq!(owner.kind(), 12);
+    assert_eq!(owner.capture().records()[1], flight.records()[0]);
 }

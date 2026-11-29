@@ -12,12 +12,13 @@ use construction::QueuedCommand;
 
 /// Presentation emitted synchronously by native saved actions. State has
 /// already changed; the Host delivers these in order after attaching its UI.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Presentation {
     AccountPosted(crate::economy::AccountPosting),
     TargetedSound { actor_is_current: bool },
     BuildingAppearance { building: usize },
     RefreshInterface,
+    EventCardNotice(Box<crate::prompt_queue::Request>),
 }
 
 impl From<crate::economy::AccountPosting> for Presentation {
@@ -1014,6 +1015,10 @@ impl<'data> Session<'data> {
                 })
             })
             .collect();
+        let procedural = std::cell::RefCell::new(crate::map_script::procedural::Context {
+            random: &mut self.procedural_random_state,
+            selected: &mut self.building_selection,
+        });
         let script_random = std::cell::RefCell::new(&mut self.script_random_state);
         let mut context = self.world.script_context(
             assets.image,
@@ -1029,6 +1034,7 @@ impl<'data> Session<'data> {
             },
         )?;
         context.script_random = Some(&script_random);
+        context.procedural = Some(&procedural);
         let mut geometry =
             BuildingGeometry::new(assets.board, assets.file, std::mem::take(&mut self.models));
         let result = (|| {

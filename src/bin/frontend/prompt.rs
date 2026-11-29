@@ -14,16 +14,12 @@ fn card_body(request: &Request, strings: &[Vec<u8>]) -> Result<Vec<Vec<u8>>, Str
         .iter()
         .position(|b| *b == 0)
         .ok_or("unterminated card actor name")?;
-    let name = card.actor[..end]
-        .iter()
-        .map(|b| {
-            if (32..=126).contains(b) {
-                Ok(b - 32)
-            } else {
-                Err("card actor needs an unrecovered glyph mapping")
-            }
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    // 41bdf0 passes the code-page name to 441150 -> 4e7fe0 -> 4e7690.
+    let name = openmt2001::prompt_format::map_text(
+        &card.actor[..end],
+        strings.first().ok_or("card language map missing")?,
+    )
+    .ok_or("card language map truncated")?;
     // 41c906/41c947 use 441150 -> 4e8410 -> 4e7fe0, just as 41b800 does.
     // This also expands block references inside the card name in the notice.
     let mut body = vec![
@@ -2265,6 +2261,40 @@ mod card_text_tests {
                 encoded(b"You paid $10.00."),
             ]
         );
+    }
+    #[test]
+    fn announcement_names_follow_selected_language() {
+        let mut rows = vec![vec![]; 2245];
+        rows[0] = (0..224).map(|n| n as u8).collect();
+        rows[0][0xe9 - 32] = 137;
+        rows[1] = encoded(b"%s played a card.");
+        rows[2] = encoded(b"You paid %s.");
+        rows[2243] = encoded(b"$");
+        rows[2244] = vec![b'L'];
+        let mut request = request();
+        for (name, glyphs) in [
+            (
+                b"Andr\xe9".as_slice(),
+                [encoded(b"Andr"), vec![137]].concat(),
+            ),
+            (b"Dog".as_slice(), encoded(b"Dog")),
+        ] {
+            let mut actor = [0; 96];
+            actor[..name.len()].copy_from_slice(name);
+            actor[name.len() + 1] = b'X';
+            request.card.as_mut().unwrap().actor = actor;
+            assert_eq!(
+                card_body(&request, &rows).unwrap(),
+                vec![
+                    [glyphs, encoded(b" played a card.")].concat(),
+                    encoded(b"You paid $10.00."),
+                ]
+            );
+            assert_eq!(request.card.unwrap().actor, actor);
+        }
+        rows[0][0xe9 - 32] = 149;
+        request.card.as_mut().unwrap().actor[..5].copy_from_slice(b"Andr\xe9");
+        assert_eq!(card_body(&request, &rows).unwrap()[0][4], 149);
     }
     #[test]
     #[ignore = "requires original card table, language and board labels"]

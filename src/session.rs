@@ -163,6 +163,8 @@ pub struct Session<'data> {
     /// Original 0x93aee8 script Random.ZeroTo stream, cold-seeded because
     /// original saves do not serialize the process RNG state.
     pub script_random_state: u32,
+    /// Original 0x617610 procedural-city stream, independent of script random.
+    pub procedural_random_state: u32,
     /// Original 0x8b06e8 result-credit shuffle stream, separate from scripts.
     pub credit_random_state: u32,
     /// Original 0x68c028 particle stream, initialized with other process RNG nodes.
@@ -842,6 +844,10 @@ impl<'data> Session<'data> {
             self.allocation_next = messages.arena.next;
             return result;
         }
+        let procedural = std::cell::RefCell::new(crate::map_script::procedural::Context {
+            random: &mut self.procedural_random_state,
+            selected: &mut self.building_selection,
+        });
         let script_random = std::cell::RefCell::new(&mut self.script_random_state);
         let mut context = self.world.script_context(
             assets.image,
@@ -857,6 +863,7 @@ impl<'data> Session<'data> {
             },
         )?;
         context.script_random = Some(&script_random);
+        context.procedural = Some(&procedural);
         let mut geometry = crate::building_geometry::BuildingGeometry::new(
             assets.board,
             assets.file,
@@ -909,6 +916,10 @@ impl<'data> Session<'data> {
             building_geometry::{BuildingGeometry, RegisteredModel},
             live_commands,
         };
+        let procedural = std::cell::RefCell::new(crate::map_script::procedural::Context {
+            random: &mut self.procedural_random_state,
+            selected: &mut self.building_selection,
+        });
         let script_random = std::cell::RefCell::new(&mut self.script_random_state);
         let mut script_context = if self.tutorial_state == 1 {
             Some(self.world.script_context(
@@ -929,6 +940,7 @@ impl<'data> Session<'data> {
         };
         if let Some(context) = &mut script_context {
             context.script_random = Some(&script_random);
+            context.procedural = Some(&procedural);
         }
         let mut geometry =
             BuildingGeometry::new(assets.board, assets.file, std::mem::take(&mut self.models));
@@ -1400,14 +1412,18 @@ impl<'data> Session<'data> {
     }
 
     /// Fresh offline kernel only. Policy.seed is injected by the host; offline
-    /// wall-clock sampling belongs at the future launch boundary.
+    /// wall-clock sampling belongs at the future launch boundary. The selected
+    /// profile destination is independent of editable participant names; None
+    /// is reserved for callers without a named profile. Original 0x4ba3af
+    /// persists offline Skirmish through the same writer as campaign results.
     pub fn initialize_skirmish(
         input: Inputs<'_, 'data>,
         policy: Policy,
         catalog: crate::level_catalog::Catalog,
         launch: SkirmishLaunch,
+        profile_path: Option<std::path::PathBuf>,
     ) -> Result<Self, String> {
-        Self::initialize_skirmish_inner(input, policy, catalog, launch, None, None)
+        Self::initialize_skirmish_inner(input, policy, catalog, launch, profile_path, None, None)
     }
 
     pub fn initialize_skirmish_with_style(
@@ -1415,9 +1431,18 @@ impl<'data> Session<'data> {
         policy: Policy,
         catalog: crate::level_catalog::Catalog,
         launch: SkirmishLaunch,
+        profile_path: Option<std::path::PathBuf>,
         style: &crate::board_style::Style,
     ) -> Result<Self, String> {
-        Self::initialize_skirmish_inner(input, policy, catalog, launch, Some(style), None)
+        Self::initialize_skirmish_inner(
+            input,
+            policy,
+            catalog,
+            launch,
+            profile_path,
+            Some(style),
+            None,
+        )
     }
 
     fn initialize_skirmish_inner(
@@ -1425,6 +1450,7 @@ impl<'data> Session<'data> {
         policy: Policy,
         catalog: crate::level_catalog::Catalog,
         launch: SkirmishLaunch,
+        profile_path: Option<std::path::PathBuf>,
         style: Option<&crate::board_style::Style>,
         process: Option<crate::process_runtime::Handle>,
     ) -> Result<Self, String> {
@@ -1446,7 +1472,7 @@ impl<'data> Session<'data> {
             input,
             policy,
             Some(catalog),
-            None,
+            profile_path,
             false,
             style,
             crate::compatibility::Mode::StrictV14,
@@ -1548,10 +1574,19 @@ impl<'data> Session<'data> {
         policy: Policy,
         catalog: crate::level_catalog::Catalog,
         launch: SkirmishLaunch,
+        profile_path: Option<std::path::PathBuf>,
         style: &crate::board_style::Style,
         process: Option<crate::process_runtime::Handle>,
     ) -> Result<Self, String> {
-        Self::initialize_skirmish_inner(input, policy, catalog, launch, Some(style), process)
+        Self::initialize_skirmish_inner(
+            input,
+            policy,
+            catalog,
+            launch,
+            profile_path,
+            Some(style),
+            process,
+        )
     }
     pub fn initialize_custom_with_style_and_profile_in_process(
         input: Inputs<'_, 'data>,
@@ -1877,6 +1912,12 @@ impl<'data> Session<'data> {
         // Session launches (campaign, Sandbox, Skirmish, network, tutorial
         // and restore) originate after 4b9c3c. The pre-reset boot/flyby
         // invocation instead supplies PC53 to the shared startup contexts.
+        let mut procedural_random_state = startup.state(0x617610);
+        let mut building_selection = [0; 2];
+        let procedural = std::cell::RefCell::new(map_script::procedural::Context {
+            random: &mut procedural_random_state,
+            selected: &mut building_selection,
+        });
         let mut script_random_state = startup.state(0x93aee8);
         let script_random = std::cell::RefCell::new(&mut script_random_state);
         let mut context = world.script_context(
@@ -1893,6 +1934,7 @@ impl<'data> Session<'data> {
             },
         )?;
         context.script_random = Some(&script_random);
+        context.procedural = Some(&procedural);
         let default_hub = read("DEFAULT/hub.lua")?;
         let scenario_hub = read(&format!("{}/hub.lua", input.scenario))?;
         let sources = level_startup::Sources {
@@ -2353,6 +2395,7 @@ impl<'data> Session<'data> {
             roster,
             random_registry,
             script_random_state,
+            procedural_random_state,
             credit_random_state: startup.state(0x8b06e8),
             particle_random_state: startup.state(0x68c028),
             demolition_effects: crate::demolition_effect::Manager::new(startup.state(0x940cf8)),
@@ -2384,7 +2427,7 @@ impl<'data> Session<'data> {
             live_commands: crate::live_commands::Queue::default(),
             restored_notices: crate::notifications::Queue::default(),
             restored_presentation: Vec::new(),
-            building_selection: [0; 2],
+            building_selection,
             saved_cameras: None,
             saved_player_metadata,
             session_option_word: fresh_session_option_word(
@@ -2404,6 +2447,10 @@ impl<'data> Session<'data> {
             return Ok(());
         }
         self.scripts.bind_tutorial_camera()?;
+        let procedural = std::cell::RefCell::new(crate::map_script::procedural::Context {
+            random: &mut self.procedural_random_state,
+            selected: &mut self.building_selection,
+        });
         let script_random = std::cell::RefCell::new(&mut self.script_random_state);
         let mut context = self.world.script_context(
             assets.image,
@@ -2419,6 +2466,7 @@ impl<'data> Session<'data> {
             },
         )?;
         context.script_random = Some(&script_random);
+        context.procedural = Some(&procedural);
         let mut geometry = crate::building_geometry::BuildingGeometry::new(
             assets.board,
             assets.file,

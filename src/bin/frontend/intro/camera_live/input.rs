@@ -10,8 +10,9 @@ use winit::{
 #[derive(Default)]
 pub struct PhysicalInput {
     left_shift: bool,
-    held: [bool; 4],
-    taps: [bool; 4],
+    held: [bool; 6],
+    taps: [bool; 6],
+    modifiers: [bool; 4],
     buttons: [bool; 2],
     delta: [i32; 2],
     remainder: [f64; 2],
@@ -22,6 +23,16 @@ impl PhysicalInput {
     pub fn key(&mut self, key: PhysicalKey, down: bool) {
         if key == PhysicalKey::Code(KeyCode::ShiftLeft) {
             self.left_shift = down;
+        }
+        let modifier = match key {
+            PhysicalKey::Code(KeyCode::ControlLeft) => Some(0),
+            PhysicalKey::Code(KeyCode::ControlRight) => Some(1),
+            PhysicalKey::Code(KeyCode::ShiftLeft) => Some(2),
+            PhysicalKey::Code(KeyCode::ShiftRight) => Some(3),
+            _ => None,
+        };
+        if let Some(index) = modifier {
+            self.modifiers[index] = down;
             return;
         }
         let index = match key {
@@ -29,6 +40,8 @@ impl PhysicalInput {
             PhysicalKey::Code(KeyCode::ArrowLeft) => 1,
             PhysicalKey::Code(KeyCode::ArrowDown) => 2,
             PhysicalKey::Code(KeyCode::ArrowUp) => 3,
+            PhysicalKey::Code(KeyCode::PageUp) => 4,
+            PhysicalKey::Code(KeyCode::PageDown) => 5,
             _ => return,
         };
         self.taps[index] |= down && !self.held[index];
@@ -86,17 +99,33 @@ impl PhysicalInput {
         ))
     }
 
+    pub fn flight(
+        &self,
+        enabled: bool,
+    ) -> Result<openmt2001::camera::primary::FlightInput, String> {
+        self.snapshot()?;
+        Ok(openmt2001::camera::primary::FlightInput {
+            enabled,
+            control: self.modifiers[0] || self.modifiers[1],
+            shift: self.modifiers[2] || self.modifiers[3],
+            keys: std::array::from_fn(|i| self.held[i] || self.taps[i]),
+            delta: self.delta,
+            ..Default::default()
+        })
+    }
+
     /// Exactly one successful central consumes edges/delta, even mode4/6 or
     /// a disabled callback. Later catchup callbacks retain held input only.
     pub fn consumed(&mut self) {
-        self.taps = [false; 4];
+        self.taps = [false; 6];
         self.delta = [0; 2];
     }
 
     pub fn unfocus(&mut self) {
         self.left_shift = false;
-        self.held = [false; 4];
-        self.taps = [false; 4];
+        self.held = [false; 6];
+        self.taps = [false; 6];
+        self.modifiers = [false; 4];
         self.buttons = [false; 2];
         self.delta = [0; 2];
         self.remainder = [0.; 2];
@@ -209,5 +238,48 @@ mod tests {
         assert_eq!(physical.snapshot().unwrap().2, [0, 0]);
         physical.motion([0.5, 0.]);
         assert_eq!(physical.snapshot().unwrap().2, [1, 0]);
+    }
+}
+
+#[cfg(test)]
+mod flight_tests {
+    use super::*;
+    #[test]
+    fn flight_projects_both_modifier_sides_height_keys_and_ignores_punctuation() {
+        for code in [
+            KeyCode::ShiftLeft,
+            KeyCode::ShiftRight,
+            KeyCode::ControlLeft,
+            KeyCode::ControlRight,
+        ] {
+            let mut p = PhysicalInput::default();
+            p.key(PhysicalKey::Code(code), true);
+            let i = p.flight(true).unwrap();
+            assert_eq!(
+                i.shift,
+                matches!(code, KeyCode::ShiftLeft | KeyCode::ShiftRight)
+            );
+            assert_eq!(
+                i.control,
+                matches!(code, KeyCode::ControlLeft | KeyCode::ControlRight)
+            );
+            p.unfocus();
+            assert!(!p.flight(true).unwrap().shift);
+            assert!(!p.flight(true).unwrap().control);
+        }
+        let mut p = PhysicalInput::default();
+        for code in [KeyCode::Period, KeyCode::Comma] {
+            p.key(PhysicalKey::Code(code), true);
+        }
+        assert_eq!(p.flight(true).unwrap().keys, [false; 6]);
+        p.key(PhysicalKey::Code(KeyCode::PageDown), true);
+        p.key(PhysicalKey::Code(KeyCode::PageUp), true);
+        for _ in 0..3 {
+            assert_eq!(&p.flight(true).unwrap().keys[4..], [true, true]);
+            p.consumed();
+        }
+        p.key(PhysicalKey::Code(KeyCode::PageDown), false);
+        p.key(PhysicalKey::Code(KeyCode::PageUp), false);
+        assert_eq!(p.flight(true).unwrap().keys, [false; 6]);
     }
 }

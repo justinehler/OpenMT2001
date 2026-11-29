@@ -356,7 +356,7 @@ fn original_junction_traffic_lights_reach_city_draws_era_models_and_glows() {
         .find(|m| m.post == post_index && m.late)
         .unwrap()
         .draw;
-    scene.set_street_furniture_distance(0).unwrap();
+    scene.set_signal_distance(0).unwrap();
     for (depth, visible) in [(119., true), (120., false), (121., false)] {
         let camera = crate::flyby::CameraSample {
             eye: [post.position[0], 10., post.position[2] - depth],
