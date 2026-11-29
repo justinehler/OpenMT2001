@@ -6,6 +6,7 @@ usage: tools/mp-soak GAME [--days N | --ticks N] [--players N] [--ai N]
                      [--scenario NET] [--map NAME] [--target N]
                      [--difficulty 0|1|2] [--pace-ms N] [--out DIR]
                      [--timeout SECONDS] [--host-actions FILE]
+                     [--drop-host TICK | --quit-host TICK | --drop-client N:TICK]
                      [--client-actions N:FILE]... -- PEER_OPTIONS...
 
 GAME is the `game` binary (cargo build --release -p openmt-game --features
@@ -28,6 +29,11 @@ outputs agree.
 timed action script (`game headless --actions`; examples in
 tools/mp-soak-actions/). After the comparison the script prints, per peer,
 how many of each action the game applied and refused.
+
+--drop-host TICK kills only the host process this script started once its
+hourly log reaches TICK. --quit-host TICK uses Options > Quit > Yes instead.
+Survivors run to their own end; their hours are compared through the host's
+last hour, and their final outcome and tick are printed.
 """
 import argparse
 import os
@@ -85,7 +91,7 @@ def action_counts(log_path):
 
 
 def drop_when_reached(drop, peers, out):
-    """Kill the named client once its hourly lines reach the tick."""
+    """Kill the named peer once its hourly lines reach the tick."""
     name, _, tick = drop
     try:
         with open(os.path.join(out, f"{name}.log")) as log:
@@ -121,10 +127,20 @@ def main():
         "game day; 0 runs as fast as the CPU allows, but the host may then run "
         "more than its 2000-tick sample window ahead and skip comparisons)",
     )
-    parser.add_argument(
+    loss = parser.add_mutually_exclusive_group()
+    loss.add_argument(
         "--drop-client", metavar="N:TICK",
         help="kill client N (SIGKILL) once its log reaches Total tick TICK, to "
         "check peer loss: the others must stay in sync and finish",
+    )
+    loss.add_argument(
+        "--drop-host", type=int, metavar="TICK",
+        help="kill the host (SIGKILL) once its hourly log reaches TICK; "
+        "compare survivors through the host's last hour",
+    )
+    loss.add_argument(
+        "--quit-host", type=int, metavar="TICK",
+        help="have the host leave through Options > Quit > Yes at TICK",
     )
     parser.add_argument("--host-actions", metavar="FILE", help="action script for the host's human")
     parser.add_argument(
@@ -139,6 +155,23 @@ def main():
         split = argv.index("--")
         argv, peer_options = argv[:split], argv[split + 1:]
     args = parser.parse_args(argv)
+
+    # Validate loss options before starting any processes.
+    drop = None
+    if args.drop_client:
+        try:
+            client, tick = (int(part) for part in args.drop_client.split(":"))
+        except ValueError:
+            parser.error("--drop-client takes N:TICK")
+        if not 1 <= client < args.players or tick < 0:
+            parser.error("--drop-client needs a client from 1 to players-1 and a nonnegative tick")
+        drop = (f"client{client}", client, tick)
+    if args.drop_host is not None:
+        if args.drop_host < 0:
+            parser.error("--drop-host needs a nonnegative tick")
+        drop = ("host", 0, args.drop_host)
+    if args.quit_host is not None and args.quit_host < 0:
+        parser.error("--quit-host needs a nonnegative tick")
 
     out = args.out or tempfile.mkdtemp(prefix="mp-soak-")
     os.makedirs(out, exist_ok=True)
@@ -155,6 +188,8 @@ def main():
     ]
     if args.target is not None:
         host += ["--target", str(args.target)]
+    if args.quit_host is not None:
+        host += ["--quit-at", str(args.quit_host)]
     commands = [("host", host)] + [
         (f"client{n}", common + ["--join", f"127.0.0.1:{port}"])
         for n in range(1, args.players)
@@ -186,12 +221,6 @@ def main():
         peers.append((name, process, stdout, stderr))
         print(f"started {name} (pid {process.pid}): {' '.join(command)}", file=sys.stderr)
 
-    drop = None
-    if args.drop_client:
-        client, tick = (int(part) for part in args.drop_client.split(":"))
-        if not 1 <= client < args.players:
-            parser.error("--drop-client names a client from 1 to players-1")
-        drop = (f"client{client}", client, tick)
     dropped = False
 
     failed = False
@@ -239,6 +268,13 @@ def main():
         print(f"{drop[0]} never reached tick {drop[2]}", file=sys.stderr)
         failed = True
     lost = ["--lost", str(drop[1])] if dropped else []
+    if args.quit_host is not None:
+        with open(logs[0]) as log:
+            quit_reached = any(line.startswith('{"end":"quit",') for line in log)
+        if not quit_reached:
+            print(f"host never quit at tick {args.quit_host}", file=sys.stderr)
+            failed = True
+        lost = ["--lost", "0"]
     compare = subprocess.run(
         [args.game, "headless", "--compare", *lost, *logs], capture_output=True, text=True
     )
