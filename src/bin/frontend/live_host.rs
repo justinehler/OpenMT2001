@@ -1627,13 +1627,9 @@ impl Host {
             prompts,
             auction_seconds: self.auction_seconds,
             auction_notice,
-            auction_locked_categories: session
-                .world
-                .categories
-                .iter()
-                .enumerate()
-                .filter_map(|(i, row)| (row[0x6c] == 1).then_some(i))
-                .collect(),
+            auction_locked_categories: openmt2001::property_status::locked_categories(
+                &session.world.categories,
+            ),
         }
     }
     pub fn take_prompts(&mut self, session: &Session<'_>) -> Vec<prompt_queue::Request> {
@@ -2553,7 +2549,8 @@ impl Host {
                 Event::Command(openmt2001::live_commands::Event::AuctionClosure(
                     openmt2001::ai_messages::offers::auction::closure::Call::CategoryStatus(_),
                 )) => {
-                    omitted.insert(0x41ed10);
+                    // Host::status publishes the cleared reservation to the
+                    // selected-property caption and controls on the UI thread.
                     Ok(0)
                 }
                 Event::Command(openmt2001::live_commands::Event::AuctionClosure(
@@ -2685,11 +2682,8 @@ impl Host {
                 Event::Command(openmt2001::live_commands::Event::AuctionAdmission(
                     openmt2001::ai_messages::offers::auction::admission::Call::CategoryStatus(_),
                 )) => {
-                    //41ed10 updates category text and disables/cancels its open
-                    //planning/business panels. Status publishes the authoritative
-                    //category+6c locks to the interface; original status label is
-                    //still an explicit presentation omission.
-                    omitted.insert(0x41ed10);
+                    // 41ed10 -> 405540/4053a0/407cd0: Host::status publishes
+                    // category+6c for the selected caption and editing controls.
                     Ok(0)
                 }
                 // These slices belong to Hooks.commands. The authoritative
@@ -3939,6 +3933,10 @@ fn human_dialog_ui(
         .ok_or("Human modal write has no allocated prompt")?
         .ui(address, arguments, count, name)
 }
+
+#[cfg(test)]
+#[path = "live_host/property_status_tests.rs"]
+mod property_status_tests;
 
 #[cfg(test)]
 mod tests {
