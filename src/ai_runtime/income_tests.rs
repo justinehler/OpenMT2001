@@ -2,7 +2,7 @@
 use super::*;
 use crate::{ai_finance::IncomeTotals, economy, player_manager::put};
 
-fn income_image(final_utility: bool) -> Vec<u8> {
+pub(super) fn income_image(final_utility: bool) -> Vec<u8> {
     // One synthetic PE section contains only the tables these queries read.
     let mut bytes = vec![0; 0x150000];
     bytes[..2].copy_from_slice(b"MZ");
@@ -36,8 +36,11 @@ fn income_image(final_utility: bool) -> Vec<u8> {
 }
 
 fn with_world(final_utility: bool, run: impl FnOnce(&mut World<'_>, &PeImage<'_>)) {
-    let bytes = income_image(final_utility);
-    let image = PeImage::parse(&bytes).unwrap();
+    with_image(&income_image(final_utility), run);
+}
+
+pub(super) fn with_image(bytes: &[u8], run: impl FnOnce(&mut World<'_>, &PeImage<'_>)) {
+    let image = PeImage::parse(bytes).unwrap();
     let properties = economy::PropertyIncome {
         owners: [1, 0, 0, 1],
         totals: [10.125, 20.5, 30.75, 40.25],
@@ -79,9 +82,12 @@ fn with_world(final_utility: bool, run: impl FnOnce(&mut World<'_>, &PeImage<'_>
         strategy_time: None,
         ownership_tick: None,
         strategy_mode: 0,
-        business_counts: None,
+        business_counts: Some(&mut crate::player_metrics::BusinessCounts {
+            age: 0,
+            values: [0; 6],
+        }),
         categories: &mut categories,
-        buildings: &[],
+        buildings: &vec![[0; 916]; 600],
         businesses: &mut vec![[0; 544]; 600],
         ownership: &mut Default::default(),
         allocation_next: &mut 0,
@@ -99,7 +105,7 @@ fn with_world(final_utility: bool, run: impl FnOnce(&mut World<'_>, &PeImage<'_>
     run(&mut world, &image);
 }
 
-fn player() -> Player {
+pub(super) fn player() -> Player {
     let mut player = Player {
         reference: 1,
         bytes: vec![0; 0x1e50],
