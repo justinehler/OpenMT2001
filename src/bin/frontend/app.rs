@@ -185,7 +185,7 @@ struct App {
     intro_loading: std::sync::mpsc::Receiver<Result<crate::intro::Assets, String>>,
     intro: Option<crate::intro::Intro>,
     cursors: Option<crate::cursor::Cursors>,
-    cursor_kind: Option<usize>,
+    cursor_mode: Option<crate::cursor::Presentation>,
     menu_onload: bool,
     multiplayer_launch: Option<crate::multiplayer_launch::Options>,
     modifiers: ModifiersState,
@@ -202,6 +202,7 @@ struct App {
     intro_music_token: Option<crate::audio_bus::focus::MusicToken>,
     ui_click_sinks: Vec<rodio::Sink>,
     menu_click_pending: bool,
+    pending_click_sounds: usize,
     intro_music_loading: Option<std::sync::mpsc::Receiver<Result<Vec<f32>, String>>>,
     intro_music_playing: bool,
     intro_music_attempted: bool,
@@ -254,6 +255,29 @@ impl FrameProfile {
     }
 }
 impl App {
+    fn update_movie_audio(&mut self) {
+        if self.movie_sink.is_some()
+            || self.assets.audio.is_empty()
+            || self.audio_bus.output_pending()
+        {
+            return;
+        }
+        match self.audio_bus.mixer() {
+            Some(mixer) => {
+                let sink = rodio::Sink::connect_new(mixer);
+                sink.append(rodio::buffer::SamplesBuffer::new(
+                    2,
+                    44100,
+                    std::mem::take(&mut self.assets.audio),
+                ));
+                self.movie_sink = Some(sink);
+            }
+            None => {
+                self.assets.audio.clear();
+                eprintln!("Audio device unavailable; playing movie silently");
+            }
+        }
+    }
     fn play_menu_light_click(&mut self) {
         if let Some(mixer) = self.audio_bus.combined_mixer() {
             self.ui_click_sinks.retain(|sink| !sink.empty());
@@ -321,6 +345,9 @@ impl App {
         let Some(loading) = &self.intro_music_loading else {
             return;
         };
+        if self.audio_bus.output_pending() {
+            return;
+        }
         match loading.try_recv() {
             Ok(Ok(samples)) => {
                 self.intro_music_loading = None;
@@ -434,20 +461,7 @@ impl ApplicationHandler for App {
                 self.since = Instant::now();
                 self.launched = self.since;
                 if self.stage == 0 {
-                    match self.audio_bus.mixer() {
-                        Some(mixer) => {
-                            let sink = rodio::Sink::connect_new(mixer);
-                            sink.append(rodio::buffer::SamplesBuffer::new(
-                                2,
-                                44100,
-                                std::mem::take(&mut self.assets.audio),
-                            ));
-                            self.movie_sink = Some(sink);
-                        }
-                        None => {
-                            eprintln!("Audio device unavailable; playing movie silently")
-                        }
-                    }
+                    self.update_movie_audio();
                     eprintln!("Boot stage: Infogrames movie");
                 }
             }
@@ -477,7 +491,15 @@ impl ApplicationHandler for App {
             }
         }
         if std::mem::take(&mut self.menu_click_pending) && self.failure.is_none() {
-            self.play_menu_light_click();
+            self.pending_click_sounds += 1;
+        }
+        if self.pending_click_sounds != 0 && !self.audio_bus.output_pending() {
+            for _ in 0..std::mem::take(&mut self.pending_click_sounds) {
+                self.play_menu_light_click();
+            }
+        }
+        if redraw && self.stage == 0 {
+            self.update_movie_audio();
         }
         if redraw && self.stage == 3 && self.failure.is_none() {
             self.update_intro_music();
@@ -536,6 +558,29 @@ impl App {
             self.failure = Some(error);
             event_loop.exit();
             return;
+        }
+        if let Some(presenter) = &self.presenter {
+            match &event {
+                WindowEvent::CursorMoved { position, .. } => {
+                    presenter.cursor_pointer.set(Some([position.x, position.y]))
+                }
+                WindowEvent::CursorLeft { .. } => {
+                    presenter.cursor_pointer.set(None);
+                    presenter.window.set_cursor_visible(true);
+                    presenter
+                        .window
+                        .set_cursor(winit::window::CursorIcon::Default);
+                    self.cursor_mode = None;
+                }
+                WindowEvent::Focused(false) => {
+                    presenter.window.set_cursor_visible(true);
+                    presenter
+                        .window
+                        .set_cursor(winit::window::CursorIcon::Default);
+                    self.cursor_mode = None;
+                }
+                _ => {}
+            }
         }
         // Process focus is observed even during loading and before every
         // inspection/modal early return. Sending never waits for worker effects.
@@ -767,10 +812,10 @@ impl App {
                     if self.intro.is_none() {
                         match self.intro_loading.try_recv() {
                             Ok(Ok(mut assets)) => {
-                                self.cursors = assets.cursors.take().map(|images| {
+                                self.cursors = assets.hardware_cursors.take().map(|images| {
                                     crate::cursor::Cursors::new(
                                         images,
-                                        self.render_settings.ui_filter,
+                                        crate::render_settings::UiFilter::Original,
                                     )
                                 });
                                 let result = crate::intro::Intro::new(
@@ -908,11 +953,7 @@ impl App {
                         let window = &self.presenter.as_ref().unwrap().window;
                         let size = window.inner_size();
                         let rebuilt = match self.cursors.as_mut().map(|cursors| {
-                            cursors.update(
-                                event_loop,
-                                [size.width, size.height],
-                                intro.hardware_cursor(),
-                            )
+                            cursors.update(event_loop, [size.width, size.height], true)
                         }) {
                             Some(Ok(rebuilt)) => rebuilt,
                             Some(Err(e)) => {
@@ -922,13 +963,35 @@ impl App {
                             }
                             None => false,
                         };
-                        let kind = intro.inspection_cursor_kind();
-                        if rebuilt || self.cursor_kind != kind {
-                            match kind.and_then(|kind| self.cursors.as_ref()?.get(kind)) {
-                                Some(cursor) => window.set_cursor(cursor.clone()),
-                                None => window.set_cursor(winit::window::CursorIcon::Default),
+                        let pointer = self
+                            .presenter
+                            .as_ref()
+                            .unwrap()
+                            .cursor_pointer
+                            .get()
+                            .and_then(|point| {
+                                crate::cursor::pointer(point, [size.width, size.height])
+                            });
+                        let mode = crate::cursor::presentation(
+                            intro.hardware_cursor(),
+                            window.has_focus(),
+                            pointer,
+                            intro.inspection_cursor_kind(),
+                        );
+                        if rebuilt || self.cursor_mode != Some(mode) {
+                            use crate::cursor::Presentation;
+                            window.set_cursor_visible(!matches!(mode, Presentation::Software(_)));
+                            match mode {
+                                Presentation::Hardware(kind) => {
+                                    if let Some(cursor) =
+                                        self.cursors.as_ref().and_then(|c| c.get(kind))
+                                    {
+                                        window.set_cursor(cursor.clone());
+                                    }
+                                }
+                                _ => window.set_cursor(winit::window::CursorIcon::Default),
                             }
-                            self.cursor_kind = kind;
+                            self.cursor_mode = Some(mode);
                         }
                         intro.inspection_cursor_presented();
                         return;
@@ -1190,7 +1253,7 @@ pub fn run() -> Result<(), Error> {
         intro_loading,
         intro: None,
         cursors: None,
-        cursor_kind: None,
+        cursor_mode: None,
         menu_onload,
         multiplayer_launch: Some(multiplayer_launch),
         modifiers: ModifiersState::default(),
@@ -1206,6 +1269,7 @@ pub fn run() -> Result<(), Error> {
         intro_music_token: None,
         ui_click_sinks: Vec::new(),
         menu_click_pending: false,
+        pending_click_sounds: 0,
         intro_music_loading: None,
         intro_music_playing: false,
         intro_music_attempted: false,
@@ -1226,6 +1290,7 @@ pub fn run() -> Result<(), Error> {
             slowest: Duration::ZERO,
         }),
     };
+    app.audio_bus.output_pending();
     EventLoop::new()?.run_app(&mut app)?;
     if let Some(error) = app.failure {
         return Err(error.into());

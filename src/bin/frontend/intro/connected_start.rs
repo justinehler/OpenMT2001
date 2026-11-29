@@ -342,7 +342,7 @@ impl SceneInputs {
             worker: request.worker,
         });
         eprintln!(
-            "Connected city initialized: level {}, local compact slot {}, players {}, seed {}, initial deadline 25. Construction/property-transfer commands qualified; other command families remain unsupported.",
+            "Connected city initialized: level {}, local compact slot {}, players {}, seed {}, initial deadline 25. Qualified command families: construction, business lifecycle/settings, property transfers/offers, event cards, auctions, player messages, and player status/results/removal; other command kinds/schemas remain unsupported.",
             stage.launch.level_id,
             stage.local_slot,
             session.roster.manager.players.len(),

@@ -158,6 +158,10 @@ impl Stream {
     pub fn drained(&self) -> bool {
         self.framing.output.is_empty()
     }
+    #[cfg(test)]
+    pub(super) fn has_unread_input(&self) -> bool {
+        self.socket.peek(&mut [0]).is_ok_and(|count| count > 0)
+    }
 }
 
 #[cfg(test)]

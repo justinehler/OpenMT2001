@@ -40,7 +40,7 @@ impl FireworkTexture {
         Ok(Self {
             width: image.width,
             height: image.height,
-            rgba: openmt2001::texture::loader_pixels(image).into(),
+            rgba: image.texels.into(),
         })
     }
     #[cfg(test)]
@@ -299,12 +299,47 @@ mod tests {
     }
 
     #[test]
+    fn archived_firework_load_preserves_stored_rgba() {
+        // #712: exercise the production archive bank loader, without a GPU.
+        let stored = [24, 56, 198, 128];
+        let mut archive = 2u32.to_le_bytes().to_vec();
+        for _ in 0..2 {
+            let mut header = [0u32; 14];
+            header[0] = 0x1000;
+            header[1] = 1;
+            header[2] = 1;
+            header[3] = 1f32.to_bits();
+            header[4] = 1f32.to_bits();
+            for word in header {
+                archive.extend(word.to_le_bytes());
+            }
+            archive.extend(stored);
+        }
+        let index = openmt2001::archive::ArchiveIndex {
+            header_words: [0; 8],
+            version: 3,
+            header_flags: 0,
+            entries: vec![openmt2001::archive::ArchiveEntry {
+                path: FIREWORK_BANK.into(),
+                offset: 0,
+                length: archive.len() as u64,
+                metadata: [0; 13],
+            }],
+        };
+        let set = openmt2001::texture::TextureSet::parse(&archive).unwrap();
+        assert_ne!(openmt2001::texture::loader_pixels(&set.textures[1]), stored);
+        let texture = FireworkTexture::load(&index, &archive).unwrap();
+        let draw = texture.empty_draw();
+        assert_eq!((draw.width, draw.height), (1, 1));
+        assert_eq!(draw.rgba.as_ref(), stored);
+        assert_eq!(draw.mode, SurfaceMode::ResultFireworks);
+        assert!(draw.mipmaps);
+    }
+
+    #[test]
     #[ignore = "requires supplied original archive; no GPU"]
     fn supplied_fireworks_texture_identity_and_point_fields() {
-        use openmt2001::{
-            archive::ArchiveIndex,
-            texture::{TextureSet, loader_pixels},
-        };
+        use openmt2001::{archive::ArchiveIndex, texture::TextureSet};
         let archive = std::fs::read(openmt2001::fixtures::path("ARCHIVE_BIN")).unwrap();
         let directory = std::fs::read(openmt2001::fixtures::path("ARCHIVE_DIR")).unwrap();
         let index = ArchiveIndex::parse(&directory, archive.len() as u64).unwrap();
@@ -339,7 +374,8 @@ mod tests {
         let mut actual = texture.empty_draw();
         assert_eq!(actual.mode, SurfaceMode::ResultFireworks);
         assert_eq!((actual.width, actual.height), (128, 128));
-        assert_eq!(actual.rgba.as_ref(), loader_pixels(image));
+        // #712: the archived billboard-repeat record is already processed.
+        assert_eq!(actual.rgba.as_ref(), image.texels);
         assert!(actual.mipmaps);
         assert!(
             FireworkTexture::load(
