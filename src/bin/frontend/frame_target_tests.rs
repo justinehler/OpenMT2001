@@ -636,6 +636,76 @@ fn msaa_resolves_diagonal_edges_and_retains_world_and_ui_layers() {
     }
 }
 
+/// Pixel-aligned UI must keep its exact extent whether or not the frame is
+/// multisampled: no seam along the screen edges and no softened panel edges.
+#[test]
+fn pixel_aligned_ui_keeps_hard_edges_with_and_without_msaa() {
+    let original = renderer();
+    let identity = glam::Mat4::IDENTITY.to_cols_array();
+    let quad = |left: f32, right: f32, bottom: f32, top: f32| {
+        [
+            [left, bottom],
+            [right, bottom],
+            [left, top],
+            [left, top],
+            [right, bottom],
+            [right, top],
+        ]
+        .map(|[x, y]| [x, y, 0., 1., 1., 1., 0., 0.])
+    };
+    // The whole frame, then pixels x 8..56, y 12..30 of a 64x48 target.
+    let backdrop = quad(-1., 1., -1., 1.);
+    let panel = quad(-0.75, 0.75, -0.25, 0.5);
+    let (back, front) = ([200, 40, 20, 255], [35, 190, 75, 255]);
+    for count in [1, 4] {
+        let renderer = Renderer::from_device_with_scaled_stars(
+            original.device.clone(),
+            original.queue.clone(),
+            "UI edge test".into(),
+            None,
+            count,
+        );
+        let presenter = OffscreenPresenter {
+            renderer: &renderer,
+            blit: Blit::new(&renderer.device, COLOR_FORMAT),
+            format: COLOR_FORMAT,
+        };
+        let draw = |vertices, rgba| TexturedDraw {
+            view_projection: None,
+            vertices,
+            specular: None,
+            diffuse_alpha: None,
+            mode: SurfaceMode::Overlay,
+            width: 1,
+            height: 1,
+            rgba,
+            mipmaps: false,
+            secondary: None,
+        };
+        let world = renderer.prepare(&[], identity, None).unwrap();
+        let ui = renderer
+            .prepare(
+                &[draw(&backdrop, &back), draw(&panel, &front)],
+                identity,
+                None,
+            )
+            .unwrap();
+        let frame = FrameTarget::new(&presenter, &renderer, [64, 48]);
+        renderer.draw_prepared(&frame.color_view, &frame.depth_view, &world);
+        renderer.draw_overlay(&frame.color_view, &frame.depth_view, &ui);
+        frame.resolve(&renderer);
+        let pixels = readback(&renderer, &frame.color);
+        for y in 0..48 {
+            for x in 0..64 {
+                let inside = (8..56).contains(&x) && (12..30).contains(&y);
+                let at = (y * 64 + x) * 4;
+                let expected = if inside { front } else { back };
+                assert_eq!(pixels[at..at + 4], expected, "{count}x MSAA at {x},{y}");
+            }
+        }
+    }
+}
+
 #[test]
 fn frame_layout_world_size_preserves_four_by_three_and_widens_horizontally() {
     use crate::render_settings::FrameLayout::{Pillarbox, Stretch};
