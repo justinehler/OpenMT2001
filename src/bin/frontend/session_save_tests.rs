@@ -585,8 +585,14 @@ fn retained_save_host_roundtrip_and_delayed_terms() {
             let due=session.world.clock.timing[0];
             session.live_commands.restore_queued(Command::Demolish(demolition),
                 openmt2001::scheduler::ClockDomain::Total,due,due,false);
-            assert!(session.save_v2(&image,cameras,1).unwrap_err()
-                .contains("Cannot save due-now command 10"));
+            let due_bytes=session.save_v2(&image,cameras,1).unwrap();
+            let due_save=SaveFile::parse(&due_bytes).unwrap();
+            assert_eq!(verified_modern_presentation_queue(&due_save).unwrap(),[true]);
+            let mut due_resumed=Session::load_original(inputs(),policy(),&due_bytes).unwrap();
+            assert_eq!(due_resumed.world.pending_world.to_bytes(),session.world.pending_world.to_bytes(),
+                "native preparation must not consume a modern demolition");
+            due_resumed.restore_v2_extension(&due_save).unwrap();
+            assert_eq!(queue_image(&due_resumed),queue_image(&session));
             session.live_commands=retained;
             for _ in 0..150 {
                 host.tick(&mut session,&assets);

@@ -462,8 +462,9 @@ impl Assets {
         renderer: &openmt2001::render::Renderer,
         chat: &openmt2001::network::chat::View,
         panel: &crate::chat_panel::Panel,
+        counter: u32,
     ) -> Result<openmt2001::render::PreparedScene, String> {
-        let surfaces = self.chat_surfaces(chat, panel)?;
+        let surfaces = self.chat_surfaces(chat, panel, counter)?;
         renderer.prepare(
             &surfaces
                 .iter()
@@ -494,6 +495,7 @@ impl Assets {
         &self,
         chat: &openmt2001::network::chat::View,
         panel: &crate::chat_panel::Panel,
+        counter: u32,
     ) -> Result<Vec<crate::ui::Surface>, String> {
         use crate::ui::{self, Surface};
         let mut fonts = self.fonts.clone();
@@ -587,6 +589,7 @@ impl Assets {
                 layout.input,
                 false,
                 true,
+                counter,
             )?;
         }
         surfaces.insert(0, shapes);

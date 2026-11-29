@@ -138,6 +138,7 @@ mod campaign_picker_tests {
             message: None,
             description_first: 0,
             pointer_position: None,
+            ui_tick: 0,
         }
     }
 
@@ -276,7 +277,7 @@ mod campaign_picker_tests {
         let mut expected = header.clone();
         expected.rect(
             [35., 113., 299., 124.],
-            [openmt2001::frontend_list::HOVER_COLOR; 4],
+            [openmt2001::frontend_list::hover_color(0); 4],
         );
         let shapes = draw(&panel, Some(12));
         assert_eq!(shapes.vertices, expected.vertices);
@@ -300,7 +301,7 @@ mod campaign_picker_tests {
         );
         expected.rect(
             [35., 113., 299., 124.],
-            [openmt2001::frontend_list::HOVER_COLOR; 4],
+            [openmt2001::frontend_list::hover_color(0); 4],
         );
         assert_eq!(shapes.vertices, expected.vertices);
         assert_eq!(shapes.alpha, expected.alpha);
@@ -1389,6 +1390,7 @@ pub struct SinglePlayer {
     pub message: Option<String>,
     description_first: usize,
     pointer_position: Option<[f32; 2]>,
+    pub ui_tick: u32,
 }
 fn native_generic_click(visible: bool, busy: bool, character_screen: bool, i: usize) -> bool {
     visible && (!busy || i == 1) && if character_screen { i < 4 } else { i < 2 }
@@ -1624,6 +1626,32 @@ impl CharacterBiography {
     }
 }
 impl SinglePlayer {
+    pub fn hover_pulses(&self, hovered: Option<usize>) -> bool {
+        if !self.visible || self.character_screen {
+            return false;
+        }
+        let Some(hovered) = hovered else {
+            return false;
+        };
+        if self.tutorial_screen {
+            return hovered.checked_sub(2).is_some_and(|row| {
+                row < crate::scenarios::TUTORIALS.len() && self.tutorial_index != Some(row)
+            });
+        }
+        if let Some(custom) = &self.custom {
+            return hovered
+                .checked_sub(11)
+                .and_then(|row| custom.rows.get(row))
+                .is_some_and(
+                    |row| matches!(row, custom::Row::Level(i) if custom.selected != Some(*i)),
+                );
+        }
+        hovered
+            .checked_sub(5)
+            .and_then(|row| self.scenario_rows.get(row))
+            .is_some_and(|id| self.scenario_id != Some(*id))
+    }
+
     pub(crate) fn apply_board_language(&mut self, strings: &[Vec<u8>]) -> Result<(), String> {
         let rows = strings.iter().map(Vec::as_slice).collect::<Vec<_>>();
         self.strings = rows
@@ -1732,6 +1760,7 @@ impl SinglePlayer {
             message: None,
             description_first: 0,
             pointer_position: None,
+            ui_tick: 0,
         })
     }
     pub fn open(
@@ -2474,6 +2503,7 @@ impl SinglePlayer {
                 row,
                 self.tutorial_index == Some(row),
                 selected == Some(2 + row),
+                self.ui_tick,
             );
             ui::list_text(
                 &mut list_fonts,
@@ -2783,6 +2813,7 @@ impl SinglePlayer {
                     row,
                     self.scenario_id == Some(id),
                     selected == Some(5 + row),
+                    self.ui_tick,
                 );
                 ui::list_text(
                     &mut scenario_list_fonts,

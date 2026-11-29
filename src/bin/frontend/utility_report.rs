@@ -216,6 +216,7 @@ pub struct RightsRequest {
 #[derive(Default)]
 pub struct View {
     category: Option<usize>,
+    selection_caption: Option<u32>,
     pub details: bool,
     pub scroll: usize,
     pub row_hover: Option<usize>,
@@ -247,6 +248,7 @@ impl View {
     pub fn select(&mut self, category: Option<usize>) {
         if self.category != category {
             self.category = category;
+            self.selection_caption = None;
             self.details = false;
             self.scroll = 0;
             self.row_hover = None;
@@ -269,6 +271,32 @@ impl View {
             self.property_control_pressed = None;
             self.dirty = true;
         }
+    }
+    /// Apply the authoritative 41ed10 status projection after selection and
+    /// every session update, including rejected admission and auction cleanup.
+    pub fn apply_property_status(&mut self, locked_categories: &[usize]) {
+        let caption =
+            openmt2001::property_status::selection_caption(self.category, locked_categories);
+        if self.selection_caption != caption {
+            self.selection_caption = caption;
+            self.dirty = true;
+            if caption.is_some() {
+                // 4053a0 exits the offer/rights submode while retaining the
+                // selected report tab. Planning/adjustment exit in Intro.
+                self.property_offer_open = false;
+                self.property_rights_open = false;
+                self.property_inspection = None;
+                self.rights_inspection = None;
+                self.property_request = None;
+                self.rights_request = None;
+                self.rights_open_category = None;
+                self.property_control_hover = None;
+                self.property_control_pressed = None;
+            }
+        }
+    }
+    pub fn selection_caption(&self) -> Option<u32> {
+        self.selection_caption
     }
     pub fn pointer(&mut self, point: Option<[i32; 2]>, buttons: &[[f32; 4]]) {
         let hover = point.and_then(|[x, y]| {

@@ -498,6 +498,8 @@ pub fn verified_modern_presentation_queue(save: &SaveFile<'_>) -> Result<Vec<boo
             let packet_due = admission <= clock.timing[0];
             deferred[index] = if modern_presentation {
                 match crate::session::restore::saved_command(bytes)? {
+                    Command::Build(_) | Command::Demolish(_) => outer_due && packet_due,
+                    Command::Auction { descriptor } if word(&descriptor, 4) == 0x19 => true,
                     Command::SellBusiness(_) => true,
                     Command::PropertyTransfer { .. } => true,
                     Command::Terms(_) => true,
@@ -549,6 +551,9 @@ pub fn verified_modern_presentation_queue(save: &SaveFile<'_>) -> Result<Vec<boo
                             false
                         }
                     }
+                    Command::EventCard(_) if outer_due && packet_due => {
+                        return Err("Cannot save due-now command 1a (event card): load-stage modal and sound continuation is unsupported".into());
+                    }
                     _ if outer_due && packet_due => {
                         return Err(format!(
                             "Cannot save due-now command {:02x}: load-stage continuation is unverified",
@@ -564,6 +569,48 @@ pub fn verified_modern_presentation_queue(save: &SaveFile<'_>) -> Result<Vec<boo
     }
     input.end()?;
     Ok(deferred)
+}
+
+/// Restore the authoritative runtime queue after native preparation.
+pub(crate) fn restore_command_queue(bytes: &[u8]) -> Result<crate::live_commands::Queue, String> {
+    let mut q = Input::new(bytes);
+    let n = q.word()?;
+    if n > 4096 {
+        return Err("V2 live queue exceeds dispatch bound".into());
+    }
+    let mut queue = crate::live_commands::Queue::default();
+    for _ in 0..n {
+        let domain = match q.word()? {
+            0 => crate::scheduler::ClockDomain::Total,
+            1 => crate::scheduler::ClockDomain::Normal,
+            _ => return Err("V2 queue clock domain invalid".into()),
+        };
+        let outer = q.word()?;
+        let admission = q.word()?;
+        let direct = match q.word()? {
+            0 => false,
+            1 => true,
+            _ => return Err("V2 queue direct flag invalid".into()),
+        };
+        let h = q.blob()?;
+        let b = q.blob()?;
+        if h.len() != 24 {
+            return Err("V2 queue header size invalid".into());
+        }
+        let command = if direct {
+            if word(h, 0) != 1 || !b.is_empty() {
+                return Err("V2 direct queue kind invalid".into());
+            }
+            Command::CategoryReady {
+                category: word(h, 12),
+            }
+        } else {
+            crate::session::restore::saved_command(b)?
+        };
+        queue.restore_queued(command, domain, outer, admission, direct);
+    }
+    q.end()?;
+    Ok(queue)
 }
 
 pub struct Metadata {
@@ -652,7 +699,8 @@ impl<'data> Session<'data> {
             utilities: &self.hooks.utilities,
             frequency: &self.hooks.frequency,
             timers: &self.hooks.timers,
-            scripts: &mut self.scripts,
+            script_runtime: &mut self.scripts.runtime,
+            script_events: &self.scripts.events,
             roster: &mut self.roster,
             population: &self.population,
             road_traffic: &self.road_traffic,
@@ -968,44 +1016,7 @@ impl<'data> Session<'data> {
         if self.event_cards.remaining > 83 {
             return Err("V2 event deck count invalid".into());
         }
-        let mut q = Input::new(ext.required(9)?);
-        let n = q.word()?;
-        if n > 4096 {
-            return Err("V2 live queue exceeds dispatch bound".into());
-        }
-        let mut queue = crate::live_commands::Queue::default();
-        for _ in 0..n {
-            let domain = match q.word()? {
-                0 => crate::scheduler::ClockDomain::Total,
-                1 => crate::scheduler::ClockDomain::Normal,
-                _ => return Err("V2 queue clock domain invalid".into()),
-            };
-            let outer = q.word()?;
-            let admission = q.word()?;
-            let direct = match q.word()? {
-                0 => false,
-                1 => true,
-                _ => return Err("V2 queue direct flag invalid".into()),
-            };
-            let h = q.blob()?;
-            let b = q.blob()?;
-            if h.len() != 24 {
-                return Err("V2 queue header size invalid".into());
-            }
-            let command = if direct {
-                if word(h, 0) != 1 || !b.is_empty() {
-                    return Err("V2 direct queue kind invalid".into());
-                }
-                Command::CategoryReady {
-                    category: word(h, 12),
-                }
-            } else {
-                crate::session::restore::saved_command(b)?
-            };
-            queue.restore_queued(command, domain, outer, admission, direct);
-        }
-        q.end()?;
-        self.live_commands = queue;
+        self.live_commands = restore_command_queue(ext.required(9)?)?;
         let mut runtime = Input::new(ext.required(10)?);
         // VERSION1+ contains old caches for wire compatibility. Normal loads
         // retain 4b9f00/4bbd20's rebuilt values and script scores instead.
@@ -1164,7 +1175,8 @@ pub struct SaveProjection<'a> {
     pub utilities: &'a crate::economy::Utilities,
     pub frequency: &'a crate::timers::CalendarFrequency,
     pub timers: &'a [crate::timers::Task],
-    pub scripts: &'a mut crate::level_startup::Scripts,
+    pub script_runtime: &'a mut crate::lua4::Runtime,
+    pub script_events: &'a crate::script_events::Events,
     pub roster: &'a mut crate::level_startup::Roster,
     pub population: &'a crate::level_runtime::Population,
     pub road_traffic: &'a crate::traffic::road::runtime::RoadTraffic,
@@ -1252,8 +1264,8 @@ impl SaveProjection<'_> {
         // runtime extension, just like other named script events. Tutorial
         // callbacks restart from Level entry instead.
         let events = events::encode(
-            &self.scripts.events,
-            &mut self.scripts.runtime,
+            self.script_events,
+            self.script_runtime,
             self.roster.scripts.runtime(),
             self.tutorial_state == 1,
         )?;
