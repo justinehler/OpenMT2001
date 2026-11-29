@@ -43,6 +43,7 @@ pub(super) fn decode(
     event: &SavedScheduled<'_>,
     offset: usize,
     clock: &crate::save::SavedClock,
+    defer_to_runtime: bool,
 ) -> Result<Option<QueuedCommand>, String> {
     let Some(packet) = event.packet else {
         return Ok(None);
@@ -70,7 +71,9 @@ pub(super) fn decode(
     if outer_immediate && admission_due == u32::MAX && admission_due > clock.timing[0] {
         return Err("saved structural packet has recursive immediate inner deadline".into());
     }
-    let immediate = outer_immediate && !readmitted;
+    // Modern record9 replaces this native queue after preparation. Keep its
+    // verified actions pending here so the runtime consumer runs them once.
+    let immediate = outer_immediate && !readmitted && !defer_to_runtime;
     if immediate
         && (!super::immediate_open_after_required_records(save, offset)
             || !save

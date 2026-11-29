@@ -496,6 +496,7 @@ impl Intro {
             &self.frame_target.depth_view,
             &result.actors,
         );
+        self.frame_target.finish_world(&self.renderer);
         // 4b27e0 draws the bars over the world, before the caption, and the
         // HUD stays hidden for the whole sequence.
         let height = result.controller.letterbox_height();

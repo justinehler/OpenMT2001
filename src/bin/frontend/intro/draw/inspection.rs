@@ -178,6 +178,15 @@ impl Intro {
                     },
                 );
             }
+            if let Some(locator) = &mut view.locator {
+                locator.observe_animation_ticks(
+                    view.time_panel.animation_tick().unwrap_or(0),
+                    self.assets
+                        .process_runtime
+                        .count822d38()
+                        .map_err(|error| error.to_string())?,
+                );
+            }
             if view.strategic
                 && let (Some(locator), Some(menu)) = (&mut view.locator, &self.menu)
                 && (view.ui_graph.is_some() || locator.dirty || locator.prepared.is_none())
@@ -607,6 +616,7 @@ impl Intro {
                         }
                     }
                 }
+                self.frame_target.finish_world(&self.renderer);
                 self.renderer
                     .update_camera(&view.markers, 0, view.scene.camera, view.scene.fog)?;
                 // 004b3c70 submits the eight corners against the city depth.
@@ -616,6 +626,9 @@ impl Intro {
                     &self.frame_target.depth_view,
                     &view.markers,
                 );
+            }
+            if view.strategic {
+                self.frame_target.finish_world(&self.renderer);
             }
             if view.city_layers().hud_visible()
                 && let (Some(menu), Some(status)) = (&self.menu, &view.live_status)

@@ -1043,6 +1043,7 @@ impl SceneInputs {
                 drop(session);
             }
             Err(error) => {
+                camera_producer::record_exit(&exit_failures, error.to_string());
                 let _ = tx.send(Err(error));
             }
         }

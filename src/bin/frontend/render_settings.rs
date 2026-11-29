@@ -55,8 +55,7 @@ pub struct RenderSettings {
     /// Consumed by the MSAA follow-up to #653.
     #[allow(dead_code)]
     pub msaa: u8,
-    /// Consumed by the FXAA follow-up to #653.
-    #[allow(dead_code)]
+    /// Post-process the world before drawing UI and overlays.
     pub post_aa: PostAa,
     /// World textures with mipmaps; values above 1 also force trilinear filtering.
     pub anisotropy: u8,
