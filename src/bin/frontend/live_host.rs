@@ -443,6 +443,7 @@ impl Host {
                     self.pending_presentation.insert(0x485520);
                 }
                 Presentation::RefreshInterface => (),
+                Presentation::EventCardNotice(request) => self.admit_script_prompt(*request),
             }
         }
         Ok(())
@@ -4956,3 +4957,7 @@ pub(super) mod account_posting_test_support;
 
 #[path = "live_host/interface_controls.rs"]
 mod interface_controls;
+
+#[cfg(test)]
+#[path = "live_host/restored_card_tests.rs"]
+mod restored_card_tests;
