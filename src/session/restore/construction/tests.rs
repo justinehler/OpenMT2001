@@ -1,11 +1,11 @@
 use super::*;
 use crate::{economy, level_startup, resident, save::writer};
 
-fn put(bytes: &mut [u8], at: usize, value: u32) {
+pub(in crate::session::restore) fn put(bytes: &mut [u8], at: usize, value: u32) {
     bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
 }
 
-fn image_bytes() -> Vec<u8> {
+pub(in crate::session::restore) fn image_bytes() -> Vec<u8> {
     let mut bytes = vec![0; 0x200200];
     bytes[..2].copy_from_slice(b"MZ");
     put(&mut bytes, 0x3c, 0x80);
@@ -37,7 +37,9 @@ impl crate::building_pool::GeometryBinding for Geometry {
     }
 }
 
-fn world(image: &crate::pe::PeImage<'_>) -> (level_startup::World, level_startup::Roster) {
+pub(in crate::session::restore) fn world(
+    image: &crate::pe::PeImage<'_>,
+) -> (level_startup::World, level_startup::Roster) {
     let board = crate::board::Board::from_v14(image).unwrap();
     let timetable = [
         "ADULT",
@@ -80,7 +82,7 @@ fn world(image: &crate::pe::PeImage<'_>) -> (level_startup::World, level_startup
     (world, roster)
 }
 
-fn build() -> Command {
+pub(in crate::session::restore) fn build() -> Command {
     Command::Build(crate::construction::Command {
         category: 0,
         rectangle: [1, 1, 1, 1],
@@ -101,7 +103,7 @@ fn demolish() -> Command {
     })
 }
 
-fn save(
+pub(in crate::session::restore) fn save(
     world: &mut level_startup::World,
     roster: &level_startup::Roster,
     entries: &[(Command, ClockDomain, u32, u32)],

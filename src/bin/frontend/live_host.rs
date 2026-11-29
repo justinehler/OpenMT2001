@@ -394,6 +394,7 @@ impl Host {
         runtime.bind_panels();
         runtime.show(cash, 0)?;
         drop(runtime);
+        self.notices = session.restored_notices.clone();
         self.presentation_started = true;
         self.game_active = true;
         self.restore_player_pause(&session.world.pause);

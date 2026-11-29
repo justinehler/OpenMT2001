@@ -48,7 +48,7 @@ pub(super) fn decode(
         return Ok(None);
     };
     let word = |bytes: &[u8], at| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
-    if !matches!(word(packet, 4), 0x0f | 0x10 | 0x12 | 0x15) {
+    if !matches!(word(packet, 4), 0x0f | 0x10 | 0x11 | 0x12 | 0x15) {
         return Ok(None);
     }
     let domain = match word(event.header, 4) {
@@ -167,4 +167,4 @@ pub(super) fn apply(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
