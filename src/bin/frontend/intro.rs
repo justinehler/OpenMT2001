@@ -5,6 +5,8 @@ use crate::{frame_target::FrameTarget, present::Presenter};
 
 #[path = "intro/attract.rs"]
 mod attract;
+#[path = "intro/backdrop_audio.rs"]
+mod backdrop_audio;
 #[path = "intro/camera_keys.rs"]
 mod camera_keys;
 #[path = "intro/camera_live.rs"]
@@ -110,6 +112,7 @@ fn sync_graphics_options(
 ) -> Result<(), String> {
     let mut changed = scene.apply_water_options(graphics.water_effects, graphics.detail)?;
     changed.extend(scene.apply_halo_options(graphics.halos, graphics.detail)?);
+    changed.extend(scene.set_signal_distance(graphics.distance)?);
     let updates = changed
         .into_iter()
         .map(|i| (i, scene.draws[i].borrowed()))
@@ -170,6 +173,7 @@ pub struct Assets {
     end_menu_camera: Option<CameraSample>,
     auction_audio: crate::auction_audio::Assets,
     transport_audio: crate::transport_audio::Assets,
+    backdrop_random_state: u32,
     era_audio: crate::era_audio::Assets,
     gameplay_sound: crate::gameplay_sound::Assets,
     time_panel: crate::time_panel::Assets,
@@ -485,6 +489,8 @@ impl Assets {
             end_menu_camera: None,
             auction_audio,
             transport_audio,
+            backdrop_random_state: openmt2001::startup_rng::Snapshot::from_seed(seed)
+                .state(0x8af3ec),
             era_audio,
             gameplay_sound,
             time_panel,
@@ -940,7 +946,7 @@ struct LoadedInspection {
     saved_viewpoint: Option<(CameraSample, openmt2001::camera::BlockCamera)>,
     saved_prior_mode: Option<u32>,
     saved_auction: Option<crate::session_save::AuctionContinuation>,
-    restored_presentation: Vec<openmt2001::economy::AccountPosting>,
+    restored_presentation: Vec<openmt2001::session::restore::Presentation>,
     auction_requests: Option<mpsc::Receiver<crate::auction_bridge::Request>>,
     auction_audio_requests: Option<mpsc::Receiver<crate::auction_audio::Request>>,
     transport_audio_requests: Option<mpsc::Receiver<crate::transport_audio::Request>>,
@@ -1196,6 +1202,7 @@ enum FreshRequest {
         action: crate::business_edit::Action,
         reply: mpsc::Sender<Result<[u8; 544], String>>,
     },
+    ReportActivity(openmt2001::business_report::activity::Subscription),
     Run(bool),
     Focus(focus::Event),
     Options {
@@ -1446,7 +1453,8 @@ struct ResultView {
     actor_light: openmt2001::lighting::SceneLight,
     actors: PreparedScene,
     actor_draws: usize,
-    title: Option<(Option<u32>, Option<usize>, u8, PreparedScene)>,
+    title: Option<(Option<u64>, Option<usize>, u8, PreparedScene)>,
+    logo: Option<(openmt2001::opening_sequence::Card, u8, PreparedScene)>,
     letterbox: Option<(u8, PreparedScene)>,
 }
 #[path = "intro/inspection.rs"]
@@ -1552,6 +1560,7 @@ pub struct Intro {
     last_sample: Option<usize>,
     ended: bool,
     opening: openmt2001::opening_sequence::Controller,
+    backdrop_audio: backdrop_audio::Backdrop,
     credit_rows: Vec<crate::fresh_city::result::CreditRow>,
     pub(crate) restart_intro_music: bool,
     attract_menu: Option<crate::menu::Menu>,
@@ -2011,6 +2020,7 @@ impl Intro {
             last_sample: None,
             ended: false,
             opening: Default::default(),
+            backdrop_audio: Default::default(),
             credit_rows: Vec::new(),
             restart_intro_music: false,
             attract_menu: None,
@@ -2143,7 +2153,7 @@ impl Intro {
                 pointer,
             )?;
         }
-        self.frame_target.resolve(&self.renderer);
+
         presenter
             .present_binding(&self.frame_target.binding)
             .map_err(|e| e.to_string())
@@ -2174,7 +2184,7 @@ impl Intro {
                     .menu
                     .as_ref()
                     .is_some_and(|menu| menu.enabled_cursor_hover());
-            return Some(if hover { 3 } else { 0 });
+            return Some(crate::cursor::control_kind(hover));
         }
         self.inspection.as_ref().map(|view| {
             if let Some(state) = &view.camera_ui {
@@ -2202,10 +2212,11 @@ impl Intro {
                     0
                 };
             }
-            if self.menu.as_ref().is_some_and(|menu| {
-                view.toolbar_target(menu, &self.assets.selection.blocks)
-                    .is_some()
-            }) {
+            if self
+                .menu
+                .as_ref()
+                .is_some_and(|menu| view.control_cursor_hover(menu, &self.assets.selection.blocks))
+            {
                 return 3;
             }
             // Original mode12/13 use cursor2 for right-only and cursor3 for both buttons.
@@ -2377,7 +2388,9 @@ impl Intro {
             sample,
             process_frontend::PhysicalSample::Key {
                 key: winit::keyboard::PhysicalKey::Code(
-                    winit::keyboard::KeyCode::Tab | winit::keyboard::KeyCode::Home
+                    winit::keyboard::KeyCode::Tab
+                        | winit::keyboard::KeyCode::Home
+                        | winit::keyboard::KeyCode::KeyF
                 ),
                 down: true,
                 repeat: false,
@@ -2385,24 +2398,18 @@ impl Intro {
         ) && let Some(view) = &self.inspection
         {
             gates.active = !self.focus_pending() && self.loading.is_none();
-            gates.modal = view.options_visible()
-                || view.save_visible()
-                || view.settings_visible()
-                || view.prompts.blocks_controls()
-                || view.prompt_reply.is_some()
-                || view.auction_visible()
-                || view.stats_requested
-                || view.result.is_some()
-                || view.result_pending.is_some()
-                || view.adjustment.is_some()
-                || view.planning.is_some()
-                || view.planning_pending.is_some()
-                || view.live_status.as_ref().is_some_and(|s| {
-                    s.stats.is_some() || s.result_request.is_some() || s.market_share.is_some()
-                });
+            gates.modal = camera_live::flight::modal(view);
             gates.tutorial = view.live_status.as_ref().is_some_and(|s| {
                 s.tutorial_controls.all_disabled || s.tutorial_controls.camera_disabled
             });
+            gates.free_camera = !view.strategic
+                && view.camera_ui.is_none()
+                && (view.pointer.is_none()
+                    || view
+                        .world_caption_pointer(&self.assets.time_panel, self.menu.as_ref())
+                        .is_some())
+                && pause_keys::suppressed(&self.assets.process_runtime)
+                    .is_ok_and(|blocked| !blocked);
             gates.city_view = view
                 .camera_navigation
                 .as_ref()
@@ -2432,6 +2439,16 @@ impl Intro {
                 // The compass transaction owns both raw records and the return pose.
                 camera_keys::Action::CityView => view.toggle_navigation(&self.assets.navigation),
                 camera_keys::Action::ParentBlock => view.focus_parent_block(&self.assets.selection),
+                camera_keys::Action::FreeCamera => {
+                    if let Err(error) = view.queue_camera_event(
+                        camera_producer::Event::FreeCamera,
+                        None,
+                        None,
+                        false,
+                    ) {
+                        view.save_dialog.message = Some(error);
+                    }
+                }
             }
         }
     }
@@ -2442,7 +2459,11 @@ impl Intro {
             }
             let mut changed = view.scene.reframe(view.camera)?;
             if let Some(trees) = &mut view.trees {
-                changed.extend(trees.reframe(&mut view.scene, view.camera)?);
+                changed.extend(trees.reframe(
+                    &mut view.scene,
+                    view.camera,
+                    view.settings_menu.graphics.detail,
+                )?);
             }
             changed.extend(view.detail_visibility.reframe(
                 &mut view.scene,
@@ -2523,6 +2544,9 @@ impl Intro {
                 if !view.camera_producer.as_ref().map_or(!view.strategic, |p| {
                     p.legacy_callback_enabled(view.strategic)
                 }) {
+                    // Passive kinds still finish the physical poll. Otherwise
+                    // entering flight replays mouse motion from the old view.
+                    self.camera_physical.consumed();
                     view.tick = tick + 1;
                     view.drag = [0; 2];
                     break;
@@ -2546,6 +2570,22 @@ impl Intro {
                     buttons,
                 }
                 .gated(input_disabled);
+                if let Some(producer) = &mut view.camera_producer
+                    && producer.kind() == 0
+                {
+                    let disabled = camera_live::flight::blocked(view);
+                    // The raw owner runs exactly once at the existing 50-Hz boundary.
+                    let flight = self.camera_physical.flight(!disabled)?;
+                    view.camera_producer
+                        .as_mut()
+                        .ok_or("Flight camera owner retired")?
+                        .flight_central(flight)?;
+                    self.camera_physical.consumed();
+                    view.drag = [0; 2];
+                    view.taps = [false; 4];
+                    view.tick += 1;
+                    continue;
+                }
                 let gameplay = view.settings_menu.gameplay;
                 legacy_camera_callback(
                     LegacyCamera {
@@ -2572,9 +2612,18 @@ impl Intro {
             if view.camera_producer.as_ref().map_or(!view.strategic, |p| {
                 p.legacy_callback_enabled(view.strategic)
             }) {
-                let (eye, target) = view.inertia.sample(callback_time.fract() as f32)?;
-                view.camera.eye = eye;
-                view.camera.target = target;
+                if let Some(producer) = &mut view.camera_producer
+                    && producer.kind() == 0
+                {
+                    let pose = producer.flight_sample(callback_time.fract() as f32)?;
+                    view.camera.eye = pose.eye.map(f32::from_bits);
+                    view.camera.target = pose.target.map(f32::from_bits);
+                    view.camera.up = pose.up.map(f32::from_bits);
+                } else {
+                    let (eye, target) = view.inertia.sample(callback_time.fract() as f32)?;
+                    view.camera.eye = eye;
+                    view.camera.target = target;
+                }
             }
             view.commit_camera();
             if !view.reframe_pending
@@ -2586,7 +2635,11 @@ impl Intro {
             view.reframe_pending = false;
             let mut changed = view.scene.reframe(view.camera)?;
             if let Some(trees) = &mut view.trees {
-                changed.extend(trees.reframe(&mut view.scene, view.camera)?);
+                changed.extend(trees.reframe(
+                    &mut view.scene,
+                    view.camera,
+                    view.settings_menu.graphics.detail,
+                )?);
             }
             changed.extend(view.detail_visibility.reframe(
                 &mut view.scene,
@@ -2664,6 +2717,20 @@ impl Intro {
             }
             self.assets.flyby.sample((time - tick as f64) as f32)?
         };
+        if self.inspection.is_none() && self.loading.is_none() {
+            let audio_camera = if let Some(orbit) = &mut self.menu_camera {
+                orbit.sample(tick, 0.)
+            } else {
+                self.assets.flyby.current()
+            };
+            self.backdrop_audio.service(
+                &self.assets,
+                self.process_frontend.as_ref(),
+                audio_camera,
+                tick as u32,
+                self.audio_levels.effects,
+            );
+        }
         self.sidewalk_camera = camera;
         let mut changed = self.assets.scene.reframe(camera)?;
         if let Some(menu) = &self.menu {
@@ -2728,14 +2795,14 @@ impl Intro {
             match layer {
                 frontend_draw::Layer::Background => {
                     self.renderer.draw_prepared_with_pavement_labels(
-                        &self.frame_target.color_view,
-                        &self.frame_target.depth_view,
+                        &self.frame_target.world_color_view,
+                        &self.frame_target.world_depth_view,
                         &self.prepared,
                         &self.sidewalk_labels,
                     );
                     self.renderer.draw_world_overlay(
-                        &self.frame_target.color_view,
-                        &self.frame_target.depth_view,
+                        &self.frame_target.world_color_view,
+                        &self.frame_target.world_depth_view,
                         &self.mr_monopoly,
                     );
                     self.frame_target.finish_world(&self.renderer);

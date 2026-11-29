@@ -226,3 +226,33 @@ fn frontend_music_retires_pending_era_and_replaces_it_without_a_city_tick() {
     assert!(player.pending.is_none());
     assert!(!player.change_queued);
 }
+
+#[test]
+fn effects_only_commit_preserves_outgoing_member_and_next_fade_sample() {
+    let (mut player, mut output) = owner(63);
+    let _pending = select(&mut player, 1, true);
+    for _ in 0..23 {
+        player.service().unwrap();
+    }
+    assert_eq!(player.song.as_ref().unwrap().source_level(), 40);
+    window(&mut output, 0.5 * crate::music_gain::amplitude(40));
+    let previous = crate::settings_menu::Levels {
+        music: 63,
+        effects: 100,
+    };
+    player.audio.commit_levels(
+        Some(previous),
+        crate::settings_menu::Levels {
+            effects: 25,
+            ..previous
+        },
+        true,
+    );
+    assert_eq!(player.song.as_ref().unwrap().source_level(), 40);
+    player.service().unwrap();
+    assert_eq!(player.song.as_ref().unwrap().source_level(), 39);
+    assert_eq!(player.audio.music_level(), 63);
+    window(&mut output, 0.5 * crate::music_gain::amplitude(39));
+    player.audio.commit_levels(None, previous, true);
+    assert_eq!(player.song.as_ref().unwrap().source_level(), 63);
+}

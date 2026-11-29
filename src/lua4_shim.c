@@ -46,12 +46,7 @@ static void copy_error(mt4_runtime *runtime, const char *text, size_t length) {
     runtime->error[length] = 0;
 }
 
-static int capture_error(lua_State *L) {
-    mt4_runtime *runtime = (mt4_runtime *)lua_touserdata(L, -1);
-    if (lua_type(L, 1) == LUA_TSTRING)
-        copy_error(runtime, lua_tostring(L, 1), lua_strlen(L, 1));
-    return 0;
-}
+#include "lua4/recovery.h"
 
 /* 0x4db3b0: walk argument 1 in Lua4 hash-node order (luaH_next,
  * 0x508dc0), calling argument 2 only for table values. No Rust frame or
@@ -74,7 +69,7 @@ static int iterate_tables(lua_State *L) {
     return 0;
 }
 
-static int host_call(lua_State *L) {
+static int host_call_mode(lua_State *L, int warn) {
     int count = lua_gettop(L) - 2;
     mt4_runtime *runtime = (mt4_runtime *)lua_touserdata(L, -2);
     uint32_t id = (uint32_t)lua_tonumber(L, -1);
@@ -101,11 +96,14 @@ static int host_call(lua_State *L) {
                               &result, runtime->error, sizeof(runtime->error));
     if (status < 0) {
         runtime->error[sizeof(runtime->error) - 1] = 0;
+        if (warn) { script_warning(runtime->error); return 0; }
         lua_error(L, runtime->error);
     }
     if (status == 1) { lua_pushnumber(L, result); return 1; }
     return 0;
 }
+
+static int host_call(lua_State *L) { return host_call_mode(L, 0); }
 
 /* 4db6b0 -> 43bed0 -> 429d50. Rust supplies the active head context,
  * then returns before the nested Lua call. Keep the head until that call ends. */
@@ -115,7 +113,7 @@ static int dismiss_prompt(lua_State *L) {
     uint32_t finish = (uint32_t)lua_tonumber(L, -1);
     mt4_value value;
     double context = 0, ignored = 0;
-    int status, called = 0;
+    int status;
     if (runtime->session_ended) return 0;
     if (!runtime->handler) lua_error(L, "prompt dismissal outside active operation");
     memset(&value, 0, sizeof(value));
@@ -127,19 +125,21 @@ static int dismiss_prompt(lua_State *L) {
         lua_getglobal(L, "CATCHEVENT_InterfacePromptDismiss");
         if (lua_type(L, -1) == LUA_TFUNCTION) {
             lua_pushnumber(L, context);
-            called = lua_call(L, 1, 0);
+            lua_call(L, 1, 0);
         } else lua_pop(L, 1);
     }
     if (runtime->session_ended) return 0;
     status = runtime->handler(runtime->context, finish, &value, 0, &ignored,
                               runtime->error, sizeof(runtime->error));
-    if (status < 0 || called) lua_error(L, runtime->error);
+    if (status < 0) lua_error(L, runtime->error);
     return 0;
 }
 
 /* Tag methods receive the property table first. Its tag selects this closure's
  * callback IDs; Rust sees only the property key and optional assigned value. */
 static int host_property(lua_State *L) {
+    /* 4d6980 warns and returns on an invalid native member write. */
+    int writing = lua_gettop(L) == 5;
     if (lua_gettop(L) == 4) {
         lua_pushvalue(L, 2);
         lua_rawget(L, 1);
@@ -155,7 +155,7 @@ static int host_property(lua_State *L) {
         lua_remove(L, 2);
         lua_insert(L, 2);
     }
-    return host_call(L);
+    return host_call_mode(L, writing);
 }
 
 static int indexed_method_call(lua_State *L, int optional_tail) {
@@ -329,11 +329,22 @@ static int run_script_buffer(lua_State *L) {
     lua_getref(L, runtime->scripts);
     push_script_key(L, path, lua_strlen(L, argument));
     lua_gettable(L, -2);
-    if (lua_type(L, -1) != LUA_TSTRING) lua_error(L, "script buffer is not registered");
+    if (lua_type(L, -1) != LUA_TSTRING) {
+        lua_pushstring(L, "Error running script ");
+        lua_pushstring(L, path);
+        lua_concat(L, 2);
+        script_warning(lua_tostring(L, -1));
+        return 0;
+    }
     /* This nested parse/call stays entirely in C. The active Rust handler is
      * used only for ordinary callbacks and is never crossed by a longjmp. */
     status = lua_dobuffer(L, lua_tostring(L, -1), lua_strlen(L, -1), path);
-    if (status) lua_error(L, runtime->error[0] ? runtime->error : "nested script failed");
+    if (status) {
+        lua_pushstring(L, "Error running script ");
+        lua_pushstring(L, path);
+        lua_concat(L, 2);
+        script_warning(lua_tostring(L, -1));
+    }
     return 0;
 }
 
@@ -368,14 +379,6 @@ static int calendar_frequency(lua_State *L) {
     return 0;
 }
 
-static void push_event_function(lua_State *L, const char *prefix) {
-    lua_pushstring(L, prefix);
-    lua_pushvalue(L, 1);
-    lua_concat(L, 2);
-    lua_getglobal(L, lua_tostring(L, -1));
-    lua_remove(L, -2);
-}
-
 /* 004d5360/004d53b0 -> 004d5d00. Nested Lua initialization and immediate
  * callbacks stay in C, never calling a Lua API across an active Rust frame. */
 static int trigger_event(lua_State *L) {
@@ -404,24 +407,8 @@ static int trigger_event(lua_State *L) {
         delay = (int32_t)((uint32_t)delay - (uint32_t)openmt_lua4_ftol(clock));
         if (delay < 0) return 0;
     }
-    push_event_function(L, "EVENTINITIALISE_");
-    if (lua_type(L, -1) == LUA_TFUNCTION) {
-        lua_pushnumber(L, argument);
-        if (lua_call(L, 1, 0)) lua_error(L, runtime->error);
-    } else lua_pop(L, 1);
-    if (runtime->session_ended) return 0;
-    push_event_function(L, "EVENT_");
-    if (lua_type(L, -1) != LUA_TFUNCTION) return 0;
-    if (delay == 0) {
-        lua_pushvalue(L, -1);
-        lua_pushnumber(L, argument);
-        if (lua_call(L, 1, 1)) lua_error(L, runtime->error);
-        if (runtime->session_ended) return 0;
-        delay = openmt_lua4_ftol(lua_tonumber(L, -1));
-        lua_pop(L, 1);
-        if (delay == 0) return 0;
-    }
-    reference = lua_ref(L, 0);
+    reference = schedule_named_event(L, runtime, argument, &delay);
+    if (reference < 0) return 0;
     values[0].kind = values[1].kind = values[2].kind = LUA_TNUMBER;
     values[0].number = reference;
     values[1].number = (uint32_t)delay;
@@ -483,8 +470,10 @@ static void protected_operation(lua_State *L, void *data) {
     switch (op->action) {
     case 0:
         lua_pushuserdata(L, op->runtime);
-        lua_pushcclosure(L, capture_error, 1);
+        lua_pushcclosure(L, script_error_message, 1);
         lua_setglobal(L, LUA_ERRORMESSAGE);
+        lua_pushcfunction(L, script_alert);
+        lua_setglobal(L, "_ALERT");
         lua_newtable(L);
         op->runtime->scripts = lua_ref(L, 1);
         break;
@@ -526,9 +515,30 @@ static void protected_operation(lua_State *L, void *data) {
     case 14:
         if (op->id > 0x7fffffffU || !lua_getref(L, (int)op->id)) break;
         op->present = 1;
+        /* 4d5b40 retains the reference under the call, including on error. */
+        lua_pushvalue(L, -1);
         lua_pushnumber(L, op->number);
-        op->status = lua_call(L, 1, 1);
-        if (!op->status) op->number = lua_tonumber(L, -1);
+        lua_call(L, 1, 1);
+        op->number = lua_tonumber(L, -1);
+        break;
+    case 25: {
+        int32_t delay = 0;
+        int reference;
+        lua_pushstring(L, op->name);
+        reference = schedule_named_event(L, op->runtime, (int32_t)op->number, &delay);
+        op->present = reference >= 0;
+        op->id = (uint32_t)reference;
+        op->number = (double)(uint32_t)delay;
+        break;
+    }
+    case 26:
+        /* 4d5fb0: presence is true even if the handler fails; no result. */
+        lua_getglobal(L, op->name);
+        if (lua_type(L, -1) == LUA_TFUNCTION) {
+            op->present = 1;
+            lua_pushnumber(L, op->number);
+            lua_call(L, 1, 0);
+        }
         break;
     case 15:
         /* lua_unref assumes a valid occupied slot. Check before entering it;

@@ -150,6 +150,17 @@ pub struct Point {
 }
 
 impl Tables {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn synthetic() -> Self {
+        Self {
+            angles: [0.; 8],
+            multipliers: [1.; 8],
+            sine: [0.; 8],
+            cosine: [1.; 8],
+            colors: [0xff806040; 9],
+        }
+    }
+
     pub fn from_v14(image: &PeImage<'_>) -> Result<Self, String> {
         let mut angles = [0.; 8];
         let mut multipliers = [0.; 8];

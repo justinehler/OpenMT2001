@@ -11,7 +11,7 @@ pub struct Product {
     pub fraction: f32,
 }
 pub struct Inputs<'a> {
-    /// Retail pricing inherits PC53 before the first reset, PC64 afterward.
+    /// Pricing and margin inherit PC53 before the first reset, PC64 afterward.
     pub precision: crate::x87::Precision,
     pub hour: i32,
     /// Original822d40, supplied independently of the phase/hour.
@@ -199,9 +199,25 @@ pub(crate) fn initialize_after_charge(
             put_float(business, 0x1ec + slot * 4, price);
             let at = 0x80 + slot * 0x34;
             let stock = u16::from_le_bytes(business[at..at + 2].try_into().unwrap());
-            let profit = (f64::from(price) - f64::from(product.value)) * f64::from(stock)
-                + f64::from(float(business, 0x20));
-            put_float(business, 0x20, profit as f32);
+            let previous = float(business, 0x20);
+            // 461431..461457 retains price - wholesale, the stock product,
+            // and the previous economic value until this slot's f32 store.
+            let profit = (|| -> Result<f32, &'static str> {
+                let margin = input.precision.add(
+                    Sum::from_f32(price)?,
+                    Sum::from_f32(product.value)?.negated(),
+                );
+                let profit = input.precision.mul(margin, Sum::from_i32(i32::from(stock)));
+                Ok(input
+                    .precision
+                    .add(profit, Sum::from_f32(previous)?)
+                    .to_f32())
+            })()
+            .unwrap_or_else(|_| {
+                ((f64::from(price) - f64::from(product.value)) * f64::from(stock)
+                    + f64::from(previous)) as f32
+            });
+            put_float(business, 0x20, profit);
         }
     }
     if kind == 1 {

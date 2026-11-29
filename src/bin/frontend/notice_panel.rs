@@ -72,14 +72,14 @@ impl Assets {
             .iter()
             .position(|b| *b == 0)
             .ok_or("Notification actor terminator")?;
-        let actor = notice.actor[..end]
-            .iter()
-            .map(|b| {
-                b.checked_sub(32)
-                    .filter(|c| *c <= 94)
-                    .ok_or("Notification actor glyph")
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        // 420670 inserts the stored name through 4e7fe0 -> 4e7690.
+        let actor = openmt2001::prompt_format::map_text(
+            &notice.actor[..end],
+            self.strings
+                .first()
+                .ok_or("Notification language map missing")?,
+        )
+        .ok_or("Notification language map truncated")?;
         let category = *self
             .categories
             .get(notice.category_kind as usize)
@@ -309,4 +309,61 @@ fn original_notification_panel() {
             .unwrap();
         crate::capture_test::capture_overlay(&renderer, &background, &panel, &path);
     }
+}
+
+#[test]
+fn announcement_names_follow_selected_language() {
+    let encoded = |text: &[u8]| text.iter().map(|b| b - 32).collect::<Vec<_>>();
+    let mut strings = vec![vec![]; 1508];
+    strings[0] = (0..224).map(|n| n as u8).collect();
+    strings[0][0xe9 - 32] = 137;
+    strings[1] = encoded(b"Category");
+    strings[2] = encoded(b"Business");
+    strings[1506] = encoded(b"%s bought %i.");
+    strings[1507] = encoded(b"%s opened %i in %i.");
+    let mut assets = Assets {
+        fonts: vec![],
+        tab: vec![],
+        strings,
+        categories: vec![0],
+        businesses: vec![2],
+        colors: vec![],
+    };
+    for (actor, glyphs) in [
+        (
+            b"Andr\xe9\0ignored".as_slice(),
+            [encoded(b"Andr"), vec![137]].concat(),
+        ),
+        (b"Dog\0ignored".as_slice(), encoded(b"Dog")),
+    ] {
+        for business_kind in [None, Some(0)] {
+            let notice = Notice {
+                category: 0,
+                category_kind: 0,
+                character: 0,
+                actor: actor.to_vec(),
+                business_kind,
+            };
+            let suffix = if business_kind.is_some() {
+                b" opened Business in Category.".as_slice()
+            } else {
+                b" bought Category.".as_slice()
+            };
+            assert_eq!(
+                assets.text(&notice).unwrap(),
+                [glyphs.clone(), encoded(suffix)].concat()
+            );
+            assert_eq!(notice.actor, actor);
+        }
+    }
+    // Row zero belongs to the selected language, not a hardcoded code page.
+    assets.strings[0][0xe9 - 32] = 149;
+    let notice = Notice {
+        category: 0,
+        category_kind: 0,
+        character: 0,
+        actor: b"Andr\xe9\0".to_vec(),
+        business_kind: None,
+    };
+    assert_eq!(assets.text(&notice).unwrap()[4], 149);
 }

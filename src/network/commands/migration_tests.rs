@@ -728,6 +728,194 @@ fn failed_successor_connect_falls_back_to_the_next_admission_rank() {
     assert_eq!(session.queue.snapshot().unwrap().len(), 4);
 }
 
+fn four_session(
+    image: &crate::pe::PeImage<'_>,
+    board: &crate::board::Board,
+    local: usize,
+) -> TestSession {
+    let mut session = three_session(image, board, local.min(2));
+    let mut player = player_manager::Player {
+        reference: 0x4000,
+        bytes: session.roster.manager.players[2].bytes.clone(),
+        auxiliaries: vec![],
+    };
+    player.bytes[0x1bc] = 3;
+    session.roster.manager.players.push(player);
+    session.roster.status.current_player = session.roster.manager.players[local].reference;
+    session
+        .roster
+        .collect_accounts(&mut session.world.city)
+        .unwrap();
+    session
+}
+
+// Both clients must see the same status-3/removal pair for each lost human,
+// then keep accepting new authority commits on the resumed connection.
+fn finish_failed_peer_migration(
+    early: &mut SessionLink,
+    late: &mut SessionLink,
+    left: &mut TestSession,
+    right: &mut TestSession,
+    absent_player: usize,
+) {
+    wait_for_handoff(early, left);
+    let end = Instant::now() + WAIT;
+    while !early.commands.connection_ended(0) || !early.commands.connection_ended(absent_player) {
+        pump(early, left);
+        assert!(Instant::now() < end, "lost survivor was not removed");
+        thread::sleep(Duration::from_millis(1));
+    }
+    remove_departed(early, left);
+    while late.commands.next_enqueued < 4 {
+        pump(late, right);
+        assert!(Instant::now() < end, "remaining survivor did not resume");
+        thread::sleep(Duration::from_millis(1));
+    }
+    for session in [&*left, &*right] {
+        let queued = session.queue.snapshot().unwrap();
+        assert_eq!(queued.len(), 4);
+        for player in [0, absent_player] {
+            assert_eq!(
+                queued
+                    .iter()
+                    .filter(|entry| matches!(entry.4,
+                live_commands::Command::OutcomeNotice { player: p, reason: 3 }
+                    if *p == player as i32))
+                    .count(),
+                1
+            );
+            assert_eq!(
+                queued
+                    .iter()
+                    .filter(|entry| matches!(entry.4,
+                        live_commands::Command::Eliminate { slot } if *slot == player
+                    ))
+                    .count(),
+                1
+            );
+        }
+    }
+    let new_owner = early
+        .commands
+        .owners
+        .iter()
+        .position(|&peer| peer == Some(early.commands.local_peer))
+        .unwrap() as u8
+        + 1;
+    early
+        .commands
+        .submit(
+            &early.worker,
+            live_commands::Command::PropertyTransfer {
+                category: 7,
+                owner: new_owner,
+                amount: 500,
+            },
+            &mut left.queue,
+            &mut left.world.city.categories,
+            Targets::default(),
+            10,
+        )
+        .unwrap();
+    while late.commands.next_enqueued < 5 {
+        pump(late, right);
+        assert!(Instant::now() < end, "resumed commits stopped");
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(early.commands.next_enqueued, 5);
+    for session in [&*left, &*right] {
+        assert!(matches!(session.queue.snapshot().unwrap()[4].4,
+            live_commands::Command::PropertyTransfer { category: 7, owner, amount: 500 } if *owner == new_owner
+        ));
+    }
+    assert_eq!(early.commands.authority, late.commands.authority);
+    assert!(!early.worker.host_lost());
+    assert!(!late.worker.host_lost());
+}
+
+#[test]
+fn a_survivor_closing_after_resume_does_not_abort_the_other_survivors() {
+    use std::io::Write;
+    let bytes = image_bytes();
+    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let board = crate::board::Board::from_v14(&image).unwrap();
+    let (host, mut clients) = worker::tests::playing_peers(3);
+    let (closer, closer_peer) = clients.pop().unwrap();
+    let (late, late_peer) = clients.pop().unwrap();
+    let (early, early_peer) = clients.pop().unwrap();
+    host.bind_world(1).unwrap();
+    let owners = [
+        Some(0),
+        Some(early_peer),
+        Some(late_peer),
+        Some(closer_peer),
+    ];
+    let mut early = three_link(early, early_peer, &owners);
+    let mut late = three_link(late, late_peer, &owners);
+    let mut left = four_session(&image, &board, 1);
+    let mut right = four_session(&image, &board, 2);
+    let state = early.worker.gameplay_owner().lock().unwrap();
+    let address = state
+        .directory
+        .iter()
+        .find(|e| e.0 == early_peer)
+        .unwrap()
+        .2;
+    let session = state.session.unwrap();
+    drop(state);
+    // The closer's real worker stays unbound, so only this raw Resume reaches
+    // the successor. Close both directions before the standby reply arrives.
+    let mut socket = std::net::TcpStream::connect(address).unwrap();
+    socket
+        .write_all(
+            &crate::network::codec::encode(&crate::network::Frame {
+                session,
+                sequence: 0,
+                message: Message::Resume {
+                    slot: closer_peer,
+                    next_enqueued: 0,
+                    deadline: 25,
+                },
+            })
+            .unwrap(),
+        )
+        .unwrap();
+    socket.shutdown(std::net::Shutdown::Both).unwrap();
+    drop(socket);
+    drop(host);
+    finish_failed_peer_migration(&mut early, &mut late, &mut left, &mut right, 3);
+    drop(closer);
+}
+
+#[test]
+fn candidate_closing_after_accept_elects_the_next_survivor_and_removes_the_candidate() {
+    let bytes = image_bytes();
+    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let board = crate::board::Board::from_v14(&image).unwrap();
+    let (host, mut clients) = worker::tests::playing_peers(3);
+    let (late, late_peer) = clients.pop().unwrap();
+    let (early, early_peer) = clients.pop().unwrap();
+    let (candidate, candidate_peer) = clients.pop().unwrap();
+    host.bind_world(1).unwrap();
+    let responder =
+        worker::tests::replace_standby_candidate(&[&early, &late], candidate_peer, None);
+    let owners = [
+        Some(0),
+        Some(candidate_peer),
+        Some(early_peer),
+        Some(late_peer),
+    ];
+    let mut early = three_link(early, early_peer, &owners);
+    let mut late = three_link(late, late_peer, &owners);
+    let mut left = four_session(&image, &board, 2);
+    let mut right = four_session(&image, &board, 3);
+    drop(candidate);
+    drop(host);
+    finish_failed_peer_migration(&mut early, &mut late, &mut left, &mut right, 1);
+    assert_eq!(early.commands.authority, early_peer);
+    responder.join().unwrap();
+}
+
 #[test]
 fn ahead_survivor_is_rejected_when_no_retained_window_can_bridge_the_gap() {
     let bytes = image_bytes();

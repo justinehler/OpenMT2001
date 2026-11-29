@@ -51,8 +51,14 @@ pub(crate) fn service_with_music_poll(
             openmt2001::stall_site!("channel send"),
         );
     }
+    // 465516 switches to mode 1 once the prepared auction room is active.
+    let auction_active = view
+        .auction
+        .scene
+        .as_ref()
+        .is_some_and(|(_, active)| *active);
     view.transport_audio_player
-        .set_interface_mode(if view.strategic { 3 } else { 0 });
+        .set_interface_mode(transport_interface_mode(auction_active, view.strategic));
     view.transport_audio_player
         .drain_requests(view.transport_audio_requests.as_ref());
     while !view.era_audio_player.output_pending()
@@ -82,7 +88,13 @@ pub(crate) fn service_with_music_poll(
         ) {
             view.last_status_query = Instant::now() - std::time::Duration::from_secs(1);
         }
-        let result = view.gameplay_sound_player.apply(request.operation);
+        let result = if request.operation == crate::gameplay_sound::Operation::AuctionAmbientCreate
+        {
+            view.gameplay_sound_player
+                .enter_auction(&mut view.transport_audio_player)
+        } else {
+            view.gameplay_sound_player.apply(request.operation)
+        };
         if request
             .reply
             .stall_send(result.clone(), openmt2001::stall_site!("channel send"))
@@ -94,3 +106,17 @@ pub(crate) fn service_with_music_poll(
     }
     Ok(())
 }
+
+fn transport_interface_mode(auction_active: bool, strategic: bool) -> u32 {
+    if auction_active {
+        1
+    } else if strategic {
+        3
+    } else {
+        0
+    }
+}
+
+#[cfg(test)]
+#[path = "audio_transport_tests.rs"]
+mod transport_tests;

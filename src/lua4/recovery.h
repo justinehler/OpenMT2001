@@ -1,0 +1,82 @@
+/* Warning/recovery boundaries recovered from 4d5230/4d5290/4d5d00.
+ * All nested Lua calls remain on the C side of the Rust callback boundary. */
+#include "luadebug.h"
+#include <stdio.h>
+extern void openmt_lua4_warning(const unsigned char *, size_t);
+extern int32_t openmt_lua4_ftol(double value);
+
+static void script_warning(const char *message) {
+    openmt_lua4_warning((const unsigned char *)message, strlen(message));
+}
+static int script_alert(lua_State *L) {
+    /* 4d5230 accepts numbers as strings, ignores all other first arguments. */
+    const char *message = lua_tostring(L, 1);
+    if (message) script_warning(message);
+    return 0;
+}
+static int script_error_message(lua_State *L) {
+    mt4_runtime *runtime = (mt4_runtime *)lua_touserdata(L, -1);
+    lua_Debug frame;
+    char location[128];
+    if (lua_isstring(L, 1))
+        copy_error(runtime, lua_tostring(L, 1), lua_strlen(L, 1));
+    lua_getglobal(L, "_ALERT");
+    if (lua_type(L, -1) != LUA_TFUNCTION) return 0;
+    lua_pushstring(L, "error: ");
+    lua_pushvalue(L, 1);
+    if (lua_getstack(L, 1, &frame) && lua_getinfo(L, "Sl", &frame) && frame.currentline > 0) {
+        snprintf(location, sizeof(location), "\n  <%.70s: line %d>", frame.short_src, frame.currentline);
+        lua_pushstring(L, location);
+        lua_concat(L, 2);
+    }
+    lua_pushstring(L, "\n");
+    lua_concat(L, 3);
+    lua_rawcall(L, 1, 0);
+    return 0;
+}
+static void missing_event(lua_State *L, const char *name) {
+    lua_pushstring(L, "Unable to find event function for ");
+    lua_pushstring(L, name);
+    lua_concat(L, 2);
+    script_warning(lua_tostring(L, -1));
+    lua_pop(L, 1);
+}
+/* The optional initializer restores its saved top even after a failed call.
+ * The body retains a second function underneath the protected invocation:
+ * 505a70 removes the failed invocation, leaving that function for tonumber
+ * (zero), rather than a fabricated successful nil result. 4d5d00 then restores
+ * the saved top. Do not roll back script/host side effects. */
+static int schedule_named_event(lua_State *L, mt4_runtime *runtime, int32_t argument, int32_t *delay) {
+    int top = lua_gettop(L), reference = -1;
+    lua_pushstring(L, "EVENTINITIALISE_");
+    lua_pushvalue(L, 1);
+    lua_concat(L, 2);
+    lua_getglobal(L, lua_tostring(L, -1));
+    if (lua_type(L, -1) == LUA_TFUNCTION) {
+        lua_pushnumber(L, argument);
+        lua_call(L, 1, 0);
+    }
+    lua_settop(L, top);
+    if (runtime->session_ended) return -1;
+    lua_pushstring(L, "EVENT_");
+    lua_pushvalue(L, 1);
+    lua_concat(L, 2);
+    lua_getglobal(L, lua_tostring(L, -1));
+    lua_remove(L, -2);
+    if (lua_type(L, -1) != LUA_TFUNCTION) {
+        missing_event(L, lua_tostring(L, 1));
+        lua_settop(L, top);
+        return -1;
+    }
+    if (*delay == 0) {
+        lua_pushvalue(L, -1);
+        lua_pushnumber(L, argument);
+        lua_call(L, 1, 1);
+        if (runtime->session_ended) { lua_settop(L, top); return -1; }
+        *delay = openmt_lua4_ftol(lua_tonumber(L, -1));
+        lua_pop(L, 1);
+    }
+    if (*delay != 0) reference = lua_ref(L, 0);
+    lua_settop(L, top);
+    return reference;
+}

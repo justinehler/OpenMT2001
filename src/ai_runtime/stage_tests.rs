@@ -7,6 +7,137 @@ use crate::player_manager::put;
 const DEVELOP: u32 = 1;
 const ACQUIRE: u32 = 2;
 
+#[test]
+fn auction_stage_choices_stop_35_ticks_before_room_without_an_extra_draw() {
+    use crate::ai_messages::offers::auction::{admission::Presentation, announcement};
+
+    let mut bytes = image();
+    put(&mut bytes, 0x500004 - 0x400000 + 0x1000, 0x12345678);
+    with_image(&bytes, |world, image| {
+        let mut chooser = player();
+        put(&mut chooser.bytes, 0, 0x500000);
+        put(&mut chooser.bytes, 4, 2000f32.to_bits());
+        put(&mut chooser.bytes, 0xc, u32::MAX); // No current action.
+        put(&mut chooser.bytes, 0x14 + 152, 750f32.to_bits());
+        put(&mut chooser.bytes, 0x240, 2);
+        chooser.bytes[0x1401] = 1;
+        // Use a nonconstant LCG so its final state detects every extra draw.
+        let seed = 12345u32;
+        let multiplier = 214013u32;
+        let increment = 2531011u32;
+        put(&mut chooser.bytes, 0x224, seed);
+        put(&mut chooser.bytes, 0x228, multiplier);
+        put(&mut chooser.bytes, 0x22c, increment);
+        for category in world.categories.iter_mut() {
+            category[5] = 2;
+        }
+        let mut owner = player();
+        owner.reference = 2;
+        owner.bytes[0x1bc] = 1;
+        let time = crate::ai_selection::Time { hour: 5, year: 2 };
+        world.strategy_time = Some(time);
+        let mut profiles = [[0; 0x650]];
+        profiles[0][0x5be] = 10;
+        let mut dispatch = announcement::Dispatch::default();
+        dispatch.show_announcement();
+        assert_eq!(dispatch.advance(1), 1);
+        let mut presentation = Presentation {
+            countdown: 552,
+            ..Default::default()
+        };
+        // The message promotion adds one announcement update. Two ordinary
+        // interface callbacks run per total tick; AI updates run every five.
+        dispatch.show_message();
+        let room_tick = 224185;
+        let mut choices = Vec::new();
+        let mut observed_draws = 0;
+        for tick in room_tick - 300..=room_tick {
+            for _ in 0..dispatch.advance(2) {
+                announcement::advance(&mut presentation, true, false, |_, _| Ok(0)).unwrap();
+            }
+            if tick % 5 != 0 {
+                continue;
+            }
+            let before = word(&chooser.bytes, 0x224);
+            // Keep unrelated offer/finance services inert. The controller,
+            // auction guard, strategic selector and weighted chooser are real.
+            put(&mut chooser.bytes, 8, 1);
+            ai_tick::advance(
+                &mut chooser,
+                &mut profiles,
+                &mut ai_tick::Controls {
+                    normal_tick: tick,
+                    day_tick: tick,
+                    event_gate: false,
+                },
+                image,
+                |call, player, profiles, _| {
+                    match call.address {
+                        0x47b870 => {
+                            crate::ai_guards::auction(
+                                player,
+                                profiles,
+                                Some(crate::ai_guards::Auction {
+                                    active: tick < room_tick,
+                                    progress: presentation.countdown as i32,
+                                }),
+                            )?;
+                        }
+                        0x47b8f0 => return Ok(1),
+                        0x47b240 => {
+                            crate::ai_selection::select(
+                                player,
+                                profiles,
+                                image,
+                                time,
+                                |call, player, _| {
+                                    Ok(crate::ai_selection::Reply {
+                                        value: match call.address {
+                                            0x467820 => {
+                                                choices.push(tick);
+                                                choose_stage(
+                                                    player,
+                                                    &[None, Some(&owner)],
+                                                    image,
+                                                    world,
+                                                )?
+                                            }
+                                            0x46c870 => u32::MAX, // No landscaping target.
+                                            0x466fa0 | 0x476a70 => 0,
+                                            other => panic!("unexpected planner call {other:x}"),
+                                        },
+                                        output: 0,
+                                    })
+                                },
+                            )?;
+                        }
+                        0x466fa0 | 0x47d6a0 | 0x4779b0 | 0x47b3e0 | 0x467690 | 0x467370
+                        | 0x467440 | 0x468670 | 0x12345678 => {}
+                        other => panic!("unexpected controller call {other:x}"),
+                    }
+                    Ok(0)
+                },
+            )
+            .unwrap();
+            observed_draws += usize::from(word(&chooser.bytes, 0x224) != before);
+        }
+        assert_eq!(choices.last(), Some(&(room_tick - 35)));
+        assert!(!choices.contains(&(room_tick - 30)));
+        assert_eq!(
+            choices,
+            (room_tick - 300..=room_tick - 35)
+                .step_by(5)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(observed_draws, 54);
+        let expected = (0..54).fold(seed, |state, _| {
+            state.wrapping_mul(multiplier).wrapping_add(increment)
+        });
+        assert_eq!(word(&chooser.bytes, 0x224), expected);
+        assert_eq!(word(&chooser.bytes, 0x240), 7);
+    });
+}
+
 fn image() -> Vec<u8> {
     let mut bytes = income_image(false);
     for (address, value) in [(0x525bb0, 500.0f32), (0x525ca0, 1000.0), (0x5250e0, 0.01)] {
