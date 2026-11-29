@@ -429,7 +429,8 @@ impl Session<'_> {
                 .hooks
                 .script_prompt()
                 .is_some_and(|r| r.dismissal_id == argument as u32);
-        let context = self.world.script_context(
+        let script_random = std::cell::RefCell::new(&mut self.script_random_state);
+        let mut context = self.world.script_context(
             assets.image,
             &self.resident_models,
             level_startup::HostContext {
@@ -442,6 +443,7 @@ impl Session<'_> {
                 building_base: 0x591318,
             },
         )?;
+        context.script_random = Some(&script_random);
         let mut geometry = crate::building_geometry::BuildingGeometry::new(
             assets.board,
             assets.file,
@@ -470,7 +472,10 @@ impl Session<'_> {
                 .collect();
             self.scripts.dispatch_catch_event(
                 (name, argument),
-                &mut self.world.script_state(&players),
+                &mut self
+                    .world
+                    .script_state(&players)
+                    .with_current_player(self.roster.status.current_player),
                 &context,
                 &mut geometry,
                 &mut self.hooks,
@@ -550,6 +555,7 @@ impl Session<'_> {
             ],
             prior: policy.player_message_prior,
         });
+        let script_random = std::cell::RefCell::new(&mut self.script_random_state);
         let mut script_context = self.world.script_context(
             image,
             &self.resident_models,
@@ -563,6 +569,7 @@ impl Session<'_> {
                 building_base: 0x591318,
             },
         )?;
+        script_context.script_random = Some(&script_random);
         let mut geometry = crate::building_geometry::BuildingGeometry::new(
             board,
             assets.file,
@@ -682,7 +689,7 @@ impl Session<'_> {
                                                         let players:Vec<_>=self.roster.manager.players.iter().map(|p|Some(business_binding::Player{identity:p.reference,kind:u32::from_le_bytes(p.bytes[0x154..0x158].try_into().unwrap())})).collect();
                                                         std::mem::swap(context.utilities,&mut self.hooks.utilities);
                                                         let first=self.hooks.commands.len();
-                                                        let result=self.scripts.trigger_event((name,delay,argument),&mut city.script_state(clock, &players),&script_context,&mut geometry,&mut self.hooks);
+                                                        let result=self.scripts.trigger_event((name,delay,argument),&mut city.script_state(clock, &players).with_current_player(self.roster.status.current_player),&script_context,&mut geometry,&mut self.hooks);
                                                         std::mem::swap(context.utilities,&mut self.hooks.utilities); script_context.update_clock(clock); result?;
                                                         population.refresh_bindings_if_changed(city,&self.resident_models,&self.people)?;
                                                         boundary(Event::Script{name:name.to_owned(),argument,commands:&self.hooks.commands[first..]},clock)?;
@@ -718,7 +725,7 @@ impl Session<'_> {
                                                 difficulty: self.difficulty,
                                                 tutorial_state: self.tutorial_state,
                                                 result_present: self.result_presentation.is_some(),
-                                                script_random_state: self.script_random_state,
+                                                script_random_state: **script_random.borrow(),
                                                 credit_random_state: self.credit_random_state,
                                                 particle_random_state: self.particle_random_state,
                                                 allocation_next: messages.borrow().arena.next,
@@ -767,7 +774,7 @@ impl Session<'_> {
                                             let command_start = self.hooks.commands.len();
                                             let result = self.scripts.dispatch_catch_event(
                                                 (name, argument as i32),
-                                                &mut city.script_state(clock, &players),
+                                                &mut city.script_state(clock, &players).with_current_player(self.roster.status.current_player),
                                                 &script_context,
                                                 &mut geometry,
                                                 &mut self.hooks,
@@ -1038,7 +1045,7 @@ impl Session<'_> {
                                     let city = &mut **city;
                                     if self.hooks.forced_auction_handlers.is_empty() {
                                         return vm.call_reference(invocation.reference,invocation.argument,&mut |id,args|
-                                            bindings.handle(id,args,&mut city.script_state(clock, &players),events,
+                                            bindings.handle(id,args,&mut city.script_state(clock, &players).with_current_player(roster.borrow().status.current_player),events,
                                                 &script_context,&mut geometry,&mut self.hooks));
                                     }
                                     let identity=vm.event_reference_identity(invocation.reference)?;
@@ -1047,7 +1054,7 @@ impl Session<'_> {
                                     let first=self.hooks.commands.len();
                                     self.hooks.forced_auction_allowed=allowed;
                                     let result=vm.call_reference(invocation.reference,invocation.argument,&mut |id,args|
-                                        bindings.handle(id,args,&mut city.script_state(clock, &players),events,
+                                        bindings.handle(id,args,&mut city.script_state(clock, &players).with_current_player(roster.borrow().status.current_player),events,
                                             &script_context,&mut geometry,&mut self.hooks));
                                     self.hooks.forced_auction_allowed=false;
                                     let result=result?;

@@ -1,8 +1,8 @@
 //! Synthetic coverage of the shared manual/autosave encoder and load consumers.
 use super::*;
 use crate::session_save::{
-    AutosaveRequest, SaveProjection, SaveRequest, restore_command_queue,
-    verified_modern_presentation_queue,
+    AutosaveRequest, Input, Output, SaveProjection, SaveRequest, restore_ai_runtime,
+    restore_command_queue, verified_modern_presentation_queue,
 };
 
 impl crate::traffic::road::runtime::VehicleModels for Geometry {
@@ -156,6 +156,125 @@ fn encode(
     } else {
         projection.encode(image, [[0; 196]; 2], 1, None, 0)
     }
+}
+
+#[test]
+fn late_game_ai_allocations_round_trip_through_manual_and_autosave() -> Result<(), String> {
+    let image_bytes = image_bytes();
+    let image = crate::pe::PeImage::parse(&image_bytes)?;
+    for autosave in [false, true] {
+        for count in [601, usize::from(u16::MAX)] {
+            let (mut world, mut roster) = world(&image);
+            // List1 may contain repeated business IDs: the original insertion
+            // guard checks list0, even for secondary-list insertions.
+            let rows = (0..count)
+                .map(|i| {
+                    let mut row = [0; 28];
+                    row[0] = 1;
+                    put(&mut row, 4, (i % 600) as u32);
+                    put(&mut row, 8, i as u32);
+                    put(&mut row, 24, !(i as u32));
+                    row
+                })
+                .collect();
+            roster.ai_ownership.lists.insert(0x200000, rows);
+            for i in 0..13 {
+                let mut row = [0; 12];
+                put(&mut row, 0, 100 + i);
+                put(&mut row, 4, 1);
+                put(&mut row, 8, i);
+                roster.liquidation_targets.insert(0x100000 + i * 12, row);
+            }
+            let bytes = encode(
+                &mut world,
+                &mut roster,
+                &live_commands::Queue::default(),
+                &image,
+                autosave,
+            )?;
+            let save = SaveFile::parse(&bytes)?;
+            let extension = crate::save::extension::Extension::parse(&save)?
+                .ok_or("synthetic save missing extension")?;
+            let mut loaded = level_startup::Roster::new([0; 40])?;
+            let mut demand = crate::ai_demand::State::default();
+            // Use Session::restore_v2_extension's record decoder, retaining
+            // allocations as an auction continuation does. Ordinary native
+            // loads validate these bytes before rebuilding the AI state.
+            restore_ai_runtime(&mut loaded, &mut demand, extension.required(6)?, true)?;
+            assert_eq!(loaded.ai_ownership.lists, roster.ai_ownership.lists);
+            assert_eq!(loaded.liquidation_targets, roster.liquidation_targets);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn malformed_ai_allocations_remain_load_errors() -> Result<(), String> {
+    let mut roster = level_startup::Roster::new([0; 40])?;
+    let mut demand = crate::ai_demand::State::default();
+    let mut prefix = Output(vec![]);
+    prefix.blob(&vec![0; roster.profiles.len() * 0x650])?;
+    prefix.blob(&vec![0; roster.category_counts.len() * 4])?;
+    prefix.word(0);
+    let record = |lists: &[(u32, &[u8])], targets: &[(u32, [u8; 12])]| {
+        let mut out = Output(prefix.0.clone());
+        out.word(lists.len() as u32);
+        for (reference, bytes) in lists {
+            out.word(*reference);
+            out.blob(bytes)?;
+        }
+        out.word(targets.len() as u32);
+        for (reference, row) in targets {
+            out.word(*reference);
+            out.0.extend_from_slice(row);
+        }
+        out.0.extend_from_slice(&[0; 33 * 264 + 4]);
+        Ok::<_, String>(out.0)
+    };
+    let too_many = vec![0; (usize::from(u16::MAX) + 1) * 28];
+    for (bytes, error) in [
+        (
+            record(&[(1, &[0; 27])], &[])?,
+            "V2 AI ownership list invalid",
+        ),
+        (
+            record(&[(1, &too_many)], &[])?,
+            "V2 AI ownership list invalid",
+        ),
+        (
+            record(&[(1, &[0; 28]), (1, &[0; 28])], &[])?,
+            "duplicate V2 ownership reference",
+        ),
+        (
+            record(&[], &[(1, [0; 12]), (1, [0; 12])])?,
+            "duplicate V2 liquidation reference",
+        ),
+    ] {
+        for has_auction in [false, true] {
+            assert_eq!(
+                restore_ai_runtime(&mut roster, &mut demand, &bytes, has_auction),
+                Err(error.into()),
+            );
+        }
+    }
+    let mut bytes = record(&[], &[])?;
+    let mut input = Input::new(&bytes);
+    input.blob()?;
+    input.blob()?;
+    input.word()?;
+    input.word()?;
+    let count_at = input.position();
+    put(&mut bytes, count_at, u32::MAX);
+    assert_eq!(
+        restore_ai_runtime(&mut roster, &mut demand, &bytes, true),
+        Err("V2 liquidation target count invalid".into()),
+    );
+    let bytes = record(&[(1, &[0; 28])], &[(2, [0; 12])])?;
+    // Every partial payload, including partial rows, must be rejected.
+    for end in 0..bytes.len() {
+        assert!(restore_ai_runtime(&mut roster, &mut demand, &bytes[..end], true).is_err());
+    }
+    Ok(())
 }
 
 #[test]
