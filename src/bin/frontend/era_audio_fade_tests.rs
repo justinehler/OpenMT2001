@@ -209,3 +209,20 @@ fn queued_decode_keeps_outgoing_member_registered_for_focus_actions() {
     assert_eq!(player.audio.music_level(), 63);
     window(&mut output, 0.5 * crate::music_gain::amplitude(62));
 }
+
+#[test]
+fn frontend_music_retires_pending_era_and_replaces_it_without_a_city_tick() {
+    let (mut player, mut output) = owner(100);
+    let stale = select(&mut player, 1, true);
+    let token = player.pending_token.clone().unwrap();
+    let (sender, receiver) = mpsc::channel();
+    player.frontend_with(receiver).unwrap();
+    assert!(!token.is_current());
+    assert!(stale.send(Ok(vec![0.75; 32768])).is_err());
+    assert!(player.song.is_none());
+    sender.send(Ok(vec![-0.25; 32768])).unwrap();
+    player.poll().unwrap();
+    window(&mut output, -0.25);
+    assert!(player.pending.is_none());
+    assert!(!player.change_queued);
+}

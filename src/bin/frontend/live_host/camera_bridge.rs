@@ -148,7 +148,17 @@ pub struct Admission {
 /// resolves their actual target and initializer or rejects them. No mode6->12
 /// promotion, arbitrary pose replacement, or guessed fresh/menu history.
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EndPresentation {
+    StopFireworks,
+    HideScenes,
+    ResetTransport,
+    Mode0,
+    Mode4,
+    Frontend,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NativeOperation {
+    EndPresentation(EndPresentation),
     SetKind(u32),
     SetTargetWords([u32; 3]),
     SetImmediateWords([u32; 3]),

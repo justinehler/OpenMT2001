@@ -391,6 +391,9 @@ impl Scripts {
         geometry: &mut impl crate::building_pool::GeometryBinding,
         hooks: &mut impl level_script::Hooks,
     ) -> Result<Option<f64>, String> {
+        if runtime.session_ended() {
+            return Ok(None);
+        }
         let name = format!("CATCHEVENT_{}", event.0);
         let Some(reference) = runtime.reference_function(&name)? else {
             return Ok(None);

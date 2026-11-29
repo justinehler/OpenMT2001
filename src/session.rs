@@ -2474,6 +2474,10 @@ pub struct Hooks {
     pub timers: Vec<crate::timers::Task>,
 }
 impl Hooks {
+    /// Finish hides messages without invoking their dismissal catches.
+    pub fn end_prompts(&mut self) {
+        *self.script_prompts.borrow_mut() = (self.commands.len(), Default::default());
+    }
     pub fn script_prompt(&self) -> Option<crate::prompt_queue::Request> {
         let mut metadata = self.script_prompts.borrow_mut();
         let (seen, state) = &mut *metadata;

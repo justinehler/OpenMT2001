@@ -63,6 +63,8 @@ unsafe extern "C" {
     fn mt4_iterate_binding(runtime: *mut c_void, name: *const c_char) -> c_int;
     fn mt4_new() -> *mut c_void;
     fn mt4_free(runtime: *mut c_void);
+    fn mt4_retire_on_end(runtime: *mut c_void, enabled: c_int);
+    fn mt4_session_ended(runtime: *mut c_void) -> c_int;
     fn mt4_error(runtime: *mut c_void) -> *const c_char;
     fn mt4_set_number(runtime: *mut c_void, name: *const c_char, value: f64) -> c_int;
     fn mt4_function_alias(
@@ -211,6 +213,15 @@ pub struct Runtime {
     _single_thread: PhantomData<Rc<()>>,
 }
 impl Runtime {
+    /// Live offline sessions retire event admission inside Game.End's C adapter.
+    /// A shared borrow is sufficient: Runtime is confined to its owning thread.
+    pub fn retire_on_end(&self, enabled: bool) {
+        unsafe { mt4_retire_on_end(self.raw.as_ptr(), c_int::from(enabled)) }
+    }
+    pub fn session_ended(&self) -> bool {
+        unsafe { mt4_session_ended(self.raw.as_ptr()) != 0 }
+    }
+
     /// Advance the original countdown list once. Nested script admissions use
     /// the same list, preserving traversal order rather than buffering events.
     pub fn tick_events(
@@ -279,7 +290,15 @@ impl Runtime {
                 event: crate::script_events::Event,
                 events: &mut crate::script_events::Events,
             ) -> Result<Option<f64>, String> {
-                (self.invoke)(self.vm, event, events)
+                if self.vm.session_ended() {
+                    return Ok(None);
+                }
+                let result = (self.invoke)(self.vm, event, events);
+                if self.vm.session_ended() {
+                    Ok(None)
+                } else {
+                    result
+                }
             }
             fn release(&mut self, reference: u32) -> Result<(), String> {
                 self.vm.release_reference(reference)
@@ -289,11 +308,17 @@ impl Runtime {
                 event: crate::script_events::Event,
                 events: &mut crate::script_events::Events,
             ) -> Result<Option<f64>, String> {
+                if self.vm.session_ended() {
+                    return Ok(None);
+                }
                 self.ai.invoke(event, events)
             }
             fn release_ai(&mut self, reference: u32) -> Result<(), String> {
                 self.ai.release(reference)
             }
+        }
+        if self.session_ended() {
+            return Ok(());
         }
         events.tick(&mut Host {
             vm: self,
@@ -598,6 +623,9 @@ impl Runtime {
         arguments: &[f64],
         handler: &mut Handler<'_>,
     ) -> Result<f64, String> {
+        if self.session_ended() {
+            return Ok(0.);
+        }
         let name = CString::new(name).map_err(|_| "Lua function name contains NUL")?;
         let mut bridge = Bridge { handler };
         let mut number = 0.;
@@ -633,6 +661,9 @@ impl Runtime {
         argument: i32,
         handler: &mut Handler<'_>,
     ) -> Result<Option<f64>, String> {
+        if self.session_ended() {
+            return Ok(None);
+        }
         let (_, number, present) =
             self.reference_operation(14, None, reference, f64::from(argument), handler)?;
         Ok(present.then_some(number))
@@ -718,6 +749,9 @@ impl Runtime {
         arguments: &[f64],
         handler: &mut Handler<'_>,
     ) -> Result<(), String> {
+        if self.session_ended() {
+            return Ok(());
+        }
         let name = CString::new(name).map_err(|_| "Lua chunk/function name contains NUL")?;
         let mut bridge = Bridge { handler };
         self.check(unsafe {

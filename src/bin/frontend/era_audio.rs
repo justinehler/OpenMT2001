@@ -111,6 +111,7 @@ impl Assets {
             found.push(path);
         }
         let songs: [PathBuf; 7] = found.try_into().map_err(|_| "era song catalog length")?;
+        checked_name(image, 0x542c20, "music_intro.wma")?;
         checked_name(image, 0x5419bc, "presixoclock.wav")?;
         let before_six = pcm16(&installer.join("Standard/sound/high/Presixoclock.wav"))?;
         Ok(Self {
@@ -185,6 +186,36 @@ impl Player {
         Ok(())
     }
 
+    ///4952f0 resets the music catalog, starts music_intro and leaves the era
+    ///registrations available. The retained Player also owns music on the final
+    ///statistics screen, where the city worker is still retained.
+    pub fn start_frontend_music(&mut self) -> Result<(), String> {
+        let path = self.assets.songs[0]
+            .parent()
+            .ok_or("music directory absent")?
+            .join("music_intro.wma");
+        let ffmpeg = self.assets.ffmpeg.clone();
+        let (sender, receiver) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("openmt-frontend-music".into())
+            .spawn(move || {
+                let _ = sender.send(decode(&ffmpeg, &path));
+            })
+            .map_err(|error| format!("frontend music decoder thread: {error}"))?;
+        self.frontend_with(receiver)
+    }
+    fn frontend_with(&mut self, receiver: TrackDecode) -> Result<(), String> {
+        self.music_owner.cancel()?;
+        if let Some(song) = self.song.take() {
+            song.stop();
+        }
+        self.music_owner = crate::audio_bus::focus::MusicOwner::new();
+        self.pending = Some((true, receiver));
+        self.pending_token = Some(self.music_owner.token()?);
+        self.prepared = None;
+        self.change_queued = false;
+        Ok(())
+    }
     fn start_song(
         &mut self,
         source: rodio::buffer::SamplesBuffer,

@@ -1716,7 +1716,7 @@ impl Host {
         self.collect_script_prompts(session);
         session.dispatch_session_event("TutorialEvent", callback as i32, assets, false)?;
         self.collect_script_prompts(session);
-        self.settle_direct_end(session);
+        self.settle_direct_end(session, assets);
         Ok(())
     }
     /// A committed 3D navigation pick is admitted by the original tutorial
@@ -1755,7 +1755,7 @@ impl Host {
             .ok_or("Tutorial pick has no active prompt")?;
         session.dispatch_session_event("Picked3D", callback, assets, false)?;
         self.collect_script_prompts(session);
-        self.settle_direct_end(session);
+        self.settle_direct_end(session, assets);
         Ok(true)
     }
     pub fn human_card(
@@ -2104,22 +2104,25 @@ impl Host {
                     }
                 }
                 level_script::Command::ResultEnd => {
-                    // All Game.End routes reach4ba1d0 and clear8b22dc at4ba291.
-                    // Player pause and result-sequence entry leave this byte set.
-                    self.game_active = false;
-                    self.running = false;
-                    //4ba1df/43c690 hides visible widgets in normal manager57e710.
-                    let hidden = self
-                        .time_runtime
-                        .lock()
-                        .map_err(|_| "Time runtime poisoned".to_owned())
-                        .and_then(|mut runtime| runtime.hide(0));
-                    if let Err(error) = hidden {
-                        self.fail(error);
-                    }
                     if session.connected.is_none() && session.result_presentation().is_none() {
+                        // Final history must precede inactive/hide. The ordered
+                        // transaction consumes this request at this callback boundary.
                         self.observe_direct_end(arguments);
-                    } else if session.tutorial_state == 1 {
+                    } else {
+                        self.game_active = false;
+                        self.running = false;
+                        let hidden = self
+                            .time_runtime
+                            .lock()
+                            .map_err(|_| "Time runtime poisoned".to_owned())
+                            .and_then(|mut runtime| runtime.hide(0));
+                        if let Err(error) = hidden {
+                            self.fail(error);
+                        }
+                    }
+                    if (session.connected.is_some() || session.result_presentation().is_some())
+                        && session.tutorial_state == 1
+                    {
                         self.tutorial_end_requested = Some(matches!(arguments.first(),
                             Some(Value::Number(value)) if *value != 0.));
                     }
@@ -2169,7 +2172,7 @@ impl Host {
             return;
         }
         self.collect_script_prompts(session);
-        if self.settle_direct_end(session) || self.stop_retired_camera() {
+        if self.settle_direct_end(session, assets) || self.stop_retired_camera() {
             return;
         }
         if !self.running || self.failure.is_some() || session.world.pause.has_reason() {
@@ -2818,7 +2821,7 @@ impl Host {
             return;
         }
         self.collect_script_prompts(session);
-        if self.settle_direct_end(session) {
+        if self.settle_direct_end(session, assets) {
             return;
         }
         let result = result.and_then(|()| {
@@ -3468,7 +3471,7 @@ impl Host {
         if self.stop_retired_camera() || self.failure.is_some() || self.result_completed {
             return;
         }
-        if self.settle_direct_end(session) {
+        if self.settle_direct_end(session, assets) {
             return;
         }
         self.collect_synchronization_dialog(session);
@@ -3509,12 +3512,13 @@ impl Host {
         }
         if session.tutorial_state == 1 && !self.tutorial_started {
             self.tutorial_started = true;
-            if let Err(error) = session.enter_tutorial_level(assets) {
-                self.fail(error);
+            let entered = session.enter_tutorial_level(assets);
+            self.collect_script_prompts(session);
+            if self.settle_direct_end(session, assets) {
                 return;
             }
-            self.collect_script_prompts(session);
-            if self.settle_direct_end(session) {
+            if let Err(error) = entered {
+                self.fail(error);
                 return;
             }
         }
@@ -3661,6 +3665,10 @@ impl Host {
                     return Err("Explicit camera retirement interrupted timer dispatch".into());
                 }
                 Ok(()) => {}
+            }
+            if self.result_completed {
+                cancelled = true;
+                return Err("Game.End completed timer dispatch".into());
             }
             if let Some(error) = &self.failure {
                 return Err(error.clone());

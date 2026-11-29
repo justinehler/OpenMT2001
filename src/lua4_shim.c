@@ -21,6 +21,8 @@ typedef struct {
     void *context;
     int scripts;
     int business_tag;
+    int retire_on_end;
+    int session_ended;
     char error[512];
 } mt4_runtime;
 typedef struct {
@@ -79,6 +81,7 @@ static int host_call(lua_State *L) {
     mt4_value values[256];
     double result = 0;
     int i, status;
+    if (runtime->session_ended) return 0;
     if (!runtime->handler) lua_error(L, "host callback outside active operation");
     if (count < 0 || count > 256) lua_error(L, "host callback argument limit");
     for (i = 0; i < count; ++i) {
@@ -113,12 +116,13 @@ static int dismiss_prompt(lua_State *L) {
     mt4_value value;
     double context = 0, ignored = 0;
     int status, called = 0;
+    if (runtime->session_ended) return 0;
     if (!runtime->handler) lua_error(L, "prompt dismissal outside active operation");
     memset(&value, 0, sizeof(value));
     status = runtime->handler(runtime->context, begin, &value, 0, &context,
                               runtime->error, sizeof(runtime->error));
     if (status < 0) lua_error(L, runtime->error);
-    if (status != 1) return 0;
+    if (status != 1 || runtime->session_ended) return 0;
     if (context != 0) {
         lua_getglobal(L, "CATCHEVENT_InterfacePromptDismiss");
         if (lua_type(L, -1) == LUA_TFUNCTION) {
@@ -126,6 +130,7 @@ static int dismiss_prompt(lua_State *L) {
             called = lua_call(L, 1, 0);
         } else lua_pop(L, 1);
     }
+    if (runtime->session_ended) return 0;
     status = runtime->handler(runtime->context, finish, &value, 0, &ignored,
                               runtime->error, sizeof(runtime->error));
     if (status < 0 || called) lua_error(L, runtime->error);
@@ -240,6 +245,8 @@ extern int32_t openmt_lua4_ftol(double value);
  * indices instead of -1/-2 until conversion is finished. */
 static int host_result_end(lua_State *L) {
     int count = lua_gettop(L) - 3;
+    mt4_runtime *runtime = (mt4_runtime *)lua_touserdata(L, -3);
+    int result;
     double primary = 0, secondary = 0;
     if (count >= 1 && lua_isnumber(L, 1)) {
         if (count >= 2 && lua_isnumber(L, 2)) {
@@ -254,7 +261,9 @@ static int host_result_end(lua_State *L) {
     lua_pushnumber(L, secondary);
     lua_insert(L, 2);
     lua_pop(L, 1);
-    return host_call(L);
+    result = host_call(L);
+    if (runtime->retire_on_end) runtime->session_ended = 1;
+    return result;
 }
 
 /* Fixed original callback signatures, using Lua's own conversions. Closure
@@ -315,6 +324,7 @@ static int run_script_buffer(lua_State *L) {
     int argument = lua_gettop(L) - 1;
     const char *path = argument ? lua_tostring(L, argument) : NULL;
     int status;
+    if (runtime->session_ended) return 0;
     if (!path) lua_error(L, "script path must be a string");
     lua_getref(L, runtime->scripts);
     push_script_key(L, path, lua_strlen(L, argument));
@@ -337,6 +347,7 @@ static int calendar_frequency(lua_State *L) {
     mt4_value value;
     const char *names[] = {"GAME_MINUTE", "GAME_HOUR", "GAME_YEAR", "GAME_DECADE"};
     const double numbers[] = {10, 625, 15000, 150000};
+    if (runtime->session_ended) return 0;
     if (!runtime->handler) lua_error(L, "calendar binding outside active operation");
     status = runtime->handler(runtime->context, id, &value, 0, &enabled,
                               runtime->error, sizeof(runtime->error));
@@ -376,6 +387,7 @@ static int trigger_event(lua_State *L) {
     int status, reference;
     double clock = 0, ignored = 0;
     mt4_value values[3];
+    if (runtime->session_ended) return 0;
     lua_settop(L, count);
     if (count < 3) lua_settop(L, 3);
     if (!lua_tostring(L, 1)) lua_error(L, "event name must convert to a string");
@@ -397,12 +409,14 @@ static int trigger_event(lua_State *L) {
         lua_pushnumber(L, argument);
         if (lua_call(L, 1, 0)) lua_error(L, runtime->error);
     } else lua_pop(L, 1);
+    if (runtime->session_ended) return 0;
     push_event_function(L, "EVENT_");
     if (lua_type(L, -1) != LUA_TFUNCTION) return 0;
     if (delay == 0) {
         lua_pushvalue(L, -1);
         lua_pushnumber(L, argument);
         if (lua_call(L, 1, 1)) lua_error(L, runtime->error);
+        if (runtime->session_ended) return 0;
         delay = openmt_lua4_ftol(lua_tonumber(L, -1));
         lua_pop(L, 1);
         if (delay == 0) return 0;
@@ -718,6 +732,11 @@ mt4_runtime *mt4_new(void) {
 void mt4_free(mt4_runtime *runtime) {
     lua_close(runtime->state); free(runtime);
 }
+void mt4_retire_on_end(mt4_runtime *runtime, int enabled) {
+    runtime->retire_on_end = enabled;
+}
+int mt4_session_ended(mt4_runtime *runtime) { return runtime->session_ended; }
+
 const char *mt4_error(mt4_runtime *runtime) { return runtime->error; }
 int mt4_set_number(mt4_runtime *runtime, const char *name, double value) {
     mt4_operation op;

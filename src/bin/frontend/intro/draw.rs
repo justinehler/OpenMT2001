@@ -26,6 +26,22 @@ mod world_sessions;
 
 impl Intro {
     pub(super) fn draw_result(&mut self, presenter: &Presenter) -> Result<bool, String> {
+        if let Some(camera) = self.assets.end_menu_camera.take() {
+            //4952f0/4836e0 keeps the current triples, resetting orbit angle and
+            //the performance-dependent target height before the return UI.
+            let mut orbit = MenuCamera::new(camera);
+            if self
+                .assets
+                .process_runtime
+                .performance_nonzero()
+                .map_err(|e| e.to_string())?
+            {
+                orbit.target_height = 15.;
+            }
+            self.menu_camera = Some(orbit);
+            self.started = Instant::now();
+            self.last_sample = None;
+        }
         let Some(view) = self.inspection.as_mut() else {
             return Ok(false);
         };
