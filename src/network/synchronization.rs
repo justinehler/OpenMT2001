@@ -97,9 +97,9 @@ impl Synchronization {
             return Err(Error::World);
         }
         owner.validate_connection(self.binding, ingress.connection, !self.host)?;
-        if (!self.host && ingress.connection.slot() != self.authority)
-            || self.peers.get(usize::from(slot)) != Some(&Some(ingress.connection.slot()))
-        {
+        // The adopted connection carries the current authority role, including
+        // a resumed nonzero peer. Retained old-host ingress is still admissible.
+        if self.peers.get(usize::from(slot)) != Some(&Some(ingress.connection.slot())) {
             return Err(Error::Peer);
         }
         Ok(())

@@ -448,10 +448,9 @@ fn a_client_that_quits_is_removed_on_every_remaining_peer_at_one_tick() {
     assert_eq!(left.roster.manager.bytes, right.roster.manager.bytes);
 }
 
-/// A host that quits with multiple humans remaining keeps the current
-/// no-migration fallback (0x4e2740 self/host cancellation).
+/// Options quit closes the authority and lets both remaining humans migrate.
 #[test]
-fn a_host_that_quits_leaves_its_client_without_a_host() {
+fn a_host_that_quits_allows_its_clients_to_resume_on_the_successor() {
     let bytes = image_bytes();
     let image = crate::pe::PeImage::parse(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
@@ -459,6 +458,7 @@ fn a_host_that_quits_leaves_its_client_without_a_host() {
     let (host, mut clients) = crate::network::lobby::worker::tests::playing_peers(2);
     let (client, peer) = clients.pop().unwrap();
     let other_peer = clients[0].1;
+    clients[0].0.bind_world(3).unwrap();
     client.bind_world(2).unwrap();
     let (link, timer) = session_link(
         host,
@@ -472,9 +472,16 @@ fn a_host_that_quits_leaves_its_client_without_a_host() {
     quit(link, timer, &mut session);
 
     let limit = Instant::now() + WAIT;
-    while !client.host_lost() {
-        while client.poll().is_some() {}
-        assert!(Instant::now() < limit, "the client never lost its host");
+    let mut resumed = false;
+    while !resumed {
+        while let Some(item) = client.poll_gameplay() {
+            resumed |= matches!(item, Gameplay::Authority { slot, .. } if slot == other_peer);
+        }
+        assert!(!client.host_lost());
+        assert!(
+            Instant::now() < limit,
+            "the client never resumed on its successor"
+        );
         thread::sleep(Duration::from_millis(5));
     }
 }

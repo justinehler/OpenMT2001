@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Two-instance connected soak: run a host and its clients headless on
+"""Connected multiplayer soak: run a host and its clients headless on
 localhost and check that every peer stays in sync.
 
 usage: tools/mp-soak GAME [--days N | --ticks N] [--players N] [--ai N]
@@ -34,7 +34,7 @@ how many of each action the game applied and refused.
 --drop-host TICK kills only the host process this script started once its
 hourly log reaches TICK. --quit-host TICK uses Options > Quit > Yes instead.
 Survivors run to their own end; their hours are compared through the host's
-last hour, and their final outcome and tick are printed.
+last hour, then against each other through the end. Their final outcome and tick are printed.
 
 --drop-host-in-auction waits for both humans to report the same live bidding
 window, then kills the host. The host uses --auctions wait; request the auction
@@ -46,6 +46,7 @@ from the client so the host has the first human turn and holds it for the drop:
 
 The check fails unless the promoted client resolves that auction exactly once
 and advances its clock afterward. This mode requires two humans; --ai is allowed.
+
 """
 import argparse
 import json
@@ -64,8 +65,10 @@ def free_port():
         return probe.getsockname()[1]
 
 
-def first_byte(summary, out, names):
+def first_byte(summary, out, names, lost=()):
     """Name the first differing byte of a divergent hour's shared tag."""
+    if summary.startswith("survivors after host loss:"):
+        names = [name for peer, name in enumerate(names) if peer not in lost]
     match = re.search(r"\(host tick (\d+), client (\d+) tick \d+\): shared tag (\d+)", summary)
     if not match:
         return
@@ -75,7 +78,8 @@ def first_byte(summary, out, names):
         for name in (names[0], names[int(client)])
     ]
     try:
-        host, other = (open(path, "rb").read() for path in files)
+        with open(files[0], "rb") as source, open(files[1], "rb") as target:
+            host, other = source.read(), target.read()
     except OSError:
         return
     offset = next(
@@ -202,7 +206,7 @@ def main():
     loss.add_argument(
         "--drop-host", type=int, metavar="TICK",
         help="kill the host (SIGKILL) once its hourly log reaches TICK; "
-        "compare survivors through the host's last hour",
+        "compare survivors through the host's last hour and against each other afterwards",
     )
     loss.add_argument(
         "--drop-host-in-auction", action="store_true",
@@ -379,7 +383,7 @@ def main():
         [args.game, "headless", "--compare", *lost, *logs], capture_output=True, text=True
     )
     print(compare.stdout, end="")
-    first_byte(compare.stdout, out, [name for name, _ in commands])
+    first_byte(compare.stdout, out, [name for name, _ in commands], [int(lost[1])] if lost else [])
     for name in scripts:
         counts = action_counts(os.path.join(out, f"{name}.log"))
         summary = ", ".join(
