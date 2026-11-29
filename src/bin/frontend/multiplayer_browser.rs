@@ -516,7 +516,7 @@ impl BrowserPanel {
         map_missing: bool,
     ) -> Result<(), String> {
         for (i, text) in info[..4].iter().enumerate() {
-            ui::text_widget_style9(
+            ui::text_widget_style4(
                 pages,
                 &self.fonts[1].tab,
                 text,
