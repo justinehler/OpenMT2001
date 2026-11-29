@@ -767,6 +767,7 @@ impl<'data> Session<'data> {
             self.allocation_next = messages.arena.next;
             return result;
         }
+        let script_random = std::cell::RefCell::new(&mut self.script_random_state);
         let mut context = self.world.script_context(
             assets.image,
             &self.resident_models,
@@ -780,6 +781,7 @@ impl<'data> Session<'data> {
                 building_base: 0x591318,
             },
         )?;
+        context.script_random = Some(&script_random);
         let mut geometry = crate::building_geometry::BuildingGeometry::new(
             assets.board,
             assets.file,
@@ -832,6 +834,7 @@ impl<'data> Session<'data> {
             building_geometry::{BuildingGeometry, RegisteredModel},
             live_commands,
         };
+        let script_random = std::cell::RefCell::new(&mut self.script_random_state);
         let mut script_context = if self.tutorial_state == 1 {
             Some(self.world.script_context(
                 assets.image,
@@ -849,6 +852,9 @@ impl<'data> Session<'data> {
         } else {
             None
         };
+        if let Some(context) = &mut script_context {
+            context.script_random = Some(&script_random);
+        }
         let mut geometry =
             BuildingGeometry::new(assets.board, assets.file, std::mem::take(&mut self.models));
         // Direct command submission uses deterministic zero prior packet bytes;
@@ -1807,7 +1813,9 @@ impl<'data> Session<'data> {
         // Session launches (campaign, Sandbox, Skirmish, network, tutorial
         // and restore) originate after 4b9c3c. The pre-reset boot/flyby
         // invocation instead supplies PC53 to the shared startup contexts.
-        let context = world.script_context(
+        let mut script_random_state = startup.state(0x93aee8);
+        let script_random = std::cell::RefCell::new(&mut script_random_state);
+        let mut context = world.script_context(
             input.image,
             &resident_models,
             level_startup::HostContext {
@@ -1820,6 +1828,7 @@ impl<'data> Session<'data> {
                 building_base: 0x591318,
             },
         )?;
+        context.script_random = Some(&script_random);
         let default_hub = read("DEFAULT/hub.lua")?;
         let scenario_hub = read(&format!("{}/hub.lua", input.scenario))?;
         let sources = level_startup::Sources {
@@ -2275,7 +2284,7 @@ impl<'data> Session<'data> {
             policy,
             roster,
             random_registry,
-            script_random_state: startup.state(0x93aee8),
+            script_random_state,
             credit_random_state: startup.state(0x8b06e8),
             particle_random_state: startup.state(0x68c028),
             demolition_effects: crate::demolition_effect::Manager::new(startup.state(0x940cf8)),
@@ -2326,7 +2335,8 @@ impl<'data> Session<'data> {
             return Ok(());
         }
         self.scripts.bind_tutorial_camera()?;
-        let context = self.world.script_context(
+        let script_random = std::cell::RefCell::new(&mut self.script_random_state);
+        let mut context = self.world.script_context(
             assets.image,
             &self.resident_models,
             level_startup::HostContext {
@@ -2339,6 +2349,7 @@ impl<'data> Session<'data> {
                 building_base: 0x591318,
             },
         )?;
+        context.script_random = Some(&script_random);
         let mut geometry = crate::building_geometry::BuildingGeometry::new(
             assets.board,
             assets.file,
@@ -2366,7 +2377,10 @@ impl<'data> Session<'data> {
                 })
                 .collect();
             self.scripts.enter_level(
-                &mut self.world.script_state(&players),
+                &mut self
+                    .world
+                    .script_state(&players)
+                    .with_current_player(self.roster.status.current_player),
                 &context,
                 &mut geometry,
                 &mut self.hooks,
@@ -2582,3 +2596,6 @@ mod build_acceptance_tests {
         assert!(!refused_for_cash(false, false, false));
     }
 }
+
+#[cfg(test)]
+mod script_bindings_tests;

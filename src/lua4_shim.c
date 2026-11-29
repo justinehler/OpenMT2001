@@ -243,8 +243,8 @@ static int host_coerced(lua_State *L) {
     const char *shape = lua_tostring(L, -1);
     int required = (int)strlen(shape);
     if (shape[0] == 'E' && shape[1] == 0) return host_result_end(L);
-    /* Original4daa60/4dadb0 use tostring(-1), discarding earlier arguments. */
-    if (shape[0] == 'S' && shape[1] == 0)
+    /* Original4daa60/4dadb0/4db450 convert the last argument, discarding earlier values. */
+    if ((shape[0] == 'S' || shape[0] == 'L') && shape[1] == 0)
         while (count > 1) { lua_remove(L, 1); --count; }
     while (count > required) lua_remove(L, count--);
     while (count < required) {
@@ -253,7 +253,7 @@ static int host_coerced(lua_State *L) {
     }
     for (i = 0; i < required; ++i) {
         if (shape[i] == 'p' && lua_isnumber(L, i + 1)) lua_pushnumber(L, lua_tonumber(L, i + 1));
-        else if (shape[i] == 'n') lua_pushnumber(L, lua_tonumber(L, i + 1));
+        else if (shape[i] == 'n' || shape[i] == 'L') lua_pushnumber(L, lua_tonumber(L, i + 1));
         else if (shape[i] == 'N') {
             if (lua_isnumber(L, i + 1)) lua_pushnumber(L, lua_tonumber(L, i + 1));
             else lua_pushnil(L);

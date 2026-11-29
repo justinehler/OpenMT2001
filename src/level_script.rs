@@ -4,6 +4,7 @@
 mod business;
 pub mod camera;
 pub mod objective_selection;
+mod player;
 pub mod prompt_dismiss;
 pub mod random;
 mod result;
@@ -134,17 +135,28 @@ pub struct State<'a> {
     pub available: &'a mut Vec<usize>,
     pub availability_cursor: &'a mut Option<usize>,
     pub players: &'a [Option<business_binding::Player>],
+    /// Original86cfc0 identity; absent before the roster is constructed.
+    pub current_player: Option<u32>,
     pub player_accounts: &'a mut [crate::economy::PlayerAccount],
     pub player_money: &'a mut f32,
     pub construction_components: &'a mut [f32; 4],
 }
 
-/// Live globals/configuration at the script call boundary. Explicit RNG and
-/// allocator state is in State; a fresh seed is never invented by this runner.
+impl State<'_> {
+    pub fn with_current_player(mut self, reference: u32) -> Self {
+        self.current_player = Some(reference);
+        self
+    }
+}
+
+/// Live globals/configuration at the script call boundary. RNG storage is
+/// borrowed from the host; a fresh seed is never invented by this runner.
 #[derive(Clone, Copy)]
 pub struct Context<'a, 'image> {
     /// Incoming control for this invocation; early CRT callers pass PC53.
     pub precision: crate::x87::Precision,
+    /// Borrow the retained script stream across nested and scheduled calls.
+    pub script_random: Option<&'a std::cell::RefCell<&'a mut u32>>,
     pub building_parameters: crate::building_parameters::BuildingKinds,
     pub total_clock: u32,
     pub image: &'a crate::pe::PeImage<'image>,
@@ -273,7 +285,7 @@ impl Bindings {
         self.selected_objective.bind(level);
     }
 
-    /// Reserves callback IDs1..14,100..164,200..290,300..406,500..502,600..609,700..749,800..810. Host buffers
+    /// Reserves callback IDs1..14,100..164,200..290,300..406,500..502,600..609,700..750,800..810. Host buffers
     /// registered with Runtime::script_buffer satisfy nested C_RunScript calls.
     pub fn register(vm: &mut Runtime, image: &crate::pe::PeImage<'_>) -> Result<Self, String> {
         register_calendar(vm)?;
@@ -484,9 +496,9 @@ impl Bindings {
         ] {
             vm.set_number(name, value)?;
         }
-        // Original4db346 registers Random.ZeroTo at4db450. The result host
-        // consumes its separate static RNG node (93aee8) in the same VM call.
-        vm.register_coerced("C_RandomZeroTo", 708, "n")?;
+        // Original4db346 registers this for every game script VM.
+        random::register(vm)?;
+        player::register(vm)?;
         vm.register_coerced("TutorialAddArrow", 723, "nn")?;
         vm.register_coerced("CreatePrompt", 5, "ppnn")?;
         vm.register_coerced("TutorialCreateMessage", 724, "ppnn")?;
@@ -526,7 +538,7 @@ impl Bindings {
         }
         vm.execute(
             "Game bindings",
-            b"Camera={SetFlybyMode=C_ResultFlyby}; Random={ZeroTo=C_RandomZeroTo}; Interface={ForcePlayerToBid=TutorialForceBid,ForcePlayerToPass=TutorialForcePass,ForcePlayerToPullOut=TutorialForcePullOut,CreatePrompt=CreatePrompt,CreateEventList=TutorialCreateEventList,CreateMessage=TutorialCreateMessage,DismissPrompt=TutorialDismissPrompt,AddArrow=TutorialAddArrow,DisableAllControls=TutorialDisableAllControls,DisableAll3DPicking=TutorialDisableAllPicking,EnableAll3DPicking=TutorialEnableAllPicking,DisableCameraControl=TutorialDisableCameraControl,EnableControl=TutorialEnableControl,EnableControlAndChildren=TutorialEnableControlAndChildren,DisableControl=TutorialDisableControl,PositionPrompt=TutorialPositionPrompt,EnableBlockPicking=TutorialEnableBlockPicking,EnableBuildingPicking=TutorialEnableBuildingPicking,SetTutorialType=TutorialSetBuildType,SetTutorialUse=TutorialSetBuildUse}",
+            b"Camera={SetFlybyMode=C_ResultFlyby}; Interface={ForcePlayerToBid=TutorialForceBid,ForcePlayerToPass=TutorialForcePass,ForcePlayerToPullOut=TutorialForcePullOut,CreatePrompt=CreatePrompt,CreateEventList=TutorialCreateEventList,CreateMessage=TutorialCreateMessage,DismissPrompt=TutorialDismissPrompt,AddArrow=TutorialAddArrow,DisableAllControls=TutorialDisableAllControls,DisableAll3DPicking=TutorialDisableAllPicking,EnableAll3DPicking=TutorialEnableAllPicking,DisableCameraControl=TutorialDisableCameraControl,EnableControl=TutorialEnableControl,EnableControlAndChildren=TutorialEnableControlAndChildren,DisableControl=TutorialDisableControl,PositionPrompt=TutorialPositionPrompt,EnableBlockPicking=TutorialEnableBlockPicking,EnableBuildingPicking=TutorialEnableBuildingPicking,SetTutorialType=TutorialSetBuildType,SetTutorialUse=TutorialSetBuildUse}",
             &mut |_, _| Err("unexpected binding callback".into()),
         )?;
         camera::register(vm)?;
@@ -793,7 +805,10 @@ impl Bindings {
                 hooks.command(command, arguments)?;
                 Ok(None)
             }
-            708 => Err("Random.ZeroTo requires its live result RNG owner".into()),
+            708 => random::handle(context.script_random, arguments).map(Some),
+            750 => {
+                player::money(state.current_player, state.players, state.player_accounts).map(Some)
+            }
             746 => {
                 hooks.command(Command::TutorialEnableAllPicking, arguments)?;
                 Ok(None)
