@@ -1021,6 +1021,29 @@ impl Inspection {
         });
         utility_report_category(selected, blocks, self.block_information.as_ref())
     }
+    pub(super) fn world_caption_pointer(
+        &self,
+        time: &crate::time_panel::Assets,
+    ) -> Option<[i32; 2]> {
+        if !self.city_layers().hud_visible()
+            || self.options_visible()
+            || self.save_visible()
+            || self.settings_visible()
+            || self.prompts.request().is_some()
+            || self.auction_visible()
+        {
+            return None;
+        }
+        self.scene_pointer().filter(|point| {
+            !self
+                .live_status
+                .as_ref()
+                .is_some_and(|s| s.time_display.visible)
+                || time
+                    .button_in_mode(point.map(|v| v as f32 * 0.5), false)
+                    .is_none()
+        })
+    }
     pub(super) fn scene_pointer(&self) -> Option<[i32; 2]> {
         self.pointer.filter(|[x, y]| {
             if self.adjustment.is_some()

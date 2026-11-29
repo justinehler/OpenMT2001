@@ -1,0 +1,230 @@
+//! 43e0a0 world-caption formatting for the existing block/building picker.
+use crate::{
+    selection::Hit,
+    ui_text::case_zero_text::{Fonts, Text},
+};
+use openmt2001::{
+    board::Block,
+    packed_language::PackedLanguage,
+    prompt_format::{self, Argument},
+    render_scene::InspectionBuilding,
+};
+
+/// 4c2ba0 clears the primary over empty space and unlinked buildings. A block
+/// descriptor reads its metadata label; a related building reads its business
+/// proprietor (business+0a), never the land owner (building+2d).
+pub fn caption(
+    hit: Option<Hit>,
+    blocks: &[Block],
+    buildings: &[InspectionBuilding],
+    players: &[[u8; 0x1b8]],
+    language: &PackedLanguage,
+) -> Result<Option<Vec<u8>>, String> {
+    let Some(hit) = hit else { return Ok(None) };
+    let block = blocks
+        .get(hit.category)
+        .ok_or("hover caption block missing")?;
+    let Some(index) = hit.building else {
+        return language.row(block.text_id).map(|row| Some(row.to_vec()));
+    };
+    let building = buildings
+        .get(index)
+        .ok_or("hover caption building missing")?;
+    let business = building
+        .business()
+        .map(|b| (&b.record, b.name_text_id))
+        .or_else(|| {
+            building
+                .initialized_apartment
+                .as_ref()
+                .map(|b| (&b.record, b.name_text_id))
+        });
+    let Some((record, name_id)) = business else {
+        return Ok(None);
+    };
+    let owner = record[0xa];
+    let (template, arguments) = if owner == 0 {
+        // 43e231: packed row8 with The City (1116) and the business-name ID.
+        (8, [Argument::Word(1116), Argument::Word(name_id)])
+    } else {
+        let Some(player) = players.get(usize::from(owner - 1)) else {
+            return Ok(None);
+        };
+        let name = &player[0x158..];
+        let end = name
+            .iter()
+            .position(|&b| b == 0)
+            .ok_or("hover proprietor name unterminated")?;
+        // 43e255: row9 maps a literal player name, then copies the type row.
+        (9, [Argument::Text(&name[..end]), Argument::Word(name_id)])
+    };
+    let rows = language
+        .rows()
+        .into_iter()
+        .map(<[u8]>::to_vec)
+        .collect::<Vec<_>>();
+    let output = prompt_format::resource(language.row(template)?, &rows, &arguments);
+    if !output.complete {
+        return Err("hover caption formatting incomplete".into());
+    }
+    Ok(Some(output.glyphs))
+}
+
+/// The actual NoticeVisual emitter supplies wrapping at width150 and measures
+/// font0 with line gap2, rather than rejecting long player/business names.
+pub(super) fn layout(fonts: &Fonts, glyphs: &[u8]) -> Result<(Vec<Vec<u8>>, [f32; 2]), String> {
+    let mut fonts = fonts.clone();
+    let mut text = Text::normal_fields();
+    text.bounds = [0., 0., 150., 480.];
+    text.gap = 2;
+    text.append_glyphs(&mut fonts, glyphs)?;
+    text.measure(&mut fonts)?;
+    let rows = (0..text.group.count)
+        .map(|i| text.group.row(i).map(<[u8]>::to_vec))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((rows, [text.extent[2], text.extent[3]]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn language() -> PackedLanguage {
+        let mut rows = vec![vec![]; 2300];
+        rows[0] = (0..224).map(|n| n as u8).collect();
+        let packed = |s: &[u8]| s.iter().map(|b| b - 32).collect::<Vec<_>>();
+        rows[8] = packed(b"%i: %i");
+        rows[9] = packed(b"%s: %i");
+        rows[100] = packed(b"Bakery");
+        rows[101] = packed(b"School");
+        rows[1116] = packed(b"The City");
+        rows[2245] = packed(b"PARK PLACE");
+        PackedLanguage::test_rows(rows)
+    }
+    fn building() -> InspectionBuilding {
+        InspectionBuilding {
+            category: 0,
+            saved_slot: None,
+            runtime_slot: Some(0),
+            lot: [0; 4],
+            height: 1,
+            kind: 0,
+            quality: 0,
+            saved_business: None,
+            initialized_business: Some(openmt2001::render_scene::SavedBusinessInspection {
+                slot: 0,
+                name_text_id: 100,
+                record: [0; 0x220],
+                owner_character: None,
+                business_type: 0,
+                account: openmt2001::economy::BusinessAccount {
+                    cost_balance: 0.,
+                    balance: 0.,
+                },
+            }),
+            initialized_apartment: None,
+            saved_owner_character: None,
+            camera_entrance: None,
+            bounds: [[0.; 3]; 8],
+            center: [0.; 3],
+            radius: 0.,
+            translation: [0.; 3],
+        }
+    }
+    #[test]
+    fn owned_business_city_building_block_and_road_use_original_text() {
+        let language = language();
+        let blocks = [Block {
+            id: 0,
+            name: "Park Place".into(),
+            text_id: 2245,
+            kind: 0,
+            center: [0.; 2],
+            size: [1.; 2],
+            pavement_color: 0,
+            flags: 0,
+            street_sides: 0,
+        }];
+        let mut b = building();
+        b.initialized_business.as_mut().unwrap().record[0xa] = 1;
+        let mut player = [0; 0x1b8];
+        player[0x158..0x15b].copy_from_slice(b"ref");
+        let hit = Hit {
+            category: 0,
+            building: Some(0),
+        };
+        let decode = |bytes: Vec<u8>| bytes.into_iter().map(|b| b + 32).collect::<Vec<_>>();
+        assert_eq!(
+            decode(
+                caption(
+                    Some(hit),
+                    &blocks,
+                    std::slice::from_ref(&b),
+                    &[player],
+                    &language
+                )
+                .unwrap()
+                .unwrap()
+            ),
+            b"ref: Bakery"
+        );
+        b.initialized_business.as_mut().unwrap().record[0xa] = 0;
+        b.initialized_business.as_mut().unwrap().name_text_id = 101;
+        assert_eq!(
+            decode(
+                caption(Some(hit), &blocks, std::slice::from_ref(&b), &[], &language)
+                    .unwrap()
+                    .unwrap()
+            ),
+            b"The City: School"
+        );
+        assert_eq!(
+            decode(
+                caption(
+                    Some(Hit {
+                        building: None,
+                        ..hit
+                    }),
+                    &blocks,
+                    &[],
+                    &[],
+                    &language
+                )
+                .unwrap()
+                .unwrap()
+            ),
+            b"PARK PLACE"
+        );
+        assert_eq!(caption(None, &blocks, &[], &[], &language).unwrap(), None);
+        b.initialized_business = None;
+        assert_eq!(
+            caption(Some(hit), &blocks, &[b], &[], &language).unwrap(),
+            None
+        );
+    }
+    #[test]
+    fn world_captions_wrap_and_use_the_shared_pointer_rectangle() {
+        let mut fonts = crate::ui_text::case_zero_text::fixtures::fonts();
+        // Uniform authored glyph metrics: 5 advance including gap, height8.
+        for glyph in 0..=255 {
+            crate::ui_text::case_zero_text::fixtures::set_metric(&mut fonts, glyph, 32, 6);
+            crate::ui_text::case_zero_text::fixtures::set_metric(&mut fonts, glyph, 36, 8);
+        }
+        let glyphs = fonts.map(b"Short caption").unwrap();
+        let (rows, size) = layout(&fonts, &glyphs).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(size[1], 10.);
+        let b = super::super::rectangle([320, 200], size);
+        assert_eq!(b[1], 233.);
+        assert_eq!(b[3] - b[1], 14.);
+        assert!((b[0] - (320. - (size[0] + 20.) / 2.)).abs() < 0.001);
+        let glyphs = fonts
+            .map(b"A long proprietor name with a long business name")
+            .unwrap();
+        let (_, size) = layout(&fonts, &glyphs).unwrap();
+        assert!(size[1] >= 20.);
+        assert!(size[0] <= 150.);
+        let b = super::super::rectangle([639, 479], size);
+        assert!(b[2] <= 640. && b[3] <= 480.);
+    }
+}

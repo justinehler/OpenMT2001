@@ -1,5 +1,4 @@
-//! Finite 590d98 owner: immutable Navigator category descriptors and the
-//! already implemented identifier-only toolbar/locator children.
+//! Shared 590d98 caption owner for Navigator/world primaries and UI children.
 //! This is independent of Inspection.selected and its information/markers.
 use super::{
     super::{Assets, Inspection},
@@ -31,7 +30,6 @@ struct Child {
 }
 
 /// 43e040 initializes hidden, dwell0, no primary/child, empty text.
-/// No related business is supported by this finite descriptor producer.
 #[derive(Default)]
 pub struct Focus {
     visible: bool,
@@ -39,6 +37,7 @@ pub struct Focus {
     primary: Option<Primary>,
     child: Option<Child>,
     text: Option<u32>,
+    world: Option<(crate::selection::Hit, Vec<u8>)>,
 }
 impl Focus {
     /// 43e0a0's actually reached identifier-only branches. Reset text and
@@ -49,6 +48,8 @@ impl Focus {
         self.text = None;
         if let Some(child) = self.child {
             self.text = Some(child.identifier);
+        } else if self.world.is_some() {
+            // 43e0a0's related-business/inline primary, already formatted.
         } else if let Some(primary) = self.primary {
             self.text = Some(primary.identifier);
         } else {
@@ -62,6 +63,7 @@ impl Focus {
             return;
         }
         self.visible = true;
+        self.world = None;
         self.primary = Some(Primary {
             category,
             identifier,
@@ -76,10 +78,41 @@ impl Focus {
     /// The related slot has no reader on this branch and is not synthesized.
     pub fn clear_primary(&mut self) {
         self.primary = None;
+        self.world = None;
         if self.child.is_none() {
             self.visible = false;
         }
         self.refresh();
+    }
+    /// 4c2ba0 -> 43e2c0: block descriptor plus optional related building.
+    /// The same primary identity retains dwell while the pointer moves within
+    /// it; only the alternate (strategic) business producer starts at30.
+    pub(crate) fn show_world(
+        &mut self,
+        target: Option<(crate::selection::Hit, Vec<u8>)>,
+        alternate: bool,
+    ) {
+        if self.world.as_ref().map(|(hit, _)| hit) == target.as_ref().map(|(hit, _)| hit) {
+            return;
+        }
+        if target.is_some() {
+            self.primary = None;
+            self.child = None;
+            self.visible = true;
+        }
+        self.world = target;
+        self.refresh();
+        if alternate && self.world.is_some() {
+            self.dwell = 30;
+        }
+    }
+    pub(crate) fn world_caption(&self) -> Option<&[u8]> {
+        (self.visible && self.dwell > 25 && self.child.is_none())
+            .then(|| self.world.as_ref().map(|(_, text)| text.as_slice()))
+            .flatten()
+    }
+    pub(crate) fn world_target(&self) -> Option<crate::selection::Hit> {
+        self.world.as_ref().map(|(hit, _)| *hit)
     }
     /// 43e310, finite nonempty identifier child. Distinct widget identity
     /// resets dwell even when it happens to carry the same identifier.
@@ -120,7 +153,7 @@ impl Focus {
     ///43e390's conditional refresh preserves a primary category caption.
     pub fn clear_child(&mut self) {
         if self.child.take().is_some() {
-            if self.primary.is_none() {
+            if self.primary.is_none() && self.world.is_none() {
                 self.visible = false;
             }
             self.refresh();
@@ -245,6 +278,52 @@ pub fn present(
 #[cfg(test)]
 mod panel_tests {
     use super::{ChildKey, Focus};
+
+    #[test]
+    fn world_primary_waits_26_updates_tracks_identity_and_yields_to_panel_children() {
+        let mut focus = Focus::default();
+        let hit = crate::selection::Hit {
+            category: 0,
+            building: Some(0),
+        };
+        let target = || Some((hit, b"ref: Bakery".to_vec()));
+        focus.show_world(target(), false);
+        for _ in 0..25 {
+            focus.show_world(target(), false);
+            focus.advance();
+            assert_eq!(focus.world_caption(), None);
+        }
+        focus.advance();
+        assert_eq!(focus.world_caption(), Some(b"ref: Bakery".as_slice()));
+        focus.show_child(ChildKey::MainToggle, 1, false).unwrap();
+        assert_eq!(focus.world_caption(), None);
+        focus.clear_child();
+        assert_eq!(focus.world_caption(), None);
+        for _ in 0..26 {
+            focus.advance();
+        }
+        assert!(focus.world_caption().is_some());
+        focus.show_world(
+            Some((
+                crate::selection::Hit {
+                    building: None,
+                    ..hit
+                },
+                b"PARK PLACE".to_vec(),
+            )),
+            false,
+        );
+        assert_eq!(focus.world_caption(), None);
+        focus.show_world(None, false); // road or covered by a modal/panel
+        for _ in 0..30 {
+            focus.advance();
+        }
+        assert_eq!(focus.world_caption(), None);
+        focus.show_world(target(), true); // original mode3 business path
+        assert!(focus.world_caption().is_some());
+        focus.clear_primary();
+        assert_eq!(focus.world_caption(), None);
+    }
 
     #[test]
     fn city_panel_children_need_26_interface_updates_and_reset_between_close_buttons() {

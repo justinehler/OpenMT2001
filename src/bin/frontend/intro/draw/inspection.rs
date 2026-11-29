@@ -46,14 +46,7 @@ impl Intro {
                     &view.navigator_owners,
                 )?;
             }
-            if view.ui_graph.is_some() {
-                camera_live::focus::present(
-                    view,
-                    &self.assets,
-                    self.menu.as_ref(),
-                    &self.renderer,
-                )?;
-            } else {
+            if view.ui_graph.is_none() {
                 let navigator_tooltip = view
                     .pointer
                     .filter(|_| view.over_navigator())
@@ -380,6 +373,59 @@ impl Intro {
                     .selection
                     .pick(view.camera, &view.scene, point, view.selected)
             });
+            // Reuse the bracket pick. 4c2ba0's strategic path only captions a
+            // linked business, immediately; the normal city path also accepts
+            // block descriptors and waits for the shared43e3b0 counter.
+            let caption_hit = hovered.filter(|hit| {
+                view.world_caption_pointer(&self.assets.time_panel)
+                    .is_some()
+                    && (!view.strategic || hit.building.is_some())
+            });
+            if caption_hit != view.camera_focus.world_target() {
+                let text = crate::tooltip::world::caption(
+                    caption_hit,
+                    &self.assets.selection.blocks,
+                    &view.scene.inspection_buildings,
+                    view.locator
+                        .as_ref()
+                        .map(|l| l.financial_records())
+                        .unwrap_or(&view.scene.saved_players),
+                    &self.assets.ui_text.fonts().language,
+                )?;
+                view.camera_focus
+                    .show_world(caption_hit.zip(text), view.strategic);
+            }
+            if view.ui_graph.is_some() {
+                camera_live::focus::present(
+                    view,
+                    &self.assets,
+                    self.menu.as_ref(),
+                    &self.renderer,
+                )?;
+            } else {
+                // Asset/save previews have no interface owner. Match their
+                // existing icon-caption update boundary, once per preview.
+                view.camera_focus.advance();
+            }
+            let world_state = view
+                .camera_focus
+                .world_caption()
+                .zip(view.world_caption_pointer(&self.assets.time_panel))
+                .map(|(text, point)| (text.to_vec(), point.map(|v| v / 2)));
+            if world_state != view.world_tooltip_state {
+                view.world_tooltip = world_state
+                    .as_ref()
+                    .map(|(text, point)| {
+                        self.assets.tooltip.prepare_glyphs(
+                            &self.renderer,
+                            self.assets.ui_text.fonts(),
+                            text,
+                            *point,
+                        )
+                    })
+                    .transpose()?;
+                view.world_tooltip_state = world_state;
+            }
             // Host status carries world.clock.timing[0] (00822d40), the
             // simulation tick read by the original marker renderer at 4b4f40.
             if let Some(surface) = self.assets.selection.refresh_marker_surface(
@@ -822,7 +868,7 @@ impl Intro {
                         arrow,
                     );
                 }
-                if let Some(tooltip) = &view.tooltip {
+                if let Some(tooltip) = view.tooltip.as_ref().or(view.world_tooltip.as_ref()) {
                     self.renderer.draw_overlay(
                         &self.frame_target.color_view,
                         &self.frame_target.depth_view,
