@@ -182,7 +182,7 @@ impl Layer {
         sample: openmt2001::flyby::CameraSample,
         detail: u32,
     ) -> Result<Range<usize>, String> {
-        let policy = Policy::from_detail(detail, scene.draw_distance_scale())?.distances;
+        let draw_distance_scale = scene.draw_distance_scale();
         let time = scene
             .daylight_time()
             .ok_or("moving layer needs original scene daylight")?;
@@ -191,7 +191,7 @@ impl Layer {
             .draws
             .get_mut(self.range.clone())
             .ok_or("road layer is not attached")?;
-        self.fill(draws, sample, detail, &light)?;
+        self.fill(draws, sample, detail, draw_distance_scale, &light)?;
         Ok(self.range.clone())
     }
 
@@ -200,6 +200,7 @@ impl Layer {
         draws: &mut [OwnedDraw],
         sample: openmt2001::flyby::CameraSample,
         detail: u32,
+        draw_distance_scale: f32,
         light: &openmt2001::lighting::SceneLight,
     ) -> Result<(), String> {
         let palette = openmt2001::lighting::Palette::new(
@@ -213,6 +214,7 @@ impl Layer {
             draw.vertices.clear();
             draw.specular.as_mut().unwrap().clear();
         }
+        let policy = Policy::from_detail(detail, draw_distance_scale)?.distances;
         let view = camera::scene_view_with_up(sample.eye, sample.target, sample.up);
         let [near, _] = camera::city_clip(sample.eye[1])?;
         if near >= policy.far_distance {
@@ -379,7 +381,7 @@ mod tests {
             up: [0., 1., 0.],
             vertical_fov: 45.,
         };
-        layer.fill(&mut draws, sample, 50, &light).unwrap();
+        layer.fill(&mut draws, sample, 50, 1., &light).unwrap();
         assert_eq!(draws[0].vertices.len(), 3);
         assert_eq!(draws[0].vertices[0][3..6], [159. / 255.; 3]);
         assert_eq!(draws[0].vertices[0][6..], [0.25, 0.75]);
@@ -395,7 +397,7 @@ mod tests {
             target: [210., 2., 30.],
             ..sample
         };
-        layer.fill(&mut draws, away, 50, &light).unwrap();
+        layer.fill(&mut draws, away, 50, 1., &light).unwrap();
         assert_eq!(draws[0].vertices.len(), 3);
         assert_eq!(draws[0].vertices[0][3..6], [159. / 255.; 3]);
         assert_eq!(draws[0].specular.as_ref().unwrap(), &vec![[0.; 3]; 3]);
@@ -537,7 +539,7 @@ mod tests {
             0,
             light.scale,
         );
-        let distances = Policy::from_detail(50).unwrap().distances;
+        let distances = Policy::from_detail(50, 1.).unwrap().distances;
         let view = camera::scene_view_with_up(sample.eye, sample.target, sample.up);
         let near = camera::city_clip(sample.eye[1]).unwrap()[0];
         let projection = QueryProjection::new(
