@@ -538,7 +538,16 @@ impl Assets {
         )?;
         let body = self.name_font().glyphs(&view.name);
         shapes.rect(NAME_INPUT, [0xff0724a2; 4]);
-        ui::text_entry(font, shapes, &self.tab1, &body, NAME_INPUT, true, true)?;
+        ui::text_entry(
+            font,
+            shapes,
+            &self.tab1,
+            &body,
+            NAME_INPUT,
+            true,
+            true,
+            view.ui_tick,
+        )?;
         for (part, id, color) in [(true, 0x598, [80, 148, 34]), (false, 0x59c, [175, 6, 6])] {
             let bounds = NAME_BUTTONS[usize::from(!part)];
             ui::button(
@@ -570,6 +579,7 @@ fn inside([l, t, r, b]: [f32; 4], [x, y]: [f32; 2]) -> bool {
 
 #[derive(Default)]
 pub struct View {
+    pub ui_tick: u32,
     pub visible: bool,
     pub busy: bool,
     pub slots: Vec<crate::save_menu::Slot>,

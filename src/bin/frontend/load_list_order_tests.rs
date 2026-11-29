@@ -34,6 +34,7 @@ fn synthetic_load(root: &Path, profile: &Path, imports: &Path) -> Load {
         description_first: 0,
         over_description: false,
         pointer_position: None,
+        ui_tick: 0,
         visible: false,
         busy: false,
         request: None,

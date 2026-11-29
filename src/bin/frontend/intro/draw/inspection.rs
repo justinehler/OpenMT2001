@@ -741,6 +741,7 @@ impl Intro {
                         &self.renderer,
                         chat,
                         &view.chat_panel,
+                        menu.ui_tick(),
                     )?;
                     self.renderer.draw_overlay(
                         &self.frame_target.color_view,
