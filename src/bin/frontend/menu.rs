@@ -349,6 +349,7 @@ fn field_key(key: &Key, control: bool) -> Option<FieldKey<'_>> {
     }
 }
 pub struct Menu {
+    ui_tick: u32,
     front_main: front_main::FrontMain,
     pub skirmish: skirmish_route::Route,
     pub multiplayer: multiplayer_route::Route,
@@ -518,7 +519,12 @@ impl Menu {
     }
     /// Current/previous physical samples arrive once per App menu redraw.
     /// This is the host's eligible modal event1 cadence, not proven50Hz parity.
-    pub fn desktop_ui_event1(&mut self, sample: desktop_quit::Sample) {
+    pub fn desktop_ui_event1(&mut self, sample: desktop_quit::Sample, before_session: bool) {
+        // Before a Session exists, the frontend's event1 is the UI tick
+        // producer. Keep a retained counter rather than sampling wall time.
+        if before_session {
+            self.observe_ui_tick(self.ui_tick.wrapping_add(1));
+        }
         self.skirmish.advance_highlight();
         self.multiplayer.advance_highlight();
         if self.single.advance_highlight() {
@@ -700,6 +706,7 @@ impl Menu {
     }
     pub fn new(mut assets: Assets) -> Self {
         Self {
+            ui_tick: 0,
             front_main: Default::default(),
             skirmish: assets.skirmish.take().unwrap(),
             multiplayer: assets.multiplayer.take().unwrap(),
@@ -1377,6 +1384,24 @@ impl Menu {
             self.profile.scroll(delta);
             self.dirty = true;
         }
+    }
+    pub fn ui_tick(&self) -> u32 {
+        self.ui_tick
+    }
+    pub fn observe_ui_tick(&mut self, counter: u32) {
+        let changed = openmt2001::frontend_list::pulse_alpha(self.ui_tick)
+            != openmt2001::frontend_list::pulse_alpha(counter);
+        self.dirty |= changed
+            && (self.single.hover_pulses(self.selected)
+                || self.load.hover_pulses(self.selected)
+                || self.profile.caret_pulses());
+        self.ui_tick = counter;
+        self.single.ui_tick = counter;
+        self.load.ui_tick = counter;
+        self.profile.ui_tick = counter;
+        self.settings.observe_ui_tick(counter);
+        self.skirmish.observe_ui_tick(counter);
+        self.multiplayer.observe_ui_tick(counter);
     }
     pub fn invalidate(&mut self) {
         self.dirty = true;
