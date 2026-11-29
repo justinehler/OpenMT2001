@@ -2377,7 +2377,9 @@ impl Intro {
             sample,
             process_frontend::PhysicalSample::Key {
                 key: winit::keyboard::PhysicalKey::Code(
-                    winit::keyboard::KeyCode::Tab | winit::keyboard::KeyCode::Home
+                    winit::keyboard::KeyCode::Tab
+                        | winit::keyboard::KeyCode::Home
+                        | winit::keyboard::KeyCode::KeyF
                 ),
                 down: true,
                 repeat: false,
@@ -2385,24 +2387,18 @@ impl Intro {
         ) && let Some(view) = &self.inspection
         {
             gates.active = !self.focus_pending() && self.loading.is_none();
-            gates.modal = view.options_visible()
-                || view.save_visible()
-                || view.settings_visible()
-                || view.prompts.blocks_controls()
-                || view.prompt_reply.is_some()
-                || view.auction_visible()
-                || view.stats_requested
-                || view.result.is_some()
-                || view.result_pending.is_some()
-                || view.adjustment.is_some()
-                || view.planning.is_some()
-                || view.planning_pending.is_some()
-                || view.live_status.as_ref().is_some_and(|s| {
-                    s.stats.is_some() || s.result_request.is_some() || s.market_share.is_some()
-                });
+            gates.modal = camera_live::flight::modal(view);
             gates.tutorial = view.live_status.as_ref().is_some_and(|s| {
                 s.tutorial_controls.all_disabled || s.tutorial_controls.camera_disabled
             });
+            gates.free_camera = !view.strategic
+                && view.camera_ui.is_none()
+                && (view.pointer.is_none()
+                    || view
+                        .world_caption_pointer(&self.assets.time_panel, self.menu.as_ref())
+                        .is_some())
+                && pause_keys::suppressed(&self.assets.process_runtime)
+                    .is_ok_and(|blocked| !blocked);
             gates.city_view = view
                 .camera_navigation
                 .as_ref()
@@ -2432,6 +2428,16 @@ impl Intro {
                 // The compass transaction owns both raw records and the return pose.
                 camera_keys::Action::CityView => view.toggle_navigation(&self.assets.navigation),
                 camera_keys::Action::ParentBlock => view.focus_parent_block(&self.assets.selection),
+                camera_keys::Action::FreeCamera => {
+                    if let Err(error) = view.queue_camera_event(
+                        camera_producer::Event::FreeCamera,
+                        None,
+                        None,
+                        false,
+                    ) {
+                        view.save_dialog.message = Some(error);
+                    }
+                }
             }
         }
     }
@@ -2527,6 +2533,9 @@ impl Intro {
                 if !view.camera_producer.as_ref().map_or(!view.strategic, |p| {
                     p.legacy_callback_enabled(view.strategic)
                 }) {
+                    // Passive kinds still finish the physical poll. Otherwise
+                    // entering flight replays mouse motion from the old view.
+                    self.camera_physical.consumed();
                     view.tick = tick + 1;
                     view.drag = [0; 2];
                     break;
@@ -2550,6 +2559,22 @@ impl Intro {
                     buttons,
                 }
                 .gated(input_disabled);
+                if let Some(producer) = &mut view.camera_producer
+                    && producer.kind() == 0
+                {
+                    let disabled = camera_live::flight::blocked(view);
+                    // The raw owner runs exactly once at the existing 50-Hz boundary.
+                    let flight = self.camera_physical.flight(!disabled)?;
+                    view.camera_producer
+                        .as_mut()
+                        .ok_or("Flight camera owner retired")?
+                        .flight_central(flight)?;
+                    self.camera_physical.consumed();
+                    view.drag = [0; 2];
+                    view.taps = [false; 4];
+                    view.tick += 1;
+                    continue;
+                }
                 let gameplay = view.settings_menu.gameplay;
                 legacy_camera_callback(
                     LegacyCamera {
@@ -2576,9 +2601,18 @@ impl Intro {
             if view.camera_producer.as_ref().map_or(!view.strategic, |p| {
                 p.legacy_callback_enabled(view.strategic)
             }) {
-                let (eye, target) = view.inertia.sample(callback_time.fract() as f32)?;
-                view.camera.eye = eye;
-                view.camera.target = target;
+                if let Some(producer) = &mut view.camera_producer
+                    && producer.kind() == 0
+                {
+                    let pose = producer.flight_sample(callback_time.fract() as f32)?;
+                    view.camera.eye = pose.eye.map(f32::from_bits);
+                    view.camera.target = pose.target.map(f32::from_bits);
+                    view.camera.up = pose.up.map(f32::from_bits);
+                } else {
+                    let (eye, target) = view.inertia.sample(callback_time.fract() as f32)?;
+                    view.camera.eye = eye;
+                    view.camera.target = target;
+                }
             }
             view.commit_camera();
             if !view.reframe_pending
