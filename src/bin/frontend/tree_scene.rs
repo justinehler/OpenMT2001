@@ -606,6 +606,7 @@ mod tests {
         let definition = openmt2001::mesh::model_definition(&positions).unwrap();
         let model = object_scene::Model {
             flags: 1,
+            locators: vec![],
             parts: vec![object_scene::Part {
                 page: 0,
                 vertices,
