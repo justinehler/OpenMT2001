@@ -1363,6 +1363,7 @@ impl State {
         &mut self,
         camera: openmt2001::flyby::CameraSample,
         center: [f32; 2],
+        world_size: [f32; 2],
     ) -> Result<(), String> {
         use openmt2001::{camera as cpu, picking};
         let view = cpu::translated_scene_view(
@@ -1372,14 +1373,20 @@ impl State {
         let bounds = picking::category_bounds([])?.map(|p| cpu::transform_scene_point(view, p));
         let [near, far] = cpu::city_clip(camera.eye[1])?;
         let projection = picking::QueryProjection::new(
-            crate::frame_target::LOGICAL_SIZE[0] as f32,
-            crate::frame_target::LOGICAL_SIZE[1] as f32,
+            world_size[0],
+            world_size[1],
             camera.vertical_fov,
             near,
             far,
         )?;
-        self.grid =
-            Some(build_panel::grid_points(&bounds)?.map(|p| projection.project_coordinates(p)));
+        self.grid = Some(build_panel::grid_points(&bounds)?.map(|p| {
+            let point = projection.project_coordinates(p);
+            // Grid hit testing and overlays remain in the fixed UI canvas.
+            [
+                point[0] / (world_size[0] / 1280.),
+                point[1] / (world_size[1] / 960.),
+            ]
+        }));
         Ok(())
     }
     fn footprint_allowed(&self, [x0, y0, x1, y1]: [i32; 4]) -> bool {
@@ -2249,13 +2256,20 @@ pub fn verify_live_context(
         };
         #[cfg(feature = "capture")]
         let capture_kind = format!("type{kind}");
-        let mapped = crate::intro::internal_pointer(screen, window).unwrap();
+        let mapped = crate::intro::internal_pointer(
+            screen,
+            window,
+            crate::render_settings::FrameLayout::Pillarbox,
+        )
+        .unwrap();
         assert_eq!(mapped, point, "visible native type row maps to its hitbox");
         assert!(click(&mut state, mapped));
         assert_eq!(state.kind, kind);
         assert_eq!(state.business, Some(business));
         assert_eq!(state.step, 2);
-        state.project_grid(camera, block.center).unwrap();
+        state
+            .project_grid(camera, block.center, [1280., 960.])
+            .unwrap();
         #[cfg(feature = "capture")]
         let typed_capture = std::env::var("OPENMT2001_PLANNER_CAPTURE")
             .ok()
@@ -2460,7 +2474,12 @@ pub fn verify_live_context(
         } else {
             [265., 414.]
         };
-        let accept = crate::intro::internal_pointer(accept_screen, window).unwrap();
+        let accept = crate::intro::internal_pointer(
+            accept_screen,
+            window,
+            crate::render_settings::FrameLayout::Pillarbox,
+        )
+        .unwrap();
         assert_eq!(accept, [140, 552]);
         assert!(
             click(&mut state, accept),
@@ -2564,7 +2583,12 @@ pub fn verify_live_context(
     // The retained completed-stage circle remains clickable under both
     // window transforms while the base-plate drag stage is open.
     for (size, screen) in [([960, 720], [25.5, 99.]), ([1280, 720], [185.5, 99.])] {
-        let pointer = crate::intro::internal_pointer(screen, size).unwrap();
+        let pointer = crate::intro::internal_pointer(
+            screen,
+            size,
+            crate::render_settings::FrameLayout::Pillarbox,
+        )
+        .unwrap();
         state.pointer(Some(pointer));
         assert!(!state.mouse(true));
         assert!(state.mouse(false));
@@ -2575,7 +2599,14 @@ pub fn verify_live_context(
     assert!(click(&mut state, [350, 158]));
     assert_eq!(state.step, 1);
     state.step = 2;
-    assert!(crate::intro::internal_pointer([50., 99.], [1280, 720]).is_none());
+    assert!(
+        crate::intro::internal_pointer(
+            [50., 99.],
+            [1280, 720],
+            crate::render_settings::FrameLayout::Pillarbox
+        )
+        .is_none()
+    );
     let row = state
         .context
         .catalog
@@ -2583,7 +2614,9 @@ pub fn verify_live_context(
         .unwrap()
         .to_vec();
     let capacity_rate = f32::from_bits(word(&row, 0x58));
-    state.project_grid(camera, block.center).unwrap();
+    state
+        .project_grid(camera, block.center, [1280., 960.])
+        .unwrap();
     let centers = build_panel::cell_centers(state.grid.as_ref().unwrap());
     let occupied = state.context.category_record[0x9c..0xcd]
         .try_into()

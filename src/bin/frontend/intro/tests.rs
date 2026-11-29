@@ -462,12 +462,23 @@ fn internal_pointer_is_unchanged_at_four_by_three() {
                 (position[1] - (f64::from(size[1]) - 960. * scale) / 2.) / scale,
             ];
             assert_eq!(
-                internal_pointer(position, size),
+                internal_pointer(
+                    position,
+                    size,
+                    crate::render_settings::FrameLayout::Pillarbox
+                ),
                 Some(previous.map(|v| v.round() as i32)),
                 "{size:?}"
             );
         }
-        assert!(internal_pointer(size.map(f64::from), size).is_none());
+        assert!(
+            internal_pointer(
+                size.map(f64::from),
+                size,
+                crate::render_settings::FrameLayout::Pillarbox
+            )
+            .is_none()
+        );
     }
 }
 
@@ -475,18 +486,78 @@ fn internal_pointer_is_unchanged_at_four_by_three() {
 fn internal_pointer_maps_the_frame_and_rejects_black_bars() {
     // City coordinates are twice the 640x480 menu/UI coordinates.
     assert_eq!(
-        internal_pointer([960., 540.], [1920, 1080]),
+        internal_pointer(
+            [960., 540.],
+            [1920, 1080],
+            crate::render_settings::FrameLayout::Pillarbox
+        ),
         Some([640, 480])
     );
-    assert_eq!(internal_pointer([240., 0.], [1920, 1080]), Some([0, 0]));
-    assert!(internal_pointer([239., 540.], [1920, 1080]).is_none());
-    assert!(internal_pointer([1680., 540.], [1920, 1080]).is_none());
-    assert!(internal_pointer([960., 1080.], [1920, 1080]).is_none());
-    assert_eq!(internal_pointer([400., 400.], [800, 800]), Some([640, 480]));
-    assert!(internal_pointer([400., 99.], [800, 800]).is_none());
-    assert!(internal_pointer([400., 700.], [800, 800]).is_none());
+    assert_eq!(
+        internal_pointer(
+            [240., 0.],
+            [1920, 1080],
+            crate::render_settings::FrameLayout::Pillarbox
+        ),
+        Some([0, 0])
+    );
+    assert!(
+        internal_pointer(
+            [239., 540.],
+            [1920, 1080],
+            crate::render_settings::FrameLayout::Pillarbox
+        )
+        .is_none()
+    );
+    assert!(
+        internal_pointer(
+            [1680., 540.],
+            [1920, 1080],
+            crate::render_settings::FrameLayout::Pillarbox
+        )
+        .is_none()
+    );
+    assert!(
+        internal_pointer(
+            [960., 1080.],
+            [1920, 1080],
+            crate::render_settings::FrameLayout::Pillarbox
+        )
+        .is_none()
+    );
+    assert_eq!(
+        internal_pointer(
+            [400., 400.],
+            [800, 800],
+            crate::render_settings::FrameLayout::Pillarbox
+        ),
+        Some([640, 480])
+    );
+    assert!(
+        internal_pointer(
+            [400., 99.],
+            [800, 800],
+            crate::render_settings::FrameLayout::Pillarbox
+        )
+        .is_none()
+    );
+    assert!(
+        internal_pointer(
+            [400., 700.],
+            [800, 800],
+            crate::render_settings::FrameLayout::Pillarbox
+        )
+        .is_none()
+    );
     for size in [[0, 0], [0, 480], [640, 0]] {
-        assert!(internal_pointer([0., 0.], size).is_none());
+        assert!(
+            internal_pointer(
+                [0., 0.],
+                size,
+                crate::render_settings::FrameLayout::Pillarbox
+            )
+            .is_none()
+        );
     }
 }
 
@@ -510,34 +581,76 @@ fn time_panel_hitboxes_at_default_window_size() {
         crate::time_panel::Assets::load(&index, &archive, installer, &language, &executable)
             .unwrap();
     let hit = |screen| {
-        let point = internal_pointer(screen, [960, 720]).unwrap();
+        let point = internal_pointer(
+            screen,
+            [960, 720],
+            crate::render_settings::FrameLayout::Pillarbox,
+        )
+        .unwrap();
         panel.button(point.map(|v| v as f32 * 0.5))
     };
     assert_eq!(hit([880., 26.]), Some(crate::time_panel::Button::Options));
-    let options = internal_pointer([910., 26.], [960, 720]).unwrap();
+    let options = internal_pointer(
+        [910., 26.],
+        [960, 720],
+        crate::render_settings::FrameLayout::Pillarbox,
+    )
+    .unwrap();
     assert!(panel.contains(options.map(|v| v as f32 * 0.5)));
     assert_eq!(hit([930., 692.]), Some(crate::time_panel::Button::Speed));
     assert_eq!(hit([875., 692.]), Some(crate::time_panel::Button::Manager));
-    let manager = internal_pointer([875., 692.], [960, 720]).unwrap();
+    let manager = internal_pointer(
+        [875., 692.],
+        [960, 720],
+        crate::render_settings::FrameLayout::Pillarbox,
+    )
+    .unwrap();
     assert!(panel.contains(manager.map(|v| v as f32 * 0.5)));
-    let compass = internal_pointer([818., 692.], [960, 720]).unwrap();
+    let compass = internal_pointer(
+        [818., 692.],
+        [960, 720],
+        crate::render_settings::FrameLayout::Pillarbox,
+    )
+    .unwrap();
     assert!(
         !panel.contains(compass.map(|v| v as f32 * 0.5)),
         "compass retains its own navigation hitbox"
     );
-    let outside = internal_pointer([730., 26.], [960, 720]).unwrap();
+    let outside = internal_pointer(
+        [730., 26.],
+        [960, 720],
+        crate::render_settings::FrameLayout::Pillarbox,
+    )
+    .unwrap();
     assert!(!panel.contains(outside.map(|v| v as f32 * 0.5)));
-    let letterboxed = internal_pointer([1090., 692.], [1280, 720]).unwrap();
+    let letterboxed = internal_pointer(
+        [1090., 692.],
+        [1280, 720],
+        crate::render_settings::FrameLayout::Pillarbox,
+    )
+    .unwrap();
     assert_eq!(
         panel.button(letterboxed.map(|v| v as f32 * 0.5)),
         Some(crate::time_panel::Button::Speed)
     );
-    let manager_letterboxed = internal_pointer([1035., 692.], [1280, 720]).unwrap();
+    let manager_letterboxed = internal_pointer(
+        [1035., 692.],
+        [1280, 720],
+        crate::render_settings::FrameLayout::Pillarbox,
+    )
+    .unwrap();
     assert_eq!(
         panel.button(manager_letterboxed.map(|v| v as f32 * 0.5)),
         Some(crate::time_panel::Button::Manager)
     );
-    assert!(internal_pointer([50., 692.], [1280, 720]).is_none());
+    assert!(
+        internal_pointer(
+            [50., 692.],
+            [1280, 720],
+            crate::render_settings::FrameLayout::Pillarbox
+        )
+        .is_none()
+    );
 }
 
 #[test]
@@ -603,7 +716,12 @@ fn game_options_hitboxes_at_default_and_letterboxed_window_size() {
             ([960, 720], [point[0] * 1.5, point[1] * 1.5]),
             ([1280, 720], [160. + point[0] * 1.5, point[1] * 1.5]),
         ] {
-            let internal = internal_pointer(screen.map(f64::from), size).unwrap();
+            let internal = internal_pointer(
+                screen.map(f64::from),
+                size,
+                crate::render_settings::FrameLayout::Pillarbox,
+            )
+            .unwrap();
             assert_eq!(
                 assets.button(internal.map(|v| v as f32 * 0.5)),
                 Some(actions[i])
@@ -634,7 +752,14 @@ fn game_options_hitboxes_at_default_and_letterboxed_window_size() {
     assert!(state.close(), "Continue restores the prior running state");
     state.open(false);
     assert!(!state.close(), "a previously paused game remains paused");
-    assert!(internal_pointer([50., 200.], [1280, 720]).is_none());
+    assert!(
+        internal_pointer(
+            [50., 200.],
+            [1280, 720],
+            crate::render_settings::FrameLayout::Pillarbox
+        )
+        .is_none()
+    );
 }
 
 #[test]
@@ -695,7 +820,12 @@ fn settings_menu_hitboxes_at_default_and_letterboxed_window_size() {
             ([960, 720], [point[0] * 1.5, point[1] * 1.5]),
             ([1280, 720], [160. + point[0] * 1.5, point[1] * 1.5]),
         ] {
-            let internal = internal_pointer(screen.map(f64::from), size).unwrap();
+            let internal = internal_pointer(
+                screen.map(f64::from),
+                size,
+                crate::render_settings::FrameLayout::Pillarbox,
+            )
+            .unwrap();
             assert_eq!(
                 assets.button(page, internal.map(|v| v as f32 * 0.5)),
                 Some(button)
@@ -720,7 +850,14 @@ fn settings_menu_hitboxes_at_default_and_letterboxed_window_size() {
             assert_eq!(state.page, Some(page));
         }
     }
-    assert!(internal_pointer([50., 200.], [1280, 720]).is_none());
+    assert!(
+        internal_pointer(
+            [50., 200.],
+            [1280, 720],
+            crate::render_settings::FrameLayout::Pillarbox
+        )
+        .is_none()
+    );
 }
 
 #[test]
@@ -783,7 +920,12 @@ fn sound_settings_original_slider_input_and_dispatch() {
             ([960, 720], [center[0] * 1.5, center[1] * 1.5]),
             ([1280, 720], [160. + center[0] * 1.5, center[1] * 1.5]),
         ] {
-            let internal = internal_pointer(screen.map(f64::from), size).unwrap();
+            let internal = internal_pointer(
+                screen.map(f64::from),
+                size,
+                crate::render_settings::FrameLayout::Pillarbox,
+            )
+            .unwrap();
             assert_eq!(
                 assets.button(Page::Sound, internal.map(|v| v as f32 * 0.5)),
                 Some(button)

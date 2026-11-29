@@ -183,6 +183,7 @@ impl Layer {
         sample: openmt2001::flyby::CameraSample,
         detail: u32,
         scale: f32,
+        world_size: [f32; 2],
         point: [i32; 2],
         nearest: &mut f32,
     ) -> Result<Option<usize>, String> {
@@ -192,8 +193,8 @@ impl Layer {
             return Ok(None);
         }
         let projection = QueryProjection::new(
-            crate::frame_target::LOGICAL_SIZE[0] as f32,
-            crate::frame_target::LOGICAL_SIZE[1] as f32,
+            world_size[0],
+            world_size[1],
             sample.vertical_fov,
             near,
             policy.far_distance,
@@ -254,6 +255,7 @@ impl Layer {
         detail: u32,
     ) -> Result<Range<usize>, String> {
         let draw_distance_scale = scene.draw_distance_scale();
+        let world_size = scene.world_size;
         let time = scene
             .daylight_time()
             .ok_or("moving layer needs original scene daylight")?;
@@ -262,7 +264,14 @@ impl Layer {
             .draws
             .get_mut(self.range.clone())
             .ok_or("road layer is not attached")?;
-        self.fill(draws, sample, detail, draw_distance_scale, &light)?;
+        self.fill(
+            draws,
+            sample,
+            detail,
+            draw_distance_scale,
+            &light,
+            world_size,
+        )?;
         Ok(self.range.clone())
     }
 
@@ -273,6 +282,7 @@ impl Layer {
         detail: u32,
         draw_distance_scale: f32,
         light: &openmt2001::lighting::SceneLight,
+        world_size: [f32; 2],
     ) -> Result<(), String> {
         let palette = openmt2001::lighting::Palette::new(
             light.diffuse,
@@ -292,8 +302,8 @@ impl Layer {
             return Ok(());
         }
         let projection = QueryProjection::new(
-            crate::frame_target::LOGICAL_SIZE[0] as f32,
-            crate::frame_target::LOGICAL_SIZE[1] as f32,
+            world_size[0],
+            world_size[1],
             sample.vertical_fov,
             near,
             policy.far_distance,
@@ -454,18 +464,20 @@ mod tests {
         };
         assert_eq!(
             layer
-                .pick(sample, 50, 1., [640, 480], &mut 1_000_000.)
+                .pick(sample, 50, 1., [1280., 960.], [640, 480], &mut 1_000_000.)
                 .unwrap(),
             Some(0)
         );
         assert_eq!(
-            layer.pick(sample, 50, 1., [640, 480], &mut 1.).unwrap(),
+            layer
+                .pick(sample, 50, 1., [1280., 960.], [640, 480], &mut 1.)
+                .unwrap(),
             None
         );
         layer.records[0][0x14] = 0;
         assert_eq!(
             layer
-                .pick(sample, 50, 1., [640, 480], &mut 1_000_000.)
+                .pick(sample, 50, 1., [1280., 960.], [640, 480], &mut 1_000_000.)
                 .unwrap(),
             None
         );
@@ -473,12 +485,35 @@ mod tests {
         layer.auxiliaries[0][8..12].copy_from_slice(&(-2_f32).to_le_bytes());
         assert_eq!(
             layer
-                .pick(sample, 50, 1., [640, 480], &mut 1_000_000.)
+                .pick(sample, 50, 1., [1280., 960.], [640, 480], &mut 1_000_000.)
                 .unwrap(),
             None
         );
         layer.auxiliaries[0][8..12].copy_from_slice(&2_f32.to_le_bytes());
-        layer.fill(&mut draws, sample, 50, 1., &light).unwrap();
+        // The vertical FOV is fixed, so a 16:9 viewport moves the same pick
+        // region right by half the added width. A 4:3 pick would not move it.
+        let wide = crate::frame_target::world_logical_size(
+            [1920, 1080],
+            crate::render_settings::FrameLayout::Stretch,
+        );
+        let region = |size: [f32; 2]| -> Vec<i32> {
+            (0..size[0] as i32)
+                .filter(|&x| {
+                    layer
+                        .pick(sample, 50, 1., size, [x, 480], &mut 1_000_000.)
+                        .unwrap()
+                        == Some(0)
+                })
+                .collect()
+        };
+        let (narrow, shifted) = (region([1280., 960.]), region(wide));
+        assert!(narrow[0] > 0, "the region must not be clipped at the edge");
+        let offset = ((wide[0] - 1280.) / 2.).round() as i32;
+        assert!((shifted[0] - narrow[0] - offset).abs() <= 1);
+        assert!((shifted[shifted.len() - 1] - narrow[narrow.len() - 1] - offset).abs() <= 1);
+        layer
+            .fill(&mut draws, sample, 50, 1., &light, [1280., 960.])
+            .unwrap();
         assert_eq!(draws[0].vertices.len(), 3);
         assert_eq!(draws[0].vertices[0][3..6], [159. / 255.; 3]);
         assert_eq!(draws[0].vertices[0][6..], [0.25, 0.75]);
@@ -494,7 +529,9 @@ mod tests {
             target: [210., 2., 30.],
             ..sample
         };
-        layer.fill(&mut draws, away, 50, 1., &light).unwrap();
+        layer
+            .fill(&mut draws, away, 50, 1., &light, [1280., 960.])
+            .unwrap();
         assert_eq!(draws[0].vertices.len(), 3);
         assert_eq!(draws[0].vertices[0][3..6], [159. / 255.; 3]);
         assert_eq!(draws[0].specular.as_ref().unwrap(), &vec![[0.; 3]; 3]);
