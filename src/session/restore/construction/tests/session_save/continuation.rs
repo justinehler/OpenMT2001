@@ -40,6 +40,7 @@ impl State {
             image,
             autosave,
             &self.cards,
+            None,
         )
         .unwrap()
     }

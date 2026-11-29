@@ -201,7 +201,7 @@ fn headless_camera_writes_reach_manual_and_autosave_records() -> Result<(), Stri
             &crate::event_cards::Deck::new([1, 2, 3]),
             Some(&state),
         )?;
-        let saved = SaveFile::parse(&bytes)?.cameras()?;
+        let saved = SaveFile::parse(&bytes)?.cameras()?.map(|record| *record);
         let mut expected = [[0; 196]; 2];
         expected[0][0x34..0x38].copy_from_slice(&42.5f32.to_le_bytes());
         expected[0][0x71] = 1;
