@@ -4,7 +4,7 @@
 use crate::{
     business_binding, business_pool, economy, level_script, level_startup, lua4::Value, map_script,
 };
-use std::{fs, path::Path};
+use std::path::Path;
 pub mod business_operations;
 pub mod cards;
 mod connected_messages;
@@ -22,8 +22,16 @@ pub fn character_names(
     image: &crate::pe::PeImage<'_>,
     language: &Path,
 ) -> Result<[Vec<u8>; 10], String> {
-    let offsets = fs::read(language.join("tycoon.off")).map_err(|e| e.to_string())?;
-    let text = fs::read(language.join("tycoon.bin")).map_err(|e| e.to_string())?;
+    let offsets = crate::stall::read(
+        language.join("tycoon.off"),
+        crate::stall_site!("scenario/audio file read"),
+    )
+    .map_err(|e| e.to_string())?;
+    let text = crate::stall::read(
+        language.join("tycoon.bin"),
+        crate::stall_site!("scenario/audio file read"),
+    )
+    .map_err(|e| e.to_string())?;
     if !offsets.len().is_multiple_of(2) {
         return Err("partial language length".into());
     }
@@ -96,7 +104,9 @@ pub fn load_era_styles(directory: &Path) -> Result<[crate::building_styles::Styl
         .step_by(10)
         .map(|year| {
             let path = directory.join(format!("{year}.prm"));
-            let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let text =
+                crate::stall::read_to_string(&path, crate::stall_site!("scenario/audio file read"))
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
             crate::building_styles::Styles::from_parameters(&text)
         })
         .collect::<Result<Vec<_>, String>>()?
@@ -179,6 +189,8 @@ pub struct Session<'data> {
     pub live_commands: crate::live_commands::Queue,
     /// Rival opening notices produced synchronously by native saved-action replay.
     pub restored_notices: crate::notifications::Queue,
+    /// Retained when loading without a presentation companion, until a Host attaches.
+    restored_presentation: Vec<restore::Presentation>,
     pub building_selection: [u32; 2],
     /// Exact original presentation records, retained while headless.
     pub saved_cameras: Option<[[u8; 196]; 2]>,
@@ -1158,21 +1170,6 @@ impl<'data> Session<'data> {
         animated: bool,
         style: Option<&crate::board_style::Style>,
     ) -> Result<crate::render_scene::Scene, String> {
-        self.scene_with_style_cached(build_file, original, suncols, camera, animated, style, None)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    #[cfg(feature = "graphics")]
-    pub fn scene_with_style_cached(
-        &self,
-        build_file: &[u8],
-        original: crate::render_scene::OriginalAssets<'_>,
-        suncols: &[u8],
-        camera: Option<crate::flyby::CameraSample>,
-        animated: bool,
-        style: Option<&crate::board_style::Style>,
-        textures: Option<&mut crate::texture::LoaderCache>,
-    ) -> Result<crate::render_scene::Scene, String> {
         let request = crate::render_scene::Request {
             build_file,
             source: crate::render_scene::Source::RuntimeBuildings {
@@ -1187,11 +1184,7 @@ impl<'data> Session<'data> {
             height: 960,
             animated,
         };
-        let mut scene = if let Some(textures) = textures {
-            crate::render_scene::assemble_with_style_cached(request, style, textures)?
-        } else {
-            crate::render_scene::assemble_with_style(request, style)?
-        };
+        let mut scene = crate::render_scene::assemble_with_style(request, style)?;
         scene.set_street_furniture_era(self.world.clock.calendar[2])?;
         self.refresh_scene_records(&mut scene)?;
         if let Some(image) = self.window_texture.current() {
@@ -1682,7 +1675,7 @@ impl<'data> Session<'data> {
         process: Option<crate::process_runtime::Handle>,
         mut dispatch: Option<crate::process_dispatch::Seed>,
         connected: Option<&crate::skirmish::launch::Staged>,
-        loaded_timing: Option<[u32; 6]>,
+        load_save: Option<&crate::save::SaveFile<'_>>,
     ) -> Result<Self, String> {
         if !load_mode
             && dispatch
@@ -1807,8 +1800,12 @@ impl<'data> Session<'data> {
         if let Some(style) = style {
             style.apply_categories(&mut world.categories);
         }
-        if let Some(saved) = loaded_timing {
-            world.clock.restore_load_timing(saved);
+        if let Some(save) = load_save {
+            // 4bcb90's preliminary mask-400 scan precedes script preparation.
+            // The world reset has removed the current player at this point.
+            for section in save.sections.iter().filter(|section| section.tag == 0x400) {
+                world.clock.restore_load_timing_record(section.payload)?;
+            }
         }
         let mut scripts = level_startup::Scripts::new(input.image)?;
         let read = |relative: &str| {
@@ -1817,7 +1814,11 @@ impl<'data> Session<'data> {
             } else if is_custom {
                 custom::read(input.scripts, relative)
             } else {
-                fs::read(input.scripts.join(relative)).map_err(|e| format!("{relative}: {e}"))
+                crate::stall::read(
+                    input.scripts.join(relative),
+                    crate::stall_site!("scenario/audio file read"),
+                )
+                .map_err(|e| format!("{relative}: {e}"))
             }
         };
         // Explicit original nested sources. Runtime normalizes their original
@@ -2013,10 +2014,11 @@ impl<'data> Session<'data> {
             } else if matches!(id, 100000..=100012) {
                 // Original 4a84cd..4a851b: tutorial players.lua is optional. When
                 // absent, 4a6a20 registers slot 0 as kind 0, character 0.
-                match fs::read(
+                match crate::stall::read(
                     input
                         .scripts
                         .join(format!("{}/players.lua", input.scenario)),
+                    crate::stall_site!("scenario/audio file read"),
                 ) {
                     Ok(source) => {
                         for registration in crate::player_script::evaluate(
@@ -2115,7 +2117,10 @@ impl<'data> Session<'data> {
             } else if is_custom {
                 custom::read_optional(input.scripts, &format!("{}/ai.lua", input.scenario))?
             } else {
-                match fs::read(input.scripts.join(format!("{}/ai.lua", input.scenario))) {
+                match crate::stall::read(
+                    input.scripts.join(format!("{}/ai.lua", input.scenario)),
+                    crate::stall_site!("scenario/audio file read"),
+                ) {
                     Ok(bytes) => Some(bytes),
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
                     Err(error) => return Err(error.to_string()),
@@ -2378,6 +2383,7 @@ impl<'data> Session<'data> {
             road_routes: input.road_routes,
             live_commands: crate::live_commands::Queue::default(),
             restored_notices: crate::notifications::Queue::default(),
+            restored_presentation: Vec::new(),
             building_selection: [0; 2],
             saved_cameras: None,
             saved_player_metadata,

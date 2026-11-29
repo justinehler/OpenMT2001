@@ -11,6 +11,8 @@ pub struct Product {
     pub fraction: f32,
 }
 pub struct Inputs<'a> {
+    /// Pricing and margin inherit PC53 before the first reset, PC64 afterward.
+    pub precision: crate::x87::Precision,
     pub hour: i32,
     /// Original822d40, supplied independently of the phase/hour.
     pub timestamp: u32,
@@ -165,20 +167,57 @@ pub(crate) fn initialize_after_charge(
             .ok_or("initializer products are truncated")?;
         put_word(business, 0x20, 0);
         let bias = f64::from_le_bytes(image.at(0x525c38, 8)?.try_into().unwrap());
-        let ten = f64::from(image.f32_at(0x5250a0)?);
-        let tenth = f64::from(image.f32_at(0x52524c)?);
+        let ten = image.f32_at(0x5250a0)?;
+        let tenth = image.f32_at(0x52524c)?;
         for (slot, product) in products.iter().enumerate() {
-            let rounded =
-                ftol_low_word((f64::from(product.value) * f64::from(product.markup) + bias) * ten);
-            let retained_price = f64::from(rounded) * tenth;
-            let price = retained_price as f32;
+            use crate::x87::Sum;
+            // 4613f3..46140b retains wholesale * markup + binary64 bias,
+            // then * 10 through FTOL. Only the signed low word is reloaded.
+            let rounded = (|| -> Result<i32, &'static str> {
+                let value = input.precision.mul(
+                    Sum::from_f32(product.value)?,
+                    Sum::from_f32(product.markup)?,
+                );
+                let biased = input.precision.add(value, Sum::from_f64(bias)?);
+                Ok(input
+                    .precision
+                    .mul(biased, Sum::from_f32(ten)?)
+                    .ftol_low_word())
+            })()
+            .unwrap_or_else(|_| {
+                ftol_low_word(
+                    (f64::from(product.value) * f64::from(product.markup) + bias) * f64::from(ten),
+                )
+            });
+            // FILD signed low word, FMUL binary32 tenth, FST/FSTP to the
+            // live and pending price fields (461418..46142e).
+            let price = Sum::from_f32(tenth).map_or_else(
+                |_| (f64::from(rounded) * f64::from(tenth)) as f32,
+                |tenth| input.precision.mul(Sum::from_i32(rounded), tenth).to_f32(),
+            );
             put_float(business, 0x1c4 + slot * 4, price);
-            put_float(business, 0x1ec + slot * 4, retained_price as f32);
+            put_float(business, 0x1ec + slot * 4, price);
             let at = 0x80 + slot * 0x34;
             let stock = u16::from_le_bytes(business[at..at + 2].try_into().unwrap());
-            let profit = (f64::from(price) - f64::from(product.value)) * f64::from(stock)
-                + f64::from(float(business, 0x20));
-            put_float(business, 0x20, profit as f32);
+            let previous = float(business, 0x20);
+            // 461431..461457 retains price - wholesale, the stock product,
+            // and the previous economic value until this slot's f32 store.
+            let profit = (|| -> Result<f32, &'static str> {
+                let margin = input.precision.add(
+                    Sum::from_f32(price)?,
+                    Sum::from_f32(product.value)?.negated(),
+                );
+                let profit = input.precision.mul(margin, Sum::from_i32(i32::from(stock)));
+                Ok(input
+                    .precision
+                    .add(profit, Sum::from_f32(previous)?)
+                    .to_f32())
+            })()
+            .unwrap_or_else(|_| {
+                ((f64::from(price) - f64::from(product.value)) * f64::from(stock)
+                    + f64::from(previous)) as f32
+            });
+            put_float(business, 0x20, profit);
         }
     }
     if kind == 1 {
@@ -261,6 +300,7 @@ mod tests {
             let catalog = reader.bytes::<48>();
             assert_eq!(catalog, reader.bytes::<48>());
             let input = Inputs {
+                precision: crate::x87::Precision::Pc64,
                 hour: controls[3] as i32,
                 timestamp: before_globals[2],
                 initializer: controls[4] as u8,

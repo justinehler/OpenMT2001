@@ -7,6 +7,7 @@ use openmt2001::camera::{
     BlockCamera, BlockCameraInertia,
     bank::{Bank, Capture, RawRecord, StrategicTransition},
 };
+use openmt2001::stall::{ReceiverExt, SenderExt};
 
 /// Saved raw camera records do not store the retained gameplay renderer FOV.
 pub(super) const STRATEGIC_FOV: f32 = crate::navigation::STRATEGIC_VERTICAL_FOV;
@@ -482,14 +483,17 @@ pub(super) struct Receipt(Option<std::sync::mpsc::Sender<Result<Vec<Post>, Strin
 impl Receipt {
     pub(super) fn complete(mut self, result: Result<Vec<Post>, String>) {
         if let Some(sender) = self.0.take() {
-            let _ = sender.send(result);
+            let _ = sender.stall_send(result, openmt2001::stall_site!("channel send"));
         }
     }
 }
 impl Drop for Receipt {
     fn drop(&mut self) {
         if let Some(sender) = self.0.take() {
-            let _ = sender.send(Err("Camera turn cancelled before commit".into()));
+            let _ = sender.stall_send(
+                Err("Camera turn cancelled before commit".into()),
+                openmt2001::stall_site!("channel send"),
+            );
         }
     }
 }
@@ -506,20 +510,23 @@ pub(super) fn deliver(
 ) -> Result<Vec<Post>, String> {
     match admitted {
         Err(error) => {
-            let _ = reply.send(Err(error.clone()));
+            let _ = reply.stall_send(Err(error.clone()), openmt2001::stall_site!("channel send"));
             Err(error)
         }
         Ok(input) => {
             let (sender, answer) = std::sync::mpsc::channel();
             reply
-                .send(Ok(Payload {
-                    turn,
-                    input,
-                    receipt: Receipt(Some(sender)),
-                }))
+                .stall_send(
+                    Ok(Payload {
+                        turn,
+                        input,
+                        receipt: Receipt(Some(sender)),
+                    }),
+                    openmt2001::stall_site!("channel send"),
+                )
                 .map_err(|_| "Camera UI cancelled before admission".to_owned())?;
             answer
-                .recv()
+                .stall_recv(openmt2001::stall_site!("channel recv"))
                 .map_err(|_| "Camera UI receipt closed".to_owned())?
         }
     }
@@ -959,7 +966,10 @@ pub(super) fn enqueue(
 ) -> Result<(), String> {
     let (reply, result) = std::sync::mpsc::channel();
     sender
-        .send(super::FreshRequest::CameraTurn { turn, reply })
+        .stall_send(
+            super::FreshRequest::CameraTurn { turn, reply },
+            openmt2001::stall_site!("channel send"),
+        )
         .map_err(|_| "Camera selection Session closed".to_owned())?;
     queue.push_back(Pending {
         posts: Vec::new(),
@@ -1131,7 +1141,16 @@ fn supervise_worker<T: Send + 'static>(
         .name(format!("{name}-join"))
         .stack_size(256 * 1024)
         .spawn(move || {
-            let joined = worker.join();
+            let _diagnostic = openmt2001::stall::register_waiter(
+                std::thread::current()
+                    .name()
+                    .unwrap_or("city-simulation-join"),
+            );
+            let joined = {
+                let _stage =
+                    openmt2001::stall_stage!("session worker join (expected lifetime wait)");
+                worker.join()
+            };
             let result = match joined {
                 Err(_) => {
                     Err("City worker panicked; terminal success is not established".to_owned())
@@ -1142,7 +1161,7 @@ fn supervise_worker<T: Send + 'static>(
                     Err(_) => Err("Worker completion status poisoned".into()),
                 },
             };
-            let _ = reply.send(result);
+            let _ = reply.stall_send(result, openmt2001::stall_site!("channel send"));
         });
     WorkerExit {
         receiver: Some(receiver),
@@ -1159,12 +1178,17 @@ pub(super) fn spawn_session(
     pavement: Option<crate::selection::pavement_resource::LocalPavementHandle>,
     focus: bool,
 ) -> Result<WorkerExit, String> {
+    openmt2001::stall::begin_session();
     let failures = ExitFailures::default();
     let status = std::sync::Arc::clone(&failures);
     let worker = std::thread::Builder::new()
         .name(name.into())
         .stack_size(16 * 1024 * 1024)
         .spawn(move || {
+            let _diagnostic = openmt2001::stall::register(
+                std::thread::current().name().unwrap_or("city-simulation"),
+            );
+            let _stage = openmt2001::stall_stage!("scenario startup and asset loads");
             inputs.session_worker_with_terminal(start, camera, tx, pavement, focus, true, status);
             // inputs and every Session/OfflineLease drop before the joiner replies.
         })
@@ -1183,12 +1207,17 @@ pub(super) fn spawn_session_joined(
     focus: bool,
     custody: Option<crate::process_dispatch::DispatchCustody>,
 ) -> Result<WorkerExit, String> {
+    openmt2001::stall::begin_session();
     let failures = ExitFailures::default();
     let status = std::sync::Arc::clone(&failures);
     let worker = std::thread::Builder::new()
         .name(name.into())
         .stack_size(16 * 1024 * 1024)
         .spawn(move || {
+            let _diagnostic = openmt2001::stall::register(
+                std::thread::current().name().unwrap_or("city-simulation"),
+            );
+            let _stage = openmt2001::stall_stage!("scenario startup and asset loads");
             inputs.session_worker_joined(start, camera, tx, pavement, focus, true, status, custody)
             // inputs and every Session/OfflineLease drop before the joiner replies.
         })

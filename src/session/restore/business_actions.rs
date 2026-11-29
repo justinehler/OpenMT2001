@@ -44,7 +44,7 @@ pub(super) fn apply(
     messages: &mut crate::player_messages::Context,
     clock: &crate::clock::Clock,
     image: &crate::pe::PeImage<'_>,
-    mut presentation: Option<&mut Vec<crate::economy::AccountPosting>>,
+    mut presentation: Option<&mut Vec<super::Presentation>>,
     mut appearance: impl FnMut(usize, &[u8; 916]) -> Result<(), String>,
 ) -> Result<(), String> {
     let current = roster
@@ -58,7 +58,7 @@ pub(super) fn apply(
                 && posting.amount != 0.
                 && let Some(calls) = presentation.as_deref_mut()
             {
-                calls.push(posting);
+                calls.push(posting.into());
             }
             Ok(())
         }

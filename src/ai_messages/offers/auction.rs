@@ -96,6 +96,11 @@ pub fn apply(
         participant,
         amount,
     } = command;
+    if let Some(tick) = crate::ai_trace::tick() {
+        eprintln!(
+            "AUCTION t={tick} action={action} participant={participant} amount={amount} presentation={presentation}"
+        );
+    }
     match action {
         0 => {
             if word(state, 0x6c) == amount {

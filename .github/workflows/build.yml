@@ -61,12 +61,32 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The merge commit and its parents, for the changed-file list below.
+          fetch-depth: 2
+      # A pull request that changes only documentation has nothing to build:
+      # the remaining steps are skipped and the job (a required check) passes
+      # in seconds instead of holding a runner. macOS runners are the scarce
+      # ones (five at a time for the whole account).
+      - name: Changed files
+        id: changes
+        shell: bash
+        run: |
+          code=true
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            files=$(git diff --name-only HEAD^1 HEAD) || files=unknown
+            if [[ -n "$files" ]] && ! grep -qvE '\.md$|^docs/|^LICENSE$' <<<"$files"; then code=false; fi
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "code changed: $code"
       - name: Install Rust
+        if: steps.changes.outputs.code == 'true'
         run: rustup toolchain install ${{ env.RUST_VERSION }} --profile minimal
       - name: Install Linux native dependencies
-        if: runner.os == 'Linux'
+        if: steps.changes.outputs.code == 'true' && runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev libxkbcommon-dev mesa-vulkan-drivers
       - uses: Swatinem/rust-cache@v2
+        if: steps.changes.outputs.code == 'true'
         with:
           shared-key: test
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -74,9 +94,17 @@ jobs:
       # headless package (which turns lua4 on) joined the workspace. The other
       # packages' lib tests need the native stack (crates/headless's Host tests
       # use the interface layer) and run below.
+      #
+      # Pull requests skip this step and the next on macOS: both are extra
+      # feature sets that Linux and Windows build for every pull request and
+      # macOS builds on main, and together they were 40% of the macOS job.
+      # The full native,capture test step below still runs on macOS.
       - name: Test core library (default features)
+        if: steps.changes.outputs.code == 'true' && (runner.os != 'macOS' || github.event_name != 'pull_request')
         run: cargo +${{ env.RUST_VERSION }} test --locked -p openmt2001 --features lua4 --lib
       - name: Build native game
+        if: steps.changes.outputs.code == 'true' && (runner.os != 'macOS' || github.event_name != 'pull_request')
         run: cargo +${{ env.RUST_VERSION }} build --locked --features native --bin game
       - name: Test library, binaries and integration tests (native, capture)
+        if: steps.changes.outputs.code == 'true'
         run: cargo +${{ env.RUST_VERSION }} test --locked --features native,capture --lib --bins --tests

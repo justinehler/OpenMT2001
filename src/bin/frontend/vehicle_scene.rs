@@ -176,84 +176,6 @@ impl Layer {
         scene.draws.append(&mut self.surfaces);
     }
 
-    /// 500220's descriptor narrow phase, gated by the same active/height/LOD
-    /// policy as 44d4b0's visible vehicles. Preserve the auxiliary instance ID.
-    pub fn pick(
-        &self,
-        sample: openmt2001::flyby::CameraSample,
-        detail: u32,
-        scale: f32,
-        world_size: [f32; 2],
-        point: [i32; 2],
-        nearest: &mut f32,
-    ) -> Result<Option<usize>, String> {
-        let policy = Policy::from_detail(detail, scale)?.distances;
-        let [near, _] = camera::city_clip(sample.eye[1])?;
-        if near >= policy.far_distance {
-            return Ok(None);
-        }
-        let projection = QueryProjection::new(
-            world_size[0],
-            world_size[1],
-            sample.vertical_fov,
-            near,
-            policy.far_distance,
-        )?;
-        let view = camera::scene_view_with_up(sample.eye, sample.target, sample.up);
-        let mut hit = None;
-        for (id, auxiliary) in self.auxiliaries.iter().enumerate() {
-            let vehicle = u32::from_le_bytes(auxiliary[0x38..0x3c].try_into().unwrap()) as usize;
-            let y = f32::from_le_bytes(auxiliary[8..12].try_into().unwrap());
-            if self
-                .records
-                .get(vehicle)
-                .ok_or("road auxiliary vehicle outside pool")?[0x14]
-                == 0
-                || !visible_height(y)
-            {
-                continue;
-            }
-            let handle = u32::from_le_bytes(auxiliary[..4].try_into().unwrap());
-            let offset = handle
-                .checked_sub(0x689080)
-                .ok_or("road model below catalogue")?;
-            if offset % 16 != 0 || offset / 16 >= 87 {
-                return Err("road model outside catalogue".into());
-            }
-            let slot = (offset / 16) as usize;
-            let model = self
-                .models
-                .get(slot * 2)
-                .and_then(Option::as_ref)
-                .ok_or("active road model absent")?;
-            let definition = self.definitions[slot]
-                .as_ref()
-                .ok_or("active road model absent")?;
-            if policy
-                .initial_pose(auxiliary, definition, model.flags, view, &projection)?
-                .is_none()
-            {
-                continue;
-            }
-            let object_view = crate::people_scene::object_view(
-                view,
-                crate::people_scene::object_matrix(auxiliary)?,
-            );
-            let d = |at| f32::from_le_bytes(definition[at..at + 4].try_into().unwrap());
-            let bounds = std::array::from_fn(|i| {
-                camera::transform_scene_point(
-                    object_view,
-                    [d(i * 12), d(i * 12 + 4), d(i * 12 + 8)],
-                )
-            });
-            let center = camera::transform_scene_point(object_view, [d(96), d(100), d(104)]);
-            if projection.query(&bounds, center, d(112), point, nearest)? {
-                hit = Some(id);
-            }
-        }
-        Ok(hit)
-    }
-
     pub fn reframe(
         &self,
         scene: &mut openmt2001::render_scene::Scene,
@@ -455,7 +377,7 @@ mod tests {
     }
 
     #[test]
-    fn road_drawing_and_picking_use_normal_mesh_flags_at_depth_boundaries() {
+    fn road_drawing_uses_normal_mesh_flags_at_depth_boundaries() {
         let sample = openmt2001::flyby::CameraSample {
             eye: [0., 2., 0.],
             target: [0., 2., 1.],
@@ -491,13 +413,6 @@ mod tests {
                     if visible {
                         assert_eq!(draws[0].vertices[0][6], lod, "{context}");
                     }
-                    assert_eq!(
-                        layer
-                            .pick(sample, 0, scale, [1280., 960.], [640, 480], &mut 1_000_000.)
-                            .unwrap(),
-                        visible.then_some(0),
-                        "{context}",
-                    );
                 }
             }
             layer.auxiliaries[0][12..16].copy_from_slice(&100_f32.to_le_bytes());
@@ -506,12 +421,6 @@ mod tests {
                 .fill(&mut draws, sample, 0, 1., &light, [1280., 960.])
                 .unwrap();
             assert!(draws[0].vertices.is_empty());
-            assert_eq!(
-                layer
-                    .pick(sample, 0, 1., [1280., 960.], [640, 480], &mut 1_000_000.)
-                    .unwrap(),
-                None
-            );
         }
     }
 
@@ -589,55 +498,6 @@ mod tests {
             up: [0., 1., 0.],
             vertical_fov: 45.,
         };
-        assert_eq!(
-            layer
-                .pick(sample, 50, 1., [1280., 960.], [640, 480], &mut 1_000_000.)
-                .unwrap(),
-            Some(0)
-        );
-        assert_eq!(
-            layer
-                .pick(sample, 50, 1., [1280., 960.], [640, 480], &mut 1.)
-                .unwrap(),
-            None
-        );
-        layer.records[0][0x14] = 0;
-        assert_eq!(
-            layer
-                .pick(sample, 50, 1., [1280., 960.], [640, 480], &mut 1_000_000.)
-                .unwrap(),
-            None
-        );
-        layer.records[0][0x14] = 1;
-        layer.auxiliaries[0][8..12].copy_from_slice(&(-2_f32).to_le_bytes());
-        assert_eq!(
-            layer
-                .pick(sample, 50, 1., [1280., 960.], [640, 480], &mut 1_000_000.)
-                .unwrap(),
-            None
-        );
-        layer.auxiliaries[0][8..12].copy_from_slice(&2_f32.to_le_bytes());
-        // The vertical FOV is fixed, so a 16:9 viewport moves the same pick
-        // region right by half the added width. A 4:3 pick would not move it.
-        let wide = crate::frame_target::world_logical_size(
-            [1920, 1080],
-            crate::render_settings::FrameLayout::Stretch,
-        );
-        let region = |size: [f32; 2]| -> Vec<i32> {
-            (0..size[0] as i32)
-                .filter(|&x| {
-                    layer
-                        .pick(sample, 50, 1., size, [x, 480], &mut 1_000_000.)
-                        .unwrap()
-                        == Some(0)
-                })
-                .collect()
-        };
-        let (narrow, shifted) = (region([1280., 960.]), region(wide));
-        assert!(narrow[0] > 0, "the region must not be clipped at the edge");
-        let offset = ((wide[0] - 1280.) / 2.).round() as i32;
-        assert!((shifted[0] - narrow[0] - offset).abs() <= 1);
-        assert!((shifted[shifted.len() - 1] - narrow[narrow.len() - 1] - offset).abs() <= 1);
         layer
             .fill(&mut draws, sample, 50, 1., &light, [1280., 960.])
             .unwrap();
