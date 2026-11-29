@@ -566,7 +566,14 @@ fn fxaa_smooths_world_edges_and_preserves_ui_with_and_without_msaa() {
         [-0.75, 0.5, 0., 1., 1., 1., 0., 1.],
         [0.75, -0.25, 0., 1., 1., 1., 1., 0.],
         [0.75, 0.5, 0., 1., 1., 1., 1., 1.],
-    ];
+    ]
+    .map(|mut vertex| {
+        // Native UI edges are half a D3D pixel before the integer origin.
+        // The renderer translates them into wgpu's pixel-center convention.
+        vertex[0] -= 1. / 64.;
+        vertex[1] += 1. / 48.;
+        vertex
+    });
     fn solid<'a>(vertices: &'a [[f32; 8]], mode: SurfaceMode, rgba: &'a [u8]) -> TexturedDraw<'a> {
         TexturedDraw {
             view_projection: None,
