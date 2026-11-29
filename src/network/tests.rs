@@ -457,3 +457,62 @@ fn old_connection_cannot_receive_through_a_reused_slot_in_the_same_attempt() {
     assert_eq!(owner.receive(old, None, &data), Err(Error::Peer));
     assert_eq!(owner.receive(replacement, None, &data), Ok(roster()));
 }
+
+#[test]
+fn startup_standby_messages_round_trip_ipv4_and_ipv6() {
+    let entries = vec![
+        (4, 2, "127.0.0.1:8123".parse().unwrap()),
+        (
+            1,
+            8,
+            std::net::SocketAddr::V6(std::net::SocketAddrV6::new(
+                "fe80::1".parse().unwrap(),
+                8124,
+                7,
+                3,
+            )),
+        ),
+    ];
+    for message in [
+        Message::StartReady {
+            content: content(),
+            standby_port: 49123,
+        },
+        Message::Directory { entries },
+    ] {
+        let expected = frame(message, 0);
+        let encoded = codec::encode(&expected).unwrap();
+        assert_eq!(codec::decode(&encoded), Ok(expected));
+        assert_eq!(
+            codec::decode(&encoded[..encoded.len() - 1]),
+            Err(Error::Truncated)
+        );
+    }
+    assert_eq!(
+        codec::encode(&frame(
+            Message::StartReady {
+                content: content(),
+                standby_port: 0
+            },
+            0
+        )),
+        Err(Error::Peer)
+    );
+    for entries in [
+        vec![(6, 0, "127.0.0.1:12".parse().unwrap())],
+        vec![(1, 0, "127.0.0.1:0".parse().unwrap())],
+        vec![
+            (1, 0, "127.0.0.1:12".parse().unwrap()),
+            (1, 1, "127.0.0.1:13".parse().unwrap()),
+        ],
+        vec![
+            (1, 0, "127.0.0.1:12".parse().unwrap()),
+            (2, 0, "127.0.0.1:13".parse().unwrap()),
+        ],
+    ] {
+        assert_eq!(
+            codec::encode(&frame(Message::Directory { entries }, 0)),
+            Err(Error::Peer)
+        );
+    }
+}

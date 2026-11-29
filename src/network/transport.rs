@@ -5,7 +5,8 @@
 //!
 //! At most five peer streams plus one read-only probe (including unfinished handshakes) and five accepts per
 //! pump. Each link has the framing limits in `stream`; handshakes expire after
-//! ten seconds when pumped. Slot zero is the host; slots 1 through 5 are assigned.
+//! ten seconds when pumped. Initially slot zero is the host; slots 1 through 5 are assigned.
+//! Playing resume admission preserves peer slots, including a nonzero authority.
 //! Hello/Welcome are admission frames, outside the application sequence. A
 //! successful TCP connect alone is never a `Connection`. No authentication or
 //! encryption is provided: use only on a trusted private network.
@@ -118,6 +119,7 @@ impl Link {
 pub(super) struct Transport {
     attempt: Attempt,
     listener: Option<TcpListener>,
+    standby: Option<TcpListener>,
     advertisement: Option<super::lobby::Snapshot>,
     links: [Option<Link>; SLOTS],
 }
@@ -373,6 +375,7 @@ impl Owner {
         state.transport = Some(Transport {
             attempt,
             listener: Some(listener),
+            standby: None,
             advertisement: None,
             links: std::array::from_fn(|_| None),
         });
@@ -416,10 +419,121 @@ impl Owner {
         state.transport = Some(Transport {
             attempt,
             listener: None,
+            standby: None,
             advertisement: None,
             links,
         });
         Ok(())
+    }
+    /// Bind once after the client has admitted Start, before reporting readiness.
+    pub(crate) fn standby(&self, connection: Connection) -> Result<SocketAddr, Error> {
+        let mut state = self.lock()?;
+        state.attempt(connection.attempt)?;
+        state.phase(Phase::Lobby)?;
+        let transport = state.transport.as_mut().ok_or(Error::Unavailable)?;
+        let link = transport.links[usize::from(connection.slot)]
+            .as_ref()
+            .ok_or(super::Error::Peer)?;
+        if link.connection() != Some(connection) {
+            return Err(super::Error::Peer.into());
+        }
+        if let Some(listener) = &transport.standby {
+            return Ok(listener.local_addr()?);
+        }
+        let mut address = link.stream.local_addr()?;
+        address.set_port(0);
+        let listener = TcpListener::bind(address)?;
+        listener.set_nonblocking(true)?;
+        let address = listener.local_addr()?;
+        transport.standby = Some(listener);
+        Ok(address)
+    }
+    /// The accepted socket supplies the IP; clients may report only their port.
+    pub(crate) fn standby_address(
+        &self,
+        connection: Connection,
+        port: u16,
+    ) -> Result<SocketAddr, Error> {
+        let state = self.lock()?;
+        state.attempt(connection.attempt)?;
+        let transport = state.transport.as_ref().ok_or(Error::Unavailable)?;
+        let link = transport.links[usize::from(connection.slot)]
+            .as_ref()
+            .ok_or(super::Error::Peer)?;
+        if link.connection() != Some(connection) || port == 0 {
+            return Err(super::Error::Peer.into());
+        }
+        let mut address = link.stream.peer_addr()?;
+        address.set_port(port);
+        Ok(address)
+    }
+    pub(crate) fn store_directory(
+        &self,
+        attempt: Attempt,
+        entries: Vec<super::directory::Entry>,
+    ) -> Result<(), Error> {
+        super::directory::validate(&entries)?;
+        let mut state = self.lock()?;
+        state.attempt(attempt)?;
+        state.phase(Phase::Lobby)?;
+        state.directory = entries;
+        Ok(())
+    }
+    /// Accept a standby socket without admitting a peer. The migration coordinator
+    /// must read its bounded resume handshake before calling `admit_resume`.
+    /// Normal pumping never accepts standby sockets or changes authority.
+    pub fn accept_standby(&self, binding: SessionBinding) -> Result<Option<TcpStream>, Error> {
+        let state = self.lock()?;
+        state.binding(binding)?;
+        let listener = state
+            .transport
+            .as_ref()
+            .and_then(|t| t.standby.as_ref())
+            .ok_or(Error::Unavailable)?;
+        match listener.accept() {
+            Ok((socket, _)) => {
+                socket.set_nonblocking(true)?;
+                Ok(Some(socket))
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+    /// Adopt a handshaken resume socket at the remote peer's own slot. On the
+    /// successor `authority` is false; on a survivor it is true and `slot` names
+    /// the successor, which need not be zero. Session/world/slot checks happen
+    /// before replacing any state. Both application sequences restart at zero.
+    /// Trusted private network only, as with the initial Hello/Welcome admission.
+    pub fn admit_resume(
+        &self,
+        binding: SessionBinding,
+        socket: TcpStream,
+        session: [u8; 16],
+        slot: u8,
+        authority: bool,
+    ) -> Result<Connection, Error> {
+        let mut link = Link::new(socket, Admission::Hello)?;
+        let mut state = self.lock()?;
+        state.binding(binding)?;
+        let transport = state.transport.as_ref().ok_or(Error::Unavailable)?;
+        if transport
+            .links
+            .get(usize::from(slot))
+            .is_none_or(Option::is_some)
+        {
+            return Err(super::Error::Peer.into());
+        }
+        let connection = state.adopt_resume(binding, session, slot, authority)?;
+        link.admission = Admission::Connected(connection);
+        state.transport.as_mut().ok_or(Error::Unavailable)?.links[usize::from(slot)] = Some(link);
+        Ok(connection)
     }
     /// The process owner is the sole pumper. Its lock serializes lifecycle,
     /// adoption and bounded I/O; no callbacks run while it is held. Return values
