@@ -65,7 +65,7 @@ mod tests {
                 )
                 .unwrap();
             catalog.unlock_first();
-            assert!(catalog.select(id, false));
+            assert!(catalog.select(id as u32, false));
             let levels = catalog.levels.clone();
             let mut host = Host::new([0.; 3]);
             host.game_active = true;
