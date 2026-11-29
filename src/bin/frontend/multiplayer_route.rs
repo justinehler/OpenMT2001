@@ -604,6 +604,7 @@ impl Route {
                     self.browser.map_missing = self.map_missing(result);
                     self.browser.address = result.address.to_string();
                     self.browser.selected = Some(row);
+                    self.browser.editing = false;
                     self.browser.scroll.description_first = 0;
                 }
             }
@@ -915,6 +916,10 @@ impl Route {
                         .collect::<Result<Vec<_>, _>>()?,
                     selected: self.browser.selected,
                     scroll: &self.browser.scroll,
+                    scroll_press: match self.press {
+                        Some(Target::BrowserScroll(action)) => Some(action),
+                        _ => None,
+                    },
                     map_missing: self.browser.map_missing,
                     info: &self.browser_info()?,
                     pointer: p,
@@ -1240,7 +1245,7 @@ mod tests {
             route
                 .browser
                 .results
-                .get_mut(0)
+                .first_mut()
                 .unwrap()
                 .snapshot
                 .settings

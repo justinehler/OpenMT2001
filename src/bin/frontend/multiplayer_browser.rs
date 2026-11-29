@@ -86,6 +86,7 @@ pub(super) struct Presentation<'a> {
     pub rows: &'a [Vec<u8>],
     pub selected: Option<usize>,
     pub scroll: &'a Scroll,
+    pub scroll_press: Option<ScrollAction>,
     pub map_missing: bool,
     pub info: &'a [Vec<u8>; 5],
     pub pointer: Option<[f32; 2]>,
@@ -446,7 +447,15 @@ impl BrowserPanel {
                 value: first as f32,
                 range: [0., maximum as f32],
                 pointer: view.pointer,
-                pressed: if view.pressed { view.pointer } else { None },
+                pressed: if view.pressed
+                    && view
+                        .scroll_press
+                        .is_some_and(|a| a.description == description)
+                {
+                    view.pointer
+                } else {
+                    None
+                },
             }
             .paint(&mut shapes, &mut images, &self.generic);
         }
@@ -578,29 +587,33 @@ mod tests {
     #[test]
     fn browser_description_arrows_scroll_wrapped_lines_and_clamp() {
         let panel = panel();
-        let text = b"one\x1ctwo\x1cthree\x1cfour\x1cfive\x1csix\x1cseven\x1ceight";
+        // The frontend stores glyph indices; glyph 0 separates words.
+        // Each 45-glyph word fits alone in the description's text width.
+        let text: Vec<u8> = (1..=8)
+            .flat_map(|glyph| std::iter::repeat_n(glyph, 45).chain([0]))
+            .collect();
         let mut scroll = Scroll::default();
         let b = ui::slider_arrows(panel.slider(true).unwrap(), true)[1];
         let p = [(b[0] + b[2]) / 2., (b[1] + b[3]) / 2.];
         let down = panel.scroll_hit(p).unwrap().unwrap();
         panel
-            .activate_scroll(&mut scroll, down, p, 0, text)
+            .activate_scroll(&mut scroll, down, p, 0, &text)
             .unwrap();
         assert_eq!(scroll.description_first, 1);
         assert_eq!(
             panel
-                .description(text)
+                .description(&text)
                 .unwrap()
                 .rows()
                 .nth(scroll.description_first),
-            Some(b"two".as_slice())
+            Some([2; 45].as_slice())
         );
         panel
-            .wheel(&mut scroll, [280., 110.], 100, 0, text)
+            .wheel(&mut scroll, [280., 110.], 100, 0, &text)
             .unwrap();
         assert_eq!(
             scroll.description_first,
-            panel.description(text).unwrap().limit()
+            panel.description(&text).unwrap().limit()
         );
         panel
             .activate_scroll(
@@ -611,15 +624,15 @@ mod tests {
                 },
                 p,
                 0,
-                text,
+                &text,
             )
             .unwrap();
         assert_eq!(
             scroll.description_first,
-            panel.description(text).unwrap().limit() - 1
+            panel.description(&text).unwrap().limit() - 1
         );
         panel
-            .activate_scroll(&mut scroll, down, p, 0, b"short")
+            .activate_scroll(&mut scroll, down, p, 0, &[1, 2])
             .unwrap();
         assert_eq!(scroll.description_first, 0);
     }
