@@ -1,5 +1,76 @@
-//! Private original report fixture, excluding font/draw host seams.
+//! Business report valuation and private original display events.
 use super::*;
+
+#[path = "../../../tests/support/building_image.rs"]
+mod building_image;
+
+#[test]
+fn business_values_follow_viewer_and_normal_clock() {
+    let mut bytes = building_image::fixture();
+    for (address, value) in [(0x5250e0, 0.01f32), (0x525c50, 0.4)] {
+        let at = 0x200 + (address - 0x525000) as usize;
+        bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    let image = PeImage::parse(&bytes).unwrap();
+    let categories = [[0; 380]; 52];
+    let mut buildings = vec![[0; 916]; 3];
+    let mut businesses = vec![[0; 544]; 3];
+    let put = |row: &mut [u8], at: usize, value: u32| {
+        row[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    };
+    for (slot, owner) in [1, 2, 0].into_iter().enumerate() {
+        put(&mut buildings[slot], 0x1c, slot as u32);
+        put(&mut buildings[slot], 0x38, 1000f32.to_bits());
+        put(&mut buildings[slot], 0x40, 0x617628);
+        put(&mut businesses[slot], 0, 2); // Landscape has no occupancy ratio.
+        businesses[slot][8..10].copy_from_slice(&(slot as u16).to_le_bytes());
+        businesses[slot][0xa] = owner;
+    }
+    let mut info = vec![[0; 116]; 45];
+    put(&mut info[0], 8, 123);
+    let products = [[[u32::MAX, 0]; 6]; 45];
+    let memberships: Vec<_> = (0..52)
+        .map(|category| if category == 0 { vec![0, 1, 2] } else { vec![] })
+        .collect();
+    // Auction/other modes can advance total ticks without aging the premium.
+    for (normal_tick, takeover) in [(0, 2000.), (62500, 1000.)] {
+        let clock = openmt2001::clock::Clock {
+            calendar: [6, 1930, 0, 0, 0],
+            timing: [62500, normal_tick, 0, 0, 0, 0],
+        };
+        let inputs = SavedInputs {
+            categories: &categories,
+            buildings: &buildings,
+            businesses: &businesses,
+            info: &info,
+            products: &products,
+            clock: &clock,
+        };
+        let reports = [0, 1].map(|viewer| {
+            Report::from_memberships(&inputs, 2, viewer, &image, &memberships).unwrap()
+        });
+        for (viewer, report) in reports.iter().enumerate() {
+            let mut expected = Vec::new();
+            for (slot, owner) in [1, 2, 0].into_iter().enumerate() {
+                expected.push(Row::Heading(owner));
+                expected.push(Row::Business {
+                    slot,
+                    label: 123,
+                    value: Value::Money(if slot == viewer { 400. } else { takeover }),
+                    accent: false,
+                    negative: false,
+                });
+            }
+            assert_eq!(report.rows(0, 4, false), expected);
+            assert_eq!(report.rows(0, 4, true), expected);
+            assert_eq!(report.value[1], [Row::Empty]);
+        }
+        // The sibling Profit/Efficiency pages do not depend on the viewer.
+        assert_eq!(reports[0].profit, reports[1].profit);
+        assert_eq!(reports[0].efficiency, reports[1].efficiency);
+    }
+}
+
 #[test]
 #[ignore = "private original property report fixture"]
 fn matches_native_property_reports() {
@@ -24,6 +95,10 @@ fn matches_native_property_reports() {
     let players = word(&bytes, &mut at) as usize;
     let hour = word(&bytes, &mut at);
     let tick = word(&bytes, &mut at);
+    let clock = openmt2001::clock::Clock {
+        calendar: [hour, 0, 0, 0, 0],
+        timing: [tick, tick, 0, 0, 0, 0],
+    };
     let categories: [[u8; 380]; 52] = records(&bytes, &mut at, 52).try_into().unwrap();
     let buildings = records(&bytes, &mut at, 600);
     let businesses = records(&bytes, &mut at, 600);
@@ -38,10 +113,10 @@ fn matches_native_property_reports() {
             businesses: &businesses,
             info: &info,
             products: &products,
-            hour,
-            tick,
+            clock: &clock,
         },
         players,
+        0, // Native fixture views the first roster player.
         &image,
     )
     .unwrap();
@@ -65,10 +140,10 @@ fn matches_native_property_reports() {
             businesses: &businesses,
             info: &info,
             products: &products,
-            hour,
-            tick,
+            clock: &clock,
         },
         players,
+        0, // Native fixture views the first roster player.
         &image,
         &resolved,
     )
@@ -85,6 +160,7 @@ fn matches_native_property_reports() {
         &build_refs,
         &business_refs,
         players,
+        0, // Native fixture views the first roster player.
         &image,
     )
     .unwrap();
@@ -93,6 +169,7 @@ fn matches_native_property_reports() {
         &build_refs,
         &business_refs,
         players,
+        0, // Native fixture views the first roster player.
         &image,
         &resolved,
     )
@@ -212,10 +289,10 @@ fn matches_native_property_reports() {
                 businesses: &controlled,
                 info: &info,
                 products: &products,
-                hour,
-                tick,
+                clock: &clock,
             },
             players,
+            0,
             &image,
         )
         .unwrap();
