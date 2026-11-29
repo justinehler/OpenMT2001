@@ -410,6 +410,7 @@ impl BrowserPanel {
                 view.pointer
                     .and_then(|p| layout.hit(p, view.scroll.first, view.rows.len()))
                     == Some(i),
+                view.ui_tick,
             );
             ui::list_text(
                 &mut pages[1],
