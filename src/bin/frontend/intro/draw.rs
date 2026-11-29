@@ -553,11 +553,11 @@ impl Intro {
 
     pub fn draw(&mut self, presenter: &Presenter) -> Result<(), String> {
         self.assets.scene.world_size = self.world_size;
-        if let Some(view) = &mut self.inspection {
-            if view.scene.world_size != self.world_size {
-                view.scene.world_size = self.world_size;
-                view.reframe_pending = true;
-            }
+        if let Some(view) = &mut self.inspection
+            && view.scene.world_size != self.world_size
+        {
+            view.scene.world_size = self.world_size;
+            view.reframe_pending = true;
         }
         self.service_attract(Instant::now())?;
         if let Some(view) = &mut self.inspection {
@@ -646,11 +646,11 @@ impl Intro {
         self.receive_loading(presenter, inspection_camera, inspection_controls)?;
         self.service_camera_requests()?;
         // Loading can replace the retained city during this frame.
-        if let Some(view) = &mut self.inspection {
-            if view.scene.world_size != self.world_size {
-                view.scene.world_size = self.world_size;
-                view.reframe_pending = true;
-            }
+        if let Some(view) = &mut self.inspection
+            && view.scene.world_size != self.world_size
+        {
+            view.scene.world_size = self.world_size;
+            view.reframe_pending = true;
         }
         self.refresh_inspection_projection()?;
         // A modal prompt does not stop the camera callback; inspection_update
