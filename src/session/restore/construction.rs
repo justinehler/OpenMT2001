@@ -43,12 +43,13 @@ pub(super) fn decode(
     event: &SavedScheduled<'_>,
     offset: usize,
     clock: &crate::save::SavedClock,
+    defer_to_runtime: bool,
 ) -> Result<Option<QueuedCommand>, String> {
     let Some(packet) = event.packet else {
         return Ok(None);
     };
     let word = |bytes: &[u8], at| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
-    if !matches!(word(packet, 4), 0x0f | 0x10 | 0x12 | 0x15) {
+    if !matches!(word(packet, 4), 0x0f | 0x10 | 0x11 | 0x12 | 0x15) {
         return Ok(None);
     }
     let domain = match word(event.header, 4) {
@@ -70,7 +71,9 @@ pub(super) fn decode(
     if outer_immediate && admission_due == u32::MAX && admission_due > clock.timing[0] {
         return Err("saved structural packet has recursive immediate inner deadline".into());
     }
-    let immediate = outer_immediate && !readmitted;
+    // Modern record9 replaces this native queue after preparation. Keep its
+    // verified actions pending here so the runtime consumer runs them once.
+    let immediate = outer_immediate && !readmitted && !defer_to_runtime;
     if immediate
         && (!super::immediate_open_after_required_records(save, offset)
             || !save
@@ -167,4 +170,4 @@ pub(super) fn apply(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

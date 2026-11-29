@@ -243,6 +243,11 @@ impl Intro {
             if let Some(menu) = &self.menu {
                 view.utility_report
                     .select(view.utility_category(&self.assets.selection.blocks));
+                view.utility_report.apply_property_status(
+                    view.live_status
+                        .as_ref()
+                        .map_or(&[], |status| status.auction_locked_categories.as_slice()),
+                );
                 let side_policy = view.toolbar_policy(menu, &self.assets.selection.blocks, true);
                 view.toolbar_input.update(
                     side_policy,
@@ -616,6 +621,7 @@ impl Intro {
                         }
                     }
                 }
+                self.frame_target.finish_world(&self.renderer);
                 self.renderer
                     .update_camera(&view.markers, 0, view.scene.camera, view.scene.fog)?;
                 // 004b3c70 submits the eight corners against the city depth.
@@ -625,6 +631,9 @@ impl Intro {
                     &self.frame_target.depth_view,
                     &view.markers,
                 );
+            }
+            if view.strategic {
+                self.frame_target.finish_world(&self.renderer);
             }
             if view.city_layers().hud_visible()
                 && let (Some(menu), Some(status)) = (&self.menu, &view.live_status)
@@ -750,6 +759,7 @@ impl Intro {
                         &self.renderer,
                         chat,
                         &view.chat_panel,
+                        menu.ui_tick(),
                     )?;
                     self.renderer.draw_overlay(
                         &self.frame_target.color_view,

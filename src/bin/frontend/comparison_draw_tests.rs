@@ -294,7 +294,7 @@ fn chat_lines_use_sender_colour_and_stack_up_from_city_bottom() {
         ],
     };
     let out = assets
-        .chat_surfaces(&chat, &crate::chat_panel::Panel::default())
+        .chat_surfaces(&chat, &crate::chat_panel::Panel::default(), 0)
         .unwrap();
     let vertices: Vec<_> = out.iter().flat_map(|s| &s.vertices).collect();
     let blue: Vec<_> = vertices

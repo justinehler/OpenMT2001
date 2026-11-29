@@ -156,6 +156,11 @@ fn type_chat_text(
     crate::chat_panel::append_text(input, text, 50, 250, measure);
 }
 impl Route {
+    pub fn observe_ui_tick(&mut self, counter: u32) {
+        self.setup_panel.ui_tick = counter;
+        self.roster_panel.ui_tick = counter;
+    }
+
     pub(crate) fn apply_board(
         &mut self,
         board: &openmt2001::packed_language::PackedLanguage,
@@ -903,6 +908,7 @@ impl Route {
             return self.browser_panel.draw(
                 renderer,
                 browser_panel::Presentation {
+                    ui_tick: self.roster_panel.ui_tick,
                     strings: &self.strings,
                     controls: &controls,
                     address: &encode(&self.map, self.browser.address.as_bytes())?,

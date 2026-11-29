@@ -261,6 +261,7 @@ struct Typeface {
     tab: Vec<u8>,
 }
 pub struct SetupPanel {
+    pub ui_tick: u32,
     headings: [usize; 2],
     base: Vec<Surface>,
     regions: Vec<Region>,
@@ -298,6 +299,7 @@ impl SetupPanel {
             options,
             headings: [2226, 2228],
             backing: 0,
+            ui_tick: 0,
         }
     }
 
@@ -381,6 +383,7 @@ impl SetupPanel {
                 .collect::<Result<_, _>>()?,
             options: Options::from_pe(&PeImage::parse(executable)?)?,
             backing,
+            ui_tick: 0,
         };
         for name in [
             "TITLE_AREA",
@@ -814,6 +817,7 @@ impl SetupPanel {
                 &self.encoded(&state.name)?,
                 self.bounds("INFO1")?,
                 state.name_focused,
+                self.ui_tick,
             )?;
             for (i, name) in ["EASY", "MEDIUM", "HARD"].iter().enumerate() {
                 self.image(&mut images, 293 + i, self.bounds(&format!("{name}_CUP"))?)?;
@@ -893,6 +897,7 @@ impl SetupPanel {
                             i - first,
                             state.selected == Some(i),
                             selected == Some(Action::Row(i)),
+                            self.ui_tick,
                         );
                         ui::list_text(
                             &mut pages[1],
@@ -923,6 +928,7 @@ impl SetupPanel {
                     i - first,
                     state.map_selected == Some(i),
                     selected == Some(Action::MapRow(i)),
+                    self.ui_tick,
                 );
                 ui::list_text(
                     &mut pages[1],

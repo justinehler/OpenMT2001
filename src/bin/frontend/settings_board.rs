@@ -5,8 +5,7 @@ use super::*;
 // then changes the hovered row to entry 0 (white) at 0x42e951.
 const ROW_TEXT_COLOR: u32 = openmt2001::frontend_list::HOVER_COLOR | 0xff000000;
 // The hover band is entry 9 again; 0x42ea7e pulses its alpha. Use the shared
-// list hover (fixed alpha) so every frontend list gains the pulse together.
-const ROW_HOVER_COLOR: u32 = openmt2001::frontend_list::HOVER_COLOR;
+// list hover so every frontend list gains the pulse together.
 
 impl Assets {
     #[cfg(any(test, feature = "test-support"))]
@@ -35,12 +34,13 @@ impl Assets {
     pub(super) fn prepare_board(
         &self,
         renderer: &Renderer,
+        counter: u32,
         selected: Option<usize>,
         scroll: usize,
         hovered: Option<Button>,
         pressed: Option<Button>,
     ) -> Result<PreparedScene, String> {
-        let surfaces = self.board_surfaces(selected, scroll, hovered, pressed)?;
+        let surfaces = self.board_surfaces(counter, selected, scroll, hovered, pressed)?;
         let draws = self
             .panel(Page::Board)
             .base
@@ -52,6 +52,7 @@ impl Assets {
     }
     fn board_surfaces(
         &self,
+        counter: u32,
         selected: Option<usize>,
         scroll: usize,
         hovered: Option<Button>,
@@ -93,7 +94,7 @@ impl Assets {
                 art.rect(
                     bounds,
                     [if is_hovered {
-                        ROW_HOVER_COLOR
+                        openmt2001::frontend_list::hover_color(counter)
                     } else {
                         openmt2001::frontend_list::SELECTED_COLOR
                     }; 4],
@@ -266,10 +267,67 @@ mod tests {
     }
 
     #[test]
-    fn board_rows_paint_cyan_text_and_opaque_hover_with_white_text() {
+    fn board_hover_draw_uses_the_full_interface_counter_cycle() {
+        let assets = list_assets();
+        let draw = |counter| {
+            assets
+                .board_surfaces(counter, None, 0, Some(Button::BoardRow(1)), None)
+                .unwrap()
+                .remove(0)
+        };
+        for tick in 0..32 {
+            let art = draw(tick);
+            let hover_alpha = |art: &Surface| {
+                art.vertices
+                    .iter()
+                    .zip(&art.alpha)
+                    .filter(|(v, _)| v[3..6] == rgb(openmt2001::frontend_list::HOVER_COLOR))
+                    .map(|(_, a)| *a)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                hover_alpha(&art),
+                [openmt2001::frontend_list::pulse_alpha(tick); 6]
+            );
+            assert_eq!(hover_alpha(&art), hover_alpha(&draw(tick + 32)));
+            assert_ne!(hover_alpha(&art), hover_alpha(&draw(tick + 1)));
+            assert_eq!(art.vertices, draw(tick + 1).vertices);
+        }
+    }
+
+    #[test]
+    fn board_hover_invalidates_only_animated_cached_rows() {
+        let state = MenuState {
+            page: Page::Board,
+            hovered: Some(Button::BoardRow(1)),
+            pressed: None,
+            levels: Levels::default(),
+            graphics: GraphicsLevels::default(),
+            gameplay: GameplayLevels::default(),
+            reset_enabled: true,
+        };
+        let mut view = View {
+            shown: Some(state),
+            ..View::default()
+        };
+        view.observe_ui_tick(32);
+        assert_eq!(view.shown, Some(state), "same alpha keeps cached geometry");
+        view.observe_ui_tick(15);
+        assert!(view.shown.is_none());
+        let idle = MenuState {
+            hovered: None,
+            ..state
+        };
+        view.shown = Some(idle);
+        view.observe_ui_tick(16);
+        assert_eq!(view.shown, Some(idle), "idle lists keep cached geometry");
+    }
+
+    #[test]
+    fn board_rows_paint_cyan_text_and_hover_with_white_text() {
         let assets = list_assets();
         for hovered in [None, Some(Button::BoardRow(2)), Some(Button::BoardRow(3))] {
-            let surfaces = assets.board_surfaces(Some(3), 1, hovered, None).unwrap();
+            let surfaces = assets.board_surfaces(0, Some(3), 1, hovered, None).unwrap();
             let art = &surfaces[0];
             let bar = |visible_row, color| {
                 let [l, t, r, b] = assets.board_row_bounds(visible_row);
@@ -294,13 +352,13 @@ mod tests {
             bar(
                 2,
                 if hovered == Some(Button::BoardRow(3)) {
-                    ROW_HOVER_COLOR
+                    openmt2001::frontend_list::hover_color(0)
                 } else {
                     0xff288be1
                 },
             );
             if hovered == Some(Button::BoardRow(2)) {
-                bar(1, ROW_HOVER_COLOR);
+                bar(1, openmt2001::frontend_list::hover_color(0));
             }
             // The last four surfaces are the list's two font pages and Ok's.
             let text = &surfaces[surfaces.len() - 4..surfaces.len() - 2];
@@ -521,7 +579,7 @@ mod tests {
             Name::parse(b"dan").unwrap()
         );
         let surfaces = assets
-            .board_surfaces(view.board_row, view.board_scroll, None, None)
+            .board_surfaces(0, view.board_row, view.board_scroll, None, None)
             .unwrap();
         assert!(surfaces.iter().any(|surface| !surface.vertices.is_empty()));
         let executable = read("EXE");

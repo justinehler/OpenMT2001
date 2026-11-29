@@ -200,6 +200,7 @@ mod tests {
             description_first: 0,
             over_description: false,
             pointer_position: None,
+            ui_tick: 0,
             visible: true,
             busy: false,
             request: None,

@@ -188,12 +188,17 @@ pub struct Profile {
     notice: Option<Notice>,
     notice_keys: crate::desktop_quit::Modal,
     pointer_position: Option<[f32; 2]>,
+    pub ui_tick: u32,
 }
 const PROFILE_SCROLL: [f32; 4] = [440., 200., 456., 287.];
 fn action_button_enabled(chosen: bool, modal: bool, i: usize) -> bool {
     !modal && i < 4 && (i == 0 || chosen)
 }
 impl Profile {
+    pub fn caret_pulses(&self) -> bool {
+        self.visible && self.name.is_some() && self.notice.is_none()
+    }
+
     pub fn load(
         index: &ArchiveIndex,
         archive: &[u8],
@@ -333,6 +338,7 @@ impl Profile {
             notice: None,
             notice_keys: Default::default(),
             pointer_position: None,
+            ui_tick: 0,
         }
     }
     pub fn open_selection(&mut self) {
@@ -827,6 +833,7 @@ impl Profile {
                 self.assets.confirm[3],
                 true,
                 true,
+                self.ui_tick,
             )?;
             for (i, part) in [4, 6].iter().enumerate() {
                 let bounds = self.assets.confirm[*part];
@@ -1167,6 +1174,7 @@ mod tests {
             notice: None,
             notice_keys: Default::default(),
             pointer_position: None,
+            ui_tick: 0,
         }
     }
     fn strings() -> Vec<Vec<u8>> {
@@ -1467,6 +1475,7 @@ mod tests {
             notice: None,
             notice_keys: Default::default(),
             pointer_position: None,
+            ui_tick: 0,
         };
         let base = 4 + profile.store.names.len();
         assert_eq!(profile.hit([448., 279.]), Some(base + 1));

@@ -148,6 +148,7 @@ struct Character {
 /// Native4a1c20 uses labels1654/1655/1658 and the authored target; the
 /// host supplies that formatted string. INFO3 is computed readiness below.
 pub struct RosterPanel {
+    pub ui_tick: u32,
     base: Vec<Surface>,
     regions: Vec<Region>,
     generic: Vec<Surface>,
@@ -206,6 +207,7 @@ impl RosterPanel {
             characters: vec![],
             backing: 0,
             highlight: ui::LobbyHighlight::default(),
+            ui_tick: 0,
         }
     }
 
@@ -301,6 +303,7 @@ impl RosterPanel {
             characters,
             backing,
             highlight: ui::LobbyHighlight::default(),
+            ui_tick: 0,
         };
         for id in 1439..=1440 {
             panel.label(id)?;
@@ -661,6 +664,7 @@ impl RosterPanel {
                     chat_input,
                     false,
                     true,
+                    self.ui_tick,
                 )?;
             }
             if let Some((chat, _)) = view.chat {
@@ -711,6 +715,7 @@ impl RosterPanel {
                     name,
                     false,
                     view.name_focused && i == view.local_row,
+                    self.ui_tick,
                 )?;
                 let tint = self.bounds(&format!("TINT_SLOT{row}"))?;
                 if let Some(token) = p.token {
@@ -1126,13 +1131,14 @@ mod tests {
                     panel.bounds("CHAT_TYPEAREA").unwrap(),
                     false,
                     true,
+                    panel.ui_tick,
                 )
                 .unwrap();
                 let actual = out[0]
                     .vertices
                     .iter()
                     .zip(&out[0].alpha)
-                    .filter(|(_, a)| **a == 0xaf)
+                    .filter(|(_, a)| **a == openmt2001::frontend_list::pulse_alpha(panel.ui_tick))
                     .map(|(v, _)| *v)
                     .collect::<Vec<_>>();
                 assert_eq!(actual, caret.vertices);
@@ -1144,7 +1150,11 @@ mod tests {
             Roster::new(b"Host", 0, std::array::from_fn(|_| b"AI".to_vec()), [0; 6]).unwrap();
         offline.toggle_ai(1).unwrap();
         let out = surfaces(&panel, offline.slots(), true, 0);
-        assert!(!out[0].alpha.contains(&0xaf));
+        assert!(
+            !out[0]
+                .alpha
+                .contains(&openmt2001::frontend_list::pulse_alpha(panel.ui_tick))
+        );
         for id in 0..4 {
             let b = panel.action_bounds(id).unwrap();
             assert!(
