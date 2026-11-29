@@ -1194,6 +1194,7 @@ enum FreshRequest {
         action: crate::business_edit::Action,
         reply: mpsc::Sender<Result<[u8; 544], String>>,
     },
+    ReportActivity(openmt2001::business_report::activity::Subscription),
     Run(bool),
     Focus(focus::Event),
     Options {
