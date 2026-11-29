@@ -11,6 +11,7 @@ pub struct Part {
 }
 
 pub struct Model {
+    pub flags: u32,
     pub parts: Vec<Part>,
 }
 
@@ -122,6 +123,9 @@ impl Model {
                 normals,
             });
         }
-        Ok(Self { parts })
+        Ok(Self {
+            flags: source.flags,
+            parts,
+        })
     }
 }
