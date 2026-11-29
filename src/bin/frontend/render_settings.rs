@@ -6,7 +6,7 @@
 //! `present_filter = linear|nearest|sharp-bilinear`, `ui_filter = original|mmpx2x`,
 //! `draw_distance_scale = 1.0..=2.0`, `texture_overrides = true|false`.
 //! The last preset in a file selects its base; other keys override that base.
-use std::{fmt, fs, path::Path};
+use std::{fmt, fs, io::Write, path::Path};
 
 macro_rules! named_values {
     ($name:ident { $($variant:ident => $text:literal),+ $(,)? }) => {
@@ -117,6 +117,62 @@ impl RenderSettings {
                 Self::original()
             }
         }
+    }
+    /// Custom uses Original as its base, matching the loader. Presets without
+    /// overrides stay compact; Original needs no engine-owned file at all.
+    pub fn to_ini(&self) -> String {
+        if *self == Self::original() {
+            return String::new();
+        }
+        let mut text = format!("preset = {}\n", self.preset);
+        for ((key, value), (_, base)) in self
+            .values()
+            .into_iter()
+            .zip(Self::from_preset(self.preset).values())
+        {
+            if value != base {
+                text.push_str(&format!("{key} = {value}\n"));
+            }
+        }
+        text
+    }
+    /// Only touches engine.ini in the supplied engine profile root. A failed
+    /// write leaves the previous file intact and is reported to the caller.
+    pub fn save(&self, profile_root: &Path) -> std::io::Result<()> {
+        let path = profile_root.join("engine.ini");
+        let text = self.to_ini();
+        if text.is_empty() {
+            return match fs::remove_file(path) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                result => result,
+            };
+        }
+        fs::create_dir_all(profile_root)?;
+        // create_new keeps concurrent writers from sharing a temporary file.
+        let mut serial = 0u64;
+        let (temporary, mut file) = loop {
+            let temporary =
+                profile_root.join(format!(".engine.ini.{}.{}.tmp", std::process::id(), serial));
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temporary)
+            {
+                Ok(file) => break (temporary, file),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => serial += 1,
+                Err(error) => return Err(error),
+            }
+        };
+        let result = (|| {
+            file.write_all(text.as_bytes())?;
+            file.sync_all()?;
+            drop(file);
+            fs::rename(&temporary, path)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(temporary);
+        }
+        result
     }
     pub fn parse(text: &str) -> Self {
         Self::parse_with_warning(text, |message| eprintln!("Render settings: {message}"))
@@ -242,6 +298,166 @@ impl RenderSettings {
         line
     }
 }
+/// Pending engine settings are independent of the active renderer until restart.
+/// Keeping the opening snapshot also makes an unchanged visit a strict no-op.
+pub struct EnginePage {
+    pub settings: RenderSettings,
+    opened: Option<RenderSettings>,
+    pub selected: usize,
+    pub error: Option<String>,
+    pointer: Option<[f32; 2]>,
+    pressed: Option<usize>,
+}
+impl EnginePage {
+    pub const LABELS: [&'static str; 9] = [
+        "Preset",
+        "Render scale",
+        "MSAA",
+        "Post AA",
+        "Anisotropy",
+        "Present filter",
+        "UI filter",
+        "Draw distance scale",
+        "Texture overrides",
+    ];
+    pub fn new(settings: RenderSettings) -> Self {
+        Self {
+            settings,
+            opened: None,
+            selected: 0,
+            error: None,
+            pointer: None,
+            pressed: None,
+        }
+    }
+    pub fn visible(&self) -> bool {
+        self.opened.is_some()
+    }
+    pub fn open(&mut self) {
+        self.opened = Some(self.settings.clone());
+        self.selected = 0;
+        self.error = None;
+        self.pressed = None;
+    }
+    /// On failure keep the page and edits available for retry.
+    pub fn close(&mut self, profile_root: &Path) -> std::io::Result<()> {
+        if self
+            .opened
+            .as_ref()
+            .is_some_and(|before| *before != self.settings)
+        {
+            self.settings.save(profile_root)?;
+        }
+        self.opened = None;
+        self.pressed = None;
+        Ok(())
+    }
+    pub fn values(&self) -> Vec<String> {
+        std::iter::once(self.settings.preset.to_string())
+            .chain(self.settings.values().into_iter().map(|(_, value)| value))
+            .collect()
+    }
+    pub fn row_bounds(row: usize) -> [f32; 4] {
+        [72., 100. + row as f32 * 30., 568., 128. + row as f32 * 30.]
+    }
+    pub fn pointer(&mut self, pointer: Option<[f32; 2]>) {
+        self.pointer = pointer;
+        if let Some(row) = self.hit() {
+            self.selected = row;
+        }
+    }
+    fn hit(&self) -> Option<usize> {
+        let [x, y] = self.pointer?;
+        (0..9).find(|&row| {
+            let [l, t, r, b] = Self::row_bounds(row);
+            x >= l && x <= r && y >= t && y <= b
+        })
+    }
+    pub fn mouse(&mut self, down: bool) {
+        if down {
+            self.pressed = self.hit();
+        } else if let Some(row) = self.pressed.take()
+            && self.hit() == Some(row)
+        {
+            self.selected = row;
+            self.cycle(1);
+        }
+    }
+    pub fn cancel_press(&mut self) {
+        self.pressed = None;
+    }
+    pub fn cycle(&mut self, direction: i32) {
+        fn next<T: Copy + PartialEq>(current: T, values: &[T], direction: i32) -> T {
+            let index = values.iter().position(|&v| v == current);
+            let index = index.map_or(if direction < 0 { values.len() - 1 } else { 0 }, |i| {
+                (i as i32 + direction).rem_euclid(values.len() as i32) as usize
+            });
+            values[index]
+        }
+        let s = &mut self.settings;
+        match self.selected {
+            0 => {
+                *s = match next(
+                    s.preset,
+                    &[Preset::Original, Preset::Enhanced, Preset::Custom],
+                    direction,
+                ) {
+                    Preset::Original => RenderSettings::original(),
+                    Preset::Enhanced => RenderSettings::enhanced(),
+                    Preset::Custom => RenderSettings {
+                        preset: Preset::Custom,
+                        ..s.clone()
+                    },
+                };
+                return;
+            }
+            1 => {
+                s.render_scale = next(
+                    s.render_scale,
+                    &[
+                        RenderScale::Fixed,
+                        RenderScale::Native,
+                        RenderScale::Factor(0.5),
+                        RenderScale::Factor(0.75),
+                        RenderScale::Factor(1.25),
+                        RenderScale::Factor(1.5),
+                        RenderScale::Factor(2.),
+                    ],
+                    direction,
+                )
+            }
+            2 => s.msaa = next(s.msaa, &[1, 2, 4, 8], direction),
+            3 => s.post_aa = next(s.post_aa, &[PostAa::Off, PostAa::Fxaa], direction),
+            4 => s.anisotropy = next(s.anisotropy, &[1, 2, 4, 8, 16], direction),
+            5 => {
+                s.present_filter = next(
+                    s.present_filter,
+                    &[
+                        PresentFilter::Linear,
+                        PresentFilter::Nearest,
+                        PresentFilter::SharpBilinear,
+                    ],
+                    direction,
+                )
+            }
+            6 => {
+                s.ui_filter = next(
+                    s.ui_filter,
+                    &[UiFilter::Original, UiFilter::Mmpx2x],
+                    direction,
+                )
+            }
+            7 => {
+                s.draw_distance_scale =
+                    next(s.draw_distance_scale, &[1., 1.25, 1.5, 1.75, 2.], direction)
+            }
+            8 => s.texture_overrides = !s.texture_overrides,
+            _ => return,
+        }
+        s.preset = Preset::Custom;
+    }
+}
+
 fn finite_range(value: &str, min: f32, max: f32) -> Option<f32> {
     value
         .parse::<f32>()
@@ -252,6 +468,134 @@ fn finite_range(value: &str, min: f32, max: f32) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn scratch(name: &str) -> std::path::PathBuf {
+        openmt2001::fixtures::scratch(name).join(format!(
+            "{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
+    }
+    #[test]
+    fn engine_ini_round_trip_and_only_overrides() {
+        let custom = RenderSettings::parse("preset=enhanced\npost_aa=fxaa\nmsaa=2");
+        for settings in [
+            RenderSettings::original(),
+            RenderSettings::enhanced(),
+            custom,
+        ] {
+            assert_eq!(RenderSettings::parse(&settings.to_ini()), settings);
+        }
+        assert!(RenderSettings::original().to_ini().is_empty());
+        assert_eq!(RenderSettings::enhanced().to_ini(), "preset = enhanced\n");
+        let settings = RenderSettings::parse("msaa=2\nanisotropy=1\ntexture_overrides=false");
+        assert_eq!(settings.to_ini(), "preset = custom\nmsaa = 2\n");
+    }
+    #[test]
+    fn engine_page_saves_only_changed_visits_and_preserves_original_files() {
+        let root = scratch("engine-page-save");
+        let mut page = EnginePage::new(RenderSettings::original());
+        page.open();
+        page.close(&root).unwrap();
+        assert!(
+            !root.exists(),
+            "no directory or file created on an unchanged visit"
+        );
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("engine.ini");
+        fs::write(
+            &path,
+            "# keep comments verbatim on no-op\npreset = original\n",
+        )
+        .unwrap();
+        fs::write(root.join("MTOPT001"), b"original options").unwrap();
+        page.open();
+        page.close(&root).unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "# keep comments verbatim on no-op\npreset = original\n"
+        );
+        page.open();
+        page.cycle(1); // Enhanced resets all fields.
+        assert_eq!(page.settings, RenderSettings::enhanced());
+        page.selected = 2;
+        page.cycle(-1);
+        assert_eq!(page.settings.preset, Preset::Custom);
+        assert_eq!(page.settings.msaa, 2);
+        page.close(&root).unwrap();
+        assert_eq!(RenderSettings::load(&root), page.settings);
+        assert_eq!(
+            fs::read(root.join("MTOPT001")).unwrap(),
+            b"original options"
+        );
+        assert_eq!(
+            fs::read_dir(&root).unwrap().count(),
+            2,
+            "temporary file removed"
+        );
+        page.open();
+        page.selected = 0;
+        page.cycle(1); // Custom -> Original
+        assert_eq!(page.settings, RenderSettings::original());
+        page.close(&root).unwrap();
+        assert!(!path.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn engine_page_keeps_edits_when_save_fails_and_can_retry() {
+        let root = scratch("engine-page-error");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir(root.join("engine.ini")).unwrap();
+        let mut page = EnginePage::new(RenderSettings::original());
+        page.open();
+        page.cycle(1);
+        assert!(page.close(&root).is_err());
+        assert!(page.visible());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        fs::remove_dir(root.join("engine.ini")).unwrap();
+        page.close(&root).unwrap();
+        assert!(!page.visible());
+        assert_eq!(RenderSettings::load(&root), RenderSettings::enhanced());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn engine_page_cycles_legal_values_and_clicks_on_release() {
+        let mut page = EnginePage::new(RenderSettings::original());
+        page.open();
+        for (row, count) in [
+            (1, 7),
+            (2, 4),
+            (3, 2),
+            (4, 5),
+            (5, 3),
+            (6, 2),
+            (7, 5),
+            (8, 2),
+        ] {
+            page.settings = RenderSettings::original();
+            page.selected = row;
+            let initial = page.values()[row].clone();
+            for _ in 0..count {
+                page.cycle(1);
+            }
+            assert_eq!(page.values()[row], initial);
+            page.cycle(-1);
+            page.cycle(1);
+            assert_eq!(page.values()[row], initial);
+        }
+        page.settings = RenderSettings::original();
+        page.pointer(Some([400., 170.]));
+        page.mouse(true);
+        assert_eq!(page.settings.msaa, 1);
+        page.mouse(false);
+        assert_eq!(page.settings.msaa, 2);
+        page.mouse(true);
+        page.pointer(None);
+        page.mouse(false);
+        assert_eq!(page.settings.msaa, 2);
+    }
     #[test]
     fn original_is_default_and_empty_or_missing_file() {
         assert_eq!(RenderSettings::default(), RenderSettings::original());
