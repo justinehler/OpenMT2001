@@ -1,5 +1,6 @@
 //! `impl Intro`: draw_result .. draw, split out of `intro.rs` (#99).
 use super::*;
+use openmt2001::stall::SenderExt;
 #[path = "draw/adjustment.rs"]
 mod adjustment;
 #[path = "draw/auction.rs"]
@@ -58,7 +59,10 @@ impl Intro {
                 .ok_or("Result has no retained worker")?;
             let (reply, answer) = mpsc::channel();
             sender
-                .send(FreshRequest::ResultState { reply })
+                .stall_send(
+                    FreshRequest::ResultState { reply },
+                    openmt2001::stall_site!("channel send"),
+                )
                 .map_err(|e| e.to_string())?;
             view.result_pending = Some(answer);
         }
@@ -278,7 +282,10 @@ impl Intro {
                     .ok_or("Result worker missing at credits edge")?;
                 let (reply, answer) = mpsc::channel();
                 sender
-                    .send(FreshRequest::ResultCredits { reply })
+                    .stall_send(
+                        FreshRequest::ResultCredits { reply },
+                        openmt2001::stall_site!("channel send"),
+                    )
                     .map_err(|e| e.to_string())?;
                 result.credit_pending = Some(answer);
             }
@@ -289,10 +296,13 @@ impl Intro {
                     .ok_or("Result worker missing at cutscene end")?;
                 let (reply, answer) = mpsc::channel();
                 sender
-                    .send(FreshRequest::ResultEvent {
-                        name: "CutSceneEnded",
-                        reply,
-                    })
+                    .stall_send(
+                        FreshRequest::ResultEvent {
+                            name: "CutSceneEnded",
+                            reply,
+                        },
+                        openmt2001::stall_site!("channel send"),
+                    )
                     .map_err(|e| e.to_string())?;
                 result.cutscene_pending = Some(answer);
             }
@@ -383,10 +393,13 @@ impl Intro {
                     .ok_or("Result worker missing at flyby end")?;
                 let (reply, answer) = mpsc::channel();
                 sender
-                    .send(FreshRequest::ResultEvent {
-                        name: "FlybyEnded",
-                        reply,
-                    })
+                    .stall_send(
+                        FreshRequest::ResultEvent {
+                            name: "FlybyEnded",
+                            reply,
+                        },
+                        openmt2001::stall_site!("channel send"),
+                    )
                     .map_err(|e| e.to_string())?;
                 result.pending = Some(answer);
             }
@@ -422,7 +435,10 @@ impl Intro {
                         .ok_or("Result worker missing at completion")?;
                     let (reply, answer) = mpsc::channel();
                     sender
-                        .send(FreshRequest::ResultComplete { reply })
+                        .stall_send(
+                            FreshRequest::ResultComplete { reply },
+                            openmt2001::stall_site!("channel send"),
+                        )
                         .map_err(|e| e.to_string())?;
                     result.completed = Some(answer);
                 }
@@ -549,6 +565,15 @@ impl Intro {
     }
 
     pub fn draw(&mut self, presenter: &Presenter) -> Result<(), String> {
+        let _stage = openmt2001::stall_stage!("Intro draw");
+        openmt2001::stall::dialog(self.inspection.as_ref().is_some_and(|view| {
+            view.game_options.open
+                || view.settings_menu.page.is_some()
+                || view.save_dialog.visible
+                || view.prompts.visible()
+                || view.result.is_some()
+                || view.auction.scene.is_some()
+        }));
         self.service_attract(Instant::now())?;
         if let Some(view) = &mut self.inspection {
             sync_graphics_options(

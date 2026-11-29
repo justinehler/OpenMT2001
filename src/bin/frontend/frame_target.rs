@@ -175,7 +175,10 @@ impl FrameTarget {
                 ..Default::default()
             });
         }
-        renderer.queue.submit([encoder.finish()]);
+        {
+            let _stage = openmt2001::stall_stage!("queue submit");
+            renderer.queue.submit([encoder.finish()])
+        };
     }
 
     /// Only Native follows window resizes; Fixed and factors retain their targets.

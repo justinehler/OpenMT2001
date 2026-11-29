@@ -1,5 +1,6 @@
 //! `impl Inspection`, split out of `intro.rs` (#99). Behaviour lives here unchanged.
 use super::*;
+use openmt2001::stall::SenderExt;
 
 impl Inspection {
     pub(super) fn city_layers(&self) -> city_ui::Layers {
@@ -32,7 +33,10 @@ impl Inspection {
             if let Some(action) = action
                 && let Some(sender) = &self._fresh_session
             {
-                let _ = sender.send(FreshRequest::Stats(action));
+                let _ = sender.stall_send(
+                    FreshRequest::Stats(action),
+                    openmt2001::stall_site!("channel send"),
+                );
                 self.stats_requested = true;
                 self.last_status_query = Instant::now() - std::time::Duration::from_secs(1);
             }
@@ -449,7 +453,10 @@ impl Inspection {
         if let Some(sender) = &self._fresh_session {
             let (reply, result) = mpsc::channel();
             sender
-                .send(FreshRequest::Options { open: true, reply })
+                .stall_send(
+                    FreshRequest::Options { open: true, reply },
+                    openmt2001::stall_site!("channel send"),
+                )
                 .map_err(|e| e.to_string())?;
             self.options_ack.begin(true, result);
         }
@@ -468,7 +475,10 @@ impl Inspection {
         if let Some(sender) = &self._fresh_session {
             let (reply, result) = mpsc::channel();
             sender
-                .send(FreshRequest::Options { open: false, reply })
+                .stall_send(
+                    FreshRequest::Options { open: false, reply },
+                    openmt2001::stall_site!("channel send"),
+                )
                 .map_err(|e| e.to_string())?;
             self.options_ack.begin(false, result);
         }
@@ -735,7 +745,10 @@ impl Inspection {
             status.failure.is_none() && status.tutorial_enabled_controls.contains(&id)
         }) && let Some(sender) = &self._fresh_session
         {
-            let _ = sender.send(FreshRequest::TutorialControl(id));
+            let _ = sender.stall_send(
+                FreshRequest::TutorialControl(id),
+                openmt2001::stall_site!("channel send"),
+            );
             self.last_status_query = Instant::now() - std::time::Duration::from_secs(1);
         }
     }
@@ -746,13 +759,19 @@ impl Inspection {
             .is_some_and(|s| s.tutorial_enabled_controls.contains(&control))
             && let Some(sender) = &self._fresh_session
         {
-            let _ = sender.send(FreshRequest::TutorialProducer { control, event });
+            let _ = sender.stall_send(
+                FreshRequest::TutorialProducer { control, event },
+                openmt2001::stall_site!("channel send"),
+            );
             self.last_status_query = Instant::now() - std::time::Duration::from_secs(1);
         }
     }
     pub(super) fn send_tutorial_pick(&mut self, pick: crate::tutorial_two_interaction::Pick) {
         if let Some(sender) = &self._fresh_session {
-            let _ = sender.send(FreshRequest::TutorialPick(pick));
+            let _ = sender.stall_send(
+                FreshRequest::TutorialPick(pick),
+                openmt2001::stall_site!("channel send"),
+            );
             self.last_status_query = Instant::now() - std::time::Duration::from_secs(1);
         }
     }
@@ -818,7 +837,10 @@ impl Inspection {
             .ok_or("Human dialog has no live session")?;
         let (reply, answer) = mpsc::channel();
         sender
-            .send(FreshRequest::HumanDialog(response, reply))
+            .stall_send(
+                FreshRequest::HumanDialog(response, reply),
+                openmt2001::stall_site!("channel send"),
+            )
             .map_err(|e| e.to_string())?;
         self.prompt_reply = Some(answer);
         Ok(())
@@ -830,7 +852,10 @@ impl Inspection {
             .ok_or("prompt has no live session")?;
         let (reply, answer) = mpsc::channel();
         sender
-            .send(FreshRequest::DismissPrompt(id, Some(reply)))
+            .stall_send(
+                FreshRequest::DismissPrompt(id, Some(reply)),
+                openmt2001::stall_site!("channel send"),
+            )
             .map_err(|e| e.to_string())?;
         self.prompt_reply = Some(answer);
         Ok(())
@@ -940,7 +965,10 @@ impl Inspection {
         if let Some(sender) = &self._fresh_session {
             let (reply, result) = mpsc::channel();
             if sender
-                .send(FreshRequest::Planning { category, reply })
+                .stall_send(
+                    FreshRequest::Planning { category, reply },
+                    openmt2001::stall_site!("channel send"),
+                )
                 .is_ok()
             {
                 self.planning_pending = Some(result);

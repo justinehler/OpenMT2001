@@ -1,5 +1,6 @@
 //! `Intro::draw_inspection`, a phase of `Intro::draw` (#99).
 use super::*;
+use openmt2001::stall::SenderExt;
 
 impl Intro {
     pub(super) fn draw_inspection(&mut self, presenter: &Presenter) -> Result<bool, String> {
@@ -289,7 +290,10 @@ impl Intro {
                     if let Some(sender) = &view._fresh_session {
                         let (reply, response) = mpsc::channel();
                         if sender
-                            .send(FreshRequest::PropertyOffer { request, reply })
+                            .stall_send(
+                                FreshRequest::PropertyOffer { request, reply },
+                                openmt2001::stall_site!("channel send"),
+                            )
                             .is_ok()
                         {
                             view.property_pending = Some(PendingPropertyInspection {
@@ -330,12 +334,15 @@ impl Intro {
                     if let Some(sender) = &view._fresh_session {
                         let (reply, response) = mpsc::channel();
                         if sender
-                            .send(FreshRequest::PropertyRights {
-                                category,
-                                panel_mode: request.panel_mode,
-                                activate: request.activate,
-                                reply,
-                            })
+                            .stall_send(
+                                FreshRequest::PropertyRights {
+                                    category,
+                                    panel_mode: request.panel_mode,
+                                    activate: request.activate,
+                                    reply,
+                                },
+                                openmt2001::stall_site!("channel send"),
+                            )
                             .is_ok()
                         {
                             view.rights_pending = Some(PendingRightsInspection {
@@ -362,7 +369,10 @@ impl Intro {
                 {
                     let (reply, response) = mpsc::channel();
                     if sender
-                        .send(FreshRequest::Planning { category, reply })
+                        .stall_send(
+                            FreshRequest::Planning { category, reply },
+                            openmt2001::stall_site!("channel send"),
+                        )
                         .is_ok()
                     {
                         view.planning_pending = Some(response);

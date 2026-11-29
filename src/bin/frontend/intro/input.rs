@@ -1,5 +1,6 @@
 //! `impl Intro`: inspection_key .. inspection_unfocus, split out of `intro.rs` (#99).
 use super::*;
+use openmt2001::stall::SenderExt;
 
 impl Intro {
     /// Engine controls consume events before either original Settings route.
@@ -257,7 +258,10 @@ impl Intro {
                             && let Some(sender) = &view._fresh_session
                         {
                             // A closed channel means the session already ended.
-                            let _ = sender.send(FreshRequest::Chat(text, recipients));
+                            let _ = sender.stall_send(
+                                FreshRequest::Chat(text, recipients),
+                                openmt2001::stall_site!("channel send"),
+                            );
                         }
                     }
                     _ => (),
@@ -382,7 +386,10 @@ impl Intro {
                     return;
                 };
                 let (reply, result) = mpsc::channel();
-                match sender.send(FreshRequest::DeleteSave { id, reply }) {
+                match sender.stall_send(
+                    FreshRequest::DeleteSave { id, reply },
+                    openmt2001::stall_site!("channel send"),
+                ) {
                     Ok(()) => {
                         view.save_delete_pending = Some(result);
                         view.save_dialog.busy = true;
@@ -465,7 +472,7 @@ impl Intro {
             interface_mode: if view.strategic { 3 } else { 0 },
             reply,
         };
-        match sender.send(request) {
+        match sender.stall_send(request, openmt2001::stall_site!("channel send")) {
             Ok(()) => {
                 view.save_pending = Some(result);
                 view.save_dialog.busy = true;
@@ -822,7 +829,10 @@ impl Intro {
                         pressed,
                     ) && let Some(sender) = &view._fresh_session
                     {
-                        let _ = sender.send(FreshRequest::DismissMarketShare);
+                        let _ = sender.stall_send(
+                            FreshRequest::DismissMarketShare,
+                            openmt2001::stall_site!("channel send"),
+                        );
                         view.last_status_query = Instant::now() - std::time::Duration::from_secs(1);
                     }
                     view.mouse_buttons[0] = pressed;
@@ -1292,7 +1302,10 @@ impl Intro {
                         )
                         && let Some(sender) = &view._fresh_session
                     {
-                        let _ = sender.send(FreshRequest::Card(action));
+                        let _ = sender.stall_send(
+                            FreshRequest::Card(action),
+                            openmt2001::stall_site!("channel send"),
+                        );
                         view.last_status_query = Instant::now() - std::time::Duration::from_secs(1);
                     }
                     view.mouse_buttons = [false; 2];
@@ -1330,7 +1343,10 @@ impl Intro {
                         match hit.unwrap() {
                             crate::time_panel::Button::Speed => {
                                 if let Some(sender) = &view._fresh_session {
-                                    let _ = sender.send(FreshRequest::ToggleSpeed);
+                                    let _ = sender.stall_send(
+                                        FreshRequest::ToggleSpeed,
+                                        openmt2001::stall_site!("channel send"),
+                                    );
                                     view.last_status_query =
                                         Instant::now() - std::time::Duration::from_secs(1);
                                 }
@@ -1342,7 +1358,10 @@ impl Intro {
                             }
                             crate::time_panel::Button::ScenarioReminder => {
                                 if let Some(sender) = &view._fresh_session {
-                                    let _ = sender.send(FreshRequest::ScenarioReminder);
+                                    let _ = sender.stall_send(
+                                        FreshRequest::ScenarioReminder,
+                                        openmt2001::stall_site!("channel send"),
+                                    );
                                     view.keys = [false; 4];
                                     view.taps = [false; 4];
                                     view.drag = [0; 2];
@@ -1352,9 +1371,10 @@ impl Intro {
                             }
                             crate::time_panel::Button::Manager => {
                                 if let Some(sender) = &view._fresh_session {
-                                    let _ = sender.send(FreshRequest::Stats(
-                                        openmt2001::stats_panel::Action::Open,
-                                    ));
+                                    let _ = sender.stall_send(
+                                        FreshRequest::Stats(openmt2001::stats_panel::Action::Open),
+                                        openmt2001::stall_site!("channel send"),
+                                    );
                                     view.stats_requested = true;
                                     view.keys = [false; 4];
                                     view.taps = [false; 4];
@@ -1401,7 +1421,10 @@ impl Intro {
                         eprintln!("Auction button press sound: {error}");
                     }
                     if let (Some(button), Some(sender)) = (activation, &view._fresh_session) {
-                        let _ = sender.send(FreshRequest::AuctionButton(button));
+                        let _ = sender.stall_send(
+                            FreshRequest::AuctionButton(button),
+                            openmt2001::stall_site!("channel send"),
+                        );
                         view.last_status_query = Instant::now() - std::time::Duration::from_secs(1);
                     }
                 }
@@ -1437,10 +1460,13 @@ impl Intro {
                         let (reply, receiver) = mpsc::channel();
                         if view._fresh_session.as_ref().is_some_and(|sender| {
                             sender
-                                .send(FreshRequest::BuildDrag {
-                                    category: planning.context.category,
-                                    reply,
-                                })
+                                .stall_send(
+                                    FreshRequest::BuildDrag {
+                                        category: planning.context.category,
+                                        reply,
+                                    },
+                                    openmt2001::stall_site!("channel send"),
+                                )
                                 .is_ok()
                         }) {
                             planning.placement_pending = Some(receiver);
@@ -1571,7 +1597,10 @@ impl Intro {
                                 ._fresh_session
                                 .as_ref()
                                 .unwrap()
-                                .send(FreshRequest::Planning { category, reply })
+                                .stall_send(
+                                    FreshRequest::Planning { category, reply },
+                                    openmt2001::stall_site!("channel send"),
+                                )
                                 .is_ok()
                             {
                                 view.planning_pending = Some(result);
@@ -1710,8 +1739,10 @@ impl Intro {
                         if matches!(activated, Some(1 | 2))
                             && let Some(sender) = &view._fresh_session
                         {
-                            let _ =
-                                sender.send(FreshRequest::ComparisonMode(comparison.state.mode));
+                            let _ = sender.stall_send(
+                                FreshRequest::ComparisonMode(comparison.state.mode),
+                                openmt2001::stall_site!("channel send"),
+                            );
                         }
                         if let Some(id) =
                             activated.and_then(|button| [76, 77, 78].get(button).copied())

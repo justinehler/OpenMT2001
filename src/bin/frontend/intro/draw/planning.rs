@@ -1,5 +1,6 @@
 //! `Intro::poll_planning`, a phase of `Intro::draw` (#99).
 use super::*;
+use openmt2001::stall::SenderExt;
 
 impl Intro {
     pub(super) fn poll_planning(&mut self) -> Result<(), String> {
@@ -38,7 +39,10 @@ impl Intro {
                                     );
                                     if let Some(sender) = view._fresh_session.clone() {
                                         planning.release_preview = Some(Box::new(move || {
-                                            let _ = sender.send(FreshRequest::ClearBuildPreview);
+                                            let _ = sender.stall_send(
+                                                FreshRequest::ClearBuildPreview,
+                                                openmt2001::stall_site!("channel send"),
+                                            );
                                         }));
                                     }
                                     view.planning = Some(planning);
