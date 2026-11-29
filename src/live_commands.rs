@@ -497,6 +497,7 @@ impl Runtime<'_> {
                                     available,
                                     availability_cursor,
                                     players: &players,
+                                    current_player: Some(self.roster.status.current_player),
                                     player_accounts: &mut ledgers.players,
                                     player_money,
                                     construction_components,
@@ -589,6 +590,7 @@ impl Runtime<'_> {
                                 available,
                                 availability_cursor,
                                 players: &players,
+                                current_player: Some(self.roster.status.current_player),
                                 player_accounts: &mut ledgers.players,
                                 player_money,
                                 construction_components,
@@ -750,6 +752,7 @@ impl Runtime<'_> {
                                         available,
                                         availability_cursor,
                                         players: &players,
+                                        current_player: Some(self.roster.status.current_player),
                                         player_accounts: &mut ledgers.players,
                                         player_money,
                                         construction_components,
@@ -949,6 +952,7 @@ impl Runtime<'_> {
                                             available,
                                             availability_cursor,
                                             players: &players,
+                                            current_player: Some(self.roster.status.current_player),
                                             player_accounts: &mut ledgers.players,
                                             player_money,
                                             construction_components,
@@ -1733,7 +1737,9 @@ fn open_with_tutorial(
                     .collect();
                 tutorial.as_deref_mut().unwrap().control(
                     99,
-                    &mut city.script_state(context.clock, &players),
+                    &mut city
+                        .script_state(context.clock, &players)
+                        .with_current_player(roster.status.current_player),
                     geometry
                         .as_deref_mut()
                         .ok_or("tutorial completion geometry owner missing")?,
