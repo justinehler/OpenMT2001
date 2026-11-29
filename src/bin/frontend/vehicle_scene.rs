@@ -343,6 +343,7 @@ mod tests {
             auxiliaries: vec![auxiliary],
             definitions: vec![Some(definition)],
             models: Arc::new(vec![Some(Model {
+                flags: 0x1001,
                 parts: vec![crate::object_scene::Part {
                     page: 0,
                     vertices: vec![[1., 20., 3., 0., 0., 0., 0.25, 0.75]; 3],
