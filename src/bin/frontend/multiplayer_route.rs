@@ -440,6 +440,11 @@ impl Route {
                 .and_then(discovery::Browser::poll)
             {
                 self.browser.discovered(selections);
+                let limit = self
+                    .browser_panel
+                    .limit(false, self.browser.results.len(), &[])
+                    .unwrap_or(0);
+                self.browser.scroll.first = self.browser.scroll.first.min(limit);
                 if let Some(selection) = self
                     .browser
                     .selected
@@ -1579,6 +1584,7 @@ mod tests {
             .activate_inner(Some(Target::BrowserRow(0)), None)
             .unwrap();
         assert!(route.browser.selection().is_some());
+        route.browser.scroll.first = 10;
         drop(host);
         while !route.browser.results.is_empty() {
             assert!(Instant::now() < deadline, "closed session row remained");
@@ -1586,6 +1592,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(route.browser.selection().is_none());
+        assert_eq!(route.browser.scroll.first, 0);
         route.back();
         assert!(route.browser.discovery.is_none());
     }
