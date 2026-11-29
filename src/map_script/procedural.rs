@@ -228,10 +228,10 @@ pub fn build_random_city(
                 quality: 0,
             };
             let building = state.create_building(&request, slot, 0, geometry, hooks)?;
-            if let Some(kind) = lot.business {
-                if !state.create_business(&Business { building, kind }, hooks)? {
-                    return Err("random-city business pool exhausted".into());
-                }
+            if let Some(kind) = lot.business
+                && !state.create_business(&Business { building, kind }, hooks)?
+            {
+                return Err("random-city business pool exhausted".into());
             }
         }
     }

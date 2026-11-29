@@ -361,7 +361,7 @@ fn each_calendar_era_matches_native_counts_dimensions_types_variations_and_draws
     let bytes = image_bytes();
     let image = PeImage::parse(&bytes).unwrap();
     let draws = [49, 68, 80, 100, 102, 111, 128, 137];
-    for era in 0..8 {
+    for (era, draw_count) in draws.into_iter().enumerate() {
         with_state(&image, |state, definitions, geometry, hooks| {
             let mut random = 0x12345678;
             let mut selected = [0x591318, 0x1234];
@@ -379,7 +379,7 @@ fn each_calendar_era_matches_native_counts_dimensions_types_variations_and_draws
             .unwrap();
             assert_eq!(generated(state), expected(era), "era {era}");
             let mut independently_advanced = 0x12345678u32;
-            for _ in 0..draws[era] {
+            for _ in 0..draw_count {
                 independently_advanced = independently_advanced
                     .wrapping_mul(214013)
                     .wrapping_add(2531011);
