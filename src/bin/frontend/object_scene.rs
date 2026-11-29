@@ -10,9 +10,16 @@ pub struct Part {
     pub normals: Vec<[f32; 3]>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Locator {
+    pub position: [f32; 3],
+    pub kind: u32,
+}
+
 pub struct Model {
     pub flags: u32,
     pub parts: Vec<Part>,
+    pub locators: Vec<Locator>,
 }
 
 impl Model {
@@ -123,9 +130,28 @@ impl Model {
                 normals,
             });
         }
+        let locators = source
+            .opaque_records_28
+            .as_chunks::<28>()
+            .0
+            .iter()
+            .map(|row| {
+                let position = std::array::from_fn(|axis| {
+                    f32::from_le_bytes(row[axis * 4..axis * 4 + 4].try_into().unwrap())
+                });
+                if !position.into_iter().all(f32::is_finite) {
+                    return Err("non-finite moving-object locator".into());
+                }
+                Ok(Locator {
+                    position,
+                    kind: u32::from_le_bytes(row[24..28].try_into().unwrap()),
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
         Ok(Self {
             flags: source.flags,
             parts,
+            locators,
         })
     }
 }

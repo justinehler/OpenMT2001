@@ -318,7 +318,7 @@ impl Layer {
 
 /// 004f4230 expands each point in eye space and adds depth before projection.
 #[cfg(feature = "graphics")]
-fn push_billboard(
+pub fn push_billboard(
     draw: &mut crate::render_scene::OwnedDraw,
     view: glam::Mat4,
     near: f32,
