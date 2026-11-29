@@ -7,7 +7,7 @@ use openmt2001::{
     flyby::CameraSample,
     render::{PreparedScene, Renderer},
     render_scene::OwnedDraw,
-    texture::{TextureSet, loader_pixels},
+    texture::TextureSet,
 };
 use std::sync::Arc;
 
@@ -49,7 +49,7 @@ impl Assets {
         Ok(Self {
             width: texture.width,
             height: texture.height,
-            pixels: Arc::from(loader_pixels(texture)),
+            pixels: Arc::from(texture.texels),
         })
     }
     pub(crate) fn empty(&self) -> OwnedDraw {

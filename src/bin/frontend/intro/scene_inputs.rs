@@ -225,11 +225,9 @@ impl SceneInputs {
                     )
                     .map_err(|error| error.to_string())?;
                     let image = set.textures.get(26).ok_or("window texture missing")?;
-                    session.window_texture.bind(
-                        image.width,
-                        image.height,
-                        openmt2001::texture::loader_pixels(image).into(),
-                    );
+                    session
+                        .window_texture
+                        .bind(image.width, image.height, image.texels.into());
                     Ok(())
                 })();
                 if let Err(error) = binding {
