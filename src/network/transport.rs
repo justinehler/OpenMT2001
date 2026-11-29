@@ -14,6 +14,7 @@ use super::{
     stream::Stream,
 };
 use std::{
+    collections::VecDeque,
     io,
     net::{SocketAddr, TcpListener, TcpStream},
     time::{Duration, Instant},
@@ -81,6 +82,8 @@ struct Link {
     admission: Admission,
     deadline: Instant,
     next_out: u64,
+    /// Reliable application frames waiting behind the bounded write window.
+    pending: VecDeque<Vec<u8>>,
 }
 impl Link {
     fn new(socket: TcpStream, admission: Admission) -> Result<Self, Error> {
@@ -89,7 +92,17 @@ impl Link {
             admission,
             deadline: Instant::now() + HANDSHAKE_TIMEOUT,
             next_out: 0,
+            pending: VecDeque::new(),
         })
+    }
+    fn flush(&mut self) -> Result<(), Error> {
+        while let Some(bytes) = self.pending.front() {
+            if !self.stream.can_enqueue(bytes.len()) {
+                break;
+            }
+            self.stream.enqueue(self.pending.pop_front().unwrap())?;
+        }
+        self.stream.flush()
     }
     fn connection(&self) -> Option<Connection> {
         match self.admission {
@@ -171,7 +184,7 @@ impl Transport {
             // Received complete frames are admitted before EOF/read/write errors.
             failure = failure.or(batch.terminal);
             if failure.is_none() {
-                failure = link.stream.flush().err();
+                failure = link.flush().err();
             }
             if failure.is_none()
                 && matches!(link.admission, Admission::ProbePending)
@@ -284,6 +297,7 @@ impl Transport {
         connection: Connection,
         session: [u8; 16],
         message: Message,
+        reliable: bool,
     ) -> Result<(), Error> {
         if matches!(
             message,
@@ -308,7 +322,14 @@ impl Transport {
             sequence: link.next_out,
             message,
         })?;
-        link.stream.enqueue(bytes)?;
+        if !link.pending.is_empty() || !link.stream.can_enqueue(bytes.len()) {
+            if !reliable {
+                return Err(Error::QueueFull);
+            }
+            link.pending.push_back(bytes);
+        } else {
+            link.stream.enqueue(bytes)?;
+        }
         link.next_out = next;
         Ok(())
     }
@@ -419,7 +440,7 @@ impl Owner {
         state.attempt(attempt)?;
         let transport = state.transport.as_mut().ok_or(Error::Unavailable)?;
         for link in transport.links.iter_mut().flatten() {
-            link.stream.flush()?;
+            link.flush()?;
         }
         Ok(())
     }
@@ -443,6 +464,24 @@ impl Owner {
     /// Queue one application frame for an admitted link. A full queue is an
     /// error; retry only after pumping. No sequence is consumed on rejection.
     pub fn send(&self, connection: Connection, message: Message) -> Result<(), Error> {
+        self.send_application(connection, message, false)
+    }
+    /// Retain a reliable frame until the write window drains. Accepted frames
+    /// consume their sequence immediately and cannot be overtaken by later sends.
+    /// This is pending TCP output, not retransmission; link retirement drops it.
+    pub(crate) fn send_reliable(
+        &self,
+        connection: Connection,
+        message: Message,
+    ) -> Result<(), Error> {
+        self.send_application(connection, message, true)
+    }
+    fn send_application(
+        &self,
+        connection: Connection,
+        message: Message,
+        reliable: bool,
+    ) -> Result<(), Error> {
         let mut state = self.lock()?;
         state.attempt(connection.attempt)?;
         let session = state.session.ok_or(super::Error::Session)?;
@@ -450,7 +489,7 @@ impl Owner {
             .transport
             .as_mut()
             .ok_or(Error::Unavailable)?
-            .send(connection, session, message)
+            .send(connection, session, message, reliable)
     }
 }
 

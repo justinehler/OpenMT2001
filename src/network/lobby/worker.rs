@@ -1,5 +1,6 @@
 //! UI adapter. The worker performs listen/connect/pump and command sends; the UI
-//! uses bounded channels. Synchronization queues directly for real send results.
+//! uses bounded lobby channels and retains ordered gameplay until it is sent.
+//! Synchronization queues directly on the same reliable transport output.
 //! Drop retires the captured attempt immediately,
 //! so a slow connect completion cannot install into or retire its replacement.
 use super::{Action, Request, Snapshot};
@@ -104,6 +105,7 @@ pub struct Handle {
     attempt: Attempt,
     cancel: std::sync::Arc<AtomicBool>,
     commands: SyncSender<Command>,
+    gameplay_commands: mpsc::Sender<Command>,
     updates: Receiver<Update>,
     gameplay: Receiver<network::commands::Gameplay>,
     synchronization: Receiver<network::synchronization::Ingress>,
@@ -143,7 +145,8 @@ impl Handle {
         let worker_host_lost = host_lost.clone();
         let (commands, actions) = mpsc::sync_channel(32);
         let (publish, updates) = mpsc::sync_channel(16);
-        let (gameplay_tx, gameplay) = mpsc::sync_channel(64);
+        let (gameplay_commands, outgoing) = mpsc::channel();
+        let (gameplay_tx, gameplay) = mpsc::channel();
         let (synchronization_tx, synchronization) = mpsc::sync_channel(64);
         if let Err(error) = thread::Builder::new()
             .name("multiplayer lobby".into())
@@ -153,7 +156,7 @@ impl Handle {
                     owner,
                     attempt,
                     open,
-                    actions,
+                    Commands { actions, outgoing },
                     Publications {
                         lobby: &publish,
                         gameplay: &gameplay_tx,
@@ -186,6 +189,7 @@ impl Handle {
             attempt,
             cancel,
             commands,
+            gameplay_commands,
             updates,
             gameplay,
             synchronization,
@@ -322,9 +326,9 @@ impl Handle {
         ) {
             return Err(network::Error::Unsupported.to_string());
         }
-        self.commands
-            .try_send(Command::Gameplay(binding, target, Box::new(message)))
-            .map_err(|_| "Gameplay worker is busy".into())
+        self.gameplay_commands
+            .send(Command::Gameplay(binding, target, Box::new(message)))
+            .map_err(|_| "Gameplay worker stopped".into())
     }
     /// Authority only: send a player message to one admitted peer slot, on the
     /// same ordered channel as the commits (0x4e2590 directed forward).
@@ -335,19 +339,19 @@ impl Handle {
         packet: crate::player_messages::Packet,
     ) -> Result<(), String> {
         self.validate_binding(binding)?;
-        self.commands
-            .try_send(Command::GameplayPeer(
+        self.gameplay_commands
+            .send(Command::GameplayPeer(
                 binding,
                 peer,
                 Box::new(Message::PlayerMessage(packet)),
             ))
-            .map_err(|_| "Gameplay worker is busy".into())
+            .map_err(|_| "Gameplay worker stopped".into())
     }
     pub fn poll_synchronization(&self) -> Option<network::synchronization::Ingress> {
         self.synchronization.try_recv().ok()
     }
-    /// Return the real bounded transport enqueue result, not acceptance by the
-    /// worker command channel. Owner::send only queues bytes under its lock;
+    /// Retain synchronization frames behind the transport write window.
+    /// Owner::send_reliable only queues bytes under its lock;
     /// socket I/O and receive/loss maintenance remain on the worker thread.
     pub fn send_synchronization(
         &self,
@@ -381,15 +385,12 @@ impl Handle {
         if target.is_some() && destinations.is_empty() {
             return Ok(false);
         }
-        let mut sent = true;
         for connection in destinations {
-            match self.owner.send(connection, message.clone()) {
-                Ok(()) => (),
-                Err(network::transport::Error::QueueFull) => sent = false,
-                Err(error) => return Err(error.to_string()),
-            }
+            self.owner
+                .send_reliable(connection, message.clone())
+                .map_err(|error| error.to_string())?;
         }
-        Ok(sent)
+        Ok(true)
     }
     pub fn poll(&self) -> Option<Update> {
         self.updates.try_recv().ok()
@@ -425,7 +426,7 @@ fn session(owner: &Owner, attempt: Attempt) -> Result<[u8; 16], String> {
 }
 struct Publications<'a> {
     lobby: &'a SyncSender<Update>,
-    gameplay: &'a SyncSender<network::commands::Gameplay>,
+    gameplay: &'a mpsc::Sender<network::commands::Gameplay>,
     synchronization: &'a SyncSender<network::synchronization::Ingress>,
     chat: &'a std::sync::Mutex<network::chat::Display>,
     host_lost: &'a AtomicBool,
@@ -436,15 +437,20 @@ struct Local<'a> {
     /// The scripts folder whose `MAPS` serves or receives a map download.
     scripts: Option<&'a Path>,
 }
+struct Commands {
+    actions: Receiver<Command>,
+    outgoing: Receiver<Command>,
+}
 fn run(
     owner: &Owner,
     attempt: Attempt,
     open: Open,
-    actions: Receiver<Command>,
+    commands: Commands,
     publications: Publications<'_>,
     cancel: &AtomicBool,
     local: Local<'_>,
 ) -> Result<(), String> {
+    let Commands { actions, outgoing } = commands;
     let Publications {
         lobby: publish,
         gameplay,
@@ -623,14 +629,14 @@ fn run(
                     | Message::CommandDropped(_)
                     | Message::PlayerMessage(_)) => {
                         gameplay
-                            .try_send(network::commands::Gameplay::Frame(Box::new(
+                            .send(network::commands::Gameplay::Frame(Box::new(
                                 network::commands::Ingress {
                                     binding: binding.ok_or("Gameplay without a world")?,
                                     connection,
                                     message,
                                 },
                             )))
-                            .map_err(|_| "Gameplay ingress queue is full or closed".to_string())?;
+                            .map_err(|_| "Gameplay ingress queue is closed".to_string())?;
                     }
                     Message::LobbyRequest(request) if host => {
                         let roster = snapshot.as_mut().unwrap();
@@ -835,11 +841,11 @@ fn run(
                         peers[connection.slot() as usize] = None;
                         departed[connection.slot() as usize] = true;
                         gameplay
-                            .try_send(network::commands::Gameplay::Lost {
+                            .send(network::commands::Gameplay::Lost {
                                 binding: binding.ok_or("Peer loss without a world")?,
                                 connection,
                             })
-                            .map_err(|_| "Gameplay ingress queue is full or closed".to_string())?;
+                            .map_err(|_| "Gameplay ingress queue is closed".to_string())?;
                     }
                 }
                 Event::Failed { connection, error } => {
@@ -867,7 +873,7 @@ fn run(
                 }
             }
         }
-        for command in actions.try_iter().take(32) {
+        for command in actions.try_iter().chain(outgoing.try_iter()).take(32) {
             let command = match command {
                 Command::Stage(stage) => Command::Prepared(stage()),
                 other => other,
@@ -944,7 +950,7 @@ fn run(
                     };
                     for connection in destinations {
                         owner
-                            .send(connection, message.clone())
+                            .send_reliable(connection, message.clone())
                             .map_err(|e| e.to_string())?;
                     }
                     continue;
@@ -963,7 +969,7 @@ fn run(
                         .flatten()
                         .ok_or("Player message recipient peer missing")?;
                     owner
-                        .send(connection, *message)
+                        .send_reliable(connection, *message)
                         .map_err(|e| e.to_string())?;
                     continue;
                 }
