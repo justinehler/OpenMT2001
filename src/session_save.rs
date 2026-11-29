@@ -648,7 +648,20 @@ impl<'data> Session<'data> {
         if self.tutorial_state != 0 {
             return Err("Manual Save is disabled in tutorials".into());
         }
-        SaveProjection {
+        let preview_ranges = self.world.category_footprints;
+        let preview = crate::construction_preview::take(
+            &mut self.world.city.categories,
+            &mut self.world.city.buildings,
+        )?;
+        if let Some(record) = &preview {
+            self.refresh_preview_bounds(crate::construction_preview::category(record)?)?;
+            crate::ai_space::refresh_all(
+                &mut self.world.city.category_footprints,
+                &self.world.city.categories,
+                image,
+            )?;
+        }
+        let result = SaveProjection {
             live_commands: &self.live_commands,
             city: &mut self.world.city,
             clock: &self.world.clock,
@@ -690,7 +703,17 @@ impl<'data> Session<'data> {
             host,
             interface_mode,
             continuation,
-        )
+        );
+        if let Some(record) = preview {
+            crate::construction_preview::restore(
+                &mut self.world.city.categories,
+                &mut self.world.city.buildings,
+                record,
+            )?;
+            self.refresh_preview_bounds(crate::construction_preview::category(&record)?)?;
+            self.world.category_footprints = preview_ranges;
+        }
+        result
     }
 
     /// Apply only after checked native restoration has reconstructed geometry
@@ -1174,17 +1197,40 @@ struct OptionsContinuation {
 }
 impl SaveProjection<'_> {
     pub fn encode(
-        self,
+        mut self,
         image: &crate::pe::PeImage<'_>,
         cameras: [[u8; 196]; 2],
         game_mode: u32,
         host: Option<AuctionHostState>,
         interface_mode: u32,
     ) -> Result<Vec<u8>, String> {
-        self.encode_continuation(image, cameras, game_mode, host, interface_mode, None)
+        // Scheduled autosaves bypass Session's manual-save wrapper. They
+        // must omit the planner from the native and runtime save records too.
+        let ranges = self.city.category_footprints;
+        let preview =
+            crate::construction_preview::take(&mut self.city.categories, &mut self.city.buildings)?;
+        let result = (|| {
+            if preview.is_some() {
+                crate::ai_space::refresh_all(
+                    &mut self.city.category_footprints,
+                    &self.city.categories,
+                    image,
+                )?;
+            }
+            self.encode_continuation(image, cameras, game_mode, host, interface_mode, None)
+        })();
+        if let Some(record) = preview {
+            crate::construction_preview::restore(
+                &mut self.city.categories,
+                &mut self.city.buildings,
+                record,
+            )?;
+            self.city.category_footprints = ranges;
+        }
+        result
     }
     fn encode_continuation(
-        self,
+        &mut self,
         image: &crate::pe::PeImage<'_>,
         cameras: [[u8; 196]; 2],
         game_mode: u32,
@@ -1230,7 +1276,7 @@ impl SaveProjection<'_> {
             .selected_level()
             .ok_or("save has no selected level")?
             .id();
-        let prefixes = self.roster.account_prefixes(&self.city)?;
+        let prefixes = self.roster.account_prefixes(self.city)?;
         let current = self
             .roster
             .manager

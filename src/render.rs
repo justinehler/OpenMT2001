@@ -2672,7 +2672,8 @@ mod retained_facade_upload_regressions {
         // representations are pinned separately by the cached-row-zero test.
         let day = &set.textures[0];
         let night = &set.textures[26];
-        let night_pixels = crate::texture::loader_pixels(night);
+        // #712: both facade selectors retain archived texels.
+        let night_pixels = night.texels;
         let vertices = [[0., 0., 0., 0.4, 0.5, 0.6, 0., 0.]; 3];
         let specular = [[0.1, 0.2, 0.3]; 3];
         let uv = [[0., 0.]; 3];
@@ -2694,7 +2695,7 @@ mod retained_facade_upload_regressions {
                 diffuse_alpha: 127,
                 width: if daytime { day.width } else { night.width },
                 height: if daytime { day.height } else { night.height },
-                rgba: if daytime { day.texels } else { &night_pixels },
+                rgba: if daytime { day.texels } else { night_pixels },
                 mipmaps: true,
             }),
         };

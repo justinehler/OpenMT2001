@@ -207,6 +207,9 @@ impl Player {
     /// can call this several times in one draw; they are not audio services.
     pub fn poll(&mut self) -> Result<(), String> {
         let Some((_, receiver)) = &self.pending else {
+            if !self.change_queued {
+                self.replace_song()?;
+            }
             return Ok(());
         };
         let result = match receiver.try_recv() {
@@ -239,6 +242,9 @@ impl Player {
     }
 
     fn replace_song(&mut self) -> Result<(), String> {
+        if self.prepared.is_some() && self.music_bus.output_pending() {
+            return Ok(());
+        }
         let Some((repeat, samples)) = self.prepared.take() else {
             return Ok(());
         };
@@ -308,6 +314,12 @@ impl Player {
         self.pending_token = Some(self.music_owner.token()?);
         self.pending = Some((repeat, receiver));
         Ok(())
+    }
+
+    pub fn output_pending(&mut self) -> bool {
+        let music_bus = self.music_bus.output_pending();
+        let effects_bus = self.effects_bus.output_pending();
+        music_bus || effects_bus
     }
 
     pub fn apply(&mut self, operation: Operation) -> Result<u32, String> {

@@ -116,7 +116,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires original panel atlas observations, archive and v1.4 executable"]
-    fn matches_native_panel_atlas() {
+    fn matches_native_panel_atlas_forced_miss_fixture() {
         let read = |name| std::fs::read(crate::fixtures::path(name)).unwrap();
         let executable = read("OPENMT2001_EXE");
         let archive = read("OPENMT2001_ARCHIVE_BIN");
@@ -154,6 +154,9 @@ mod tests {
         let mut normalized = Vec::new();
         let mut expected_uv = Vec::new();
         for (i, raw) in panels.textures.iter().enumerate() {
+            // #712: native_panel_atlas.py explicitly calls 0x4ff2f0/0x4ff7a0
+            // for every input, bypassing the cache-hit branch. Keep this
+            // forced-miss atlas oracle; it is not an archive upload oracle.
             let flags = crate::texture::loader_flags(raw);
             assert_eq!(
                 (flags, raw.width, raw.height),

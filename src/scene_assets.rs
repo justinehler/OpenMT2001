@@ -145,17 +145,8 @@ pub fn cached_scenery_pages(
 pub fn scenery_pages(
     records: &[SceneryTexture<'_>],
 ) -> Result<(Vec<SceneryPage>, Vec<SceneryRegion>), String> {
-    scenery_pages_with_loader(records, |image| crate::texture::loader_pixels(image).into())
-}
-
-pub(crate) fn scenery_pages_with_loader(
-    records: &[SceneryTexture<'_>],
-    mut pixels: impl FnMut(&crate::texture::TextureRecord<'_>) -> std::sync::Arc<[u8]>,
-) -> Result<(Vec<SceneryPage>, Vec<SceneryRegion>), String> {
-    scenery_pages_with_material_loader(records, |record| {
-        let converted = pixels(record);
-        (converted, crate::texture::loader_flags(record))
-    })
+    // #712: all world registration inputs are archived TT/GTD records.
+    cached_scenery_pages(records)
 }
 
 pub(crate) fn scenery_pages_with_material_loader(
@@ -565,8 +556,52 @@ const SCENERY_STARTUP_MESHES: &[(i32, u8, &[u32])] = &[
 #[cfg(test)]
 mod tests {
     #[test]
+    fn archived_world_material_preserves_stored_texels_and_flags() {
+        // #712: 0x4ffb42/0x4ff8a7 skip saturation and alpha classification.
+        let stored = [24, 56, 198, 128];
+        for dedicated in [false, true] {
+            let mut header = [0u32; 14];
+            header[0] = 0x4000 | if dedicated { 2 } else { 0 };
+            header[1] = 1;
+            header[2] = 1;
+            header[3] = 1f32.to_bits();
+            header[4] = 1f32.to_bits();
+            let mut payload = 1u32.to_le_bytes().to_vec();
+            for word in header {
+                payload.extend(word.to_le_bytes());
+            }
+            payload.extend(stored);
+            let set = crate::texture::TextureSet::parse(&payload).unwrap();
+            let texture = set.textures[0].clone();
+            assert_ne!(crate::texture::loader_pixels(&texture), stored);
+            assert_ne!(crate::texture::loader_flags(&texture), header[0]);
+            let records = [super::SceneryTexture {
+                name: Some("world.tt".into()),
+                texture,
+                group: 6,
+                padding: 1,
+                dedicated,
+            }];
+            let (pages, regions) = super::scenery_pages(&records).unwrap();
+            assert_eq!((pages.len(), regions.len()), (1, 1));
+            let page = &pages[regions[0].page];
+            assert_eq!(page.flags, 0x4000);
+            assert_eq!(page.side, if dedicated { 1 } else { 256 });
+            assert_eq!(page.group, if dedicated { 0 } else { 6 });
+            let [_, _, u, v] = regions[0].uv;
+            let x = (u * page.side as f32) as usize;
+            let y = (v * page.side as f32) as usize;
+            let at = (y * page.side as usize + x) * 4;
+            assert_eq!(&page.rgba[at..at + 4], stored);
+            if !dedicated {
+                assert_eq!(&page.rgba[at - 4..at], stored, "edge padding");
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "requires supplied original archive and v1.4 executable"]
-    fn original_cached_scenery_materials_match_uncached_pages() {
+    fn original_scenery_materials_match_explicit_cached_pages() {
         let read = |key| std::fs::read(crate::fixtures::path(key)).unwrap();
         let exe = read("OPENMT2001_EXE");
         let archive = read("OPENMT2001_ARCHIVE_BIN");
@@ -579,12 +614,9 @@ mod tests {
         let records = super::scenery_textures(&image, &index, &archive, 1280).unwrap();
         assert_eq!(records.len(), 246);
         let (expected_pages, expected_regions) = super::scenery_pages(&records).unwrap();
-        let mut cache = crate::texture::LoaderCache::default();
         for _ in 0..3 {
-            let (pages, regions) = super::scenery_pages_with_material_loader(&records, |record| {
-                cache.pixels_and_flags(record)
-            })
-            .unwrap();
+            // #712: the production wrapper must match the archive-hit path.
+            let (pages, regions) = super::cached_scenery_pages(&records).unwrap();
             assert_eq!(pages.len(), expected_pages.len());
             assert_eq!(regions.len(), expected_regions.len());
             for (actual, expected) in pages.iter().zip(&expected_pages) {
@@ -796,7 +828,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires original complete scenery group observations and assets"]
-    fn matches_native_scenery_registration() {
+    fn matches_native_scenery_forced_miss_registration() {
         check_registration(
             false,
             "OPENMT2001_NATIVE_SCENERY_GROUPS",
@@ -806,7 +838,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires original complete people group observations and assets"]
-    fn matches_native_people_registration() {
+    fn matches_native_people_forced_miss_registration() {
         check_registration(true, "OPENMT2001_NATIVE_PEOPLE_PAGES", [211, 14, 0x037f]);
     }
 
@@ -836,7 +868,16 @@ mod tests {
         assert_eq!(&bytes[..8], b"MTSCGP01");
         assert_eq!([word(8), word(12), word(16)], expected);
         assert_eq!(records.len(), word(8) as usize);
-        let (pages, regions) = super::scenery_pages(&records).unwrap();
+        // #712: scenery_shared_group_probe.py explicitly runs 0x4ff2f0/
+        // 0x4ff7a0 on every record. Retain its forced-miss layout/mip oracle
+        // without treating its converted pixels as archive-hit expectations.
+        let (pages, regions) = super::scenery_pages_with_material_loader(&records, |record| {
+            (
+                crate::texture::loader_pixels(record).into(),
+                crate::texture::loader_flags(record),
+            )
+        })
+        .unwrap();
         assert_eq!(pages.len(), word(12) as usize);
         let mut at = 20;
         for (record, region) in records.iter().zip(&regions) {
