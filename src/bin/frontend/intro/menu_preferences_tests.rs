@@ -68,6 +68,83 @@ fn fixture(root: &std::path::Path) -> (Menu, SettingsAssets, Owner) {
     owner.borrow_mut().observe(true).unwrap();
     (menu, settings, owner)
 }
+
+#[test]
+#[ignore = "requires original Menu assets and executable; CPU only"]
+fn profile_selection_back_loads_highlighted_preferences_and_tutorial_progress() {
+    let scratch = Scratch::new();
+    fs::write(
+        scratch.0.join("profiles.txt"),
+        "OpenMT2001 profiles 1\n0\nAlice\nBob\n",
+    )
+    .unwrap();
+    let expected = Snapshot {
+        audio: Levels {
+            music: 25,
+            effects: 37,
+        },
+        graphics: GraphicsLevels {
+            water_effects: false,
+            ..GraphicsLevels::default()
+        },
+        gameplay: GameplayLevels {
+            invert_vertical: true,
+            ..GameplayLevels::default()
+        },
+    };
+    let options = crate::profile_settings::profile_path(&scratch.0, b"Bob");
+    expected.save(&options).unwrap();
+    let progress = crate::campaign_store::profile_path(&scratch.0, b"Bob");
+    fs::create_dir_all(progress.parent().unwrap()).unwrap();
+    fs::write(&progress, "SetLevelInfo(100000, DEPRECATED, 3, 1, 0, 0)\n").unwrap();
+    let (mut menu, _, owner) = fixture(&scratch.0);
+    let mut profile = None;
+    let mut saved = Snapshot::default();
+    let mut error = None;
+    let mut audio = Levels::default();
+    let mut graphics = GraphicsLevels::default();
+    let mut gameplay = GameplayLevels::default();
+    let mut cells = Cells {
+        profile: &mut profile,
+        saved: &mut saved,
+        error: &mut error,
+        audio: &mut audio,
+        graphics: &mut graphics,
+        gameplay: &mut gameplay,
+    };
+    cells.commit_menu(&mut menu, Some(&owner)).unwrap();
+    menu.select(Some(0), false); // Main menu: Player Selection.
+    menu.activate();
+    menu.select(Some(5), false); // Highlight Bob, leaving Alice active.
+    menu.activate();
+    assert_ne!(menu.current_settings_path(), Some(options.clone()));
+    menu.select(Some(3), false); // Back commits the highlighted identity.
+    menu.activate();
+    cells.commit_menu(&mut menu, Some(&owner)).unwrap();
+    assert_eq!(*cells.profile, Some(options));
+    assert_eq!(*cells.saved, expected);
+    assert_eq!(menu.settings_snapshot(), expected);
+    assert_eq!(owner.borrow().audio.music_level(), 25);
+    menu.select(Some(1), false); // Tutorial reads the selected profile's progress.
+    menu.activate();
+    menu.single.activate(0);
+    let setup = menu.single.request.as_ref().unwrap();
+    assert_eq!(setup.profile_name, b"Bob");
+    assert_eq!(setup.profile_path, progress);
+    assert!(matches!(
+        setup.preview,
+        crate::singleplayer::Preview::Scenario(100001)
+    ));
+    let completed = setup
+        .catalog
+        .levels
+        .iter()
+        .find(|level| level.id() == 100000)
+        .unwrap();
+    assert_eq!(completed.attempts(), 3);
+    assert_eq!(completed.completed(), [true, false, false]);
+}
+
 fn edit_to25(menu: &mut Menu, assets: &SettingsAssets, cells: &mut Cells<'_>, owner: &Owner) {
     menu.selected = Some(5);
     menu.activate();

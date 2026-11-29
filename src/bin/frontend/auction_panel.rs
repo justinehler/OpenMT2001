@@ -499,13 +499,13 @@ impl Assets {
             .rect(map.title, [0xff909090, 0xff909090, 0x7f909090, 0x7f909090]);
         let navigator = TextureSet::parse(payload("gamedata2/GenericTextures/textures.gtd")?)
             .map_err(|e| e.to_string())?;
-        let map_texture = Surface::new(
+        let map_texture = Surface::from_cached_texture(
             navigator
                 .textures
                 .first()
                 .ok_or("Auction navigator base texture missing")?,
         );
-        let ownership_texture = Surface::new(
+        let ownership_texture = Surface::from_cached_texture(
             navigator
                 .textures
                 .get(13)
