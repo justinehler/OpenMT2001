@@ -2194,7 +2194,7 @@ impl Host {
         self.commands_seen = session.hooks.commands.len();
     }
     pub fn tick(&mut self, session: &mut Session<'_>, assets: &CommandAssets<'_, '_>) {
-        if let Err(error) = session.pump_connected_commands(&mut self.policy) {
+        if let Err(error) = session.pump_connected_commands(assets.image, &mut self.policy) {
             self.fail(error);
             return;
         }
@@ -3007,8 +3007,8 @@ impl Host {
     }
     /// 0x4e2740: a client whose authority connection ended has already lost its
     /// transport; stop the city and present the main menu, skipping results.
-    /// Host migration (0x451ce0/0x451ba0) is not available. Returns true once
-    /// the city has stopped for this reason.
+    /// Sole survivors promote instead (0x451ba0). This path handles a client
+    /// with other humans remaining. Returns true once its city has stopped.
     ///
     /// The client first plays out the ticks it was granted, so commits the
     /// host sent before leaving still apply: a host that loses a game leaves
@@ -3478,7 +3478,7 @@ impl Host {
             return;
         }
         // Network ingress must remain live while group2 logic timers wait.
-        if let Err(error) = session.pump_connected_commands(&mut self.policy) {
+        if let Err(error) = session.pump_connected_commands(assets.image, &mut self.policy) {
             self.fail(error);
             return;
         }
@@ -3611,7 +3611,7 @@ impl Host {
                         .map_err(camera_bridge::RequestError::Failed)
                         .and_then(|()| self.camera_central_tail(session)),
                     0x450410 => session
-                        .pump_connected_synchronization(&mut self.policy)
+                        .pump_connected_synchronization(assets.image, &mut self.policy)
                         .map(|closed| {
                             if closed {
                                 self.synchronize_time = true;

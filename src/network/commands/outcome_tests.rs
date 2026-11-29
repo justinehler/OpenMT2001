@@ -51,7 +51,7 @@ fn sales(
 /// Run the periodic objective evaluation as a connected peer does, and send
 /// what it produces through `send_outcome`. Returns the status and removal
 /// commands and the player messages it routed.
-fn evaluate(
+pub(super) fn evaluate(
     session: &mut TestSession,
     image: &crate::pe::PeImage<'_>,
     host: bool,
@@ -59,6 +59,13 @@ fn evaluate(
     Vec<live_commands::Command>,
     Vec<crate::player_messages::Route>,
 ) {
+    let remaining = session
+        .roster
+        .manager
+        .players
+        .iter()
+        .filter(|player| player.bytes[0x10] != 0 && player_manager::word(&player.bytes, 0x154) != 2)
+        .count() as u32;
     let mut messages = crate::player_messages::Context {
         arena: crate::player_messages::Arena { next: 0x10000 },
         current_player: session.roster.status.current_player,
@@ -75,7 +82,7 @@ fn evaluate(
             &mut crate::objective_tick::Controls {
                 network_enabled: true,
                 network_override: host,
-                mode: 2,
+                mode: remaining,
                 year: 0,
                 day: 0,
             },

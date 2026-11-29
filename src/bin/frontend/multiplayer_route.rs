@@ -253,11 +253,22 @@ impl Route {
         self.request = None;
         self.busy = false;
         if let Some(error) = error {
-            self.page = Page::Browser;
+            self.return_to_browser();
             fail(error);
         } else {
             self.visible = false;
         }
+    }
+    /// Pre-start host loss returns silently to the session list (0x450160).
+    fn return_to_browser(&mut self) {
+        self.worker = None;
+        self.view = None;
+        self.visible = true;
+        self.page = Page::Browser;
+        self.browser.invalidate();
+        self.map_prompt = None;
+        self.notice = None;
+        self.press = None;
     }
     pub fn advance_highlight(&mut self) {
         if self.visible && self.page == Page::Lobby {
@@ -290,10 +301,7 @@ impl Route {
                 }
                 Update::Notice(message) => fail(message),
                 Update::Failed(message) => {
-                    self.worker = None;
-                    self.view = None;
-                    self.page = Page::Browser;
-                    self.browser.invalidate();
+                    self.return_to_browser();
                     fail(message);
                 }
             }
@@ -969,9 +977,16 @@ mod tests {
     #[test]
     fn engine_failures_return_to_browser_without_drawing_an_english_notice() {
         let mut route = test_route();
+        route.visible = false;
+        route.page = Page::Waiting;
+        route.notice = Some("old map notice".into());
+        route.map_prompt = Some(MapStatus::Downloading);
         route.finish(Some("synthetic engine failure".into()));
         assert!(route.page == Page::Browser);
+        assert!(route.visible);
         assert!(route.notice.is_none());
+        assert!(route.map_prompt.is_none());
+        assert!(route.browser.result.is_none());
         assert!(route.title(999999).unwrap().is_empty());
     }
     #[test]

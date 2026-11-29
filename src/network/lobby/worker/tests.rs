@@ -555,7 +555,8 @@ fn synchronization_to_a_departing_client_is_never_an_error() {
 #[cfg(feature = "lua4")]
 #[test]
 fn playing_client_that_loses_the_host_ends_cleanly_without_failure() {
-    let (host, client, _) = playing_pair(false);
+    let (host, mut clients) = playing_peers(2);
+    let (client, _) = clients.pop().unwrap();
     host.bind_world(1).unwrap();
     let binding = client.bind_world(2).unwrap();
     assert!(!client.host_lost());
@@ -992,3 +993,45 @@ fn chat_submit_transport_receive_ring_group_selected_and_admitted_identity() {
 }
 #[path = "map_download_tests.rs"]
 mod map_download;
+
+/// Pre-start host loss exits the lobby; it never starts an authority handoff.
+#[test]
+fn lobby_host_loss_leaves_without_promotion() {
+    let host = spawn_worker(owner(), host_open(settings())).unwrap();
+    let Update::Lobby(initial) = wait(&host, |u| matches!(u, Update::Lobby(_))) else {
+        panic!()
+    };
+    let probe = spawn_worker(owner(), Open::Probe(initial.address)).unwrap();
+    let Update::Probed(selection) = wait(&probe, |u| matches!(u, Update::Probed(_))) else {
+        panic!()
+    };
+    drop(probe);
+    let client = spawn_worker(
+        owner(),
+        Open::Join {
+            selection,
+            name: b"Client".to_vec(),
+            token: 1,
+        },
+    )
+    .unwrap();
+    wait(&client, |u| matches!(u, Update::Lobby(_)));
+    drop(host);
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if let Some(Update::Failed(error)) = client.poll() {
+            assert!(error.starts_with("Host connection ended:"), "{error}");
+            assert!(!error.contains("migration"));
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    }
+    while let Some(item) = client.poll_gameplay() {
+        assert!(!matches!(
+            item,
+            network::commands::Gameplay::Promoted { .. }
+        ));
+    }
+    assert_ne!(client.owner.phase(), Ok(network::Phase::Playing));
+}
