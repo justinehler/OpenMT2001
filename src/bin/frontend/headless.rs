@@ -1005,8 +1005,13 @@ pub fn run(options: &Options, out: &mut dyn Write) -> Result<End, String> {
         host.apply_restored_presentation(restored_presentation)?;
         host.activate_saved_auction(&mut session)?;
         if let Some(continuation) = saved_auction {
-            continuation.apply(&mut session)?;
-            host.restore_auction_widgets(continuation.host.as_ref(), &session)?;
+            // Checkpoint/sim-diff runs compare the saved bidding itself. The
+            // player-facing Load Game uses the ordinary room restart instead.
+            let state = continuation.apply_with_mode(
+                &mut session,
+                crate::session_save::AuctionLoadMode::ExactContinuation,
+            )?;
+            host.restore_auction_widgets(state, &session)?;
         }
         Ok::<_, String>(())
     })();
