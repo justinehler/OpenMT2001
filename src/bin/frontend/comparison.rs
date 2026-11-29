@@ -874,7 +874,7 @@ mod tests {
         let vertices = &pages[0].vertices;
         let first = b"Yesterday's 6am".len();
         assert_eq!(vertices.len(), (text.len() - 1) * 6);
-        for (index, glyph) in vertices.chunks_exact(6).enumerate() {
+        for (index, glyph) in vertices.as_chunks::<6>().0.iter().enumerate() {
             assert_eq!(glyph[0][1] - glyph[2][1], 9.);
             assert_eq!(glyph[1][0] - glyph[0][0], 6.);
             assert_eq!(glyph[2][1], 5.5 + if index < first { 0. } else { 9. });
