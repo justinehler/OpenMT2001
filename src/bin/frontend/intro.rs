@@ -2441,7 +2441,11 @@ impl Intro {
             }
             let mut changed = view.scene.reframe(view.camera)?;
             if let Some(trees) = &mut view.trees {
-                changed.extend(trees.reframe(&mut view.scene, view.camera)?);
+                changed.extend(trees.reframe(
+                    &mut view.scene,
+                    view.camera,
+                    view.settings_menu.graphics.detail,
+                )?);
             }
             changed.extend(view.detail_visibility.reframe(
                 &mut view.scene,
@@ -2585,7 +2589,11 @@ impl Intro {
             view.reframe_pending = false;
             let mut changed = view.scene.reframe(view.camera)?;
             if let Some(trees) = &mut view.trees {
-                changed.extend(trees.reframe(&mut view.scene, view.camera)?);
+                changed.extend(trees.reframe(
+                    &mut view.scene,
+                    view.camera,
+                    view.settings_menu.graphics.detail,
+                )?);
             }
             changed.extend(view.detail_visibility.reframe(
                 &mut view.scene,
