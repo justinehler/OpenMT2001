@@ -88,7 +88,13 @@ pub(crate) fn service_with_music_poll(
         ) {
             view.last_status_query = Instant::now() - std::time::Duration::from_secs(1);
         }
-        let result = view.gameplay_sound_player.apply(request.operation);
+        let result = if request.operation == crate::gameplay_sound::Operation::AuctionAmbientCreate
+        {
+            view.gameplay_sound_player
+                .enter_auction(&mut view.transport_audio_player)
+        } else {
+            view.gameplay_sound_player.apply(request.operation)
+        };
         if request
             .reply
             .stall_send(result.clone(), openmt2001::stall_site!("channel send"))
