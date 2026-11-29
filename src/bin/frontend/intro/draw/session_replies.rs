@@ -307,7 +307,11 @@ impl Intro {
                                 view.camera,
                             )?);
                             if let Some(trees) = &mut view.trees {
-                                changed.extend(trees.reframe(&mut view.scene, view.camera)?);
+                                changed.extend(trees.reframe(
+                                    &mut view.scene,
+                                    view.camera,
+                                    view.settings_menu.graphics.detail,
+                                )?);
                             }
                             if let Some(people) = &view.people {
                                 changed.extend(people.reframe(

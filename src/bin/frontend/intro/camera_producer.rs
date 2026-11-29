@@ -81,7 +81,7 @@ impl Controls {
     }
     pub(super) fn from_raw(raw: &RawRecord, strategic: bool) -> Result<Self, String> {
         let kind = u32::from_le_bytes(raw[..4].try_into().unwrap());
-        if (strategic && kind != 4) || (!strategic && !matches!(kind, 6 | 12 | 13)) {
+        if (strategic && kind != 4) || (!strategic && !matches!(kind, 0 | 6 | 12 | 13)) {
             return Err(format!(
                 "Raw camera kind{kind} has no supported legacy return/control projection"
             ));
@@ -357,6 +357,15 @@ impl Producer {
     pub(super) fn kind(&self) -> u32 {
         self.core.kind()
     }
+    pub(super) fn flight_central(
+        &mut self,
+        input: openmt2001::camera::primary::FlightInput,
+    ) -> Result<(), String> {
+        self.core.owner.flight_central(input)
+    }
+    pub(super) fn flight_sample(&mut self, ratio: f32) -> Result<camera_live::owner::Pose, String> {
+        self.core.owner.sample(ratio)
+    }
     pub(super) fn error(&self) -> Option<&str> {
         self.failure.as_deref()
     }
@@ -598,6 +607,7 @@ pub(super) enum ActorOrigin {
 #[derive(Clone, Copy)]
 pub(super) enum Event {
     ScriptKind(u32),
+    FreeCamera,
     Deselect,
     Block {
         category: u32,
@@ -771,6 +781,19 @@ impl Core {
         let mut kind = None;
         let mut raw = RawCommit::Prefix;
         match event {
+            Event::FreeCamera => {
+                // 0x4ba8bf: seed from requested eye, then select built-in flight.
+                // No primary/secondary copy and no pre-flight return snapshot.
+                if view.strategic {
+                    return Err("Alt+F requires ordinary city UI mode".into());
+                }
+                let eye = std::array::from_fn(|axis| {
+                    let at = 0x34 + axis * 4;
+                    u32::from_le_bytes(bank.primary()[at..at + 4].try_into().unwrap())
+                });
+                bank.set_target_words(eye);
+                kind = Some(0);
+            }
             Event::Deselect => {
                 view.active.selected = None;
                 raw = RawCommit::None;

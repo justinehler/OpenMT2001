@@ -85,11 +85,20 @@ pub enum Backing {
 pub struct Input {
     pressed: Option<(usize, Action)>,
     pub hover: Option<Action>,
+    held: bool,
+    click_entry: Option<(usize, Action)>,
+    click_cue: bool,
 }
 impl Input {
     pub fn cancel(&mut self) {
         self.pressed = None;
         self.hover = None;
+        self.held = false;
+        self.click_entry = None;
+        self.click_cue = false;
+    }
+    pub fn take_click_cue(&mut self) -> bool {
+        std::mem::take(&mut self.click_cue)
     }
     pub fn captured(&self) -> bool {
         self.pressed.is_some()
@@ -118,6 +127,14 @@ impl Input {
         point: Option<[f32; 2]>,
     ) {
         self.hover = policy.and_then(|q| point.and_then(|p| q.target(bounds, p)));
+        // 4433d5..4433f7: sound belongs to held entry, independently of
+        // release activation. Leaving an enabled control clears its latch.
+        let entry = policy.and_then(|q| self.hover.map(|a| (q.category, a)));
+        let entry = entry.filter(|_| self.held);
+        if entry != self.click_entry {
+            self.click_cue |= entry.is_some();
+            self.click_entry = entry;
+        }
         if self.pressed.is_some_and(|(category, a)| {
             policy.is_none_or(|q| q.category != category || !q.enabled(a))
         }) {
@@ -133,6 +150,7 @@ impl Input {
         point: Option<[f32; 2]>,
         down: bool,
     ) -> (bool, Option<Action>) {
+        self.held = down;
         self.update(Some(policy), bounds, point);
         let occupied = point.is_some_and(|p| policy.occupied(bounds, p));
         let consumed = occupied || self.captured();
@@ -165,6 +183,64 @@ mod tests {
             build_allowed: true,
             tutorial_allowed: [true; 3],
         }
+    }
+    #[test]
+    fn light_click_fires_on_enabled_held_entry_and_reentry_only() {
+        for action in Action::ALL {
+            let mut input = Input::default();
+            let q = policy();
+            let b = B[action.index()];
+            let p = Some([15., (b[1] + b[3]) * 0.5]);
+            input.update(Some(q), B, p);
+            assert!(!input.take_click_cue(), "hover is silent");
+            assert_eq!(input.mouse(q, B, p, true), (true, None));
+            assert!(input.take_click_cue(), "press precedes release activation");
+            for _ in 0..3 {
+                input.update(Some(q), B, p);
+                assert!(!input.take_click_cue(), "continued hold is silent");
+            }
+            input.update(Some(q), B, None);
+            assert!(!input.take_click_cue());
+            input.update(Some(q), B, p);
+            assert!(
+                input.take_click_cue(),
+                "held re-entry requests another click"
+            );
+            assert_eq!(input.mouse(q, B, p, false), (true, Some(action)));
+            assert!(!input.take_click_cue(), "release is silent");
+        }
+    }
+
+    #[test]
+    fn unavailable_hidden_locked_and_cancelled_controls_are_silent() {
+        for action in Action::ALL {
+            for gate in 0..3 {
+                let mut input = Input::default();
+                let mut q = policy();
+                match gate {
+                    0 => q.shown = false,
+                    1 => {
+                        q.lease_available = false;
+                        q.build_allowed = false;
+                        // Info has no disabled state except the tutorial gate.
+                        q.tutorial_allowed[0] = false;
+                    }
+                    _ => q.tutorial_allowed = [false; 3],
+                }
+                let b = B[action.index()];
+                let p = Some([15., (b[1] + b[3]) * 0.5]);
+                input.mouse(q, B, p, true);
+                input.update(Some(q), B, p);
+                assert!(!input.take_click_cue());
+                input.mouse(q, B, p, false);
+                assert!(!input.take_click_cue());
+            }
+        }
+        let mut input = Input::default();
+        input.mouse(policy(), B, Some([15., 60.]), true);
+        input.cancel();
+        input.update(Some(policy()), B, Some([15., 60.]));
+        assert!(!input.take_click_cue());
     }
     fn click(input: &mut Input, q: Policy, a: Action) -> Option<Action> {
         let b = B[a.index()];

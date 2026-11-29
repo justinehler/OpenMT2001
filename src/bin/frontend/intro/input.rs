@@ -621,6 +621,7 @@ impl Intro {
             }
             if view.save_visible() {
                 let pointer = view.pointer.map(|p| p.map(|v| v as f32 * 0.5));
+                view.save_dialog.drag(&self.assets.save_dialog, pointer);
                 let cue = if view.save_dialog.generic_prompt().is_some() {
                     self.menu.as_ref().is_some_and(|menu| {
                         let bounds = menu.frontend_prompt_assets().frontend_dialog_buttons(2);
@@ -1537,6 +1538,13 @@ impl Intro {
                     view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
                     pressed,
                 );
+                if view.toolbar_input.take_click_cue()
+                    && let Err(error) = view
+                        .gameplay_sound_player
+                        .apply(crate::gameplay_sound::Operation::UiLightClick)
+                {
+                    eprintln!("Toolbar button press sound: {error}");
+                }
                 if let Some(action) = action {
                     use crate::locator::toolbar_collapse::Action;
                     // Original Info/lease reveal BEFORE dispatching their modes.

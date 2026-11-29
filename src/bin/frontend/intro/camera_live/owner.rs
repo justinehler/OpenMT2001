@@ -2,7 +2,7 @@
 //! owns another evolving numeric record. Installation/refresh move this value.
 use openmt2001::camera::{
     bank::{Bank, Capture, RawRecord, SelectedActorInput, StrategicTransition},
-    primary::{BlockInitialization, CursorRequest, Mode12Input, Mode13Input, Primary},
+    primary::{BlockInitialization, CursorRequest, FlightInput, Mode12Input, Mode13Input, Primary},
 };
 use openmt2001::x87::portable_trig::PortableTrig;
 
@@ -13,6 +13,7 @@ pub struct Pose {
     pub up: [u32; 3],
 }
 pub struct Input {
+    pub flight: FlightInput,
     pub mode12: Mode12Input,
     pub mode13: Mode13Input,
 }
@@ -417,6 +418,10 @@ impl Owner {
                 let mut state = Primary::decode(*raw)?;
                 let mut trig = PortableTrig;
                 let effects = match state.view().mode {
+                    0 => {
+                        state.flight(input.flight, &mut trig)?;
+                        Vec::new()
+                    }
                     3 | 4 | 6 => Vec::new(),
                     12 => state.mode12(input.mode12, &mut trig)?,
                     13 => state.mode13(input.mode13, &mut trig)?,
@@ -425,6 +430,18 @@ impl Owner {
                 state.common_with_trig(&mut trig)?;
                 *raw = *state.raw();
                 Ok(effects)
+            })
+            .map_err(str::to_owned)
+    }
+    pub fn flight_central(&mut self, input: FlightInput) -> Result<(), String> {
+        self.bank
+            .try_update_primary(|raw| {
+                let mut state = Primary::decode(*raw)?;
+                let mut trig = PortableTrig;
+                state.flight(input, &mut trig)?;
+                state.common_with_trig(&mut trig)?;
+                *raw = *state.raw();
+                Ok::<_, &'static str>(())
             })
             .map_err(str::to_owned)
     }

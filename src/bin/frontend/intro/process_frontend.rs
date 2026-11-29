@@ -134,6 +134,7 @@ pub(crate) struct ProcessFrontend {
     activation: Activation,
     pub(crate) audio: audio::SharedAudio,
     frontend: audio::Frontend,
+    preferences: crate::settings_menu::Levels,
     pub(crate) phase: Phase,
     custody: Option<DispatchCustody>,
     process: crate::live_host::process_runtime::Handle,
@@ -188,6 +189,7 @@ impl ProcessFrontend {
             activation,
             audio,
             frontend,
+            preferences: levels,
             phase: Phase::Menu,
             custody: Some(DispatchCustody::startup(receipt.pause)?),
             process,
@@ -468,11 +470,22 @@ impl ProcessFrontend {
     pub(crate) fn take_samples(&mut self) -> Vec<PhysicalSample> {
         self.ready.drain(..).collect()
     }
+    pub(crate) fn city_audio_enabled(&self) -> bool {
+        let guards = self.activation.guards();
+        guards.active && guards.sound_enabled
+    }
     pub(crate) fn commit_levels(&mut self, levels: crate::settings_menu::Levels) {
-        if self.activation.guards().music_enabled {
-            self.audio.set_music(levels.music);
-        }
-        self.audio.set_effects(levels.effects);
+        self.audio.commit_levels(
+            Some(self.preferences),
+            levels,
+            self.activation.guards().music_enabled,
+        );
+        self.preferences = levels;
+    }
+    pub(crate) fn restore_levels(&mut self, levels: crate::settings_menu::Levels) {
+        self.audio
+            .commit_levels(None, levels, self.activation.guards().music_enabled);
+        self.preferences = levels;
     }
     pub(crate) fn stop_menu(&mut self) -> Result<(), String> {
         self.menu_owner.cancel()?;

@@ -23,6 +23,7 @@ fn check_frontier_result(session: &Session<'_>, dialog: crate::human_dialog::Dia
 #[ignore = "frontier measurement; requires original v1.4 Scenario8 scripts, map, and assets"]
 fn legal_scenario_eight_occupied_property_profit_frontier() {
     std::thread::Builder::new().stack_size(32 * 1024 * 1024).spawn(|| {
+            let _warnings = openmt2001::lua4::deny_warnings();
         let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
         let executable = read("OPENMT2001_EXE");
         let archive = read("OPENMT2001_ARCHIVE_BIN");
@@ -269,6 +270,7 @@ fn scenario_eight_special_property_income_measurement() {
     std::thread::Builder::new()
         .stack_size(32 * 1024 * 1024)
         .spawn(|| {
+            let _warnings = openmt2001::lua4::deny_warnings();
             let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
             let executable = read("OPENMT2001_EXE");
             let archive = read("OPENMT2001_ARCHIVE_BIN");
@@ -398,6 +400,7 @@ fn legal_scenario_eight_railroad_profit_frontier() {
     std::thread::Builder::new()
         .stack_size(32 * 1024 * 1024)
         .spawn(|| {
+            let _warnings = openmt2001::lua4::deny_warnings();
             let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
             let executable = read("OPENMT2001_EXE");
             let archive = read("OPENMT2001_ARCHIVE_BIN");
@@ -661,6 +664,7 @@ fn run_scenario_eight_utility_income_auctions(
     std::thread::Builder::new()
         .stack_size(32 * 1024 * 1024)
         .spawn(move || {
+            let _warnings = openmt2001::lua4::deny_warnings();
             let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
             let executable = read("OPENMT2001_EXE");
             let archive = read("OPENMT2001_ARCHIVE_BIN");

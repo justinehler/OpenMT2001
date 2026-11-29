@@ -108,6 +108,9 @@ impl Intro {
         self.assets
             .flyby
             .restart_track(&Flyby::parse(&bytes)?, current)?;
+        self.backdrop_audio.stop();
+        self.assets.backdrop_random_state =
+            openmt2001::startup_rng::Snapshot::from_seed(seed).state(0x8af3ec);
         self.assets.opening_logos = backdrop.logos;
         let camera = self.assets.flyby.current();
         for index in self
