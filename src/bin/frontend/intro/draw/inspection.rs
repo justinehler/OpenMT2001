@@ -607,10 +607,19 @@ impl Intro {
                     &mut view.scene,
                     &mut view.prepared,
                 )?;
-                self.renderer.draw_prepared(
+                self.assets.sidewalk_labels.update(
+                    &self.renderer,
+                    &mut self.sidewalk_labels,
+                    &mut self.sidewalk_shading,
+                    &view.scene,
+                    view.camera,
+                    view.settings_menu.graphics.distance,
+                )?;
+                self.renderer.draw_prepared_with_pavement_labels(
                     &self.frame_target.color_view,
                     &self.frame_target.depth_view,
                     &view.prepared,
+                    &self.sidewalk_labels,
                 );
                 if view.dust.active && view.dust.prepared.is_some() {
                     // Recompute the billboard basis after camera movement, even
@@ -633,19 +642,6 @@ impl Intro {
                             .ok_or("dust draw lost prepared resources")?,
                     );
                 }
-                self.assets.sidewalk_labels.update(
-                    &self.renderer,
-                    &mut self.sidewalk_labels,
-                    &mut self.sidewalk_shading,
-                    &view.scene,
-                    view.camera,
-                    view.settings_menu.graphics.distance,
-                )?;
-                self.renderer.draw_world_overlay(
-                    &self.frame_target.color_view,
-                    &self.frame_target.depth_view,
-                    &self.sidewalk_labels,
-                );
                 for index in 0..self.mr_monopoly_draws {
                     self.renderer.update_camera(
                         &self.mr_monopoly,
