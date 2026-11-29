@@ -497,13 +497,43 @@ fn reusing_a_disconnected_slot_does_not_revalidate_its_old_connection() {
 }
 
 #[test]
-fn construction_flush_retains_peer_write_failure_for_ordered_loss_after_binding() {
+fn construction_write_failure_follows_unread_frames_after_binding() {
+    let (host, ha, hp, client, ca, cp) = pair();
+    client.send_reliable(cp, Message::StartFailure).unwrap();
+    client.flush(ca).unwrap();
+    // Inject the failure once the frame is unread in the host's socket, so the
+    // ordering doesn't depend on what the platform keeps after a reset.
+    until(|| {
+        let mut state = host.lock().unwrap();
+        let link = state.transport.as_mut().unwrap().links[hp.slot() as usize]
+            .as_mut()
+            .unwrap();
+        let readable = link.stream.has_unread_input();
+        if readable {
+            link.write_failure = Some(Error::Closed);
+        }
+        readable
+    });
+    host.begin_start(ha).unwrap();
+    let binding = host.bind_world(ha, 1).unwrap();
+    let events = host.pump(ha, Some(binding)).unwrap();
+    assert!(
+        matches!(&events[..], [
+            Event::Message { connection, message }, Event::Failed { connection: Some(lost), .. }
+        ] if *connection == hp && message.as_ref() == &Message::StartFailure && *lost == hp),
+        "{events:?}"
+    );
+    assert_eq!(host.phase(), Ok(Phase::Playing));
+}
+
+/// A reset may discard input the host had not read (Winsock does), so a real
+/// failed write guarantees only one loss, last, with the session still running.
+#[test]
+fn construction_flush_reports_a_reset_peer_once_without_ending_the_session() {
     let (host, ha, hp, client, ca, cp) = pair();
     client.send_reliable(cp, Message::StartFailure).unwrap();
     client.flush(ca).unwrap();
     client.retire(ca).unwrap();
-    // Without reading ingress, drive the closed socket until it rejects a
-    // write. This must leave the failure for pump and never end the session.
     until(|| {
         host.send_reliable(hp, start(1)).unwrap();
         host.flush(ha).unwrap();
@@ -516,9 +546,18 @@ fn construction_flush_retains_peer_write_failure_for_ordered_loss_after_binding(
     host.begin_start(ha).unwrap();
     let binding = host.bind_world(ha, 1).unwrap();
     let events = host.pump(ha, Some(binding)).unwrap();
-    assert!(matches!(&events[..], [
-        Event::Message { connection, message }, Event::Failed { connection: Some(lost), .. }
-    ] if *connection == hp && message.as_ref() == &Message::StartFailure && *lost == hp));
+    let (last, earlier) = events.split_last().unwrap();
+    assert!(
+        matches!(last, Event::Failed { connection: Some(lost), .. } if *lost == hp),
+        "{events:?}"
+    );
+    assert!(
+        earlier.iter().all(
+            |event| matches!(event, Event::Message { connection, message }
+            if *connection == hp && message.as_ref() == &Message::StartFailure)
+        ),
+        "{events:?}"
+    );
     assert_eq!(host.phase(), Ok(Phase::Playing));
     assert!(host.pump(ha, Some(binding)).unwrap().is_empty());
 }

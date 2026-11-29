@@ -9,7 +9,10 @@ mod tests {
     fn complete_credits_have_native_constructor_count() {
         let mut presentation = ResultPresentation::new(Sequence::Complete, (0, 1));
         presentation
-            .apply(&level_script::Command::ResultCredits, &[Value::Number(1.)])
+            .apply(
+                &level_script::Command::ResultCredits,
+                &[Value::Bytes(b"1".to_vec())],
+            )
             .unwrap();
         assert!(presentation.credits);
         assert_eq!(presentation.credit_rows, 32);
@@ -77,7 +80,10 @@ mod tests {
         assert_eq!(bytes.len(), 16 + rows * 24);
         let mut presentation = ResultPresentation::new(Sequence::Complete, (0, 1));
         presentation
-            .apply(&level_script::Command::ResultCredits, &[Value::Number(1.)])
+            .apply(
+                &level_script::Command::ResultCredits,
+                &[Value::Bytes(b"1".to_vec())],
+            )
             .unwrap();
         assert_eq!(presentation.credit_rows, rows);
     }

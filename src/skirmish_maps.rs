@@ -184,7 +184,15 @@ pub fn local_checksum(scripts: &Path, name: &str) -> Result<Option<u32>, String>
     if find(&picker, name)?.is_none() || find(&maps, name)?.is_none() {
         return Ok(None);
     }
-    let map = Catalog::discover(scripts)?.resolve(scripts, name)?;
+    let catalog = Catalog::discover(scripts)?;
+    let Some(local_name) = catalog
+        .names()
+        .iter()
+        .find(|local| local.eq_ignore_ascii_case(name))
+    else {
+        return Ok(None);
+    };
+    let map = catalog.resolve(scripts, local_name)?;
     Ok(Some(crate::network::map_transfer::checksum(&map.bytes)))
 }
 /// The bytes the authority sends for a map request: its own

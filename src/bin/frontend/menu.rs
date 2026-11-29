@@ -141,7 +141,7 @@ impl Assets {
         for part in mesh.parts.iter().take(4) {
             let tex = TextureSet::parse(payload(mesh.texture_names[part.texture as usize])?)
                 .map_err(|e| e.to_string())?;
-            let mut s = Surface::new(&tex.textures[0]);
+            let mut s = Surface::from_cached_texture(&tex.textures[0]);
             for i in part.vertex_indices() {
                 s.vertices
                     .push([pos[i][0], -pos[i][1], 0.5, 1., 1., 1., uv[i][0], uv[i][1]]);
@@ -152,7 +152,9 @@ impl Assets {
         let generic = TextureSet::parse(payload("gamedata2\\GenericTextures640\\textures.gtd")?)
             .map_err(|e| e.to_string())?;
         for (part, texture) in [(4, 273), (5, 274), (13, 287)] {
-            let mut s = Surface::new(generic.textures.get(texture).ok_or("missing menu logo")?);
+            let mut s = Surface::from_cached_texture(
+                generic.textures.get(texture).ok_or("missing menu logo")?,
+            );
             let [l, t, r, b] = regions[part].bounds;
             s.quad(
                 [[l, t], [l, b], [r, b], [r, t]],
@@ -168,7 +170,7 @@ impl Assets {
                 .map_err(|e| e.to_string())?
                 .textures[8..10]
                 .iter()
-                .map(Surface::new)
+                .map(Surface::from_cached_texture)
                 .collect();
             let tab = fs::read(installer.join("Standard/fonts/coppgoth23p.tab"))
                 .map_err(|e| e.to_string())?;

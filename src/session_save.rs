@@ -498,59 +498,15 @@ pub fn verified_modern_presentation_queue(save: &SaveFile<'_>) -> Result<Vec<boo
             let packet_due = admission <= clock.timing[0];
             deferred[index] = if modern_presentation {
                 match crate::session::restore::saved_command(bytes)? {
-                    Command::Build(_) | Command::Demolish(_) => outer_due && packet_due,
+                    Command::Build(_)
+                    | Command::Demolish(_)
+                    | Command::Open(_)
+                    | Command::Convert(_)
+                    | Command::Takeover(_) => outer_due && packet_due,
                     Command::Auction { descriptor } if word(&descriptor, 4) == 0x19 => true,
                     Command::SellBusiness(_) => true,
                     Command::PropertyTransfer { .. } => true,
                     Command::Terms(_) => true,
-                    Command::Takeover(command) => {
-                        // 450a30's unsigned future gate admits every non-sentinel
-                        // deadline at or before the saved total clock. The native
-                        // load stream would dispatch an overdue packet here too.
-                        if outer_due && packet_due {
-                            if save.clock()?.timing[5] != 1 || save.auction()?.is_some() {
-                                return Err(
-                                    "V2 due-now takeover requires normal non-auction continuation"
-                                        .into(),
-                                );
-                            }
-                            let pool = ext.required(4)?;
-                            if pool.len() != 600 * 916 {
-                                return Err("V2 takeover building pool size differs".into());
-                            }
-                            let row = pool
-                                .chunks_exact(916)
-                                .nth(command.building as usize)
-                                .ok_or("V2 takeover target outside building pool")?;
-                            let native = save
-                                .buildings()?
-                                .into_iter()
-                                .find(|b| b.slot == command.building as usize)
-                                .ok_or("V2 takeover target is not a retained native building")?;
-                            if &row[..64] != native.bytes {
-                                return Err(
-                                    "V2 takeover target differs from native building prefix".into(),
-                                );
-                            }
-                            // Load rebuilds model binding+4c instead of restoring
-                            // that source word. Only the linked structure branch
-                            // suppresses485520 independently of the new binding.
-                            if word(row, 0x24) <= 1 {
-                                return Err("V2 due-now takeover requires unverified synchronous appearance".into());
-                            }
-                            let business = save
-                                .economy()?
-                                .businesses()
-                                .nth(word(row, 0x1c) as usize)
-                                .ok_or("V2 takeover requires a live native business")?;
-                            if business.business_type() >= 45 {
-                                return Err("V2 takeover business leaves retained catalog".into());
-                            }
-                            true
-                        } else {
-                            false
-                        }
-                    }
                     Command::EventCard(_) if outer_due && packet_due => {
                         return Err("Cannot save due-now command 1a (event card): load-stage modal and sound continuation is unsupported".into());
                     }
@@ -628,6 +584,96 @@ fn valid_profile(name: &str) -> bool {
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         })
 }
+/// Decode the AI runtime record shared by retained-session loads.
+pub(crate) fn restore_ai_runtime(
+    roster: &mut crate::level_startup::Roster,
+    demand: &mut crate::ai_demand::State,
+    bytes: &[u8],
+    has_auction: bool,
+) -> Result<(), String> {
+    let mut a = Input::new(bytes);
+    let profiles = a.blob()?;
+    if profiles.len() != roster.profiles.len() * 0x650 {
+        return Err("V2 AI profile pool size invalid".into());
+    }
+    for (dst, src) in roster
+        .profiles
+        .iter_mut()
+        .zip(profiles.as_chunks::<0x650>().0)
+    {
+        if has_auction {
+            dst.copy_from_slice(src);
+        }
+    }
+    let counts = a.blob()?;
+    if counts.len() != roster.category_counts.len() * 4 {
+        return Err("V2 category count size invalid".into());
+    }
+    for (dst, src) in roster
+        .category_counts
+        .iter_mut()
+        .zip(counts.chunks_exact(4))
+    {
+        if has_auction {
+            *dst = word(src, 0);
+        }
+    }
+    roster.proposal_identity = a.word()?;
+    let n = a.word()?;
+    if n > 12 {
+        return Err("V2 ownership list count exceeds roster".into());
+    }
+    let mut ownership = std::collections::BTreeMap::new();
+    for _ in 0..n {
+        let reference = a.word()?;
+        let b = a.blob()?;
+        // 46aa40 grows these allocations with u16 counters, including the
+        // secondary list's repeated business IDs; 600 is not a row limit.
+        if b.len() % 28 != 0 || b.len() / 28 > usize::from(u16::MAX) {
+            return Err("V2 AI ownership list invalid".into());
+        }
+        let rows = b.as_chunks::<28>().0.to_vec();
+        if ownership.insert(reference, rows).is_some() {
+            return Err("duplicate V2 ownership reference".into());
+        }
+    }
+    if has_auction {
+        roster.ai_ownership.lists = ownership;
+    }
+    let n = a.word()? as usize;
+    // This map holds individual allocation rows, not one target per player.
+    // Its u32 keys may describe retained tails as well as live candidates.
+    // Bound the count by the encoded rows available, reserving the demand tail.
+    let remaining = a.bytes.len() - a.at;
+    let row_bytes = remaining
+        .checked_sub(33 * 264 + 4)
+        .ok_or("truncated V2 runtime state")?;
+    if n > row_bytes / 16 {
+        return Err("V2 liquidation target count invalid".into());
+    }
+    let mut targets = std::collections::BTreeMap::new();
+    for _ in 0..n {
+        let reference = a.word()?;
+        let bytes: [u8; 12] = a
+            .take(12)?
+            .try_into()
+            .map_err(|_| "V2 liquidation target invalid")?;
+        if targets.insert(reference, bytes).is_some() {
+            return Err("duplicate V2 liquidation reference".into());
+        }
+    }
+    roster.liquidation_targets.clear();
+    let demand_bytes = a.take(33 * 264)?;
+    let ready = u8::try_from(a.word()?).map_err(|_| "V2 demand ready byte invalid")?;
+    if has_auction {
+        roster.liquidation_targets = targets;
+        demand.rows.as_flattened_mut().copy_from_slice(demand_bytes);
+        demand.ready = ready;
+    }
+    a.end()?;
+    Ok(())
+}
+
 impl<'data> Session<'data> {
     pub fn save_v2(
         &mut self,
@@ -692,7 +738,20 @@ impl<'data> Session<'data> {
         if self.tutorial_state != 0 {
             return Err("Manual Save is disabled in tutorials".into());
         }
-        SaveProjection {
+        let preview_ranges = self.world.category_footprints;
+        let preview = crate::construction_preview::take(
+            &mut self.world.city.categories,
+            &mut self.world.city.buildings,
+        )?;
+        if let Some(record) = &preview {
+            self.refresh_preview_bounds(crate::construction_preview::category(record)?)?;
+            crate::ai_space::refresh_all(
+                &mut self.world.city.category_footprints,
+                &self.world.city.categories,
+                image,
+            )?;
+        }
+        let result = SaveProjection {
             live_commands: &self.live_commands,
             city: &mut self.world.city,
             clock: &self.world.clock,
@@ -734,7 +793,17 @@ impl<'data> Session<'data> {
             host,
             interface_mode,
             continuation,
-        )
+        );
+        if let Some(record) = preview {
+            crate::construction_preview::restore(
+                &mut self.world.city.categories,
+                &mut self.world.city.buildings,
+                record,
+            )?;
+            self.refresh_preview_bounds(crate::construction_preview::category(&record)?)?;
+            self.world.category_footprints = preview_ranges;
+        }
+        result
     }
 
     /// Apply only after checked native restoration has reconstructed geometry
@@ -916,83 +985,12 @@ impl<'data> Session<'data> {
             &mut city.creation.auxiliary,
             ext.required(5)?,
         )?;
-        let mut a = Input::new(ext.required(6)?);
-        let profiles = a.blob()?;
-        if profiles.len() != self.roster.profiles.len() * 0x650 {
-            return Err("V2 AI profile pool size invalid".into());
-        }
-        for (dst, src) in self
-            .roster
-            .profiles
-            .iter_mut()
-            .zip(profiles.chunks_exact(0x650))
-        {
-            if has_auction {
-                dst.copy_from_slice(src);
-            }
-        }
-        let counts = a.blob()?;
-        if counts.len() != self.roster.category_counts.len() * 4 {
-            return Err("V2 category count size invalid".into());
-        }
-        for (dst, src) in self
-            .roster
-            .category_counts
-            .iter_mut()
-            .zip(counts.chunks_exact(4))
-        {
-            if has_auction {
-                *dst = word(src, 0);
-            }
-        }
-        self.roster.proposal_identity = a.word()?;
-        let n = a.word()?;
-        if n > 12 {
-            return Err("V2 ownership list count exceeds roster".into());
-        }
-        let mut ownership = std::collections::BTreeMap::new();
-        for _ in 0..n {
-            let reference = a.word()?;
-            let b = a.blob()?;
-            if b.len() % 28 != 0 || b.len() > 600 * 28 {
-                return Err("V2 AI ownership list invalid".into());
-            }
-            if ownership
-                .insert(
-                    reference,
-                    b.chunks_exact(28).map(|b| b.try_into().unwrap()).collect(),
-                )
-                .is_some()
-            {
-                return Err("duplicate V2 ownership reference".into());
-            }
-        }
-        if has_auction {
-            self.roster.ai_ownership.lists = ownership;
-        }
-        let n = a.word()?;
-        if n > 6 {
-            return Err("V2 liquidation target count invalid".into());
-        }
-        self.roster.liquidation_targets.clear();
-        for _ in 0..n {
-            let reference = a.word()?;
-            let bytes = a.take(12)?.try_into().unwrap();
-            if has_auction {
-                self.roster.liquidation_targets.insert(reference, bytes);
-            }
-        }
-        let demand = a.take(33 * 264)?;
-        let ready = u8::try_from(a.word()?).map_err(|_| "V2 demand ready byte invalid")?;
-        if has_auction {
-            self.world
-                .ai_demand
-                .rows
-                .as_flattened_mut()
-                .copy_from_slice(demand);
-            self.world.ai_demand.ready = ready;
-        }
-        a.end()?;
+        restore_ai_runtime(
+            &mut self.roster,
+            &mut self.world.ai_demand,
+            ext.required(6)?,
+            has_auction,
+        )?;
         let mut a = Input::new(ext.required(7)?);
         let cursor = a.word()?;
         self.world.available.clear();
@@ -1218,17 +1216,40 @@ struct OptionsContinuation {
 }
 impl SaveProjection<'_> {
     pub fn encode(
-        self,
+        mut self,
         image: &crate::pe::PeImage<'_>,
         cameras: [[u8; 196]; 2],
         game_mode: u32,
         host: Option<AuctionHostState>,
         interface_mode: u32,
     ) -> Result<Vec<u8>, String> {
-        self.encode_continuation(image, cameras, game_mode, host, interface_mode, None)
+        // Scheduled autosaves bypass Session's manual-save wrapper. They
+        // must omit the planner from the native and runtime save records too.
+        let ranges = self.city.category_footprints;
+        let preview =
+            crate::construction_preview::take(&mut self.city.categories, &mut self.city.buildings)?;
+        let result = (|| {
+            if preview.is_some() {
+                crate::ai_space::refresh_all(
+                    &mut self.city.category_footprints,
+                    &self.city.categories,
+                    image,
+                )?;
+            }
+            self.encode_continuation(image, cameras, game_mode, host, interface_mode, None)
+        })();
+        if let Some(record) = preview {
+            crate::construction_preview::restore(
+                &mut self.city.categories,
+                &mut self.city.buildings,
+                record,
+            )?;
+            self.city.category_footprints = ranges;
+        }
+        result
     }
     fn encode_continuation(
-        self,
+        &mut self,
         image: &crate::pe::PeImage<'_>,
         cameras: [[u8; 196]; 2],
         game_mode: u32,
@@ -1274,7 +1295,7 @@ impl SaveProjection<'_> {
             .selected_level()
             .ok_or("save has no selected level")?
             .id();
-        let prefixes = self.roster.account_prefixes(&self.city)?;
+        let prefixes = self.roster.account_prefixes(self.city)?;
         let current = self
             .roster
             .manager

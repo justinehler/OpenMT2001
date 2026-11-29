@@ -144,7 +144,7 @@ impl Assets {
         }
         let generic = TextureSet::parse(payload("gamedata2/GenericTextures640/textures.gtd")?)
             .map_err(|e| e.to_string())?;
-        let mut logo = Surface::new(
+        let mut logo = Surface::from_cached_texture(
             generic
                 .textures
                 .get(287)
@@ -161,7 +161,7 @@ impl Assets {
             .map_err(|e| e.to_string())?
             .textures[8..10]
             .iter()
-            .map(Surface::new)
+            .map(Surface::from_cached_texture)
             .collect();
         let tab = fs::read(installer.join("Standard/fonts/coppgoth23p.tab"))
             .map_err(|e| e.to_string())?;
@@ -742,7 +742,8 @@ mod mesh_culling_tests {
         let generic =
             TextureSet::parse(supplied.payload("gamedata2/GenericTextures640/textures.gtd"))
                 .unwrap();
-        let mut logo = Surface::new(&generic.textures[287]);
+        // #712: this expected logo retains the stored generic-collection texels.
+        let mut logo = Surface::from_cached_texture(&generic.textures[287]);
         let [l, t, r, b] = regions[13].bounds;
         logo.quad(
             [[l, t], [l, b], [r, b], [r, t]],

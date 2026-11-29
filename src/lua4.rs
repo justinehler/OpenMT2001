@@ -101,6 +101,14 @@ unsafe extern "C" {
         index: u32,
         optional_tail: c_int,
     ) -> c_int;
+    fn mt4_business_method(
+        runtime: *mut c_void,
+        table: *const c_char,
+        method: *const c_char,
+        id: u32,
+        index: u32,
+        arguments: usize,
+    ) -> c_int;
     fn mt4_script_loader(runtime: *mut c_void, name: *const c_char) -> c_int;
     fn mt4_script_buffer(
         runtime: *mut c_void,
@@ -392,10 +400,13 @@ impl Runtime {
     /// `N` converts numeric values/strings and passes other values as Nil.
     /// Missing arguments are nil before conversion; extra arguments are ignored.
     /// A sole `S` converts the last supplied argument to string (original4daa60).
+    /// A sole `L` converts the last supplied argument to number (original4db450).
     /// Failed string conversion is passed as Nil so the owner can reject it safely.
+    /// A sole `E` uses Game.End's first-position numeric gates and stack-tail
+    /// reads, returning a completion bit and signed FTOL secondary (4dab70).
     pub fn register_coerced(&mut self, name: &str, id: u32, shape: &str) -> Result<(), String> {
         if shape.len() > 256
-            || (shape != "S"
+            || (!matches!(shape, "S" | "L" | "E")
                 && !shape
                     .bytes()
                     .all(|b| matches!(b, b'n' | b'N' | b's' | b'p')))
@@ -456,6 +467,29 @@ impl Runtime {
         index: u32,
     ) -> Result<(), String> {
         self.indexed_method(table, method, id, index, false)
+    }
+    /// Business methods resolve the raw `this` userdata on the supplied receiver.
+    /// Fixed numeric arguments use Lua tonumber, including missing-argument zero.
+    pub(crate) fn register_business_method(
+        &mut self,
+        table: &str,
+        method: &str,
+        id: u32,
+        index: u32,
+        arguments: usize,
+    ) -> Result<(), String> {
+        let table = CString::new(table).map_err(|_| "Lua table name contains NUL")?;
+        let method = CString::new(method).map_err(|_| "Lua method name contains NUL")?;
+        self.check(unsafe {
+            mt4_business_method(
+                self.raw.as_ptr(),
+                table.as_ptr(),
+                method.as_ptr(),
+                id,
+                index,
+                arguments,
+            )
+        })
     }
     /// Bound receiver and Lua-tonumber first argument; later arguments retain
     /// actual numbers and normalize other types to nil. AddCommodity uses this

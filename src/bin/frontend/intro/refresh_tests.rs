@@ -818,3 +818,97 @@ fn tooltip_dwell_resets_on_target_change_exit_and_new_city() {
     }
     assert_eq!(new_city.icon_tooltip_dwell.advance(Some(29)), Some(29));
 }
+
+#[test]
+fn demolition_keeps_parent_selection_through_frame_dust_and_empty_lot() {
+    use super::super::{InformationTarget, camera_producer, fresh_city_camera, information_target};
+
+    let old = vec![apartment(17, 3.)];
+    let building = Some(crate::selection::Hit {
+        category: 2,
+        building: Some(0),
+    });
+    let selected_block = crate::selection::Hit {
+        category: 2,
+        building: None,
+    };
+    let block = Some(selected_block);
+    let category = demolished_category(building, &old, &[17]).unwrap();
+    assert_eq!(category, 2);
+    let assets = crate::selection::Assets::descriptor_test_assets(
+        [0, 1, 3]
+            .into_iter()
+            .map(|id| openmt2001::board::Block {
+                id,
+                name: format!("Authored block {id}"),
+                text_id: 0,
+                kind: 0,
+                center: [100. * id as f32, 30.],
+                size: [82.; 2],
+                pavement_color: 0,
+                flags: 0,
+                street_sides: 0,
+            })
+            .collect(),
+        [0; 116],
+    );
+    let (camera, controls) = fresh_city_camera();
+    let mut view = camera_producer::View {
+        active: camera_producer::Controls {
+            camera,
+            controls,
+            inertia: openmt2001::camera::BlockCameraInertia::new(camera.eye, camera.target),
+            saved: false,
+            building: true,
+            building_angle: 0.,
+            selected: building,
+        },
+        strategic: false,
+        normal_return: None,
+    };
+    let mut core = camera_producer::Core::new(camera_producer::new_process_owner().unwrap());
+    core.project(camera).unwrap();
+    // Production consumes the matched command with focus_category, using this
+    // exact parent-block camera event (not a selected-actor approximation).
+    core.event(
+        &mut view,
+        camera_producer::Event::select_block(category, &assets),
+        camera_producer::Resolved::Local,
+        &assets,
+    )
+    .unwrap();
+    assert_eq!(view.active.selected, block);
+    assert_eq!(core.kind(), 12);
+    assert!(!view.active.building);
+    assert_eq!(view.active.controls.height, 120.);
+    assert_eq!(view.active.controls.radius, 80.);
+    assert_eq!(
+        information_target(view.active.selected, &[]),
+        InformationTarget::Block(selected_block)
+    );
+    assert_eq!(demolished_category(building, &old, &[18]), None);
+    assert_eq!(demolished_category(block, &old, &[17]), None);
+    assert_eq!(demolished_category(None, &old, &[17]), None);
+
+    // The construction frame retains the pool row but has no business link.
+    let mut frame = old.clone();
+    frame[0].initialized_apartment = None;
+    assert_eq!(remap_selection(building, &old, &frame), block);
+    // A snapshot can arrive only after the building was removed altogether.
+    assert_eq!(remap_selection(building, &old, &[]), block);
+    // Dust is a separate renderer; neither its presence nor its expiry owns
+    // selection. Repeated snapshots of that empty lot retain Block Information.
+    assert_eq!(remap_selection(block, &frame, &[]), block);
+    assert_eq!(remap_selection(block, &[], &[]), block);
+    assert_eq!(remap_selection(None, &old, &[]), None);
+
+    // An unrelated row disappearing/reordering must still follow pool identity.
+    let other = apartment(18, 5.);
+    assert_eq!(
+        remap_selection(building, &old, &[other, old[0].clone()]),
+        Some(crate::selection::Hit {
+            category: 2,
+            building: Some(1)
+        })
+    );
+}

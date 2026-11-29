@@ -11,6 +11,7 @@ fn settings() -> Settings {
         parameter_bits: 3500f32.to_bits(),
         difficulty: 1,
         map: b"empty.lua".to_vec(),
+        map_checksum: 0,
     }
 }
 fn ticket() -> Ticket {

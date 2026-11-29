@@ -1,0 +1,433 @@
+//! Auction block sketch (415220) and navigator map (4159a0).
+use super::*;
+use openmt2001::auction_panel::{Footprint, Maps};
+
+impl Assets {
+    pub(super) fn bid_title(&self, surfaces: &mut Vec<Surface>, id: usize) -> Result<(), String> {
+        let mut pages = self.fonts[0].clone();
+        ui::text_widget_style3(
+            &mut pages,
+            &self.tabs[0],
+            &self.strings[id],
+            self.bid.title,
+            u32::MAX,
+        )?;
+        surfaces.extend(pages);
+        Ok(())
+    }
+
+    pub(super) fn map_surfaces(
+        &self,
+        surfaces: &mut Vec<Surface>,
+        info: Option<&Info>,
+        maps: Option<&Maps>,
+    ) -> Result<(), String> {
+        for (panel, title) in [(&self.layout, 1559), (&self.map, 1560)] {
+            surfaces.extend(panel.base.iter().cloned());
+            surfaces.push(panel.fill.clone());
+            let mut pages = self.fonts[0].clone();
+            ui::text_widget_style4(
+                &mut pages,
+                &self.tabs[0],
+                &self.strings[title],
+                panel.title,
+                u32::MAX,
+            )?;
+            surfaces.extend(pages);
+        }
+        let Some(info) = info else {
+            return Ok(());
+        };
+        let area = |panel: &Panel, name: &str| {
+            panel
+                .regions
+                .iter()
+                .find(|r| r.name == name)
+                .map(|r| r.bounds)
+                .ok_or_else(|| format!("Missing auction region {name}"))
+        };
+        let layout = area(&self.layout, "AUCTION_LAYOUT_AREA")?;
+        let empty = Maps::default();
+        let maps = maps.unwrap_or(&empty);
+        let mut sketch = Surface::solid();
+        for (rect, color) in sketch_rectangles(
+            layout,
+            info.category_color,
+            &maps.buildings,
+            &self.character_colors,
+        )? {
+            sketch.rect(rect, [color; 4]);
+        }
+        surfaces.push(sketch);
+        let bounds = area(&self.map, "AUCTION_MAP_AREA")?;
+        let origin = [(bounds[0] + bounds[2]) * 0.5, (bounds[1] + bounds[3]) * 0.5];
+        let mut map = self.map_texture.clone();
+        for block in maps.blocks.iter().filter(|b| b.flags & 1 == 0) {
+            let [l, t, r, b] =
+                openmt2001::navigator_map::rectangle(origin, block.center, block.size);
+            let color = if block.category == 19 {
+                0
+            } else {
+                block.color | 0xff000000
+            };
+            map.quad(
+                [[l, t], [l, b], [r, b], [r, t]],
+                [[0., 0.], [0., 1.], [1., 1.], [1., 0.]],
+                [color; 4],
+            );
+        }
+        surfaces.push(map);
+        let mut ownership = self.ownership_texture.clone();
+        for block in &maps.blocks {
+            if let Some(owner) = &block.owner {
+                let color = *self
+                    .character_colors
+                    .get(owner.character as usize)
+                    .ok_or("Auction map owner character outside palette")?;
+                let color = openmt2001::navigator_map::ownership_colour(
+                    block.category,
+                    color,
+                    owner.remaining,
+                    owner.current,
+                    maps.tick,
+                );
+                ownership.quad(
+                    openmt2001::navigator_map::ownership_quad(origin, block.center, block.size)
+                        .map(|p| [p[0], p[1]]),
+                    [[0., 0.], [0., 1.], [1., 1.], [1., 0.]],
+                    [color; 4],
+                );
+            }
+        }
+        if !ownership.vertices.is_empty() {
+            surfaces.push(ownership);
+        }
+        if let Some(block) = maps
+            .blocks
+            .iter()
+            .find(|b| b.category == info.category as usize)
+        {
+            let mut highlight = Surface::solid();
+            // 43d7d0 draws four two-pixel strips at 0.15 scale. Its alpha
+            // pulses with the simulation tick; retain it through the map state.
+            let color = !block.color | (maps.tick << 28);
+            for rect in highlight_rectangles(origin, block.center, block.size) {
+                highlight.rect(rect, [color; 4]);
+            }
+            surfaces.push(highlight);
+        }
+        Ok(())
+    }
+}
+
+fn highlight_rectangles(origin: [f32; 2], center: [f32; 2], size: [f32; 2]) -> [[f32; 4]; 4] {
+    let [w, h] = size.map(|v| f64::from(v) * f64::from(0.15f32));
+    let l = (f64::from(center[0]) * f64::from(0.1f32) + f64::from(origin[0]) - w * 0.5) as f32;
+    let t = (f64::from(center[1]) * f64::from(-0.1f32) + f64::from(origin[1]) - h * 0.5) as f32;
+    let r = (f64::from(l) + w) as f32;
+    let b = (f64::from(t) + h) as f32;
+    [
+        [l, t, l + 2., b],
+        [r - 2., t, r, b],
+        [l, t, r, t + 2.],
+        [l, b - 2., r, b],
+    ]
+}
+
+type ColoredRectangle = ([f32; 4], u32);
+fn sketch_rectangles(
+    bounds: [f32; 4],
+    color: u32,
+    buildings: &[Footprint],
+    palette: &[u32],
+) -> Result<Vec<ColoredRectangle>, String> {
+    // 4152f8 insets each edge sequentially by 1/16, then draws a
+    // property-coloured frame one eighth of the remaining width/height.
+    let [mut l, mut t, mut r, mut b] = bounds.map(f64::from);
+    l += (r - l) * 0.0625;
+    r -= (r - l) * 0.0625;
+    t += (b - t) * 0.0625;
+    b -= (b - t) * 0.0625;
+    let dx = (r - l) * 0.125;
+    let dy = (b - t) * 0.125;
+    let rgb = color & 0xffffff | 0xdf000000;
+    let mut rectangles = vec![
+        ([l as f32, t as f32, r as f32, (t + dy) as f32], rgb),
+        ([l as f32, (b - dy) as f32, r as f32, b as f32], rgb),
+        (
+            [l as f32, (t + dy) as f32, (l + dx) as f32, (b - dy) as f32],
+            rgb,
+        ),
+        (
+            [(r - dx) as f32, (t + dy) as f32, r as f32, (b - dy) as f32],
+            rgb,
+        ),
+    ];
+    let inner = [
+        (l + dx) as f32,
+        (t + dy) as f32,
+        (r - dx) as f32,
+        (b - dy) as f32,
+    ];
+    let [l, t, r, b] = inner.map(f64::from);
+    let w = f64::from((r - l) as f32);
+    let h = f64::from((b - t) as f32);
+    for footprint in buildings {
+        let [x0, z0, x1, z1] = footprint.grid.map(f64::from);
+        let x = |n: f64| (l + w * 0.5 + (n - 3.5) * w / 7. * 0.9) as f32;
+        let y = |n: f64| (t + h * 0.5 - (n - 3.5) * h / 7. * 0.9) as f32;
+        let color = match footprint.character {
+            Some(character) => {
+                *palette
+                    .get(character as usize)
+                    .ok_or("Auction footprint character outside palette")?
+                    & 0xffffff
+                    | 0xdf000000
+            }
+            None => 0xdf7f7f7f,
+        };
+        rectangles.push(([x(x0), y(z1 + 1.), x(x1 + 1.) - 1., y(z0) - 1.], color));
+    }
+    Ok(rectangles)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openmt2001::auction_panel::{MapBlock, Maps};
+
+    fn assets() -> Assets {
+        let panel = |bounds: [f32; 4], title: [f32; 4], regions: &[(&str, [f32; 4])]| Panel {
+            base: vec![],
+            fill: Surface::solid(),
+            title,
+            backing: bounds,
+            regions: regions
+                .iter()
+                .map(|(name, bounds)| openmt2001::ui_mesh::Region {
+                    name: (*name).into(),
+                    part: 0,
+                    bounds: *bounds,
+                })
+                .collect(),
+        };
+        let mut tab = vec![0; 4 + 95 * 44];
+        tab[..4].copy_from_slice(&95u32.to_le_bytes());
+        for glyph in 0..95 {
+            let at = 4 + glyph * 44;
+            for uv in 0..8 {
+                tab[at + uv * 4..at + uv * 4 + 4].copy_from_slice(&(glyph as f32).to_le_bytes());
+            }
+            tab[at + 32..at + 36].copy_from_slice(&5i32.to_le_bytes());
+            tab[at + 36..at + 40].copy_from_slice(&6i32.to_le_bytes());
+        }
+        let encoded = |text: &str| text.bytes().map(|b| b - 32).collect::<Vec<_>>();
+        let mut strings = vec![encoded("Caption"); 2245];
+        strings[1549] = encoded("Your Bid...");
+        strings[1559] = encoded("Block Layout");
+        strings[1560] = encoded("Mini Map");
+        strings[1563] = encoded("%s");
+        strings[1564] = encoded("%s %s");
+        strings[2243] = encoded("$");
+        strings[2244] = vec![0x4c];
+        Assets {
+            bid: panel([150., 350., 490., 480.], [152., 352., 488., 370.], &[]),
+            timer: panel([0.; 4], [0.; 4], &[]),
+            top: panel(
+                [200., 0., 440., 50.],
+                [200., 0., 440., 18.],
+                &[
+                    ("AUCTION_TOP_BID_SHADING", [200., 20., 440., 50.]),
+                    ("AUCTION_TOP_BID_INFO_LABEL", [230., 20., 440., 50.]),
+                    ("AUCTION_TOP_BID_ICON", [200., 20., 230., 50.]),
+                ],
+            ),
+            layout: panel(
+                [0., 350., 110., 480.],
+                [2., 352., 108., 370.],
+                &[("AUCTION_LAYOUT_AREA", [5., 375., 105., 475.])],
+            ),
+            map: panel(
+                [530., 350., 640., 480.],
+                [532., 352., 638., 370.],
+                &[("AUCTION_MAP_AREA", [535., 375., 635., 475.])],
+            ),
+            map_texture: Surface::solid(),
+            ownership_texture: Surface::solid(),
+            background: 0xbb000a28,
+            category_titles: vec![0; 52],
+            character_colors: vec![0xffdd2244; 10],
+            portraits: (0..10).map(|_| Surface::solid()).collect(),
+            buttons: [
+                [160., 390., 220., 420.],
+                [230., 390., 290., 420.],
+                [300., 390., 360., 420.],
+                [370., 390., 420., 420.],
+                [430., 390., 480., 420.],
+            ],
+            hidden_bid_toggle: [0.; 4],
+            textures: std::array::from_fn(|_| std::array::from_fn(|_| Surface::solid())),
+            toggle_indicators: [Surface::solid(), Surface::solid()],
+            fonts: std::array::from_fn(|_| vec![Surface::solid(), Surface::solid()]),
+            tabs: [tab.clone(), tab.clone()],
+            label_font: vec![],
+            label_tab: tab,
+            text_colors: vec![u32::MAX; 18],
+            strings,
+            timer_labels: [vec![], vec![]],
+        }
+    }
+    fn extent(surface: &Surface) -> [f32; 4] {
+        surface.vertices.iter().fold(
+            [
+                f32::INFINITY,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+                f32::NEG_INFINITY,
+            ],
+            |b, v| {
+                [
+                    b[0].min(v[0]),
+                    b[1].min(v[1]),
+                    b[2].max(v[0]),
+                    b[3].max(v[1]),
+                ]
+            },
+        )
+    }
+    #[test]
+    fn production_auction_hud_draws_both_maps_footprints_and_bid_labels() {
+        let assets = assets();
+        let info = Info {
+            category: 7,
+            category_color: 0xff22bb44,
+            character: 0,
+            actor: b"Player\0".to_vec(),
+            price: 100,
+        };
+        let maps = Maps {
+            blocks: vec![
+                MapBlock {
+                    category: 7,
+                    flags: 0,
+                    center: [0., 0.],
+                    size: [80., 80.],
+                    color: info.category_color,
+                    owner: None,
+                },
+                MapBlock {
+                    category: 19,
+                    flags: 0,
+                    center: [100., 0.],
+                    size: [40., 40.],
+                    color: u32::MAX,
+                    owner: None,
+                },
+            ],
+            buildings: vec![
+                Footprint {
+                    grid: [0, 0, 2, 3],
+                    character: Some(0),
+                },
+                Footprint {
+                    grid: [4, 4, 6, 6],
+                    character: None,
+                },
+            ],
+            tick: 15,
+        };
+        let mut surfaces = vec![];
+        assets
+            .map_surfaces(&mut surfaces, Some(&info), Some(&maps))
+            .unwrap();
+        // Two title bars precede a frame and the two live building footprints.
+        let sketch = &surfaces[6];
+        assert_eq!(sketch.vertices.len(), 6 * 6);
+        assert_eq!(sketch.alpha, vec![0xdf; 36]);
+        let colours = sketch
+            .vertices
+            .as_chunks::<6>()
+            .0
+            .iter()
+            .map(|q| q[0][3..6].to_vec())
+            .collect::<Vec<_>>();
+        assert_eq!(colours[0], colours[3]);
+        assert_ne!(colours[4], colours[5]);
+        assert_eq!(colours[5], vec![127. / 255.; 3]);
+        // The first footprint occupies the lower-left cells: Z increases up.
+        assert!((25. ..26.).contains(&sketch.vertices[24][0]));
+        assert!((420. ..422.).contains(&sketch.vertices[24][1]));
+        assert!((49. ..51.).contains(&sketch.vertices[26][0]));
+        assert!((453. ..455.).contains(&sketch.vertices[26][1]));
+        let map = &surfaces[7];
+        assert_eq!(map.vertices.len(), 12);
+        assert_eq!(map.alpha, [vec![255; 6], vec![0; 6]].concat());
+        assert_eq!(extent(&surfaces[8]), [579., 419., 591., 431.]);
+        let state = crate::auction_controls::State {
+            ticks: 1,
+            price_label: Some(100),
+            buttons_enabled: 31,
+            ..Default::default()
+        };
+        let hud = assets
+            .surfaces_with_info(&state, None, false, Some(&info), Some(&maps), &[], None)
+            .unwrap();
+        let title = hud
+            .iter()
+            .find(|s| s.vertices.len() == 11 * 6 && extent(s)[1] > 350.)
+            .unwrap();
+        assert_eq!(extent(title)[0], 153.5); // style3: left + 2, minus the half pixel
+        for (i, amount) in ["$50", "$100", "$500"].iter().enumerate() {
+            let [l, t, r, b] = assets.buttons[i];
+            let text = hud
+                .iter()
+                .find(|s| {
+                    if s.vertices.len() != amount.len() * 6 {
+                        return false;
+                    }
+                    let e = extent(s);
+                    e[0] >= l && e[1] >= t && e[2] <= r && e[3] <= b
+                })
+                .unwrap();
+            assert_eq!(
+                text.vertices
+                    .as_chunks::<6>()
+                    .0
+                    .iter()
+                    .map(|q| q[0][6] as u8)
+                    .collect::<Vec<_>>(),
+                amount.bytes().map(|b| b - 32).collect::<Vec<_>>()
+            );
+        }
+        let mut owned = maps.clone();
+        owned.blocks[0].owner = Some(openmt2001::auction_panel::MapOwner {
+            character: 0,
+            remaining: 48,
+            current: false,
+        });
+        let mut markers = vec![];
+        assets
+            .map_surfaces(&mut markers, Some(&info), Some(&owned))
+            .unwrap();
+        assert_eq!(extent(&markers[8]), [582., 422., 588., 428.]);
+        assert_eq!(markers[8].alpha, vec![255; 6]);
+        assert_eq!(
+            markers[8].vertices[0][3..6],
+            [221. / 255., 34. / 255., 68. / 255.]
+        );
+        owned.blocks[0].owner.as_mut().unwrap().remaining = 24;
+        let mut expired = vec![];
+        assets
+            .map_surfaces(&mut expired, Some(&info), Some(&owned))
+            .unwrap();
+        assert_eq!(expired[8].alpha, vec![0; 6]);
+        // An empty utility still draws the coloured frame, with no footprints.
+        let mut utility = maps;
+        utility.buildings.clear();
+        let mut empty = vec![];
+        assets
+            .map_surfaces(&mut empty, Some(&info), Some(&utility))
+            .unwrap();
+        assert_eq!(empty[6].vertices.len(), 24);
+    }
+}

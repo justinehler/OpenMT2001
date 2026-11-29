@@ -6,6 +6,7 @@ pub(crate) fn settings() -> Settings {
         parameter_bits: 2000f32.to_bits(),
         difficulty: 1,
         map: b"default".to_vec(),
+        map_checksum: 0x12345678,
     }
 }
 pub(crate) fn names() -> [Vec<u8>; 10] {

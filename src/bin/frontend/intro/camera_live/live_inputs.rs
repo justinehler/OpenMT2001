@@ -29,7 +29,7 @@ pub fn capture(
         .find(|player| player.reference == current_reference)
         .ok_or("UI install requires actual86cfc0 human reference")?;
     let human_enabled = *current.bytes.get(0x10).ok_or("UI human record truncated")?;
-    if world.buildings.len() != 600 {
+    if !openmt2001::building_pool::valid_storage(&world.buildings) {
         return Err("D producer requires actual600-slot building arena".into());
     }
     let mut buildings = [Building {
@@ -37,7 +37,7 @@ pub fn capture(
         owner_color: None,
     }; 600];
     let mut colors = [0u32; 600];
-    for (slot, record) in world.buildings.iter().enumerate() {
+    for (slot, record) in world.buildings.iter().take(600).enumerate() {
         colors[slot] = word(record, 0x90)?;
         buildings[slot].active = record[0x3f];
         if record[0x3f] == 0 {

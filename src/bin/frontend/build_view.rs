@@ -255,16 +255,25 @@ impl Assets {
             .map_err(|e| e.to_string())?
             .textures
             .iter()
-            .map(Surface::new)
+            .map(Surface::from_cached_texture)
             .collect();
         let font = TextureSet::parse(payload("gamedata2/font640/textures.gtd")?)
             .map_err(|e| e.to_string())?;
         // Constructor440b70 selects font1(title), font3(body), and font0
         // for the three Build Quality labels (widget IDs33/35/37).
         let fonts = [
-            font.textures[2..4].iter().map(Surface::new).collect(),
-            font.textures[6..8].iter().map(Surface::new).collect(),
-            font.textures[0..2].iter().map(Surface::new).collect(),
+            font.textures[2..4]
+                .iter()
+                .map(Surface::from_cached_texture)
+                .collect(),
+            font.textures[6..8]
+                .iter()
+                .map(Surface::from_cached_texture)
+                .collect(),
+            font.textures[0..2]
+                .iter()
+                .map(Surface::from_cached_texture)
+                .collect(),
         ];
         let tabs = [
             "tahoma12bldnoantip.tab",
@@ -406,6 +415,7 @@ impl Assets {
             preview_draws: 0,
             preview_failure: None,
             preview_phase: None,
+            release_preview: None,
             pending: None,
             placement_choices_pending: false,
             placement_pending: None,
@@ -1057,6 +1067,7 @@ pub struct State {
     preview_draws: usize,
     preview_failure: Option<String>,
     preview_phase: Option<u32>,
+    pub(super) release_preview: Option<Box<dyn Fn()>>,
     pub pending: Option<mpsc::Receiver<openmt2001::session::BuildReply>>,
     placement_choices_pending: bool,
     pub placement_pending: Option<mpsc::Receiver<crate::build_panel::PlacementReply>>,
@@ -1068,6 +1079,12 @@ pub struct State {
     pub dirty: bool,
     pub prepared: Option<PreparedScene>,
 }
+impl Drop for State {
+    fn drop(&mut self) {
+        self.release_reservation();
+    }
+}
+
 impl State {
     fn type_at(&self, point: [f32; 2]) -> Option<usize> {
         visible_types(&self.context)
@@ -1219,6 +1236,12 @@ impl State {
             _ => None,
         }
     }
+    fn release_reservation(&self) {
+        if let Some(release) = &self.release_preview {
+            release();
+        }
+    }
+
     pub fn reset_preview(&mut self) {
         self.preview_cache = None;
         self.preview_marker_cache = None;
@@ -1699,6 +1722,7 @@ impl State {
         if let Some(step) = previous_step
             && step < self.step
         {
+            self.release_reservation();
             self.step = step;
             if step == 2 {
                 // 0x423a2a: re-entering step 3 resets the drag cells.
@@ -3457,7 +3481,8 @@ mod mesh_facing_tests {
             let textures =
                 TextureSet::parse(payload(mesh.texture_names[part.texture as usize])).unwrap();
             if part_id < 9 {
-                let mut expected = Surface::new(&textures.textures[0]);
+                // #712: this material comes from the archive cache-hit path.
+                let mut expected = Surface::from_cached_texture(&textures.textures[0]);
                 for id in ids {
                     expected.vertices.push([
                         pos[id][0],
@@ -3620,6 +3645,7 @@ mod plate_readout_tests {
             preview_draws: 0,
             preview_failure: None,
             preview_phase: None,
+            release_preview: None,
             pending: None,
             placement_choices_pending: false,
             placement_pending: None,
@@ -3631,6 +3657,60 @@ mod plate_readout_tests {
             dirty: true,
             prepared: None,
         }
+    }
+
+    #[test]
+    fn preview_lifecycle_back_and_drop_release_through_the_worker_mailbox() {
+        let (sender, requests) = mpsc::channel();
+        let mut state = planner();
+        state.release_preview = Some(Box::new(move || {
+            let _ = sender.send(());
+        }));
+        let worker = std::thread::spawn(move || {
+            let mut categories = [[0; 380]; 52];
+            let mut records = vec![[0; 916]; 600];
+            openmt2001::building_pool::reset(&mut records, &mut [0; 916]).unwrap();
+            let command = openmt2001::construction::Command {
+                category: 0,
+                rectangle: [0, 0, 1, 1],
+                height: 3,
+                kind: 0,
+                business: 7,
+                variation: 0,
+                quality: 0,
+                owner: 1,
+                components: [0.; 4],
+            };
+            for _ in 0..2 {
+                openmt2001::construction_preview::reserve(
+                    &mut categories,
+                    &mut records,
+                    &command,
+                    30.,
+                )
+                .unwrap();
+                assert!(!openmt2001::ai_messages::offers::execution::placement(
+                    &categories[0],
+                    [0, 0, 2, 2],
+                ));
+                requests
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap();
+                openmt2001::construction_preview::take(&mut categories, &mut records).unwrap();
+                assert!(openmt2001::ai_messages::offers::execution::placement(
+                    &categories[0],
+                    [0, 0, 2, 2],
+                ));
+            }
+        });
+        state.step = 3;
+        let [left, top, ..] = STEP_BACK[2];
+        state.pointer(Some([left as i32 * 2 + 2, top as i32 * 2 + 2]));
+        state.mouse(true);
+        state.mouse(false);
+        assert_eq!(state.step, 2);
+        drop(state);
+        worker.join().unwrap();
     }
 
     /// Pointer over the centre of lot cell (x, y) of the synthetic grid.

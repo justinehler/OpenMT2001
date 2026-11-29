@@ -147,6 +147,7 @@ pub struct Assets {
     pub(crate) process_runtime: crate::live_host::process_runtime::Handle,
     pub(crate) activity: crate::live_host::process_runtime::Activity,
     pub cursors: Option<crate::cursor::Images>,
+    pub hardware_cursors: Option<crate::cursor::Images>,
     scene: Scene,
     flyby: Playback,
     flyby_hub: Vec<u8>,
@@ -220,6 +221,7 @@ impl Assets {
             &archive,
         )?;
         let cursors = Some(crate::cursor::Images::load(&index, &archive)?);
+        let hardware_cursors = Some(crate::cursor::Images::load_hardware(&paths.installer)?);
         let mut ui_images =
             camera_live::process_images::Images::load(&executable, &index, &archive, [640, 480])?;
         let navigation =
@@ -457,6 +459,7 @@ impl Assets {
             ui_images,
             ui_text,
             cursors,
+            hardware_cursors,
             inputs,
             scene,
             flyby,
@@ -1189,6 +1192,7 @@ enum FreshRequest {
         category: usize,
         reply: mpsc::Sender<crate::build_panel::PlacementReply>,
     },
+    ClearBuildPreview,
     Build {
         form: crate::build_panel::Request,
         submit: bool,
@@ -1476,6 +1480,7 @@ impl MenuCamera {
 }
 
 pub struct Intro {
+    software_cursor: Option<crate::cursor::Software>,
     camera_worker: Option<camera_producer::WorkerExit>,
     camera_worker_failure: Option<String>,
     focus: focus::Route,
@@ -1497,6 +1502,13 @@ pub struct Intro {
     /// The presented frame; Alt+F5 reads it back (0x458af0).
     frame_target: FrameTarget,
     render_scale: crate::render_settings::RenderScale,
+    engine_page: crate::render_settings::EnginePage,
+    engine_page_prepared: Option<(
+        crate::render_settings::RenderSettings,
+        usize,
+        bool,
+        PreparedScene,
+    )>,
     started: Instant,
     last_sample: Option<usize>,
     ended: bool,
@@ -1888,6 +1900,11 @@ impl Intro {
             renderer.submission_profile = Some(profile.renderer_hook());
         }
         renderer.set_ui_mmpx(settings.ui_filter == crate::render_settings::UiFilter::Mmpx2x);
+        let software_cursor = assets
+            .cursors
+            .as_ref()
+            .map(|images| crate::cursor::Software::new(images, &renderer))
+            .transpose()?;
         let draws: Vec<_> = assets.scene.draws.iter().map(|d| d.borrowed()).collect();
         let prepared = renderer.prepare(&draws, assets.scene.camera, assets.scene.fog)?;
         // Original normal city render 4b3870 calls 4b3130; the executable's
@@ -1913,7 +1930,13 @@ impl Intro {
             [window.width, window.height],
         );
         frame_target.set_post_aa(&renderer, settings.post_aa);
+        // Seed the page from engine.ini, not the effective settings, so that
+        // --preset/--render overrides are never written back to the file.
+        let engine_page = crate::render_settings::EnginePage::new(
+            crate::render_settings::RenderSettings::load(&assets.inputs.profile_root),
+        );
         Ok(Self {
+            software_cursor,
             camera_worker: None,
             camera_worker_failure: None,
             focus: focus::Route::default(),
@@ -1929,6 +1952,8 @@ impl Intro {
             strategic_scene: crate::strategic_scene::View::default(),
             frame_target,
             render_scale: settings.render_scale,
+            engine_page,
+            engine_page_prepared: None,
             started: Instant::now(),
             last_sample: None,
             ended: false,
@@ -2009,6 +2034,61 @@ impl Intro {
         if opening::skip_key(key) {
             self.open_menu();
         }
+    }
+    fn draw_engine_page(&mut self) -> Result<(), String> {
+        if !self.engine_page.visible() {
+            self.engine_page_prepared = None;
+            return Ok(());
+        }
+        let page = &self.engine_page;
+        let failed = page.error.is_some();
+        if self
+            .engine_page_prepared
+            .as_ref()
+            .is_none_or(|(settings, row, error, _)| {
+                *settings != page.settings || *row != page.selected || *error != failed
+            })
+        {
+            let panel = self
+                .assets
+                .settings_menu
+                .prepare_engine_page(&self.renderer, page)?;
+            self.engine_page_prepared = Some((page.settings.clone(), page.selected, failed, panel));
+        }
+        if let Some((_, _, _, panel)) = &self.engine_page_prepared {
+            self.renderer.draw_overlay(
+                &self.frame_target.color_view,
+                &self.frame_target.depth_view,
+                panel,
+            );
+        }
+        Ok(())
+    }
+    fn present_frame(&self, presenter: &Presenter) -> Result<(), String> {
+        let size = presenter.window.inner_size();
+        let pointer = presenter
+            .cursor_pointer
+            .get()
+            .and_then(|point| crate::cursor::pointer(point, [size.width, size.height]));
+        if let crate::cursor::Presentation::Software(kind) = crate::cursor::presentation(
+            self.hardware_cursor(),
+            presenter.window.has_focus(),
+            pointer,
+            self.inspection_cursor_kind(),
+        ) && let (Some(cursor), Some(pointer)) = (&self.software_cursor, pointer)
+        {
+            cursor.draw(
+                &self.renderer,
+                &self.frame_target.color_view,
+                &self.frame_target.depth_view,
+                kind,
+                pointer,
+            )?;
+        }
+        self.frame_target.resolve(&self.renderer);
+        presenter
+            .present_binding(&self.frame_target.binding)
+            .map_err(|e| e.to_string())
     }
     pub fn inspection_cursor_presented(&mut self) {
         if let Some(state) = self
@@ -2632,11 +2712,9 @@ impl Intro {
                 }
             }
         }
+        self.draw_engine_page()?;
         presenter.profile_menu_submit(submit_started);
-        self.frame_target.resolve(&self.renderer);
-        presenter
-            .present_binding(&self.frame_target.binding)
-            .map_err(|e| e.to_string())
+        self.present_frame(presenter)
     }
 }
 #[path = "intro/draw.rs"]

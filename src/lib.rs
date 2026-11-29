@@ -36,6 +36,7 @@ pub mod market;
 pub mod material;
 pub mod mesh;
 pub mod mmpx;
+pub mod navigator_map;
 pub mod network;
 pub mod opening_sequence;
 pub mod panels;
@@ -208,6 +209,7 @@ pub mod business_detach;
 pub mod business_open;
 pub mod business_sale;
 pub mod construction;
+pub mod construction_preview;
 pub mod demolition;
 pub mod demolition_effect;
 #[cfg(test)]

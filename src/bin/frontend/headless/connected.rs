@@ -127,6 +127,7 @@ fn host_settings(
         parameter_bits: (target as f32).to_bits(),
         difficulty,
         map: map.as_bytes().to_vec(),
+        map_checksum: 0,
     })
 }
 
@@ -430,6 +431,60 @@ fn report_hour(
     )
 }
 
+/// Auction lifecycle observations, including turns belonging to other peers.
+#[derive(Default)]
+struct Auctions {
+    sequence: u32,
+    phase: Option<&'static str>,
+}
+
+impl Auctions {
+    /// Observe the gameplay controller, rather than the local turn buttons:
+    /// every peer sees bidding even when another player has the turn.
+    fn report(
+        &mut self,
+        controller: &openmt2001::ai_messages::offers::auction::admission::Controller,
+        tick: u32,
+        out: &mut dyn Write,
+    ) -> Result<(), String> {
+        let record = &controller.record;
+        let word = |at| u32::from_le_bytes(record[at..at + 4].try_into().unwrap());
+        let phase = if controller.reference != 0 && record[0x7c] != 0 {
+            if word(0x60) == u32::MAX && record[0x70] == 0 {
+                "bidding"
+            } else {
+                "settling"
+            }
+        } else if self.phase.is_some() && controller.active_count == 0 {
+            "resolved"
+        } else {
+            return Ok(());
+        };
+        if self.phase == Some(phase) {
+            return Ok(());
+        }
+        if self.phase.is_none() {
+            self.sequence += 1;
+        }
+        line(
+            out,
+            &format!(
+                "{{\"tick\":{tick},\"auction\":\"{phase}\",\"auction_id\":{},\"category\":{},\"winner\":{},\"amount\":{}}}",
+                self.sequence,
+                word(4),
+                word(0x60) as i32,
+                word(0x6c),
+            ),
+        )?;
+        self.phase = if phase == "resolved" {
+            None
+        } else {
+            Some(phase)
+        };
+        Ok(())
+    }
+}
+
 /// Host-side view of the comparisons made so far.
 #[derive(Default)]
 struct Samples {
@@ -544,6 +599,7 @@ pub fn advance(
     let mut moved = Instant::now();
     let mut still = 0;
     let mut responder = super::Responder::default();
+    let mut auctions = Auctions::default();
     let end = loop {
         if session.world.clock.timing[0] >= target {
             break finish(host, session, assets, peer, target, &mut samples, out)?;
@@ -560,6 +616,11 @@ pub fn advance(
         // process clock (0x4ebaa0); virtual frame time has nothing to rebase.
         host.synchronize_time = false;
         samples.report(session, target, out)?;
+        auctions.report(
+            &session.world.auction.controller,
+            session.world.clock.timing[0],
+            out,
+        )?;
         if let Some(error) = &host.failure {
             break End::Failure(error.clone());
         }
@@ -1076,6 +1137,40 @@ mod tests {
     use openmt2001::network::synchronization::{Field, Mismatch};
 
     #[test]
+    fn auction_lifecycle_reports_bidding_settlement_and_one_closure() {
+        use openmt2001::ai_messages::offers::auction::admission::Controller;
+        let mut controller = Controller {
+            record: [0; 0x158],
+            reference: 0x7f4758,
+            active_count: 1,
+        };
+        controller.record[4..8].copy_from_slice(&1u32.to_le_bytes());
+        controller.record[0x60..0x64].copy_from_slice(&u32::MAX.to_le_bytes());
+        controller.record[0x7c] = 1;
+        let mut auctions = Auctions::default();
+        let mut out = Vec::new();
+        auctions.report(&controller, 1000, &mut out).unwrap();
+        auctions.report(&controller, 1000, &mut out).unwrap();
+        controller.record[0x60..0x64].copy_from_slice(&1u32.to_le_bytes());
+        auctions.report(&controller, 1000, &mut out).unwrap();
+        controller.record[0x7c] = 0;
+        controller.active_count = 0;
+        auctions.report(&controller, 1001, &mut out).unwrap();
+        auctions.report(&controller, 1002, &mut out).unwrap();
+        let log = String::from_utf8(out).unwrap();
+        assert_eq!(log.lines().count(), 3);
+        assert!(
+            log.lines()
+                .next()
+                .unwrap()
+                .contains("\"auction\":\"bidding\"")
+        );
+        assert!(log.contains("\"auction\":\"settling\""));
+        assert_eq!(log.matches("\"auction\":\"resolved\"").count(), 1);
+        assert!(log.contains("\"auction_id\":1,\"category\":1,\"winner\":1"));
+    }
+
+    #[test]
     fn hour_and_sample_lines_have_the_documented_shape() {
         let line = hour_line(2, 9, 15000, &[(2, b"abc".to_vec()), (18, vec![])]);
         assert_eq!(
@@ -1120,6 +1215,7 @@ mod tests {
                 parameter_bits: 3000f32.to_bits(),
                 difficulty: 1,
                 map: b"empty.lua".to_vec(),
+                map_checksum: 0,
             },
             b"Host".to_vec(),
             4,

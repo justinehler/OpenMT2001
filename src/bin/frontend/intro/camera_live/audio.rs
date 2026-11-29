@@ -38,10 +38,11 @@ pub(crate) fn service_with_music_poll(
     view: &mut Inspection,
     allow_music_poll: bool,
 ) -> Result<(), String> {
-    while let Some(request) = view
-        .auction_audio_requests
-        .as_ref()
-        .and_then(|receiver| receiver.try_recv().ok())
+    while !view.auction_audio_player.output_pending()
+        && let Some(request) = view
+            .auction_audio_requests
+            .as_ref()
+            .and_then(|receiver| receiver.try_recv().ok())
     {
         let _ = request
             .reply
@@ -51,10 +52,11 @@ pub(crate) fn service_with_music_poll(
         .set_interface_mode(if view.strategic { 3 } else { 0 });
     view.transport_audio_player
         .drain_requests(view.transport_audio_requests.as_ref());
-    while let Some(request) = view
-        .era_audio_requests
-        .as_ref()
-        .and_then(|receiver| receiver.try_recv().ok())
+    while !view.era_audio_player.output_pending()
+        && let Some(request) = view
+            .era_audio_requests
+            .as_ref()
+            .and_then(|receiver| receiver.try_recv().ok())
     {
         let _ = request
             .reply
@@ -64,10 +66,11 @@ pub(crate) fn service_with_music_poll(
     if admitted && let Err(error) = view.era_audio_player.poll() {
         eprintln!("Era music unavailable: {error}");
     }
-    while let Some(request) = view
-        .gameplay_sound_requests
-        .as_ref()
-        .and_then(|receiver| receiver.try_recv().ok())
+    while !view.gameplay_sound_player.output_pending()
+        && let Some(request) = view
+            .gameplay_sound_requests
+            .as_ref()
+            .and_then(|receiver| receiver.try_recv().ok())
     {
         if matches!(
             request.operation,

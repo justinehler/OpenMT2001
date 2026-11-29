@@ -1,10 +1,13 @@
 //! Recovered level-script bindings over one live city and resident pool.
 //! The host owns script buffers, geometry registration, notifications and game
 //! objectives. This is the map/population stage, not the complete boot sequence.
+mod business;
 pub mod camera;
 pub mod objective_selection;
+mod player;
 pub mod prompt_dismiss;
 pub mod random;
+mod result;
 
 use crate::{
     business_binding,
@@ -132,17 +135,28 @@ pub struct State<'a> {
     pub available: &'a mut Vec<usize>,
     pub availability_cursor: &'a mut Option<usize>,
     pub players: &'a [Option<business_binding::Player>],
+    /// Original86cfc0 identity; absent before the roster is constructed.
+    pub current_player: Option<u32>,
     pub player_accounts: &'a mut [crate::economy::PlayerAccount],
     pub player_money: &'a mut f32,
     pub construction_components: &'a mut [f32; 4],
 }
 
-/// Live globals/configuration at the script call boundary. Explicit RNG and
-/// allocator state is in State; a fresh seed is never invented by this runner.
+impl State<'_> {
+    pub fn with_current_player(mut self, reference: u32) -> Self {
+        self.current_player = Some(reference);
+        self
+    }
+}
+
+/// Live globals/configuration at the script call boundary. RNG storage is
+/// borrowed from the host; a fresh seed is never invented by this runner.
 #[derive(Clone, Copy)]
 pub struct Context<'a, 'image> {
     /// Incoming control for this invocation; early CRT callers pass PC53.
     pub precision: crate::x87::Precision,
+    /// Borrow the retained script stream across nested and scheduled calls.
+    pub script_random: Option<&'a std::cell::RefCell<&'a mut u32>>,
     pub building_parameters: crate::building_parameters::BuildingKinds,
     pub total_clock: u32,
     pub image: &'a crate::pe::PeImage<'image>,
@@ -271,25 +285,12 @@ impl Bindings {
         self.selected_objective.bind(level);
     }
 
-    /// Reserves callback IDs1..14,100..164,200..290,300..406,500..502,600..609,700..749. Host buffers
+    /// Reserves callback IDs1..14,100..164,200..290,300..406,500..502,600..609,700..750,800..810. Host buffers
     /// registered with Runtime::script_buffer satisfy nested C_RunScript calls.
     pub fn register(vm: &mut Runtime, image: &crate::pe::PeImage<'_>) -> Result<Self, String> {
         register_calendar(vm)?;
         let map = crate::map_script::Bindings::register(vm, 1, 2)?;
-        vm.execute("Business table", b"Business={}", &mut |_, _| {
-            Err("unexpected initialization callback".into())
-        })?;
-        for index in 0..600 {
-            vm.execute("Business entry", b"openmt_business={}", &mut |_, _| {
-                Err("unexpected initialization callback".into())
-            })?;
-            vm.register_indexed_method("openmt_business", "SetOwner", 734, index)?;
-            vm.execute(
-                "Business index",
-                format!("Business[{index}]=openmt_business; openmt_business=nil").as_bytes(),
-                &mut |_, _| Err("unexpected initialization callback".into()),
-            )?;
-        }
+        business::register(vm)?;
         let commodities = crate::commodity_script::Bindings::register(vm, image, 100)?;
         let properties = crate::initial_conditions::Bindings::register(vm, 300)?;
         crate::initial_conditions::Bindings::register_block_constants(vm, image)?;
@@ -495,22 +496,9 @@ impl Bindings {
         ] {
             vm.set_number(name, value)?;
         }
-        // The active-level result hubs are loaded into this same VM by4b1800.
-        // Their host effects remain ordered commands for the presentation owner.
-        for (name, id, shape) in [
-            ("C_ResultFlyby", 700, "S"),
-            ("C_ResultFireworks", 702, "n"),
-            ("C_ResultCutSceneIdentifier", 703, "n"),
-            ("C_ResultCredits", 706, "n"),
-            ("C_ResultEnd", 707, "nn"),
-        ] {
-            vm.register_coerced(name, id, shape)?;
-        }
-        vm.register("C_ResultEnableBypass", 704)?;
-        vm.register("C_ResultDisableBypass", 705)?;
-        // Original4db346 registers Random.ZeroTo at4db450. The result host
-        // consumes its separate static RNG node (93aee8) in the same VM call.
-        vm.register_coerced("C_RandomZeroTo", 708, "n")?;
+        // Original4db346 registers this for every game script VM.
+        random::register(vm)?;
+        player::register(vm)?;
         vm.register_coerced("TutorialAddArrow", 723, "nn")?;
         vm.register_coerced("CreatePrompt", 5, "ppnn")?;
         vm.register_coerced("TutorialCreateMessage", 724, "ppnn")?;
@@ -536,6 +524,7 @@ impl Bindings {
         // Missing/invalid third arguments preserve the original flag.
         vm.register_coerced("SetObjective", 4, "nnN")?;
         register_game_performance(vm)?;
+        result::register(vm)?;
         // Install actual closures through protected raw table access. Runtime
         // intentionally has no Lua base-library rawset global.
         for (member, function) in [
@@ -544,18 +533,12 @@ impl Bindings {
             ("SetObjective", "SetObjective"),
             ("Pause", "Pause"),
             ("Unpause", "Unpause"),
-            ("StartFireworks", "C_ResultFireworks"),
-            ("SetCutSceneIdentifier", "C_ResultCutSceneIdentifier"),
-            ("EnableCutSceneBypass", "C_ResultEnableBypass"),
-            ("DisableCutSceneBypass", "C_ResultDisableBypass"),
-            ("SetCredits", "C_ResultCredits"),
-            ("End", "C_ResultEnd"),
         ] {
             vm.alias_function("Game", member, function)?;
         }
         vm.execute(
             "Game bindings",
-            b"Camera={SetFlybyMode=C_ResultFlyby}; Random={ZeroTo=C_RandomZeroTo}; Interface={ForcePlayerToBid=TutorialForceBid,ForcePlayerToPass=TutorialForcePass,ForcePlayerToPullOut=TutorialForcePullOut,CreatePrompt=CreatePrompt,CreateEventList=TutorialCreateEventList,CreateMessage=TutorialCreateMessage,DismissPrompt=TutorialDismissPrompt,AddArrow=TutorialAddArrow,DisableAllControls=TutorialDisableAllControls,DisableAll3DPicking=TutorialDisableAllPicking,EnableAll3DPicking=TutorialEnableAllPicking,DisableCameraControl=TutorialDisableCameraControl,EnableControl=TutorialEnableControl,EnableControlAndChildren=TutorialEnableControlAndChildren,DisableControl=TutorialDisableControl,PositionPrompt=TutorialPositionPrompt,EnableBlockPicking=TutorialEnableBlockPicking,EnableBuildingPicking=TutorialEnableBuildingPicking,SetTutorialType=TutorialSetBuildType,SetTutorialUse=TutorialSetBuildUse}",
+            b"Camera={SetFlybyMode=C_ResultFlyby}; Interface={ForcePlayerToBid=TutorialForceBid,ForcePlayerToPass=TutorialForcePass,ForcePlayerToPullOut=TutorialForcePullOut,CreatePrompt=CreatePrompt,CreateEventList=TutorialCreateEventList,CreateMessage=TutorialCreateMessage,DismissPrompt=TutorialDismissPrompt,AddArrow=TutorialAddArrow,DisableAllControls=TutorialDisableAllControls,DisableAll3DPicking=TutorialDisableAllPicking,EnableAll3DPicking=TutorialEnableAllPicking,DisableCameraControl=TutorialDisableCameraControl,EnableControl=TutorialEnableControl,EnableControlAndChildren=TutorialEnableControlAndChildren,DisableControl=TutorialDisableControl,PositionPrompt=TutorialPositionPrompt,EnableBlockPicking=TutorialEnableBlockPicking,EnableBuildingPicking=TutorialEnableBuildingPicking,SetTutorialType=TutorialSetBuildType,SetTutorialUse=TutorialSetBuildUse}",
             &mut |_, _| Err("unexpected binding callback".into()),
         )?;
         camera::register(vm)?;
@@ -587,6 +570,21 @@ impl Bindings {
         let mut live_context = *context;
         live_context.update_clock(state.clock);
         let context = &live_context;
+        if business::contains(id) {
+            return business::handle(
+                id,
+                arguments,
+                &mut business::World {
+                    businesses: state.businesses,
+                    buildings: state.buildings,
+                    categories: state.categories,
+                    catalog: state.catalog,
+                    commodities: state.commodities,
+                    category_base: context.category_base,
+                    precision: context.precision,
+                },
+            );
+        }
         if matches!(id, 747 | 748) {
             return game_performance_property(id, arguments, hooks);
         }
@@ -807,7 +805,10 @@ impl Bindings {
                 hooks.command(command, arguments)?;
                 Ok(None)
             }
-            708 => Err("Random.ZeroTo requires its live result RNG owner".into()),
+            708 => random::handle(context.script_random, arguments).map(Some),
+            750 => {
+                player::money(state.current_player, state.players, state.player_accounts).map(Some)
+            }
             746 => {
                 hooks.command(Command::TutorialEnableAllPicking, arguments)?;
                 Ok(None)

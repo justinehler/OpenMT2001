@@ -20,6 +20,7 @@ typedef struct {
     mt4_handler handler;
     void *context;
     int scripts;
+    int business_tag;
     char error[512];
 } mt4_runtime;
 typedef struct {
@@ -154,6 +155,45 @@ static int indexed_method_call(lua_State *L, int optional_tail) {
 static int host_indexed_method(lua_State *L) { return indexed_method_call(L, 0); }
 static int host_indexed_number_first(lua_State *L) { return indexed_method_call(L, 1); }
 
+/* Business callbacks read raw receiver.this, even when a method is borrowed
+ * from another instance. Keep the opaque identity in Lua, never a Rust pointer. */
+static int host_business_method(lua_State *L) {
+    mt4_runtime *runtime = (mt4_runtime *)lua_touserdata(L, -3);
+    int count = lua_gettop(L) - 3, i;
+    int required = (int)lua_tonumber(L, -1) + 1;
+    uint32_t id = (uint32_t)lua_tonumber(L, -2);
+    uintptr_t identity;
+    if (count < 1 || lua_type(L, 1) != LUA_TTABLE) {
+        /* 4d8860 alone returns without dereferencing a missing receiver. */
+        if (id == 734) return 0;
+        lua_error(L, "Business method requires a table receiver");
+    }
+    lua_pushstring(L, "this");
+    lua_rawget(L, 1);
+    if (lua_type(L, -1) != LUA_TUSERDATA || lua_tag(L, -1) != runtime->business_tag) {
+        if (id == 734) return 0;
+        lua_error(L, "Business receiver has no valid this identity");
+    }
+    identity = (uintptr_t)lua_touserdata(L, -1);
+    lua_pop(L, 1);
+    while (count > required) lua_remove(L, count--);
+    while (count < required) {
+        lua_pushnil(L);
+        lua_insert(L, ++count);
+    }
+    for (i = 2; i <= required; ++i) {
+        double value = lua_tonumber(L, i);
+        lua_remove(L, i);
+        lua_pushnumber(L, value);
+        lua_insert(L, i);
+    }
+    lua_pop(L, 1);
+    lua_remove(L, 1);
+    lua_pushnumber(L, (double)(identity - 1));
+    lua_insert(L, 1);
+    return host_call(L);
+}
+
 static int host_number_first(lua_State *L) {
     /* Retain Lua4's own tonumber conversion, including numeric strings and
      * nil/nonnumeric zero, before entering the Rust callback. */
@@ -172,14 +212,39 @@ static int host_number_first(lua_State *L) {
     return host_call(L);
 }
 
+extern int32_t openmt_lua4_ftol(double value);
+
+/* 4dab70 gates on the first two positions but reads the untrimmed stack tail.
+ * Closure metadata follows the caller's arguments, so use their positive
+ * indices instead of -1/-2 until conversion is finished. */
+static int host_result_end(lua_State *L) {
+    int count = lua_gettop(L) - 3;
+    double primary = 0, secondary = 0;
+    if (count >= 1 && lua_isnumber(L, 1)) {
+        if (count >= 2 && lua_isnumber(L, 2)) {
+            primary = lua_tonumber(L, count - 1);
+            secondary = openmt_lua4_ftol(lua_tonumber(L, count));
+        } else primary = lua_tonumber(L, count);
+    }
+    while (count > 0) lua_remove(L, count--);
+    /* The original x87 zero comparison treats unordered as false. */
+    lua_pushnumber(L, primary > 0 || primary < 0);
+    lua_insert(L, 1);
+    lua_pushnumber(L, secondary);
+    lua_insert(L, 2);
+    lua_pop(L, 1);
+    return host_call(L);
+}
+
 /* Fixed original callback signatures, using Lua's own conversions. Closure
  * values stay rooted while strings are converted and allocation may occur. */
 static int host_coerced(lua_State *L) {
     int count = lua_gettop(L) - 3, i;
     const char *shape = lua_tostring(L, -1);
     int required = (int)strlen(shape);
-    /* Original4daa60 uses lua_tostring(L,-1), discarding earlier arguments. */
-    if (shape[0] == 'S' && shape[1] == 0)
+    if (shape[0] == 'E' && shape[1] == 0) return host_result_end(L);
+    /* Original4daa60/4dadb0/4db450 convert the last argument, discarding earlier values. */
+    if ((shape[0] == 'S' || shape[0] == 'L') && shape[1] == 0)
         while (count > 1) { lua_remove(L, 1); --count; }
     while (count > required) lua_remove(L, count--);
     while (count < required) {
@@ -188,7 +253,7 @@ static int host_coerced(lua_State *L) {
     }
     for (i = 0; i < required; ++i) {
         if (shape[i] == 'p' && lua_isnumber(L, i + 1)) lua_pushnumber(L, lua_tonumber(L, i + 1));
-        else if (shape[i] == 'n') lua_pushnumber(L, lua_tonumber(L, i + 1));
+        else if (shape[i] == 'n' || shape[i] == 'L') lua_pushnumber(L, lua_tonumber(L, i + 1));
         else if (shape[i] == 'N') {
             if (lua_isnumber(L, i + 1)) lua_pushnumber(L, lua_tonumber(L, i + 1));
             else lua_pushnil(L);
@@ -240,8 +305,6 @@ static int run_script_buffer(lua_State *L) {
     if (status) lua_error(L, runtime->error[0] ? runtime->error : "nested script failed");
     return 0;
 }
-
-extern int32_t openmt_lua4_ftol(double value);
 
 /* Original004d9870: test timer availability before converting the final Lua
  * argument, then restore the four time constants after timer reconfiguration. */
@@ -581,6 +644,20 @@ static void protected_operation(lua_State *L, void *data) {
         lua_pushcclosure(L, host_coerced, 3);
         lua_setglobal(L, op->name);
         break;
+    case 23:
+        lua_getglobal(L, op->name);
+        if (lua_type(L, -1) != LUA_TTABLE) lua_error(L, "Business target is not a table");
+        if (!op->runtime->business_tag) op->runtime->business_tag = lua_newtag(L);
+        lua_pushstring(L, "this");
+        lua_pushusertag(L, (void *)(uintptr_t)((uint32_t)op->number + 1), op->runtime->business_tag);
+        lua_rawset(L, -3);
+        lua_pushstring(L, op->source);
+        lua_pushuserdata(L, op->runtime);
+        lua_pushnumber(L, (double)op->id);
+        lua_pushnumber(L, (double)op->count);
+        lua_pushcclosure(L, host_business_method, 3);
+        lua_rawset(L, -3);
+        break;
     case 10:
         lua_getglobal(L, op->name);
         if (lua_type(L, -1) != LUA_TTABLE) lua_error(L, "method target is not a table");
@@ -656,6 +733,11 @@ int mt4_indexed_method(mt4_runtime *runtime, const char *table, const char *meth
     mt4_operation op;
     memset(&op, 0, sizeof(op)); op.runtime = runtime; op.action = 10;
     op.name = table; op.source = method; op.id = id; op.number = index; op.present = optional_tail; return perform(&op);
+}
+int mt4_business_method(mt4_runtime *runtime, const char *table, const char *method, uint32_t id, uint32_t index, size_t arguments) {
+    mt4_operation op;
+    memset(&op, 0, sizeof(op)); op.runtime = runtime; op.action = 23;
+    op.name = table; op.source = method; op.id = id; op.number = index; op.count = arguments; return perform(&op);
 }
 int mt4_run(mt4_runtime *runtime, const char *name, const char *source, size_t length,
             const double *arguments, size_t count, mt4_handler handler, void *context) {
