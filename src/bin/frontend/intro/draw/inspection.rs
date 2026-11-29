@@ -197,10 +197,20 @@ impl Intro {
                 locator.dirty = false;
             }
             let city_view = view.city_view();
+            // 4b2b60's renderer mode 3 disables CPU lighting for City View.
+            let comparison_lit = view
+                .ui_graph
+                .as_ref()
+                .map_or(!view.strategic, |graph| graph.world.mode != 3);
             if view.statistics_visible()
                 && let (Some(comparison), Some(menu)) = (&mut view.comparison, &self.menu)
             {
                 comparison.set_city_view(city_view);
+                comparison.set_environment(
+                    menu.comparison_assets(),
+                    view.environment_time,
+                    comparison_lit,
+                )?;
                 comparison.pointer(
                     menu.comparison_assets(),
                     if view.adjustment.is_none() {

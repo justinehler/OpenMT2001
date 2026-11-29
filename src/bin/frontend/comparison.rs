@@ -66,6 +66,8 @@ pub struct View {
     city_view: bool,
     /// City View opened a closed panel; leaving City View closes it again.
     opened_for_city_view: bool,
+    selector_time: Option<((u32, u32), bool)>,
+    selector_colour: u32,
 }
 impl View {
     pub fn new(data: Data) -> Self {
@@ -81,6 +83,8 @@ impl View {
             chat_pressed: None,
             city_view: false,
             opened_for_city_view: false,
+            selector_time: None,
+            selector_colour: 0xffffffff,
         }
     }
     /// Original 427210 polls 4b52f0 every frame. In mode 3 it opens a closed
@@ -107,6 +111,28 @@ impl View {
             }
             self.dirty = true;
         }
+    }
+    /// 4b495b draws the HUD before 4b4980 disables CPU lighting. 4f0870
+    /// changes the projection and fog, but retains the current city palette.
+    pub fn set_environment(
+        &mut self,
+        assets: &Assets,
+        time: Option<(u32, u32)>,
+        lit: bool,
+    ) -> Result<(), String> {
+        let key = time.map(|time| (time, lit));
+        if key != self.selector_time {
+            let colour = match key {
+                Some(((phase, counter), true)) => {
+                    selector_colour(&assets.suncolors.sample(phase, counter)?)?
+                }
+                _ => 0xffffffff,
+            };
+            self.dirty |= colour != self.selector_colour;
+            self.selector_colour = colour;
+            self.selector_time = key;
+        }
+        Ok(())
     }
     pub fn toggle_visible(&self) -> bool {
         !self.city_view
@@ -213,6 +239,7 @@ impl View {
                 self.hover,
                 self.pressed,
                 self.toggle_visible(),
+                self.selector_colour,
             )?);
             self.dirty = false;
         }
@@ -276,6 +303,22 @@ fn add_background(
     Ok(())
 }
 
+/// 4918eb gives panel descriptors an X rotation of 180 degrees. 4f24d0
+/// flips the basis Z row, then 4f2390/4f2580 shade the mesh's +Z normals.
+fn selector_colour(light: &openmt2001::lighting::SceneLight) -> Result<u32, String> {
+    let palette = openmt2001::lighting::Palette::new(
+        light.diffuse,
+        light.ambient,
+        light.diffuse,
+        0,
+        light.scale,
+    );
+    Ok(palette.shade_static(
+        [0., 0., 1.],
+        [light.direction[0], -light.direction[1], -light.direction[2]],
+    )?[0])
+}
+
 pub struct Assets {
     base: [Vec<crate::ui::Surface>; 2],
     regions: [Vec<[f32; 4]>; 2],
@@ -286,6 +329,7 @@ pub struct Assets {
     chat_art: crate::chat_panel::Art,
     colors: [u32; 10],
     icons: [usize; 10],
+    suncolors: openmt2001::lighting::SunColors,
 }
 impl Assets {
     pub fn apply_board(
@@ -388,6 +432,10 @@ impl Assets {
             chat_art: crate::chat_panel::Art::load(index, archive, body)?,
             colors,
             icons,
+            suncolors: openmt2001::lighting::SunColors::parse(
+                &std::fs::read(installer.join("Standard/SUNCOLS.tga"))
+                    .map_err(|e| e.to_string())?,
+            )?,
         })
     }
     pub fn chat_layout(&self) -> &crate::chat_panel::Layout {
@@ -567,8 +615,10 @@ impl Assets {
         hover: Option<usize>,
         pressed: Option<usize>,
         toggle: bool,
+        selector_colour: u32,
     ) -> Result<openmt2001::render::PreparedScene, String> {
-        let surfaces = self.surfaces(state, players, rows, up, hover, pressed, toggle)?;
+        let mut surfaces = self.surfaces(state, players, rows, up, hover, pressed, toggle)?;
+        self.shade_selector(&mut surfaces, state.open, selector_colour);
         let draws: Vec<_> = surfaces.iter().map(crate::ui::Surface::draw).collect();
         renderer.prepare(
             &draws,
@@ -592,6 +642,19 @@ impl Assets {
             ],
             None,
         )
+    }
+    fn shade_selector(&self, surfaces: &mut [crate::ui::Surface], open: bool, colour: u32) {
+        if !open {
+            return;
+        }
+        // Part 55 is the last visible mesh part, immediately before the
+        // runtime side gradient. Its authored normals are all +Z. Keep the
+        // texture and alpha intact and modulate its RGB, as 4f2580 does.
+        let selector = self.base[1].len() - 2;
+        let rgb = [16, 8, 0].map(|shift| ((colour >> shift) & 255) as f32 / 255.);
+        for vertex in &mut surfaces[selector].vertices {
+            vertex[3..6].copy_from_slice(&rgb);
+        }
     }
     #[allow(clippy::too_many_arguments)]
     fn surfaces(
@@ -662,12 +725,13 @@ impl Assets {
             )?;
             // Original427154..4271cb, all registered consecutively at68ae28.
             icon([10, 142, 139, 141, 140, 277, 289, 299, 298][state.mode], 56)?;
-            ui::text_fit(
+            // 4269de..4269ff configures font 3, style 3: wrap at the
+            // authored label width, with the font W height as line pitch.
+            ui::text_widget_style3(
                 &mut fonts,
                 &self.tab,
                 &self.strings[state.label() as usize],
                 bounds[67],
-                false,
                 0xffffffff,
             )?;
         }
@@ -760,7 +824,7 @@ impl Assets {
                         (((f64::from(border[2]) - f64::from(x)) * 128. / width + 127.).trunc()
                             as u32)
                             .wrapping_shl(24)
-                            | color
+                            .wrapping_add(color)
                     };
                     solid.rect(
                         bar,
@@ -779,8 +843,11 @@ impl Assets {
                     let right = (((f64::from(border[2]) - f64::from(b[2])) * 128. / width + 127.)
                         .trunc() as u32)
                         .wrapping_shl(24)
-                        | color;
-                    solid.rect(b, [0xff000000 | color, 0xff000000 | color, right, right]);
+                        .wrapping_add(color);
+                    // 426fa8..426faa adds to the packed 541af0 colour,
+                    // including its alpha byte; OR would force opaque rows.
+                    let left = color.wrapping_sub(0x01000000);
+                    solid.rect(b, [left, left, right, right]);
                 }
             }
         }
@@ -894,10 +961,8 @@ mod tests {
             let actual = &assets.base[1][if part == 55 { 17 } else { 11 + (part - 12) / 7 }];
             assert_eq!(actual.vertices.len(), vertex_count);
             assert!(actual.alpha.iter().all(|alpha| *alpha == 255));
-            assert_eq!(
-                actual.pixels,
-                openmt2001::texture::loader_pixels(&texture.textures[0])
-            );
+            // #693 preserves the cached record; #297 changes vertex lighting.
+            assert_eq!(actual.pixels.as_slice(), texture.textures[0].texels);
             let expected: Vec<_> = mesh.parts[part]
                 .vertex_indices()
                 .map(|i| [positions[i][0], -positions[i][1]])
@@ -910,6 +975,47 @@ mod tests {
                     .collect::<Vec<_>>(),
                 expected
             );
+        }
+        // #297: 4b495b/4f0870 retain city lighting for the selector. At 9am
+        // the original palette gives blue 206/255, rather than flat white.
+        let light = assets.suncolors.sample(9, 0).unwrap();
+        let tint = super::selector_colour(&light).unwrap();
+        assert_eq!(tint & 255, 206);
+        assert_eq!((111. * (tint & 255) as f32 / 255.).round() as u8, 90);
+        let label = assets.regions[1][67];
+        assert!(((label[2] - label[0]) - 93.42059).abs() < 0.0001);
+        let w_height = 4 + usize::from(b'W' - 32) * 44 + 36;
+        assert_eq!(
+            i32::from_le_bytes(assets.tab[w_height..w_height + 4].try_into().unwrap()),
+            9
+        );
+        let text = b"Yesterday's 6am costs".map(|b| b - 32);
+        let (offsets, copy) = openmt2001::prompt_queue::wrap_with_gap(
+            &assets.tab,
+            &text,
+            (label[2] - label[0]).trunc() as i32,
+            -1,
+        )
+        .unwrap();
+        let rows: Vec<_> = offsets
+            .windows(2)
+            .map(|r| {
+                copy[r[0]..r[1].saturating_sub(1).min(copy.len())]
+                    .iter()
+                    .map(|b| b + 32)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert_eq!(rows, [b"Yesterday's 6am".to_vec(), b"costs".to_vec()]);
+        for vertex in mesh.parts[55].vertex_indices() {
+            let normal = std::array::from_fn::<_, 3, _>(|axis| {
+                f32::from_le_bytes(
+                    mesh.normal_bytes[vertex * 12 + axis * 4..vertex * 12 + axis * 4 + 4]
+                        .try_into()
+                        .unwrap(),
+                )
+            });
+            assert_eq!(normal, [0., 0., 1.], "selector faces share the HUD normal");
         }
         assert_eq!(assets.base[1].len(), 19);
         for (state, frame) in [(0, 0), (1, 9)] {
@@ -1038,6 +1144,7 @@ mod tests {
             let save = openmt2001::save::SaveFile::parse(&bytes).unwrap();
             let data = Data::from_save(&save, &image, save.clock().unwrap().hour()).unwrap();
             let mut view = View::new(data);
+            view.set_environment(&assets, Some((9, 0)), true).unwrap();
             let players: Vec<_> = save.players().unwrap().iter().map(|p| *p.bytes).collect();
             let scene = assemble(Request {
                 build_file: &build,

@@ -160,13 +160,24 @@ fn synthetic_assets() -> Assets {
                 }),
             },
         },
-        colors: [0x009900; 10],
+        colors: [0xff009900; 10],
         icons: [0; 10],
+        suncolors: {
+            let mut tga = vec![0u8; 18 + 384 * 177 * 4];
+            tga[2] = 2;
+            tga[12..14].copy_from_slice(&384u16.to_le_bytes());
+            tga[14..16].copy_from_slice(&177u16.to_le_bytes());
+            tga[16..18].copy_from_slice(&[32, 8]);
+            let markers = 18 + (177 - 97) * 384 * 4;
+            tga[markers + 100 * 4] = 64;
+            tga[markers + 300 * 4] = 192;
+            openmt2001::lighting::SunColors::parse(&tga).unwrap()
+        },
     }
 }
 
 #[test]
-fn comparison_draw_retains_opaque_title_and_six_authored_bar_outlines() {
+fn issue_297_draw_retains_opaque_lit_title_and_six_authored_bar_outlines() {
     let assets = synthetic_assets();
     for mode in [0, 3, 5] {
         // Cash, Sales, Today's Profit.
@@ -178,9 +189,15 @@ fn comparison_draw_retains_opaque_title_and_six_authored_bar_outlines() {
                 player[0x154] = b'A';
             }
             let rows: Vec<_> = (0..count).map(|i| (i, 100. - i as f32 * 75.)).collect();
-            let surfaces = assets
+            let mut surfaces = assets
                 .surfaces(&state, &players, &rows, &[true; 6], None, None, true)
                 .unwrap();
+            // #297: the selector is an opaque textured mesh modulated by
+            // CPU lighting, while runtime fills retain their own colours.
+            let light = synthetic_light();
+            let tint = selector_colour(&light).unwrap();
+            assert_eq!(tint, 0xffd2b4ce);
+            assets.shade_selector(&mut surfaces, state.open, tint);
             // Backings, ten panel borders, six rings, title, side, widgets,
             // then dynamic rows: every empty slot keeps its own mesh ring.
             assert_eq!(surfaces[0].alpha, [187; 12]);
@@ -201,10 +218,20 @@ fn comparison_draw_retains_opaque_title_and_six_authored_bar_outlines() {
             }
             let title = &surfaces[17];
             assert_eq!(title.alpha, [255; 6]);
-            // The cached navy record is preserved, without a second HSV
-            // round trip changing its green channel from 23 to 22.
+            // #693 preserves cached navy texels; #297 modulates only vertex RGB.
             assert_eq!(title.pixels, [0, 23, 111, 255]);
-            assert!(title.vertices.iter().all(|v| v[3..6] == [1.; 3]));
+            assert!(
+                title
+                    .vertices
+                    .iter()
+                    .all(|v| v[3..6] == [210. / 255., 180. / 255., 206. / 255.])
+            );
+            let composite: Vec<_> = title.pixels[..3]
+                .iter()
+                .zip(&title.vertices[0][3..6])
+                .map(|(&channel, &light)| (f32::from(channel) * light).round() as u8)
+                .collect();
+            assert_eq!(composite, [0, 16, 90]);
             assert_eq!(
                 [
                     title.vertices[0][0],
@@ -217,7 +244,8 @@ fn comparison_draw_retains_opaque_title_and_six_authored_bar_outlines() {
             // Five widgets and one portrait per player precede row fills.
             let solid = &surfaces[24 + count];
             assert_eq!(solid.vertices.len(), (count + 6 * 4) * 6);
-            assert_eq!(solid.alpha[0], 253);
+            // #297: packed alpha addition includes the palette's ff byte.
+            assert_eq!(solid.alpha[0], 252);
             assert_eq!(solid.vertices[0][0..2], [41.25, 331.25]);
             assert_eq!(solid.vertices[2][0..2], [178.75, 336.75]);
         }
@@ -346,4 +374,115 @@ fn city_view_holds_the_panel_open_without_its_toggle() {
     view.set_city_view(true);
     view.set_city_view(false);
     assert!(view.state.open);
+}
+
+#[test]
+fn issue_297_rows_add_gradient_alpha_to_every_player_palette_entry() {
+    let mut assets = synthetic_assets();
+    // Distinct opaque colours exercise every character, including a player
+    // whose character differs from its roster slot. No original assets needed.
+    assets.colors = std::array::from_fn(|i| 0xff000000 | ((i as u32 + 1) * 0x091305));
+    assets.icons = std::array::from_fn(|i| 200 + i);
+    for character in 0..10 {
+        let mut player = [0u8; 440];
+        player[0x14c..0x150].copy_from_slice(&(character as u32).to_le_bytes());
+        let surfaces = assets
+            .surfaces(
+                &State::new(0),
+                &[player],
+                &[(0, 100.)],
+                &[true; 6],
+                None,
+                None,
+                true,
+            )
+            .unwrap();
+        let solid = &surfaces[25];
+        let rgb = assets.colors[character];
+        let expected = [
+            (rgb >> 16 & 255) as f32 / 255.,
+            (rgb >> 8 & 255) as f32 / 255.,
+            (rgb & 255) as f32 / 255.,
+        ];
+        assert!(solid.vertices[..30].iter().all(|v| v[3..6] == expected));
+        // The full bar's inset yields alpha 253/128 BEFORE adding ff000000.
+        assert_eq!(&solid.alpha[..6], &[252, 252, 127, 252, 127, 127]);
+        assert_eq!(&solid.alpha[6..12], &[254, 254, 126, 254, 126, 126]);
+        // Empty rows have no palette alpha to add and remain grey.
+        assert_eq!(&solid.alpha[30..36], &[255, 255, 127, 255, 127, 127]);
+        assert_eq!(solid.vertices[30][3..6], [63. / 255.; 3]);
+    }
+}
+
+#[test]
+fn issue_297_long_title_wraps_at_label_width_with_normal_font_pitch() {
+    let mut assets = synthetic_assets();
+    let mut state = State::new(0);
+    state.mode = 1;
+    let label = state.label() as usize;
+    let bounds = [73.55924, 306., 166.97983, 324.4];
+    assets.regions[1][67] = bounds;
+    // Six-pixel advance makes Yesterday's 6am fit (90px), while the full
+    // title (126px) must wrap. The W height, not the widget height, is pitch.
+    for glyph in 0..95 {
+        let at = 4 + glyph * 44;
+        assets.tab[at + 32..at + 36].copy_from_slice(&7i32.to_le_bytes());
+        assets.tab[at + 36..at + 40].copy_from_slice(&10i32.to_le_bytes());
+    }
+    let glyphs = |text: &[u8]| text.iter().map(|b| b - 32).collect::<Vec<_>>();
+    let render = |assets: &Assets| {
+        let surfaces = assets
+            .surfaces(&state, &[], &[], &[true; 6], None, None, true)
+            .unwrap();
+        surfaces[surfaces.len() - 2..]
+            .iter()
+            .flat_map(|s| {
+                s.vertices.as_chunks::<6>().0.iter().map(|q| {
+                    let xs = q.map(|v| v[0]);
+                    let ys = q.map(|v| v[1]);
+                    [
+                        xs.into_iter().fold(f32::INFINITY, f32::min),
+                        ys.into_iter().fold(f32::INFINITY, f32::min),
+                        xs.into_iter().fold(f32::NEG_INFINITY, f32::max),
+                        ys.into_iter().fold(f32::NEG_INFINITY, f32::max),
+                    ]
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    assets.strings[label] = glyphs(b"Yesterday's 6am costs");
+    let long = render(&assets);
+    assert_eq!(long.len(), 20); // The separating space is replaced by a row terminator.
+    let first_top = long[0][1];
+    assert!(long[..15].iter().all(|q| q[1] == first_top));
+    assert!(long[15..].iter().all(|q| q[1] == first_top + 10.));
+    assert_eq!(long[0][0], 74.5); // Truncated label left + style-3 inset - half pixel.
+    assert_eq!(long[15][0], long[0][0]);
+    assert_eq!(first_top, 305.5);
+    assets.strings[label] = glyphs(b"Empire Value");
+    let short = render(&assets);
+    assert_eq!(short.len(), 12);
+    assert!(short.iter().all(|q| q[1] == 309.5));
+    for q in long.iter().chain(&short) {
+        assert_eq!(
+            [q[2] - q[0], q[3] - q[1]],
+            [7., 10.],
+            "both titles retain the same glyph size"
+        );
+    }
+}
+
+fn synthetic_light() -> openmt2001::lighting::SceneLight {
+    openmt2001::lighting::SceneLight {
+        direction: [0., 1., 0.],
+        diffuse: 0xff000000,
+        ambient: 0xffd2b4ce,
+        scale: 1.,
+        night_threshold: 0,
+        fog: openmt2001::lighting::SceneFog {
+            color: 0,
+            start_fraction: 0.,
+            range_fraction: 1.,
+        },
+    }
 }
