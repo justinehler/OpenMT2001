@@ -3,6 +3,102 @@
 //! Music uses its native nominal transfer. Effects retain the linear mapping
 //! until combined preference/source gain and application timing are implemented.
 use rodio::{mixer::Mixer, source::Zero};
+use std::{
+    sync::mpsc::{self, Receiver, Sender, TryRecvError},
+    time::{Duration, Instant},
+};
+
+const OUTPUT_OPEN_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Device backends can block while probing or closing an unavailable output.
+/// Keep both operations on the worker, including on platforms whose stream
+/// handles cannot move between threads. Dropping a bus never joins the worker.
+struct OutputProbe<T> {
+    ready: Option<Receiver<T>>,
+    lifetime: Option<Sender<()>>,
+    attempted: bool,
+    started: Option<Instant>,
+    /// Past the open timeout: cues are no longer held, but a late device still connects.
+    expired: bool,
+}
+impl<T> Default for OutputProbe<T> {
+    fn default() -> Self {
+        Self {
+            ready: None,
+            lifetime: None,
+            attempted: false,
+            started: None,
+            expired: false,
+        }
+    }
+}
+impl<T> OutputProbe<T> {
+    fn pending(&self) -> bool {
+        self.ready.is_some() && !self.expired
+    }
+}
+impl<T: Send + 'static> OutputProbe<T> {
+    fn poll_with<K>(
+        &mut self,
+        open: impl FnOnce() -> Option<(T, K)> + Send + 'static,
+    ) -> Option<T> {
+        if !self.attempted {
+            // Cache failure for this bus's lifetime, as before. Repeated cues
+            // must not create repeated backend probes or blocked workers.
+            self.attempted = true;
+            let (ready_tx, ready_rx) = mpsc::channel();
+            let (lifetime_tx, lifetime_rx) = mpsc::channel::<()>();
+            if std::thread::Builder::new()
+                .name("audio-output".into())
+                .spawn(move || {
+                    if let Some((output, stream)) = open() {
+                        if ready_tx.send(output).is_ok() {
+                            let _ = lifetime_rx.recv();
+                        }
+                        drop(stream);
+                    }
+                })
+                .is_ok()
+            {
+                self.started = Some(Instant::now());
+                self.ready = Some(ready_rx);
+                self.lifetime = Some(lifetime_tx);
+            }
+        }
+        match self.ready.as_ref()?.try_recv() {
+            Ok(output) => {
+                self.ready = None;
+                Some(output)
+            }
+            Err(TryRecvError::Empty) => {
+                if !self.expired
+                    && self
+                        .started
+                        .is_some_and(|start| start.elapsed() >= OUTPUT_OPEN_TIMEOUT)
+                {
+                    // A hung backend must not hold simulation audio replies
+                    // forever. Keep the probe so a slow device still connects.
+                    self.expired = true;
+                    eprintln!(
+                        "Audio output is slow to open; continuing silently until it is ready"
+                    );
+                }
+                None
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.ready = None;
+                self.lifetime = None;
+                None
+            }
+        }
+    }
+}
+
+struct OpenedOutput {
+    mixer: Mixer,
+    channels: u16,
+    sample_rate: u32,
+}
 
 #[path = "spatial_audio.rs"]
 pub mod spatial;
@@ -15,7 +111,7 @@ pub mod focus;
 
 #[derive(Default)]
 pub struct Bus {
-    stream: Option<rodio::OutputStream>,
+    output: OutputProbe<OpenedOutput>,
     mixer: Option<Mixer>,
     master: Option<rodio::Sink>,
     // Same device mixer, before this Bus's adjustable master. Combined
@@ -23,7 +119,6 @@ pub struct Bus {
     combined_output: Option<Mixer>,
     level: u8,
     gain: f32,
-    attempted: bool,
     output_channels: u16,
 }
 impl Bus {
@@ -51,20 +146,26 @@ impl Bus {
         self.master = Some(master);
     }
     pub fn mixer(&mut self) -> Option<&Mixer> {
-        self.mixer_with(|| rodio::OutputStreamBuilder::open_default_stream().ok())
-    }
-    fn mixer_with(&mut self, open: impl FnOnce() -> Option<rodio::OutputStream>) -> Option<&Mixer> {
-        if self.mixer.is_none() && !self.attempted {
-            // A failed device probe must not repeat for every traffic/UI cue
-            // on the render thread. A new bus can try again on next launch.
-            self.attempted = true;
-            let stream = open()?;
-            let channels = stream.config().channel_count();
-            let sample_rate = stream.config().sample_rate();
-            self.connect_to(stream.mixer(), channels, sample_rate);
-            self.stream = Some(stream);
+        if self.mixer.is_none()
+            && let Some(output) = self.output.poll_with(|| {
+                let stream = rodio::OutputStreamBuilder::open_default_stream().ok()?;
+                let output = OpenedOutput {
+                    mixer: stream.mixer().clone(),
+                    channels: stream.config().channel_count(),
+                    sample_rate: stream.config().sample_rate(),
+                };
+                Some((output, stream))
+            })
+        {
+            self.connect_to(&output.mixer, output.channels, output.sample_rate);
         }
         self.mixer.as_ref()
+    }
+    /// Leave first cues queued while a probe is still running. A completed
+    /// failure follows the existing unavailable-output path, without retries.
+    pub fn output_pending(&mut self) -> bool {
+        self.mixer();
+        self.output.pending()
     }
     /// Already-combined children share the existing stream and its cached
     /// failure. The output mixer adds samples at unity; no extra master gain.
@@ -101,47 +202,182 @@ mod tests {
     use super::*;
     #[test]
     fn unavailable_output_is_probed_once_across_repeated_cues() {
-        let mut bus = Bus::new();
-        let mut attempts = 0;
+        use std::{
+            sync::{
+                Arc,
+                atomic::{AtomicUsize, Ordering},
+            },
+            time::Duration,
+        };
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let count = attempts.clone();
+        let mut probe = OutputProbe::<()>::default();
+        assert!(
+            probe
+                .poll_with(move || {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    None::<((), ())>
+                })
+                .is_none()
+        );
+        // Wait for the fake backend to fail; this wait is test-only.
+        assert!(matches!(
+            probe
+                .ready
+                .as_ref()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(5)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ));
         for _ in 0..1000 {
             assert!(
-                bus.mixer_with(|| {
-                    attempts += 1;
-                    None
-                })
-                .is_none()
+                probe
+                    .poll_with::<()>(|| panic!("failed output was retried"))
+                    .is_none()
             );
         }
-        bus.set_level(40);
-        assert!(
-            bus.mixer_with(|| {
-                attempts += 1;
-                None
-            })
-            .is_none()
-        );
-        bus.set_music_level(25);
-        for _ in 0..1000 {
-            assert!(bus.combined_mixer().is_none());
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn blocked_output_probe_and_teardown_never_wait_on_cue_thread() {
+        use std::time::Duration;
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (closed_tx, closed_rx) = mpsc::channel();
+        struct Stream {
+            closed: Sender<()>,
+            _thread_only: std::rc::Rc<()>,
         }
+        impl Drop for Stream {
+            fn drop(&mut self) {
+                let _ = self.closed.send(());
+            }
+        }
+        let mut probe = OutputProbe::default();
         assert!(
-            bus.mixer_with(|| {
-                attempts += 1;
-                None
-            })
-            .is_none()
-        );
-        assert_eq!(attempts, 1);
-        let mut next_launch = Bus::new();
-        assert!(
-            next_launch
-                .mixer_with(|| {
-                    attempts += 1;
-                    None
+            probe
+                .poll_with(move || {
+                    started_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                    Some((
+                        42,
+                        Stream {
+                            closed: closed_tx,
+                            _thread_only: std::rc::Rc::new(()),
+                        },
+                    ))
                 })
                 .is_none()
         );
-        assert_eq!(attempts, 2);
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        for _ in 0..1000 {
+            assert!(
+                probe
+                    .poll_with::<()>(|| panic!("pending output was retried"))
+                    .is_none()
+            );
+        }
+        // Even destroying the owner while the backend is stuck cannot join it.
+        drop(probe);
+        release_tx.send(()).unwrap();
+        closed_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+    #[test]
+    fn late_output_stops_holding_cues_but_still_connects() {
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let mut probe = OutputProbe::default();
+        assert!(
+            probe
+                .poll_with(move || {
+                    release_rx.recv().unwrap();
+                    Some((7, ()))
+                })
+                .is_none()
+        );
+        assert!(probe.pending());
+        probe.started = Instant::now().checked_sub(OUTPUT_OPEN_TIMEOUT);
+        assert!(probe.started.is_some());
+        let reopen = || -> Option<(i32, ())> { panic!("slow output was reopened") };
+        assert!(probe.poll_with(reopen).is_none());
+        assert!(!probe.pending(), "an expired probe must not hold cues");
+        release_tx.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(output) = probe.poll_with(reopen) {
+                assert_eq!(output, 7);
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert!(!probe.pending());
+        assert!(probe.lifetime.is_some(), "the late stream must stay open");
+    }
+    #[test]
+    fn successful_probe_retains_first_cue_and_native_mixer_configuration() {
+        let (output, mut source) = rodio::mixer::mixer(1, 22_050);
+        let (release_tx, release_rx) = mpsc::channel();
+        let mut bus = Bus::new();
+        bus.set_level(25);
+        bus.output.poll_with(move || {
+            release_rx.recv().unwrap();
+            Some((
+                OpenedOutput {
+                    mixer: output,
+                    channels: 1,
+                    sample_rate: 22_050,
+                },
+                (),
+            ))
+        });
+        let (cue_tx, cue_rx) = mpsc::channel();
+        cue_tx.send(vec![0.5; 128]).unwrap();
+        // This is the same readiness gate used before the live request drains.
+        assert!(bus.output_pending(), "pending cue would be consumed");
+        release_tx.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while bus.output_pending() {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert_eq!(bus.output_channels(), 1);
+        let child = rodio::Sink::connect_new(bus.mixer().unwrap());
+        child.append(rodio::buffer::SamplesBuffer::new(
+            1,
+            22_050,
+            cue_rx.try_recv().unwrap(),
+        ));
+        assert_eq!(bus.master.as_ref().unwrap().volume(), 0.25);
+        assert!(
+            (0..512)
+                .filter_map(|_| source.next())
+                .any(|sample| sample == 0.125)
+        );
+    }
+
+    #[test]
+    fn hung_probe_becomes_unavailable_without_waiting_or_retrying() {
+        let (release_tx, release_rx) = mpsc::channel();
+        let (closed_tx, closed_rx) = mpsc::channel();
+        let mut probe = OutputProbe::<()>::default();
+        probe.poll_with(move || {
+            release_rx.recv().unwrap();
+            closed_tx.send(()).unwrap();
+            None::<((), ())>
+        });
+        probe.started = Some(Instant::now() - OUTPUT_OPEN_TIMEOUT);
+        assert!(probe.poll_with::<()>(|| panic!("probe retried")).is_none());
+        assert!(!probe.pending());
+        for _ in 0..1000 {
+            assert!(
+                probe
+                    .poll_with::<()>(|| panic!("timed out probe retried"))
+                    .is_none()
+            );
+        }
+        release_tx.send(()).unwrap();
+        closed_rx.recv_timeout(Duration::from_secs(5)).unwrap();
     }
     #[test]
     fn master_level_changes_without_overwriting_child_positional_gain() {

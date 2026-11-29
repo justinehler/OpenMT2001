@@ -104,6 +104,10 @@ impl Player {
     pub fn set_level(&mut self, effects: u8) {
         self.audio.set_effects(effects);
     }
+    pub fn output_pending(&mut self) -> bool {
+        self.bus.output_pending()
+    }
+
     pub fn apply(&mut self, operation: Operation) -> Result<u32, String> {
         match operation {
             Operation::Reset => {
