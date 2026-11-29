@@ -137,6 +137,42 @@ fn live_city_panel_tooltips_wait_for_26_interface_updates() {
                 );
                 assert!(view.tooltip.is_some());
             }
+            let mut host = crate::live_host::Host::new(view.camera.eye);
+            host.begin_presentation(&session).unwrap();
+            view.live_status = Some(host.status(&session));
+            view.ui_graph = None;
+            let compass = view.navigation_bounds;
+            let graph = [compass[0] + 38., compass[1], compass[2] + 38., compass[3]];
+            for (bounds, id, text) in [
+                (menu.card_assets().entry, 1489, "Card"),
+                (compass, 1142, "City View"),
+                (graph, 1681, "Graph Information"),
+            ] {
+                let [l, t, r, b] = bounds;
+                view.pointer = Some([(l + r) as i32, (t + b) as i32]);
+                assert_eq!(
+                    view.hud_tooltip(&assets.time_panel, Some(&menu)).unwrap().1,
+                    id
+                );
+                assert_eq!(
+                    packed.row(id).unwrap(),
+                    text.bytes().map(|b| b - 32).collect::<Vec<_>>()
+                );
+                camera_live::focus::present(&mut view, &assets, Some(&menu), &renderer).unwrap();
+                assert!(view.tooltip.is_none());
+                for _ in 0..25 {
+                    view.camera_focus.advance();
+                    camera_live::focus::present(&mut view, &assets, Some(&menu), &renderer)
+                        .unwrap();
+                    assert!(view.tooltip.is_none());
+                }
+                view.camera_focus.advance();
+                camera_live::focus::present(&mut view, &assets, Some(&menu), &renderer).unwrap();
+                assert_eq!(
+                    view.tooltip_state,
+                    Some((id, view.pointer.unwrap().map(|v| v / 2)))
+                );
+            }
             drop(session);
         })
         .unwrap()
