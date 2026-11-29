@@ -364,6 +364,8 @@ pub struct Host {
     tutorial_applied: bool,
     pending_presentation: std::collections::BTreeSet<u32>,
     pending_prompts: Vec<prompt_queue::Request>,
+    prompt_promotions_seen: usize,
+    announcement_dispatch: openmt2001::ai_messages::offers::auction::announcement::Dispatch,
     interface_ticks: u64,
     prompt_updates: u64,
     auction_seconds: Option<i32>,
@@ -398,6 +400,9 @@ impl Host {
         runtime.show(cash, 0)?;
         drop(runtime);
         self.notices = session.restored_notices.clone();
+        if session.world.city.auction.presentation.visible {
+            self.announcement_dispatch.show_announcement();
+        }
         self.presentation_started = true;
         self.game_active = true;
         self.restore_player_pause(&session.world.pause);
@@ -608,6 +613,8 @@ impl Host {
             tutorial_applied: false,
             pending_presentation: Default::default(),
             pending_prompts: Vec::new(),
+            prompt_promotions_seen: 0,
+            announcement_dispatch: Default::default(),
             interface_ticks: 0,
             prompt_updates: 0,
             auction_seconds: None,
@@ -1451,7 +1458,9 @@ impl Host {
     }
     pub fn status(&mut self, session: &Session<'_>) -> Status {
         self.collect_script_prompts(session);
+        self.collect_prompt_promotions();
         let prompts = std::mem::take(&mut self.pending_prompts);
+        self.prompt_promotions_seen = 0;
         let auction_notice =
             match openmt2001::auction_notice::Notice::from_session(session, self.auction_seconds) {
                 Ok(notice) => notice,
@@ -1640,6 +1649,8 @@ impl Host {
     }
     pub fn take_prompts(&mut self, session: &Session<'_>) -> Vec<prompt_queue::Request> {
         self.collect_script_prompts(session);
+        self.collect_prompt_promotions();
+        self.prompt_promotions_seen = 0;
         std::mem::take(&mut self.pending_prompts)
     }
     /// Deliver an enabled tutorial control action through the original Lua
@@ -2254,6 +2265,7 @@ impl Host {
         let market_share = &mut self.market_share;
         let objective_kind = session.world.objective.kind;
         let prompts = &mut self.pending_prompts;
+        let announcement_dispatch = &mut self.announcement_dispatch;
         let auction_seconds = &mut self.auction_seconds;
         let auction_renderer = &self.auction_renderer;
         let auction_actor_events = std::cell::RefCell::new(self.auction_actor_events.take());
@@ -2684,6 +2696,7 @@ impl Host {
                     //43be20 visibility is already retained by the command adapter.
                     //41d700 opens compact with empty seconds until its first update.
                     *auction_seconds = None;
+                    announcement_dispatch.show_announcement();
                     Ok(0)
                 }
                 Event::Command(openmt2001::live_commands::Event::AuctionAdmission(
@@ -3172,6 +3185,12 @@ impl Host {
         self.policy.scheduler.modal_activated();
         self.pending_prompts.push(request);
     }
+    fn collect_prompt_promotions(&mut self) {
+        if self.pending_prompts.len() > self.prompt_promotions_seen {
+            self.announcement_dispatch.show_message();
+        }
+        self.prompt_promotions_seen = self.pending_prompts.len();
+    }
     fn advance_prompt_updates(&mut self, pause: &openmt2001::pause::State) {
         if !self.policy.calendar.suppress_rollover_query && pause.bytes[3] as i8 <= 0 {
             self.prompt_updates = self.prompt_updates.wrapping_add(u64::from(
@@ -3204,8 +3223,17 @@ impl Host {
         if let Some(connection) = &session.connected {
             connection.worker.tick_chat();
         }
+        self.collect_prompt_promotions();
+        let announcement_updates = if self.policy.calendar.suppress_rollover_query
+            || session.world.city.pause.bytes[3] as i8 > 0
+        {
+            0
+        } else {
+            self.announcement_dispatch
+                .advance(self.policy.scheduler.iterations)
+        };
         session.advance_interface_tick(
-            self.policy.scheduler.iterations,
+            announcement_updates,
             self.policy.calendar.suppress_rollover_query,
             |event| {
                 use openmt2001::ai_messages::offers::auction::announcement::Call;
