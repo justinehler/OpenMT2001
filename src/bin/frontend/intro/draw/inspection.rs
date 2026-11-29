@@ -607,6 +607,7 @@ impl Intro {
                         }
                     }
                 }
+                self.frame_target.finish_world(&self.renderer);
                 self.renderer
                     .update_camera(&view.markers, 0, view.scene.camera, view.scene.fog)?;
                 // 004b3c70 submits the eight corners against the city depth.
@@ -616,6 +617,9 @@ impl Intro {
                     &self.frame_target.depth_view,
                     &view.markers,
                 );
+            }
+            if view.strategic {
+                self.frame_target.finish_world(&self.renderer);
             }
             if view.city_layers().hud_visible()
                 && let (Some(menu), Some(status)) = (&self.menu, &view.live_status)
