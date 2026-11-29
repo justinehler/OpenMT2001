@@ -4,9 +4,9 @@ use super::*;
 // 0x42e430 fills text with palette entry 9 (0x5362ac), the shared hover RGB,
 // then changes the hovered row to entry 0 (white) at 0x42e951.
 const ROW_TEXT_COLOR: u32 = openmt2001::frontend_list::HOVER_COLOR | 0xff000000;
-// Opaque match to the reference hover frame. The original 0x42ea7e pulses
-// entry 9's alpha; keep this screen's requested fixed appearance.
-const ROW_HOVER_COLOR: u32 = 0xff61b8ca;
+// The hover band is entry 9 again; 0x42ea7e pulses its alpha. Use the shared
+// list hover (fixed alpha) so every frontend list gains the pulse together.
+const ROW_HOVER_COLOR: u32 = openmt2001::frontend_list::HOVER_COLOR;
 
 impl Assets {
     #[cfg(any(test, feature = "test-support"))]
@@ -289,18 +289,18 @@ mod tests {
                         ]) && quad.iter().all(|v| v[3..6] == rgb(color))
                     })
                     .expect("full-pitch row band");
-                assert_eq!(&art.alpha[at * 6..at * 6 + 6], &[255; 6]);
+                assert_eq!(&art.alpha[at * 6..at * 6 + 6], &[(color >> 24) as u8; 6]);
             };
             bar(
                 2,
                 if hovered == Some(Button::BoardRow(3)) {
-                    0xff61b8ca
+                    ROW_HOVER_COLOR
                 } else {
                     0xff288be1
                 },
             );
             if hovered == Some(Button::BoardRow(2)) {
-                bar(1, 0xff61b8ca);
+                bar(1, ROW_HOVER_COLOR);
             }
             // The last four surfaces are the list's two font pages and Ok's.
             let text = &surfaces[surfaces.len() - 4..surfaces.len() - 2];
