@@ -174,6 +174,14 @@ impl Player {
         self.audio.set_effects(effects);
     }
 
+    /// Cold city attachment follows 4806b0: no music selection after era 6.
+    pub fn start_city_music(&mut self, era: u32) -> Result<(), String> {
+        if era <= 6 {
+            self.apply(Operation::Select { era, repeat: true })?;
+        }
+        Ok(())
+    }
+
     fn start_song(
         &mut self,
         source: rodio::buffer::SamplesBuffer,
@@ -424,6 +432,21 @@ mod pre_six_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cold_city_music_after_1990_does_not_request_an_unregistered_song() {
+        let mut player = Player::new(Assets {
+            songs: std::array::from_fn(|_| PathBuf::new()),
+            before_six: vec![],
+            ffmpeg: PathBuf::new(),
+        });
+        for era in [7, 8, u32::MAX] {
+            player.start_city_music(era).unwrap();
+            assert!(player.pending.is_none());
+            assert!(player.pending_token.is_none());
+            assert!(player.song.is_none());
+        }
+    }
 
     #[test]
     fn music_gain_reaches_decoded_song_at_start_and_on_retained_bus() {

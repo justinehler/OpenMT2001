@@ -187,9 +187,10 @@ impl Report {
         if !self.initialized {
             return Err("saved railroad load totals are not established".into());
         }
-        if self.railroad_categories.map(|id| self.owners[id]) != properties.owners {
-            return Err("railroad report ownership snapshot differs from retained income".into());
-        }
+        // Income owners are sampled at payout, so they can still be zero after
+        // loading or describe ownership before an auction. The report's landlord
+        // comes from its current category snapshot; 403b10/48def0 use only the
+        // retained totals and freight for the railroad amounts.
         let report = crate::utility_report::Railroads {
             totals: properties.totals,
             freight,
@@ -408,6 +409,50 @@ mod tests {
         }
         assert_eq!(report.side_controls(0, true), [true, true, true]);
         assert_eq!(report.side_controls(0, false), [true, false, false]);
+    }
+    #[test]
+    fn railroad_report_accepts_owners_not_yet_sampled_by_payout() {
+        let stations = [4, 17, 43, 44];
+        let mut owners = [0; 52];
+        for (station, owner) in stations.into_iter().zip([1, 2, 2, 4]) {
+            owners[station] = owner;
+        }
+        let mut report = Report {
+            initialized: true,
+            land_rent: vec![],
+            utilities: crate::utility_report::Report {
+                groups: std::array::from_fn(|_| vec![]),
+                total: [0.; 4],
+                projections: [[0.; 4]; 4],
+            },
+            utility_categories: [2, 35, 39, 42],
+            railroad_categories: stations,
+            railroads: None,
+            owners,
+            leases: [0; 52],
+            categories: vec![],
+            names: vec![],
+            title_colors: [0; 52],
+            businesses: None,
+            lease_available: [false; 52],
+        };
+        // Native loads begin with no payout owners. An auction can also make
+        // the previous payout's owners differ from the current categories.
+        for payout_owners in [[0; 4], [2, 2, 3, 1]] {
+            let income = openmt2001::economy::PropertyIncome {
+                owners: payout_owners,
+                totals: [815., 840., 880., 920.],
+            };
+            report.attach_railroads(&income, 800.).unwrap();
+            let railroads = report.railroads.as_ref().unwrap();
+            assert_eq!(railroads.amounts(0, true).unwrap(), [800., 15., 815.]);
+            assert_eq!(
+                railroads.amounts(3, false).unwrap(),
+                [230., 460., 690., 920.]
+            );
+            assert_eq!(report.owners, owners);
+            assert_eq!(income.owners, payout_owners);
+        }
     }
     #[test]
     fn exclusive_rights_compare_the_owner_byte_with_the_raw_roster_slot() {
