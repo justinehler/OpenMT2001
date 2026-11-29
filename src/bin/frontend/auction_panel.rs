@@ -9,6 +9,9 @@ use openmt2001::{
 };
 use std::{fs, path::Path};
 
+#[path = "auction_maps.rs"]
+mod maps;
+
 struct Panel {
     base: Vec<Surface>,
     fill: Surface,
@@ -48,6 +51,17 @@ fn original_auction_panel_resources() {
         })
         .collect::<Vec<_>>();
     let assets = Assets::load(&index, &archive, installer, &strings, &exe).unwrap();
+    for (panel, left) in [(&assets.layout, true), (&assets.map, false)] {
+        assert_eq!(panel.base.len(), 1, "authored auction border");
+        assert!((111. ..113.).contains(&(panel.backing[2] - panel.backing[0])));
+        assert!((130. ..132.).contains(&(panel.backing[3] - panel.backing[1])));
+        assert!(panel.backing[1] > 340.);
+        assert!(if left {
+            panel.backing[0] < 10.
+        } else {
+            panel.backing[0] > 520.
+        });
+    }
     let hidden_fixture =
         fs::read(openmt2001::fixtures::path("NATIVE_AUCTION_HIDDEN_BUTTON")).unwrap();
     assert_eq!(&hidden_fixture[..8], b"MTAHIT01");
@@ -132,6 +146,7 @@ fn original_auction_panel_resources() {
             descriptor.backends = wgpu::Backends::DX12;
         }
         let renderer = pollster::block_on(Renderer::new(descriptor)).unwrap();
+        eprintln!("Auction capture adapter: {}", renderer.adapter_name);
         let state = crate::auction_controls::State {
             ticks: 1,
             price_label: Some(1250),
@@ -146,16 +161,33 @@ fn original_auction_panel_resources() {
         };
         let board = openmt2001::board::Board::from_v14(&PeImage::parse(&exe).unwrap()).unwrap();
         let info = Info {
-            category: 33,
+            category: 39,
             category_color: board
                 .blocks
                 .iter()
-                .find(|b| b.id == 33)
+                .find(|b| b.id == 39)
                 .unwrap()
                 .pavement_color,
             character: 2,
             actor: b"Dog\0".to_vec(),
             price: 1250,
+        };
+        let maps = openmt2001::auction_panel::Maps {
+            blocks: board
+                .blocks
+                .iter()
+                .filter(|b| b.flags & 1 == 0)
+                .map(|b| openmt2001::auction_panel::MapBlock {
+                    category: b.id,
+                    flags: b.flags,
+                    center: b.center,
+                    size: b.size,
+                    color: b.pavement_color,
+                    owner: None,
+                })
+                .collect(),
+            tick: 15,
+            ..Default::default()
         };
         let scene =
             crate::auction_scene::Assets::load(&PeImage::parse(&exe).unwrap(), &index, &archive)
@@ -177,6 +209,7 @@ fn original_auction_panel_resources() {
                 hidden_bid_toggle_enabled: enabled,
                 bid_voice_gate: selected,
                 info: Some(info.clone()),
+                maps: Some(maps.clone()),
                 ..Default::default()
             };
             view.prepare(&assets, &renderer, Some(&auction), None)
@@ -188,12 +221,48 @@ fn original_auction_panel_resources() {
                 &format!("{path}{suffix}"),
             );
         }
+        let block = board.blocks.iter().find(|b| b.id == 33).unwrap();
+        let property = openmt2001::auction_panel::Auction {
+            visible: true,
+            controls: state,
+            info: Some(Info {
+                category: block.id as u32,
+                category_color: block.pavement_color,
+                ..info
+            }),
+            maps: Some(openmt2001::auction_panel::Maps {
+                buildings: vec![
+                    openmt2001::auction_panel::Footprint {
+                        grid: [0, 0, 2, 3],
+                        character: Some(2),
+                    },
+                    openmt2001::auction_panel::Footprint {
+                        grid: [4, 1, 6, 6],
+                        character: None,
+                    },
+                ],
+                ..maps
+            }),
+            ..Default::default()
+        };
+        view.prepare(&assets, &renderer, Some(&property), None)
+            .unwrap();
+        crate::capture_test::capture_overlay(
+            &renderer,
+            &scene,
+            view.prepared.as_ref().unwrap(),
+            &format!("{path}-property.png"),
+        );
     }
 }
 pub struct Assets {
     bid: Panel,
     timer: Panel,
     top: Panel,
+    layout: Panel,
+    map: Panel,
+    map_texture: Surface,
+    ownership_texture: Surface,
     background: u32,
     category_titles: Vec<u32>,
     character_colors: Vec<u32>,
@@ -330,6 +399,7 @@ impl View {
                         *h,
                         *p,
                         a.info.as_ref(),
+                        a.maps.as_ref(),
                         &a.participants,
                         toggle_indicator(a.hidden_bid_toggle_enabled, a.bid_voice_gate),
                     )
@@ -410,6 +480,37 @@ impl Assets {
             "AUCTION_TOP_SALE_AREA",
             &[0],
         )?;
+        let layout = panel(
+            "gamedata2/brand_new_panels/new_auction_layout.tm",
+            "AUCTION_LAYOUT_BACKING",
+            "AUCTION_LAYOUT_TITLE",
+            &[1],
+        )?;
+        let mut map = panel(
+            "gamedata2/brand_new_panels/new_auction_map.tm",
+            "AUCTION_MAP_BACKING",
+            "AUCTION_MAP_TITLE",
+            &[1],
+        )?;
+        // 4159a0 uses half-alpha black for this panel's backing.
+        map.fill = Surface::solid();
+        map.fill.rect(map.backing, [0x7f000000; 4]);
+        map.fill
+            .rect(map.title, [0xff909090, 0xff909090, 0x7f909090, 0x7f909090]);
+        let navigator = TextureSet::parse(payload("gamedata2/GenericTextures/textures.gtd")?)
+            .map_err(|e| e.to_string())?;
+        let map_texture = Surface::new(
+            navigator
+                .textures
+                .first()
+                .ok_or("Auction navigator base texture missing")?,
+        );
+        let ownership_texture = Surface::new(
+            navigator
+                .textures
+                .get(13)
+                .ok_or("Auction navigator ownership texture missing")?,
+        );
         let buttons = [
             "AUCTION_BID50",
             "AUCTION_BID100",
@@ -459,6 +560,10 @@ impl Assets {
             bid,
             timer,
             top,
+            layout,
+            map,
+            map_texture,
+            ownership_texture,
             background: color,
             category_titles: (0..52)
                 .map(|i| {
@@ -584,6 +689,7 @@ impl Assets {
             hover,
             pressed,
             None,
+            None,
             &[],
             toggle_indicator(true, false),
         )
@@ -707,12 +813,50 @@ impl Assets {
         hover: Option<usize>,
         pressed: bool,
         info: Option<&Info>,
+        maps: Option<&openmt2001::auction_panel::Maps>,
         participants: &[crate::auction_labels::Participant],
         toggle: Option<usize>,
     ) -> Result<PreparedScene, String> {
+        let surfaces =
+            self.surfaces_with_info(state, hover, pressed, info, maps, participants, toggle)?;
+        renderer.prepare(
+            &surfaces.iter().map(Surface::draw).collect::<Vec<_>>(),
+            [
+                2. / 640.,
+                0.,
+                0.,
+                0.,
+                0.,
+                -2. / 480.,
+                0.,
+                0.,
+                0.,
+                0.,
+                1.,
+                0.,
+                -1.,
+                1.,
+                0.,
+                1.,
+            ],
+            None,
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn surfaces_with_info(
+        &self,
+        state: &crate::auction_controls::State,
+        hover: Option<usize>,
+        pressed: bool,
+        info: Option<&Info>,
+        maps: Option<&openmt2001::auction_panel::Maps>,
+        participants: &[crate::auction_labels::Participant],
+        toggle: Option<usize>,
+    ) -> Result<Vec<Surface>, String> {
         let mut surfaces = self.bid.base.clone();
         surfaces.push(self.bid.fill.clone());
         self.participant_surfaces(&mut surfaces, participants)?;
+        self.map_surfaces(&mut surfaces, info, maps)?;
         if let Some(info) = info {
             let bounds = |name| {
                 self.top
@@ -790,9 +934,9 @@ impl Assets {
         if state.price_label.is_some() {
             //414b17 passes only language1549 to441220; the preceding formatted
             //price buffer is unused in retail1.4.
-            self.text(&mut surfaces, 0, 1549, self.bid.title, None)?;
+            self.bid_title(&mut surfaces, 1549)?;
         } else if state.ticks == 0 {
-            self.text(&mut surfaces, 0, 1550, self.bid.title, None)?;
+            self.bid_title(&mut surfaces, 1550)?;
         }
         if let Some(image) = toggle {
             // 413e55 configures language1551 in font1, style5, inset20,
@@ -830,7 +974,22 @@ impl Assets {
                 [u32::MAX; 4],
             );
             surfaces.push(surface);
-            if i >= 3 {
+            if i < 3 {
+                let amount = ui::integer_money(
+                    [50, 100, 500][i],
+                    &self.strings[2243],
+                    self.strings[2244].first() != Some(&0x4c),
+                );
+                let mut pages = self.fonts[1].clone();
+                ui::text_widget_style4(
+                    &mut pages,
+                    &self.tabs[1],
+                    &amount,
+                    self.buttons[i],
+                    u32::MAX,
+                )?;
+                surfaces.extend(pages);
+            } else {
                 self.text(&mut surfaces, 1, [1553, 1554][i - 3], self.buttons[i], None)?;
             }
         }
@@ -865,28 +1024,7 @@ impl Assets {
                 None => {}
             }
         }
-        renderer.prepare(
-            &surfaces.iter().map(Surface::draw).collect::<Vec<_>>(),
-            [
-                2. / 640.,
-                0.,
-                0.,
-                0.,
-                0.,
-                -2. / 480.,
-                0.,
-                0.,
-                0.,
-                0.,
-                1.,
-                0.,
-                -1.,
-                1.,
-                0.,
-                1.,
-            ],
-            None,
-        )
+        Ok(surfaces)
     }
 }
 
@@ -1241,6 +1379,7 @@ mod bid_facing_tests {
                     None,
                     false,
                     Some(&info),
+                    None,
                     &[],
                     toggle_indicator(true, false),
                 )
