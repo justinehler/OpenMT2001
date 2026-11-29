@@ -1,6 +1,7 @@
 //! Moving transport, road, crowd, environment, construction, block and coast
 //! sound requests (original 4aefc0 dispatcher). The binary's
 //! `transport_audio::Player` serves them.
+use crate::stall::SenderExt;
 use crate::traffic::{RouteSound, scene::EnvironmentCall};
 use std::sync::mpsc;
 
@@ -101,7 +102,7 @@ pub fn submit(sender: &Option<mpsc::Sender<Request>>, operation: Operation) -> R
     // Inspection retirement drops its audio receiver before the worker's
     // 16 ms loop notices its session channel closed. Sound presentation must
     // not turn that ordinary teardown frame into a simulation failure.
-    let _ = sender.send(Request { operation });
+    let _ = sender.stall_send(Request { operation }, crate::stall_site!("channel send"));
     Ok(())
 }
 

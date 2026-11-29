@@ -1,4 +1,5 @@
 use crate::present::Presenter;
+use openmt2001::stall::SenderExt;
 use rodio::Source;
 use std::{
     path::{Path, PathBuf},
@@ -136,7 +137,7 @@ fn load_intro_music(
                 .map(|sample| f32::from_le_bytes(sample.try_into().unwrap()))
                 .collect())
         });
-        let _ = sender.send(decoded);
+        let _ = sender.stall_send(decoded, openmt2001::stall_site!("channel send"));
     });
     receiver
 }
@@ -509,6 +510,15 @@ impl ApplicationHandler for App {
         {
             return;
         }
+        let _stage = openmt2001::stall_stage!("winit window event");
+        match &event {
+            WindowEvent::Focused(focused) => openmt2001::stall::focused(*focused),
+            WindowEvent::Occluded(hidden) => openmt2001::stall::hidden(*hidden),
+            WindowEvent::Resized(size) => {
+                openmt2001::stall::zero_size(size.width == 0 || size.height == 0)
+            }
+            _ => {}
+        }
         let redraw = matches!(&event, WindowEvent::RedrawRequested);
         // All early returns are confined to the inner dispatcher. Actual menu
         // edits/profile identity changes commit before the next event's prefix.
@@ -574,6 +584,7 @@ impl ApplicationHandler for App {
         }
     }
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let _stage = openmt2001::stall_stage!("winit event-loop wait");
         self.about_to_wait_inner(event_loop);
     }
 }
@@ -1130,6 +1141,9 @@ impl App {
     }
 }
 pub fn run() -> Result<(), Error> {
+    let _watchdog = openmt2001::stall::start()?;
+    let _diagnostic = openmt2001::stall::register("main/winit-render");
+    let _stage = openmt2001::stall_stage!("winit event loop");
     let mut root = PathBuf::from("assets");
     let mut ffmpeg = std::env::var_os("OPENMT2001_FFMPEG")
         .map(PathBuf::from)
@@ -1302,13 +1316,14 @@ pub fn run() -> Result<(), Error> {
         profile_root,
     };
     std::thread::spawn(move || {
-        let _ = intro_sender.send(
+        let _ = intro_sender.stall_send(
             crate::intro::Assets::load_with_source_options(paths, &source_options).map(
                 |mut assets| {
                     assets.set_spatial_audio(spatial_audio);
                     assets
                 },
             ),
+            openmt2001::stall_site!("channel send"),
         );
     });
     let now = Instant::now();

@@ -35,6 +35,7 @@ fn contained(root: &Path, path: &Path) -> Result<PathBuf, String> {
 // Modern ordering policy, not a claim about Windows enumeration order.
 // Reject case collisions even when the requested spelling exists exactly.
 fn ordered_entries(path: &Path) -> Result<Vec<(String, PathBuf)>, String> {
+    let _stage = crate::stall_stage!("campaign script directory read");
     let mut entries = Vec::new();
     for entry in fs::read_dir(path).map_err(|e| format!("{}: {e}", path.display()))? {
         let entry = entry.map_err(|e| e.to_string())?;
@@ -65,6 +66,7 @@ fn ordered_entries(path: &Path) -> Result<Vec<(String, PathBuf)>, String> {
 }
 
 pub fn original_path(root: &Path, name: &str) -> Result<Option<PathBuf>, String> {
+    let _stage = crate::stall_stage!("campaign script path lookup");
     let root = fs::canonicalize(root).map_err(|e| format!("{}: {e}", root.display()))?;
     let name = name.replace('\\', "/");
     if name.is_empty()
@@ -92,6 +94,7 @@ pub fn original_path(root: &Path, name: &str) -> Result<Option<PathBuf>, String>
 }
 
 fn read_registration(path: &Path, remaining: &mut usize) -> Result<Vec<u8>, String> {
+    let _stage = crate::stall_stage!("campaign registration file open/read");
     let mut bytes = Vec::new();
     fs::File::open(path)
         .and_then(|file| file.take((*remaining + 1) as u64).read_to_end(&mut bytes))
@@ -200,6 +203,7 @@ fn discover_registrations(
 }
 
 fn directory_checksum(scripts: &Path, name: &[u8]) -> Result<Option<i32>, String> {
+    let _stage = crate::stall_stage!("campaign script checksum metadata");
     let name = std::str::from_utf8(name).map_err(|_| "non-UTF8 level directory")?;
     let Some(directory) = original_path(scripts, name)? else {
         return Ok(None);
@@ -225,6 +229,7 @@ fn directory_checksum(scripts: &Path, name: &[u8]) -> Result<Option<i32>, String
         //48d570 contributes -1 for a Lua file that cannot be opened/read.
         // Stream checksum inputs so large authored files cannot grow host memory.
         let value = (|| -> std::io::Result<i32> {
+            let _stage = crate::stall_stage!("campaign script checksum file open/read");
             let mut file = fs::File::open(path)?;
             let mut buffer = [0u8; 8192];
             let mut sum = 0i32;
@@ -262,7 +267,7 @@ pub fn profile_path(root: &Path, name: &[u8]) -> PathBuf {
 }
 pub fn load_progress(catalog: &mut Catalog, path: &Path) -> Result<(), String> {
     catalog.reset_progress();
-    match fs::read_to_string(path) {
+    match crate::stall::read_to_string(path, crate::stall_site!("campaign progress file read")) {
         Ok(source) => script::apply_profile(catalog, &source)?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(format!("{}: {e}", path.display())),

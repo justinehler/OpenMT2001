@@ -1,5 +1,6 @@
 //! `Intro::poll_world_sessions`, a phase of `Intro::draw` (#99).
 use super::*;
+use openmt2001::stall::SenderExt;
 
 impl Intro {
     pub(super) fn poll_world_sessions(&mut self) -> Result<(), String> {
@@ -42,7 +43,10 @@ impl Intro {
             {
                 let (reply, answer) = mpsc::channel();
                 sender
-                    .send(FreshRequest::Residents { reply })
+                    .stall_send(
+                        FreshRequest::Residents { reply },
+                        openmt2001::stall_site!("channel send"),
+                    )
                     .map_err(|e| e.to_string())?;
                 view.people_pending = Some(answer);
                 view.last_people_query = Instant::now();
@@ -96,7 +100,10 @@ impl Intro {
             {
                 let (reply, answer) = mpsc::channel();
                 sender
-                    .send(FreshRequest::Vehicles { reply })
+                    .stall_send(
+                        FreshRequest::Vehicles { reply },
+                        openmt2001::stall_site!("channel send"),
+                    )
                     .map_err(|e| e.to_string())?;
                 view.vehicles_pending = Some(answer);
             }
@@ -141,7 +148,10 @@ impl Intro {
             {
                 let (reply, answer) = mpsc::channel();
                 sender
-                    .send(FreshRequest::Transport { reply })
+                    .stall_send(
+                        FreshRequest::Transport { reply },
+                        openmt2001::stall_site!("channel send"),
+                    )
                     .map_err(|e| e.to_string())?;
                 view.transport_pending = Some(answer);
             }
