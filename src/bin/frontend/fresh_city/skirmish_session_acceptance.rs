@@ -223,9 +223,11 @@ fn check_authored_records(
         assert_ne!(binding.handle, 0);
         let model = &state.models.models[binding.handle as usize - 1];
         let prepared = openmt2001::geometry::prepare(&scene.layers);
+        // The original lot rectangle (004873b1) participates in model bounds.
         let positions: Vec<_> = openmt2001::geometry::facade_positions(&prepared)
             .into_iter()
             .chain(openmt2001::roof::mesh(&prepared).positions)
+            .chain(scene.ground_mesh().positions)
             .map(|p| scene.local_position(p))
             .collect();
         assert!(!positions.is_empty());
