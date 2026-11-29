@@ -1187,7 +1187,8 @@ mod tests {
     #[test]
     fn lobby_start_label_and_frame_follow_offline_and_network_availability() {
         use openmt2001::network::lobby::{Request, Settings, Snapshot};
-        let panel = synthetic_panel();
+        let mut panel = synthetic_panel();
+        panel.generic[262].pixels = vec![0, 255, 0, 255];
         let mut roster =
             Roster::new(b"Host", 0, std::array::from_fn(|_| b"AI".to_vec()), [0; 6]).unwrap();
         assert!(!roster.start_enabled());
@@ -1195,6 +1196,26 @@ mod tests {
         roster.toggle_ai(1).unwrap();
         assert!(roster.start_enabled());
         assert_start_style(&panel, roster.slots(), roster.start_enabled());
+        roster.toggle_ready();
+        assert!(roster.slots()[0].ready);
+        assert!(roster.start_enabled());
+        assert_start_style(&panel, roster.slots(), roster.start_enabled());
+        let out = surfaces(&panel, roster.slots(), roster.start_enabled(), 0);
+        let ready = panel.action_bounds(18).unwrap();
+        let checkbox = out
+            .iter()
+            .find(|surface| {
+                surface
+                    .vertices
+                    .first()
+                    .is_some_and(|v| v[..2] == ready[..2])
+                    && surface
+                        .vertices
+                        .get(2)
+                        .is_some_and(|v| v[..2] == ready[2..])
+            })
+            .unwrap();
+        assert_eq!(checkbox.pixels, panel.generic[262].pixels);
         let mut snapshot = Snapshot::host(
             Settings {
                 name: b"Session".to_vec(),
@@ -1426,8 +1447,7 @@ mod tests {
         assert!(state.visible);
         state.roster.rename(0, b"Justin2").unwrap();
         state.activate(18).unwrap();
-        assert!(!state.enabled(25));
-        state.activate(18).unwrap();
+        assert!(state.roster.slots()[0].ready);
         assert!(state.enabled(25));
         #[cfg(feature = "capture")]
         {
