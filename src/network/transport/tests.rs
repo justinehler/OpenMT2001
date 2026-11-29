@@ -620,12 +620,11 @@ fn standby_resume_adopts_own_slot_and_nonzero_authority_with_fresh_sequences() {
         true
     });
     // Keep the initial authority link intact: this groundwork does not promote.
-    assert_eq!(
-        host.lock().unwrap().peers[usize::from(hp.slot())]
+    assert!(
+        !host.lock().unwrap().peers[usize::from(hp.slot())]
             .as_ref()
             .unwrap()
-            .authority,
-        false
+            .authority
     );
     host.pump(ha, None).unwrap();
 }
