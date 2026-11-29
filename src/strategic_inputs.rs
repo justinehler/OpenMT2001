@@ -139,13 +139,13 @@ impl Inputs {
         if manager.players.len() > 6 || word(&manager.bytes, 8) as usize != manager.players.len() {
             return Err("C actual86d1f8 roster extent mismatch".into());
         }
-        if world.buildings.len() != 600 {
+        if !crate::building_pool::valid_storage(&world.buildings) {
             return Err("C requires actual600 building slots".into());
         }
         let mut building_active = [0; 600];
         let mut before_colors = [0; 600];
         let mut owner_colors = [0; 600];
-        for (i, b) in world.buildings.iter().enumerate() {
+        for (i, b) in world.buildings.iter().take(600).enumerate() {
             building_active[i] = b[0x3f];
             before_colors[i] = word(b, 0x90);
             if b[0x3f] == 0 {
@@ -281,7 +281,7 @@ impl Writeback {
             .position(|p| p.reference == self.current_reference)
             .ok_or("C writeback human no longer live")?;
         if session.roster.status.current_player != self.current_reference
-            || session.world.buildings.len() != 600
+            || !crate::building_pool::valid_storage(&session.world.buildings)
         {
             return Err("C writeback authority changed across synchronous boundary".into());
         }
@@ -290,14 +290,14 @@ impl Writeback {
             return Err("C poll scratch changed while Host was suspended".into());
         }
         //Validate ALL cells before the first write; never bypass a mismatch.
-        for (i, b) in session.world.buildings.iter().enumerate() {
+        for (i, b) in session.world.buildings.iter().take(600).enumerate() {
             if b[0x3f] != self.active[i] || word(b, 0x90) != self.before_colors[i] {
                 return Err("C colors changed while Host was suspended".into());
             }
         }
         self.poll
             .write(&mut session.roster.manager.players[current].bytes);
-        for (i, b) in session.world.buildings.iter_mut().enumerate() {
+        for (i, b) in session.world.buildings.iter_mut().take(600).enumerate() {
             if self.active[i] != 0 {
                 b[0x90..0x94].copy_from_slice(&self.colors[i].to_le_bytes());
             }

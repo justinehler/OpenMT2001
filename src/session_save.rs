@@ -648,7 +648,20 @@ impl<'data> Session<'data> {
         if self.tutorial_state != 0 {
             return Err("Manual Save is disabled in tutorials".into());
         }
-        SaveProjection {
+        let preview_ranges = self.world.category_footprints;
+        let preview = crate::construction_preview::take(
+            &mut self.world.city.categories,
+            &mut self.world.city.buildings,
+        )?;
+        if let Some(record) = &preview {
+            self.refresh_preview_bounds(crate::construction_preview::category(record)?)?;
+            crate::ai_space::refresh_all(
+                &mut self.world.city.category_footprints,
+                &self.world.city.categories,
+                image,
+            )?;
+        }
+        let result = SaveProjection {
             live_commands: &self.live_commands,
             city: &mut self.world.city,
             clock: &self.world.clock,
@@ -690,7 +703,17 @@ impl<'data> Session<'data> {
             host,
             interface_mode,
             continuation,
-        )
+        );
+        if let Some(record) = preview {
+            crate::construction_preview::restore(
+                &mut self.world.city.categories,
+                &mut self.world.city.buildings,
+                record,
+            )?;
+            self.refresh_preview_bounds(crate::construction_preview::category(&record)?)?;
+            self.world.category_footprints = preview_ranges;
+        }
+        result
     }
 
     /// Apply only after checked native restoration has reconstructed geometry

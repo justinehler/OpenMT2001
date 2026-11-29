@@ -2,6 +2,31 @@
 pub const RECORD_SIZE: usize = 0x394;
 pub const COUNT: usize = 600;
 
+/// The optional last row holds the planner's ID -1 node. It belongs to a
+/// property chain, but not to the original 600 indexed simulation records.
+pub fn indexed(records: &[[u8; RECORD_SIZE]]) -> &[[u8; RECORD_SIZE]] {
+    &records[..records.len().min(COUNT)]
+}
+
+pub fn valid_storage(records: &[[u8; RECORD_SIZE]]) -> bool {
+    records.len() == COUNT
+        || (records.len() == COUNT + 1 && records[COUNT][..4] == u32::MAX.to_le_bytes())
+}
+
+fn bound_height(
+    slot: usize,
+    record: &[u8; RECORD_SIZE],
+    geometry: &mut impl GeometryBinding,
+) -> Result<f32, String> {
+    if slot == COUNT {
+        // The preview has no retained renderer/model handle. Its prepared
+        // model bound is stored locally, outside the indexed pool.
+        Ok(f32::from_le_bytes(record[0x168..0x16c].try_into().unwrap()))
+    } else {
+        geometry.model_height(u32::from_le_bytes(record[0x170..0x174].try_into().unwrap()))
+    }
+}
+
 /// Original445350 uses live BusinessInfo+34 and adds image5251b8 (0.999)
 /// before FTOL. This differs from the later stock-capacity calculation.
 pub fn capacity(record: &[u8; RECORD_SIZE], rate: f32) -> i32 {
@@ -31,10 +56,10 @@ pub fn reset(
 /// Original445650 finds storage but does not mark it active. The constructor
 /// performs that write; callers must not treat this lookup as a reservation.
 pub fn first_free(records: &[[u8; RECORD_SIZE]]) -> Result<Option<usize>, String> {
-    if records.len() != COUNT {
+    if !valid_storage(records) {
         return Err("building allocation requires600 slots".into());
     }
-    Ok(records.iter().position(|record| record[0x3f] == 0))
+    Ok(indexed(records).iter().position(|record| record[0x3f] == 0))
 }
 
 /// Original445f50 links an already initialized building. References stored in
@@ -46,7 +71,7 @@ pub fn append_category(
     slot: usize,
     base: u32,
 ) -> Result<(), String> {
-    if records.len() != COUNT || slot >= COUNT || base == 0 {
+    if !valid_storage(records) || slot >= records.len() || base == 0 {
         return Err("invalid building arena for category append".into());
     }
     let reference = base
@@ -62,7 +87,7 @@ pub fn append_category(
         let offset = tail
             .checked_sub(base)
             .ok_or("category tail precedes building arena")? as usize;
-        if !offset.is_multiple_of(RECORD_SIZE) || offset / RECORD_SIZE >= COUNT {
+        if !offset.is_multiple_of(RECORD_SIZE) || offset / RECORD_SIZE >= records.len() {
             return Err("category tail leaves building arena".into());
         }
         records[offset / RECORD_SIZE][0x44..0x48].copy_from_slice(&reference.to_le_bytes());
@@ -85,7 +110,7 @@ pub trait GeometryBinding {
 
 /// Original447a90's category bounds write. The same bounds refresh runs after
 /// both insertion and removal, so it is kept as one numeric state helper.
-fn refresh_category_bounds(category: &mut [u8; 0x17c], height: f32) {
+pub(crate) fn refresh_category_bounds(category: &mut [u8; 0x17c], height: f32) {
     for corner in 0..8 {
         let point = [
             if corner & 1 == 0 { -41_f32 } else { 41. },
@@ -120,7 +145,7 @@ pub fn bind_category(
     category_reference: u32,
     geometry: &mut impl GeometryBinding,
 ) -> Result<(), String> {
-    if records.len() != COUNT || slot >= COUNT || category_reference == 0 {
+    if !valid_storage(records) || slot >= records.len() || category_reference == 0 {
         return Err("invalid category/building storage".into());
     }
     records[slot][0x40..0x44].copy_from_slice(&category_reference.to_le_bytes());
@@ -139,13 +164,14 @@ pub fn bind_category(
         let offset = reference
             .checked_sub(building_base)
             .ok_or("building link precedes arena")? as usize;
-        if !offset.is_multiple_of(RECORD_SIZE) || offset / RECORD_SIZE >= COUNT || visited >= COUNT
+        if !offset.is_multiple_of(RECORD_SIZE)
+            || offset / RECORD_SIZE >= records.len()
+            || visited >= COUNT
         {
             return Err("invalid or cyclic category building chain".into());
         }
         let record = &records[offset / RECORD_SIZE];
-        let candidate =
-            geometry.model_height(u32::from_le_bytes(record[0x170..0x174].try_into().unwrap()))?;
+        let candidate = bound_height(offset / RECORD_SIZE, record, geometry)?;
         if candidate > height {
             height = candidate;
         }
@@ -296,7 +322,7 @@ pub fn remove_category_building(
     geometry: &mut impl GeometryBinding,
     callbacks: &mut RemovalCallbacks<'_>,
 ) -> Result<Option<usize>, String> {
-    if records.len() != COUNT || building_base == 0 {
+    if !valid_storage(records) || building_base == 0 {
         return Err("invalid building removal storage".into());
     }
     let mut reference = u32::from_le_bytes(category[0x15c..0x160].try_into().unwrap());
@@ -306,7 +332,7 @@ pub fn remove_category_building(
         let offset = reference
             .checked_sub(building_base)
             .ok_or("category link precedes building arena")? as usize;
-        if !offset.is_multiple_of(RECORD_SIZE) || offset / RECORD_SIZE >= COUNT {
+        if !offset.is_multiple_of(RECORD_SIZE) || offset / RECORD_SIZE >= records.len() {
             return Err("invalid category building chain".into());
         }
         let slot = offset / RECORD_SIZE;
@@ -334,7 +360,7 @@ pub fn remove_category_building(
             category[0x160..0x164].fill(0);
         } else {
             category[0x15c..0x160].copy_from_slice(&next.to_le_bytes());
-            let next_slot = slot_from_reference(next, building_base)?;
+            let next_slot = slot_from_reference(next, building_base, records.len())?;
             records[next_slot][0x48..0x4c].fill(0);
         }
     } else {
@@ -344,10 +370,10 @@ pub fn remove_category_building(
         } else {
             next
         };
-        let previous_slot = slot_from_reference(previous, building_base)?;
+        let previous_slot = slot_from_reference(previous, building_base, records.len())?;
         records[previous_slot][0x44..0x48].copy_from_slice(&next_after.to_le_bytes());
         if next_after != 0 {
-            let next_slot = slot_from_reference(next_after, building_base)?;
+            let next_slot = slot_from_reference(next_after, building_base, records.len())?;
             records[next_slot][0x48..0x4c].copy_from_slice(&previous.to_le_bytes());
         }
     }
@@ -392,9 +418,8 @@ pub fn remove_category_building(
     let mut height = 10_f32;
     let mut visited = 0;
     while reference != 0 {
-        let remaining_slot = slot_from_reference(reference, building_base)?;
-        let handle = u32::from_le_bytes(records[remaining_slot][0x170..0x174].try_into().unwrap());
-        let candidate = geometry.model_height(handle)?;
+        let remaining_slot = slot_from_reference(reference, building_base, records.len())?;
+        let candidate = bound_height(remaining_slot, &records[remaining_slot], geometry)?;
         if candidate > height {
             height = candidate;
         }
@@ -409,11 +434,11 @@ pub fn remove_category_building(
     Ok(Some(slot))
 }
 
-fn slot_from_reference(reference: u32, building_base: u32) -> Result<usize, String> {
+fn slot_from_reference(reference: u32, building_base: u32, length: usize) -> Result<usize, String> {
     let offset = reference
         .checked_sub(building_base)
         .ok_or("building link precedes arena")? as usize;
-    if !offset.is_multiple_of(RECORD_SIZE) || offset / RECORD_SIZE >= COUNT {
+    if !offset.is_multiple_of(RECORD_SIZE) || offset / RECORD_SIZE >= length {
         return Err("building link leaves arena".into());
     }
     Ok(offset / RECORD_SIZE)
