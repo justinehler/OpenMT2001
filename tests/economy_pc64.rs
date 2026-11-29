@@ -63,6 +63,61 @@ fn replenishment_retains_cost_through_the_business_store() {
 }
 
 #[test]
+fn daily_restock_posts_the_retained_replenishment_cost() {
+    // The unused 4722f0 quote spills after each slot; live 461c40 must not.
+    // Even with no turnover, capacity limit or modifier their totals differ.
+    let prices = [2_f32.powi(24), 1., 1.];
+    let lines = prices.map(|unit_cost| economy::RestockLine {
+        stock: 0,
+        target: 1,
+        unit_cost,
+    });
+    assert_eq!(economy::restocking_cost(&lines), 16_777_216.);
+    let mut records = vec![[0; 544]; 600];
+    records[0][10] = 1;
+    records[0][0x21c] = 1;
+    for at in [0x1b8, 0x1ba, 0x1bc] {
+        records[0][at..at + 2].copy_from_slice(&1_i16.to_le_bytes());
+    }
+    let mut parameters: Vec<_> = (0..600).map(|_| None).collect();
+    parameters[0] = Some(economy::BusinessDayParameters {
+        capacity: 3,
+        catalog_mask: 7,
+        prices: prices.to_vec(),
+        utility_scalar: 1,
+        utility_rates: [0.; 4],
+        landlord: 0,
+    });
+    let mut players = [player()];
+    let postings = economy::update_daily_businesses(
+        &mut records,
+        &parameters,
+        &mut economy::ResidentAccounts {
+            active_count: 0,
+            nodes: vec![],
+            accounts: vec![],
+        },
+        &mut players,
+        &mut economy::Utilities::new([0; 4]),
+    )
+    .unwrap();
+    let charge = -16_777_218_f32;
+    assert_eq!(postings[0].amount, charge);
+    assert_eq!(float(&records[0], 0x30), charge);
+    assert_eq!(float(&records[0], 0x1c), charge);
+    assert_eq!(players[0].cash, charge);
+    assert_eq!(players[0].ledger(0x11), Some(charge));
+    assert_eq!(players[0].ledger(0x13), Some(0.));
+    assert_eq!(float(&records[0], 0x218).to_bits(), 3);
+    for at in [0x80, 0xb4, 0xe8] {
+        assert_eq!(
+            u16::from_le_bytes(records[0][at..at + 2].try_into().unwrap()),
+            1
+        );
+    }
+}
+
+#[test]
 fn replenishment_keeps_per_slot_turnover_ledger_stores() {
     let mut owner = player();
     let mut account = economy::BusinessAccount {

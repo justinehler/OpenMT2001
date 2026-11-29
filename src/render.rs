@@ -1139,7 +1139,10 @@ impl Renderer {
                 );
             }
         }
-        self.queue.submit(Some(encoder.finish()));
+        {
+            let _stage = crate::stall_stage!("queue submit");
+            self.queue.submit(Some(encoder.finish()))
+        };
         Ok(())
     }
 
@@ -1764,7 +1767,10 @@ impl Renderer {
         }
         let commands = encoder.finish();
         let submit_started = encode_started.map(|_| std::time::Instant::now());
-        self.queue.submit([commands]);
+        {
+            let _stage = crate::stall_stage!("queue submit");
+            self.queue.submit([commands])
+        };
         if let (Some(profile), Some(encode), Some(submit)) =
             (&self.submission_profile, encode_started, submit_started)
         {
@@ -2522,7 +2528,7 @@ mod depth_tests {
         let build = read("OPENMT2001_BUILD_FILE");
         let suncols = read("OPENMT2001_SUNCOLS");
         let save = read("OPENMT2001_SAVE_ONE");
-        let assemble = |phase, cache: Option<&mut crate::texture::LoaderCache>| {
+        let assemble = |phase, cached_entry| {
             let request = crate::render_scene::Request {
                 build_file: &build,
                 source: crate::render_scene::Source::Save(&save),
@@ -2538,20 +2544,19 @@ mod depth_tests {
                 height: 960,
                 animated: true,
             };
-            if let Some(cache) = cache {
-                crate::render_scene::assemble_with_style_cached(request, None, cache).unwrap()
+            if cached_entry {
+                crate::render_scene::assemble_with_style_cached(request, None).unwrap()
             } else {
                 crate::render_scene::assemble(request).unwrap()
             }
         };
-        let mut converted = crate::texture::LoaderCache::default();
-        let scene = assemble(9, Some(&mut converted));
+        let scene = assemble(9, true);
         for phase in [10, 21] {
             let started = std::time::Instant::now();
-            let plain = assemble(phase, None);
+            let plain = assemble(phase, false);
             let uncached = started.elapsed();
             let started = std::time::Instant::now();
-            let cached = assemble(phase, Some(&mut converted));
+            let cached = assemble(phase, true);
             let elapsed = started.elapsed();
             assert_eq!(plain.draws.len(), cached.draws.len());
             for (a, b) in plain.draws.iter().zip(&cached.draws) {
@@ -2572,7 +2577,7 @@ mod depth_tests {
                 }
             }
             eprintln!(
-                "Original city hour {phase} assembly: uncached {uncached:?}, cached original conversions {elapsed:?}; all draw vertices/colors/specular/textures equal"
+                "Original city hour {phase} assembly: uncached {uncached:?}, cached entry {elapsed:?}; all draw vertices/colors/specular/textures equal"
             );
         }
         let started = std::time::Instant::now();

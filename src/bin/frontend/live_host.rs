@@ -420,14 +420,30 @@ impl Host {
     /// exist. These calls already changed the loaded world during restoration.
     pub fn apply_restored_presentation(
         &mut self,
-        postings: Vec<openmt2001::economy::AccountPosting>,
+        calls: Vec<openmt2001::session::restore::Presentation>,
     ) -> Result<(), String> {
-        for posting in postings {
-            // The loader resolved locality at the original posting boundary.
-            // Replay that decision after the UI channels have been attached.
-            account_ui_post(posting, u8::try_from(posting.player).ok(), |amount| {
-                ledger_ui_post(&mut self.cash_arrow, &self.gameplay_sound, true, amount, 0.)
-            })?;
+        use openmt2001::session::restore::Presentation;
+        for call in calls {
+            match call {
+                Presentation::AccountPosted(posting) => {
+                    // Locality was resolved at the original posting boundary.
+                    account_ui_post(posting, u8::try_from(posting.player).ok(), |amount| {
+                        ledger_ui_post(&mut self.cash_arrow, &self.gameplay_sound, true, amount, 0.)
+                    })?;
+                }
+                Presentation::TargetedSound { actor_is_current } => {
+                    gameplay_requests::enqueue(
+                        &self.gameplay_sound,
+                        gameplay_requests::Operation::Targeted { actor_is_current },
+                    )?;
+                }
+                Presentation::BuildingAppearance { .. } => {
+                    // As in live card dispatch, the scene uses the final world;
+                    // dynamic appearance callbacks remain visible as pending.
+                    self.pending_presentation.insert(0x485520);
+                }
+                Presentation::RefreshInterface => (),
+            }
         }
         Ok(())
     }
@@ -1991,16 +2007,11 @@ impl Host {
         for index in self.commands_seen..session.hooks.commands.len() {
             self.collect_script_closes(session, index);
             let (command, arguments) = &session.hooks.commands[index];
-            if let Some(process) = &self.process_runtime {
-                if let Err(error) = apply_source_picking_command(process, command, arguments) {
-                    self.fail(error);
-                    return;
-                }
+            if let Err(error) = self.apply_tutorial_controls(command, arguments) {
+                self.fail(error);
+                return;
             }
             match command {
-                level_script::Command::TutorialEnableAllPicking => {
-                    self.tutorial_controls.picking_disabled = false;
-                }
                 level_script::Command::PlaySound => {
                     let result = match arguments.as_slice() {
                         [Value::Bytes(name)] => std::str::from_utf8(name)
@@ -2033,18 +2044,6 @@ impl Host {
                         Err(error) => self.fail(error),
                     }
                 }
-                level_script::Command::TutorialDisableAllControls => {
-                    self.tutorial_controls.all_disabled = true;
-                    self.tutorial_enabled_controls.clear();
-                }
-                level_script::Command::TutorialDisableAllPicking => {
-                    //Common enable toggles independently of retained block/
-                    //building policy. EnableAll must restore the same gate.
-                    self.tutorial_controls.picking_disabled = true;
-                }
-                level_script::Command::TutorialDisableCameraControl => {
-                    self.tutorial_controls.camera_disabled = true
-                }
                 level_script::Command::TutorialArrow => {
                     if let [Value::Number(x), Value::Number(y)] = arguments.as_slice() {
                         self.tutorial_arrows.push([*x as i32, *y as i32]);
@@ -2054,50 +2053,6 @@ impl Host {
                 }
                 level_script::Command::TutorialDismissPrompt => {
                     self.tutorial_arrows.clear();
-                }
-                level_script::Command::TutorialEnableControl
-                | level_script::Command::TutorialEnableControlAndChildren
-                | level_script::Command::TutorialDisableControl => {
-                    if let [Value::Number(value)] = arguments.as_slice() {
-                        let id = *value as u32;
-                        if matches!(
-                            command,
-                            level_script::Command::TutorialEnableControl
-                                | level_script::Command::TutorialEnableControlAndChildren
-                        ) {
-                            self.tutorial_enabled_controls.insert(id);
-                            // Native4db910/48dd60 recursively enables descendants.
-                            // The retained owned-business group30 contains hyperlink6.
-                            if matches!(id, 30 | 32)
-                                && matches!(
-                                    command,
-                                    level_script::Command::TutorialEnableControlAndChildren
-                                )
-                            {
-                                self.tutorial_enabled_controls.insert(6);
-                            }
-                            if id == 104
-                                && matches!(
-                                    command,
-                                    level_script::Command::TutorialEnableControlAndChildren
-                                )
-                            {
-                                // Native420f20..4228e9 publishes these same-manager
-                                // descendants before publishing manager104. Internal
-                                // callbacks88/99 and property-rights91 are not nodes.
-                                self.tutorial_enabled_controls.extend([
-                                    86, 87, 89, 90, 92, 93, 94, 95, 96, 97, 98, 100, 101, 102,
-                                ]);
-                            }
-                        } else {
-                            self.tutorial_enabled_controls.remove(&id);
-                            if matches!(id, 30 | 32) {
-                                self.tutorial_enabled_controls.remove(&6);
-                            }
-                        }
-                    } else {
-                        self.fail("Tutorial control identifier changed".into());
-                    }
                 }
                 level_script::Command::TutorialPositionPrompt => {
                     if let [x, y] = arguments.as_slice() {
@@ -2221,7 +2176,9 @@ impl Host {
                 && matches!(
                     command,
                     level_script::Command::TutorialDisableAllControls
+                        | level_script::Command::TutorialEnableAllControls
                         | level_script::Command::TutorialDisableCameraControl
+                        | level_script::Command::TutorialEnableCameraControl
                         | level_script::Command::TutorialEnableControl
                         | level_script::Command::TutorialEnableControlAndChildren
                         | level_script::Command::TutorialDisableControl
@@ -2294,7 +2251,7 @@ impl Host {
         let block_previous_tick = session.world.clock.timing[0];
         let block_random_state =
             openmt2001::startup_rng::Snapshot::from_seed(session.policy.seed).state(0x8af3ec);
-        let mut construction_sounds = [[None; 2]; 4];
+        let mut construction_sounds = transport_requests::ConstructionSources::default();
         let era_audio = self.era_audio.clone();
         let gameplay_sound = self.gameplay_sound.clone();
         let day_night_flags = &mut self.day_night_flags;
@@ -2338,6 +2295,9 @@ impl Host {
                 Ok(())
             }, |event, clock| {
             use openmt2001::session::tick::Event;
+            if let Event::Tick(tick_event) = &event {
+                construction_sounds.observe_tick(*tick_event);
+            }
             match event {
                 Event::Autosave(request)=>{
                     use openmt2001::save_menu::{AutosaveFailure as Failure,AutosaveStatus as Status,PreparedAutosave};
@@ -2771,12 +2731,16 @@ impl Host {
                 )) => gameplay_requests::request(
                     &gameplay_sound,
                     gameplay_requests::Operation::Targeted { actor_is_current }),
-                // Reviewed original render-only state: animated texture tiles,
-                // category camera-distance cache and two particle systems.
+                Event::Tick(scheduler::Event::Helper(0x450080)) => {
+                    // Source refresh boundary consumed by ConstructionSources.
+                    Ok(0)
+                }
+                // Reviewed original render-only state: animated texture tiles
+                // and two particle systems.
                 // They are visible outstanding features, not
                 // substitutes for simulation callbacks.
                 Event::Tick(scheduler::Event::Helper(
-                    address @ (0x450080 | 0x4eb5b0 | 0x4b5db0),
+                    address @ (0x4eb5b0 | 0x4b5db0),
                 )) => {
                     omitted.insert(address);
                     Ok(0)
@@ -2881,8 +2845,7 @@ impl Host {
                         let at = 0x58 + axis * 4;
                         f32::from_le_bytes(record[at..at + 4].try_into().unwrap())
                     });
-                    transport_requests::insert_construction_source(
-                        &mut construction_sounds, group, position, camera)?;
+                    construction_sounds.insert(group, position, camera)?;
                     Ok(0)
                 }
                 Event::Ai(call) => ai_callback(call, ai_warnings),
@@ -2921,7 +2884,8 @@ impl Host {
                         reciprocal_sum: session.road_traffic.proximity.reciprocal_sum,
                         nearest: session.road_traffic.proximity.nearest,
                         categories: session.world.city.categories,
-                        construction: construction_sounds,
+                        source_camera: camera,
+                        construction: construction_sounds.into_groups(),
                         hour: session.world.clock.hour(),
                         tick: session.world.clock.timing[0],
                         previous_tick: block_previous_tick,
@@ -3258,6 +3222,7 @@ impl Host {
         assets: &CommandAssets<'_, '_>,
     ) -> Result<(), String> {
         self.begin_presentation(session)?;
+        self.apply_restored_presentation(session.take_restored_presentation())?;
         self.event_list_opening = false;
         self.interface_ticks = self.interface_ticks.wrapping_add(1);
         if let Some(connection) = &session.connected {
@@ -3972,6 +3937,7 @@ fn apply_source_picking_command(
         level_script::Command::TutorialDisableAllPicking => PickingWrite::DisableAll,
         level_script::Command::TutorialEnableAllPicking => PickingWrite::EnableAll,
         level_script::Command::TutorialDisableCameraControl => PickingWrite::CameraDisable,
+        level_script::Command::TutorialEnableCameraControl => PickingWrite::CameraEnable,
         level_script::Command::TutorialEnableBlockPicking => PickingWrite::Block(target()),
         level_script::Command::TutorialEnableBuildingPicking => PickingWrite::Building(target()),
         _ => return Ok(()),
@@ -5014,3 +4980,6 @@ mod prompt_dismiss_tests;
 #[cfg(test)]
 #[path = "../../account_posting_test_support.rs"]
 pub(super) mod account_posting_test_support;
+
+#[path = "live_host/interface_controls.rs"]
+mod interface_controls;

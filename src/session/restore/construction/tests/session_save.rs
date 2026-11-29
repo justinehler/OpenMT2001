@@ -381,7 +381,11 @@ fn manual_and_autosave_resume_due_construction_once_in_saved_order() {
                 assert_eq!(world.pending_world.count, 2);
                 assert_eq!(world.ledgers.players[0].cash, 9900.);
                 assert_eq!(
-                    postings.iter().map(|p| p.amount).collect::<Vec<_>>(),
+                    postings
+                        .iter()
+                        .filter_map(crate::session::restore::Presentation::posting)
+                        .map(|p| p.amount)
+                        .collect::<Vec<_>>(),
                     [-10., -30., -20., -40.]
                 );
                 let pending: Vec<_> = world

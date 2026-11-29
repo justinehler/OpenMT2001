@@ -72,6 +72,106 @@ fn fixed_autosave_first_replace_and_profiles_are_exact() {
     );
 }
 #[test]
+fn manual_autosave_names_are_replaced_by_each_midnight_write() {
+    let scratch = Scratch::new();
+    for (index, name) in ["Autosave", "AUTOSAVE", "autosave"].into_iter().enumerate() {
+        let root = scratch.0.join(index.to_string());
+        let path = write_target(&root, &Target::NewName(name.into()), &native(10)).unwrap();
+        let mut clock = crate::clock::Clock {
+            calendar: [23, 0, 0, 23, 0],
+            timing: [0; 6],
+        };
+        let mut controls = crate::clock::Controls {
+            years_per_day: 1,
+            suppress_rollover_query: true,
+            rollover_events_enabled: false,
+            autosave_disabled: false,
+        };
+        for cash in [20, 30] {
+            clock.calendar[0] = 23;
+            let mut published = None;
+            clock.advance_hour(&mut controls, |event, clock, _| {
+                if event == crate::clock::Event::Autosave {
+                    assert_eq!(clock.hour(), 0);
+                    published = Some(
+                        PreparedAutosave::prepare(&root)
+                            .unwrap()
+                            .publish(native(cash))
+                            .unwrap(),
+                    );
+                }
+                true
+            });
+            assert_eq!(published.as_ref(), Some(&path));
+            assert_eq!(fs::read(&path).unwrap(), native(cash));
+            let slots = list_slots(&root).unwrap();
+            assert_eq!(slots.len(), 1);
+            assert_eq!(slots[0].id, format!("{name}.sav"));
+            assert_eq!(slots[0].metadata, Ok([7, 12, cash, 3]));
+            assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+        }
+    }
+}
+#[test]
+fn trailing_dots_and_spaces_save_list_load_and_overwrite() {
+    let scratch = Scratch::new();
+    for (index, name) in ["trip.", "trip ", "...", "   ", ". . "]
+        .into_iter()
+        .enumerate()
+    {
+        let root = scratch.0.join(index.to_string());
+        let path = write_target(&root, &Target::NewName(name.into()), &native(10)).unwrap();
+        let slots = list_slots(&root).unwrap();
+        assert_eq!(slots.len(), 1);
+        assert_eq!(slots[0].name, name);
+        assert_eq!(slots[0].id, format!("{name}.sav"));
+        assert_eq!(path.file_name().unwrap(), slots[0].id.as_str());
+        let bytes = fs::read(&path).unwrap();
+        assert_eq!(bytes, native(10));
+        assert!(crate::save::SaveFile::parse(&bytes).is_ok());
+        assert_eq!(
+            write_target(
+                &root,
+                &Target::ExistingSlot(slots[0].id.clone()),
+                &native(20)
+            )
+            .unwrap(),
+            path
+        );
+        assert_eq!(fs::read(&path).unwrap(), native(20));
+        assert_eq!(list_slots(&root).unwrap()[0].metadata, Ok([7, 12, 20, 3]));
+        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+    }
+    for name in ["", ".", ".."] {
+        assert!(write_target(&scratch.0, &Target::NewName(name.into()), &native(10)).is_err());
+    }
+}
+#[test]
+fn manual_autosave_is_preserved_when_encoding_writing_or_renaming_fails() {
+    let scratch = Scratch::new();
+    let path = write_target(&scratch.0, &Target::NewName("Autosave".into()), &native(10)).unwrap();
+    assert!(
+        PreparedAutosave::prepare(&scratch.0)
+            .unwrap()
+            .publish(vec![1])
+            .is_err()
+    );
+    assert_eq!(fs::read(&path).unwrap(), native(10));
+
+    let mut prepared = PreparedAutosave::prepare(&scratch.0).unwrap();
+    prepared.file = Some(fs::File::open(&prepared.temporary).unwrap());
+    assert!(prepared.publish(native(20)).is_err());
+    assert_eq!(fs::read(&path).unwrap(), native(10));
+
+    let mut prepared = PreparedAutosave::prepare(&scratch.0).unwrap();
+    let stage = prepared.temporary.clone();
+    prepared.temporary = scratch.0.join("saves/missing-stage");
+    assert!(prepared.publish(native(30)).is_err());
+    fs::remove_file(stage).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), native(10));
+    assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+}
+#[test]
 fn encoding_write_and_publish_failures_preserve_prior_without_permission_changes() {
     let scratch = Scratch::new();
     let root = scratch.0.join("profile");
@@ -146,9 +246,6 @@ fn fixed_slot_refuses_directory_case_collision_and_changed_slot() {
     fs::create_dir(directory.join("autosave.sav")).unwrap();
     assert!(PreparedAutosave::prepare(&root).is_err());
     fs::remove_dir(directory.join("autosave.sav")).unwrap();
-    fs::write(directory.join("AutoSave.sav"), native(1)).unwrap();
-    assert!(PreparedAutosave::prepare(&root).is_err());
-    fs::remove_file(directory.join("AutoSave.sav")).unwrap();
     let prepared = PreparedAutosave::prepare(&root).unwrap();
     fs::write(directory.join("autosave.sav"), native(29)).unwrap();
     assert!(prepared.publish(native(41)).is_err());
@@ -156,6 +253,27 @@ fn fixed_slot_refuses_directory_case_collision_and_changed_slot() {
         fs::read(directory.join("autosave.sav")).unwrap(),
         native(29)
     );
+}
+#[test]
+fn fixed_slot_refuses_two_case_variants_when_the_filesystem_allows_them() {
+    let scratch = Scratch::new();
+    let directory = writable_directory(&scratch.0).unwrap();
+    let manual = directory.join("Autosave.sav");
+    let lower = directory.join("autosave.sav");
+    fs::write(&manual, native(10)).unwrap();
+    let prepared = PreparedAutosave::prepare(&scratch.0).unwrap();
+    let mut file = match OpenOptions::new().write(true).create_new(true).open(&lower) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return,
+        Err(error) => panic!("Create second case variant: {error}"),
+    };
+    file.write_all(&native(20)).unwrap();
+    drop(file);
+    assert!(PreparedAutosave::prepare(&scratch.0).is_err());
+    assert!(prepared.publish(native(30)).is_err());
+    assert_eq!(fs::read(manual).unwrap(), native(10));
+    assert_eq!(fs::read(lower).unwrap(), native(20));
+    assert_eq!(fs::read_dir(directory).unwrap().count(), 2);
 }
 #[cfg(unix)]
 #[test]

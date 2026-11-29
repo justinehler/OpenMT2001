@@ -1,5 +1,6 @@
 //! `Intro::service_camera_requests`, a phase of `Intro::draw` (#99).
 use super::*;
+use openmt2001::stall::SenderExt;
 
 impl Intro {
     pub(super) fn service_camera_requests(&mut self) -> Result<(), String> {
@@ -125,7 +126,9 @@ impl Intro {
                 view.keys = [false; 4];
                 view.taps = [false; 4];
                 view.drag = [0; 2];
-                let _ = request.reply.send(result);
+                let _ = request
+                    .reply
+                    .stall_send(result, openmt2001::stall_site!("channel send"));
             }
             view.auction.service_actors(&self.renderer)?;
             for cue in view.auction.take_cues() {

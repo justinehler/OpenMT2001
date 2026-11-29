@@ -321,6 +321,7 @@ impl State<'_, '_> {
         self.runtime.bind(
             &mut self.world,
             &business_binding::Inputs {
+                precision: self.precision,
                 business: slot,
                 building: index,
                 stock_argument: 1,
@@ -373,6 +374,8 @@ mod tests {
                 crate::level_script::Command::Prompt => self.prompts.push(arguments.to_vec()),
                 crate::level_script::Command::PlaySound => {}
                 crate::level_script::Command::ResultFlyby
+                | crate::level_script::Command::TutorialEnableAllControls
+                | crate::level_script::Command::TutorialEnableCameraControl
                 | crate::level_script::Command::TutorialDisableAllControls
                 | crate::level_script::Command::TutorialDisableAllPicking
                 | crate::level_script::Command::TutorialEnableAllPicking

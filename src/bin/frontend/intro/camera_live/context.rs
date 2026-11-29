@@ -7,6 +7,7 @@ use super::{
 };
 use crate::live_host::camera_bridge::{Admission, NativeOperation, Operation, TaskEffect};
 use openmt2001::camera::bank::Capture;
+use openmt2001::stall::SenderExt;
 use openmt2001::{
     camera::{
         bank::StrategicTransition,
@@ -103,14 +104,20 @@ impl State {
     pub fn reject_save_captures(&mut self, reason: &str) {
         self.intents.retain(|intent| {
             if let Intent::CaptureSave { reply } = intent {
-                let _ = reply.send(Err(reason.to_owned()));
+                let _ = reply.stall_send(
+                    Err(reason.to_owned()),
+                    openmt2001::stall_site!("channel send"),
+                );
                 false
             } else {
                 true
             }
         });
         for (reply, _) in self.captured_saves.drain(..) {
-            let _ = reply.send(Err(reason.to_owned()));
+            let _ = reply.stall_send(
+                Err(reason.to_owned()),
+                openmt2001::stall_site!("channel send"),
+            );
         }
     }
     pub fn admission(&self) -> &Admission {
@@ -602,20 +609,24 @@ impl super::endpoint::Context for UiContext<'_> {
             eprintln!("[camera] publishing raw save capture after completed CentralTail");
         }
         for (reply, capture) in std::mem::take(&mut self.state().captured_saves) {
-            let _ = reply.send(Ok(capture));
+            let _ = reply.stall_send(Ok(capture), openmt2001::stall_site!("channel send"));
         }
     }
     fn discard_task_effects(&mut self) {
         let state = self.state();
         state.staged.clear();
         for (reply, _) in std::mem::take(&mut state.captured_saves) {
-            let _ = reply.send(Err(
-                "Camera CentralTail failed before save cut publication".into()
-            ));
+            let _ = reply.stall_send(
+                Err("Camera CentralTail failed before save cut publication".into()),
+                openmt2001::stall_site!("channel send"),
+            );
         }
         for intent in state.intents.drain(..) {
             if let Intent::CaptureSave { reply } = intent {
-                let _ = reply.send(Err("Camera boundary failed before queued save cut".into()));
+                let _ = reply.stall_send(
+                    Err("Camera boundary failed before queued save cut".into()),
+                    openmt2001::stall_site!("channel send"),
+                );
             }
         }
     }
@@ -649,10 +660,9 @@ pub fn ui_cursor_pass(
                     .action_cursor_hover(page, pointer, false),
         )
     } else {
-        u32::from(menu.is_some_and(|menu| {
-            view.toolbar_target(menu, &assets.selection.blocks)
-                .is_some()
-        }))
+        u32::from(
+            menu.is_some_and(|menu| view.control_cursor_hover(menu, &assets.selection.blocks)),
+        )
     };
     let world_pass = requested == 0 && view.settings_menu.page.is_none();
     // Original 4c2f80 runs at the tail of the world pick. UI occupancy (a

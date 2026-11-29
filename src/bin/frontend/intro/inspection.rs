@@ -1,5 +1,6 @@
 //! `impl Inspection`, split out of `intro.rs` (#99). Behaviour lives here unchanged.
 use super::*;
+use openmt2001::stall::SenderExt;
 
 impl Inspection {
     pub(super) fn city_layers(&self) -> city_ui::Layers {
@@ -32,7 +33,10 @@ impl Inspection {
             if let Some(action) = action
                 && let Some(sender) = &self._fresh_session
             {
-                let _ = sender.send(FreshRequest::Stats(action));
+                let _ = sender.stall_send(
+                    FreshRequest::Stats(action),
+                    openmt2001::stall_site!("channel send"),
+                );
                 self.stats_requested = true;
                 self.last_status_query = Instant::now() - std::time::Duration::from_secs(1);
             }
@@ -449,7 +453,10 @@ impl Inspection {
         if let Some(sender) = &self._fresh_session {
             let (reply, result) = mpsc::channel();
             sender
-                .send(FreshRequest::Options { open: true, reply })
+                .stall_send(
+                    FreshRequest::Options { open: true, reply },
+                    openmt2001::stall_site!("channel send"),
+                )
                 .map_err(|e| e.to_string())?;
             self.options_ack.begin(true, result);
         }
@@ -468,7 +475,10 @@ impl Inspection {
         if let Some(sender) = &self._fresh_session {
             let (reply, result) = mpsc::channel();
             sender
-                .send(FreshRequest::Options { open: false, reply })
+                .stall_send(
+                    FreshRequest::Options { open: false, reply },
+                    openmt2001::stall_site!("channel send"),
+                )
                 .map_err(|e| e.to_string())?;
             self.options_ack.begin(false, result);
         }
@@ -746,7 +756,10 @@ impl Inspection {
             status.failure.is_none() && status.tutorial_enabled_controls.contains(&id)
         }) && let Some(sender) = &self._fresh_session
         {
-            let _ = sender.send(FreshRequest::TutorialControl(id));
+            let _ = sender.stall_send(
+                FreshRequest::TutorialControl(id),
+                openmt2001::stall_site!("channel send"),
+            );
             self.last_status_query = Instant::now() - std::time::Duration::from_secs(1);
         }
     }
@@ -757,13 +770,19 @@ impl Inspection {
             .is_some_and(|s| s.tutorial_enabled_controls.contains(&control))
             && let Some(sender) = &self._fresh_session
         {
-            let _ = sender.send(FreshRequest::TutorialProducer { control, event });
+            let _ = sender.stall_send(
+                FreshRequest::TutorialProducer { control, event },
+                openmt2001::stall_site!("channel send"),
+            );
             self.last_status_query = Instant::now() - std::time::Duration::from_secs(1);
         }
     }
     pub(super) fn send_tutorial_pick(&mut self, pick: crate::tutorial_two_interaction::Pick) {
         if let Some(sender) = &self._fresh_session {
-            let _ = sender.send(FreshRequest::TutorialPick(pick));
+            let _ = sender.stall_send(
+                FreshRequest::TutorialPick(pick),
+                openmt2001::stall_site!("channel send"),
+            );
             self.last_status_query = Instant::now() - std::time::Duration::from_secs(1);
         }
     }
@@ -829,7 +848,10 @@ impl Inspection {
             .ok_or("Human dialog has no live session")?;
         let (reply, answer) = mpsc::channel();
         sender
-            .send(FreshRequest::HumanDialog(response, reply))
+            .stall_send(
+                FreshRequest::HumanDialog(response, reply),
+                openmt2001::stall_site!("channel send"),
+            )
             .map_err(|e| e.to_string())?;
         self.prompt_reply = Some(answer);
         Ok(())
@@ -841,7 +863,10 @@ impl Inspection {
             .ok_or("prompt has no live session")?;
         let (reply, answer) = mpsc::channel();
         sender
-            .send(FreshRequest::DismissPrompt(id, Some(reply)))
+            .stall_send(
+                FreshRequest::DismissPrompt(id, Some(reply)),
+                openmt2001::stall_site!("channel send"),
+            )
             .map_err(|e| e.to_string())?;
         self.prompt_reply = Some(answer);
         Ok(())
@@ -947,11 +972,107 @@ impl Inspection {
         let policy = self.toolbar_policy(menu, blocks, true)?;
         policy.target(self.toolbar_bounds, self.pointer?.map(|v| v as f32 * 0.5))
     }
+    /// All in-city panel children share the widget hover cursor. Keep this
+    /// query common to the native arbiter and the retained city's fallback.
+    pub(super) fn control_cursor_hover(
+        &self,
+        menu: &crate::menu::Menu,
+        blocks: &[openmt2001::board::Block],
+    ) -> bool {
+        use camera_live::ui_graph::PanelId;
+        if !self.city_layers().hud_visible()
+            || self.settings_visible()
+            || self.save_visible()
+            || self.toolbar_right_held
+            || self.planning.is_some()
+            || self.planning_pending.is_some()
+            || self.adjustment.is_some()
+            || self.auction.scene.is_some()
+            || self.chat_panel.open
+            || self.prompts.request().is_some()
+            || self
+                .live_status
+                .as_ref()
+                .is_some_and(|s| s.market_share.is_some() || s.tutorial_controls.all_disabled)
+        {
+            return false;
+        }
+        let allowed = |id| {
+            self.live_status
+                .as_ref()
+                .is_none_or(|s| !s.tutorial_session || s.tutorial_enabled_controls.contains(&id))
+        };
+        if self.toolbar_target(menu, blocks).is_some() {
+            return true;
+        }
+        if self.main_panel_visible() && (self.ui_graph.is_none() || self.graph_input(PanelId::A)) {
+            if crate::cursor::control_hover(
+                self.detail_bounds,
+                self.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
+            ) {
+                return true;
+            }
+            if !self.strategic && self.details_visible {
+                if self.operations.building.is_some() {
+                    if self.operations.enabled_cursor_hover(
+                        menu.business_assets(),
+                        self.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
+                    ) {
+                        return true;
+                    }
+                } else if let (Some(category), Some(report)) =
+                    (self.utility_category(blocks), &self.block_information)
+                {
+                    let assets = menu.locator_assets();
+                    let control = assets.property_tutorial_control_at(
+                        &self.utility_report,
+                        self.pointer,
+                        report,
+                        category,
+                    );
+                    let ordinary_side = self.ordinary_toolbar_category(blocks).is_some()
+                        && matches!(control, Some(9..=11));
+                    if !ordinary_side
+                        && control.is_none_or(allowed)
+                        && assets.property_cursor_hover(
+                            &self.utility_report,
+                            self.pointer,
+                            report,
+                            category,
+                        )
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        if self.strategic
+            && (self.ui_graph.is_none() || self.graph_input(PanelId::C))
+            && let Some(locator) = &self.locator
+        {
+            let assets = menu.locator_assets();
+            if locator
+                .tutorial_control_at(assets, self.pointer)
+                .is_none_or(allowed)
+                && locator.enabled_cursor_hover(assets, self.pointer)
+            {
+                return true;
+            }
+        }
+        self.statistics_visible()
+            && (self.ui_graph.is_none() || self.graph_input(PanelId::Comparison))
+            && self.comparison.as_ref().is_some_and(|view| {
+                view.enabled_cursor_hover(menu.comparison_assets(), self.pointer)
+            })
+    }
     pub(super) fn begin_toolbar_planning(&mut self, category: usize) {
         if let Some(sender) = &self._fresh_session {
             let (reply, result) = mpsc::channel();
             if sender
-                .send(FreshRequest::Planning { category, reply })
+                .stall_send(
+                    FreshRequest::Planning { category, reply },
+                    openmt2001::stall_site!("channel send"),
+                )
                 .is_ok()
             {
                 self.planning_pending = Some(result);

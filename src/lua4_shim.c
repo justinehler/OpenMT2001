@@ -51,6 +51,27 @@ static int capture_error(lua_State *L) {
     return 0;
 }
 
+/* 0x4db3b0: walk argument 1 in Lua4 hash-node order (luaH_next,
+ * 0x508dc0), calling argument 2 only for table values. No Rust frame or
+ * shared traversal state crosses lua_rawcall, including nested iterations. */
+static int iterate_tables(lua_State *L) {
+    if (lua_type(L, 1) != LUA_TTABLE)
+        lua_error(L, "C_Iterate requires a table");
+    lua_pushnil(L);
+    while (lua_next(L, 1)) {
+        if (lua_type(L, -1) == LUA_TTABLE) {
+            lua_pushvalue(L, 2);
+            lua_pushvalue(L, -3); /* key */
+            lua_pushvalue(L, -3); /* value */
+            lua_rawcall(L, 2, 1);
+            if (lua_type(L, -1) != LUA_TNIL) return 1;
+            lua_pop(L, 1);
+        }
+        lua_pop(L, 1); /* retain the key for lua_next */
+    }
+    return 0;
+}
+
 static int host_call(lua_State *L) {
     int count = lua_gettop(L) - 2;
     mt4_runtime *runtime = (mt4_runtime *)lua_touserdata(L, -2);
@@ -686,6 +707,10 @@ static void protected_operation(lua_State *L, void *data) {
         lua_pushcclosure(L, host_number_results, 3);
         lua_setglobal(L, op->name);
         break;
+    case 24:
+        lua_pushcfunction(L, iterate_tables);
+        lua_setglobal(L, op->name);
+        break;
     case 23:
         lua_getglobal(L, op->name);
         if (lua_type(L, -1) != LUA_TTABLE) lua_error(L, "Business target is not a table");
@@ -894,4 +919,10 @@ int mt4_prompt_dismiss_binding(mt4_runtime *runtime, const char *name,
     mt4_operation op;
     memset(&op, 0, sizeof(op)); op.runtime = runtime; op.action = 22;
     op.name = name; op.id = begin; op.number = finish; return perform(&op);
+}
+
+int mt4_iterate_binding(mt4_runtime *runtime, const char *name) {
+    mt4_operation op;
+    memset(&op, 0, sizeof(op)); op.runtime = runtime; op.action = 24;
+    op.name = name; return perform(&op);
 }

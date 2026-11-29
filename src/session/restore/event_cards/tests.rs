@@ -51,7 +51,11 @@ fn native_cards_dispatch_in_order_with_construction_and_do_not_replay() {
             let bytes = save(&mut world, &roster, &entries);
             let (mut queue, postings) = restore(&bytes, &mut world, &mut roster, &image).unwrap();
             assert_eq!(
-                postings.iter().map(|p| p.amount).collect::<Vec<_>>(),
+                postings
+                    .iter()
+                    .filter_map(super::super::Presentation::posting)
+                    .map(|p| p.amount)
+                    .collect::<Vec<_>>(),
                 if reverse {
                     vec![-3., -10., -30., -20., -40., 11.]
                 } else {
@@ -92,6 +96,12 @@ fn native_card_rejections_preserve_deck_and_accounts() {
         values: [0; 6],
     };
     let mut utilities = economy::Utilities::new([0; 4]);
+    let mut messages = crate::player_messages::Context {
+        arena: crate::player_messages::Arena { next: 0x30000000 },
+        current_player: roster.status.current_player,
+        network: [false; 2],
+        prior: [0; 48],
+    };
     for command in [
         command,
         event_cards::lifecycle::Command {
@@ -108,9 +118,11 @@ fn native_card_rejections_preserve_deck_and_accounts() {
                 &mut roster,
                 &mut counts,
                 &mut utilities,
+                &mut messages,
                 &world.clock,
                 &image,
-                None
+                None,
+                |_, _| Ok(()),
             )
             .unwrap_err()
             .contains("leaves pool")
@@ -133,36 +145,16 @@ fn native_card_rejections_preserve_deck_and_accounts() {
         &mut roster,
         &mut counts,
         &mut utilities,
+        &mut messages,
         &world.clock,
         &image,
         None,
+        |_, _| Ok(()),
     )
     .unwrap_err();
     assert!(error.contains("synchronous modal owner"), "{error}");
     assert_eq!(cards.used[0], 1);
     assert_eq!(world.ledgers.players[0].cash, 10000.);
-    cards.used[2] = 1;
-    let targeted = event_cards::lifecycle::Command {
-        card: 2,
-        player: 0,
-        target: 0,
-    };
-    let error = apply(
-        &targeted,
-        &mut cards,
-        &mut world.city,
-        &mut roster,
-        &mut counts,
-        &mut utilities,
-        &world.clock,
-        &image,
-        None,
-    )
-    .unwrap_err();
-    assert!(
-        error.contains("synchronous sound and appearance owners"),
-        "{error}"
-    );
-    assert_eq!(cards.used[2], 1);
-    assert_eq!(world.ledgers.players[0].cash, 10000.);
 }
+
+mod targeted;

@@ -10,8 +10,7 @@ use openmt2001::{
     render_scene::InspectionBuilding,
 };
 
-/// Caption identity includes the descriptor instance, so moving between two
-/// entrances/vehicles restarts the original 26-update dwell.
+/// Retain primary identity across interface updates for the caption dwell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
     City(Hit),
@@ -25,6 +24,8 @@ impl From<Hit> for Target {
 
 /// These five 43e0a0 branches use literal add_format strings, not language IDs
 /// or owner/type substitutions (43e155, 43e19e, 43e1b6, 43e1ce, 43e1e6).
+/// These formatter arms do not establish city pick eligibility: 4c2ba0 never
+/// walks their pools. Keep the literal formatting separate from the picker.
 pub fn descriptor_caption(kind: u16, language: &PackedLanguage) -> Result<Option<Vec<u8>>, String> {
     let text: &[u8] = match kind {
         3 => b"Vehicle",
