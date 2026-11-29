@@ -7,20 +7,6 @@ use openmt2001::{
 };
 use std::{fs, path::Path};
 
-fn substitute(text: &[u8], value: &[u8]) -> Vec<u8> {
-    let mut result = Vec::new();
-    let mut at = 0;
-    while at < text.len() {
-        if text[at..].starts_with(&[b'%' - 32, b's' - 32]) {
-            result.extend_from_slice(value);
-            at += 2;
-        } else {
-            result.push(text[at]);
-            at += 1;
-        }
-    }
-    result
-}
 fn card_body(request: &Request, strings: &[Vec<u8>]) -> Result<Vec<Vec<u8>>, String> {
     let card = request.card.ok_or("missing card presentation")?;
     let end = card
@@ -38,12 +24,18 @@ fn card_body(request: &Request, strings: &[Vec<u8>]) -> Result<Vec<Vec<u8>>, Str
             }
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let mut body = vec![substitute(
-        strings
-            .get(request.body as usize)
-            .ok_or("card body language missing")?,
-        &name,
-    )];
+    // 41c906/41c947 use 441150 -> 4e8410 -> 4e7fe0, just as 41b800 does.
+    // This also expands block references inside the card name in the notice.
+    let mut body = vec![
+        openmt2001::prompt_format::resource(
+            strings
+                .get(request.body as usize)
+                .ok_or("card body language missing")?,
+            strings,
+            &[openmt2001::prompt_format::Argument::Glyphs(&name)],
+        )
+        .glyphs,
+    ];
     if let Some(bits) = card.amount {
         let amount = f32::from_bits(bits);
         if !amount.is_finite() {
@@ -59,12 +51,16 @@ fn card_body(request: &Request, strings: &[Vec<u8>]) -> Result<Vec<Vec<u8>>, Str
         } else {
             [value.as_slice(), symbol.as_slice()].concat()
         };
-        body.push(substitute(
-            strings
-                .get(request.body.wrapping_add(1) as usize)
-                .ok_or("card affected language missing")?,
-            &currency,
-        ));
+        body.push(
+            openmt2001::prompt_format::resource(
+                strings
+                    .get(request.body.wrapping_add(1) as usize)
+                    .ok_or("card affected language missing")?,
+                strings,
+                &[openmt2001::prompt_format::Argument::Glyphs(&currency)],
+            )
+            .glyphs,
+        );
     }
     Ok(body)
 }
@@ -2217,5 +2213,96 @@ mod script_message_tests {
         state.dialog_event1([false; 2]);
         state.dialog_event1([false, true]);
         assert_eq!(state.take_dialog_replies()[0].context, 5);
+    }
+}
+
+#[cfg(test)]
+mod card_text_tests {
+    use super::*;
+    fn encoded(text: &[u8]) -> Vec<u8> {
+        text.iter().map(|b| b - 32).collect()
+    }
+    fn request() -> Request {
+        let mut actor = [0; 96];
+        // Inserted names must remain literal, even when they contain directives.
+        actor[..7].copy_from_slice(b"Sam %b2");
+        Request {
+            script: None,
+            dialog: None,
+            title: 1488,
+            body: 1,
+            dismissal_id: 0,
+            card: Some(CardText {
+                portrait: 0,
+                actor,
+                amount: Some(10f32.to_bits()),
+            }),
+        }
+    }
+    #[test]
+    fn notice_resolves_card_name_and_affected_body_with_literal_actor() {
+        let mut rows = vec![vec![]; 2449];
+        rows[0] = (0..224).map(|n| n as u8).collect();
+        rows[1] = encoded(b"%s played the '%b28' card.");
+        rows[2] = encoded(b"Owner of %b21: %s.");
+        rows[2243] = encoded(b"$");
+        rows[2244] = vec![b'L'];
+        rows[2247 + 21 * 4] = encoded(b"Electric Company");
+        rows[2247 + 28 * 4] = encoded(b"Services");
+        assert_eq!(
+            card_body(&request(), &rows).unwrap(),
+            vec![
+                encoded(b"Sam %b2 played the 'Services' card."),
+                encoded(b"Owner of Electric Company: $10.00."),
+            ]
+        );
+        rows[1] = encoded(b"%s played a card.");
+        rows[2] = encoded(b"You paid %s.");
+        assert_eq!(
+            card_body(&request(), &rows).unwrap(),
+            vec![
+                encoded(b"Sam %b2 played a card."),
+                encoded(b"You paid $10.00."),
+            ]
+        );
+    }
+    #[test]
+    #[ignore = "requires original card table, language and board labels"]
+    fn every_original_card_notice_resolves_block_placeholders() {
+        let bytes = fs::read(openmt2001::fixtures::path("EXE")).unwrap();
+        let image = openmt2001::pe::PeImage::parse(&bytes).unwrap();
+        let language = openmt2001::packed_language::PackedLanguage::load(
+            &openmt2001::fixtures::path("LANGUAGE").join("tycoon"),
+        )
+        .unwrap();
+        let strings = crate::tooltip::localized_strings(
+            &openmt2001::fixtures::path("INSTALLER"),
+            &language.rows(),
+        )
+        .unwrap();
+        let mut request = request();
+        request.card.as_mut().unwrap().actor = [0; 96];
+        request.card.as_mut().unwrap().actor[..3].copy_from_slice(b"Sam");
+        let placeholder = encoded(b"%b");
+        for card in 0..openmt2001::event_cards::COUNT as u32 {
+            let row = openmt2001::event_cards::lifecycle::card_row(&image, card).unwrap();
+            request.body = u32::from_le_bytes(row[4..8].try_into().unwrap()) + 1;
+            for id in [request.body, request.body + 1] {
+                assert!(
+                    openmt2001::prompt_format::resource(
+                        &strings[id as usize],
+                        &strings,
+                        &[openmt2001::prompt_format::Argument::Glyphs(&encoded(
+                            b"Sam"
+                        ))],
+                    )
+                    .complete,
+                    "card {card} row {id}"
+                );
+            }
+            for text in card_body(&request, &strings).unwrap() {
+                assert!(!text.windows(2).any(|w| w == placeholder), "card {card}");
+            }
+        }
     }
 }

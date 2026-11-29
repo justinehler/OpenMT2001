@@ -2,11 +2,13 @@
 //! These are game directives, not C printf: widths/precision and `%%` have no
 //! special treatment, and `%i` copies a language row rather than an integer.
 
-/// A native formatting word, or a host byte string replacing a native pointer.
+/// A native formatting word, or host text replacing a native string pointer.
 #[derive(Clone, Copy, Debug)]
 pub enum Argument<'a> {
     Word(u32),
     Text(&'a [u8]),
+    /// Already mapped text, such as a currency value assembled from language rows.
+    Glyphs(&'a [u8]),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -76,13 +78,16 @@ pub fn resource(text: &[u8], strings: &[Vec<u8>], arguments: &[Argument<'_>]) ->
             output.glyphs.extend(mapped);
             at += 2;
         } else if token_matches(token, 0x53) {
-            let Some(Argument::Text(text)) = args.next() else {
-                return output;
-            };
-            let Some(mapped) = map_text(text, row) else {
-                return output;
-            };
-            output.glyphs.extend(mapped);
+            match args.next() {
+                Some(Argument::Text(text)) => {
+                    let Some(mapped) = map_text(text, row) else {
+                        return output;
+                    };
+                    output.glyphs.extend(mapped);
+                }
+                Some(Argument::Glyphs(text)) => output.glyphs.extend_from_slice(text),
+                _ => return output,
+            }
             at += 2;
         } else if token_matches(token, 0x49) {
             let Some(Argument::Word(index)) = args.next() else {
@@ -182,6 +187,21 @@ mod tests {
             b"%i %d",
             &[Argument::Word(1), Argument::Word(7)],
             b"Label %d 7",
+        );
+    }
+    #[test]
+    fn packed_string_arguments_are_copied_without_mapping_or_expansion() {
+        let packed = [encoded(b"%b19"), vec![200]].concat();
+        assert_eq!(
+            resource(
+                &encoded(b"%s %b19"),
+                &strings(),
+                &[Argument::Glyphs(&packed)]
+            ),
+            Output {
+                glyphs: [packed, encoded(b" Block")].concat(),
+                complete: true,
+            }
         );
     }
     #[test]
