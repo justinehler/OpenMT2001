@@ -386,8 +386,10 @@ fn loopback_client_burst_applies_all_forty_requests_without_ending_either_game()
     let owners = vec![Some(0), Some(peer)];
     let mut authority = Adapter::new(hb, true, 0, owners.clone()).unwrap();
     let mut replica = Adapter::new(cb, false, peer, owners).unwrap();
-    authority.admit_deadline(0, 125).unwrap();
-    replica.admit_deadline(0, 125).unwrap();
+    // The authority sits at its ceiling (tick 100) and hasn't granted yet, so
+    // commits minted now are due at 125, beyond the granted window.
+    authority.admit_deadline(0, 100).unwrap();
+    replica.admit_deadline(0, 100).unwrap();
     // No adapter pump or waiting between submissions: this exceeds both the
     // 16-frame transport window and the old 32-command worker channel.
     for category in 0..40 {
@@ -1185,8 +1187,10 @@ fn event_cards_loopback_apply_once_at_125_with_identical_ledgers_targets_and_rng
     let mut authority = Adapter::new(hb, true, 0, owners.clone()).unwrap();
     let mut replica = Adapter::new(cb, false, peer, owners).unwrap();
     // These sessions start at Total100, within an existing window ending125.
-    authority.admit_deadline(0, 125).unwrap();
-    replica.admit_deadline(0, 125).unwrap();
+    // The authority sits at its ceiling (tick 100) and hasn't granted yet, so
+    // commits minted now are due at 125, beyond the granted window.
+    authority.admit_deadline(0, 100).unwrap();
+    replica.admit_deadline(0, 100).unwrap();
     left.controls.network_override = true;
     for session in [&mut left, &mut right] {
         let mut player = player_manager::Player {
@@ -2188,7 +2192,9 @@ fn authority_drops_constructions_on_a_reserved_rectangle_like_the_original() {
     let mut authority = Adapter::new(hb, true, 0, owners.clone()).unwrap();
     let mut replica = Adapter::new(cb, false, peer, owners).unwrap();
     // Tick 100 stays open until the client's requests have crossed.
-    authority.admit_deadline(0, 125).unwrap();
+    // The authority sits at its ceiling (tick 100) and hasn't granted yet, so
+    // commits minted now are due at 125, beyond the granted window.
+    authority.admit_deadline(0, 100).unwrap();
     for session in [&mut left, &mut right] {
         for slot in [2, 3] {
             let mut player = player_manager::Player {
