@@ -172,13 +172,38 @@ static int host_number_first(lua_State *L) {
     return host_call(L);
 }
 
+extern int32_t openmt_lua4_ftol(double value);
+
+/* 4dab70 gates on the first two positions but reads the untrimmed stack tail.
+ * Closure metadata follows the caller's arguments, so use their positive
+ * indices instead of -1/-2 until conversion is finished. */
+static int host_result_end(lua_State *L) {
+    int count = lua_gettop(L) - 3;
+    double primary = 0, secondary = 0;
+    if (count >= 1 && lua_isnumber(L, 1)) {
+        if (count >= 2 && lua_isnumber(L, 2)) {
+            primary = lua_tonumber(L, count - 1);
+            secondary = openmt_lua4_ftol(lua_tonumber(L, count));
+        } else primary = lua_tonumber(L, count);
+    }
+    while (count > 0) lua_remove(L, count--);
+    /* The original x87 zero comparison treats unordered as false. */
+    lua_pushnumber(L, primary > 0 || primary < 0);
+    lua_insert(L, 1);
+    lua_pushnumber(L, secondary);
+    lua_insert(L, 2);
+    lua_pop(L, 1);
+    return host_call(L);
+}
+
 /* Fixed original callback signatures, using Lua's own conversions. Closure
  * values stay rooted while strings are converted and allocation may occur. */
 static int host_coerced(lua_State *L) {
     int count = lua_gettop(L) - 3, i;
     const char *shape = lua_tostring(L, -1);
     int required = (int)strlen(shape);
-    /* Original4daa60 uses lua_tostring(L,-1), discarding earlier arguments. */
+    if (shape[0] == 'E' && shape[1] == 0) return host_result_end(L);
+    /* Original4daa60/4dadb0 use tostring(-1), discarding earlier arguments. */
     if (shape[0] == 'S' && shape[1] == 0)
         while (count > 1) { lua_remove(L, 1); --count; }
     while (count > required) lua_remove(L, count--);
@@ -240,8 +265,6 @@ static int run_script_buffer(lua_State *L) {
     if (status) lua_error(L, runtime->error[0] ? runtime->error : "nested script failed");
     return 0;
 }
-
-extern int32_t openmt_lua4_ftol(double value);
 
 /* Original004d9870: test timer availability before converting the final Lua
  * argument, then restore the four time constants after timer reconfiguration. */

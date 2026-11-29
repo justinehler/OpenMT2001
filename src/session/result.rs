@@ -96,7 +96,12 @@ impl ResultPresentation {
                 self.cut_scene_identifier = Some(number(0)?)
             }
             level_script::Command::ResultCredits => {
-                self.credits = number(0)? != 0;
+                // 4dadb0 tests the pointer returned by lua_tostring, including
+                // empty strings and numeric zero. The C boundary owns coercion.
+                let [value] = args else {
+                    return Err("result credits argument is missing".into());
+                };
+                self.credits = matches!(value, Value::Bytes(_));
                 self.credit_rows = if self.credits { 32 } else { 0 };
             }
             level_script::Command::ResultEnableBypass => self.bypass_enabled = true,
