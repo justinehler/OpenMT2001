@@ -40,13 +40,12 @@ fn city_frame_keeps_construction_during_pause_and_repositions_before_resume() {
         player.service_frame(camera);
         let sink = player.construction[0].as_ref().unwrap();
         assert_eq!(&**sink as *const rodio::Sink, retained);
-        if camera[0] == 200. {
-            assert!(sink.volume() > 0. && sink.volume() < near_gain);
-        } else if camera[0] == 400. {
-            assert_eq!(sink.volume(), 0.);
+        assert_eq!(sink.volume(), near_gain);
+        if camera[0] == 400. {
             assert_eq!(player.coast.as_ref().unwrap().volume(), 0.);
             assert!(player.resident_crowd.is_none());
-            assert!(player.block_sinks[2].is_none());
+            // Cached admission remains near; fallback gain follows the camera.
+            assert!(player.block_sinks[2].is_some());
         } else {
             assert_eq!(sink.volume(), near_gain);
             assert!(player.coast.as_ref().unwrap().volume() > 0.);

@@ -78,49 +78,6 @@ fn original_street_furniture_reaches_city_draws_and_options() {
         animated: true,
     })
     .unwrap();
-    assert_eq!(
-        scene.inspection_objects.len(),
-        board.blocks.len() + parking.len()
-    );
-    for (kind, path, poses) in [
-        (
-            5,
-            street_furniture::SUBWAY,
-            street_furniture::subways(&board.blocks),
-        ),
-        (6, street_furniture::PARKING, parking.clone()),
-    ] {
-        let source = mesh(path);
-        let definition = source.model_definition().unwrap();
-        let objects = scene
-            .inspection_objects
-            .iter()
-            .filter(|object| object.kind == kind)
-            .collect::<Vec<_>>();
-        assert_eq!(objects.len(), poses.len());
-        for (object, pose) in objects.into_iter().zip(poses) {
-            let radius = f32::from_le_bytes(definition[112..116].try_into().unwrap());
-            assert_eq!(object.radius, radius);
-            // Picking and drawing consume the same original mesh and pose,
-            // including its asymmetric Z extent and 180-degree entrance yaw.
-            for vertex in source.positions(0).unwrap() {
-                let vertex = pose.transform().position(vertex);
-                for (axis, coordinate) in vertex.into_iter().enumerate() {
-                    let low = object
-                        .bounds
-                        .iter()
-                        .map(|p| p[axis])
-                        .fold(f32::INFINITY, f32::min);
-                    let high = object
-                        .bounds
-                        .iter()
-                        .map(|p| p[axis])
-                        .fold(f32::NEG_INFINITY, f32::max);
-                    assert!(coordinate >= low - 0.0001 && coordinate <= high + 0.0001);
-                }
-            }
-        }
-    }
     let count = |scene: &Scene, kind| {
         scene
             .street_furniture
@@ -156,6 +113,11 @@ fn original_street_furniture_reaches_city_draws_and_options() {
     for (era, detail) in [(0, 0), (2, 1), (6, 2), (0, 2)] {
         scene.apply_street_furniture_options(era, detail).unwrap();
         for &(kind, i) in &scene.street_furniture {
+            if matches!(kind, Kind::EarlySignal | Kind::LateSignal) {
+                // Signals also have a per-post camera-depth/frustum gate.
+                assert!(scene.draws[i].borrowed().vertices.is_empty() || kind.visible(era, detail));
+                continue;
+            }
             assert_eq!(
                 scene.draws[i].active_vertices,
                 Some(if kind.visible(era, detail) {
@@ -286,6 +248,9 @@ fn original_junction_traffic_lights_reach_city_draws_era_models_and_glows() {
             .iter()
             .filter_map(|p| p.glow(lanes).unwrap().map(|g| (p, g)))
             .filter(|(p, _)| p.glow_alpha(&view) > 0)
+            .filter(|(p, _)| {
+                p.within_distance(&view, traffic_lights::far_distance(35, 1.).unwrap())
+            })
             .collect::<Vec<_>>()
     };
     let colors = |scene: &Scene| {
@@ -327,6 +292,33 @@ fn original_junction_traffic_lights_reach_city_draws_era_models_and_glows() {
     assert!(scene.draws[glow_draw].vertices.len() <= facing * 2 * 6);
     let alpha = scene.draws[glow_draw].diffuse_alpha.as_ref().unwrap();
     assert!(alpha.iter().all(|&a| a > 0));
+    // The assembled live Scene must update the selected post at the strict
+    // boundary when the distance setting and camera change.
+    let post_index = posts.iter().position(|p| p.yaw == 0.).unwrap();
+    let post = posts[post_index];
+    let post_draw = scene
+        .halos
+        .as_ref()
+        .unwrap()
+        .signal_meshes
+        .iter()
+        .find(|m| m.post == post_index && m.late)
+        .unwrap()
+        .draw;
+    scene.set_signal_distance(0).unwrap();
+    for (depth, visible) in [(119., true), (120., false), (121., false)] {
+        let camera = crate::flyby::CameraSample {
+            eye: [post.position[0], 10., post.position[2] - depth],
+            target: [post.position[0], 10., post.position[2] - depth + 1.],
+            up: [0., 1., 0.],
+            vertical_fov: 53.,
+        };
+        scene.reframe(camera).unwrap();
+        assert_eq!(
+            !scene.draws[post_draw].borrowed().vertices.is_empty(),
+            visible
+        );
+    }
 }
 
 #[test]

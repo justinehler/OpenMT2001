@@ -378,8 +378,8 @@ impl Intro {
                         .selection
                         .pick(view.camera, &view.scene, point, view.selected)
                 });
-            // Strategic mode retains 4c2ba0's immediate business-only path.
-            // Normal mode also walks visible vehicle and entrance descriptors.
+            // 4c2ba0 walks property pool 688740 or the left-Shift person
+            // pool 6899a0, never road vehicles or entrance descriptors.
             let caption_hit = if let Some(point) =
                 view.world_caption_pointer(&self.assets.time_panel, self.menu.as_ref())
             {
@@ -395,14 +395,7 @@ impl Intro {
                         self.camera_physical.left_shift(),
                     )?
                 } else {
-                    self.assets.selection.caption_pick(
-                        view.camera,
-                        &view.scene,
-                        view.vehicles.as_ref(),
-                        u32::from(view.settings_menu.graphics.distance),
-                        point,
-                        hovered,
-                    )?
+                    hovered.map(Into::into)
                 }
             } else {
                 None
@@ -591,8 +584,8 @@ impl Intro {
                     colors,
                 )?;
                 self.renderer.draw_prepared(
-                    &self.frame_target.color_view,
-                    &self.frame_target.depth_view,
+                    &self.frame_target.world_color_view,
+                    &self.frame_target.world_depth_view,
                     map,
                 );
             } else {
@@ -626,8 +619,8 @@ impl Intro {
                     view.settings_menu.graphics.distance,
                 )?;
                 self.renderer.draw_prepared_with_pavement_labels(
-                    &self.frame_target.color_view,
-                    &self.frame_target.depth_view,
+                    &self.frame_target.world_color_view,
+                    &self.frame_target.world_depth_view,
                     &view.prepared,
                     &self.sidewalk_labels,
                 );
@@ -644,8 +637,8 @@ impl Intro {
                         )?;
                     }
                     self.renderer.draw_world_overlay(
-                        &self.frame_target.color_view,
-                        &self.frame_target.depth_view,
+                        &self.frame_target.world_color_view,
+                        &self.frame_target.world_depth_view,
                         view.dust
                             .prepared
                             .as_ref()
@@ -661,8 +654,8 @@ impl Intro {
                     )?;
                 }
                 self.renderer.draw_world_overlay(
-                    &self.frame_target.color_view,
-                    &self.frame_target.depth_view,
+                    &self.frame_target.world_color_view,
+                    &self.frame_target.world_depth_view,
                     &self.mr_monopoly,
                 );
                 // The quoted model is world geometry. Composite it while the city
@@ -685,29 +678,36 @@ impl Intro {
                         files,
                     )? {
                         self.renderer.draw_world_overlay(
-                            &self.frame_target.color_view,
-                            &self.frame_target.depth_view,
+                            &self.frame_target.world_color_view,
+                            &self.frame_target.world_depth_view,
                             preview,
                         );
                         if let Some(marker) = planning.preview_marker() {
                             self.renderer.draw_world_overlay(
-                                &self.frame_target.color_view,
-                                &self.frame_target.depth_view,
+                                &self.frame_target.world_color_view,
+                                &self.frame_target.world_depth_view,
                                 marker,
                             );
                         }
                     }
                 }
-                self.frame_target.finish_world(&self.renderer);
+                // Keep Original's FXAA/marker order. MSAA must finish these last
+                // depth-tested world draws before resolving into the UI target.
+                if self.renderer.sample_count() == 1 {
+                    self.frame_target.finish_world(&self.renderer);
+                }
                 self.renderer
                     .update_camera(&view.markers, 0, view.scene.camera, view.scene.fog)?;
                 // 004b3c70 submits the eight corners against the city depth.
                 // Clearing it here exposes rear/bottom legs through the roof.
                 self.renderer.draw_world_overlay(
-                    &self.frame_target.color_view,
-                    &self.frame_target.depth_view,
+                    &self.frame_target.world_color_view,
+                    &self.frame_target.world_depth_view,
                     &view.markers,
                 );
+                if self.renderer.sample_count() > 1 {
+                    self.frame_target.finish_world(&self.renderer);
+                }
             }
             if view.strategic {
                 self.frame_target.finish_world(&self.renderer);
@@ -1203,7 +1203,6 @@ impl Intro {
             self.draw_engine_page()?;
             // 0x458af0 captures the fully painted frame, interface included.
             if self.screenshot.take_pending() {
-                self.frame_target.resolve(&self.renderer);
                 screenshot::capture(presenter, &self.frame_target.binding);
             }
             self.present_frame(presenter)?;

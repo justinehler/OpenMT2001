@@ -75,7 +75,6 @@ use openmt2001::{
     render_scene::Scene,
     texture::TextureSet,
 };
-use std::time::{Duration, Instant};
 use std::{fs, path::Path};
 /// Original41903d..4192df ordered runtime fills. Textured panel parts alone
 /// omit these colours; the title uses the business owner's original palette.
@@ -205,6 +204,7 @@ pub struct Assets {
     buttons: Vec<Surface>,
     apply_buttons: Vec<Surface>,
     commodity_icons: Vec<Surface>,
+    housing_icon: Surface,
     arrows: Vec<Surface>,
     retail_numeric: Vec<(crate::business_edit::Action, [f32; 4])>,
     apartment_numeric: Vec<(crate::business_edit::Action, [f32; 4])>,
@@ -457,7 +457,8 @@ impl<'a> From<&'a Scene> for RefreshScene<'a> {
 /// All fallible decoding is complete. Commit preserves the actual State's
 /// channels, pending edits and control owners unless admission changed.
 pub struct PreparedRefresh {
-    fresh: State,
+    fresh: Option<State>,
+    live_building: Option<usize>,
     admission_changed: bool,
 }
 impl PreparedRefresh {
@@ -465,7 +466,14 @@ impl PreparedRefresh {
         let Self {
             fresh,
             admission_changed,
+            live_building,
         } = self;
+        let Some(fresh) = fresh else {
+            if let Some(building) = live_building {
+                state.building = building;
+            }
+            return;
+        };
         if admission_changed {
             state.cancel_press();
             state.edit_request = None;
@@ -497,7 +505,8 @@ pub struct State {
     pub edit_pending: Option<std::sync::mpsc::Receiver<Result<[u8; 544], String>>>,
     pub edit_inflight: Option<crate::business_edit::Action>,
     dirty_terms: bool,
-    last_refresh: Instant,
+    pub activity: Option<openmt2001::business_report::activity::Stream>,
+    pub activity_target: Option<crate::business_edit::Target>,
     edit_hover: Option<crate::business_edit::Action>,
     edit_pressed: Option<crate::business_edit::Action>,
     diagnostic: Option<String>,
@@ -664,7 +673,6 @@ impl State {
     }
     pub fn receive_edit(&mut self, result: Result<[u8; 544], String>) {
         self.dirty = true;
-        self.last_refresh = Instant::now();
         let action = self.edit_inflight.take();
         match result {
             Err(error) => {
@@ -719,18 +727,64 @@ impl State {
             }
         }
     }
-    pub fn prepare(&mut self, assets: &Assets, renderer: &Renderer) -> Result<(), String> {
-        // The original adjustment refresh reads the live record. Polling is a
-        // UI adapter cadence; the original dispatch interval is not recovered.
-        if self.edit_target.is_some()
-            && self.diagnostic.is_none()
-            && self.edit_request.is_none()
-            && self.edit_pending.is_none()
-            && self.last_refresh.elapsed() >= Duration::from_millis(250)
+    pub fn poll_activity(&mut self) -> Result<bool, String> {
+        while let Some(update) = self
+            .activity
+            .as_ref()
+            .and_then(|stream| stream.updates.try_recv().ok())
         {
-            self.edit_request = Some(crate::business_edit::Action::Refresh);
-            self.last_refresh = Instant::now();
+            match update? {
+                Some(sample) => self.receive_activity(sample)?,
+                None => return Ok(true),
+            }
         }
+        Ok(false)
+    }
+    /// Apply a timer sample without replacing input, channel or toggle owners.
+    /// B4166a0/4169f0 rebuild labels, rows and totals; H40b1d0 rebuilds rent,
+    /// capacity, tenant and income history according to the retained toggles.
+    pub fn receive_activity(
+        &mut self,
+        sample: openmt2001::business_report::activity::Sample,
+    ) -> Result<(), String> {
+        let record = &sample.record;
+        let kind = u32::from_le_bytes(record[4..8].try_into().unwrap()) as usize;
+        if let Some(apartment) = &self.apartment {
+            self.apartment = Some(Apartment::from_record(
+                record,
+                apartment.modes[0],
+                apartment.modes[1],
+            )?);
+        } else {
+            self.rows = rows(
+                record,
+                &sample.catalog,
+                &sample.commodities,
+                &sample.products,
+            )?;
+            self.stock_capacity = sample.capacity;
+        }
+        if self.apartment.is_none() {
+            self.name = u32::from_le_bytes(
+                sample
+                    .catalog
+                    .row(kind)
+                    .ok_or("Activity report catalog missing")?[8..12]
+                    .try_into()
+                    .unwrap(),
+            );
+        }
+        // 4166a0(false) and 40b1d0 preserve the controls and owner palette
+        // installed on show; a sale alone does not hide or re-admit the panel.
+        if let Some(target) = &mut self.edit_target {
+            target.business = sample.business;
+        }
+        self.dirty_terms |= pending_terms(record);
+        self.row_hover = self.row_hover.filter(|&row| row < self.rows.len());
+        self.dirty = true;
+        Ok(())
+    }
+    pub fn prepare(&mut self, assets: &Assets, renderer: &Renderer) -> Result<(), String> {
         if self.dirty || self.prepared.is_none() {
             self.prepared = Some(assets.prepare(renderer, self)?);
             self.dirty = false;
@@ -877,6 +931,18 @@ impl Assets {
         state: &State,
         owner: Option<u8>,
     ) -> Result<Option<PreparedRefresh>, String> {
+        // Live B/H values and validity belong to message11, not scene polls.
+        // A structural refresh may only remap the scene index between ticks.
+        if let Some(stream) = &state.activity {
+            return Ok(Some(PreparedRefresh {
+                fresh: None,
+                live_building: scene
+                    .buildings
+                    .iter()
+                    .position(|b| b.runtime_slot == Some(stream.building)),
+                admission_changed: false,
+            }));
+        }
         let Some(old) = previous.get(state.building) else {
             return Ok(None);
         };
@@ -906,7 +972,8 @@ impl Assets {
             *new = Apartment::from_record(new_record, old.modes[0], old.modes[1])?;
         }
         Ok(Some(PreparedRefresh {
-            fresh,
+            fresh: Some(fresh),
+            live_building: None,
             admission_changed,
         }))
     }
@@ -1038,6 +1105,9 @@ impl Assets {
             .collect();
         let generic = TextureSet::parse(payload("gamedata2/GenericTextures640/textures.gtd")?)
             .map_err(|e| e.to_string())?;
+        // 40c83e..40c851 draws global 68aedc, ordinal 45 in the
+        // generic texture bank registered at 68ae28 by 4c0f9f.
+        let housing_icon = Surface::from_cached_texture(&generic.textures[45]);
         let apply_buttons = APPLY_TEXTURES
             .iter()
             .map(|&i| Surface::from_cached_texture(&generic.textures[i]))
@@ -1121,6 +1191,7 @@ impl Assets {
             buttons,
             apply_buttons,
             commodity_icons,
+            housing_icon,
             arrows,
             retail_numeric,
             apartment_numeric,
@@ -1165,7 +1236,8 @@ impl Assets {
                 edit_pending: None,
                 edit_inflight: None,
                 dirty_terms: pending_terms(record),
-                last_refresh: Instant::now(),
+                activity: None,
+                activity_target: edit_target,
                 edit_hover: None,
                 edit_pressed: None,
                 diagnostic: None,
@@ -1212,7 +1284,8 @@ impl Assets {
             edit_pending: None,
             edit_inflight: None,
             dirty_terms: pending_terms(record),
-            last_refresh: Instant::now(),
+            activity: None,
+            activity_target: edit_target,
             edit_hover: None,
             edit_pressed: None,
             diagnostic: None,
@@ -1468,6 +1541,70 @@ impl Apartment {
     }
 }
 impl Assets {
+    fn apartment_row(
+        &self,
+        fonts: &mut [Surface],
+        surfaces: &mut Vec<Surface>,
+        apartment: &Apartment,
+    ) -> Result<(), String> {
+        let label = |id: usize| {
+            self.strings
+                .get(id)
+                .map(Vec::as_slice)
+                .ok_or("apartment language ID")
+        };
+        let symbol = label(2243)?;
+        let suffix = label(2244)?.first() != Some(&0x4c);
+        let values = [
+            (13, label(1427)?.to_vec()),
+            (
+                14,
+                ui::formatted_float_money(apartment.rent, symbol, suffix)?,
+            ),
+            (
+                15,
+                format!("{}/{}", apartment.tenants, apartment.capacity)
+                    .bytes()
+                    .map(|b| b - 32)
+                    .collect(),
+            ),
+            (
+                16,
+                ui::formatted_float_money(apartment.total_rent, symbol, suffix)?,
+            ),
+            (
+                17,
+                ui::integer_money(apartment.potential_rent, symbol, suffix),
+            ),
+        ];
+        // 40bef2..40c06f select style 4 for Housing and all four values.
+        // 40b1d0 retains that style on refresh, including either history mode.
+        // Use the entire mesh region, independent of rent-edit admission.
+        for (region, value) in values {
+            ui::text_widget_style4(
+                fonts,
+                &self.tab,
+                &value,
+                self.apartment_regions[region],
+                0xffffffff,
+            )?;
+        }
+        let b = self
+            .apartment_bounds
+            .iter()
+            .find(|(name, _)| name == "BAP_COM_COMM_ICON_ROW1")
+            .ok_or("missing apartment housing icon region")?
+            .1;
+        let mut icon = self.housing_icon.clone();
+        icon.quad(
+            [[b[0], b[1]], [b[0], b[3]], [b[2], b[3]], [b[2], b[1]]],
+            [[0., 0.], [0., 1.], [1., 1.], [1., 0.]],
+            [0xffffffff; 4],
+        );
+        surfaces.push(icon);
+        Ok(())
+    }
+
     fn prepare_apartment(
         &self,
         renderer: &Renderer,
@@ -1491,14 +1628,7 @@ impl Assets {
         title.extend_from_slice(&[0, b'-' - 32, 0]);
         title.extend_from_slice(label(state.block_name as usize)?);
         ui::text_fit(&mut fonts, &self.tab, &title, regions[6], false, 0xffffffff)?;
-        for (region, id) in [
-            (8, 1421),
-            (9, 1423),
-            (10, 1424),
-            (11, 1425),
-            (12, 1426),
-            (13, 1427),
-        ] {
+        for (region, id) in [(8, 1421), (9, 1423), (10, 1424), (11, 1425), (12, 1426)] {
             let b = regions[region];
             ui::text(
                 &mut fonts,
@@ -1519,45 +1649,7 @@ impl Assets {
                 0xffffffff,
             )?;
         }
-        let symbol = label(2243)?;
-        let suffix = label(2244)?.first() != Some(&0x4c);
-        let values = [
-            (
-                14,
-                ui::formatted_float_money(apartment.rent, symbol, suffix)?,
-            ),
-            (
-                15,
-                format!("{}/{}", apartment.tenants, apartment.capacity)
-                    .bytes()
-                    .map(|b| b - 32)
-                    .collect(),
-            ),
-            (
-                16,
-                ui::formatted_float_money(apartment.total_rent, symbol, suffix)?,
-            ),
-            (
-                17,
-                ui::integer_money(apartment.potential_rent, symbol, suffix),
-            ),
-        ];
-        for (region, value) in values {
-            let b = regions[region];
-            let inset = if region == 14 && state.edit_target.is_some() {
-                16.
-            } else {
-                4.
-            };
-            ui::text_fit(
-                &mut fonts,
-                &self.tab,
-                &value,
-                [b[0] + inset, b[1] + 4., b[2] - inset, b[3]],
-                true,
-                0xffffffff,
-            )?;
-        }
+        self.apartment_row(&mut fonts, &mut surfaces, apartment)?;
         for (i, region) in [21, 23, 24, 26, 4, 5].into_iter().enumerate() {
             let state_index = if state.arrow_hover == Some(i) {
                 if state.arrow_pressed == Some(i) { 2 } else { 1 }
@@ -1813,6 +1905,7 @@ pub fn refresh_assets_fixture() -> Assets {
         buttons: vec![],
         apply_buttons: vec![],
         commodity_icons: vec![],
+        housing_icon: Surface::solid(),
         arrows: vec![],
         retail_numeric: vec![],
         apartment_numeric: vec![],
@@ -1824,6 +1917,76 @@ pub fn refresh_assets_fixture() -> Assets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apartment_row_centers_values_and_draws_housing_icon_in_both_history_modes() {
+        let mut assets = refresh_assets_fixture();
+        assets.tab = ui::synthetic_text_font(7, 10);
+        assets.strings = vec![Vec::new(); 2245];
+        assets.strings[1427] = b"Housing".iter().map(|b| b - 32).collect();
+        assets.strings[2243] = vec![b'$' - 32];
+        assets.strings[2244] = vec![0x4c];
+        assets.apartment_regions = vec![[0.; 4]; 18];
+        // Fractional mesh bounds pin native integer rounding as well as
+        // centering. No edit controls or renderer are needed by this row.
+        for column in 0..5 {
+            let left = 40.75 + column as f32 * 115.;
+            assets.apartment_regions[13 + column] = [left, 150.75, left + 110.5, 176.25];
+        }
+        let icon_bounds = [43., 154., 57., 168.];
+        assets.apartment_bounds = vec![("BAP_COM_COMM_ICON_ROW1".into(), icon_bounds)];
+        assets.housing_icon.pixels = vec![21, 42, 63, 255];
+        let mut record = [0; 544];
+        record[0] = 1;
+        record[0xe..0x10].copy_from_slice(&45u16.to_le_bytes());
+        record[0x10..0x12].copy_from_slice(&17u16.to_le_bytes());
+        record[0x12..0x14].copy_from_slice(&16u16.to_le_bytes());
+        record[0x14..0x18].copy_from_slice(&288f32.to_le_bytes());
+        record[0x50..0x54].copy_from_slice(&306f32.to_le_bytes());
+        record[0x204..0x208].copy_from_slice(&18f32.to_le_bytes());
+        let mut apartment = Apartment::from_record(&record, false, false).unwrap();
+        for previous in [false, true] {
+            if previous {
+                apartment.toggle(0);
+                apartment.toggle(1);
+            }
+            let expected = [
+                "Housing",
+                "$18.00",
+                if previous { "16/45" } else { "17/45" },
+                if previous { "$288.00" } else { "$306.00" },
+                "$810",
+            ];
+            let mut fonts = [Surface::solid(), Surface::solid()];
+            let mut surfaces = Vec::new();
+            assets
+                .apartment_row(&mut fonts, &mut surfaces, &apartment)
+                .unwrap();
+            let mut glyph = 0;
+            for (column, text) in expected.into_iter().enumerate() {
+                let b = assets.apartment_regions[13 + column];
+                let x = b[0].trunc() + ((110.5 - text.len() as f32 * 6.) * 0.5 + 0.5).trunc();
+                // Native glyph quads subtract half a pixel from the origin.
+                let top = 156.5; // trunc(150.75) + trunc((25.5 - 10) / 2) - 0.5
+                for index in 0..text.len() {
+                    let quad = &fonts[0].vertices[(glyph + index) * 6..(glyph + index + 1) * 6];
+                    let left = quad.iter().map(|v| v[0]).fold(f32::INFINITY, f32::min);
+                    let y = quad.iter().map(|v| v[1]).fold(f32::INFINITY, f32::min);
+                    assert_eq!([left, y], [x + index as f32 * 6. - 0.5, top], "{text}");
+                    assert!(quad.iter().all(|v| v[3..6] == [1.; 3]));
+                }
+                glyph += text.len();
+            }
+            assert_eq!(fonts[0].vertices.len(), glyph * 6);
+            assert!(fonts[0].alpha.iter().all(|&alpha| alpha == 255));
+            assert!(fonts[1].vertices.is_empty());
+            assert_eq!(surfaces.len(), 1);
+            assert_eq!(surfaces[0].pixels, assets.housing_icon.pixels);
+            assert_eq!(surfaces[0].vertices.len(), 6);
+            assert_eq!(surfaces[0].vertices[0][..2], icon_bounds[..2]);
+            assert_eq!(surfaces[0].vertices[2][..2], icon_bounds[2..]);
+        }
+    }
 
     #[test]
     fn apartment_potential_rent_wraps_and_formats_integer_money() {
@@ -2141,7 +2304,11 @@ mod tests {
             edit_pending: None,
             edit_inflight: None,
             dirty_terms: false,
-            last_refresh: Instant::now(),
+            activity: None,
+            activity_target: Some(crate::business_edit::Target {
+                building: 0,
+                business: 0,
+            }),
             edit_hover: None,
             edit_pressed: None,
             diagnostic: None,
@@ -2167,6 +2334,92 @@ mod tests {
         }
     }
 
+    #[test]
+    fn activity_samples_refresh_visible_rows_and_close_without_ok_event() {
+        use openmt2001::business_report::activity;
+        let mut state = retail_state_fixture();
+        let (report, stream) = activity::subscribe(0, 0);
+        state.activity = Some(stream);
+        let mut catalog = [[0; 116]; 45];
+        catalog[0][0x4c] = 2;
+        catalog[0][0x70..0x74].copy_from_slice(&5u32.to_le_bytes());
+        let (_, mut record) = retail_fixture();
+        let old = state.rows[0].today;
+        record[0x82..0x84].copy_from_slice(&77u16.to_le_bytes());
+        assert!(!state.poll_activity().unwrap());
+        assert_eq!(state.rows[0].today, old);
+        report.tick(false, || {
+            Ok(Some(activity::Sample {
+                business: 0,
+                record,
+                catalog: BusinessCatalog::from_rows(catalog),
+                commodities: [[0; 28]; 32],
+                products: vec![2, 0],
+                capacity: 40,
+            }))
+        });
+        assert!(!state.poll_activity().unwrap());
+        assert_eq!(state.rows[0].today, 77);
+        assert_eq!(state.stock_capacity, 40);
+        assert!(state.edit_target.is_some()); // periodic dispatch retains shown controls
+        assert!(!report.tick(false, || Ok(None)));
+        assert!(state.poll_activity().unwrap());
+        assert!(state.take_tutorial_control().is_none());
+        assert!(state.take_tutorial_producer().is_none());
+    }
+    #[test]
+    fn residential_activity_refresh_keeps_selected_history_modes() {
+        use openmt2001::business_report::activity;
+        let mut state = retail_state_fixture();
+        let mut record = [0; 544];
+        record[..4].copy_from_slice(&1u32.to_le_bytes());
+        record[0xe..0x10].copy_from_slice(&10u16.to_le_bytes());
+        record[0x204..0x208].copy_from_slice(&3f32.to_le_bytes());
+        state.apartment = Some(Apartment::from_record(&record, true, true).unwrap());
+        let (report, stream) = activity::subscribe(0, 1);
+        state.activity = Some(stream);
+        record[0x12..0x14].copy_from_slice(&7u16.to_le_bytes());
+        record[0x14..0x18].copy_from_slice(&21f32.to_le_bytes());
+        report.tick(false, || {
+            Ok(Some(activity::Sample {
+                business: 0,
+                record,
+                catalog: BusinessCatalog::from_rows([[0; 116]; 45]),
+                commodities: [[0; 28]; 32],
+                products: vec![],
+                capacity: 0,
+            }))
+        });
+        state.poll_activity().unwrap();
+        let apartment = state.apartment.as_ref().unwrap();
+        assert_eq!(apartment.modes, [true, true]);
+        assert_eq!((apartment.tenants, apartment.total_rent), (7, 21.));
+        assert_eq!(apartment.potential_rent, 30);
+    }
+    #[test]
+    fn live_scene_refresh_preserves_sample_until_activity_even_after_removal() {
+        let assets = refresh_assets_fixture();
+        let mut state = retail_state_fixture();
+        let (_report, stream) = openmt2001::business_report::activity::subscribe(0, 0);
+        state.activity = Some(stream);
+        let old = state.rows[0].today;
+        let prepared = assets
+            .prepare_refresh(
+                RefreshScene {
+                    buildings: &[],
+                    catalog: None,
+                    commodities: None,
+                },
+                &[],
+                &state,
+                None,
+            )
+            .unwrap()
+            .unwrap();
+        prepared.commit(&mut state);
+        assert_eq!(state.rows[0].today, old);
+        assert!(state.activity.is_some());
+    }
     #[test]
     fn ok_closes_retail_and_apartment_without_requesting_apply() {
         let (_, mut record) = retail_fixture();

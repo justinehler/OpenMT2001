@@ -189,6 +189,8 @@ pub struct Session<'data> {
     pub live_commands: crate::live_commands::Queue,
     /// Rival opening notices produced synchronously by native saved-action replay.
     pub restored_notices: crate::notifications::Queue,
+    /// Retained when loading without a presentation companion, until a Host attaches.
+    restored_presentation: Vec<restore::Presentation>,
     pub building_selection: [u32; 2],
     /// Exact original presentation records, retained while headless.
     pub saved_cameras: Option<[[u8; 196]; 2]>,
@@ -1398,14 +1400,18 @@ impl<'data> Session<'data> {
     }
 
     /// Fresh offline kernel only. Policy.seed is injected by the host; offline
-    /// wall-clock sampling belongs at the future launch boundary.
+    /// wall-clock sampling belongs at the future launch boundary. The selected
+    /// profile destination is independent of editable participant names; None
+    /// is reserved for callers without a named profile. Original 0x4ba3af
+    /// persists offline Skirmish through the same writer as campaign results.
     pub fn initialize_skirmish(
         input: Inputs<'_, 'data>,
         policy: Policy,
         catalog: crate::level_catalog::Catalog,
         launch: SkirmishLaunch,
+        profile_path: Option<std::path::PathBuf>,
     ) -> Result<Self, String> {
-        Self::initialize_skirmish_inner(input, policy, catalog, launch, None, None)
+        Self::initialize_skirmish_inner(input, policy, catalog, launch, profile_path, None, None)
     }
 
     pub fn initialize_skirmish_with_style(
@@ -1413,9 +1419,18 @@ impl<'data> Session<'data> {
         policy: Policy,
         catalog: crate::level_catalog::Catalog,
         launch: SkirmishLaunch,
+        profile_path: Option<std::path::PathBuf>,
         style: &crate::board_style::Style,
     ) -> Result<Self, String> {
-        Self::initialize_skirmish_inner(input, policy, catalog, launch, Some(style), None)
+        Self::initialize_skirmish_inner(
+            input,
+            policy,
+            catalog,
+            launch,
+            profile_path,
+            Some(style),
+            None,
+        )
     }
 
     fn initialize_skirmish_inner(
@@ -1423,6 +1438,7 @@ impl<'data> Session<'data> {
         policy: Policy,
         catalog: crate::level_catalog::Catalog,
         launch: SkirmishLaunch,
+        profile_path: Option<std::path::PathBuf>,
         style: Option<&crate::board_style::Style>,
         process: Option<crate::process_runtime::Handle>,
     ) -> Result<Self, String> {
@@ -1444,7 +1460,7 @@ impl<'data> Session<'data> {
             input,
             policy,
             Some(catalog),
-            None,
+            profile_path,
             false,
             style,
             crate::compatibility::Mode::StrictV14,
@@ -1546,10 +1562,19 @@ impl<'data> Session<'data> {
         policy: Policy,
         catalog: crate::level_catalog::Catalog,
         launch: SkirmishLaunch,
+        profile_path: Option<std::path::PathBuf>,
         style: &crate::board_style::Style,
         process: Option<crate::process_runtime::Handle>,
     ) -> Result<Self, String> {
-        Self::initialize_skirmish_inner(input, policy, catalog, launch, Some(style), process)
+        Self::initialize_skirmish_inner(
+            input,
+            policy,
+            catalog,
+            launch,
+            profile_path,
+            Some(style),
+            process,
+        )
     }
     pub fn initialize_custom_with_style_and_profile_in_process(
         input: Inputs<'_, 'data>,
@@ -2381,6 +2406,7 @@ impl<'data> Session<'data> {
             road_routes: input.road_routes,
             live_commands: crate::live_commands::Queue::default(),
             restored_notices: crate::notifications::Queue::default(),
+            restored_presentation: Vec::new(),
             building_selection: [0; 2],
             saved_cameras: None,
             saved_player_metadata,
