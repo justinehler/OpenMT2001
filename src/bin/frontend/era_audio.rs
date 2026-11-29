@@ -322,6 +322,12 @@ impl Player {
         music_bus || effects_bus
     }
 
+    /// Result music replaces the era song on this same asynchronously opened
+    /// output. Callers use combined_mixer because SharedAudio owns their gain.
+    pub fn music_output(&mut self) -> &mut crate::audio_bus::Bus {
+        &mut self.music_bus
+    }
+
     pub fn apply(&mut self, operation: Operation) -> Result<u32, String> {
         match operation {
             Operation::Stop => {

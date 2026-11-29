@@ -1400,7 +1400,7 @@ struct ResultView {
     fireworks: Option<crate::result_presentation::fireworks::Fireworks>,
     fireworks_draw: Option<usize>,
     fireworks_ticks: usize,
-    _music: Option<(rodio::OutputStream, crate::audio_bus::focus::Music)>,
+    music: Option<crate::result_presentation::audio::Playback>,
     samples: Vec<CameraSample>,
     started: Instant,
     phase: ResultPhase,
