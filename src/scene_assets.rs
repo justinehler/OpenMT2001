@@ -678,7 +678,14 @@ mod tests {
         }
         for (i, page) in pages.iter().enumerate() {
             assert_eq!(page.flags, flags[i]);
-            for (pixel, covered) in page.rgba.chunks_exact(4).zip(&covered[i]) {
+            for (pixel, covered) in page
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(<[u8; 4]>::as_slice)
+                .zip(&covered[i])
+            {
                 if !covered {
                     assert_eq!(pixel, [0; 4], "unused texels on page {i}");
                 }
