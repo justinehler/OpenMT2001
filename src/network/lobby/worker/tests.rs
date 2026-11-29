@@ -728,13 +728,19 @@ fn commit_removal_then_close(host: Handle, removed_peer: u8) -> Vec<Message> {
         .position(|row| row.peer == Some(removed_peer))
         .unwrap();
     let messages = vec![
-        Message::CommandDeadline { after: 0, tick: 50 },
+        Message::CommandDeadline {
+            after: 0,
+            tick: 200,
+        },
         Message::CommandCommit(network::commands::Commit {
             order: 0,
-            due: 35,
+            due: 225,
             request: network::commands::Request::player_removal(0, player as u8),
         }),
-        Message::CommandDeadline { after: 1, tick: 75 },
+        Message::CommandDeadline {
+            after: 1,
+            tick: 225,
+        },
     ];
     let connections: Vec<_> = {
         let state = host.owner.lock().unwrap();
@@ -765,8 +771,25 @@ fn commit_removal_then_close(host: Handle, removed_peer: u8) -> Vec<Message> {
     messages
 }
 
+fn wait_for_removed_client_eof(client: &Handle) {
+    let deadline = Instant::now() + WAIT;
+    while client.owner.lock().unwrap().peers[0].is_some() {
+        assert!(Instant::now() < deadline, "host EOF was not observed");
+        thread::sleep(Duration::from_millis(2));
+    }
+    // The worker must retain the binding until simulation-side End. A worker
+    // exit here disconnects this channel after prematurely retiring the owner.
+    loop {
+        match client.updates.recv_timeout(Duration::from_millis(100)) {
+            Ok(update) => assert!(!matches!(update, Update::Failed(_)), "{update:?}"),
+            Err(mpsc::RecvTimeoutError::Timeout) => break,
+            Err(error) => panic!("removed client retired before local End: {error}"),
+        }
+    }
+}
+
 #[test]
-fn removed_playing_client_that_loses_the_host_ends_without_failure() {
+fn removed_playing_client_that_loses_the_host_retains_ingress_until_local_end() {
     let (host, mut clients) = playing_peers(1);
     let (client, peer) = clients.pop().unwrap();
     host.bind_world(1).unwrap();
@@ -776,20 +799,9 @@ fn removed_playing_client_that_loses_the_host_ends_without_failure() {
     let unread = client.owner.lock().unwrap();
     let messages = commit_removal_then_close(host, peer);
     drop(unread);
-    let deadline = Instant::now() + WAIT;
-    loop {
-        match client
-            .updates
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        {
-            Ok(update) => assert!(!matches!(update, Update::Failed(_)), "{update:?}"),
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            Err(error) => panic!("removed client worker did not finish: {error}"),
-        }
-    }
-    assert!(client.host_lost());
-    // Retirement clears the world binding; the retained failure slot must
-    // stay empty once the worker has exited.
+    wait_for_removed_client_eof(&client);
+    assert!(!client.host_lost());
+    assert_eq!(client.validate_binding(binding), Ok(()));
     assert_eq!(*client.failure.lock().unwrap(), None);
     let received: Vec<_> = client
         .gameplay
@@ -803,6 +815,80 @@ fn removed_playing_client_that_loses_the_host_ends_without_failure() {
         })
         .collect();
     assert_eq!(received, messages);
+}
+
+/// The authority can end at its own removal before a slower client has
+/// consumed the committed removal/grant prefix. The replica must still be in
+/// Playing when that prefix is admitted into the simulation queue.
+#[cfg(feature = "lua4")]
+#[test]
+fn removed_client_admits_queued_removal_after_host_eof_in_playing_phase() {
+    use crate::network::commands::{Adapter, Targets};
+
+    let (host, mut clients) = playing_peers(1);
+    let (client, peer) = clients.pop().unwrap();
+    host.bind_world(1).unwrap();
+    let binding = client.bind_world(2).unwrap();
+    let mut replica = Adapter::new(binding, false, peer, vec![Some(0), Some(peer)]).unwrap();
+    let unread = client.owner.lock().unwrap();
+    commit_removal_then_close(host, peer);
+    drop(unread);
+
+    wait_for_removed_client_eof(&client);
+    // The observed soak failed here: at sample tick 24400, EOF had retired
+    // the binding even though local removal was not due until tick 24425.
+    assert_eq!(
+        client.send_synchronization(
+            binding,
+            None,
+            Message::StateSample(network::synchronization::Sample {
+                sender: 1,
+                tick: 200,
+                sums: [0; 5],
+                round: 0,
+                precision: 0,
+                available: 0,
+            }),
+        ),
+        Ok(true),
+    );
+    assert!(
+        !client.host_lost(),
+        "pending removal must not return to the menu"
+    );
+
+    let mut queue = crate::live_commands::Queue::default();
+    let mut categories = [[0; 0x17c]; 52];
+    let mut pause = crate::pause::State::default();
+    let mut tasks = crate::timers::startup_tasks([0; 20]);
+    let deadline = Instant::now() + WAIT;
+    while replica.deadline() != 225 {
+        replica
+            .pump(
+                &client,
+                200,
+                &mut queue,
+                &mut categories,
+                Targets::default(),
+                &mut pause,
+                &mut tasks,
+            )
+            .unwrap();
+        assert!(Instant::now() < deadline, "removal grant was not admitted");
+        thread::sleep(Duration::from_millis(2));
+    }
+    let queued = queue.snapshot().unwrap();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].1, 225);
+    assert!(matches!(
+        queued[0].4,
+        crate::live_commands::Command::Eliminate { slot: 1 }
+    ));
+    // NetworkFinalize owns final retirement, after this queued command is
+    // admitted, rather than the transport's earlier EOF.
+    let owner = client.owner;
+    drop(client);
+    assert_eq!(owner.phase(), Ok(network::Phase::Stopped));
 }
 
 #[test]
