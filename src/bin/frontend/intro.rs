@@ -2295,7 +2295,7 @@ impl Intro {
     pub(crate) fn camera_physical_sample(
         &mut self,
         sample: process_frontend::PhysicalSample,
-    ) -> Result<(), String> {
+    ) -> Result<(), process_frontend::PhysicalInputError> {
         let mut gates = pause_keys::Gates::default();
         if matches!(
             sample,
@@ -2331,7 +2331,14 @@ impl Intro {
                 }
             ) && let Some(graph) = &view.ui_graph
             {
-                gates.text_entry = graph.chat_guard57e794_plus345()? != 0;
+                // This read has no side effects: reject only this press when
+                // the chat gate is unavailable; releases and later input live on.
+                gates.text_entry = graph.chat_guard57e794_plus345().map_err(|cause| {
+                    process_frontend::PhysicalInputError::GateRead {
+                        gate: "pause text-entry",
+                        cause,
+                    }
+                })? != 0;
             }
             gates.text_entry |= view.chat_panel.open;
             gates.suppressed = pause_keys::suppressed(&self.assets.process_runtime)?;
@@ -2350,7 +2357,7 @@ impl Intro {
             &mut self.camera_physical,
             self.inspection.as_mut(),
             sample,
-        );
+        )?;
         Ok(())
     }
     fn dispatch_camera_shortcut(&mut self, sample: process_frontend::PhysicalSample) {
