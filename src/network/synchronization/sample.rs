@@ -26,6 +26,8 @@ impl Sample {
         Ok(())
     }
 }
+/// Component names follow the original warning labels. The two FPU labels
+/// are historical; `Sample` names its values by their actual CW bits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
     Round,
@@ -35,6 +37,87 @@ pub enum Field {
     Buildings,
     Businesses,
     Players,
+}
+impl Field {
+    pub const ALL: [Self; 7] = [
+        Self::Round,
+        Self::Precision,
+        Self::People,
+        Self::Traffic,
+        Self::Buildings,
+        Self::Businesses,
+        Self::Players,
+    ];
+
+    /// Executable text IDs passed to the warning dispatcher by 0x481520.
+    /// These are literals in the supplied PE, not packed-language row IDs.
+    pub const fn message_id(self) -> u32 {
+        match self {
+            Self::Round => 0x5419a4,
+            Self::Precision => 0x541988,
+            Self::People => 0x541974,
+            Self::Traffic => 0x541960,
+            Self::Buildings => 0x541948,
+            Self::Businesses => 0x541930,
+            Self::Players => 0x54191c,
+        }
+    }
+}
+
+/// 0x4e6940's returning warning title, also supplied by the original PE.
+pub const WARNING_TITLE: u32 = 0x55a0c0;
+
+/// Deliver one modal at a time: the ordinary prompt owner has only four
+/// slots, whereas one comparison can produce seven blocking warnings.
+#[derive(Default)]
+pub struct Dialogs {
+    pending: std::collections::VecDeque<u32>,
+    active: Option<u32>,
+}
+impl Dialogs {
+    pub fn is_active(&self) -> bool {
+        self.active.is_some()
+    }
+
+    pub fn next_request(&mut self) -> Option<crate::prompt_queue::Request> {
+        if self.is_active() {
+            return None;
+        }
+        let body = self.pending.pop_front()?;
+        self.active = Some(body);
+        let dialog = crate::human_dialog::Dialog {
+            portrait: crate::human_dialog::NO_PORTRAIT,
+            title: WARNING_TITLE,
+            body,
+            buttons: [1437, 0],
+            button_count: 1,
+            // No native callback. The context acknowledges this local modal
+            // without dispatching a script's InterfacePromptDismiss event.
+            context: body,
+            timeout: false,
+            handler_written: true,
+            context_written: true,
+            timeout_written: true,
+            ..Default::default()
+        };
+        Some(crate::prompt_queue::Request {
+            script: None,
+            dialog: Some(dialog),
+            title: dialog.title,
+            body,
+            dismissal_id: 0,
+            card: None,
+        })
+    }
+
+    pub fn dismiss(&mut self, reply: crate::human_dialog::Reply) -> bool {
+        if reply.callback == 0 && self.active == Some(reply.context) && reply.button <= 1 {
+            self.active = None;
+            true
+        } else {
+            false
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mismatch {
@@ -93,6 +176,7 @@ pub struct Samples {
     ring: [Option<Sample>; 10],
     pub status: Status,
     pub comparisons: Comparisons,
+    pub dialogs: Dialogs,
 }
 fn index(tick: u32) -> usize {
     ((tick % 2000) / 200) as usize
@@ -132,12 +216,12 @@ impl Samples {
         // Native +30 contains CW[9:8] (precision), +32 CW[11:10]
         // (rounding), despite the historical dialog string names.
         compare(
-            Field::Precision,
+            Field::Round,
             u32::from(local.precision),
             u32::from(remote.precision),
         );
         compare(
-            Field::Round,
+            Field::Precision,
             u32::from(local.round),
             u32::from(remote.round),
         );
@@ -156,12 +240,9 @@ impl Samples {
             }
         }
         if !differences.is_empty() {
-            for mismatch in &differences {
-                eprintln!(
-                    "[network desync] tick {} player {} {:?}: local {} remote {}",
-                    mismatch.tick, mismatch.sender, mismatch.field, mismatch.local, mismatch.remote
-                );
-            }
+            self.dialogs
+                .pending
+                .extend(differences.iter().map(|m| m.field.message_id()));
             self.status.mismatch_count = self
                 .status
                 .mismatch_count

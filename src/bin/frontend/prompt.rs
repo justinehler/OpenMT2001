@@ -205,6 +205,7 @@ pub struct Assets {
     fonts: Vec<Vec<Surface>>,
     tabs: Vec<Vec<u8>>,
     strings: Vec<Vec<u8>>,
+    warning_strings: std::collections::BTreeMap<u32, Vec<u8>>,
     title: [f32; 4],
     body: [f32; 4],
     pub button: [f32; 4],
@@ -317,6 +318,7 @@ impl Assets {
             fonts,
             tabs,
             strings: crate::tooltip::localized_strings(installer, strings)?,
+            warning_strings: load_warning_strings(image, strings)?,
             title: layout.title,
             body: layout.body,
             button: layout.button,
@@ -702,7 +704,9 @@ impl Assets {
             } else {
                 None
             };
-            let formatted = if scripted.is_some() {
+            let formatted = if let Some(text) = self.warning_strings.get(&id) {
+                Some(vec![text.clone()])
+            } else if scripted.is_some() {
                 scripted
             } else if font == 0 && state.literal_body.is_some() {
                 Some(vec![state.literal_body.clone().unwrap()])
@@ -767,6 +771,70 @@ impl Assets {
     ) -> Result<PreparedScene, String> {
         let draws = surfaces.iter().map(Surface::draw).collect::<Vec<_>>();
         renderer.prepare(&draws, PROJECTION, None)
+    }
+}
+
+/// 0x481520 uses executable literals rather than localized row IDs. Resolve
+/// them by ID from the supplied image and map through the loaded alphabet.
+fn load_warning_strings(
+    image: &openmt2001::pe::PeImage<'_>,
+    strings: &[&[u8]],
+) -> Result<std::collections::BTreeMap<u32, Vec<u8>>, String> {
+    use openmt2001::network::synchronization::sample::{Field, WARNING_TITLE};
+    let alphabet = strings.first().ok_or("prompt language map missing")?;
+    Field::ALL
+        .into_iter()
+        .map(Field::message_id)
+        .chain([WARNING_TITLE])
+        .map(|id| {
+            let raw = crate::ui_text::resources::ntbs(image, id, 64)?;
+            Ok((id, literal_glyphs(&raw, alphabet)?))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod synchronization_warning_tests {
+    use super::*;
+    use openmt2001::network::synchronization::sample::{Field, WARNING_TITLE};
+
+    #[test]
+    fn warning_text_is_loaded_by_executable_id_and_mapped_through_language_row_zero() {
+        const START: u32 = 0x541900;
+        const SIZE: usize = 0x18800;
+        let mut bytes = vec![0; 0x200 + SIZE];
+        bytes[..2].copy_from_slice(b"MZ");
+        bytes[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
+        bytes[0x84..0x86].copy_from_slice(&0x14cu16.to_le_bytes());
+        bytes[0x86..0x88].copy_from_slice(&1u16.to_le_bytes());
+        bytes[0x94..0x96].copy_from_slice(&32u16.to_le_bytes());
+        bytes[0x98..0x9a].copy_from_slice(&0x10bu16.to_le_bytes());
+        bytes[0xb4..0xb8].copy_from_slice(&0x400000u32.to_le_bytes());
+        bytes[0xc4..0xc8].copy_from_slice(&(START - 0x400000).to_le_bytes());
+        bytes[0xc8..0xcc].copy_from_slice(&(SIZE as u32).to_le_bytes());
+        bytes[0xcc..0xd0].copy_from_slice(&0x200u32.to_le_bytes());
+        let ids: Vec<_> = Field::ALL
+            .into_iter()
+            .map(Field::message_id)
+            .chain([WARNING_TITLE])
+            .collect();
+        let alphabet: Vec<_> = (0..224u8).map(|c| c.wrapping_add(7)).collect();
+        for (index, id) in ids.iter().enumerate() {
+            let text = format!("Synthetic {index}");
+            let at = 0x200 + (id - START) as usize;
+            bytes[at..at + text.len()].copy_from_slice(text.as_bytes());
+        }
+        let image = openmt2001::pe::PeImage::parse(&bytes).unwrap();
+        let strings = load_warning_strings(&image, &[&alphabet]).unwrap();
+        assert_eq!(strings.len(), 8);
+        for (index, id) in ids.iter().enumerate() {
+            assert_eq!(
+                strings[id],
+                literal_glyphs(format!("Synthetic {index}").as_bytes(), &alphabet).unwrap()
+            );
+        }
+        assert!(load_warning_strings(&image, &[]).is_err());
     }
 }
 /// Log each distinct unknown portrait once: prompts are rebuilt every frame.

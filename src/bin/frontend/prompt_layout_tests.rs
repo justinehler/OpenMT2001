@@ -225,6 +225,7 @@ fn synthetic_assets() -> Assets {
         fonts: vec![vec![Surface::solid()], vec![Surface::solid()]],
         tabs: vec![tab.clone(), tab],
         strings,
+        warning_strings: Default::default(),
         title: layout.title,
         body: layout.body,
         button: layout.button,
@@ -254,6 +255,51 @@ fn portraits_drawn(surfaces: &[Surface]) -> Vec<u32> {
         .map(|s| s.width)
         .filter(|width| [3, 5].contains(width))
         .collect()
+}
+
+#[test]
+fn synchronization_warning_ids_render_through_the_prompt_owner() {
+    use openmt2001::network::synchronization::sample::{Field, Samples, WARNING_TITLE};
+    let mut assets = synthetic_assets();
+    for id in Field::ALL
+        .into_iter()
+        .map(Field::message_id)
+        .chain([WARNING_TITLE])
+    {
+        // Authored glyphs keep this presentation check independent of originals.
+        assets.warning_strings.insert(id, vec![b'W' - 32; 8]);
+    }
+    let local = openmt2001::network::synchronization::Sample {
+        sender: 0,
+        tick: 200,
+        sums: [1; 5],
+        round: 0,
+        precision: 3,
+        available: 0x1f,
+    };
+    let mut samples = Samples::default();
+    samples.retain(local);
+    samples.compare(openmt2001::network::synchronization::Sample {
+        sender: 1,
+        sums: [2; 5],
+        round: 2,
+        precision: 2,
+        ..local
+    });
+    for field in Field::ALL {
+        let request = samples.dialogs.next_request().unwrap();
+        assert_eq!(request.body, field.message_id());
+        let mut state = State::default();
+        state.submit(request);
+        let surfaces = assets
+            .message_surfaces(&state, true, [0.; 2], None)
+            .unwrap();
+        assert!(portraits_drawn(&surfaces).is_empty());
+        assert!(surfaces.iter().any(|s| !s.vertices.is_empty()));
+        state.dialog_button(0);
+        assert!(samples.dialogs.dismiss(state.take_dialog_replies()[0]));
+    }
+    assert!(samples.dialogs.next_request().is_none());
 }
 
 #[test]
