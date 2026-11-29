@@ -160,6 +160,191 @@ mod campaign_picker_tests {
         tab
     }
 
+    fn custom_panel(scratch: &Scratch) -> SinglePlayer {
+        let mut panel = panel();
+        panel.scenario.bounds.fill([700., 500., 710., 510.]);
+        panel.scenario.bounds[8] = [32., 97., 316., 445.];
+        panel.scenario.bounds[24] = [334.33594, 201.953, 604.44995, 396.0419];
+        panel.scenario.bounds[26] = [500., 450., 600., 475.];
+        panel.scenario_list_tab = tutorial_test_font();
+        panel.scenario_list_fonts = vec![Surface::solid(), Surface::solid()];
+        panel.strings[0x66e] = ascii("No Scenario Selected");
+        let mut catalog = Catalog::default();
+        for id in [500000, 500001] {
+            catalog
+                .register(
+                    Registration {
+                        id,
+                        directory: format!("custom/author/level{id}").into_bytes(),
+                        labels: Labels::Literal {
+                            title: b"Custom level".to_vec(),
+                            description: b"AA BB CC DD".to_vec(),
+                        },
+                        checksum: 0,
+                    },
+                    false,
+                    true,
+                )
+                .unwrap();
+        }
+        let scripts = scratch.scripts(&catalog, HUMAN_ONLY);
+        panel.open_custom("Player", catalog, scratch.profile(), scripts);
+        panel
+    }
+
+    #[test]
+    fn custom_entry_keeps_details_empty_and_ok_disabled_until_level_click() {
+        let scratch = Scratch::new();
+        let mut panel = custom_panel(&scratch);
+        assert!(!panel.busy);
+        assert_eq!(panel.custom.as_ref().unwrap().selected, None);
+        assert_eq!(
+            panel.scenario_record_text(true),
+            ascii("No Scenario Selected")
+        );
+        assert!(panel.scenario_record_text(false).is_empty());
+        assert_eq!(panel.scenario_description_limit(), 0);
+        assert!(!panel.keyboard_enabled(0));
+        assert!(!panel.generic_click_enabled(0));
+        assert_eq!(panel.hit([550., 460.]), None);
+        panel.activate(2); // Difficulty is still usable with no selection.
+        assert!(panel.message.is_none());
+        assert!(!panel.keyboard_enabled(11));
+        assert_eq!(panel.hit([80., 105.]), None); // author header
+        assert_eq!(panel.hit([310., 117.]), None); // reserved scrollbar strip
+        panel.activate(11);
+        assert_eq!(panel.custom.as_ref().unwrap().selected, None);
+        let row = panel.hit([80., 117.]).unwrap();
+        assert_eq!(row, 12);
+        panel.activate(row);
+        assert_eq!(panel.custom.as_ref().unwrap().selected, Some(0));
+        assert_eq!(panel.scenario_record_text(true), ascii("Custom level"));
+        assert!(!panel.scenario_record_text(false).is_empty());
+        assert!(panel.keyboard_enabled(0));
+        assert_eq!(panel.hit([550., 460.]), Some(0));
+        // A progressed profile preserves the original grouped-row attempt:
+        // uncompleted level ordinal1 targets grouped row1 (completed level0).
+        let mut catalog = panel.catalog.take().unwrap();
+        catalog.levels[0].bytes[0x874] = 1;
+        panel.open_custom(
+            "Player",
+            catalog,
+            scratch.profile(),
+            scratch.0.join("scripts"),
+        );
+        assert_eq!(panel.custom.as_ref().unwrap().selected, Some(0));
+        let mut catalog = panel.catalog.take().unwrap();
+        catalog.levels[1].bytes[0x874] = 1;
+        panel.open_custom(
+            "Player",
+            catalog,
+            scratch.profile(),
+            scratch.0.join("scripts"),
+        );
+        assert_eq!(panel.custom.as_ref().unwrap().selected, None);
+        assert!(!panel.keyboard_enabled(0));
+    }
+
+    #[test]
+    fn custom_bands_keep_headers_green_and_hover_only_level_rows() {
+        let scratch = Scratch::new();
+        let mut panel = custom_panel(&scratch);
+        let draw = |panel: &SinglePlayer, hover| {
+            let mut shapes = Surface::solid();
+            let mut fonts = panel.scenario_list_fonts.clone();
+            panel
+                .custom_list_draw(&mut shapes, &mut fonts, hover)
+                .unwrap();
+            shapes
+        };
+        let mut shapes = Surface::solid();
+        let mut fonts = panel.scenario_list_fonts.clone();
+        panel
+            .custom_list_draw(&mut shapes, &mut fonts, None)
+            .unwrap();
+        assert_eq!(
+            fonts[0].vertices[0][3..6],
+            [58. / 255., 253. / 255., 135. / 255.]
+        );
+        let mut header = Surface::solid();
+        header.rect([35., 102., 297., 112.], [0xff01762f; 4]);
+        for hover in [None, Some(11)] {
+            let shapes = draw(&panel, hover);
+            assert_eq!(shapes.vertices, header.vertices);
+            assert_eq!(shapes.alpha, header.alpha);
+        }
+        let mut expected = header.clone();
+        expected.rect(
+            [35., 113., 299., 124.],
+            [openmt2001::frontend_list::HOVER_COLOR; 4],
+        );
+        let shapes = draw(&panel, Some(12));
+        assert_eq!(shapes.vertices, expected.vertices);
+        assert_eq!(shapes.alpha, expected.alpha);
+        panel.activate(12);
+        expected = header.clone();
+        expected.rect(
+            [35., 113., 299., 124.],
+            [openmt2001::frontend_list::SELECTED_COLOR; 4],
+        );
+        let shapes = draw(&panel, Some(11));
+        assert_eq!(shapes.vertices, expected.vertices);
+        assert_eq!(shapes.alpha, expected.alpha);
+        // Hover identity remains absolute after scrolling, geometry is viewport-relative.
+        panel.custom.as_mut().unwrap().first = 1;
+        let shapes = draw(&panel, Some(13));
+        let mut expected = Surface::solid();
+        expected.rect(
+            [35., 101., 299., 112.],
+            [openmt2001::frontend_list::SELECTED_COLOR; 4],
+        );
+        expected.rect(
+            [35., 113., 299., 124.],
+            [openmt2001::frontend_list::HOVER_COLOR; 4],
+        );
+        assert_eq!(shapes.vertices, expected.vertices);
+        assert_eq!(shapes.alpha, expected.alpha);
+    }
+
+    #[test]
+    fn custom_description_uses_native_gap_strip_insets_and_scroll_capacity() {
+        let scratch = Scratch::new();
+        let mut panel = custom_panel(&scratch);
+        panel.activate(12);
+        // Four seven-unit glyphs, native gap -1; the first two words fit
+        // only with the original advances, despite strip16 and insets3+3.
+        panel.scenario.bounds[24] = [10., 20., 66., 44.];
+        let layout = panel.campaign_description().unwrap();
+        assert_eq!(layout.child, [10., 20., 50., 44.]);
+        assert_eq!(layout.origin, [15., 23.]);
+        assert_eq!(
+            layout.rows().collect::<Vec<_>>(),
+            [ascii("AA BB"), ascii("CC DD")]
+        );
+        assert_eq!(layout.visible, 2);
+        assert_eq!(panel.scenario_description_limit(), 0);
+        panel.scenario.bounds[24][3] = 32.;
+        assert_eq!(panel.scenario_description_limit(), 1);
+        let mut pages = panel.scenario_list_fonts.clone();
+        panel
+            .campaign_description()
+            .unwrap()
+            .paint(&mut pages, &panel.scenario_list_tab, 1)
+            .unwrap();
+        let mut expected = panel.scenario_list_fonts.clone();
+        ui::text(
+            &mut expected,
+            &panel.scenario_list_tab,
+            &ascii("CC DD"),
+            [15., 23., 50., 32.],
+            false,
+            0xffffffff,
+        )
+        .unwrap();
+        assert_eq!(pages[0].vertices, expected[0].vertices);
+        assert_eq!(pages[1].vertices, expected[1].vertices);
+    }
+
     #[test]
     fn tutorial_layout_draws_shared_rows_descenders_colours_and_two_description_lines() {
         let mut panel = panel();
@@ -1255,6 +1440,7 @@ fn tutorial_tick_rect(row: usize) -> [f32; 4] {
 // Ordinary campaign description: 499707..499848 builds a Font2 rich-text
 // child from Info8 minus the always-reserved scrollbar. 440650 sets inset3;
 // 441279..44129d subtracts both insets before 4e7a90 wraps with glyph gap -1.
+// Custom shares this Info8 child; Skirmish uses the same layout for Info7.
 // Tutorial uses the same payload without reserving a scrollbar strip.
 pub(crate) struct CampaignDescription {
     offsets: Vec<usize>,
@@ -1789,17 +1975,8 @@ impl SinglePlayer {
         )
     }
     fn scenario_description_limit(&self) -> usize {
-        if self.custom.is_none() {
-            return self
-                .campaign_description()
-                .map(|layout| layout.limit())
-                .unwrap_or(0);
-        }
-        let text = self.scenario_record_text(false);
-        let b = self.scenario.bounds[24];
-        let visible = ((b[3] - b[1]) / SCENARIO_ROW_HEIGHT) as usize;
-        wrap_lines(&self.scenario_list_tab, &text, b[2] - b[0])
-            .map(|lines| lines.len().saturating_sub(visible))
+        self.campaign_description()
+            .map(|layout| layout.limit())
             .unwrap_or(0)
     }
     fn scenario_record_text(&self, title: bool) -> Vec<u8> {
@@ -2119,8 +2296,13 @@ impl SinglePlayer {
         )
     }
     fn scenario_list_layout(&self) -> Result<openmt2001::frontend_list::Layout, String> {
+        let mut bounds = self.scenario.bounds[8];
+        if self.custom.is_some() {
+            // 49986a..49989f reserves the scrollbar before creating Custom's list.
+            bounds[2] -= SCENARIO_LIST_SCROLL[2] - SCENARIO_LIST_SCROLL[0];
+        }
         openmt2001::frontend_list::Layout::from_font_with_insets(
-            self.scenario.bounds[8],
+            bounds,
             &self.scenario_list_tab,
             [3., 3.],
         )
@@ -2530,7 +2712,6 @@ impl SinglePlayer {
             )?;
         } else {
             let selected_title = self.scenario_record_text(true);
-            let selected_description = self.scenario_record_text(false);
             for part in [8, 11] {
                 shapes.rect(b[part], [0xbb000a28; 4]);
             }
@@ -2544,7 +2725,7 @@ impl SinglePlayer {
                 ui::text(&mut fonts, &self.tab, label, r, true, 0xffffffff)?;
             }
             if self.custom.is_some() {
-                self.custom_list_draw(&mut shapes, &mut scenario_list_fonts)?;
+                self.custom_list_draw(&mut shapes, &mut scenario_list_fonts, selected)?;
                 self.custom_cups_draw(&mut completion_cups)?;
             }
             let list_layout = self.scenario_list_layout()?;
@@ -2610,36 +2791,11 @@ impl SinglePlayer {
                     0xffffffff,
                 )?;
             }
-            if self.custom.is_none() {
-                self.campaign_description()?.paint(
-                    &mut scenario_list_fonts,
-                    &self.scenario_list_tab,
-                    self.description_first,
-                )?;
-            } else {
-                for (line, text) in wrap_lines(
-                    &self.scenario_list_tab,
-                    &selected_description,
-                    b[24][2] - b[24][0],
-                )?
-                .iter()
-                .skip(self.description_first)
-                .enumerate()
-                {
-                    let top = b[24][1] + line as f32 * SCENARIO_ROW_HEIGHT;
-                    if top + SCENARIO_ROW_HEIGHT > b[24][3] {
-                        break;
-                    }
-                    ui::text(
-                        &mut scenario_list_fonts,
-                        &self.scenario_list_tab,
-                        text,
-                        [b[24][0], top, b[24][2], b[24][3]],
-                        false,
-                        0xffffffff,
-                    )?;
-                }
-            }
+            self.campaign_description()?.paint(
+                &mut scenario_list_fonts,
+                &self.scenario_list_tab,
+                self.description_first,
+            )?;
             // 499817/49994e attach original 43f510 children beside the
             // description and list. The 17 scenario rows fit the native
             // list viewport, so its arrows remain visibly disabled.
@@ -2792,6 +2948,59 @@ mod preferred_flow_tests {
         let panel = SinglePlayer::new(&index, &archive, &installer, scripts, &refs, &exe).unwrap();
         (panel, catalog)
     }
+    #[test]
+    #[ignore = "requires original v1.4 Custom scripts, language, fonts and mesh"]
+    fn original_custom_entry_and_empire_description_wrap() {
+        let (mut panel, catalog) = supplied();
+        let root = openmt2001::fixtures::scratch("CUSTOM_PICKER");
+        let scripts = openmt2001::fixtures::path("MAP")
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_owned();
+        panel.open_custom(
+            "Player",
+            catalog,
+            crate::campaign_store::profile_path(&root, b"Player"),
+            scripts,
+        );
+        assert!(!panel.busy);
+        assert_eq!(panel.custom.as_ref().unwrap().selected, None);
+        assert_eq!(
+            panel.scenario_record_text(true),
+            ascii("No Scenario Selected")
+        );
+        assert!(panel.scenario_record_text(false).is_empty());
+        assert!(!panel.keyboard_enabled(0));
+        let custom = panel.custom.as_ref().unwrap();
+        let catalog = panel.catalog.as_ref().unwrap();
+        let row = custom
+            .rows
+            .iter()
+            .position(|row| match row {
+                custom::Row::Level(i) => catalog.levels[*i].id() == 500000,
+                _ => false,
+            })
+            .unwrap();
+        panel.activate(11 + row);
+        assert!(panel.message.is_none(), "{:?}", panel.message);
+        assert_eq!(panel.scenario_record_text(true), ascii("Empire Catch Up!"));
+        let description = panel.campaign_description().unwrap();
+        assert_eq!(
+            description.rows().nth(1).unwrap(),
+            ascii("must have the highest Empire Value by")
+        );
+        assert_eq!(description.child[2], panel.scenario.bounds[24][2] - 16.);
+        assert_eq!(description.limit(), panel.scenario_description_limit());
+        let exe = fs::read(openmt2001::fixtures::path("EXE")).unwrap();
+        let image = PeImage::parse(&exe).unwrap();
+        assert_eq!(
+            u32::from_le_bytes(image.at(0x5362cc, 4).unwrap().try_into().unwrap()),
+            0xff01762f
+        );
+    }
+
     fn scratch_root(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!(
             "{name}-{}-{}",
