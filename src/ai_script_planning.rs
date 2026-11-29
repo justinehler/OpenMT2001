@@ -9,7 +9,7 @@ pub trait Planner {
         &mut self,
         player: &mut Player,
         profiles: &mut [[u8; 0x650]],
-        roster: &[(u32, u8)],
+        roster: &[(u32, u8, u32)],
         kind: u32,
     ) -> Result<i32, String>;
 }
@@ -31,11 +31,12 @@ pub struct World<'a, 'data> {
     pub affordability_override: bool,
 }
 impl World<'_, '_> {
-    pub fn probe(
+    fn probe(
         &mut self,
         player: &mut Player,
         profiles: &mut [[u8; 0x650]],
         references: &[u32],
+        player_count: i32,
     ) -> Result<bool, String> {
         // Execute=0 cannot reach proposal insertion or category-count updates.
         // Only the quote components and player planning/RNG stores are live.
@@ -50,7 +51,7 @@ impl World<'_, '_> {
             commodities: self.commodities,
             residents: self.residents,
             player_references: references,
-            player_count: references.len() as i32,
+            player_count,
             category_counts: &mut counts,
             proposal_identity: &mut identity,
             construction_components: self.components,
@@ -88,13 +89,21 @@ impl Planner for World<'_, '_> {
         &mut self,
         player: &mut Player,
         profiles: &mut [[u8; 0x650]],
-        roster: &[(u32, u8)],
+        roster: &[(u32, u8, u32)],
         kind: u32,
     ) -> Result<i32, String> {
-        if player.bytes.len() < 0xb94 {
+        if player.bytes.len() < 0x1434 {
             return Err("AI block selection player truncated".into());
         }
-        let references: Vec<_> = roster.iter().map(|p| p.0).collect();
+        // Owner codes index native manager slots, which need not match the
+        // compact Vec's order. Kind 2 accounts do not enter the demand divisor.
+        let mut references = [0; 6];
+        for &(reference, slot, _) in roster {
+            *references
+                .get_mut(slot as usize)
+                .ok_or("AI planner owner leaves manager slots")? = reference;
+        }
+        let player_count = roster.iter().filter(|p| p.2 != 2).count() as i32;
         let mut choices = Vec::new();
         for id in 0..52 {
             if crate::ai_targets::undevelopable(self.image, id)? {
@@ -104,7 +113,7 @@ impl Planner for World<'_, '_> {
             put(&mut player.bytes, 0xb68, id);
             put(&mut player.bytes, 0xb90, kind);
             // The requested kind remains selected after each probe.
-            let result = self.probe(player, profiles, &references);
+            let result = self.probe(player, profiles, &references, player_count);
             put(&mut player.bytes, 0xb68, old);
             if !result? {
                 continue;
@@ -114,7 +123,7 @@ impl Planner for World<'_, '_> {
                 2 => true,
                 1 => category[5]
                     .checked_sub(1)
-                    .and_then(|slot| roster.get(slot as usize))
+                    .and_then(|slot| roster.iter().find(|owner| owner.1 == slot))
                     .is_some_and(|owner| owner.1 == player.bytes[0x1bc]),
                 _ => false,
             };

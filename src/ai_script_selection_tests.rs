@@ -316,6 +316,7 @@ fn prepare_planning(s: &mut State) {
 #[test]
 fn random_block_matches_ordered_real_planner_probes_and_final_player_draw() {
     use planning::Planner;
+    use selection::Context;
     let mut s = State::new();
     prepare_planning(&mut s);
     let bytes = planning_image(&[
@@ -453,6 +454,21 @@ fn random_block_matches_ordered_real_planner_probes_and_final_player_draw() {
             .unwrap();
         assert_eq!(s.script.runtime().number("result").unwrap(), Some(8.));
         assert_eq!(s.manager.players[0].bytes, manual.bytes);
+        put(&mut s.manager.players[0].bytes, 0x224, 7);
+        put(&mut s.manager.players[0].bytes, 0x13fc, 0);
+        assert_eq!(
+            context
+                .random_block(
+                    &mut s.manager.players[0],
+                    &mut s.profiles,
+                    &[(0x1000, 1, 0), (0x2000, 0, 0)],
+                    44
+                )
+                .unwrap(),
+            8,
+            "native owner slots are independent of roster storage order"
+        );
+        assert_eq!(s.manager.players[0].bytes, manual.bytes);
     }
     assert_eq!(live_components, components);
     assert_eq!(s.profiles, profiles);
@@ -489,7 +505,7 @@ fn random_block_matches_ordered_real_planner_probes_and_final_player_draw() {
             .random_block(
                 &mut s.manager.players[0],
                 &mut s.profiles,
-                &[(0x2000, 0), (0x1000, 1)],
+                &[(0x2000, 0, 0), (0x1000, 1, 0)],
                 44
             )
             .unwrap(),
@@ -537,7 +553,7 @@ fn blocked_map_has_no_draws_and_planning_errors_restore_selection() {
                 .random_block(
                     &mut s.manager.players[0],
                     &mut s.profiles,
-                    &[(0x2000, 0)],
+                    &[(0x2000, 0, 0)],
                     44
                 )
                 .unwrap(),
@@ -571,7 +587,7 @@ fn blocked_map_has_no_draws_and_planning_errors_restore_selection() {
             .random_block(
                 &mut s.manager.players[0],
                 &mut s.profiles,
-                &[(0x2000, 0)],
+                &[(0x2000, 0, 0)],
                 44
             )
             .is_err()

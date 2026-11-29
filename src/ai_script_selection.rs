@@ -32,11 +32,11 @@ impl Ownership for std::cell::RefCell<crate::ai_ownership::Storage> {
 
 /// Callback-scoped world input, never retained across simulation ticks.
 pub trait Context {
-    fn random_block_kind(
+    fn random_block(
         &mut self,
         player: &mut Player,
         profiles: &mut [[u8; 0x650]],
-        roster: &[(u32, u8)],
+        roster: &[(u32, u8, u32)],
         kind: u32,
     ) -> Result<i32, String>;
     fn catalog(&self) -> &BusinessCatalog;
@@ -55,11 +55,11 @@ impl<const N: usize> Context for World<'_, N> {
     fn catalog(&self) -> &BusinessCatalog {
         self.catalog
     }
-    fn random_block_kind(
+    fn random_block(
         &mut self,
         player: &mut Player,
         profiles: &mut [[u8; 0x650]],
-        roster: &[(u32, u8)],
+        roster: &[(u32, u8, u32)],
         kind: u32,
     ) -> Result<i32, String> {
         self.planner
@@ -175,6 +175,7 @@ pub(super) fn random_block(
         roster.push((
             player.reference,
             *player.bytes.get(0x1bc).ok_or("AI block owner truncated")?,
+            word(&player.bytes, 0x154),
         ));
     }
     let player = super::setup::linked_player(&profiles[index], players)?;
@@ -187,6 +188,6 @@ pub(super) fn random_block(
     world
         .as_mut()
         .ok_or("AI block callback requires the live world")?
-        .random_block_kind(player, profiles, &roster, kind)
+        .random_block(player, profiles, &roster, kind)
         .map(|value| Some(f64::from(value)))
 }
