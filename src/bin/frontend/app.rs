@@ -191,6 +191,8 @@ struct App {
     assets: Assets,
     presenter: Option<Presenter>,
     render_settings: crate::render_settings::RenderSettings,
+    /// `<profile root>/texture-overrides` when the player enabled overrides.
+    texture_override_directory: Option<PathBuf>,
     stage: usize,
     since: Instant,
     audio_bus: crate::audio_bus::Bus,
@@ -760,6 +762,7 @@ impl App {
                                 let result = crate::intro::Intro::new(
                                     self.presenter.as_ref().unwrap(),
                                     assets,
+                                    self.texture_override_directory.clone(),
                                 );
                                 match result {
                                     Ok(mut intro) => {
@@ -1106,6 +1109,9 @@ pub fn run() -> Result<(), Error> {
     let mut render_settings = crate::render_settings::RenderSettings::load(&profile_root);
     render_settings.apply_cli(preset.as_deref(), &render_overrides);
     eprintln!("{}", render_settings.startup_line());
+    let texture_override_directory = render_settings
+        .texture_overrides
+        .then(|| profile_root.join("texture-overrides"));
     let root = std::path::absolute(root)?;
     let scene_root = std::path::absolute(scene_root)?;
     let executable = std::path::absolute(executable)?;
@@ -1156,6 +1162,7 @@ pub fn run() -> Result<(), Error> {
         assets,
         presenter: None,
         render_settings,
+        texture_override_directory,
         stage: if skip_splash { 3 } else { 0 },
         since: now,
         audio_bus: crate::audio_bus::Bus::new(),

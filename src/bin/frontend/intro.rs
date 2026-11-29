@@ -1849,12 +1849,20 @@ impl Intro {
         }
         Ok(())
     }
-    pub fn new(presenter: &Presenter, assets: Assets) -> Result<Self, String> {
+    pub fn new(
+        presenter: &Presenter,
+        assets: Assets,
+        texture_override_directory: Option<std::path::PathBuf>,
+    ) -> Result<Self, String> {
         let sidewalk_camera = assets.flyby.sample(0.)?;
-        let renderer = Renderer::from_device(
+        let mut renderer = Renderer::from_device(
             presenter.device.clone(),
             presenter.queue.clone(),
             "native surface device".into(),
+        );
+        // Original passes None, so the override directory is never listed.
+        renderer.set_texture_overrides(
+            texture_override_directory.map(openmt2001::texture_override::OverrideIndex::new),
         );
         let draws: Vec<_> = assets.scene.draws.iter().map(|d| d.borrowed()).collect();
         let prepared = renderer.prepare(&draws, assets.scene.camera, assets.scene.fog)?;

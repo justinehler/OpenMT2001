@@ -30,7 +30,7 @@ windows-sys = { version = "0.61", optional = true, features = ["Win32_Foundation
 # dev-dependencies enable it; normal builds never compile these items.
 test-support = []
 lua4 = []
-graphics = ["dep:wgpu", "dep:bytemuck", "dep:glam"]
+graphics = ["dep:wgpu", "dep:bytemuck", "dep:glam", "dep:png"]
 capture = ["graphics", "dep:pollster", "dep:png"]
 native = ["graphics", "lua4", "dep:pollster", "dep:winit", "dep:image", "dep:rodio", "dep:chrono", "dep:windows-sys"]
 
