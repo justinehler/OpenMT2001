@@ -743,6 +743,7 @@ impl Host {
         let result = worker.request_with_handler(operation, |call| {
             camera_session_service::handle(session, call)
         });
+        session.hooks.script_camera = Some(worker.script_handler());
         self.camera_bridge = Some(worker);
         match result.and_then(|mut observation| {
             Self::check_camera_finalization(&observation)?;
@@ -2122,6 +2123,27 @@ impl Host {
                             self.tutorial_controls.picking_disabled = false;
                         }
                         Err(error) => self.fail(error),
+                    }
+                }
+                level_script::Command::ResultCameraMode
+                    if session.result_presentation().is_none() =>
+                {
+                    if let [Value::Number(mode)] = arguments.as_slice() {
+                        let mode = openmt2001::lua4::openmt_lua4_ftol(*mode) as u32;
+                        if matches!(mode, 3 | 6) {
+                            if self.camera_bridge.is_some() {
+                                let result = self.request_camera(camera_bridge::Operation::Apply {
+                                    operation: camera_bridge::NativeOperation::SetKind(mode),
+                                    admission: self.camera_admission(session),
+                                });
+                                if let Err(error) = result {
+                                    self.camera_error(error);
+                                }
+                            } else {
+                                self.tutorial_camera_events
+                                    .push(TutorialCameraAction::Mode { mode, target: 0 });
+                            }
+                        }
                     }
                 }
                 level_script::Command::TutorialCameraMode => {

@@ -8,6 +8,9 @@ use std::sync::{
     mpsc,
 };
 
+#[path = "camera_bridge/script.rs"]
+mod script;
+
 #[path = "camera_bridge/resident_source.rs"]
 mod resident_source;
 pub use resident_source::{ResidentRead, ResidentSource};
@@ -505,6 +508,7 @@ impl SessionServices<'_> {
 /// Deliberately not Clone: one serial requester owns the sequence and observes
 /// each completed operation before producing the next dependent operation.
 pub struct Worker {
+    script_sender: mpsc::Sender<script::Call>,
     generation: Generation,
     next: Sequence,
     installed: bool,
@@ -517,6 +521,7 @@ pub struct Worker {
 /// Move this together with the same bank on Inspection refresh. A true session
 /// replacement gets a new generation/channel and an explicit Install instead.
 pub struct Inbox {
+    script_receiver: mpsc::Receiver<script::Call>,
     generation: Generation,
     next: Sequence,
     installed: bool,
@@ -532,9 +537,11 @@ pub enum Service {
 
 pub fn channel(generation: Generation) -> (Worker, Inbox) {
     let (sender, receiver) = mpsc::channel();
+    let (script_sender, script_receiver) = mpsc::channel();
     let retired = Arc::new(AtomicBool::new(false));
     (
         Worker {
+            script_sender,
             generation,
             next: 0,
             installed: false,
@@ -545,6 +552,7 @@ pub fn channel(generation: Generation) -> (Worker, Inbox) {
             enqueued: None,
         },
         Inbox {
+            script_receiver,
             generation,
             next: 0,
             installed: false,

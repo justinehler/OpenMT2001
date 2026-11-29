@@ -142,6 +142,7 @@ impl Session<'_> {
         let mut presentation = ResultPresentation::new(sequence, characters);
         presentation.medallion_characters = medallions;
         self.result_presentation = Some(presentation);
+        self.hooks.script_camera_result = true;
         let result = self.run_result(
             &format!("{folder}/hub.lua"),
             Some(&source),
@@ -150,6 +151,7 @@ impl Session<'_> {
         );
         if result.is_err() {
             self.result_presentation = None;
+            self.hooks.script_camera_result = false;
         }
         result?;
         Ok(())

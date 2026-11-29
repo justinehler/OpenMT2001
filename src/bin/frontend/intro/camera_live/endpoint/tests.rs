@@ -121,6 +121,9 @@ impl Context for Ui {
         self.trace.push("navigation");
         Ok(())
     }
+    fn script_paths(&self) -> Result<openmt2001::camera::script_api::Paths, String> {
+        Ok(Default::default())
+    }
     fn tutorial(&mut self, _: NativeOperation, _: &mut Owner) -> Result<(), String> {
         Err("test does not implement tutorial operations".into())
     }
@@ -858,4 +861,84 @@ fn camera_sample_and_ready_result_keep_pcm_behind_unavailable_newer_focus_prefix
     assert_eq!(result_music.volume(), 0.);
     assert!(output.by_ref().take(1024).all(|sample| sample == 0.));
     route.detach();
+}
+
+#[test]
+fn ordinary_initializer_catch_and_scheduled_mode_reach_the_same_owner() {
+    let (_, saved, _, errors) = drive(Ui::default(), |worker, initial, source| {
+        install(worker, initial, source);
+        let mut hooks = openmt2001::session::Hooks::new();
+        hooks.script_camera = Some(worker.script_handler());
+        let mut vm = openmt2001::lua4::Runtime::new().unwrap();
+        openmt2001::level_script::camera::register(&mut vm).unwrap();
+        vm.execute(
+            "ordinary events",
+            br#"
+            function EVENTINITIALISE_Level() Camera.SetMode('3.9', nil) end
+            function CATCHEVENT_Picked3D() Camera.SetMode(6) end
+            function EVENT_Level() Camera.SetMode('3'); Camera.x='19.5'; return 0 end
+        "#,
+            &mut |_, _| unreachable!(),
+        )
+        .unwrap();
+        let mut callback = |id, args: &[openmt2001::lua4::Value]| {
+            use openmt2001::level_script::Hooks;
+            if id == 701 {
+                hooks.camera_mode(args)?;
+                Ok(None)
+            } else {
+                openmt2001::level_script::camera::handle(id, args, &mut hooks)
+            }
+        };
+        vm.call("EVENTINITIALISE_Level", &[], &mut callback)
+            .unwrap();
+        assert_eq!(
+            worker
+                .request(Operation::RawCapture)
+                .unwrap()
+                .raw_capture
+                .unwrap()
+                .cameras
+                .records()[0][0],
+            3
+        );
+        vm.call("CATCHEVENT_Picked3D", &[0.], &mut callback)
+            .unwrap();
+        assert_eq!(
+            worker
+                .request(Operation::RawCapture)
+                .unwrap()
+                .raw_capture
+                .unwrap()
+                .cameras
+                .records()[0][0],
+            6
+        );
+        let reference = vm.reference_function("EVENT_Level").unwrap().unwrap();
+        let mut events = openmt2001::script_events::Events::default();
+        events.append(openmt2001::script_events::Event {
+            reference,
+            remaining: 1,
+            argument: 0,
+        });
+        vm.tick_events(&mut events, &mut |id, args, _| callback(id, args))
+            .unwrap();
+        assert!(events.pending().is_empty());
+    });
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(saved.records()[0][0], 3);
+    assert_eq!(&saved.records()[0][0x34..0x38], &19.5f32.to_le_bytes());
+    assert_eq!(saved.records()[1], [0xcd; 196]);
+}
+
+#[test]
+fn script_handler_rejects_retired_owner_without_fallback() {
+    let (worker, inbox) = bridge::channel(9);
+    let mut script = worker.script_handler();
+    inbox.retire();
+    let error = script(openmt2001::camera::script_api::Request::Get(
+        openmt2001::camera::script_api::Property::X,
+    ))
+    .unwrap_err();
+    assert!(error.contains("retired"));
 }

@@ -577,6 +577,17 @@ impl Inspection {
         use crate::live_host::TutorialCameraAction;
         if self.camera_producer.is_some() {
             match action {
+                TutorialCameraAction::Mode {
+                    mode: mode @ (3 | 6),
+                    ..
+                } => {
+                    self.queue_camera_event(
+                        camera_producer::Event::ScriptKind(mode),
+                        None,
+                        None,
+                        false,
+                    )?;
+                }
                 TutorialCameraAction::Mode { mode: 12, target } => {
                     self.queue_camera_event(
                         camera_producer::Event::script_block(target, selection)?,

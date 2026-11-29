@@ -2,6 +2,7 @@
 //! selection remain separate. Matrices use native row-vector storage, which is
 //! also column-major storage for the equivalent WGSL column-vector transform.
 
+pub mod script_api;
 /// Mode12's desired camera state. Host input sampling and camera interpolation
 /// are separate from this original 00482620 callback arithmetic.
 #[derive(Clone, Copy, Debug)]

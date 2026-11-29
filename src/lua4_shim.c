@@ -83,6 +83,31 @@ static int host_call(lua_State *L) {
     return 0;
 }
 
+/* A fixed numeric result tuple, assembled after each host frame returns.
+ * The host receives (tonumber(argument1), component index). In particular,
+ * 4d9fa0 performs three independent actor lookups in x/y/z order. */
+static int host_number_results(lua_State *L) {
+    mt4_runtime *runtime = (mt4_runtime *)lua_touserdata(L, -3);
+    uint32_t id = (uint32_t)lua_tonumber(L, -2);
+    int results = (int)lua_tonumber(L, -1), i, status;
+    int arguments = lua_gettop(L) - 3;
+    mt4_value values[2];
+    double result;
+    if (!runtime->handler) lua_error(L, "tuple callback outside active operation");
+    memset(values, 0, sizeof(values));
+    values[0].kind = values[1].kind = LUA_TNUMBER;
+    values[0].number = arguments ? lua_tonumber(L, 1) : 0;
+    for (i = 0; i < results; ++i) {
+        values[1].number = i;
+        status = runtime->handler(runtime->context, id, values, 2, &result,
+                                  runtime->error, sizeof(runtime->error));
+        if (status < 0) lua_error(L, runtime->error);
+        if (status == 1) lua_pushnumber(L, result);
+        else lua_pushnil(L);
+    }
+    return results;
+}
+
 /* 4db6b0 -> 43bed0 -> 429d50. Rust supplies the active head context,
  * then returns before the nested Lua call. Keep the head until that call ends. */
 static int dismiss_prompt(lua_State *L) {
@@ -644,6 +669,13 @@ static void protected_operation(lua_State *L, void *data) {
         lua_pushcclosure(L, host_coerced, 3);
         lua_setglobal(L, op->name);
         break;
+    case 24:
+        lua_pushuserdata(L, op->runtime);
+        lua_pushnumber(L, op->id);
+        lua_pushnumber(L, op->count);
+        lua_pushcclosure(L, host_number_results, 3);
+        lua_setglobal(L, op->name);
+        break;
     case 23:
         lua_getglobal(L, op->name);
         if (lua_type(L, -1) != LUA_TTABLE) lua_error(L, "Business target is not a table");
@@ -703,6 +735,11 @@ int mt4_register(mt4_runtime *runtime, const char *name, uint32_t id) {
     mt4_operation op;
     memset(&op, 0, sizeof(op)); op.runtime = runtime; op.action = 2;
     op.name = name; op.id = id; return perform(&op);
+}
+int mt4_register_number_results(mt4_runtime *runtime, const char *name, uint32_t id, size_t count) {
+    mt4_operation op;
+    memset(&op, 0, sizeof(op)); op.runtime = runtime; op.action = 24;
+    op.name = name; op.id = id; op.count = count; return perform(&op);
 }
 int mt4_register_properties(mt4_runtime *runtime, const char *name, uint32_t id) {
     mt4_operation op;

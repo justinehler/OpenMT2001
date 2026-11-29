@@ -18,6 +18,8 @@ pub struct Input {
 }
 pub struct Owner {
     bank: Bank,
+    script_paths: openmt2001::camera::script_api::Paths,
+    script_paths_loaded: bool,
     kind_dirty: u8,
     ui_selection: Option<super::ui_selection::SelectionState>,
     resident_descriptors: Option<super::resident_descriptors::Registry>,
@@ -68,6 +70,8 @@ impl Owner {
     pub fn new(bank: Bank, kind_dirty: u8) -> Self {
         Self {
             bank,
+            script_paths: Default::default(),
+            script_paths_loaded: false,
             kind_dirty,
             ui_selection: None,
             resident_descriptors: None,
@@ -436,6 +440,21 @@ impl Owner {
             })
             .map_err(str::to_owned)?;
         Ok(self.sampled())
+    }
+    pub fn script_paths_loaded(&self) -> bool {
+        self.script_paths_loaded
+    }
+    pub fn load_script_paths(&mut self, paths: openmt2001::camera::script_api::Paths) {
+        if !self.script_paths_loaded {
+            self.script_paths = paths;
+            self.script_paths_loaded = true;
+        }
+    }
+    pub fn script(
+        &mut self,
+        request: openmt2001::camera::script_api::Request,
+    ) -> Result<Option<f64>, String> {
+        self.script_paths.apply(&mut self.bank, request)
     }
     pub fn set_kind(&mut self, kind: u32) {
         self.bank.set_kind(kind, &mut self.kind_dirty);

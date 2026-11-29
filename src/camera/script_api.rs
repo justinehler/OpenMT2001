@@ -1,0 +1,192 @@
+//! Script operations on the existing raw camera bank. Paths are separate native
+//! process globals (551dc8/551df8), not a second evolving camera record.
+use super::bank::Bank;
+use crate::x87::Sum;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Property {
+    X,
+    Y,
+    Z,
+    LookX,
+    LookY,
+    LookZ,
+    InertiaValue,
+    PositionInertia,
+    TargetInertia,
+}
+impl Property {
+    pub fn named(name: &[u8]) -> Option<Self> {
+        Some(match name {
+            b"x" => Self::X,
+            b"y" => Self::Y,
+            b"z" => Self::Z,
+            b"lx" => Self::LookX,
+            b"ly" => Self::LookY,
+            b"lz" => Self::LookZ,
+            b"inertiavalue" => Self::InertiaValue,
+            b"posinertia" => Self::PositionInertia,
+            b"targinertia" => Self::TargetInertia,
+            _ => return None,
+        })
+    }
+    fn offset(self) -> usize {
+        match self {
+            Self::X => 0x34,
+            Self::Y => 0x38,
+            Self::Z => 0x3c,
+            Self::LookX => 0x40,
+            Self::LookY => 0x44,
+            Self::LookZ => 0x48,
+            Self::InertiaValue => 0x74,
+            Self::PositionInertia => 0x70,
+            Self::TargetInertia => 0x71,
+        }
+    }
+    pub fn encode(self, value: f64) -> u32 {
+        match self {
+            Self::InertiaValue => crate::economy::ftol_low_word(value) as u32,
+            Self::PositionInertia | Self::TargetInertia => u32::from(value != 0.),
+            _ => (value as f32).to_bits(),
+        }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Request {
+    Mode { mode: u32, target: u32 },
+    View(u32),
+    SetPositionPath([u32; 12]),
+    SetLookatPath([u32; 12]),
+    CalculatePosition(u32),
+    CalculateLookat(u32),
+    Get(Property),
+    Set(Property, u32),
+    ActorPosition { actor: i32, component: usize },
+}
+pub type Handler = dyn FnMut(Request) -> Result<Option<f64>, String> + Send;
+
+#[derive(Default)]
+pub struct Paths {
+    position: [u32; 12],
+    lookat: [u32; 12],
+}
+impl Paths {
+    /// The two initial curves are executable data. Read the supplied image;
+    /// do not ship original path data or assume loader-zero globals.
+    pub fn from_image(image: &crate::pe::PeImage<'_>) -> Result<Self, String> {
+        let read = |address| -> Result<[u32; 12], String> {
+            let bytes = image.at(address, 48)?;
+            let mut path = [0; 12];
+            for (word, bytes) in path.iter_mut().zip(bytes.chunks_exact(4)) {
+                *word = u32::from_le_bytes(bytes.try_into().map_err(|_| "camera path word width")?);
+            }
+            Ok(path)
+        };
+        Ok(Self {
+            position: read(0x551dc8)?,
+            lookat: read(0x551df8)?,
+        })
+    }
+
+    /// All writes go to the bank's requested vectors, just as 4d9ea0/4d9ef0
+    /// and the registered float pointers do. No sample or inertia tick runs.
+    pub fn apply(&mut self, bank: &mut Bank, request: Request) -> Result<Option<f64>, String> {
+        match request {
+            Request::SetPositionPath(path) => self.position = path,
+            Request::SetLookatPath(path) => self.lookat = path,
+            Request::CalculatePosition(t) | Request::CalculateLookat(t) => {
+                let position = matches!(request, Request::CalculatePosition(_));
+                let path = if position {
+                    &self.position
+                } else {
+                    &self.lookat
+                };
+                let values = cubic(path, f32::from_bits(t))?;
+                bank.try_update_primary(|raw| {
+                    let offset = if position { 0x34 } else { 0x40 };
+                    for (axis, value) in values.into_iter().enumerate() {
+                        raw[offset + axis * 4..offset + axis * 4 + 4]
+                            .copy_from_slice(&value.to_bits().to_le_bytes());
+                    }
+                    Ok::<_, String>(())
+                })?;
+            }
+            Request::Get(property) => {
+                let at = property.offset();
+                let raw = bank.primary();
+                return Ok(Some(match property {
+                    Property::PositionInertia | Property::TargetInertia => f64::from(raw[at]),
+                    Property::InertiaValue => f64::from(i32::from_le_bytes(
+                        raw[at..at + 4]
+                            .try_into()
+                            .map_err(|_| "camera integer width")?,
+                    )),
+                    _ => f64::from(f32::from_le_bytes(
+                        raw[at..at + 4]
+                            .try_into()
+                            .map_err(|_| "camera float width")?,
+                    )),
+                }));
+            }
+            Request::Set(property, word) => bank.try_update_primary(|raw| {
+                let at = property.offset();
+                if matches!(
+                    property,
+                    Property::PositionInertia | Property::TargetInertia
+                ) {
+                    raw[at] = u8::from(word != 0);
+                } else {
+                    raw[at..at + 4].copy_from_slice(&word.to_le_bytes());
+                }
+                Ok::<_, String>(())
+            })?,
+            Request::Mode { .. } | Request::View(_) => {
+                return Err("camera mode/view requires its UI owner".into());
+            }
+            Request::ActorPosition { .. } => {
+                return Err("actor query requires the current mode2 scene".into());
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// 4e2900: extended arithmetic with the original three binary32 spills;
+/// parameters outside [0,1] extrapolate rather than clamp.
+fn cubic(path: &[u32; 12], t: f32) -> Result<[f32; 3], String> {
+    let f = |x| Sum::from_f32(x).map_err(str::to_owned);
+    let mut u = f(1.)?;
+    u.add(f(t)?.negated());
+    let mut u2 = u;
+    u2.mul(u);
+    let mut t2 = f(t)?;
+    t2.mul_f32(t).map_err(str::to_owned)?;
+    let t2 = t2.to_f32();
+    let mut u3 = u2;
+    u3.mul(u);
+    let u3 = u3.to_f32();
+    let mut first = u2;
+    first.mul_f32(t).map_err(str::to_owned)?;
+    first.mul_f32(3.).map_err(str::to_owned)?;
+    let first = first.to_f32();
+    let mut second = u;
+    second.mul_f32(t2).map_err(str::to_owned)?;
+    second.mul_f32(3.).map_err(str::to_owned)?;
+    let mut third = f(t2)?;
+    third.mul_f32(t).map_err(str::to_owned)?;
+    let mut result = [0.; 3];
+    for (axis, value) in result.iter_mut().enumerate() {
+        let mut total = third;
+        total
+            .mul_f32(f32::from_bits(path[9 + axis]))
+            .map_err(str::to_owned)?;
+        for (weight, point) in [(second, 6), (f(first)?, 3), (f(u3)?, 0)] {
+            let mut term = weight;
+            term.mul_f32(f32::from_bits(path[point + axis]))
+                .map_err(str::to_owned)?;
+            total.add(term);
+        }
+        *value = total.to_f32();
+    }
+    Ok(result)
+}

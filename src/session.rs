@@ -2457,6 +2457,8 @@ impl<'data> Session<'data> {
 /// Recorded UI work is retained for a later presenter, never treated as applied.
 /// Non-city ownership, new-resident events and cash charges fail explicitly.
 pub struct Hooks {
+    pub script_camera: Option<Box<crate::camera::script_api::Handler>>,
+    pub script_camera_result: bool,
     process: Option<crate::process_runtime::Handle>,
     /// Only an audited original terminal forced-auction EVENT invocation.
     forced_auction_allowed: bool,
@@ -2515,6 +2517,8 @@ impl Hooks {
     ) -> Self {
         Self {
             process: None,
+            script_camera: None,
+            script_camera_result: false,
             forced_auction_allowed: false,
             forced_auction_handlers: Default::default(),
             notifications: vec![],
@@ -2618,6 +2622,55 @@ impl level_script::Hooks for Hooks {
         &mut [crate::timers::Task],
     ) {
         (&mut self.frequency, &mut self.timers)
+    }
+    fn camera_mode(&mut self, arguments: &[Value]) -> Result<(), String> {
+        if arguments.first().is_some_and(
+            |v| matches!(v, Value::Number(mode) if crate::economy::ftol_low_word(*mode) == 12),
+        ) {
+            let (command, args) = level_script::camera::command(arguments)?;
+            return self.command(command, args);
+        }
+        if !self.script_camera_result
+            && let Some(camera) = &mut self.script_camera
+        {
+            let [Value::Number(mode), Value::Number(target)] = arguments else {
+                return Err("Camera.SetMode arguments changed".into());
+            };
+            camera(crate::camera::script_api::Request::Mode {
+                mode: crate::economy::ftol_low_word(*mode) as u32,
+                target: crate::economy::ftol_low_word(*target) as u32,
+            })?;
+            return Ok(());
+        }
+        let (command, args) = level_script::camera::command(arguments)?;
+        self.command(command, args)
+    }
+    fn camera_view(&mut self, plan: bool) -> Result<(), String> {
+        if let Some(camera) = &mut self.script_camera {
+            camera(crate::camera::script_api::Request::View(if plan {
+                3
+            } else {
+                0
+            }))?;
+            Ok(())
+        } else {
+            self.command(
+                if plan {
+                    level_script::Command::TutorialPlanView
+                } else {
+                    level_script::Command::TutorialCityView
+                },
+                &[],
+            )
+        }
+    }
+    fn camera(
+        &mut self,
+        request: crate::camera::script_api::Request,
+    ) -> Result<Option<f64>, String> {
+        self.script_camera
+            .as_mut()
+            .ok_or("script camera owner absent")?(request)
     }
     fn command(
         &mut self,

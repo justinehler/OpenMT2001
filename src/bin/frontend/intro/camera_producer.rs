@@ -577,6 +577,7 @@ pub(super) enum ActorOrigin {
 /// The real event callers and CPU witnesses use this same transaction enum.
 #[derive(Clone, Copy)]
 pub(super) enum Event {
+    ScriptKind(u32),
     Deselect,
     Block {
         category: u32,
@@ -851,6 +852,11 @@ impl Core {
                     view.strategic = true;
                 }
             }
+            Event::ScriptKind(mode @ (3 | 6)) => {
+                raw = RawCommit::None;
+                kind = Some(mode);
+            }
+            Event::ScriptKind(_) => return Err("script kind requires fixed/free camera".into()),
             Event::ChooseView { mode: 3, strategic } => {
                 valid_pose(strategic)?;
                 //4da030->4b5370(3): no primary->secondary copy.

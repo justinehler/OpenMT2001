@@ -492,9 +492,14 @@ impl Scripts {
     /// Tutorial 2 uses the original Camera table's view callbacks. Keep this
     /// replacement within its retained VM, leaving result Camera.SetMode as-is.
     pub fn bind_tutorial_camera(&mut self) -> Result<(), String> {
-        self.runtime.execute("Tutorial camera bindings",
-            b"Camera.SetMode=TutorialSetCameraMode; Camera.SetCityView=TutorialSetCityView; Camera.SetPlanView=TutorialSetPlanView",
-            &mut |_, _| Err("unexpected tutorial camera binding callback".into()))
+        for (member, function) in [
+            ("SetMode", "TutorialSetCameraMode"),
+            ("SetCityView", "TutorialSetCityView"),
+            ("SetPlanView", "TutorialSetPlanView"),
+        ] {
+            self.runtime.alias_function("Camera", member, function)?;
+        }
+        Ok(())
     }
     /// Execute the original active-level entry after the roster exists.
     /// Tutorial 1 uses this to establish its first modal and control locks.
