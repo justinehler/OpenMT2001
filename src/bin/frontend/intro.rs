@@ -825,9 +825,13 @@ impl DetailVisibility {
         distance: u8,
     ) -> Result<Vec<usize>, String> {
         let factor = crate::people_scene::Policy::distance_factor(u32::from(distance))?;
-        let fade = crate::category_distance::Fade::from_factor(factor);
+        let fade = crate::category_distance::Fade::from_factor(factor)
+            .with_distance_scale(scene.draw_distance_scale());
         let view = openmt2001::camera::scene_view_with_up(camera.eye, camera.target, camera.up);
-        let frustum = crate::selection::CategoryFrustum::new(camera)?;
+        let frustum = crate::selection::CategoryFrustum::with_distance_scale(
+            camera,
+            scene.draw_distance_scale(),
+        )?;
         let mut visibility = std::collections::BTreeMap::new();
         let mut changed = Vec::new();
         for span in &mut self.spans {
@@ -937,6 +941,8 @@ struct SnapshotCache {
     road_textures: openmt2001::road_textures::Loader,
     /// Exact renderer inputs, compared directly; simulation remains authoritative.
     buildings: Vec<[u8; 0x394]>,
+    /// Linked business+6c values consumed by the category detail renderer.
+    appearance_business_states: std::collections::BTreeMap<usize, u32>,
     hour: u32,
     city: Option<Scene>,
     detail_visibility: DetailVisibility,
@@ -1852,11 +1858,17 @@ impl Intro {
     }
     pub fn new(
         presenter: &Presenter,
-        assets: Assets,
+        mut assets: Assets,
         texture_override_directory: Option<std::path::PathBuf>,
         settings: &crate::render_settings::RenderSettings,
     ) -> Result<Self, String> {
         let sidewalk_camera = assets.flyby.sample(0.)?;
+        if settings.draw_distance_scale != 1. {
+            assets
+                .scene
+                .set_draw_distance_scale(settings.draw_distance_scale)?;
+            assets.scene.reframe(sidewalk_camera)?;
+        }
         let mut renderer = Renderer::from_device_with_scaled_stars(
             presenter.device.clone(),
             presenter.queue.clone(),
@@ -1971,6 +1983,17 @@ impl Intro {
             self.started = Instant::now();
             self.menu_updated = self.started;
             self.last_sample = None;
+        }
+    }
+    pub(crate) fn launch_multiplayer(&mut self, options: crate::multiplayer_launch::Options) {
+        // Port/name alone configure later manual entry without skipping the intro.
+        if options.mode.is_some() {
+            self.open_menu();
+        }
+        if let Some(menu) = &mut self.menu {
+            menu.launch_multiplayer(options);
+        } else if let Some(assets) = &mut self.assets.menu {
+            assets.configure_multiplayer(options);
         }
     }
     pub fn skip_opening(&mut self, key: winit::keyboard::NamedKey) {

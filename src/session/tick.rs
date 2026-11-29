@@ -7,6 +7,52 @@ use crate::{
     level_startup, live_commands, scheduler,
 };
 
+/// Level events can synchronously enter auction commands that also use the
+/// roster, so borrow it only for the duration of each AI callback.
+struct AiEvents<'a, 'b> {
+    roster: &'a std::cell::RefCell<&'b mut level_startup::Roster>,
+    city: &'a std::cell::RefCell<&'b mut level_startup::City>,
+    hour: i32,
+}
+impl crate::script_events::Host for AiEvents<'_, '_> {
+    fn invoke(
+        &mut self,
+        event: crate::script_events::Event,
+        events: &mut crate::script_events::Events,
+    ) -> Result<Option<f64>, String> {
+        let mut roster = self.roster.borrow_mut();
+        let mut city = self.city.borrow_mut();
+        roster.publish_accounts(&city)?;
+        let result = {
+            let level_startup::Roster {
+                scripts,
+                profiles,
+                manager,
+                ..
+            } = &mut **roster;
+            scripts
+                .event_host(profiles, &mut manager.players, self.hour)
+                .invoke(event, events)
+        };
+        roster.collect_accounts(&mut city)?;
+        let result = result?;
+        let level_startup::Roster {
+            scripts, manager, ..
+        } = &mut **roster;
+        for player in &mut manager.players {
+            scripts.apply_twiddle_thumbs(player)?;
+        }
+        Ok(result)
+    }
+    fn release(&mut self, reference: u32) -> Result<(), String> {
+        self.roster
+            .borrow_mut()
+            .scripts
+            .runtime()
+            .release_reference(reference)
+    }
+}
+
 /// 0x450490 for an evaluator's status or removal. A single-player game
 /// queues it for Total+25 here; a connected game collects it for
 /// `commit_outcomes`, once the evaluator has returned its borrows.
@@ -91,6 +137,29 @@ pub fn end_connected(
     crate::player_elimination::finish_local(network_command_timer, timers)
 }
 
+/// Finish the ordered role handoff before the Session reactivates its AI.
+pub(crate) fn promote_connection(
+    connection: &mut crate::network::SessionLink,
+    pause: &mut crate::pause::State,
+    timers: &mut [crate::timers::Task],
+) -> Result<(), String> {
+    while let Some(ingress) = connection.worker.poll_synchronization() {
+        connection.synchronization.receive(
+            connection.worker.gameplay_owner(),
+            ingress,
+            pause,
+            timers,
+        )?;
+    }
+    connection.commands.promote();
+    connection.synchronization.promote();
+    pause.unpause(1, |change, _| {
+        change.apply(timers);
+        Ok(())
+    })?;
+    Ok(())
+}
+
 pub struct Policy {
     pub scheduler: scheduler::Controls,
     pub calendar: crate::clock::Controls,
@@ -153,7 +222,11 @@ pub enum Event<'a> {
 
 impl Session<'_> {
     /// Poll admitted ingress before the host's pause/timer gate.
-    pub fn pump_connected_commands(&mut self, policy: &mut Policy) -> Result<(), String> {
+    pub fn pump_connected_commands(
+        &mut self,
+        image: &crate::pe::PeImage<'_>,
+        policy: &mut Policy,
+    ) -> Result<(), String> {
         let Some(connection) = &mut self.connected else {
             return Ok(());
         };
@@ -177,6 +250,12 @@ impl Session<'_> {
             &mut self.world.city.pause,
             &mut self.hooks.timers,
         )?;
+        if connection.commands.take_promotion() {
+            self.promote_connected(image)?;
+            // Lost follows Promoted in the worker FIFO. Admit it in the new
+            // role, before scheduling the old authority's departure.
+            return self.pump_connected_commands(image, policy);
+        }
         connection.commands.release_dropped(
             &mut self.world.city.buildings,
             &self.world.city.ledgers.businesses,
@@ -193,6 +272,22 @@ impl Session<'_> {
         connection.commands.configure_hourly(&mut policy.hourly);
         policy.scheduler.deadline = connection.commands.deadline();
         Ok(())
+    }
+    /// 0x451ba0: finish admitting the old authority's barrier frames as a
+    /// client, then switch authority, release the ceiling and rebuild active AI.
+    pub fn promote_connected(&mut self, image: &crate::pe::PeImage<'_>) -> Result<(), String> {
+        let connection = self
+            .connected
+            .as_mut()
+            .ok_or("Promotion without a connection")?;
+        promote_connection(
+            connection,
+            &mut self.world.city.pause,
+            &mut self.hooks.timers,
+        )?;
+        // Requests already sent to the old authority stay lost; their local
+        // pending flags are retained, matching the original.
+        self.reactivate_computer_players(image, false)
     }
     /// Original 0x4ba1d0's network settlement when a result ends the game on
     /// a peer that is still connected: 0x4e10c0 closes the transport, then
@@ -225,8 +320,12 @@ impl Session<'_> {
     }
     /// Retained group-0 callback 0x450410. Read human activity from the live
     /// manager on each pass; AI and eliminated rows never hold the barrier.
-    pub fn pump_connected_synchronization(&mut self, policy: &mut Policy) -> Result<bool, String> {
-        self.pump_connected_commands(policy)?;
+    pub fn pump_connected_synchronization(
+        &mut self,
+        image: &crate::pe::PeImage<'_>,
+        policy: &mut Policy,
+    ) -> Result<bool, String> {
+        self.pump_connected_commands(image, policy)?;
         let Some(connection) = self.connected.as_mut().filter(|c| !c.worker.host_lost()) else {
             return Ok(false);
         };
@@ -393,7 +492,7 @@ impl Session<'_> {
         animations: impl FnMut() -> Result<(), String>,
         mut boundary: impl FnMut(Event<'_>, &crate::clock::Clock) -> Result<u32, String>,
     ) -> Result<(), String> {
-        self.pump_connected_commands(policy)?;
+        self.pump_connected_commands(assets.image, policy)?;
         // The receive router runs in network maintenance, even while paused.
         self.receive_connected_messages(assets.image, policy.player_message_prior, &mut boundary)?;
         // In a connected game a player message for another peer leaves through
@@ -911,11 +1010,18 @@ impl Session<'_> {
                                 .collect();
                             std::mem::swap(context.utilities, &mut self.hooks.utilities);
                             let command_start = self.hooks.commands.len();
-                            let result = if self.hooks.forced_auction_handlers.is_empty(){
-                                self.scripts.tick_events(&mut city.script_state(clock, &players),&script_context,
-                                    &mut geometry,&mut self.hooks)
-                            }else{
-                                self.scripts.tick_events_with_invocation(|vm,bindings,invocation,events|{
+                            let bindings = &mut self.scripts.bindings;
+                            let roster = std::cell::RefCell::new(&mut self.roster);
+                            let script_city = std::cell::RefCell::new(&mut *city);
+                            let mut ai = AiEvents { roster: &roster, city: &script_city, hour: clock.hour() as i32 };
+                            let result = self.scripts.runtime.tick_events_with_ai(&mut self.scripts.events, &mut |vm,invocation,events|{
+                                    let mut city = script_city.borrow_mut();
+                                    let city = &mut **city;
+                                    if self.hooks.forced_auction_handlers.is_empty() {
+                                        return vm.call_reference(invocation.reference,invocation.argument,&mut |id,args|
+                                            bindings.handle(id,args,&mut city.script_state(clock, &players),events,
+                                                &script_context,&mut geometry,&mut self.hooks));
+                                    }
                                     let identity=vm.event_reference_identity(invocation.reference)?;
                                     let allowed=identity.is_some_and(|(name,body)|
                                         self.hooks.forced_auction_handlers.get(&name)==Some(&body));
@@ -944,7 +1050,8 @@ impl Session<'_> {
                                         let mut bridge=super::tutorial_announcement::PartsBridge{
                                             runtime:vm,bindings,events,hooks:&hooks,context:&mut script_context};
                                         let mut messages=messages.borrow_mut();
-                                        let mut runtime=live_commands::Runtime{city,roster:&mut self.roster,
+                                        let mut roster=roster.borrow_mut();
+                                        let mut runtime=live_commands::Runtime{city,roster:&mut roster,
                                             population:dispatch.population,utilities:&mut utilities,board,
                                             event_cards:&mut self.event_cards,message_context:&mut messages};
                                         runtime.auction_phase_with_tutorial(&descriptor,clock,
@@ -956,8 +1063,7 @@ impl Session<'_> {
                                         applied?;
                                     }
                                     Ok(result)
-                                })
-                            };
+                                }, &mut ai);
                             std::mem::swap(context.utilities, &mut self.hooks.utilities);
                             script_context.update_clock(clock);
                             result?;
@@ -1245,7 +1351,7 @@ impl Session<'_> {
                                         };
                                         crate::ai_runtime::advance(slot,manager,&mut self.roster.profiles,
                                             &mut crate::ai_tick::Controls{normal_tick:clock.timing[0],day_tick:clock.timing[3],event_gate:policy.ai_event_gate},
-                                            &mut self.roster.scripts,image,&mut world,|call,player,profiles,world|{
+                                            &mut self.roster.scripts,&mut self.scripts.events,image,&mut world,|call,player,profiles,world|{
                                                 if let crate::ai_runtime::Call::ConstructionCommand{descriptor}=call {
                                                     let command=crate::construction::Command::from_packet(&descriptor)?;
                                                     if let Some(connection) = &mut self.connected {

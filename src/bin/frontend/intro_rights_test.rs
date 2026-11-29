@@ -1,5 +1,117 @@
-// Legal original Scenario2 acquisition, then actual saved-worker Rights requests.
+// Original-asset property acquisition, auction capture, and saved-worker Rights requests.
 use super::*;
+type AuctionCapture = (openmt2001::auction_panel::Auction, mpsc::Sender<()>);
+
+#[test]
+#[ignore = "requires original Skirmish scripts/assets and an offscreen graphics device"]
+fn skirmish_auction_spotlights_capture() {
+    std::thread::Builder::new()
+        .stack_size(32 * 1024 * 1024)
+        .spawn(|| {
+            let root = openmt2001::fixtures::scratch("AUCTION_SPOTLIGHTS")
+                .join(format!("profiles-{}", std::process::id()));
+            let inputs = camera_producer_live_tests::inputs(root.clone());
+            let camera = fresh_city_camera().0;
+            use openmt2001::skirmish::roster::{Kind, Participant};
+            let request = crate::menu::skirmish_route::Request {
+                catalog: camera_producer_live_tests::setup(&inputs).catalog,
+                save_root: root.join("skirmish"),
+                launch: crate::fresh_city::SkirmishLaunch {
+                    level_id: 300001,
+                    directory: "net1".into(),
+                    map: "empty.lua".into(),
+                    objective_kind: 6,
+                    target: 3500.,
+                    difficulty: 1,
+                    participants: [(Kind::Human, 4), (Kind::Ai, 1), (Kind::Ai, 8)]
+                        .into_iter()
+                        .map(|(kind, token)| Participant {
+                            kind,
+                            token: Some(token),
+                            name: inputs.character_names[token].clone(),
+                            ready: true,
+                            difficulty: 1,
+                        })
+                        .collect(),
+                },
+            };
+            let (_, mut session) = inputs
+                .fresh_skirmish(request, camera, &mut SnapshotCache::default())
+                .unwrap();
+            let image = openmt2001::pe::PeImage::parse(&inputs.executable).unwrap();
+            let board = inputs.styled_board(&image).unwrap();
+            let file = openmt2001::build_file::BuildFile::parse(&inputs.build_file).unwrap();
+            let assets = crate::fresh_city::CommandAssets {
+                image: &image,
+                board: &board,
+                file: &file,
+            };
+            let mut host = crate::live_host::Host::new(camera.eye);
+            host.begin_presentation(&session).unwrap();
+            let (service, done, capture) = rights_acquisition_services(&mut host, inputs.clone());
+            let result = (|| {
+                let mut offered = false;
+                host.running = true;
+                for _ in 0..24000 {
+                    host.frame(&mut session, &assets, 40);
+                    if let Some(error) = &host.failure {
+                        return Err(error.clone());
+                    }
+                    rights_acquisition_prompts(&mut host, &mut session, &assets);
+                    let status = host.status(&session);
+                    if let Some(auction) = status
+                        .auction
+                        .filter(|a| a.visible && a.spotlights.len() >= 2)
+                    {
+                        println!(
+                            "Skirmish category{}: {} authoritative bidder cones, tick{}",
+                            u32::from_le_bytes(session.world.auction.controller.record[4..8].try_into().unwrap()),
+                            auction.spotlights.len(),
+                            session.world.clock.timing[0]
+                        );
+                        let (reply, answer) = mpsc::channel();
+                        capture.send((auction, reply)).map_err(|e| e.to_string())?;
+                        answer
+                            .recv_timeout(std::time::Duration::from_secs(60))
+                            .map_err(|e| e.to_string())?;
+                        return Ok(());
+                    }
+                    if !offered
+                        && session.world.clock.timing[0] >= 6875
+                        && session.world.auction.controller.active_count == 0
+                        && let Some((category, panel)) = (0..52).find_map(|category| {
+                            let inspection = host
+                                .inspect_property_offer(
+                                    &mut session,
+                                    &assets,
+                                    category,
+                                    openmt2001::property_offer::Panel::default(),
+                                    true,
+                                )
+                                .ok()?;
+                            (inspection.panel.action_visible != 0
+                                && session.world.categories[category as usize][5] == 0)
+                                .then_some((category, inspection.panel))
+                        })
+                    {
+                        offered = host
+                            .property_offer(&mut session, &assets, category, panel)?
+                            .submitted;
+                    }
+                }
+                Err("Skirmish auction never displayed two participating bidders".to_string())
+            })();
+            done.store(true, std::sync::atomic::Ordering::Release);
+            service.join().unwrap();
+            if root.exists() {
+                fs::remove_dir_all(root).unwrap();
+            }
+            result.unwrap();
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
 
 fn rights_acquisition_services(
     host: &mut crate::live_host::Host,
@@ -7,7 +119,9 @@ fn rights_acquisition_services(
 ) -> (
     std::thread::JoinHandle<()>,
     Arc<std::sync::atomic::AtomicBool>,
+    mpsc::Sender<AuctionCapture>,
 ) {
+    let (capture_tx, capture_rx) = mpsc::channel::<AuctionCapture>();
     let (graphics_tx, graphics_rx) = mpsc::channel::<crate::auction_bridge::Request>();
     let (sound_tx, sound_rx) = mpsc::channel::<crate::gameplay_sound::Request>();
     let (auction_tx, auction_rx) = mpsc::channel::<crate::auction_audio::Request>();
@@ -21,46 +135,107 @@ fn rights_acquisition_services(
     let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let service_done = done.clone();
     let (ready_tx, ready_rx) = mpsc::channel();
-    let service = std::thread::Builder::new().stack_size(32 * 1024 * 1024).spawn(move || {
-        let image = openmt2001::pe::PeImage::parse(&inputs.executable).unwrap();
-        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-        if cfg!(windows) { descriptor.backends = wgpu::Backends::DX12; }
-        let renderer = pollster::block_on(openmt2001::render::Renderer::new(descriptor)).unwrap();
-        let mut view = crate::auction_bridge::View::default();
-        let mut sound = crate::gameplay_sound::Player::new(
-            crate::gameplay_sound::Assets::load(&image, &inputs.installer).unwrap());
-        let mut auction = crate::auction_audio::Player::new(
-            crate::auction_audio::Assets::load(&image, &inputs.installer).unwrap());
-        let ffmpeg = openmt2001::fixtures::ffmpeg();
-        let mut era = crate::era_audio::Player::new(
-            crate::era_audio::Assets::load(&image, &inputs.installer, &ffmpeg).unwrap());
-        let mut transport = crate::transport_audio::Player::new(
-            crate::transport_audio::Assets::load(&image, &inputs.installer).unwrap());
-        ready_tx.send(()).unwrap();
-        while !service_done.load(std::sync::atomic::Ordering::Acquire) {
-            while let Ok(request) = graphics_rx.try_recv() {
-                let result = view.present(request.operation, &renderer,
-                    (&inputs.executable, &inputs.directory, &inputs.archive), 0);
-                let _ = request.reply.send(result);
+    let service = std::thread::Builder::new()
+        .stack_size(32 * 1024 * 1024)
+        .spawn(move || {
+            let image = openmt2001::pe::PeImage::parse(&inputs.executable).unwrap();
+            let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+            if cfg!(windows) {
+                descriptor.backends = wgpu::Backends::DX12;
             }
-            while let Ok(request) = sound_rx.try_recv() {
-                let _ = request.reply.send(sound.apply(request.operation));
+            let renderer =
+                pollster::block_on(openmt2001::render::Renderer::new(descriptor)).unwrap();
+            let mut view = crate::auction_bridge::View::default();
+            let mut sound = crate::gameplay_sound::Player::new(
+                crate::gameplay_sound::Assets::load(&image, &inputs.installer).unwrap(),
+            );
+            let mut auction = crate::auction_audio::Player::new(
+                crate::auction_audio::Assets::load(&image, &inputs.installer).unwrap(),
+            );
+            let ffmpeg = openmt2001::fixtures::ffmpeg();
+            let mut era = crate::era_audio::Player::new(
+                crate::era_audio::Assets::load(&image, &inputs.installer, &ffmpeg).unwrap(),
+            );
+            let mut transport = crate::transport_audio::Player::new(
+                crate::transport_audio::Assets::load(&image, &inputs.installer).unwrap(),
+            );
+            ready_tx.send(()).unwrap();
+            while !service_done.load(std::sync::atomic::Ordering::Acquire) {
+                while let Ok(request) = graphics_rx.try_recv() {
+                    let result = view.present(
+                        request.operation,
+                        &renderer,
+                        (&inputs.executable, &inputs.directory, &inputs.archive),
+                        0,
+                    );
+                    let _ = request.reply.send(result);
+                }
+                while let Ok(request) = sound_rx.try_recv() {
+                    let _ = request.reply.send(sound.apply(request.operation));
+                }
+                while let Ok(request) = auction_rx.try_recv() {
+                    let _ = request.reply.send(auction.apply(request.operation));
+                }
+                while let Ok(request) = era_rx.try_recv() {
+                    let _ = request.reply.send(era.apply(request.operation));
+                }
+                while let Ok(request) = transport_rx.try_recv() {
+                    transport.apply(request.operation);
+                }
+                view.service_actors(&renderer).unwrap();
+                drop(view.take_cues());
+                if let Ok((auction, reply)) = capture_rx.try_recv() {
+                    println!("Auction capture renderer: {}", renderer.adapter_name);
+                    view.update_spotlights(&renderer, &auction.spotlights)
+                        .unwrap();
+                    let offsets = fs::read(inputs.language.join("tycoon.off")).unwrap();
+                    let bytes = fs::read(inputs.language.join("tycoon.bin")).unwrap();
+                    let mut at = 0;
+                    let strings = offsets
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|n| {
+                            let end = at + usize::from(u16::from_le_bytes(*n));
+                            let text = &bytes[at..end];
+                            at = end;
+                            text
+                        })
+                        .collect::<Vec<_>>();
+                    let panel_assets = crate::auction_panel::Assets::load(
+                        &openmt2001::archive::ArchiveIndex::parse(
+                            &inputs.directory,
+                            inputs.archive.len() as u64,
+                        )
+                        .unwrap(),
+                        &inputs.archive,
+                        &inputs.installer,
+                        &strings,
+                        &inputs.executable,
+                    )
+                    .unwrap();
+                    let mut panel = crate::auction_panel::View::default();
+                    panel
+                        .prepare(&panel_assets, &renderer, Some(&auction), None)
+                        .unwrap();
+                    crate::capture_test::capture_prepared_world_overlays(
+                        &renderer,
+                        &view.scene.as_ref().unwrap().0,
+                        &view.spotlights.as_ref().into_iter().collect::<Vec<_>>(),
+                        &panel.prepared.as_ref().into_iter().collect::<Vec<_>>(),
+                        "auction/skirmish-spotlights.png",
+                    );
+                    reply.send(()).unwrap();
+                }
+                era.poll().unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(1));
             }
-            while let Ok(request) = auction_rx.try_recv() {
-                let _ = request.reply.send(auction.apply(request.operation));
-            }
-            while let Ok(request) = era_rx.try_recv() {
-                let _ = request.reply.send(era.apply(request.operation));
-            }
-            while let Ok(request) = transport_rx.try_recv() { transport.apply(request.operation); }
-            era.poll().unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-    }).unwrap();
+        })
+        .unwrap();
     ready_rx
         .recv_timeout(std::time::Duration::from_secs(60))
         .unwrap();
-    (service, done)
+    (service, done, capture_tx)
 }
 
 fn rights_acquisition_prompts(
@@ -177,7 +352,7 @@ fn saved_worker_rights_input_and_native_delay() {
                 file: &file,
             };
             let mut host = crate::live_host::Host::new(camera.eye);
-            let (service, done) = rights_acquisition_services(&mut host, prepare_inputs.clone());
+            let (service, done, _) = rights_acquisition_services(&mut host, prepare_inputs.clone());
             host.running = true;
             // Allow the ordinary first-day scheduler to establish the original
             // auction participants. An immediate startup offer is legally

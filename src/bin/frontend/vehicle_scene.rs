@@ -9,7 +9,7 @@ struct Policy {
 
 impl Policy {
     /// Road-vehicle setup 00452630, separate from the resident distances.
-    fn from_detail(detail: u32) -> Result<Self, String> {
+    fn from_detail(detail: u32, draw_distance_scale: f32) -> Result<Self, String> {
         let factor = f64::from(crate::people_scene::Policy::distance_factor(detail)?);
         // Both arguments are stored as f32 before 004e0b20 converts them.
         // The far expression uses the first store before its integer conversion.
@@ -18,7 +18,7 @@ impl Policy {
         Ok(Self {
             distances: DrawingDistances {
                 lod_distance: first.trunc(),
-                far_distance: far.trunc(),
+                far_distance: camera::scale_draw_distance(far.trunc(), draw_distance_scale),
             },
         })
     }
@@ -182,6 +182,7 @@ impl Layer {
         sample: openmt2001::flyby::CameraSample,
         detail: u32,
     ) -> Result<Range<usize>, String> {
+        let draw_distance_scale = scene.draw_distance_scale();
         let time = scene
             .daylight_time()
             .ok_or("moving layer needs original scene daylight")?;
@@ -190,7 +191,7 @@ impl Layer {
             .draws
             .get_mut(self.range.clone())
             .ok_or("road layer is not attached")?;
-        self.fill(draws, sample, detail, &light)?;
+        self.fill(draws, sample, detail, draw_distance_scale, &light)?;
         Ok(self.range.clone())
     }
 
@@ -199,6 +200,7 @@ impl Layer {
         draws: &mut [OwnedDraw],
         sample: openmt2001::flyby::CameraSample,
         detail: u32,
+        draw_distance_scale: f32,
         light: &openmt2001::lighting::SceneLight,
     ) -> Result<(), String> {
         let palette = openmt2001::lighting::Palette::new(
@@ -212,7 +214,7 @@ impl Layer {
             draw.vertices.clear();
             draw.specular.as_mut().unwrap().clear();
         }
-        let policy = Policy::from_detail(detail)?.distances;
+        let policy = Policy::from_detail(detail, draw_distance_scale)?.distances;
         let view = camera::scene_view_with_up(sample.eye, sample.target, sample.up);
         let [near, _] = camera::city_clip(sample.eye[1])?;
         if near >= policy.far_distance {
@@ -379,7 +381,7 @@ mod tests {
             up: [0., 1., 0.],
             vertical_fov: 45.,
         };
-        layer.fill(&mut draws, sample, 50, &light).unwrap();
+        layer.fill(&mut draws, sample, 50, 1., &light).unwrap();
         assert_eq!(draws[0].vertices.len(), 3);
         assert_eq!(draws[0].vertices[0][3..6], [159. / 255.; 3]);
         assert_eq!(draws[0].vertices[0][6..], [0.25, 0.75]);
@@ -395,7 +397,7 @@ mod tests {
             target: [210., 2., 30.],
             ..sample
         };
-        layer.fill(&mut draws, away, 50, &light).unwrap();
+        layer.fill(&mut draws, away, 50, 1., &light).unwrap();
         assert_eq!(draws[0].vertices.len(), 3);
         assert_eq!(draws[0].vertices[0][3..6], [159. / 255.; 3]);
         assert_eq!(draws[0].specular.as_ref().unwrap(), &vec![[0.; 3]; 3]);
@@ -537,7 +539,7 @@ mod tests {
             0,
             light.scale,
         );
-        let distances = Policy::from_detail(50).unwrap().distances;
+        let distances = Policy::from_detail(50, 1.).unwrap().distances;
         let view = camera::scene_view_with_up(sample.eye, sample.target, sample.up);
         let near = camera::city_clip(sample.eye[1]).unwrap()[0];
         let projection = QueryProjection::new(
@@ -604,9 +606,33 @@ mod tests {
     }
 
     #[test]
+    fn draw_distance_scale_preserves_original_and_lod() {
+        for detail in 0..=100 {
+            let factor = f64::from(crate::people_scene::Policy::distance_factor(detail).unwrap());
+            let first = (200. * factor + 200.) as f32;
+            let lod = first.trunc();
+            let far = ((500. * factor + f64::from(first) + 300.) as f32).trunc();
+            for scale in [1., 1.5, 2.] {
+                let actual = Policy::from_detail(detail, scale).unwrap().distances;
+                assert_eq!(
+                    actual.lod_distance.to_bits(),
+                    lod.to_bits(),
+                    "LOD at {detail}/{scale}"
+                );
+                let expected_far = if scale == 1. { far } else { far * scale };
+                assert_eq!(
+                    actual.far_distance.to_bits(),
+                    expected_far.to_bits(),
+                    "far at {detail}/{scale}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn road_vehicle_drawing_distances() {
         for (detail, expected) in [(0, [200., 500.]), (50, [300., 850.]), (100, [500., 1550.])] {
-            let distances = Policy::from_detail(detail).unwrap().distances;
+            let distances = Policy::from_detail(detail, 1.).unwrap().distances;
             assert_eq!([distances.lod_distance, distances.far_distance], expected);
         }
     }
@@ -615,7 +641,7 @@ mod tests {
     fn road_vehicle_distances_store_floats_before_conversion() {
         // At 1%, truncating the extended expressions before their f32 stores
         // would produce 201 and 506 rather than 202 and 507.
-        let distances = Policy::from_detail(1).unwrap().distances;
+        let distances = Policy::from_detail(1, 1.).unwrap().distances;
         assert_eq!(
             [distances.lod_distance, distances.far_distance],
             [202., 507.]

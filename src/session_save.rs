@@ -3,6 +3,7 @@
 //! runtime allocations/RNG that the native format deliberately omits.
 use crate::session::Session;
 pub mod auction;
+mod events;
 #[cfg(test)]
 mod queued_command_tests;
 pub mod transport;
@@ -1113,50 +1114,12 @@ impl<'data> Session<'data> {
             *value = economy.word()? as i32;
         }
         economy.end()?;
-        let mut events = Input::new(ext.required(13)?);
-        let count = events.word()?;
-        if count > 4096 {
-            return Err("V2 scenario callback count invalid".into());
-        }
-        let mut restored = Vec::new();
-        for _ in 0..count {
-            let name = std::str::from_utf8(events.blob()?)
-                .map_err(|_| "V2 scenario callback name is not UTF-8")?;
-            if !name.starts_with("EVENT_") || name.len() > 4096 {
-                return Err("V2 scenario callback is not a named original event".into());
-            }
-            let expected = events.blob()?;
-            let remaining = events.word()?;
-            let argument = events.word()? as i32;
-            let reference = self
-                .scripts
-                .runtime
-                .reference_function(name)?
-                .ok_or("Saved scenario callback is absent from replayed original scripts")?;
-            let (bound, body) = self
-                .scripts
-                .runtime
-                .event_reference_identity(reference)?
-                .ok_or("Replayed scenario callback has no portable identity")?;
-            if bound != name || body != expected {
-                return Err(format!(
-                    "Saved scenario callback {name} differs from original replayed body"
-                ));
-            }
-            restored.push(crate::script_events::Event {
-                reference,
-                remaining,
-                argument,
-            });
-        }
-        events.end()?;
-        for event in self.scripts.events.pending() {
-            self.scripts.runtime.release_reference(event.reference)?;
-        }
-        self.scripts.events = crate::script_events::Events::default();
-        for event in restored {
-            self.scripts.events.append(event);
-        }
+        events::restore(
+            ext.required(13)?,
+            &mut self.scripts.events,
+            &mut self.scripts.runtime,
+            self.roster.scripts.runtime(),
+        )?;
         // Native import recreates resident placement and increments category
         // counters. Placement is a constructor side effect, independent of the
         // retained movement fixup; recover saved counters and both derived caches.
@@ -1284,30 +1247,16 @@ impl SaveProjection<'_> {
                 interface_mode,
             )?;
         }
-        let mut events = Output(vec![]);
-        // 4bcb90 reloads DEFAULT and the tutorial hub, then enters Level.
-        // Tutorial prompts/globals restart there; old callbacks must not run
-        // alongside that fresh entry. Other runtime extension state is retained.
-        let pending_events = if self.tutorial_state == 1 {
-            Vec::new()
-        } else {
-            self.scripts.events.pending()
-        };
-        if pending_events.len() > 4096 {
-            return Err("V2 scenario callback queue exceeds retained bound".into());
-        }
-        events.word(pending_events.len() as u32);
-        for event in pending_events {
-            let (name, body) = self
-                .scripts
-                .runtime
-                .event_reference_identity(event.reference)?
-                .ok_or("Cannot save an anonymous, collected or replaced scenario callback")?;
-            events.blob(name.as_bytes())?;
-            events.blob(&body)?;
-            events.word(event.remaining);
-            events.word(event.argument as u32);
-        }
+        // Native load (0x4bcb90) recreates the script VM and countdown list;
+        // callbacks are not stored in native saves. Retain them in the engine's
+        // runtime extension, just like other named script events. Tutorial
+        // callbacks restart from Level entry instead.
+        let events = events::encode(
+            &self.scripts.events,
+            &mut self.scripts.runtime,
+            self.roster.scripts.runtime(),
+            self.tutorial_state == 1,
+        )?;
         let level = self
             .catalog
             .selected_level()
@@ -1584,7 +1533,7 @@ impl SaveProjection<'_> {
                 )?,
             ),
             (12, economy.0),
-            (13, events.0),
+            (13, events),
         ];
         // VERSION3 adds the independent native placement RNG (560a08).
         // Older extension records and native serialization retain their layout.

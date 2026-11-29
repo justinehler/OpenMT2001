@@ -538,6 +538,7 @@ impl Roster {
     #[allow(clippy::too_many_arguments)]
     pub fn advance_ai(
         &mut self,
+        events: &mut crate::script_events::Events,
         city: &mut City,
         slot: usize,
         image: &crate::pe::PeImage<'_>,
@@ -600,6 +601,7 @@ impl Roster {
             &mut self.profiles,
             controls,
             &mut self.scripts,
+            events,
             image,
             &mut world,
             |call, player, profiles, _| callback(call, player, profiles),

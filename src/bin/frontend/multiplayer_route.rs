@@ -17,19 +17,16 @@ use openmt2001::{
 use std::path::{Path, PathBuf};
 #[path = "multiplayer_browser.rs"]
 mod browser_panel;
+use crate::multiplayer_launch::{DEFAULT_PORT, Mode, Options};
 use browser_panel::{BrowserPanel, Text};
 
-const DEFAULT_PORT: u16 = 2310;
-fn direct_address(text: &str) -> Result<std::net::SocketAddr, String> {
+fn direct_address(text: &str, port: u16) -> Result<std::net::SocketAddr, String> {
     text.parse()
-        .or_else(|_| {
-            text.parse::<std::net::IpAddr>()
-                .map(|ip| (ip, DEFAULT_PORT).into())
-        })
+        .or_else(|_| text.parse::<std::net::IpAddr>().map(|ip| (ip, port).into()))
         .map_err(|_| "Invalid direct-IP address".into())
 }
-fn host_address() -> std::net::SocketAddr {
-    (std::net::Ipv4Addr::UNSPECIFIED, DEFAULT_PORT).into()
+fn host_address(port: u16) -> std::net::SocketAddr {
+    (std::net::Ipv4Addr::UNSPECIFIED, port).into()
 }
 fn fail(error: impl std::fmt::Display) {
     eprintln!("Multiplayer: {error}");
@@ -41,22 +38,38 @@ enum Page {
     Waiting,
     Lobby,
 }
-#[derive(Default)]
 struct Browser {
     address: String,
     result: Option<Selection>,
     selected: bool,
     editing: bool,
+    port: u16,
+    join_only: bool,
+    map_missing: bool,
+}
+impl Default for Browser {
+    fn default() -> Self {
+        Self {
+            address: String::new(),
+            result: None,
+            selected: false,
+            editing: false,
+            port: DEFAULT_PORT,
+            join_only: false,
+            map_missing: false,
+        }
+    }
 }
 impl Browser {
     fn invalidate(&mut self) {
         self.result = None;
         self.selected = false;
+        self.map_missing = false;
     }
     fn selection(&self) -> Option<&Selection> {
         self.result.as_ref().filter(|r| {
             self.selected
-                && direct_address(&self.address).ok() == Some(r.address)
+                && direct_address(&self.address, self.port).ok() == Some(r.address)
                 && r.snapshot.capacity().0 < r.snapshot.capacity().1
         })
     }
@@ -77,6 +90,7 @@ pub struct Route {
     pub notice: Option<String>,
     page: Page,
     browser: Browser,
+    launch: Options,
     setup: Option<setup::State>,
     setup_panel: setup::SetupPanel,
     roster_panel: roster::RosterPanel,
@@ -171,6 +185,7 @@ impl Route {
             notice: None,
             page: Page::Browser,
             browser: Browser::default(),
+            launch: Options::default(),
             setup: None,
             setup_panel,
             roster_panel,
@@ -190,6 +205,10 @@ impl Route {
             map_prompt: None,
         })
     }
+    pub(crate) fn configure_launch(&mut self, options: Options) {
+        self.browser.port = options.port;
+        self.launch = options;
+    }
     pub fn open(&mut self, catalog: Catalog, name: &[u8], token: usize) {
         if let Some(cancellation) = self.cancellation.take() {
             cancellation.cancel();
@@ -208,6 +227,65 @@ impl Route {
         self.browser.invalidate();
         self.press = None;
         self.map_prompt = None;
+        self.browser.join_only = false;
+        self.browser.editing = false;
+        let result = match self.launch.mode.take() {
+            Some(Mode::Host) => self.open_host_setup(),
+            Some(Mode::Join(ip)) => {
+                self.browser.join_only = true;
+                self.browser.address =
+                    std::net::SocketAddr::from((ip, self.browser.port)).to_string();
+                self.activate_inner(Some(Target::Browser(2)), None)
+            }
+            None => Ok(()),
+        };
+        if let Err(error) = result {
+            fail(error);
+        }
+    }
+    fn open_host_setup(&mut self) -> Result<(), String> {
+        let maps = crate::skirmish_maps::Catalog::discover(&self.scripts)?;
+        let mut state = setup::State::open(
+            self.catalog.clone(),
+            &self.name,
+            None,
+            self.setup_panel.options(),
+            |l| objective(&self.executable, &self.scripts, l),
+        )?;
+        if let Some(name) = &self.launch.session_name {
+            state.set_session_name(name);
+        }
+        state.set_maps(
+            maps.names().iter().map(|s| s.as_bytes().to_vec()).collect(),
+            maps.default_index(),
+        )?;
+        self.setup = Some(state);
+        self.page = Page::Setup;
+        Ok(())
+    }
+    fn probed(&mut self, selection: Selection) {
+        // Probe metadata has a map name, but no content checksum. The download
+        // path uses this same catalog to require both picker and launch copies;
+        // differing contents are checked at Start. Match Windows names by case.
+        self.browser.map_missing = match std::str::from_utf8(&selection.snapshot.settings.map)
+            .map_err(|e| e.to_string())
+            .and_then(|name| {
+                crate::skirmish_maps::check_name(name)?;
+                let maps = crate::skirmish_maps::Catalog::discover(&self.scripts)?;
+                Ok(!maps
+                    .names()
+                    .iter()
+                    .any(|local| local.eq_ignore_ascii_case(name)))
+            }) {
+            Ok(missing) => missing,
+            Err(error) => {
+                fail(error);
+                true
+            }
+        };
+        self.browser.result = Some(selection);
+        self.browser.selected = false;
+        self.worker = None;
     }
     /// Show a map download step. The downloading status and overwrite question
     /// hold the waiting page; the two error notices are modal (0x450870, 0x450a30).
@@ -253,11 +331,22 @@ impl Route {
         self.request = None;
         self.busy = false;
         if let Some(error) = error {
-            self.page = Page::Browser;
+            self.return_to_browser();
             fail(error);
         } else {
             self.visible = false;
         }
+    }
+    /// Pre-start host loss returns silently to the session list (0x450160).
+    fn return_to_browser(&mut self) {
+        self.worker = None;
+        self.view = None;
+        self.visible = true;
+        self.page = Page::Browser;
+        self.browser.invalidate();
+        self.map_prompt = None;
+        self.notice = None;
+        self.press = None;
     }
     pub fn advance_highlight(&mut self) {
         if self.visible && self.page == Page::Lobby {
@@ -280,9 +369,7 @@ impl Route {
                 Update::Map(status) => self.map_notice(status),
                 Update::Validated => (),
                 Update::Probed(selection) => {
-                    self.browser.result = Some(selection);
-                    self.browser.selected = false;
-                    self.worker = None;
+                    self.probed(selection);
                 }
                 Update::Lobby(view) => {
                     self.view = Some(view);
@@ -290,10 +377,7 @@ impl Route {
                 }
                 Update::Notice(message) => fail(message),
                 Update::Failed(message) => {
-                    self.worker = None;
-                    self.view = None;
-                    self.page = Page::Browser;
-                    self.browser.invalidate();
+                    self.return_to_browser();
                     fail(message);
                 }
             }
@@ -302,7 +386,7 @@ impl Route {
     fn browser_controls(&self) -> Vec<(usize, [f32; 4], Vec<u8>, bool)> {
         let busy = self.worker.is_some();
         [
-            (0, Text::Host, !busy),
+            (0, Text::Host, !busy && !self.browser.join_only),
             (4, Text::Join, !busy && self.browser.selection().is_some()),
             (5, Text::Back, true),
         ]
@@ -484,25 +568,10 @@ impl Route {
         p: Option<[f32; 2]>,
     ) -> Result<(), String> {
         match target {
-            Some(Target::Browser(0)) => {
-                let maps = crate::skirmish_maps::Catalog::discover(&self.scripts)?;
-                let mut state = setup::State::open(
-                    self.catalog.clone(),
-                    &self.name,
-                    None,
-                    self.setup_panel.options(),
-                    |l| objective(&self.executable, &self.scripts, l),
-                )?;
-                state.set_maps(
-                    maps.names().iter().map(|s| s.as_bytes().to_vec()).collect(),
-                    maps.default_index(),
-                )?;
-                self.setup = Some(state);
-                self.page = Page::Setup;
-            }
+            Some(Target::Browser(0)) if !self.browser.join_only => self.open_host_setup()?,
             Some(Target::Browser(1)) => self.browser.editing = true,
             Some(Target::Browser(2)) => {
-                let address = direct_address(&self.browser.address)?;
+                let address = direct_address(&self.browser.address, self.browser.port)?;
                 self.browser.invalidate();
                 self.browser.editing = false;
                 self.worker = Some(Handle::open(Open::Probe(address))?);
@@ -554,7 +623,7 @@ impl Route {
                         };
                         self.worker = Some(Handle::open_with_scripts(
                             Open::Host {
-                                address: host_address(),
+                                address: host_address(self.browser.port),
                                 snapshot: Snapshot::host(settings, self.name.clone(), self.token)
                                     .map_err(|e| e.to_string())?,
                                 token_names: self.token_names.clone(),
@@ -787,6 +856,7 @@ impl Route {
                         .map(|text| encode(&self.map, &text))
                         .transpose()?,
                     selected: self.browser.selected,
+                    map_missing: self.browser.map_missing,
                     info: &self.browser_info()?,
                     pointer: p,
                     pressed,
@@ -823,17 +893,164 @@ impl Route {
 #[cfg(test)]
 mod tests {
     use super::*;
+    struct Maps(PathBuf);
+    impl Maps {
+        fn new() -> Self {
+            let root = openmt2001::fixtures::scratch("multiplayer-launch").join(format!(
+                "{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(root.join("MAPS/Multiplayer")).unwrap();
+            Self(root)
+        }
+        fn pair(&self, name: &str) {
+            std::fs::write(self.0.join("MAPS").join(name), b"map").unwrap();
+            std::fs::write(self.0.join("MAPS/Multiplayer").join(name), b"map").unwrap();
+        }
+    }
+    impl Drop for Maps {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+    fn probe_selection(map: &[u8], port: u16) -> Selection {
+        Selection {
+            address: (std::net::Ipv4Addr::LOCALHOST, port).into(),
+            session: [1; 16],
+            snapshot: Snapshot::host(
+                Settings {
+                    name: b"Test session".to_vec(),
+                    level: 300001,
+                    parameter_bits: 10000f32.to_bits(),
+                    difficulty: 0,
+                    map: map.to_vec(),
+                },
+                b"Host".to_vec(),
+                0,
+            )
+            .unwrap(),
+        }
+    }
+    #[test]
+    fn multiplayer_launch_host_opens_existing_setup_and_port_is_retained() {
+        let maps = Maps::new();
+        maps.pair("empty.lua");
+        let mut route = test_route();
+        route.scripts = maps.0.clone();
+        route.configure_launch(Options {
+            mode: Some(Mode::Host),
+            port: 2510,
+            session_name: Some(b"Game night".to_vec()),
+        });
+        route.open(Catalog::default(), b"Player", 2);
+        assert!(route.page == Page::Setup);
+        assert!(route.setup.is_some());
+        assert_eq!(host_address(route.browser.port).port(), 2510);
+        assert!(route.notice.is_none());
+        // The launch redirect runs once; later manual entry opens the browser.
+        route.open(Catalog::default(), b"Player", 2);
+        assert!(route.page == Page::Browser);
+    }
+    #[test]
+    fn multiplayer_launch_join_probes_with_host_disabled_after_the_result_arrives() {
+        let maps = Maps::new();
+        maps.pair("empty.lua");
+        let mut route = test_route();
+        route.scripts = maps.0.clone();
+        route.configure_launch(Options {
+            mode: Some(Mode::Join("127.0.0.1".parse().unwrap())),
+            port: 2510,
+            ..Options::default()
+        });
+        route.open(Catalog::default(), b"Player", 2);
+        assert!(route.page == Page::Browser);
+        assert_eq!(route.browser.address, "127.0.0.1:2510");
+        assert!(route.worker.is_some());
+        route.probed(probe_selection(b"empty.lua", 2510));
+        assert!(
+            !route
+                .browser_controls()
+                .iter()
+                .find(|c| c.0 == 0)
+                .unwrap()
+                .3
+        );
+        route
+            .activate_inner(Some(Target::Browser(0)), None)
+            .unwrap();
+        assert!(route.page == Page::Browser);
+        route
+            .activate_inner(Some(Target::Browser(3)), None)
+            .unwrap();
+        assert!(route.browser.selection().is_some());
+        route.open(Catalog::default(), b"Player", 2);
+        assert!(
+            route
+                .browser_controls()
+                .iter()
+                .find(|c| c.0 == 0)
+                .unwrap()
+                .3
+        );
+    }
+    #[test]
+    fn multiplayer_probe_marks_a_map_missing_until_both_local_copies_exist() {
+        let maps = Maps::new();
+        let mut route = test_route();
+        route.scripts = maps.0.clone();
+        route.probed(probe_selection(b"custom.lua", 2310));
+        assert!(route.browser.map_missing);
+        std::fs::write(maps.0.join("MAPS/custom.lua"), b"map").unwrap();
+        route.probed(probe_selection(b"custom.lua", 2310));
+        assert!(
+            route.browser.map_missing,
+            "launch copy alone is not installed"
+        );
+        maps.pair("custom.lua");
+        route.probed(probe_selection(b"CUSTOM.LUA", 2310));
+        assert!(
+            !route.browser.map_missing,
+            "Windows map lookup ignores case"
+        );
+        route.browser.selected = true;
+        assert!(
+            !route.browser.map_missing,
+            "selection does not change the condition"
+        );
+        route.browser.invalidate();
+        assert!(!route.browser.map_missing);
+        route.probed(probe_selection(b"../custom.lua", 2310));
+        assert!(route.browser.map_missing);
+        assert!(
+            route.notice.is_none(),
+            "bad metadata is logged, never drawn"
+        );
+    }
     #[test]
     fn session_row_uses_the_original_two_decimal_version_format() {
         assert_eq!(session_row(b"Player one"), b"Player one (v1.40)");
     }
     #[test]
     fn direct_ip_default_port_and_explicit_override() {
-        assert_eq!(host_address().port(), 2310);
-        assert_eq!(direct_address("127.0.0.1").unwrap().port(), 2310);
-        assert_eq!(direct_address("::1").unwrap().port(), 2310);
-        assert_eq!(direct_address("127.0.0.1:2500").unwrap().port(), 2500);
-        assert!(direct_address("invalid").is_err());
+        assert_eq!(host_address(DEFAULT_PORT).port(), 2310);
+        assert_eq!(
+            direct_address("127.0.0.1", DEFAULT_PORT).unwrap().port(),
+            2310
+        );
+        assert_eq!(direct_address("::1", DEFAULT_PORT).unwrap().port(), 2310);
+        assert_eq!(
+            direct_address("127.0.0.1:2500", DEFAULT_PORT)
+                .unwrap()
+                .port(),
+            2500
+        );
+        assert!(direct_address("invalid", DEFAULT_PORT).is_err());
+        assert_eq!(direct_address("127.0.0.1", 2510).unwrap().port(), 2510);
+        assert_eq!(direct_address("127.0.0.1:2500", 2510).unwrap().port(), 2500);
     }
     #[test]
     fn browser_controls_use_language_ids_and_join_needs_selection() {
@@ -969,9 +1186,16 @@ mod tests {
     #[test]
     fn engine_failures_return_to_browser_without_drawing_an_english_notice() {
         let mut route = test_route();
+        route.visible = false;
+        route.page = Page::Waiting;
+        route.notice = Some("old map notice".into());
+        route.map_prompt = Some(MapStatus::Downloading);
         route.finish(Some("synthetic engine failure".into()));
         assert!(route.page == Page::Browser);
+        assert!(route.visible);
         assert!(route.notice.is_none());
+        assert!(route.map_prompt.is_none());
+        assert!(route.browser.result.is_none());
         assert!(route.title(999999).unwrap().is_empty());
     }
     #[test]
@@ -1054,6 +1278,7 @@ mod tests {
             notice: None,
             page: Page::Browser,
             browser: Browser::default(),
+            launch: Options::default(),
             setup: None,
             setup_panel: setup::SetupPanel::inert(options),
             roster_panel: roster::RosterPanel::inert(vec![vec![255]; 1800]),
@@ -1077,22 +1302,25 @@ mod tests {
     fn lobby_chat_input_holds_typed_text_and_enter_sends_one_echo() {
         let mut route = test_route();
         route.worker = Some(
-            Handle::open(Open::Host {
-                address: "127.0.0.1:0".parse().unwrap(),
-                snapshot: Snapshot::host(
-                    Settings {
-                        name: b"Game".to_vec(),
-                        level: 300001,
-                        parameter_bits: 2f32.to_bits(),
-                        difficulty: 0,
-                        map: b"default".to_vec(),
-                    },
-                    b"Host".to_vec(),
-                    1,
-                )
-                .unwrap(),
-                token_names: route.token_names.clone(),
-            })
+            Handle::open_isolated(
+                Open::Host {
+                    address: "127.0.0.1:0".parse().unwrap(),
+                    snapshot: Snapshot::host(
+                        Settings {
+                            name: b"Game".to_vec(),
+                            level: 300001,
+                            parameter_bits: 2f32.to_bits(),
+                            difficulty: 0,
+                            map: b"default".to_vec(),
+                        },
+                        b"Host".to_vec(),
+                        1,
+                    )
+                    .unwrap(),
+                    token_names: route.token_names.clone(),
+                },
+                None,
+            )
             .unwrap(),
         );
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);

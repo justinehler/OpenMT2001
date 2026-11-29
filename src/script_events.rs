@@ -9,8 +9,17 @@ pub struct Event {
     pub argument: i32,
 }
 
+/// Runtime that owns a reference. The original used one shared VM; the engine
+/// keeps AI bindings in a separate VM but traverses one insertion-ordered list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Owner {
+    Level,
+    Ai,
+}
+
 struct Node {
     event: Event,
+    owner: Owner,
     next: Option<usize>,
     previous: Option<usize>,
 }
@@ -29,18 +38,29 @@ pub trait Host {
     /// A successful call supplies its first result through Lua tonumber.
     fn invoke(&mut self, event: Event, events: &mut Events) -> Result<Option<f64>, String>;
     fn release(&mut self, reference: u32) -> Result<(), String>;
+    fn invoke_ai(&mut self, _: Event, _: &mut Events) -> Result<Option<f64>, String> {
+        Err("AI event requires its owning VM".into())
+    }
+    fn release_ai(&mut self, _: u32) -> Result<(), String> {
+        Err("AI event requires its owning VM".into())
+    }
 }
 
 impl Events {
     /// Append an already admitted reference (004d5c30). Zero-delay synchronous
     /// admission and EVENTINITIALISE belong to the script trigger binding.
     pub fn append(&mut self, event: Event) {
+        self.append_owned(Owner::Level, event);
+    }
+
+    pub fn append_owned(&mut self, owner: Owner, event: Event) {
         let index = self.free.pop().unwrap_or_else(|| {
             self.nodes.push(None);
             self.nodes.len() - 1
         });
         self.nodes[index] = Some(Node {
             event,
+            owner,
             next: None,
             previous: self.tail,
         });
@@ -53,11 +73,18 @@ impl Events {
     }
 
     pub fn pending(&self) -> Vec<Event> {
+        self.pending_owned()
+            .into_iter()
+            .map(|(_, event)| event)
+            .collect()
+    }
+
+    pub fn pending_owned(&self) -> Vec<(Owner, Event)> {
         let mut result = vec![];
         let mut at = self.head;
         while let Some(index) = at {
             let node = self.nodes[index].as_ref().unwrap();
-            result.push(node.event);
+            result.push((node.owner, node.event));
             at = node.next;
         }
         result
@@ -86,7 +113,12 @@ impl Events {
                 continue;
             }
             let event = node.event;
-            let Some(delay) = host.invoke(event, self)? else {
+            let owner = node.owner;
+            let result = match owner {
+                Owner::Level => host.invoke(event, self),
+                Owner::Ai => host.invoke_ai(event, self),
+            }?;
+            let Some(delay) = result else {
                 break;
             };
             let delay = crate::economy::ftol_low_word(delay) as u32;
@@ -106,7 +138,10 @@ impl Events {
                 self.tail = node.previous;
             }
             self.free.push(index);
-            host.release(node.event.reference)?;
+            match owner {
+                Owner::Level => host.release(node.event.reference),
+                Owner::Ai => host.release_ai(node.event.reference),
+            }?;
         }
         Ok(())
     }

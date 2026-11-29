@@ -13,6 +13,12 @@ use openmt2001::{
 use std::{fs, path::Path};
 
 const PANEL: &str = "gamedata2\\brand_new_panels\\network_sessionlist_v3.tm";
+/// The original map warning uses text palette index 2 (0x536290). The
+/// selection handler compares checksums and sets it on the Session
+/// Information Map value with 0x440b10; the session row stays white.
+fn session_color(map_missing: bool) -> u32 {
+    if map_missing { 0xffff0000 } else { 0xffffffff }
+}
 #[derive(Clone, Copy)]
 pub(super) enum Text {
     Title,
@@ -78,6 +84,7 @@ pub(super) struct Presentation<'a> {
     pub probing: bool,
     pub row: Option<Vec<u8>>,
     pub selected: bool,
+    pub map_missing: bool,
     pub info: &'a [Vec<u8>; 5],
     pub pointer: Option<[f32; 2]>,
     pub pressed: bool,
@@ -254,7 +261,12 @@ impl BrowserPanel {
                 &self.fonts[1].tab,
                 text,
                 self.bounds(&format!("SCEN_INFO{}", i + 1))?,
-                0xffffffff,
+                // The selection handler colours only the Map value (row 0).
+                if i == 0 {
+                    session_color(view.map_missing)
+                } else {
+                    0xffffffff
+                },
             )?;
         }
         let description = CampaignDescription::new(
@@ -360,6 +372,11 @@ impl BrowserPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn multiplayer_missing_map_value_uses_original_warning_red() {
+        assert_eq!(session_color(false), 0xffffffff);
+        assert_eq!(session_color(true), 0xffff0000);
+    }
     macro_rules! language_test {
         ($name:ident, $text:ident, $id:expr) => {
             #[test]

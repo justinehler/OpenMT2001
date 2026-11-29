@@ -33,6 +33,17 @@ impl Fade {
         }
     }
 
+    /// This band removes details rather than switching model LOD. Extend both
+    /// ends proportionally, retaining the original x87 reciprocal at scale 1.
+    pub fn with_distance_scale(mut self, scale: f32) -> Self {
+        if scale != 1. {
+            self.near *= scale;
+            self.far *= scale;
+            self.inverse /= scale;
+        }
+        self
+    }
+
     fn opacity(&self, depth: f32) -> Option<Sum> {
         if !depth.is_finite() || depth > self.far {
             return None;
@@ -67,6 +78,37 @@ impl Fade {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn draw_distance_scale_extends_detail_and_pavement_fades() {
+        for detail in 0..=100 {
+            let factor = crate::people_scene::Policy::distance_factor(detail).unwrap();
+            let original = Fade::from_factor(factor);
+            let unchanged = Fade::from_factor(factor).with_distance_scale(1.);
+            assert_eq!(
+                [unchanged.near, unchanged.far, unchanged.inverse].map(f32::to_bits),
+                [original.near, original.far, original.inverse].map(f32::to_bits)
+            );
+            let extended = Fade::from_factor(factor).with_distance_scale(2.);
+            assert_eq!(
+                [extended.near, extended.far].map(f32::to_bits),
+                [original.near * 2., original.far * 2.].map(f32::to_bits)
+            );
+            for fraction in [0., 0.25, 0.5, 0.75, 1.] {
+                let depth = original.near + (original.far - original.near) * fraction;
+                assert_eq!(
+                    extended.detail_scale(depth * 2.).map(f32::to_bits),
+                    original.detail_scale(depth).map(f32::to_bits)
+                );
+                assert_eq!(
+                    extended.pavement_alpha(depth * 2.),
+                    original.pavement_alpha(depth)
+                );
+            }
+            assert!(extended.detail_scale(extended.far + 1.).is_none());
+            assert_eq!(extended.pavement_alpha(extended.far + 1.), 0);
+        }
+    }
 
     #[test]
     #[ignore = "requires original v1.4 category detail Y-scale oracle"]

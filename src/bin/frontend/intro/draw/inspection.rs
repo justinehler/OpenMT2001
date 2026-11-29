@@ -149,6 +149,9 @@ impl Intro {
                     })
                 });
             if let (Some(locator), Some(menu)) = (&mut view.locator, &self.menu) {
+                // 4b7770 samples822d40 published by the session interface
+                // replies. Reapply it after scene refreshes replace this view.
+                locator.observe_flash_tick(view.environment_tick);
                 locator.refresh_scene(&view.scene);
                 if let Some(category) = locator.take_category_selection() {
                     view.selected = inspection_hit(&self.assets.selection.blocks, category, None);
@@ -197,10 +200,20 @@ impl Intro {
                 locator.dirty = false;
             }
             let city_view = view.city_view();
+            // 4b2b60's renderer mode 3 disables CPU lighting for City View.
+            let comparison_lit = view
+                .ui_graph
+                .as_ref()
+                .map_or(!view.strategic, |graph| graph.world.mode != 3);
             if view.statistics_visible()
                 && let (Some(comparison), Some(menu)) = (&mut view.comparison, &self.menu)
             {
                 comparison.set_city_view(city_view);
+                comparison.set_environment(
+                    menu.comparison_assets(),
+                    view.environment_time,
+                    comparison_lit,
+                )?;
                 comparison.pointer(
                     menu.comparison_assets(),
                     if view.adjustment.is_none() {
@@ -596,7 +609,9 @@ impl Intro {
                 }
                 self.renderer
                     .update_camera(&view.markers, 0, view.scene.camera, view.scene.fog)?;
-                self.renderer.draw_overlay(
+                // 004b3c70 submits the eight corners against the city depth.
+                // Clearing it here exposes rear/bottom legs through the roof.
+                self.renderer.draw_world_overlay(
                     &self.frame_target.color_view,
                     &self.frame_target.depth_view,
                     &view.markers,

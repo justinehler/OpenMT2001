@@ -2015,6 +2015,8 @@ mod auction_tests;
 #[path = "player_message_tests.rs"]
 mod player_message_tests;
 
+#[path = "migration_tests.rs"]
+mod migration_tests;
 #[path = "offer_tests.rs"]
 mod offer_tests;
 #[path = "outcome_tests.rs"]

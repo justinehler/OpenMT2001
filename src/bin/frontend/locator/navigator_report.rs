@@ -158,7 +158,7 @@ impl List<'_> {
         out.extend(pages);
         Ok(out)
     }
-    fn paint_scrollbar(
+    pub(super) fn paint_scrollbar(
         &self,
         mut solid: Surface,
         layout: &Layout,

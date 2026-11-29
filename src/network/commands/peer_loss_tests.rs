@@ -448,17 +448,25 @@ fn a_client_that_quits_is_removed_on_every_remaining_peer_at_one_tick() {
     assert_eq!(left.roster.manager.bytes, right.roster.manager.bytes);
 }
 
-/// A host that quits ends the authority's link; each client loses its host
-/// (0x4e2740 self/host cancellation), which returns its city to the menu.
+/// A host that quits with multiple humans remaining keeps the current
+/// no-migration fallback (0x4e2740 self/host cancellation).
 #[test]
 fn a_host_that_quits_leaves_its_client_without_a_host() {
     let bytes = image_bytes();
     let image = crate::pe::PeImage::parse(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut session = TestSession::new(&image, &board);
-    let (host, client, peer) = crate::network::lobby::worker::tests::playing_pair(false);
+    let (host, mut clients) = crate::network::lobby::worker::tests::playing_peers(2);
+    let (client, peer) = clients.pop().unwrap();
+    let other_peer = clients[0].1;
     client.bind_world(2).unwrap();
-    let (link, timer) = session_link(host, true, 0, vec![Some(0), Some(peer)], &mut session);
+    let (link, timer) = session_link(
+        host,
+        true,
+        0,
+        vec![Some(0), Some(peer), Some(other_peer)],
+        &mut session,
+    );
     assert!(!client.host_lost());
 
     quit(link, timer, &mut session);

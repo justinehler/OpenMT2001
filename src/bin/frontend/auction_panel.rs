@@ -315,7 +315,10 @@ impl View {
     ) -> Result<(), String> {
         let key = auction.filter(|a| a.visible).map(|a| {
             let hover = Self::hover(assets, pointer, a);
-            (a.clone(), hover, hover.is_some() && self.pressed == hover)
+            let mut panel = a.clone();
+            // The room's per-tick cone pulse does not change the HUD geometry.
+            panel.spotlights.clear();
+            (panel, hover, hover.is_some() && self.pressed == hover)
         });
         if self.key != key {
             self.prepared = key

@@ -409,6 +409,11 @@ pub struct Ingress {
 #[derive(Debug)]
 pub enum Gameplay {
     Frame(Box<Ingress>),
+    /// Every old-authority frame precedes this role transition; departure
+    /// follows it so only the new authority schedules status and removal.
+    Promoted {
+        binding: SessionBinding,
+    },
     /// The connection ended. Every complete frame it delivered precedes this,
     /// as 0x4e2740 drains the receive FIFO before its disconnect table.
     Lost {
@@ -593,6 +598,7 @@ impl<'a> Targets<'a> {
 pub struct Adapter {
     binding: SessionBinding,
     host: bool,
+    promotion: bool,
     local_peer: u8,
     authority: u8,
     owners: Vec<Option<u8>>,
@@ -641,6 +647,7 @@ impl Adapter {
         Ok(Self {
             binding,
             host,
+            promotion: false,
             local_peer,
             authority,
             owners,
@@ -661,6 +668,10 @@ impl Adapter {
     }
     pub fn is_host(&self) -> bool {
         self.host
+    }
+    /// Consume the ordered handoff after all preceding client frames applied.
+    pub fn take_promotion(&mut self) -> bool {
+        std::mem::take(&mut self.promotion)
     }
     /// Become the authority without changing peer numbers, commit order or the
     /// already-granted ceiling. Connection migration is handled separately.
@@ -895,8 +906,8 @@ impl Adapter {
         }
     }
     /// Admit a lost connection into the disconnect table once (0x4e0e00).
-    /// Only the authority emits removals; a client's authority loss ends its
-    /// session in the worker instead.
+    /// Only the authority emits removals; a surviving client must promote
+    /// before admitting its old authority's loss.
     pub fn lose(&mut self, binding: SessionBinding, connection: Connection) -> Result<()> {
         if binding != self.binding || connection.attempt != binding.attempt() {
             return Err(Error::World);
@@ -1257,6 +1268,13 @@ impl Adapter {
         while let Some(item) = worker.poll_gameplay() {
             let ingress = match item {
                 Gameplay::Frame(ingress) => *ingress,
+                Gameplay::Promoted { binding } => {
+                    if binding != self.binding {
+                        return Err(Error::World.to_string());
+                    }
+                    self.promotion = true;
+                    return Ok(());
+                }
                 Gameplay::Lost {
                     binding,
                     connection,
@@ -1348,7 +1366,9 @@ impl Adapter {
         }
         // A live Session grants at the scheduler's ceiling test (`reach_ceiling`).
         // This covers an authority that reaches its ceiling outside that test.
-        if self.is_host() && tick >= self.deadline() {
+        // The Session must schedule any departure first, before a grant closes
+        // this tick's +25 commit window (notably at promotion's ceiling).
+        if self.is_host() && self.departures.is_empty() && tick >= self.deadline() {
             self.grant(worker, tick)?;
         }
         Ok(())

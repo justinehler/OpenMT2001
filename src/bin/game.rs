@@ -45,6 +45,8 @@ mod intro;
 mod load;
 #[path = "frontend/menu.rs"]
 mod menu;
+#[path = "frontend/multiplayer_launch.rs"]
+mod multiplayer_launch;
 #[path = "frontend/navigator.rs"]
 mod navigator;
 #[path = "frontend/singleplayer.rs"]

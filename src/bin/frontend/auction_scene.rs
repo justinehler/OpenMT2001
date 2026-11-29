@@ -538,6 +538,80 @@ pub fn initial_camera() -> openmt2001::flyby::CameraSample {
     }
 }
 
+/// 465e30 builds a 32-sided fan, radius 1.6, with its tip eight units up.
+/// 4661d0 places it in world space after the room and actors have been drawn.
+pub fn spotlight_draw(
+    poses: &[Pose],
+    spotlights: &[openmt2001::auction_spotlights::Spotlight],
+) -> Result<OwnedDraw, String> {
+    let mut draw = OwnedDraw::texture_page(SurfaceMode::StaticLit, 1, 1, vec![255; 4].into());
+    draw.mipmaps = false;
+    draw.specular = None;
+    let mut alphas = Vec::new();
+    for light in spotlights {
+        let seat = poses
+            .get(7 + light.participant)
+            .ok_or("Auction spotlight seat missing")?;
+        let x = light.turn_x.map_or(seat.position[0], f32::from_bits);
+        let ring = |segment: usize| {
+            let angle = (segment + 1) as f64 * f64::from(0.19634955_f32);
+            [
+                x + (angle.cos() * f64::from(1.6_f32)) as f32,
+                0.,
+                seat.position[2] + (angle.sin() * f64::from(1.6_f32)) as f32,
+            ]
+        };
+        for segment in 0..32 {
+            for (position, alpha) in [
+                ([x, 8., seat.position[2]], light.tip_alpha),
+                (ring(segment), light.rim_alpha),
+                (ring((segment + 1) % 32), light.rim_alpha),
+            ] {
+                draw.vertices
+                    .push([position[0], position[1], position[2], 1., 1., 1., 0., 0.]);
+                alphas.push(alpha);
+            }
+        }
+    }
+    draw.diffuse_alpha = Some(alphas);
+    Ok(draw)
+}
+
+#[test]
+fn spotlight_geometry_uses_controller_seats_and_vertex_alpha() {
+    for count in 1..=6 {
+        let poses = initial_layout(&vec![0; count]).unwrap();
+        for participant in 0..count {
+            assert_eq!(
+                openmt2001::auction_spotlights::seat_x(count, participant as u32).to_bits(),
+                poses[7 + participant].position[0].to_bits(),
+            );
+        }
+    }
+    let poses = initial_layout(&[0, 2, 8]).unwrap();
+    let mut record = [0; 344];
+    record[8] = 1;
+    record[20] = 1;
+    record[0x50..0x54].copy_from_slice(&u32::MAX.to_le_bytes());
+    record[0x58..0x5c].copy_from_slice(&1u32.to_le_bytes());
+    let lights = openmt2001::auction_spotlights::from_record(&record, 3, 31, (-1.25_f32).to_bits());
+    let draw = spotlight_draw(&poses, &lights).unwrap();
+    assert_eq!(draw.mode, SurfaceMode::StaticLit);
+    assert_eq!(draw.vertices.len(), 192);
+    let alpha = draw.diffuse_alpha.as_ref().unwrap();
+    assert_eq!(&draw.vertices[0][..3], &[poses[7].position[0], 8., 20.]);
+    assert_eq!(&draw.vertices[96][..3], &[-1.25, 8., 20.]);
+    assert_eq!(&alpha[..3], &[80, 5, 5]);
+    assert_eq!(&alpha[96..99], &[255, 5, 5]);
+    for triangle in draw.vertices.as_chunks::<3>().0 {
+        assert_eq!(triangle[1][1], 0.);
+        assert_eq!(triangle[2][1], 0.);
+    }
+    record[20] = 0;
+    let lights = openmt2001::auction_spotlights::from_record(&record, 3, 31, (-1.25_f32).to_bits());
+    assert_eq!(spotlight_draw(&poses, &lights).unwrap().vertices.len(), 96);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

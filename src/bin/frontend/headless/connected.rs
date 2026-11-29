@@ -546,7 +546,7 @@ pub fn advance(
     let mut responder = super::Responder::default();
     let end = loop {
         if session.world.clock.timing[0] >= target {
-            break finish(host, session, peer, target, &mut samples, out)?;
+            break finish(host, session, assets, peer, target, &mut samples, out)?;
         }
         if options
             .quit_at
@@ -684,7 +684,7 @@ fn play_result(
                 .all(|slot| link.commands.connection_ended(usize::from(*slot)))
         })
     {
-        if let Err(error) = session.pump_connected_synchronization(&mut host.policy) {
+        if let Err(error) = session.pump_connected_synchronization(assets.image, &mut host.policy) {
             return Ok(End::Failure(error));
         }
         samples.report(session, tick, out)?;
@@ -728,14 +728,21 @@ fn play_result(
 fn finish(
     host: &mut crate::live_host::Host,
     session: &mut crate::fresh_city::Session<'_>,
+    assets: &crate::fresh_city::CommandAssets<'_, '_>,
     peer: &Peer,
     target: u32,
     samples: &mut Samples,
     out: &mut dyn Write,
 ) -> Result<End, String> {
     let deadline = Instant::now() + STALL;
+    let was_host = is_host(session);
     loop {
-        let pumped = session.pump_connected_synchronization(&mut host.policy);
+        let pumped = session.pump_connected_synchronization(assets.image, &mut host.policy);
+        // This peer already completed its budget. If the original authority
+        // now closes, promotion needs no further ticks or final samples.
+        if !was_host && is_host(session) {
+            return Ok(End::Ticks);
+        }
         samples.report(session, target, out)?;
         // The host closing after this client's end is the normal end; the
         // session reports it as a lost host (0x4e2740) rather than an error.
