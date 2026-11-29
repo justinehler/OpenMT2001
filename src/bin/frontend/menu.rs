@@ -350,6 +350,16 @@ fn field_key(key: &Key, control: bool) -> Option<FieldKey<'_>> {
         _ => None,
     }
 }
+fn field_key_event(key: &Key, control: bool, repeat: bool, editing: bool) -> Option<FieldKey<'_>> {
+    let action = field_key(key, control)?;
+    // 4c6960 forwards repeated WM_CHAR messages to the focused editor
+    // (443aa0). Keep all other frontend actions on physical press edges.
+    if repeat && (!editing || matches!(action, FieldKey::Commit)) {
+        None
+    } else {
+        Some(action)
+    }
+}
 pub struct Menu {
     ui_tick: u32,
     front_main: front_main::FrontMain,
@@ -1301,9 +1311,10 @@ impl Menu {
     }
     /// A key press on a frontend screen (UI mode 4). Only a focused text
     /// field reads keys; Tab, the arrows, Escape and every other key do
-    /// nothing, and Return or Space never press a button.
-    pub fn key(&mut self, key: &Key, control: bool) {
-        match field_key(key, control) {
+    /// nothing, and Return or Space never press a button. Repeats edit text
+    /// only, without committing the field.
+    pub fn key(&mut self, key: &Key, control: bool, repeat: bool) {
+        match field_key_event(key, control, repeat, self.is_editing()) {
             Some(FieldKey::Erase) => self.erase(),
             Some(FieldKey::Commit) => self.commit_text(),
             Some(FieldKey::Text(text)) => self.input(text),
@@ -2172,6 +2183,88 @@ mod frontend_key_tests {
         assert_eq!(field_key(&character("b"), false), Some(FieldKey::Text("b")));
     }
 
+    #[test]
+    fn repeated_field_keys_type_and_erase_with_existing_limits() {
+        use crate::ui::text_field::{FieldFont, Rule};
+        // One synthetic glyph advances seven pixels; every input maps to it.
+        let mut tab = [0; 48];
+        tab[..4].copy_from_slice(&1u32.to_le_bytes());
+        tab[36..40].copy_from_slice(&8i32.to_le_bytes());
+        tab[40..44].copy_from_slice(&11i32.to_le_bytes());
+        let font = FieldFont {
+            tab: &tab,
+            map: &[],
+        };
+        for rule in [
+            Rule {
+                max_bytes: Some(3),
+                width: None,
+                filename_safe: false,
+            },
+            Rule {
+                max_bytes: None,
+                width: Some(21),
+                filename_safe: false,
+            },
+        ] {
+            let mut text = String::new();
+            let mut route = |key: &Key, repeat| {
+                match field_key_event(key, false, repeat, true) {
+                    Some(FieldKey::Text(typed)) => {
+                        rule.type_text(&mut text, typed, font);
+                    }
+                    Some(FieldKey::Erase) => {
+                        text.pop();
+                    }
+                    Some(FieldKey::Commit) => panic!("unexpected commit"),
+                    None => (),
+                }
+                text.clone()
+            };
+            assert_eq!(route(&character("a"), false), "a");
+            assert_eq!(route(&character("a"), true), "aa");
+            assert_eq!(route(&character("a"), true), "aaa");
+            assert_eq!(route(&character("a"), true), "aaa");
+            assert_eq!(route(&Key::Named(NamedKey::Enter), true), "aaa");
+            for expected in ["aa", "a", "", ""] {
+                assert_eq!(route(&Key::Named(NamedKey::Backspace), true), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn repeats_do_not_reach_unfocused_fields_or_trigger_other_actions() {
+        for editing in [false, true] {
+            for key in [
+                NamedKey::Enter,
+                NamedKey::Escape,
+                NamedKey::Tab,
+                NamedKey::ArrowDown,
+            ] {
+                assert_eq!(
+                    field_key_event(&Key::Named(key), false, true, editing),
+                    None
+                );
+            }
+            assert_eq!(field_key_event(&character("a"), true, true, editing), None);
+        }
+        for key in [
+            character("a"),
+            Key::Named(NamedKey::Space),
+            Key::Named(NamedKey::Backspace),
+        ] {
+            assert_eq!(field_key_event(&key, false, true, false), None);
+        }
+        assert_eq!(
+            field_key_event(&Key::Named(NamedKey::Space), false, true, true),
+            Some(FieldKey::Text(" "))
+        );
+        assert_eq!(
+            field_key_event(&Key::Named(NamedKey::Enter), false, false, true),
+            Some(FieldKey::Commit)
+        );
+    }
+
     /// Everything a stray key could change on the frontend.
     fn screen(menu: &Menu) -> impl PartialEq + std::fmt::Debug + use<> {
         (
@@ -2209,7 +2302,7 @@ mod frontend_key_tests {
         }
         for (key, control) in keys {
             let before = screen(menu);
-            menu.key(&key, control);
+            menu.key(&key, control, false);
             assert_eq!(screen(menu), before, "{key:?} control={control}");
         }
     }
@@ -2286,15 +2379,23 @@ mod frontend_key_tests {
         menu.activate();
         assert_eq!(menu.profile.name.as_deref(), Some(""));
         for text in ["B", "o", "b", "s"] {
-            menu.key(&character(text), false);
+            menu.key(&character(text), false, false);
         }
         press_stray_keys(&mut menu, true);
         assert_eq!(menu.profile.name.as_deref(), Some("Bobs"));
-        menu.key(&Key::Named(NamedKey::Backspace), false);
+        menu.key(&Key::Named(NamedKey::Backspace), false, false);
         assert_eq!(menu.profile.name.as_deref(), Some("Bob"));
-        menu.key(&Key::Named(NamedKey::Space), false);
-        menu.key(&character("Z"), false);
-        menu.key(&Key::Named(NamedKey::Enter), false);
+        menu.key(&character("s"), false, true);
+        menu.key(&character("s"), false, true);
+        assert_eq!(menu.profile.name.as_deref(), Some("Bobss"));
+        menu.key(&Key::Named(NamedKey::Backspace), false, true);
+        menu.key(&Key::Named(NamedKey::Backspace), false, true);
+        assert_eq!(menu.profile.name.as_deref(), Some("Bob"));
+        menu.key(&Key::Named(NamedKey::Enter), false, true);
+        assert_eq!(menu.profile.name.as_deref(), Some("Bob"));
+        menu.key(&Key::Named(NamedKey::Space), false, false);
+        menu.key(&character("Z"), false, false);
+        menu.key(&Key::Named(NamedKey::Enter), false, false);
         assert!(menu.profile.visible && menu.profile.name.is_none());
         assert_eq!(menu.profile.store.names, ["Key Player", "Bob Z"]);
         assert_eq!(menu.profile.store.current, Some(1));
