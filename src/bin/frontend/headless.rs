@@ -1424,7 +1424,7 @@ mod tests {
         };
         let host = with(&[
             "--host",
-            "2300",
+            "2310",
             "--scenario",
             "net0",
             "--ai",
@@ -1436,7 +1436,7 @@ mod tests {
         assert_eq!(
             host.start,
             Start::Host {
-                port: 2300,
+                port: 2310,
                 level: "net0".into(),
                 map: "empty.lua".into(),
                 target: None,
@@ -1447,20 +1447,20 @@ mod tests {
             }
         );
         assert_eq!(host.ticks, 2 * TICKS_PER_DAY);
-        let join = with(&["--join", "127.0.0.1:2300", "--auctions", "wait"]).unwrap();
+        let join = with(&["--join", "127.0.0.1:2310", "--auctions", "wait"]).unwrap();
         assert_eq!(
             join.start,
             Start::Join {
-                address: "127.0.0.1:2300".parse().unwrap(),
+                address: "127.0.0.1:2310".parse().unwrap(),
                 character: 4,
             }
         );
         // One day by default; any budget must end on a sample tick.
         assert_eq!(join.ticks, TICKS_PER_DAY);
         assert_eq!(join.auctions, AuctionPolicy::Wait);
-        assert!(with(&["--join", "127.0.0.1:2300", "--ticks", "400"]).is_ok());
-        assert!(with(&["--join", "127.0.0.1:2300", "--ticks", "250"]).is_err());
-        assert!(with(&["--host", "2300"]).is_err());
+        assert!(with(&["--join", "127.0.0.1:2310", "--ticks", "400"]).is_ok());
+        assert!(with(&["--join", "127.0.0.1:2310", "--ticks", "250"]).is_err());
+        assert!(with(&["--host", "2310"]).is_err());
         assert!(with(&["--host", "x", "--scenario", "net0"]).is_err());
         assert!(with(&["--join", "localhost"]).is_err());
         assert!(with(&["--join", "127.0.0.1:1", "--scenario", "net0"]).is_err());
