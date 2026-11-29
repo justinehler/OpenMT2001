@@ -1,7 +1,7 @@
 //! Opt-in, engine-owned settings. Loading never writes the player's engine.ini.
 //!
 //! Values use lowercase names: `preset = original|enhanced|custom`,
-//! `frame_layout = stretch|pillarbox` (Original and Enhanced default to stretch),
+//! `frame_layout = stretch|pillarbox|aspect` (Original and Enhanced default to stretch),
 //! `render_scale = fixed|native|0.5..=2.0`, `msaa = 1|2|4|8`,
 //! `post_aa = off|fxaa`, `anisotropy = 1|2|4|8|16`,
 //! `present_filter = linear|nearest|sharp-bilinear`, `ui_filter = original|mmpx2x`,
@@ -26,7 +26,7 @@ macro_rules! named_values {
     };
 }
 named_values!(Preset { Original => "original", Enhanced => "enhanced", Custom => "custom" });
-named_values!(FrameLayout { Stretch => "stretch", Pillarbox => "pillarbox" });
+named_values!(FrameLayout { Stretch => "stretch", Pillarbox => "pillarbox", Aspect => "aspect" });
 named_values!(PostAa { Off => "off", Fxaa => "fxaa" });
 named_values!(PresentFilter { Linear => "linear", Nearest => "nearest", SharpBilinear => "sharp-bilinear" });
 named_values!(UiFilter { Original => "original", Mmpx2x => "mmpx2x" });
@@ -461,7 +461,11 @@ impl EnginePage {
             9 => {
                 s.frame_layout = next(
                     s.frame_layout,
-                    &[FrameLayout::Stretch, FrameLayout::Pillarbox],
+                    &[
+                        FrameLayout::Stretch,
+                        FrameLayout::Pillarbox,
+                        FrameLayout::Aspect,
+                    ],
                     direction,
                 )
             }
@@ -574,7 +578,7 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
-    fn engine_page_cycles_legal_values_and_clicks_on_release() {
+    fn engine_page_frame_layout_cycles_legal_values_and_clicks_on_release() {
         let mut page = EnginePage::new(RenderSettings::original());
         page.open();
         for (row, count) in [
@@ -586,7 +590,7 @@ mod tests {
             (6, 2),
             (7, 5),
             (8, 2),
-            (9, 2),
+            (9, 3),
         ] {
             page.settings = RenderSettings::original();
             page.selected = row;
@@ -599,6 +603,14 @@ mod tests {
             page.cycle(1);
             assert_eq!(page.values()[row], initial);
         }
+        page.settings = RenderSettings::original();
+        page.selected = 9;
+        page.cycle(1);
+        assert_eq!(page.settings.frame_layout, FrameLayout::Pillarbox);
+        page.cycle(1);
+        assert_eq!(page.settings.frame_layout, FrameLayout::Aspect);
+        page.cycle(1);
+        assert_eq!(page.settings.frame_layout, FrameLayout::Stretch);
         page.settings = RenderSettings::original();
         page.pointer(Some([400., 170.]));
         page.mouse(true);
@@ -627,6 +639,12 @@ mod tests {
         settings.apply_cli(None, &["frame_layout=pillarbox".into()]);
         assert_eq!(settings.frame_layout, FrameLayout::Pillarbox);
         assert!(settings.startup_line().contains("frame_layout=pillarbox"));
+        settings.apply_cli(None, &["frame_layout=aspect".into()]);
+        assert_eq!(settings.frame_layout, FrameLayout::Aspect);
+        assert_eq!(
+            RenderSettings::parse("frame_layout=aspect").frame_layout,
+            FrameLayout::Aspect
+        );
     }
     #[test]
     fn original_is_default_and_empty_or_missing_file() {
@@ -663,7 +681,7 @@ mod tests {
     #[test]
     fn every_key_round_trips() {
         for (key, values) in [
-            ("frame_layout", vec!["stretch", "pillarbox"]),
+            ("frame_layout", vec!["stretch", "pillarbox", "aspect"]),
             ("render_scale", vec!["fixed", "native", "0.5", "1", "2"]),
             ("msaa", vec!["1", "2", "4", "8"]),
             ("post_aa", vec!["off", "fxaa"]),
