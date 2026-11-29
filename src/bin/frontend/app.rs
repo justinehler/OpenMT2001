@@ -19,15 +19,19 @@ const FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 60);
 /// Menu coordinates in the presented 640x480 frame. Positions in the black
 /// bars or outside the window map outside 0..640 x 0..480, as they always have
 /// at 4:3, so held drags keep their existing behaviour.
-fn menu_pointer(position: [f64; 2], size: [u32; 2]) -> Option<[f32; 2]> {
-    let [x, y, width, _] = crate::present::frame_rect(size);
-    let scale = width / 640.;
-    if scale <= 0. {
+fn menu_pointer(
+    position: [f64; 2],
+    size: [u32; 2],
+    layout: crate::render_settings::FrameLayout,
+) -> Option<[f32; 2]> {
+    let [x, y, width, height] = crate::present::frame_rect(size, layout);
+    let scale = [width / 640., height / 480.];
+    if scale[0] <= 0. || scale[1] <= 0. {
         return None;
     }
     Some([
-        (position[0] as f32 - x) / scale,
-        (position[1] as f32 - y) / scale,
+        (position[0] as f32 - x) / scale[0],
+        (position[1] as f32 - y) / scale[1],
     ])
 }
 
@@ -255,6 +259,24 @@ impl FrameProfile {
     }
 }
 impl App {
+    fn deliver_menu_event1(&mut self, before_session: bool) -> Result<(), String> {
+        // Sample on each delivery: a catch-up batch must consume a physical
+        // edge only once, while held state remains available on later ticks.
+        let sample = self.desktop_keys.sample();
+        if let Some(intro) = &mut self.intro {
+            intro.dialog_ui_event1()?;
+            if let Some(menu) = &mut intro.menu {
+                menu.desktop_ui_event1(sample, before_session);
+                if menu.take_desktop_exit() {
+                    intro.request_process_exit(
+                        crate::live_host::process_runtime::QuitWriter::Menu,
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn update_movie_audio(&mut self) {
         if self.movie_sink.is_some()
             || self.assets.audio.is_empty()
@@ -759,9 +781,11 @@ impl App {
                     && (menu.pending.is_none() || menu.desktop_quit_active())
                 {
                     let size = p.window.inner_size();
-                    if let Some(point) =
-                        menu_pointer([position.x, position.y], [size.width, size.height])
-                    {
+                    if let Some(point) = menu_pointer(
+                        [position.x, position.y],
+                        [size.width, size.height],
+                        self.render_settings.frame_layout,
+                    ) {
                         menu.pointer(point);
                         light_click = menu.light_click_on_held_entry();
                     }
@@ -887,33 +911,15 @@ impl App {
                         event_loop.exit();
                         return;
                     }
-                    // One sampled UI event1 per menu redraw; current/previous
-                    // survive opening and closing. Camera50Hz is a separate clock.
-                    let sample = self.desktop_keys.sample();
-                    if let Some(intro) = &mut self.intro
-                        && let Err(error) = intro.dialog_ui_event1()
+                    // Keep the in-city dialog/menu path at its existing cadence.
+                    // Pre-city event1 is serviced by the timer in about_to_wait,
+                    // even when the window cannot redraw.
+                    if self.intro.as_ref().is_some_and(|intro| intro.inspecting())
+                        && let Err(error) = self.deliver_menu_event1(false)
                     {
                         self.failure = Some(error);
                         event_loop.exit();
                         return;
-                    }
-                    let before_session =
-                        self.intro.as_ref().is_some_and(|intro| !intro.inspecting());
-                    if let Some(menu) = self.intro.as_mut().and_then(|intro| intro.menu.as_mut()) {
-                        menu.desktop_ui_event1(sample, before_session);
-                        if menu.take_desktop_exit() {
-                            //Writer only; an in-progress central quit still waits
-                            //for its actual tail. Normal menu exit has no tail.
-                            if let Some(intro) = &self.intro {
-                                if let Err(error) = intro.request_process_exit(
-                                    crate::live_host::process_runtime::QuitWriter::Menu,
-                                ) {
-                                    self.failure = Some(error);
-                                    event_loop.exit();
-                                    return;
-                                }
-                            }
-                        }
                     }
                     if let Some(intro) = &self.intro {
                         match intro.process_exit_ready() {
@@ -953,7 +959,12 @@ impl App {
                         let window = &self.presenter.as_ref().unwrap().window;
                         let size = window.inner_size();
                         let rebuilt = match self.cursors.as_mut().map(|cursors| {
-                            cursors.update(event_loop, [size.width, size.height], true)
+                            cursors.update(
+                                event_loop,
+                                [size.width, size.height],
+                                true,
+                                self.render_settings.frame_layout,
+                            )
                         }) {
                             Some(Ok(rebuilt)) => rebuilt,
                             Some(Err(e)) => {
@@ -970,7 +981,11 @@ impl App {
                             .cursor_pointer
                             .get()
                             .and_then(|point| {
-                                crate::cursor::pointer(point, [size.width, size.height])
+                                crate::cursor::pointer(
+                                    point,
+                                    [size.width, size.height],
+                                    self.render_settings.frame_layout,
+                                )
                             });
                         let mode = crate::cursor::presentation(
                             intro.hardware_cursor(),
@@ -1045,6 +1060,41 @@ impl App {
             return;
         }
         let now = Instant::now();
+        if self.intro.as_ref().is_some_and(|intro| !intro.inspecting()) {
+            let steps = match self.process_frontend.as_ref() {
+                Some(process) => process.borrow_mut().menu_event1_steps(),
+                None => Ok(0),
+            };
+            let result = steps.and_then(|steps| {
+                for _ in 0..steps {
+                    self.deliver_menu_event1(true)?;
+                }
+                Ok(())
+            });
+            if let Err(error) = result {
+                self.failure = Some(error);
+                event_loop.exit();
+                return;
+            }
+            if let Some(intro) = &self.intro {
+                match intro.process_exit_ready() {
+                    Ok(true) => {
+                        event_loop.exit();
+                        return;
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        self.failure = Some(error);
+                        event_loop.exit();
+                        return;
+                    }
+                }
+            }
+            // Redraws stay display-paced below: 0x4e0590 presents the fractional
+            // phase of the menu orbit, so a 50Hz cap would make it less smooth.
+            // Drawing also polls the lobby, network launch and city loading, so
+            // a hidden window must keep requesting frames.
+        }
         if self.intro.is_some() {
             // Fifo surface acquisition supplies display pacing. A second
             // fixed 60Hz wait can miss refresh intervals on other monitors.
@@ -1187,7 +1237,7 @@ pub fn run() -> Result<(), Error> {
             }
             "--help" => {
                 println!(
-                    "OpenMT2001 native frontend milestone\n--preset <original|enhanced> (override engine.ini preset)\n--render <key=value> (repeatable; applied after preset, in order)\n--no-3d (original NO3D fallback sound presentation)\n--strict-v14 (disable documented blocker fixes; default uses modern compatibility)\n--source-options <native options> (DEBUGSTUFF / TESTMODE source parser)\n--assets <extracted-installer-directory>\n--ffmpeg <decoder-executable> (or OPENMT2001_FFMPEG)\n--exit-after <seconds> (smoke check)\n--window-size <WIDTHxHEIGHT> (initial physical window size; captures under Xvfb should start at their target size instead of resizing the window)\nEscape/Space/Enter skips the publisher movie. Escape closes during loading; Escape/Space/Enter opens the menu during the intro.\n--scene-root <original-max-directory>\n--executable <v1.4-mc.exe>\n--intro-map <intromap.lua>\n--intro-quality <low|medium|high> (default: live process performance, no cap; explicit low=0, medium=1, high=2 cap)\n--skip-splash (intro smoke check)\n-host [-sessionname <name>] (open New Network Session)\n-join <IP> (probe and open Network Game with Host disabled)\n-port <1..65535> (GUI network port; default 2310)\n--menu (direct menu smoke check)\n--language <patched-language-directory>\n--save-dir <directory-containing-original-saves> (default V2-profile-directory/saves)\n--profile-dir <V2-profile-directory> (default per-user application data)\nNAME: creates/selects V2 player profiles; names take Windows-1252 characters up to the width of the name box, except \" * / : < > ? \\ |. Backspace edits; Return commits.\nMenu: mouse only, like the original. Quit: physical main Return confirms Yes; Backspace selects No. LOAD GAME restores original saves into a live retained city and its saved view; arrows pan, PgUp/PgDn change height, Escape returns. Scroll over scenario information to read more. SINGLE PLAYER launches supported unlocked campaign scenarios, Bonus, and Sandbox with difficulty/character setup; campaign results update V2 progression. Win/Lose/Complete result hubs use the retained city and original end callback; credits text uses original records. Winner/loser music uses original source assets. Water and clouds advance with the live logic clock."
+                    "OpenMT2001 native frontend milestone\n--preset <original|enhanced> (override engine.ini preset)\n--render <key=value> (repeatable; includes frame_layout=stretch|pillarbox; applied after preset, in order)\n--no-3d (original NO3D fallback sound presentation)\n--strict-v14 (disable documented blocker fixes; default uses modern compatibility)\n--source-options <native options> (DEBUGSTUFF / TESTMODE source parser)\n--assets <extracted-installer-directory>\n--ffmpeg <decoder-executable> (or OPENMT2001_FFMPEG)\n--exit-after <seconds> (smoke check)\n--window-size <WIDTHxHEIGHT> (initial physical window size; captures under Xvfb should start at their target size instead of resizing the window)\nEscape/Space/Enter skips the publisher movie. Escape closes during loading; Escape/Space/Enter opens the menu during the intro.\n--scene-root <original-max-directory>\n--executable <v1.4-mc.exe>\n--intro-map <intromap.lua>\n--intro-quality <low|medium|high> (default: live process performance, no cap; explicit low=0, medium=1, high=2 cap)\n--skip-splash (intro smoke check)\n-host [-sessionname <name>] (open New Network Session)\n-join <IP> (probe and open Network Game with Host disabled)\n-port <1..65535> (GUI network port; default 2310)\n--menu (direct menu smoke check)\n--language <patched-language-directory>\n--save-dir <directory-containing-original-saves> (default V2-profile-directory/saves)\n--profile-dir <V2-profile-directory> (default per-user application data)\nNAME: creates/selects V2 player profiles; names take Windows-1252 characters up to the width of the name box, except \" * / : < > ? \\ |. Backspace edits; Return commits.\nMenu: mouse only, like the original. Quit: physical main Return confirms Yes; Backspace selects No. LOAD GAME restores original saves into a live retained city and its saved view; arrows pan, PgUp/PgDn change height, Escape returns. Scroll over scenario information to read more. SINGLE PLAYER launches supported unlocked campaign scenarios, Bonus, and Sandbox with difficulty/character setup; campaign results update V2 progression. Win/Lose/Complete result hubs use the retained city and original end callback; credits text uses original records. Winner/loser music uses original source assets. Water and clouds advance with the live logic clock."
                 );
                 return Ok(());
             }
@@ -1370,6 +1420,34 @@ pub(crate) fn apply_desktop_sample(
 #[cfg(test)]
 mod pointer_tests {
     use super::menu_pointer;
+    #[test]
+    fn frame_layout_menu_and_city_pointer_scale_per_axis() {
+        use crate::render_settings::FrameLayout::{Pillarbox, Stretch};
+        assert_eq!(
+            menu_pointer([1920., 1080.], [1920, 1080], Stretch),
+            Some([640., 480.])
+        );
+        assert_eq!(
+            menu_pointer([1440., 810.], [1920, 1080], Stretch),
+            Some([480., 360.])
+        );
+        assert_eq!(
+            crate::intro::internal_pointer([1440., 810.], [1920, 1080], Stretch),
+            Some([960, 720])
+        );
+        for window in [[640, 480], [1024, 768], [1280, 960]] {
+            for point in [[0., 0.], [137.5, 253.25], window.map(f64::from)] {
+                assert_eq!(
+                    menu_pointer(point, window, Stretch),
+                    menu_pointer(point, window, Pillarbox)
+                );
+                assert_eq!(
+                    crate::intro::internal_pointer(point, window, Stretch),
+                    crate::intro::internal_pointer(point, window, Pillarbox)
+                );
+            }
+        }
+    }
 
     #[test]
     fn pointer_mapping_stays_logical_at_every_render_scale() {
@@ -1382,20 +1460,54 @@ mod pointer_tests {
             RenderScale::Native,
         ] {
             let window = [1920, 1080];
-            let target = physical_size(scale, window, 8192);
+            let target = physical_size(
+                scale,
+                crate::render_settings::FrameLayout::Pillarbox,
+                window,
+                8192,
+            );
             assert!(target.into_iter().all(|v| v > 0));
             // Input consumes window coordinates, never the attachment dimensions.
-            assert_eq!(menu_pointer([960., 540.], window), Some([320., 240.]));
             assert_eq!(
-                crate::intro::internal_pointer([960., 540.], window),
+                menu_pointer(
+                    [960., 540.],
+                    window,
+                    crate::render_settings::FrameLayout::Pillarbox
+                ),
+                Some([320., 240.])
+            );
+            assert_eq!(
+                crate::intro::internal_pointer(
+                    [960., 540.],
+                    window,
+                    crate::render_settings::FrameLayout::Pillarbox
+                ),
                 Some([640, 480])
             );
-            assert_eq!(menu_pointer([600., 270.], window), Some([160., 120.]));
             assert_eq!(
-                crate::intro::internal_pointer([600., 270.], window),
+                menu_pointer(
+                    [600., 270.],
+                    window,
+                    crate::render_settings::FrameLayout::Pillarbox
+                ),
+                Some([160., 120.])
+            );
+            assert_eq!(
+                crate::intro::internal_pointer(
+                    [600., 270.],
+                    window,
+                    crate::render_settings::FrameLayout::Pillarbox
+                ),
                 Some([320, 240])
             );
-            assert_eq!(crate::intro::internal_pointer([0., 540.], window), None);
+            assert_eq!(
+                crate::intro::internal_pointer(
+                    [0., 540.],
+                    window,
+                    crate::render_settings::FrameLayout::Pillarbox
+                ),
+                None
+            );
         }
     }
 
@@ -1414,30 +1526,71 @@ mod pointer_tests {
                     (position[0] as f32 - (size[0] as f32 - scale * 640.) / 2.) / scale,
                     (position[1] as f32 - (size[1] as f32 - scale * 480.) / 2.) / scale,
                 ];
-                assert_eq!(menu_pointer(position, size), Some(previous), "{size:?}");
+                assert_eq!(
+                    menu_pointer(
+                        position,
+                        size,
+                        crate::render_settings::FrameLayout::Pillarbox
+                    ),
+                    Some(previous),
+                    "{size:?}"
+                );
             }
         }
     }
 
     #[test]
     fn menu_pointer_maps_frame_centre_and_black_bars_outside_the_ui() {
-        assert_eq!(menu_pointer([960., 540.], [1920, 1080]), Some([320., 240.]));
-        assert_eq!(menu_pointer([240., 0.], [1920, 1080]), Some([0., 0.]));
         assert_eq!(
-            menu_pointer([1680., 1080.], [1920, 1080]),
+            menu_pointer(
+                [960., 540.],
+                [1920, 1080],
+                crate::render_settings::FrameLayout::Pillarbox
+            ),
+            Some([320., 240.])
+        );
+        assert_eq!(
+            menu_pointer(
+                [240., 0.],
+                [1920, 1080],
+                crate::render_settings::FrameLayout::Pillarbox
+            ),
+            Some([0., 0.])
+        );
+        assert_eq!(
+            menu_pointer(
+                [1680., 1080.],
+                [1920, 1080],
+                crate::render_settings::FrameLayout::Pillarbox
+            ),
             Some([640., 480.])
         );
         // Black bars land outside the UI rather than on its edge entries.
         assert_eq!(
-            menu_pointer([0., 540.], [1920, 1080]),
+            menu_pointer(
+                [0., 540.],
+                [1920, 1080],
+                crate::render_settings::FrameLayout::Pillarbox
+            ),
             Some([-240. / 2.25, 240.])
         );
         assert_eq!(
-            menu_pointer([400., 0.], [800, 800]),
+            menu_pointer(
+                [400., 0.],
+                [800, 800],
+                crate::render_settings::FrameLayout::Pillarbox
+            ),
             Some([320., -100. / 1.25])
         );
         for size in [[0, 0], [0, 480], [640, 0]] {
-            assert_eq!(menu_pointer([0., 0.], size), None);
+            assert_eq!(
+                menu_pointer(
+                    [0., 0.],
+                    size,
+                    crate::render_settings::FrameLayout::Pillarbox
+                ),
+                None
+            );
         }
     }
 }

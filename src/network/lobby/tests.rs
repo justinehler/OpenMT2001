@@ -89,6 +89,16 @@ fn rows_permissions_revisions_and_readiness() {
     assert_eq!(lobby.rows[1].difficulty, 1);
 }
 #[test]
+fn authority_stays_ready_after_its_ready_action() {
+    let mut lobby = host();
+    lobby.action(Action::Kind(1), &names()).unwrap();
+    for _ in 0..2 {
+        lobby.action(Action::Ready, &names()).unwrap();
+        assert!(lobby.rows[0].player.ready);
+        assert!(lobby.start_enabled());
+    }
+}
+#[test]
 fn final_populated_row_checks_and_atomic_validation() {
     let mut lobby = host();
     lobby.action(Action::Kind(5), &names()).unwrap();

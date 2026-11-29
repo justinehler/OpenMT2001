@@ -1,7 +1,8 @@
 struct Scene {
     camera: mat4x4<f32>,
     fog_color: vec4<f32>,
-    fog_distances: vec4<f32>,
+    fog_distances: vec2<f32>,
+    ui_pixel_center: vec2<f32>,
 }
 @group(0) @binding(0) var<uniform> scene: Scene;
 @group(0) @binding(1) var surface_texture: texture_2d<f32>;
@@ -19,6 +20,8 @@ struct VertexOutput {
     @location(6) eye_depth: f32,
 }
 
+override d3d_pixel_centers: bool = false;
+
 @vertex
 fn vertex_main(
     @location(0) position: vec3<f32>,
@@ -30,6 +33,9 @@ fn vertex_main(
 ) -> VertexOutput {
     var out: VertexOutput;
     out.clip = scene.camera * vec4(position, 1.0);
+    if d3d_pixel_centers {
+        out.clip = vec4(out.clip.xy + scene.ui_pixel_center * out.clip.w, out.clip.zw);
+    }
     out.eye_depth = out.clip.w;
     out.world = position;
     out.color = color;
