@@ -692,6 +692,11 @@ impl Runtime<'_> {
             construction_components,
             ..
         } = &mut *self.city;
+        // 464820 stores the current descriptor's X coordinate as the target;
+        // 464f60 then advances the retained cone position toward it each tick.
+        state.presentation.selected[1] =
+            crate::auction_spotlights::seat_x(active.len(), word(&state.controller.record, 0x58))
+                .to_bits();
         let mut world = auction::progress::World {
             record: (&mut state.controller.record[..128]).try_into().unwrap(),
             selected: &mut state.presentation.selected,

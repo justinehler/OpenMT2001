@@ -48,6 +48,8 @@ pub struct Auction {
     pub bid_voice_gate: bool,
     pub info: Option<crate::auction_panel::Info>,
     pub participants: Vec<crate::auction_labels::Participant>,
+    /// 4661d0 inputs from the controller and its retained 464f60 position.
+    pub spotlights: Vec<crate::auction_spotlights::Spotlight>,
 }
 
 impl Auction {
@@ -56,6 +58,12 @@ impl Auction {
         session: &crate::session::Session<'_>,
     ) -> Result<(), String> {
         self.participants = crate::auction_labels::participants(session)?;
+        self.spotlights = crate::auction_spotlights::from_record(
+            &session.world.city.auction.controller.record,
+            session.roster.manager.players.len(),
+            session.world.clock.timing[0],
+            session.world.city.auction.presentation.selected[0],
+        );
         Ok(())
     }
 }
