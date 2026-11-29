@@ -271,7 +271,7 @@ pub fn present(
     //43e3b0 advances once at actual central tail, never per rendered frame.
     let point = navigator
         .map(|(_, point)| point)
-        .or_else(|| view.pointer.map(|point| point.map(|v| v / 2)));
+        .or_else(|| view.pointer.map(crate::tooltip::pointer_anchor));
     let next = view.camera_focus.caption().zip(point);
     if next != view.tooltip_state {
         let prepared = next
