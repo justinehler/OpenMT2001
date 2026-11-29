@@ -888,3 +888,97 @@ fn city_view_notice_click_leaves_city_view_for_the_hidden_rows_block() {
         );
     }
 }
+
+#[test]
+fn picked3d_input_batch_reaches_worker_before_camera_reply() {
+    use super::super::FreshRequest;
+    use crate::tutorial_two_interaction::Pick;
+    use std::sync::mpsc;
+    for (selection, double, expected) in [
+        (
+            Pick::Block { category_id: 8 },
+            false,
+            vec![Pick::Block { category_id: 8 }],
+        ),
+        (
+            Pick::Block { category_id: 8 },
+            true,
+            vec![
+                Pick::Block { category_id: 8 },
+                Pick::BlockEntry { category_id: 8 },
+            ],
+        ),
+        (
+            Pick::Building { slot: 7 },
+            false,
+            vec![Pick::Building { slot: 7 }],
+        ),
+        (
+            Pick::Building { slot: 7 },
+            true,
+            vec![Pick::Building { slot: 7 }, Pick::BuildingAction { slot: 7 }],
+        ),
+    ] {
+        let (sender, receiver) = mpsc::channel();
+        let mut queue = std::collections::VecDeque::new();
+        let turn = Turn {
+            epoch: 73,
+            building: None,
+        };
+        enqueue_with_picks(
+            &mut queue,
+            &sender,
+            turn,
+            Event::Deselect,
+            None,
+            double,
+            selection.inputs(true, double),
+        )
+        .unwrap();
+        let FreshRequest::PickedCameraTurn { picks, reply, .. } = receiver.recv().unwrap() else {
+            panic!("pick prelude omitted");
+        };
+        assert_eq!(picks, expected);
+        assert!(
+            queue[0].posts.is_empty(),
+            "picks must not run after the camera commit"
+        );
+        assert!(matches!(
+            queue[0].reply.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        drop(reply);
+        assert_eq!(selection.inputs(false, true), vec![selection.action()]);
+        assert!(selection.inputs(false, false).is_empty());
+    }
+}
+
+#[test]
+fn picked3d_building_action_preserves_camera_before_panel_commit() {
+    let assets = crate::selection::Assets::descriptor_test_assets(vec![], [0; 116]);
+    let mut core = Core::new(new_process_owner().unwrap());
+    let mut view = View {
+        active: fresh(),
+        strategic: false,
+        normal_return: None,
+    };
+    core.project(view.active.camera).unwrap();
+    let before = core.capture();
+    let selected = crate::selection::Hit {
+        category: 8,
+        building: Some(7),
+    };
+    core.event(
+        &mut view,
+        Event::Actor {
+            selected,
+            auto_rotate: true,
+            origin: ActorOrigin::Action,
+        },
+        Resolved::Local,
+        &assets,
+    )
+    .unwrap();
+    assert_eq!(core.capture(), before);
+    assert_eq!(view.active.selected, Some(selected));
+}

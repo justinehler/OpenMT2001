@@ -16,6 +16,33 @@ pub enum Pick {
     Building {
         slot: usize,
     },
+    /// Left double-click on a selected building in ordinary city view.
+    BuildingAction {
+        slot: usize,
+    },
+}
+
+impl Pick {
+    pub fn action(self) -> Self {
+        match self {
+            Self::Block { category_id } => Self::BlockEntry { category_id },
+            Self::Building { slot } => Self::BuildingAction { slot },
+            action => action,
+        }
+    }
+    pub fn is_action(self) -> bool {
+        matches!(self, Self::BlockEntry { .. } | Self::BuildingAction { .. })
+    }
+    pub fn inputs(self, changed: bool, double: bool) -> Vec<Self> {
+        let mut picks = Vec::with_capacity(2);
+        if changed {
+            picks.push(self);
+        }
+        if double {
+            picks.push(self.action());
+        }
+        picks
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -27,6 +54,7 @@ pub struct State {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Gate {
     #[default]
+    Unrestricted,
     Disabled,
     Block(Option<u32>),
     Building(Option<usize>),
@@ -49,7 +77,7 @@ impl State {
     }
 
     pub fn has_pick_gate(&self) -> bool {
-        !matches!(self.gate, Gate::Disabled)
+        !matches!(self.gate, Gate::Unrestricted | Gate::Disabled)
     }
 
     pub fn positioned_point(&self, point: [f32; 2]) -> [f32; 2] {
@@ -74,10 +102,18 @@ impl State {
 
     /// Native 4c3929/4c3979 dispatch Picked3D(0) for a single block
     /// selection, 4c3beb/4c3cf6 dispatch 1 for block entry, and 4c3958
-    /// dispatches 2 for a single building selection. Those calls target
+    /// dispatches 2 for a single building selection; 4c3c82 sends 3 before
+    /// the building-action UI. The catch result never cancels the suffix. Those calls target
     /// 4d5fb0; the nearby 41f290 values instead select the main-panel mode.
     pub fn callback(&self, pick: Pick) -> Option<i32> {
+        let value = match pick {
+            Pick::Block { .. } => 0,
+            Pick::BlockEntry { .. } => 1,
+            Pick::Building { .. } => 2,
+            Pick::BuildingAction { .. } => 3,
+        };
         match (&self.gate, pick) {
+            (Gate::Unrestricted, _) => Some(value),
             // 43deeb compares the selected category directly with the stored
             // block id; a missing argument stores -1 and admits no category.
             (Gate::Block(None), Pick::Block { .. }) => None,
@@ -91,10 +127,13 @@ impl State {
             {
                 Some(1)
             }
-            (Gate::Building(None), Pick::Building { .. }) => Some(2),
-            (Gate::Building(Some(expected)), Pick::Building { slot }) if *expected == slot => {
-                Some(2)
+            (Gate::Building(None), Pick::Building { .. } | Pick::BuildingAction { .. }) => {
+                Some(value)
             }
+            (
+                Gate::Building(Some(expected)),
+                Pick::Building { slot } | Pick::BuildingAction { slot },
+            ) if *expected == slot => Some(value),
             _ => None,
         }
     }
@@ -108,6 +147,7 @@ mod tests {
     fn tutorial_two_position_and_pick_sequence() {
         let mut state = State::default();
         assert_eq!(state.prompt_offset(), [0., 0.]);
+        state.disable_all_picking();
         assert_eq!(state.callback(Pick::Block { category_id: 8 }), None);
         state.position_prompt_parts(Some(0.), Some(150.));
         state.enable_block_picking(Some(8)); // Indiana Avenue in the original board.

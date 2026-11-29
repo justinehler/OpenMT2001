@@ -1,0 +1,92 @@
+use super::*;
+use openmt2001::tutorial_two_interaction::{Pick, State};
+
+fn dispatch(host: &Host, vm: &mut openmt2001::lua4::Runtime, pick: Pick) -> bool {
+    host.dispatch_picked3d(pick, |value| {
+        // Same optional retained-function dispatch used by the session. Lua's
+        // return value is ignored; only errors stop the modern host.
+        if let Some(reference) = vm.reference_function("CATCHEVENT_Picked3D")? {
+            let call = vm.call_reference(reference, value, &mut |_, _| Ok(None));
+            vm.release_reference(reference)?;
+            call?;
+        }
+        Ok(())
+    })
+    .unwrap()
+}
+
+#[test]
+fn picked3d_host_dispatches_all_four_values_before_camera_and_ui_suffix() {
+    for result in ["nil", "0", "27"] {
+        let mut vm = openmt2001::lua4::Runtime::new().unwrap();
+        vm.execute("pick catch", format!(
+            "trace=0; camera=12; panel=0; function CATCHEVENT_Picked3D(a) trace=trace*10+a+1; seen_camera=camera; seen_panel=panel; return {result} end"
+        ).as_bytes(), &mut |_, _| Ok(None)).unwrap();
+        let mut host = Host::new([0.; 3]);
+        for (pick, expected) in [
+            (Pick::Block { category_id: 8 }, 1.),
+            (Pick::BlockEntry { category_id: 8 }, 12.),
+            (Pick::Building { slot: 7 }, 123.),
+            (Pick::BuildingAction { slot: 7 }, 1234.),
+        ] {
+            match pick {
+                Pick::Block { .. } | Pick::BlockEntry { .. } => {
+                    host.tutorial_interaction.enable_block_picking(Some(8));
+                }
+                _ => host.tutorial_interaction.enable_building_picking(Some(7)),
+            }
+            assert!(dispatch(&host, &mut vm, pick));
+            assert_eq!(vm.number("trace").unwrap(), Some(expected));
+            assert_eq!(vm.number("seen_camera").unwrap(), Some(12.));
+            assert_eq!(vm.number("seen_panel").unwrap(), Some(0.));
+        }
+        vm.execute("native suffix", b"camera=13; panel=2", &mut |_, _| Ok(None))
+            .unwrap();
+        assert_eq!(vm.number("camera").unwrap(), Some(13.));
+        assert_eq!(vm.number("panel").unwrap(), Some(2.));
+    }
+}
+
+#[test]
+fn picked3d_host_rechecks_common_type_and_target_gates() {
+    let mut vm = openmt2001::lua4::Runtime::new().unwrap();
+    vm.execute(
+        "pick catch",
+        b"calls=0; function CATCHEVENT_Picked3D(a) calls=calls+1 end",
+        &mut |_, _| Ok(None),
+    )
+    .unwrap();
+    let mut host = Host::new([0.; 3]);
+    let picks = [
+        Pick::Block { category_id: 8 },
+        Pick::BlockEntry { category_id: 8 },
+        Pick::Building { slot: 7 },
+        Pick::BuildingAction { slot: 7 },
+    ];
+    for pick in picks {
+        host.tutorial_interaction = State::default();
+        host.tutorial_controls.picking_disabled = true;
+        assert!(!dispatch(&host, &mut vm, pick));
+        host.tutorial_controls.picking_disabled = false;
+        host.tutorial_interaction.disable_all_picking();
+        assert!(!dispatch(&host, &mut vm, pick));
+        host.tutorial_interaction.enable_block_picking(Some(99));
+        assert!(!dispatch(&host, &mut vm, pick));
+        host.tutorial_interaction.enable_building_picking(Some(99));
+        assert!(!dispatch(&host, &mut vm, pick));
+    }
+    assert_eq!(vm.number("calls").unwrap(), Some(0.));
+    host.tutorial_interaction.enable_building_picking(None);
+    assert!(dispatch(&host, &mut vm, Pick::BuildingAction { slot: 7 }));
+    // A selection handler may close admission before the queued double-click.
+    host.tutorial_interaction.disable_all_picking();
+    assert!(!dispatch(&host, &mut vm, Pick::BuildingAction { slot: 7 }));
+    assert_eq!(vm.number("calls").unwrap(), Some(1.));
+}
+
+#[test]
+fn picked3d_missing_handler_does_not_cancel_native_suffix() {
+    let host = Host::new([0.; 3]);
+    let mut vm = openmt2001::lua4::Runtime::new().unwrap();
+    assert!(dispatch(&host, &mut vm, Pick::BuildingAction { slot: 1 }));
+}

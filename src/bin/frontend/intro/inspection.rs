@@ -90,6 +90,10 @@ impl Inspection {
                     continue;
                 }
             };
+            if matches!(payload.input, camera_producer::Resolved::Suppressed) {
+                payload.receipt.complete(Ok(Vec::new()));
+                continue;
+            }
             let prepared = (|| {
                 if view.camera_epoch != Some(payload.turn.epoch) {
                     return Err("Retired camera selection origin".to_owned());
@@ -172,7 +176,9 @@ impl Inspection {
                             ..
                         } => (true, true),
                         camera_producer::Event::Actor {
-                            origin: camera_producer::ActorOrigin::Scene,
+                            origin:
+                                camera_producer::ActorOrigin::Scene
+                                | camera_producer::ActorOrigin::Action,
                             ..
                         } => (pending.open_adjustment, pending.open_adjustment),
                         camera_producer::Event::Actor {
@@ -492,6 +498,16 @@ impl Inspection {
         adjustment: Option<crate::business_adjustment::State>,
         open_adjustment: bool,
     ) -> Result<&mut camera_producer::Pending, String> {
+        self.queue_camera_event_with_picks(event, building, adjustment, open_adjustment, Vec::new())
+    }
+    pub(super) fn queue_camera_event_with_picks(
+        &mut self,
+        event: camera_producer::Event,
+        building: Option<camera_producer::ExpectedBuilding>,
+        adjustment: Option<crate::business_adjustment::State>,
+        open_adjustment: bool,
+        picks: Vec<crate::tutorial_two_interaction::Pick>,
+    ) -> Result<&mut camera_producer::Pending, String> {
         let turn = camera_producer::Turn {
             epoch: self
                 .camera_epoch
@@ -502,14 +518,26 @@ impl Inspection {
             ._fresh_session
             .as_ref()
             .ok_or("Camera UI Session closed")?;
-        camera_producer::enqueue(
-            &mut self.camera_turns,
-            sender,
-            turn,
-            event,
-            adjustment,
-            open_adjustment,
-        )?;
+        if picks.is_empty() {
+            camera_producer::enqueue(
+                &mut self.camera_turns,
+                sender,
+                turn,
+                event,
+                adjustment,
+                open_adjustment,
+            )?;
+        } else {
+            camera_producer::enqueue_with_picks(
+                &mut self.camera_turns,
+                sender,
+                turn,
+                event,
+                adjustment,
+                open_adjustment,
+                picks,
+            )?;
+        }
         Ok(self.camera_turns.back_mut().expect("enqueued camera turn"))
     }
     pub(super) fn queue_actor_camera(

@@ -1,6 +1,7 @@
 //! Original intro flyby camera samples. This is the narrow uncached TM format
 //! consumed by483af0/4ed700, then registered by4e96d0 and sampled by483c20.
 //! Host timing and FlybyEnded script dispatch remain separate.
+pub mod route;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CameraSample {
     pub eye: [f32; 3],
@@ -14,6 +15,7 @@ pub struct Playback {
     requests: Vec<CameraSample>,
     camera: crate::camera::primary::Primary,
     frame: usize,
+    route: route::Route,
 }
 impl Playback {
     pub fn new(track: &Flyby<'_>) -> Result<Self, String> {
@@ -22,6 +24,7 @@ impl Playback {
             requests,
             camera: crate::camera::primary::Primary::flyby([[0.; 3]; 2])?,
             frame: 0,
+            route: route::Route::new(track.frame_count())?,
         };
         // The startup epoch presents the first callback, which preincrements
         // from the basis record to frame 1, just as the track decoder requires.
@@ -41,6 +44,7 @@ impl Playback {
     pub fn restart(&mut self, current: CameraSample) -> Result<(), String> {
         self.camera = crate::camera::primary::Primary::flyby([current.eye, current.target])?;
         self.frame = 0;
+        self.route = route::Route::new(self.requests.len() + 1)?;
         self.advance_to(0)
     }
     /// The FLYBY1 hub may choose a different quality track on each entry.
@@ -55,25 +59,44 @@ impl Playback {
     /// Catch up every callback, including those between two rendered frames.
     /// Completion remains the frontend's separate FlybyEnded/menu transition.
     pub fn advance_to(&mut self, tick: usize) -> Result<(), String> {
-        let frame = tick.saturating_add(1).min(self.requests.len());
-        while self.frame < frame {
-            let request = self.requests[self.frame];
-            self.camera
-                .request_flyby(request.eye, request.target, request.up)?;
-            self.camera.common()?;
-            self.frame += 1;
+        self.advance_with_handler_to(tick.min(self.requests.len() - 1), || Ok(true))
+    }
+    /// Credits and the FLYBY1 hub have no FlybyEnded handler. Keep their
+    /// route and primary camera running until their separate title clock ends.
+    pub fn advance_looping_to(&mut self, tick: usize) -> Result<(), String> {
+        self.advance_with_handler_to(tick, || Ok(false))
+    }
+    pub fn advance_with_handler_to(
+        &mut self,
+        tick: usize,
+        mut catch: impl FnMut() -> Result<bool, String>,
+    ) -> Result<(), String> {
+        while self.frame < tick.saturating_add(1) {
+            let step = self.next_step();
+            let handled = step.wrapped && catch()?;
+            self.finish_step(step, handled)?;
         }
         Ok(())
     }
-    /// 483c20 restarts an unhandled FlybyEnded route. Credits outlive one
-    /// camera circuit; preserve the primary camera when wrapping the requests.
-    pub fn advance_looping_to(&mut self, tick: usize) -> Result<(), String> {
-        while self.frame < tick.saturating_add(1) {
-            let request = self.requests[self.frame % self.requests.len()];
+    pub fn callbacks(&self) -> usize {
+        self.frame
+    }
+    /// The result worker may answer the synchronous native catch across a
+    /// channel. It must finish this step before starting another callback.
+    pub fn next_step(&mut self) -> route::Step {
+        self.frame += 1;
+        self.route.advance()
+    }
+    pub fn finish_step(&mut self, step: route::Step, handled: bool) -> Result<(), String> {
+        if let Some(frame) = step.sample(handled) {
+            // 483c20 retains index=length on the unhandled wrap. That index is
+            // beyond the TM position array; native reads adjacent heap words.
+            // Hold the final authored request for this one tick, then resume
+            // frame1. Do not turn that unchecked read into an error or frame0.
+            let request = self.requests[(frame - 1).min(self.requests.len() - 1)];
             self.camera
                 .request_flyby(request.eye, request.target, request.up)?;
             self.camera.common()?;
-            self.frame += 1;
         }
         Ok(())
     }
@@ -209,6 +232,61 @@ mod tests {
             vertical_fov: 45.,
         }
     }
+    #[cfg(feature = "lua4")]
+    #[test]
+    fn flyby_wrap_dispatch_uses_function_presence_and_never_samples_a_handled_tick() {
+        let bytes = authored_track(&[pose([120.; 3], [60.; 3]), pose([100.; 3], [40.; 3])]);
+        for handler in [
+            "",
+            "function CATCHEVENT_FlybyEnded(a) calls=calls+1; argument=a; return nil end",
+            "function CATCHEVENT_FlybyEnded(a) calls=calls+1; argument=a; return 0 end",
+            "function CATCHEVENT_FlybyEnded(a) calls=calls+1; argument=a; return 9 end",
+        ] {
+            let mut vm = crate::lua4::Runtime::new().unwrap();
+            vm.execute(
+                "flyby catch",
+                format!("calls=0; {handler}").as_bytes(),
+                &mut |_, _| Ok(None),
+            )
+            .unwrap();
+            let mut playback = Playback::new(&Flyby::parse(&bytes).unwrap()).unwrap();
+            playback.advance_looping_to(1).unwrap();
+            let before = playback.camera.clone();
+            let mut wraps = 0;
+            let mut catch = || {
+                wraps += 1;
+                let Some(reference) = vm.reference_function("CATCHEVENT_FlybyEnded")? else {
+                    return Ok(false);
+                };
+                let result = vm.call_reference(reference, 0, &mut |_, _| Ok(None));
+                vm.release_reference(reference)?;
+                result?;
+                Ok(true)
+            };
+            playback.advance_with_handler_to(2, &mut catch).unwrap();
+            if !handler.is_empty() {
+                assert_eq!(
+                    playback.camera, before,
+                    "wrap catch precedes route sampling"
+                );
+            }
+            playback.advance_with_handler_to(2, &mut catch).unwrap();
+            assert_eq!(wraps, 1, "redraw must not dispatch the wrap again");
+            assert_eq!(
+                vm.number("calls").unwrap(),
+                Some(if handler.is_empty() { 0. } else { 1. })
+            );
+            if !handler.is_empty() {
+                assert_eq!(vm.number("argument").unwrap(), Some(0.));
+            }
+            playback.advance_looping_to(3).unwrap();
+            assert_eq!(
+                playback.route.advance().frame,
+                2,
+                "the tick after wrap sampled frame1"
+            );
+        }
+    }
     #[test]
     fn startup_flyby_preincrements_eases_and_copies_at_strict_l1_boundary() {
         let poses = [
@@ -264,7 +342,7 @@ mod tests {
         let requests = playback.requests.clone();
         assert_eq!(requests.len(), poses.len());
         for tick in 1..20 {
-            let request = requests[tick % requests.len()];
+            let request = requests[(tick % (requests.len() + 1)).min(requests.len() - 1)];
             reference
                 .request_flyby(request.eye, request.target, request.up)
                 .unwrap();
