@@ -241,7 +241,8 @@ impl Snapshot {
                         next.rows[row].player.name = token_names[token as usize].clone();
                     }
                 }
-                Action::Ready => next.rows[0].player.ready = !next.rows[0].player.ready,
+                // 49f412 restores the authority's ready word after the toggle.
+                Action::Ready => next.rows[0].player.ready = true,
                 Action::Kind(row) => {
                     let slot = next.rows.get(row).ok_or(Error::Row)?;
                     if slot.peer.is_some() {

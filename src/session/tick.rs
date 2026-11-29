@@ -168,6 +168,9 @@ pub(crate) fn promote_connection(
     }
     connection.commands.promote();
     connection.synchronization.promote();
+    connection
+        .worker
+        .set_authority(connection.binding, connection.commands.authority_peer())?;
     pause.unpause(1, |change, _| {
         change.apply(timers);
         Ok(())
