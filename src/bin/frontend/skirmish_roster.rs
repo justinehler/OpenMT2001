@@ -175,6 +175,13 @@ fn inside(b: [f32; 4], p: [f32; 2]) -> bool {
     p[0] > b[0] && p[0] < b[2] && p[1] >= b[1] && p[1] <= b[3]
 }
 impl RosterPanel {
+    pub fn chat_text_width(&self, encoded: &[u8]) -> Result<i32, String> {
+        ui::text_width(
+            &self.fonts.first().ok_or("Missing lobby chat font")?.tab,
+            encoded,
+            1.,
+        )
+    }
     pub fn chat_bounds(&self) -> Result<[f32; 4], String> {
         self.bounds("CHAT_TYPEAREA")
     }
@@ -191,7 +198,10 @@ impl RosterPanel {
             base: vec![],
             regions: vec![],
             generic: vec![],
-            fonts: vec![],
+            fonts: vec![Font {
+                pages: vec![],
+                tab: ui::synthetic_text_font(11, 12),
+            }],
             strings,
             characters: vec![],
             backing: 0,

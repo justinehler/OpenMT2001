@@ -234,7 +234,11 @@ impl Intro {
         if let Some(view) = &mut self.inspection
             && view.chat_panel.open
         {
-            view.chat_panel.text(text);
+            if let Some(menu) = &self.menu {
+                view.chat_panel.text(text, |candidate| {
+                    menu.comparison_assets().chat_text_width(candidate)
+                });
+            }
             return;
         }
         if let Some(view) = &mut self.inspection
