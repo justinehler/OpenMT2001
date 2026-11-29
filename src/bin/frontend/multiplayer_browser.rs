@@ -13,6 +13,8 @@ use openmt2001::{
 use std::{fs, path::Path};
 
 const PANEL: &str = "gamedata2\\brand_new_panels\\network_sessionlist_v3.tm";
+/// 0x42e4b1 selects text palette 0x536288 entry 9 for the session list.
+const EMPTY_LIST_COLOR: u32 = 0xff6ed1e1;
 /// The original map warning uses text palette index 2 (0x536290). The
 /// selection handler compares checksums and sets it on the Session
 /// Information Map value with 0x440b10; the session row stays white.
@@ -317,11 +319,7 @@ impl BrowserPanel {
         }
         Ok(())
     }
-    pub(super) fn draw(
-        &self,
-        renderer: &Renderer,
-        view: Presentation<'_>,
-    ) -> Result<PreparedScene, String> {
+    fn surfaces(&self, view: Presentation<'_>) -> Result<Vec<Surface>, String> {
         let mut shapes = Surface::solid();
         let mut pages = self
             .fonts
@@ -372,7 +370,7 @@ impl BrowserPanel {
                 &self.fonts[0].tab,
                 text.get(view.strings),
                 self.bounds(&format!("SCEN_LABEL{row}"))?,
-                0xffeeeeee,
+                ui::FIELD_CAPTION_COLOR,
             )?;
         }
         self.paint_values(&mut pages[1], view.info, view.map_missing)?;
@@ -410,17 +408,27 @@ impl BrowserPanel {
         if view.rows.is_empty() {
             let mut bounds = self.panel_bounds(false)?;
             bounds[3] = self.control_bounds(1)[1];
-            let mut text = Vec::new();
-            if view.probing {
-                text.extend_from_slice(Text::Searching.get(view.strings));
-                text.push(28);
+            // 0x4a4fb0 inserts 1698, two spacer rows, then 1699 whenever
+            // no sessions remain, independently of enumeration/probe activity.
+            for (first, text) in [(0, Text::Searching), (3, Text::HostHint)] {
+                for (row, text) in
+                    CampaignDescription::new(&self.fonts[1].tab, text.get(view.strings), bounds)?
+                        .rows()
+                        .take(layout.visible_rows().saturating_sub(first))
+                        .enumerate()
+                {
+                    let mut bounds = layout.text_bounds(first + row);
+                    bounds[0] = layout.text_origin(first + row)[0];
+                    ui::text(
+                        &mut pages[1],
+                        &self.fonts[1].tab,
+                        text,
+                        bounds,
+                        false,
+                        EMPTY_LIST_COLOR,
+                    )?;
+                }
             }
-            text.extend_from_slice(Text::HostHint.get(view.strings));
-            CampaignDescription::new(&self.fonts[1].tab, &text, bounds)?.paint(
-                &mut pages[1],
-                &self.fonts[1].tab,
-                0,
-            )?;
         }
         let mut images = Vec::new();
         for description in [false, true] {
@@ -482,10 +490,20 @@ impl BrowserPanel {
             ui::button_label(&mut pages[0], &self.fonts[0].tab, text, *bounds, !*enabled)?;
         }
         let mut surfaces = self.base.clone();
+        // Like Host setup, fade only bound panel art. The custom paint and
+        // children keep their own alpha (notably 0xbb on the blue backings).
+        crate::modal_frame::set_alpha(&mut surfaces, view.panel_alpha);
         surfaces.push(shapes);
         surfaces.extend(images);
         surfaces.extend(pages.into_iter().flatten());
-        crate::modal_frame::set_alpha(&mut surfaces, view.panel_alpha);
+        Ok(surfaces)
+    }
+    pub(super) fn draw(
+        &self,
+        renderer: &Renderer,
+        view: Presentation<'_>,
+    ) -> Result<PreparedScene, String> {
+        let surfaces = self.surfaces(view)?;
         renderer.prepare(
             &surfaces.iter().map(Surface::draw).collect::<Vec<_>>(),
             [
@@ -544,6 +562,140 @@ impl BrowserPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn drawable_panel() -> BrowserPanel {
+        let mut panel = panel();
+        let mut regions = vec![
+            ("TITLE_AREA".to_owned(), [20., 10., 490., 40.]),
+            ("SESSION_TITLE_AREA".to_owned(), [20., 30., 240., 50.]),
+            ("SCENARIO_BACKING".to_owned(), [270., 30., 490., 300.]),
+            ("SCENARIO_TITLE_AREA".to_owned(), [270., 30., 490., 50.]),
+        ];
+        for (i, row) in [1, 2, 3, 4, 7].into_iter().enumerate() {
+            let top = 50. + i as f32 * 40.;
+            regions.push((format!("SCEN_LABEL{row}"), [270., top, 490., top + 20.]));
+            if row != 7 {
+                regions.push((
+                    format!("SCEN_INFO{row}"),
+                    [270., top + 20., 490., top + 40.],
+                ));
+            }
+        }
+        panel
+            .regions
+            .extend(regions.into_iter().map(|(name, bounds)| Region {
+                name: format!("NETWORK_{name}"),
+                part: 0,
+                bounds,
+            }));
+        panel.fonts = (0..3)
+            .map(|_| Font {
+                pages: vec![Surface::solid(); 2],
+                tab: ui::synthetic_text_font(5, 10),
+            })
+            .collect();
+        let mut art = Surface::solid();
+        art.rect([10., 10., 500., 400.], [0xffffffff; 4]);
+        panel.base.push(art);
+        panel.generic = vec![Surface::solid(); 109];
+        panel
+    }
+    fn paint(
+        panel: &BrowserPanel,
+        strings: &[Vec<u8>],
+        rows: &[Vec<u8>],
+        probing: bool,
+        panel_alpha: u8,
+    ) -> Vec<Surface> {
+        panel
+            .surfaces(Presentation {
+                ui_tick: 0,
+                strings,
+                controls: &[],
+                address: &[],
+                editing: false,
+                probing,
+                rows,
+                selected: None,
+                scroll: &Scroll::default(),
+                scroll_press: None,
+                map_missing: false,
+                info: &Default::default(),
+                pointer: None,
+                pressed: false,
+                panel_alpha,
+            })
+            .unwrap()
+    }
+    #[test]
+    fn browser_backings_keep_translucent_fill_when_panel_art_fades() {
+        let panel = drawable_panel();
+        for alpha in [255, 125] {
+            let surfaces = paint(&panel, &vec![vec![]; 2240], &[], false, alpha);
+            assert_eq!(surfaces[0].alpha, [alpha; 6], "only panel art fades");
+            let shapes = &surfaces[1];
+            // The three native backing rectangles follow the title quad.
+            for (i, name) in ["SCENARIO_BACKING", "SESSION_SESSION_LIST", "SCEN_INFO7"]
+                .into_iter()
+                .enumerate()
+            {
+                let at = (i + 1) * 6;
+                let bounds = panel.bounds(name).unwrap();
+                assert_eq!(&shapes.vertices[at][..2], &bounds[..2]);
+                assert_eq!(&shapes.vertices[at + 2][..2], &bounds[2..]);
+                assert_eq!(&shapes.alpha[at..at + 6], &[0xbb; 6]);
+                for vertex in &shapes.vertices[at..at + 6] {
+                    assert_eq!(&vertex[3..6], &[0., 10. / 255., 40. / 255.]);
+                }
+            }
+        }
+    }
+    #[test]
+    fn browser_information_captions_draw_original_mint() {
+        let panel = drawable_panel();
+        let mut strings = vec![vec![]; 2240];
+        for text in [
+            Text::Map,
+            Text::Players,
+            Text::Scenario,
+            Text::Difficulty,
+            Text::Description,
+        ] {
+            strings[text.id()] = vec![33];
+        }
+        let surfaces = paint(&panel, &strings, &[], false, 255);
+        let captions = &surfaces[6];
+        assert_eq!(captions.vertices.len(), 5 * 6);
+        for vertex in &captions.vertices {
+            assert_eq!(&vertex[3..6], &[58. / 255., 253. / 255., 135. / 255.]);
+        }
+        assert_eq!(captions.alpha, [255; 30]);
+    }
+    #[test]
+    fn browser_empty_list_always_draws_both_cyan_messages_with_spacer_rows() {
+        let panel = drawable_panel();
+        let mut strings = vec![vec![]; 2240];
+        strings[1698] = vec![33, 34];
+        strings[1699] = vec![35, 36, 37];
+        for probing in [false, true] {
+            let surfaces = paint(&panel, &strings, &[], probing, 255);
+            let text = &surfaces[8];
+            assert_eq!(text.vertices.len(), 5 * 6);
+            let layout = panel.list_layout().unwrap();
+            assert_eq!(
+                text.vertices[12][1] - text.vertices[0][1],
+                3. * layout.pitch
+            );
+            assert_eq!(text.vertices[12][0], text.vertices[0][0]);
+            for vertex in &text.vertices {
+                assert_eq!(&vertex[3..6], &[110. / 255., 209. / 255., 225. / 255.]);
+            }
+            assert_eq!(text.alpha, [255; 30]);
+            let surfaces = paint(&panel, &strings, &[vec![38]], probing, 255);
+            let text = &surfaces[8];
+            assert_eq!(text.vertices.len(), 6, "a session replaces both messages");
+            assert!(text.vertices.iter().all(|vertex| vertex[3..6] == [1.; 3]));
+        }
+    }
     fn panel() -> BrowserPanel {
         let mut panel = BrowserPanel::inert();
         panel.regions = [

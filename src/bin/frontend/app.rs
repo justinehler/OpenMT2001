@@ -24,9 +24,17 @@ fn menu_pointer(
     size: [u32; 2],
     layout: crate::render_settings::FrameLayout,
 ) -> Option<[f32; 2]> {
-    let [x, y, width, height] = crate::present::frame_rect(size, layout);
+    let [x, y, width, height] = crate::present::ui_rect(size, layout);
     let scale = [width / 640., height / 480.];
     if scale[0] <= 0. || scale[1] <= 0. {
+        return None;
+    }
+    if layout == crate::render_settings::FrameLayout::Aspect
+        && (position[0] < f64::from(x)
+            || position[0] > f64::from(x + width)
+            || position[1] < f64::from(y)
+            || position[1] > f64::from(y + height))
+    {
         return None;
     }
     Some([
@@ -788,6 +796,11 @@ impl App {
                     ) {
                         menu.pointer(point);
                         light_click = menu.light_click_on_held_entry();
+                    } else if self.render_settings.frame_layout
+                        == crate::render_settings::FrameLayout::Aspect
+                    {
+                        // Clear the previous hover before a click in the world margin.
+                        menu.pointer([-1.; 2]);
                     }
                 }
                 if light_click {
@@ -1237,7 +1250,7 @@ pub fn run() -> Result<(), Error> {
             }
             "--help" => {
                 println!(
-                    "OpenMT2001 native frontend milestone\n--preset <original|enhanced> (override engine.ini preset)\n--render <key=value> (repeatable; includes frame_layout=stretch|pillarbox; applied after preset, in order)\n--no-3d (original NO3D fallback sound presentation)\n--strict-v14 (disable documented blocker fixes; default uses modern compatibility)\n--source-options <native options> (DEBUGSTUFF / TESTMODE source parser)\n--assets <extracted-installer-directory>\n--ffmpeg <decoder-executable> (or OPENMT2001_FFMPEG)\n--exit-after <seconds> (smoke check)\n--window-size <WIDTHxHEIGHT> (initial physical window size; captures under Xvfb should start at their target size instead of resizing the window)\nEscape/Space/Enter skips the publisher movie. Escape closes during loading; Escape/Space/Enter opens the menu during the intro.\n--scene-root <original-max-directory>\n--executable <v1.4-mc.exe>\n--intro-map <intromap.lua>\n--intro-quality <low|medium|high> (default: live process performance, no cap; explicit low=0, medium=1, high=2 cap)\n--skip-splash (intro smoke check)\n-host [-sessionname <name>] (open New Network Session)\n-join <IP> (probe and open Network Game with Host disabled)\n-port <1..65535> (GUI network port; default 2310)\n--menu (direct menu smoke check)\n--language <patched-language-directory>\n--save-dir <directory-containing-original-saves> (default V2-profile-directory/saves)\n--profile-dir <V2-profile-directory> (default per-user application data)\nNAME: creates/selects V2 player profiles; names take Windows-1252 characters up to the width of the name box, except \" * / : < > ? \\ |. Backspace edits; Return commits.\nMenu: mouse only, like the original. Quit: physical main Return confirms Yes; Backspace selects No. LOAD GAME restores original saves into a live retained city and its saved view; arrows pan, PgUp/PgDn change height, Escape returns. Scroll over scenario information to read more. SINGLE PLAYER launches supported unlocked campaign scenarios, Bonus, and Sandbox with difficulty/character setup; campaign results update V2 progression. Win/Lose/Complete result hubs use the retained city and original end callback; credits text uses original records. Winner/loser music uses original source assets. Water and clouds advance with the live logic clock."
+                    "OpenMT2001 native frontend milestone\n--preset <original|enhanced> (override engine.ini preset)\n--render <key=value> (repeatable; includes frame_layout=stretch|pillarbox|aspect; applied after preset, in order)\n--no-3d (original NO3D fallback sound presentation)\n--strict-v14 (disable documented blocker fixes; default uses modern compatibility)\n--source-options <native options> (DEBUGSTUFF / TESTMODE source parser)\n--assets <extracted-installer-directory>\n--ffmpeg <decoder-executable> (or OPENMT2001_FFMPEG)\n--exit-after <seconds> (smoke check)\n--window-size <WIDTHxHEIGHT> (initial physical window size; captures under Xvfb should start at their target size instead of resizing the window)\nEscape/Space/Enter skips the publisher movie. Escape closes during loading; Escape/Space/Enter opens the menu during the intro.\n--scene-root <original-max-directory>\n--executable <v1.4-mc.exe>\n--intro-map <intromap.lua>\n--intro-quality <low|medium|high> (default: live process performance, no cap; explicit low=0, medium=1, high=2 cap)\n--skip-splash (intro smoke check)\n-host [-sessionname <name>] (open New Network Session)\n-join <IP> (probe and open Network Game with Host disabled)\n-port <1..65535> (GUI network port; default 2310)\n--menu (direct menu smoke check)\n--language <patched-language-directory>\n--save-dir <directory-containing-original-saves> (default V2-profile-directory/saves)\n--profile-dir <V2-profile-directory> (default per-user application data)\nNAME: creates/selects V2 player profiles; names take Windows-1252 characters up to the width of the name box, except \" * / : < > ? \\ |. Backspace edits; Return commits.\nMenu: mouse only, like the original. Quit: physical main Return confirms Yes; Backspace selects No. LOAD GAME restores original saves into a live retained city and its saved view; arrows pan, PgUp/PgDn change height, Escape returns. Scroll over scenario information to read more. SINGLE PLAYER launches supported unlocked campaign scenarios, Bonus, and Sandbox with difficulty/character setup; campaign results update V2 progression. Win/Lose/Complete result hubs use the retained city and original end callback; credits text uses original records. Winner/loser music uses original source assets. Water and clouds advance with the live logic clock."
                 );
                 return Ok(());
             }
@@ -1420,6 +1433,19 @@ pub(crate) fn apply_desktop_sample(
 #[cfg(test)]
 mod pointer_tests {
     use super::menu_pointer;
+    #[test]
+    fn frame_layout_aspect_ui_pointer_uses_the_centred_canvas() {
+        use crate::render_settings::FrameLayout::Aspect;
+        assert_eq!(
+            menu_pointer([240., 540.], [1920, 1080], Aspect),
+            Some([0., 240.])
+        );
+        assert_eq!(
+            menu_pointer([1680., 540.], [1920, 1080], Aspect),
+            Some([640., 240.])
+        );
+        assert_eq!(menu_pointer([100., 540.], [1920, 1080], Aspect), None);
+    }
     #[test]
     fn frame_layout_menu_and_city_pointer_scale_per_axis() {
         use crate::render_settings::FrameLayout::{Pillarbox, Stretch};

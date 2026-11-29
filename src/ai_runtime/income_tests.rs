@@ -90,6 +90,7 @@ pub(super) fn with_image(bytes: &[u8], run: impl FnOnce(&mut World<'_>, &PeImage
         buildings: &vec![[0; 916]; 600],
         businesses: &mut vec![[0; 544]; 600],
         ownership: &mut Default::default(),
+        removed_business_kind: u32::MAX,
         allocation_next: &mut 0,
         message_routing: None,
         global_reset: &mut 0,

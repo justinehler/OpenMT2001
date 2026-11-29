@@ -282,7 +282,18 @@ impl Presenter {
             *last_pixels = rgba.as_ptr() as usize;
         }
         let binding = binding.clone();
-        self.present_binding(&binding)
+        // Fullscreen 2D images have no world behind them.
+        let layout = self.blit.frame_layout;
+        if layout == FrameLayout::Aspect {
+            self.blit.frame_layout = FrameLayout::Pillarbox;
+            self.blit.sharp_binding.borrow_mut().take();
+        }
+        let result = self.present_binding(&binding);
+        self.blit.frame_layout = layout;
+        if layout == FrameLayout::Aspect {
+            self.blit.sharp_binding.borrow_mut().take();
+        }
+        result
     }
 
     pub fn scene_view_format(&self) -> wgpu::TextureFormat {
@@ -405,7 +416,7 @@ impl Presenter {
 /// largest centred 4:3 rectangle; the original stretches over the whole window.
 pub fn frame_rect(window: [u32; 2], layout: FrameLayout) -> [f32; 4] {
     let [width, height] = window.map(|v| v as f32);
-    if layout == FrameLayout::Stretch {
+    if matches!(layout, FrameLayout::Stretch | FrameLayout::Aspect) {
         return [0., 0., width, height];
     }
     let scale = (width / 4.).min(height / 3.);
@@ -415,6 +426,17 @@ pub fn frame_rect(window: [u32; 2], layout: FrameLayout) -> [f32; 4] {
         scale * 4.,
         scale * 3.,
     ]
+}
+
+/// UI always occupies one 4:3 canvas in the opt-in aspect layout.
+pub fn ui_rect(window: [u32; 2], layout: FrameLayout) -> [f32; 4] {
+    frame_rect(
+        window,
+        match layout {
+            FrameLayout::Aspect => FrameLayout::Pillarbox,
+            other => other,
+        },
+    )
 }
 
 /// A presented frame read back from the GPU.
@@ -734,6 +756,17 @@ mod tests {
     use super::{FrameLayout, clamp_sample_count, frame_rect};
 
     #[test]
+    fn frame_layout_aspect_presents_the_world_full_window_but_centres_ui_and_images() {
+        assert_eq!(
+            frame_rect([1920, 1080], FrameLayout::Aspect),
+            [0., 0., 1920., 1080.]
+        );
+        assert_eq!(
+            super::ui_rect([1920, 1080], FrameLayout::Aspect),
+            [240., 0., 1440., 1080.]
+        );
+    }
+    #[test]
     fn msaa_clamps_to_common_color_depth_and_resolve_support() {
         use wgpu::TextureFormatFeatureFlags as Flags;
         let all = Flags::MULTISAMPLE_X2 | Flags::MULTISAMPLE_X4 | Flags::MULTISAMPLE_X8;
@@ -890,6 +923,41 @@ mod render_settings_gpu_tests {
                 render(&original, width, height),
                 render(&previous, width, height)
             );
+        }
+        // Independent reference: render the old 4:3 frame, then place its
+        // bytes in black bars. These rectangles have integral pixel edges.
+        for filter in [
+            PresentFilter::Linear,
+            PresentFilter::Nearest,
+            PresentFilter::SharpBilinear,
+        ] {
+            let reference = Blit::with_filter(&device, wgpu::TextureFormat::Rgba8Unorm, filter);
+            let mut current = Blit::with_filter(&device, wgpu::TextureFormat::Rgba8Unorm, filter);
+            for (layout, window, content, origin) in [
+                (
+                    FrameLayout::Stretch,
+                    [1920u32, 1080u32],
+                    [1920u32, 1080u32],
+                    [0u32, 0u32],
+                ),
+                (FrameLayout::Pillarbox, [1920, 1080], [1440, 1080], [240, 0]),
+                (FrameLayout::Pillarbox, [800, 800], [800, 600], [0, 100]),
+            ] {
+                current.frame_layout = layout;
+                let inner = render(&reference, content[0], content[1]);
+                let mut expected = [0, 0, 0, 255].repeat((window[0] * window[1]) as usize);
+                for y in 0..content[1] {
+                    let start = (((y + origin[1]) * window[0] + origin[0]) * 4) as usize;
+                    let source = (y * content[0] * 4) as usize;
+                    expected[start..start + content[0] as usize * 4]
+                        .copy_from_slice(&inner[source..source + content[0] as usize * 4]);
+                }
+                assert_eq!(
+                    render(&current, window[0], window[1]),
+                    expected,
+                    "{layout:?} {filter:?}"
+                );
+            }
         }
         let linear = Blit::with_filter(
             &device,

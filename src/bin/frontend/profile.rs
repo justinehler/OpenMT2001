@@ -792,14 +792,12 @@ impl Profile {
                 pressed && selected == Some(i),
                 disabled,
             )?;
-            let mut text = bounds;
-            text[1] += (bounds[3] - bounds[1] - 14.) / 2.;
-            ui::text(
+            // Player Selection action builder 498420 selects style 9.
+            ui::text_widget_style9(
                 &mut fonts,
                 &self.assets.tab,
                 &self.assets.labels[i],
-                text,
-                true,
+                bounds,
                 if disabled { 0xff808080 } else { 0xffffffff },
             )?;
         }
@@ -851,14 +849,12 @@ impl Profile {
                     pressed && selected == Some(i),
                     !self.modal_button_enabled(i),
                 )?;
-                let mut text = bounds;
-                text[1] += 5.;
-                ui::text(
+                // Registration action builder 4959f0 selects style 9.
+                ui::text_widget_style9(
                     &mut modal_fonts,
                     &self.assets.tab,
                     &self.assets.labels[if i == 0 { 2 } else { 3 }],
-                    text,
-                    true,
+                    bounds,
                     if i == 1 && self.first_registration {
                         0xff808080
                     } else {

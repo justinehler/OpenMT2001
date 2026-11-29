@@ -5153,3 +5153,23 @@ fn capture_landlord_medallions_at_saved_camera() {
 mod announcement_save_test {
     include!("../intro_announcement_save_test.rs");
 }
+
+#[test]
+fn frame_layout_aspect_city_pointer_keeps_ui_and_world_coordinates_separate() {
+    use crate::render_settings::FrameLayout::{Aspect, Stretch};
+    assert_eq!(
+        internal_pointer([240., 540.], [1920, 1080], Aspect),
+        Some([0, 480])
+    );
+    assert_eq!(
+        internal_pointer([1680., 540.], [1920, 1080], Aspect),
+        Some([1280, 480])
+    );
+    assert_eq!(internal_pointer([100., 540.], [1920, 1080], Aspect), None);
+    for point in [[100., 540.], [1680., 540.], [1919., 540.]] {
+        assert_eq!(
+            world_pointer(point, [1920, 1080], Aspect),
+            internal_pointer(point, [1920, 1080], Stretch)
+        );
+    }
+}
