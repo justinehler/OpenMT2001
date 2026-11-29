@@ -1488,6 +1488,7 @@ pub struct Intro {
     strategic_scene: crate::strategic_scene::View,
     /// The presented frame; Alt+F5 reads it back (0x458af0).
     frame_target: FrameTarget,
+    render_scale: crate::render_settings::RenderScale,
     started: Instant,
     last_sample: Option<usize>,
     ended: bool,
@@ -1855,10 +1856,12 @@ impl Intro {
         settings: &crate::render_settings::RenderSettings,
     ) -> Result<Self, String> {
         let sidewalk_camera = assets.flyby.sample(0.)?;
-        let mut renderer = Renderer::from_device(
+        let mut renderer = Renderer::from_device_with_scaled_stars(
             presenter.device.clone(),
             presenter.queue.clone(),
             "native surface device".into(),
+            (settings.render_scale != crate::render_settings::RenderScale::Fixed)
+                .then_some(crate::frame_target::LOGICAL_SIZE),
         );
         renderer.set_surface_anisotropy(settings.anisotropy);
         if let Some(profile) = &presenter.frame_profile {
@@ -1882,7 +1885,13 @@ impl Intro {
             assets.scene.fog,
         )?;
         let (sidewalk_labels, _) = assets.sidewalk_labels.prepare(&renderer, &assets.scene)?;
-        let frame_target = FrameTarget::original(presenter, &renderer);
+        let window = presenter.window.inner_size();
+        let frame_target = FrameTarget::for_scale(
+            presenter,
+            &renderer,
+            settings.render_scale,
+            [window.width, window.height],
+        );
         Ok(Self {
             camera_worker: None,
             camera_worker_failure: None,
@@ -1898,6 +1907,7 @@ impl Intro {
             sidewalk_camera,
             strategic_scene: crate::strategic_scene::View::default(),
             frame_target,
+            render_scale: settings.render_scale,
             started: Instant::now(),
             last_sample: None,
             ended: false,
@@ -1934,6 +1944,11 @@ impl Intro {
             city_keys: city_keys::Input::default(),
         })
     }
+    pub fn resize(&mut self, presenter: &Presenter, window: [u32; 2]) {
+        self.frame_target
+            .resize(presenter, &self.renderer, self.render_scale, window);
+    }
+
     pub fn open_menu(&mut self) {
         if let Some(mut menu) = self.attract_menu.take() {
             menu.return_from_attract();

@@ -126,7 +126,8 @@ fn capture_impl_at_size(
     path: &str,
     [width, height]: [u32; 2],
 ) {
-    assert_eq!(width % 64, 0, "capture rows must meet GPU copy alignment");
+    let stride = (width * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+        * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
     let size = wgpu::Extent3d {
         width,
         height,
@@ -176,7 +177,7 @@ fn capture_impl_at_size(
     }
     let buffer = renderer.device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
-        size: u64::from(width) * u64::from(height) * 4,
+        size: u64::from(stride) * u64::from(height),
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
@@ -192,7 +193,7 @@ fn capture_impl_at_size(
             buffer: &buffer,
             layout: wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(width * 4),
+                bytes_per_row: Some(stride),
                 rows_per_image: Some(height),
             },
         },
@@ -208,8 +209,15 @@ fn capture_impl_at_size(
         .poll(wgpu::PollType::wait_indefinitely())
         .unwrap();
     rx.recv().unwrap().unwrap();
-    let mut rgba = buffer.slice(..).get_mapped_range().unwrap().to_vec();
-    for p in rgba.chunks_exact_mut(4) {
+    let mut rgba: Vec<u8> = buffer
+        .slice(..)
+        .get_mapped_range()
+        .unwrap()
+        .chunks_exact(stride as usize)
+        .flat_map(|row| row[..width as usize * 4].iter().copied())
+        .collect();
+    buffer.unmap();
+    for p in rgba.as_chunks_mut::<4>().0 {
         p[3] = 255;
     }
     let mut png = png::Encoder::new(
@@ -267,4 +275,45 @@ fn relative_capture_paths_land_in_scratch_not_the_current_directory() {
     assert_eq!(output_path("work/frontend/resolver-check.png"), resolved);
     let absolute = scratch.join("absolute/resolver-check.png");
     assert_eq!(output_path(absolute.to_str().unwrap()), absolute);
+}
+
+#[test]
+fn unaligned_capture_rows_are_tightly_packed_in_png() {
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    if cfg!(windows) {
+        descriptor.backends = wgpu::Backends::DX12;
+    }
+    let renderer = pollster::block_on(Renderer::new(descriptor)).unwrap();
+    let empty = renderer
+        .prepare(&[], glam::Mat4::IDENTITY.to_cols_array(), None)
+        .unwrap();
+    let path = output_path(&format!("frontend/unaligned-{}.png", std::process::id()));
+    capture_impl_at_size(
+        &renderer,
+        &[],
+        &[],
+        None,
+        Some(&empty),
+        path.to_str().unwrap(),
+        [317, 239],
+    );
+    let decoder = png::Decoder::new(std::io::BufReader::new(fs::File::open(&path).unwrap()));
+    let mut reader = decoder.read_info().unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut pixels).unwrap();
+    assert_eq!([info.width, info.height], [317, 239]);
+    assert_eq!(info.buffer_size(), 317 * 239 * 4);
+    // An empty scene is the renderer's opaque clear colour everywhere; row
+    // padding left in the PNG would shift or corrupt pixels.
+    let background: [u8; 4] = pixels[..4].try_into().unwrap();
+    assert_eq!(background[3], 255);
+    assert!(
+        pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| *pixel == background)
+    );
+    drop(reader);
+    fs::remove_file(path).unwrap();
 }
