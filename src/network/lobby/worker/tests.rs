@@ -527,6 +527,7 @@ fn lobby_peer_loss_reopens_its_row_for_the_remaining_peers() {
 
 /// A playing client that loses its authority ends the transport without a
 /// failure; its connected city returns to the menu (0x4e2740 host cancellation).
+#[cfg(feature = "lua4")]
 #[test]
 fn playing_client_that_loses_the_host_ends_cleanly_without_failure() {
     let (host, client, _) = playing_pair(false);
