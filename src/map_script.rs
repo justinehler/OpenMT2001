@@ -321,6 +321,7 @@ impl State<'_, '_> {
         self.runtime.bind(
             &mut self.world,
             &business_binding::Inputs {
+                precision: self.precision,
                 business: slot,
                 building: index,
                 stock_argument: 1,

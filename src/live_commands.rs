@@ -1969,6 +1969,7 @@ fn bind_open(
     runtime.bind_with_residents(
         &mut world,
         &business_binding::Inputs {
+            precision: crate::x87::Precision::Pc64,
             business,
             building: command.building as usize,
             stock_argument: u32::from(command.stock_argument),

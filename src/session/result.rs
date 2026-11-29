@@ -193,7 +193,8 @@ impl Session<'_> {
             Sequence::Complete => "COMPLETE_SEQUENCE",
         };
         let path = self.script_directory.join(folder).join("hub.lua");
-        let source = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let source = crate::stall::read(&path, crate::stall_site!("scenario script file read"))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         let medallions = self.landlord_medallion_characters()?;
         let mut presentation = ResultPresentation::new(sequence, characters);
         presentation.medallion_characters = medallions;

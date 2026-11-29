@@ -28,7 +28,9 @@ const VIEW: [f32; 16] = [
     1.,
 ];
 // Original 496c70 -> 43f510, with 43f510's sixteen-pixel arrow children.
-const LIST_SCROLL: [f32; 4] = [305., 70., 321., 383.];
+// 4945c6 / 497153 use BACKING3 (region 8), below the title,
+// after restoring the 25 units removed from the list viewport.
+const LIST_SCROLL: [f32; 4] = [303., 95., 319., 382.];
 const INFO_SCROLL: [f32; 4] = [588., 287., 604., 378.];
 // Supplied Mac frame270, normalized against the native Save mesh landmarks.
 // The Save As singleton's v1.4 constructor remains unrecovered.
@@ -327,7 +329,10 @@ impl Assets {
         {
             let row = self.list_layout.text_bounds(i - view.first);
             if view.selected == Some(i) {
-                shapes.rect(self.list_layout.highlight(i - view.first), [0xff0037a6; 4]);
+                shapes.rect(
+                    self.list_layout.highlight(i - view.first),
+                    [openmt2001::frontend_list::SELECTED_COLOR; 4],
+                );
             }
             ui::text_fit(
                 &mut font2,
@@ -409,10 +414,9 @@ impl Assets {
                 }
             }
         }
-        // Native 431ba0→4326d0 gives list-linked sliders a paint extent
-        // independent of the actual scroll clamp. Save's second-column row
-        // counts are not recovered yet; the filled visible count is inferred
-        // from the supplied Save frame's active short information scrollbar.
+        // 4326d0 subtracts capacity from the actual primary/secondary row
+        // counts, not from a count padded to capacity. Short lists clamp to
+        // extent zero: 432990/432a80 paint the grey full-track idle handle.
         for (index, bounds, value, maximum, paint_extent) in [
             (
                 0,
@@ -421,25 +425,14 @@ impl Assets {
                 view.slots
                     .len()
                     .saturating_sub(self.list_layout.visible_rows()),
-                if view.slots.is_empty() {
-                    0
-                } else {
-                    view.slots.len().max(self.list_layout.visible_rows())
-                        - self.list_layout.visible_rows()
-                        + 1
-                },
+                ui::list_slider_extent(view.slots.len(), self.list_layout.visible_rows()),
             ),
             (
                 1,
                 INFO_SCROLL,
                 view.info_first,
                 info_rows.saturating_sub(self.info_layout.visible_rows()),
-                if info_rows == 0 {
-                    0
-                } else {
-                    info_rows.max(self.info_layout.visible_rows()) - self.info_layout.visible_rows()
-                        + 1
-                },
+                ui::list_slider_extent(info_rows, self.info_layout.visible_rows()),
             ),
         ] {
             ui::Slider {
@@ -457,7 +450,7 @@ impl Assets {
                 &mut slider_shapes,
                 &mut controls,
                 &self.slider_textures,
-                paint_extent as i32,
+                paint_extent,
             );
         }
         for button in [Button::SaveAs, Button::Save, Button::Back, Button::Delete] {
@@ -493,7 +486,7 @@ impl Assets {
         crate::modal_frame::set_alpha(&mut surfaces, panel_alpha);
         surfaces.push(shapes);
         // Native 43e790 draws slider children before Save's 497ab0 heading
-        // overlay. Its y70 list arrow is dimmed by the later y71..94 heading.
+        // overlay. The list arrow starts below the y71..94 heading.
         surfaces.push(slider_shapes);
         surfaces.extend(controls);
         surfaces.push(headings);
@@ -1163,8 +1156,8 @@ mod tests {
         assert!(!view.pointer_click_cue(&assets, Some([310., 375.])));
         view.mouse(&assets, Some([310., 375.]), false);
         assert_eq!(view.first, 1, "native bottom arrow scrolls one row");
-        view.mouse(&assets, Some([310., 75.]), true);
-        view.mouse(&assets, Some([310., 75.]), false);
+        view.mouse(&assets, Some([310., 103.]), true);
+        view.mouse(&assets, Some([310., 103.]), false);
         assert_eq!(view.first, 0, "native top arrow scrolls one row");
         view.slots.truncate(1);
         // Save without a selected row neither writes nor opens a modal.
@@ -1400,6 +1393,83 @@ mod tests {
         );
     }
     #[test]
+    fn short_save_lists_use_grey_full_track_handles_and_shared_selection() {
+        let tab = ui::synthetic_text_font(6, 10);
+        let mut textures = vec![Surface::solid(); 109];
+        for (index, texture) in textures.iter_mut().enumerate() {
+            texture.pixels[0] = index as u8;
+        }
+        let mut strings = vec![Vec::new(); 2245];
+        strings[2001] = openmt2001::level_text::ascii(
+            "There is no win condition. The game runs until all players have quit.",
+        );
+        strings[2243] = openmt2001::level_text::ascii("$");
+        let mut bounds = vec![[0., 0., 10., 10.]; 26];
+        bounds[21] = [338., 287., 604., 379.];
+        let assets = Assets {
+            base: Vec::new(),
+            bounds,
+            list_layout: openmt2001::frontend_list::Layout::new([32., 95., 303., 357.], 12., 3.)
+                .unwrap(),
+            info_layout: openmt2001::frontend_list::Layout::new([338., 287., 588., 379.], 12., 3.)
+                .unwrap(),
+            font1: vec![Surface::solid(); 2],
+            font2: vec![Surface::solid(); 2],
+            font4: vec![Surface::solid(); 2],
+            tab1: tab.clone(),
+            tab2: tab.clone(),
+            tab4: tab,
+            strings,
+            level_text: openmt2001::level_text::LevelTextCatalog::default(),
+            slider_textures: textures,
+        };
+        let mut view = View {
+            visible: true,
+            ..View::default()
+        };
+        for count in [0, 1, 6] {
+            view.slots = (0..count)
+                .map(|i| crate::save_menu::Slot {
+                    id: format!("{i}.sav"),
+                    name: String::new(),
+                    modified: None,
+                    metadata: Ok([300005, 1995, 1000f32.to_bits(), 0]),
+                })
+                .collect();
+            view.selected = (count > 0).then_some(0);
+            let surfaces = assets.surfaces(&view, Some([311., 103.]), 255).unwrap();
+            let rects = solid_rects(&surfaces[1]);
+            for bounds in [LIST_SCROLL, INFO_SCROLL] {
+                let track = ui::slider_track(bounds, true);
+                assert!(rects.contains(&ui::slider_background(track, true, false)));
+                assert!(rects.contains(&(ui::slider_handle(track, 0, 0, true), 0xcc676767)));
+            }
+            assert!(!rects.iter().any(|(_, color)| *color == 0xff1067cf));
+            // Disabled art wins over hover; no blue/pressed arrow states.
+            assert_eq!(
+                surfaces[2..6]
+                    .iter()
+                    .map(|s| s.pixels[0])
+                    .collect::<Vec<_>>(),
+                [108, 96, 108, 96]
+            );
+            if count > 0 {
+                assert!(
+                    solid_rects(&surfaces[0])
+                        .contains(&(assets.list_layout.highlight(0), 0xff288be1,))
+                );
+            }
+        }
+        let arrows = ui::slider_arrows(LIST_SCROLL, true);
+        assert_eq!(arrows, [[303., 95., 319., 111.], [303., 366., 319., 382.]]);
+        assert!(((arrows[0][1] + 8.) * 1.6 - 164.8).abs() < 0.001);
+        assert_eq!(
+            ui::slider_track(LIST_SCROLL, true),
+            [303., 113., 319., 364.]
+        );
+    }
+
+    #[test]
     #[ignore = "requires original v1.4 Save Game mesh, fonts, USA language and a supplied save"]
     fn original_save_panel_field_bars_bands_and_mint_captions() {
         let directory = fs::read(openmt2001::fixtures::path("ARCHIVE_DIR")).unwrap();
@@ -1519,6 +1589,14 @@ mod tests {
             std::array::from_fn(|_| f32::from_bits(word(&fixture, &mut at)))
         });
         assert_eq!(assets.bounds, geometry);
+        // 497153..497180 use SAVE_BACKING3, not SAVE_BORDER05.
+        let parent = geometry[8];
+        let x = (parent[2] - 16.).trunc();
+        let y = parent[1].trunc();
+        assert_eq!(
+            LIST_SCROLL,
+            [x, y, x + 16., y + (parent[3] - parent[1]).trunc()]
+        );
         for (part, id, rgb) in [
             (24, 0x597, [166, 133, 0]),
             (23, 0x598, [80, 148, 34]),
@@ -1551,7 +1629,9 @@ mod tests {
         let mut scroll_at = 8;
         assert_eq!(word(&scroll_fixture, &mut scroll_at), 0x037f);
         assert_eq!(word(&scroll_fixture, &mut scroll_at), 2);
-        for (expected_id, bounds) in [(18, LIST_SCROLL), (20, INFO_SCROLL)] {
+        // This older fixture invokes 43f510 with BORDER05 instead of the
+        // constructor's BACKING3. It pins the factory, not the call arguments.
+        for (expected_id, bounds) in [(18, [305., 70., 321., 383.]), (20, INFO_SCROLL)] {
             assert_eq!(word(&scroll_fixture, &mut scroll_at), expected_id);
             assert_eq!(word(&scroll_fixture, &mut scroll_at), bounds[0] as u32);
             assert_eq!(word(&scroll_fixture, &mut scroll_at), bounds[1] as u32);
