@@ -9,6 +9,10 @@ pub use globals::Globals;
 use crate::lua4::{Runtime, Value};
 use crate::player_messages::Players;
 
+#[path = "ai_script_planning.rs"]
+pub mod planning;
+#[path = "ai_script_selection.rs"]
+pub mod selection;
 #[path = "ai_script_setup.rs"]
 mod setup;
 
@@ -30,13 +34,17 @@ pub struct Initialization<'a, const N: usize = 64> {
     pub category_counts: &'a mut [u32; 52 * 45],
     pub chains: &'a [Vec<usize>; 52],
     pub buildings: &'a [[u8; N]],
-    pub businesses: &'a [[u8; 544]],
+    pub businesses: &'a mut [[u8; 544]],
+    pub catalog: &'a crate::business_pool::BusinessCatalog,
+    pub ownership: &'a dyn selection::Ownership,
+    pub products: &'a [[[u32; 2]; 6]; 45],
+    pub planner: Option<&'a mut dyn planning::Planner>,
     pub difficulty: i32,
     pub current_hour: i32,
     pub count_tick: Option<u32>,
 }
 
-const METHODS: [(&str, usize); 19] = [
+const METHODS: [(&str, usize); 22] = [
     ("SetFloors", 10),
     ("SetFootprint", 4),
     ("ResetTimeTable", 1),
@@ -56,9 +64,17 @@ const METHODS: [(&str, usize); 19] = [
     ("SetMaxBusinesses", 1),
     ("GetNumBusinesses", 0),
     ("SetPlayerDifficulty", 1),
+    ("GetRandomBusiness", 0),
+    ("SetAllStockLevels", 1),
+    ("GetRandomBlock", 1),
 ];
 
 impl AiScript {
+    /// Diagnostics from this AI VM, including bootstrap and queued handlers.
+    pub fn warnings(&self) -> crate::lua4::Warnings {
+        self.runtime.warnings()
+    }
+
     pub fn new() -> Result<Self, String> {
         let mut runtime = Runtime::new()?;
         // Original4d72c0 numeric global registrations.
@@ -157,24 +173,37 @@ impl AiScript {
         default: &[u8],
         scenario: Option<(&str, &[u8])>,
     ) -> Result<(), String> {
-        self.load_with_precision(
+        let mut world = selection::World {
+            planner: state
+                .planner
+                .as_mut()
+                .map(|p| &mut **p as &mut dyn planning::Planner),
+            catalog: state.catalog,
+            ownership: state.ownership,
+            products: state.products,
+            buildings: state.buildings,
+            businesses: state.businesses,
+        };
+        self.load_with_precision_in(
             state.precision,
             state.profiles,
             &mut state.manager.players,
             default,
             scenario,
             state.current_hour,
+            Some(&mut world),
         )?;
         for player in &mut state.manager.players {
             self.apply_twiddle_thumbs(player)?;
         }
-        self.initialize_players_with_precision(
+        self.initialize_players_with_precision_in(
             state.precision,
             state.profiles,
             state.current_hour,
             state.difficulty,
             state.manager,
             state.count_tick,
+            Some(&mut world),
         )?;
         for player in &mut state.manager.players {
             self.apply_twiddle_thumbs(player)?;
@@ -183,7 +212,7 @@ impl AiScript {
             state.category_counts,
             state.chains,
             state.buildings,
-            state.businesses,
+            world.businesses,
         )?;
         self.bootstrap_event(
             state.precision,
@@ -192,6 +221,7 @@ impl AiScript {
             "LoadScoreData",
             0,
             state.current_hour,
+            Some(&mut world),
         )
     }
 
@@ -238,6 +268,28 @@ impl AiScript {
         scenario: Option<(&str, &[u8])>,
         current_hour: i32,
     ) -> Result<(), String> {
+        self.load_with_precision_in(
+            precision,
+            profiles,
+            players,
+            default,
+            scenario,
+            current_hour,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn load_with_precision_in(
+        &mut self,
+        precision: crate::x87::Precision,
+        profiles: &mut [[u8; 0x650]],
+        players: &mut impl Players,
+        default: &[u8],
+        scenario: Option<(&str, &[u8])>,
+        current_hour: i32,
+        mut world: Option<&mut dyn selection::Context>,
+    ) -> Result<(), String> {
         self.runtime
             .execute("DEFAULT/ai.lua", default, &mut |id, args| {
                 dispatch(
@@ -251,6 +303,7 @@ impl AiScript {
                     id,
                     args,
                     current_hour,
+                    &mut world,
                 )
             })?;
         if let Some((name, bytes)) = scenario {
@@ -266,6 +319,7 @@ impl AiScript {
                     id,
                     args,
                     current_hour,
+                    &mut world,
                 )
             })?;
         }
@@ -302,6 +356,28 @@ impl AiScript {
         arguments: &[f64],
         current_hour: i32,
     ) -> Result<(), String> {
+        self.call_with_precision_in(
+            precision,
+            profiles,
+            players,
+            event,
+            arguments,
+            current_hour,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn call_with_precision_in(
+        &mut self,
+        precision: crate::x87::Precision,
+        profiles: &mut [[u8; 0x650]],
+        players: &mut impl Players,
+        event: &str,
+        arguments: &[f64],
+        current_hour: i32,
+        mut world: Option<&mut dyn selection::Context>,
+    ) -> Result<(), String> {
         self.runtime.call(event, arguments, &mut |id, args| {
             dispatch(
                 precision,
@@ -314,6 +390,7 @@ impl AiScript {
                 id,
                 args,
                 current_hour,
+                &mut world,
             )
         })
     }
@@ -329,6 +406,19 @@ impl AiScript {
         argument: i32,
         current_hour: i32,
     ) -> Result<Option<crate::script_events::Event>, String> {
+        self.trigger_in(profiles, players, event, argument, current_hour, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn trigger_in(
+        &mut self,
+        profiles: &mut [[u8; 0x650]],
+        players: &mut impl Players,
+        event: &str,
+        argument: i32,
+        current_hour: i32,
+        world: Option<&mut dyn selection::Context>,
+    ) -> Result<Option<crate::script_events::Event>, String> {
         self.trigger_with_precision(
             crate::x87::Precision::Pc64,
             profiles,
@@ -336,6 +426,7 @@ impl AiScript {
             event,
             argument,
             current_hour,
+            world,
         )
     }
 
@@ -350,7 +441,29 @@ impl AiScript {
         argument: i32,
         current_hour: i32,
     ) -> Result<(), String> {
-        let pending = self.trigger(profiles, players, event, argument, current_hour);
+        self.trigger_timetable_in(
+            events,
+            profiles,
+            players,
+            event,
+            argument,
+            current_hour,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn trigger_timetable_in(
+        &mut self,
+        events: &mut crate::script_events::Events,
+        profiles: &mut [[u8; 0x650]],
+        players: &mut impl Players,
+        event: &str,
+        argument: i32,
+        current_hour: i32,
+        world: Option<&mut dyn selection::Context>,
+    ) -> Result<(), String> {
+        let pending = self.trigger_in(profiles, players, event, argument, current_hour, world);
         self.admit_pending(events);
         if let Some(pending) = pending? {
             events.append_owned(crate::script_events::Owner::Ai, pending);
@@ -365,11 +478,22 @@ impl AiScript {
         players: &'a mut impl Players,
         current_hour: i32,
     ) -> impl crate::script_events::Host + 'a {
+        self.event_host_in(profiles, players, current_hour, None)
+    }
+
+    pub fn event_host_in<'a>(
+        &'a mut self,
+        profiles: &'a mut [[u8; 0x650]],
+        players: &'a mut impl Players,
+        current_hour: i32,
+        world: Option<&'a mut dyn selection::Context>,
+    ) -> impl crate::script_events::Host + 'a {
         struct Host<'a, P> {
             script: &'a mut AiScript,
             profiles: &'a mut [[u8; 0x650]],
             players: &'a mut P,
             hour: i32,
+            world: Option<&'a mut dyn selection::Context>,
         }
         impl<P: Players> crate::script_events::Host for Host<'_, P> {
             fn admit_pending(&mut self, events: &mut crate::script_events::Events) {
@@ -397,6 +521,7 @@ impl AiScript {
                             id,
                             args,
                             self.hour,
+                            &mut self.world,
                         )
                     },
                 )
@@ -410,6 +535,7 @@ impl AiScript {
             profiles,
             players,
             hour: current_hour,
+            world,
         }
     }
 
@@ -454,6 +580,28 @@ impl AiScript {
         manager: &mut crate::player_manager::Manager,
         count_tick: Option<u32>,
     ) -> Result<(), String> {
+        self.initialize_players_with_precision_in(
+            precision,
+            profiles,
+            current_hour,
+            difficulty,
+            manager,
+            count_tick,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn initialize_players_with_precision_in(
+        &mut self,
+        precision: crate::x87::Precision,
+        profiles: &mut [[u8; 0x650]],
+        current_hour: i32,
+        difficulty: i32,
+        manager: &mut crate::player_manager::Manager,
+        count_tick: Option<u32>,
+        mut world: Option<&mut dyn selection::Context>,
+    ) -> Result<(), String> {
         const EVENTS: [&str; 4] = [
             "LoadHseKeepingTimetable",
             "LoadBuyBlockTimetable",
@@ -472,6 +620,9 @@ impl AiScript {
                     EVENTS[event],
                     index as i32,
                     current_hour,
+                    world
+                        .as_mut()
+                        .map(|w| &mut **w as &mut dyn selection::Context),
                 )
             },
             &mut |player, profiles| {
@@ -496,6 +647,7 @@ fn dispatch(
     id: u32,
     args: &[Value],
     current_hour: i32,
+    world: &mut Option<&mut dyn selection::Context>,
 ) -> Result<Option<f64>, String> {
     if id >= globals::FIRST_ID {
         return globals::handle(globals, admit, id, args, current_hour);
@@ -531,11 +683,26 @@ fn dispatch(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let index = crate::economy::ftol_low_word(values[0]);
-    let profile = usize::try_from(index)
-        .ok()
-        .and_then(|index| profiles.get_mut(index))
-        .ok_or("AI character leaves profile table")?;
+    let index = usize::try_from(index).map_err(|_| "AI character leaves profile table")?;
+    if index >= profiles.len() {
+        return Err("AI character leaves profile table".into());
+    }
+    if id == 21 {
+        return selection::random_block(profiles, players, world, index, values[1]);
+    }
+    let profile = &mut profiles[index];
     let values = &values[1..];
+    if id >= 19 {
+        return selection::dispatch(
+            profile,
+            players,
+            world
+                .as_mut()
+                .map(|w| &mut **w as &mut dyn selection::Context),
+            id,
+            values,
+        );
+    }
     if id >= 14 {
         return setup::dispatch(profile, players, id, values);
     }
@@ -787,6 +954,7 @@ mod tests {
     #[test]
     #[ignore = "requires tools/native_tutorial_owner.py original twiddle fixture"]
     fn original_twiddle_changes_linked_player_once() {
+        let _warnings = crate::lua4::deny_warnings();
         let bytes = std::fs::read(crate::fixtures::path("NATIVE_TUTORIAL_TWIDDLE")).unwrap();
         assert_eq!(&bytes[..8], b"MTTWIDD0");
         let mut player = crate::player_manager::Player {
@@ -884,6 +1052,7 @@ mod tests {
     #[test]
     #[ignore = "requires original AI timetable script"]
     fn original_timetable_triggers_use_native_event_prefix() {
+        let _warnings = crate::lua4::deny_warnings();
         let source = std::fs::read(crate::fixtures::path("AI_SCRIPT")).unwrap();
         let mut script = AiScript::new().unwrap();
         let mut profiles = vec![[0; 0x650]; 10];
@@ -977,6 +1146,7 @@ mod tests {
     #[test]
     #[ignore = "requires supplied DEFAULT script and native preference observations"]
     fn loads_complete_default_and_runs_recovered_events() {
+        let _warnings = crate::lua4::deny_warnings();
         let source = std::fs::read(crate::fixtures::path("AI_SCRIPT")).unwrap();
         let fixture = std::fs::read(crate::fixtures::path("NATIVE_AI_PREFERENCES")).unwrap();
         assert_eq!(&fixture[..8], b"MTAIPRF1");
@@ -1031,7 +1201,11 @@ mod tests {
                     category_counts: &mut counts,
                     chains: &std::array::from_fn(|_| vec![]),
                     buildings: &[],
-                    businesses: &[],
+                    businesses: &mut [],
+                    catalog: &crate::business_pool::BusinessCatalog::from_rows([[0; 116]; 45]),
+                    products: &[[[u32::MAX, 0]; 6]; 45],
+                    planner: None,
+                    ownership: &crate::ai_ownership::Storage::default(),
                     difficulty: 2,
                     current_hour: 0,
                     count_tick: None,
@@ -1124,3 +1298,7 @@ mod loaded_retail_test;
 #[cfg(test)]
 #[path = "ai_delayed_events_tests.rs"]
 mod delayed_events_tests;
+
+#[cfg(test)]
+#[path = "ai_script_selection_tests.rs"]
+mod selection_tests;

@@ -1538,6 +1538,13 @@ impl Intro {
                     view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
                     pressed,
                 );
+                if view.toolbar_input.take_click_cue()
+                    && let Err(error) = view
+                        .gameplay_sound_player
+                        .apply(crate::gameplay_sound::Operation::UiLightClick)
+                {
+                    eprintln!("Toolbar button press sound: {error}");
+                }
                 if let Some(action) = action {
                     use crate::locator::toolbar_collapse::Action;
                     // Original Info/lease reveal BEFORE dispatching their modes.
