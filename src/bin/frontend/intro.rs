@@ -1904,12 +1904,13 @@ impl Intro {
         )?;
         let (sidewalk_labels, _) = assets.sidewalk_labels.prepare(&renderer, &assets.scene)?;
         let window = presenter.window.inner_size();
-        let frame_target = FrameTarget::for_scale(
+        let mut frame_target = FrameTarget::for_scale(
             presenter,
             &renderer,
             settings.render_scale,
             [window.width, window.height],
         );
+        frame_target.set_post_aa(&renderer, settings.post_aa);
         Ok(Self {
             camera_worker: None,
             camera_worker_failure: None,
@@ -2575,6 +2576,7 @@ impl Intro {
                         &self.frame_target.depth_view,
                         &self.mr_monopoly,
                     );
+                    self.frame_target.finish_world(&self.renderer);
                     if self.menu.is_none() && self.assets.opening_logos {
                         let overlay = self.assets.opening.prepare(&self.renderer, &self.opening)?;
                         self.renderer.draw_overlay(
