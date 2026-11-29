@@ -165,6 +165,7 @@ fn cash_recovery(links: &[i32]) -> Result<Vec<[u32; 3]>, String> {
             event_gate: false,
         },
         &mut crate::ai_script::AiScript::new()?,
+        &mut crate::script_events::Events::default(),
         &image,
         &mut world,
         |call, _, _, _| match call {

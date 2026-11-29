@@ -195,6 +195,7 @@ fn tick(
             event_gate: false,
         },
         &mut openmt2001::ai_script::AiScript::new().unwrap(),
+        &mut openmt2001::script_events::Events::default(),
         image,
         world,
         |call, _, _, _| {
