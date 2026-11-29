@@ -94,6 +94,30 @@ impl CategoryFrustum {
     }
 }
 
+/// 500220 walks visible descriptor boxes, sharing the nearest distance with
+/// category objects. Static entrance definitions retain their rendered poses.
+pub fn pick_objects(
+    projection: &openmt2001::picking::QueryProjection,
+    view: [f32; 12],
+    objects: &[openmt2001::render_scene::InspectionObject],
+    point: [i32; 2],
+    nearest: &mut f32,
+) -> Result<Option<usize>, String> {
+    let mut hit = None;
+    for (id, object) in objects.iter().enumerate() {
+        let bounds = object
+            .bounds
+            .map(|p| openmt2001::camera::transform_scene_point(view, p));
+        let center = openmt2001::camera::transform_scene_point(view, object.center);
+        if projection.visible(&bounds, center, object.radius)
+            && projection.query(&bounds, center, object.radius, point, nearest)?
+        {
+            hit = Some(id);
+        }
+    }
+    Ok(hit)
+}
+
 impl Assets {
     pub fn load(
         executable: &[u8],
@@ -351,6 +375,73 @@ impl Assets {
             block.center[1] + self.center[2],
         ]
     }
+    pub fn caption_pick(
+        &self,
+        camera: openmt2001::flyby::CameraSample,
+        scene: &openmt2001::render_scene::Scene,
+        vehicles: Option<&crate::vehicle_scene::Layer>,
+        detail: u32,
+        point: [i32; 2],
+        city: Option<Hit>,
+    ) -> Result<Option<crate::tooltip::world::Target>, String> {
+        use crate::tooltip::world::Target;
+        use openmt2001::camera as cpu;
+        let frustum = CategoryFrustum::with_distance_scale(camera, scene.draw_distance_scale())?;
+        let mut nearest = f32::from_bits(0x497423f0);
+        let mut target = city.map(Target::City);
+        if let Some(hit) = city {
+            if let Some(index) = hit.building {
+                let b = &scene.inspection_buildings[index];
+                let view = cpu::translated_scene_view(frustum.view, b.translation);
+                frustum.projection.query(
+                    &b.bounds.map(|p| cpu::transform_scene_point(view, p)),
+                    cpu::transform_scene_point(view, b.center),
+                    b.radius,
+                    point,
+                    &mut nearest,
+                )?;
+            } else {
+                let b = &self.blocks[hit.category];
+                let (bounds, _) = frustum.category(
+                    b.id,
+                    b.center,
+                    scene.category_model_heights.get(&b.id).copied(),
+                )?;
+                frustum.projection.query(
+                    &bounds.bounds,
+                    bounds.center,
+                    bounds.radius,
+                    point,
+                    &mut nearest,
+                )?;
+            }
+        }
+        if let Some(id) = pick_objects(
+            &frustum.projection,
+            frustum.view,
+            &scene.inspection_objects,
+            point,
+            &mut nearest,
+        )? {
+            target = Some(Target::Descriptor {
+                kind: scene.inspection_objects[id].kind,
+                id,
+            });
+        }
+        if let Some(vehicles) = vehicles
+            && let Some(id) = vehicles.pick(
+                camera,
+                detail,
+                scene.draw_distance_scale(),
+                point,
+                &mut nearest,
+            )?
+        {
+            target = Some(Target::Descriptor { kind: 3, id });
+        }
+        Ok(target)
+    }
+
     pub fn pick(
         &self,
         camera: openmt2001::flyby::CameraSample,
@@ -417,6 +508,68 @@ impl Assets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn entrance_hover_preserves_kind_pose_identity_and_nearest_depth() {
+        use openmt2001::{mesh, render_scene::InspectionObject, street_furniture::Pose};
+        let samples = [[-2_f32, 0., -1.], [2., 4., 1.]];
+        let bytes: Vec<_> = samples
+            .into_iter()
+            .flatten()
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        let definition = mesh::model_definition(&bytes).unwrap();
+        let projection =
+            openmt2001::picking::QueryProjection::new(1280., 960., 45., 1., 3000.).unwrap();
+        let view =
+            openmt2001::camera::scene_view_with_up([0., 2., -20.], [0., 2., 0.], [0., 1., 0.]);
+        for kind in [5, 6] {
+            let objects = [
+                InspectionObject::from_definition(
+                    kind,
+                    &definition,
+                    Pose {
+                        position: [0., 0., 10.],
+                        yaw: 180.,
+                    },
+                ),
+                InspectionObject::from_definition(
+                    kind,
+                    &definition,
+                    Pose {
+                        position: [0., 0., 0.],
+                        yaw: 90.,
+                    },
+                ),
+            ];
+            let mut nearest = 1_000_000.;
+            let id = pick_objects(&projection, view, &objects, [640, 480], &mut nearest)
+                .unwrap()
+                .unwrap();
+            assert_eq!(id, 1);
+            assert_eq!(objects[id].kind, kind);
+            assert!(nearest < 30.);
+            let mut nearer_building = 5.;
+            assert_eq!(
+                pick_objects(
+                    &projection,
+                    view,
+                    &objects,
+                    [640, 480],
+                    &mut nearer_building
+                )
+                .unwrap(),
+                None
+            );
+            assert_eq!(
+                pick_objects(&projection, view, &objects, [0, 0], &mut 1_000_000.).unwrap(),
+                None
+            );
+            // The model's all-frame engine Z has already been flipped once.
+            assert!((objects[1].bounds[0][0] + 1.).abs() < 0.00001);
+            assert!((objects[1].bounds[0][2] + 2.).abs() < 0.00001);
+        }
+    }
 
     #[test]
     fn draw_distance_scale_extends_category_culling() {

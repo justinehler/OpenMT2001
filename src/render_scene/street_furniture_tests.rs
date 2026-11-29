@@ -78,6 +78,49 @@ fn original_street_furniture_reaches_city_draws_and_options() {
         animated: true,
     })
     .unwrap();
+    assert_eq!(
+        scene.inspection_objects.len(),
+        board.blocks.len() + parking.len()
+    );
+    for (kind, path, poses) in [
+        (
+            5,
+            street_furniture::SUBWAY,
+            street_furniture::subways(&board.blocks),
+        ),
+        (6, street_furniture::PARKING, parking.clone()),
+    ] {
+        let source = mesh(path);
+        let definition = source.model_definition().unwrap();
+        let objects = scene
+            .inspection_objects
+            .iter()
+            .filter(|object| object.kind == kind)
+            .collect::<Vec<_>>();
+        assert_eq!(objects.len(), poses.len());
+        for (object, pose) in objects.into_iter().zip(poses) {
+            let radius = f32::from_le_bytes(definition[112..116].try_into().unwrap());
+            assert_eq!(object.radius, radius);
+            // Picking and drawing consume the same original mesh and pose,
+            // including its asymmetric Z extent and 180-degree entrance yaw.
+            for vertex in source.positions(0).unwrap() {
+                let vertex = pose.transform().position(vertex);
+                for (axis, coordinate) in vertex.into_iter().enumerate() {
+                    let low = object
+                        .bounds
+                        .iter()
+                        .map(|p| p[axis])
+                        .fold(f32::INFINITY, f32::min);
+                    let high = object
+                        .bounds
+                        .iter()
+                        .map(|p| p[axis])
+                        .fold(f32::NEG_INFINITY, f32::max);
+                    assert!(coordinate >= low - 0.0001 && coordinate <= high + 0.0001);
+                }
+            }
+        }
+    }
     let count = |scene: &Scene, kind| {
         scene
             .street_furniture
