@@ -135,6 +135,36 @@ pub enum SurfaceMode {
     WaterQuality,
 }
 
+// 004b3928 submits pavement names before 004b3c37's lamp pools. Their
+// DESTCOLOR/SRCALPHA pass must see the already painted letters in the target.
+fn pavement_draw_order<'a, T>(
+    city: &'a [T],
+    lettering: &'a [T],
+    mode: impl Fn(&T) -> SurfaceMode,
+) -> impl Iterator<Item = &'a T> + Clone {
+    let at = city
+        .iter()
+        .position(|draw| {
+            matches!(
+                mode(draw),
+                SurfaceMode::LightPoolVolume | SurfaceMode::LightPoolGlow
+            )
+        })
+        .unwrap_or(city.len());
+    city[..at].iter().chain(lettering).chain(&city[at..])
+}
+
+fn diffuse_fragment_constants(mode: SurfaceMode) -> &'static [(&'static str, f64)] {
+    // State1 UI and state4 halos use -0.5, while state12 fireworks use zero
+    // (00458fb0). These draws share their color/alpha shader, not their mip bias.
+    match mode {
+        SurfaceMode::Overlay | SurfaceMode::UiDepth | SurfaceMode::LightHalos => {
+            &[("diffuse_mip_bias", -0.5)]
+        }
+        _ => &[],
+    }
+}
+
 /// Vertices contain position xyz, diffuse RGB, then UV. Optional specular RGB
 /// is added after texturing. Facade blend supplies its original diffuse alpha
 /// and secondary coordinates explicitly; ordinary static draws are opaque in alpha.
@@ -631,7 +661,10 @@ impl Renderer {
                         SurfaceMode::LightPoolVolume => "light_pool_volume_fragment",
                         SurfaceMode::LightPoolGlow => "light_pool_glow_fragment",
                     }),
-                    compilation_options: Default::default(),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: diffuse_fragment_constants(mode),
+                        ..Default::default()
+                    },
                     targets: &[Some(wgpu::ColorTargetState {
                         format: COLOR_FORMAT,
                         blend,
@@ -871,6 +904,25 @@ impl Renderer {
         self.submit(target, depth, &scene.draws, false, false);
     }
 
+    /// Paint depth-tested pavement names before the city's lamp pools so
+    /// their destination-color blending brightens the names with the pavement.
+    /// Other world overlays retain their separate submission order.
+    pub fn draw_prepared_with_pavement_labels(
+        &self,
+        target: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+        city: &PreparedScene,
+        lettering: &PreparedScene,
+    ) {
+        self.submit(
+            target,
+            depth,
+            pavement_draw_order(&city.draws, &lettering.draws, |draw| draw.mode),
+            false,
+            false,
+        );
+    }
+
     /// Refresh a GUI scene, retaining camera/vertex buffers and bindings for
     /// unchanged materials. Different textures or modes replace only that draw;
     /// a different draw count prepares the complete new layout.
@@ -922,8 +974,8 @@ impl Renderer {
     }
 
     /// Draw world geometry after the base scene using its retained depth.
-    /// Pavement lettering uses this so buildings and other nearer surfaces
-    /// occlude it exactly as they do other ground geometry.
+    /// Pavement lettering uses `draw_prepared_with_pavement_labels` instead
+    /// so the lamp pools can modify its already painted destination color.
     pub fn draw_world_overlay(
         &self,
         target: &wgpu::TextureView,
@@ -1653,11 +1705,11 @@ impl Renderer {
         }
     }
 
-    fn submit(
+    fn submit<'a>(
         &self,
         target: &wgpu::TextureView,
         depth: &wgpu::TextureView,
-        draws: &[GpuDraw],
+        draws: impl IntoIterator<Item = &'a GpuDraw> + Clone,
         overlay: bool,
         preserve_depth: bool,
     ) {
@@ -1674,7 +1726,7 @@ impl Renderer {
             1. / target.texture().width() as f32,
             -1. / target.texture().height() as f32,
         ];
-        for draw in draws {
+        for draw in draws.clone() {
             if target.texture().sample_count() == 1
                 && matches!(draw.mode, SurfaceMode::Overlay | SurfaceMode::UiDepth)
             {
@@ -1784,6 +1836,10 @@ impl Renderer {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "render/pavement_tests.rs"]
+mod pavement_tests;
 
 #[cfg(test)]
 mod anisotropy_tests;

@@ -28,6 +28,8 @@ impl Intro {
                 return Ok(true);
             };
             view.auction.reframe(&self.renderer, self.world_size)?;
+            view.auction
+                .update_participants(&self.renderer, &auction.participants)?;
             view.auction_panel.set_world_size(self.world_size);
             view.auction
                 .update_spotlights(&self.renderer, &auction.spotlights)?;

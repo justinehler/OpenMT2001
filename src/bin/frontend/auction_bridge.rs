@@ -22,6 +22,25 @@ struct ActorView {
     events: mpsc::Receiver<ActorEvent>,
 }
 impl View {
+    pub fn update_participants(
+        &mut self,
+        renderer: &openmt2001::render::Renderer,
+        participants: &[openmt2001::auction_labels::Participant],
+    ) -> Result<(), String> {
+        if let Some(actors) = &mut self.actors
+            && crate::auction_scene::update_seated(&mut actors.state.poses, participants)?
+        {
+            let scene = &mut self.scene.as_mut().ok_or("Auction actor scene missing")?.0;
+            actors.assets.refresh(
+                renderer,
+                &actors.state.poses,
+                scene,
+                self.world_size.unwrap_or([1280., 960.]),
+            )?;
+        }
+        Ok(())
+    }
+
     /// Reframe the room at the same aspect as the city and participant labels.
     pub fn reframe(
         &mut self,

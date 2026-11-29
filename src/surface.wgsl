@@ -140,10 +140,12 @@ fn cloud_fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     return apply_fog(first * second * vec4(in.color, in.diffuse_alpha), in.eye_depth);
 }
 
+override diffuse_mip_bias: f32 = 0.0;
+
 @fragment
 fn star_fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // A white single texel represents the original null texture binding.
-    let texel = textureSample(surface_texture, surface_sampler, in.uv);
+    let texel = textureSampleBias(surface_texture, surface_sampler, in.uv, diffuse_mip_bias);
     return apply_fog(vec4(in.color * texel.rgb, in.diffuse_alpha * texel.a), in.eye_depth);
 }
 
