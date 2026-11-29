@@ -160,6 +160,7 @@ pub struct Context<'a, 'image> {
     pub precision: crate::x87::Precision,
     /// Borrow the retained script stream across nested and scheduled calls.
     pub script_random: Option<&'a std::cell::RefCell<&'a mut u32>>,
+    pub procedural: Option<&'a std::cell::RefCell<crate::map_script::procedural::Context<'a>>>,
     pub building_parameters: crate::building_parameters::BuildingKinds,
     pub total_clock: u32,
     pub image: &'a crate::pe::PeImage<'image>,
@@ -295,6 +296,7 @@ impl Bindings {
         vm.register_iterate()?;
         interface_controls::register(vm)?;
         let map = crate::map_script::Bindings::register(vm, 1, 2)?;
+        vm.register_coerced("C_BuildRandomCity", 751, "")?;
         business::register(vm)?;
         let commodities = crate::commodity_script::Bindings::register(vm, image, 100)?;
         let properties = crate::initial_conditions::Bindings::register(vm, 300)?;
@@ -630,7 +632,7 @@ impl Bindings {
                 },
             );
         }
-        if self.map.contains(id) {
+        if self.map.contains(id) || id == 751 {
             // Reborrow current resident storage for every map command. A map
             // mutation after People.Create therefore invalidates real residents.
             let mut utility_owners = [0; 4];
@@ -676,7 +678,25 @@ impl Bindings {
                 notifications: context.notifications,
                 construction_components: *state.construction_components,
             };
-            let result = self.map.handle(id, arguments, &mut map, geometry, hooks);
+            let result = if id == 751 {
+                let owner = context
+                    .procedural
+                    .ok_or("C_BuildRandomCity requires its live generator RNG and selection")?;
+                let mut owner = owner
+                    .try_borrow_mut()
+                    .map_err(|_| "random-city state is already borrowed")?;
+                crate::map_script::procedural::build_random_city(
+                    &mut map,
+                    state.definitions,
+                    state.clock.calendar[2] as i32,
+                    &mut owner,
+                    geometry,
+                    hooks,
+                )
+                .map(|_| None)
+            } else {
+                self.map.handle(id, arguments, &mut map, geometry, hooks)
+            };
             // Preserve partial side effects even if a later required host call fails.
             *state.construction_components = map.construction_components;
             return result;
