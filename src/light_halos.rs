@@ -643,6 +643,7 @@ mod tests {
         let mut post =
             OwnedDraw::texture_page(SurfaceMode::StaticOpaque, 1, 1, vec![255; 4].into());
         post.vertices = vec![[0.; 8]; 3];
+        post.specular = Some(vec![[0.; 3]; 3]);
         let mut halo = OwnedDraw::texture_page(SurfaceMode::LightHalos, 1, 1, vec![255; 4].into());
         halo.diffuse_alpha = Some(Vec::new());
         let mut draws = vec![post.clone(), post.clone(), post.clone(), post, halo];
