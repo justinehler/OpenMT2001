@@ -586,6 +586,7 @@ mod tests {
             (6, 2),
             (7, 5),
             (8, 2),
+            (9, 2),
         ] {
             page.settings = RenderSettings::original();
             page.selected = row;
