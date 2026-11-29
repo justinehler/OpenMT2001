@@ -420,7 +420,10 @@ impl super::endpoint::Context for UiContext<'_> {
         // 920889 has its own producer. all_disabled is a different UI group
         // control and MUST NOT be folded into this byte or raw event capture.
         let enabled = !admission.camera_disabled;
+        let flight_enabled =
+            enabled && !admission.all_disabled && !super::flight::blocked(self.view);
         Ok(Input {
+            flight: self.physical.flight(flight_enabled)?,
             mode12: Mode12Input {
                 build_visible: if let Some(graph) = &self.view.ui_graph {
                     graph.panel(super::ui_graph::PanelId::G)?.requested != 0
@@ -645,10 +648,9 @@ pub fn ui_cursor_pass(
                     .action_cursor_hover(page, pointer, false),
         )
     } else {
-        u32::from(menu.is_some_and(|menu| {
-            view.toolbar_target(menu, &assets.selection.blocks)
-                .is_some()
-        }))
+        u32::from(
+            menu.is_some_and(|menu| view.control_cursor_hover(menu, &assets.selection.blocks)),
+        )
     };
     let world_pass = requested == 0 && view.settings_menu.page.is_none();
     // Original 4c2f80 runs at the tail of the world pick. UI occupancy (a

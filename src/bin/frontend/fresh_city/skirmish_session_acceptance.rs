@@ -51,6 +51,10 @@ fn original_net1_skirmish_session() {
             },
         ],
     };
+    let profile = crate::campaign_store::profile_path(
+        &openmt2001::fixtures::scratch("SKIRMISH_START"),
+        b"Fixture Player",
+    );
     let session = Session::initialize_skirmish(
         Inputs {
             tree_locators: None,
@@ -88,9 +92,11 @@ fn original_net1_skirmish_session() {
         },
         catalog,
         launch,
+        Some(profile.clone()),
     )
     .unwrap();
     let word = |bytes: &[u8], at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    assert_eq!(session.campaign_profile.as_ref(), Some(&profile));
     assert_eq!(session.catalog.selected_level().unwrap().id(), 300001);
     assert!(!session.catalog.selected_level().unwrap().single_player());
     assert_eq!(
@@ -223,9 +229,11 @@ fn check_authored_records(
         assert_ne!(binding.handle, 0);
         let model = &state.models.models[binding.handle as usize - 1];
         let prepared = openmt2001::geometry::prepare(&scene.layers);
+        // The original lot rectangle (004873b1) participates in model bounds.
         let positions: Vec<_> = openmt2001::geometry::facade_positions(&prepared)
             .into_iter()
             .chain(openmt2001::roof::mesh(&prepared).positions)
+            .chain(scene.ground_mesh().positions)
             .map(|p| scene.local_position(p))
             .collect();
         assert!(!positions.is_empty());
@@ -328,7 +336,7 @@ fn original_25_skirmish_maps_net1_startup_matrix() {
                     parameters: std::str::from_utf8(&parameters).unwrap(), era_styles: era_styles.clone(),
                     timetable: std::str::from_utf8(&timetable).unwrap(), scenario: "NET1",
                     difficulty: 0, selected_character: 0, profile_name: &names[0], character_names: &names,
-                }, Policy { seed: 0x12345678, auxiliary_prior_bytes: [0;0x11c] }, catalog, launch).unwrap();
+                }, Policy { seed: 0x12345678, auxiliary_prior_bytes: [0;0x11c] }, catalog, launch, None).unwrap();
                 assert_eq!(session.skirmish_map.as_ref(), Some(&expected_identity), "{basename}");
                 let selected = session.catalog.selected_level().unwrap();
                 assert_eq!(selected.id(), 300001);
@@ -494,7 +502,7 @@ fn skirmish_map_cold_reload_continuation(map: &'static str) {
                 auxiliary_prior_bytes: [0; 0x11c],
             };
             let mut session =
-                Session::initialize_skirmish(inputs(), policy(), catalog, launch).unwrap();
+                Session::initialize_skirmish(inputs(), policy(), catalog, launch, None).unwrap();
             let word =
                 |bytes: &[u8], at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
             // Preserve the cold fixture's two-pair distinctness assertions.

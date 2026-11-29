@@ -34,6 +34,8 @@ pub struct Events {
 }
 
 pub trait Host {
+    /// Attach bootstrap events before the first shared countdown traversal.
+    fn admit_pending(&mut self, _: &mut Events) {}
     /// None means the original weak Lua reference could not be resolved.
     /// A successful call supplies its first result through Lua tonumber.
     fn invoke(&mut self, event: Event, events: &mut Events) -> Result<Option<f64>, String>;
@@ -94,6 +96,7 @@ impl Events {
         if self.ticking {
             return Err("recursive script-event traversal is unsupported".into());
         }
+        host.admit_pending(self);
         self.ticking = true;
         let result = self.tick_inner(host);
         self.ticking = false;

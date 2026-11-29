@@ -65,7 +65,33 @@ fn loads_supplied_original_saves_into_sessions() {
         .unwrap();
 }
 
+#[test]
+#[ignore = "requires original v1.4 assets and SAVE_ONE; targeted native load continuation"]
+fn native_targeted_save_load_matches_live_dispatch() {
+    std::thread::Builder::new()
+        .stack_size(32 * 1024 * 1024)
+        .spawn(|| loads_supplied_original_saves_into_sessions_inner_mode(true, false))
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
 fn loads_supplied_original_saves_into_sessions_inner() {
+    loads_supplied_original_saves_into_sessions_inner_mode(false, false);
+}
+
+#[test]
+#[ignore = "requires original v1.4 assets and SAVE_ONE; rival modal native load continuation"]
+fn native_rival_modal_save_load_matches_live_dispatch() {
+    std::thread::Builder::new()
+        .stack_size(32 * 1024 * 1024)
+        .spawn(|| loads_supplied_original_saves_into_sessions_inner_mode(false, true))
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn loads_supplied_original_saves_into_sessions_inner_mode(targeted_only: bool, rival_only: bool) {
     let read = |name| fs::read(openmt2001::fixtures::path(name)).unwrap();
     let executable = read("OPENMT2001_EXE");
     let image = openmt2001::pe::PeImage::parse(&executable).unwrap();
@@ -124,6 +150,17 @@ fn loads_supplied_original_saves_into_sessions_inner() {
         };
         let load = |saved_bytes: &[u8]| Session::load_original(inputs(), policy(), saved_bytes);
         let session = load(&saved).unwrap();
+        if targeted_only || rival_only {
+            if businesses != 0 {
+                if rival_only {
+                    rival_modal_test::rival_native_load(&saved, &image, &board, &file, load);
+                } else {
+                    targeted_native_load(&saved, &image, &board, &file, load);
+                }
+            }
+            continue;
+        }
+
         assert_eq!(session.world.creation.auxiliary.used(), count as usize);
         let mut references = std::collections::BTreeSet::new();
         for node in session
@@ -685,7 +722,9 @@ fn loads_supplied_original_saves_into_sessions_inner() {
                             && posting.player == usize::from(current_slot)
                             && posting.amount != 0.
                         {
-                            expected_calls.push(posting);
+                            expected_calls.push(
+                                openmt2001::session::restore::Presentation::AccountPosted(posting),
+                            );
                         }
                         Ok(())
                     },
@@ -2312,3 +2351,10 @@ fn supplied_save_state_equal(
     );
     assert_eq!(a.demolition_effects.random, b.demolition_effects.random);
 }
+
+#[path = "session_restore_targeted_test.rs"]
+mod targeted_test;
+use targeted_test::targeted_native_load;
+
+#[path = "session_restore_rival_modal_test.rs"]
+mod rival_modal_test;

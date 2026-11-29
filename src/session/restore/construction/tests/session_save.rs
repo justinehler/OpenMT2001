@@ -156,6 +156,7 @@ fn encode_with_cards(
         tutorial_state: 0,
         result_present: false,
         script_random_state: 0,
+        procedural_random_state: 0,
         credit_random_state: 0,
         particle_random_state: 0,
         allocation_next: 0x100000,
@@ -176,16 +177,18 @@ fn encode_with_cards(
     }
 }
 
-#[test]
-fn late_game_ai_allocations_round_trip_through_manual_and_autosave() -> Result<(), String> {
+fn late_game_ai_allocations_round_trip(
+    ownership_rows: usize,
+    liquidation_rows: u32,
+) -> Result<(), String> {
     let image_bytes = image_bytes();
     let image = crate::pe::PeImage::parse(&image_bytes)?;
     for autosave in [false, true] {
-        for count in [601, usize::from(u16::MAX)] {
+        for has_auction in [false, true] {
             let (mut world, mut roster) = world(&image);
             // List1 may contain repeated business IDs: the original insertion
             // guard checks list0, even for secondary-list insertions.
-            let rows = (0..count)
+            let rows = (0..ownership_rows)
                 .map(|i| {
                     let mut row = [0; 28];
                     row[0] = 1;
@@ -196,13 +199,15 @@ fn late_game_ai_allocations_round_trip_through_manual_and_autosave() -> Result<(
                 })
                 .collect();
             roster.ai_ownership.lists.insert(0x200000, rows);
-            for i in 0..13 {
+            for i in 0..liquidation_rows {
                 let mut row = [0; 12];
                 put(&mut row, 0, 100 + i);
                 put(&mut row, 4, 1);
                 put(&mut row, 8, i);
                 roster.liquidation_targets.insert(0x100000 + i * 12, row);
             }
+            world.city.ai_demand.rows[32][263] = 0xa5;
+            world.city.ai_demand.ready = 1;
             let bytes = encode(
                 &mut world,
                 &mut roster,
@@ -215,15 +220,49 @@ fn late_game_ai_allocations_round_trip_through_manual_and_autosave() -> Result<(
                 .ok_or("synthetic save missing extension")?;
             let mut loaded = level_startup::Roster::new([0; 40])?;
             let mut demand = crate::ai_demand::State::default();
-            // Use Session::restore_v2_extension's record decoder, retaining
-            // allocations as an auction continuation does. Ordinary native
-            // loads validate these bytes before rebuilding the AI state.
-            restore_ai_runtime(&mut loaded, &mut demand, extension.required(6)?, true)?;
-            assert_eq!(loaded.ai_ownership.lists, roster.ai_ownership.lists);
-            assert_eq!(loaded.liquidation_targets, roster.liquidation_targets);
+            // Ordinary loads must accept the same bytes before rebuilding AI
+            // state; auction continuations also retain the exact allocations.
+            restore_ai_runtime(
+                &mut loaded,
+                &mut demand,
+                extension.required(6)?,
+                has_auction,
+            )?;
+            if has_auction {
+                assert_eq!(loaded.ai_ownership.lists, roster.ai_ownership.lists);
+                assert_eq!(loaded.liquidation_targets, roster.liquidation_targets);
+                assert_eq!(demand.rows, world.city.ai_demand.rows);
+                assert_eq!(demand.ready, world.city.ai_demand.ready);
+            } else {
+                assert!(loaded.ai_ownership.lists.is_empty());
+                assert!(loaded.liquidation_targets.is_empty());
+                assert_eq!(demand.rows, [[0; 264]; 33]);
+                assert_eq!(demand.ready, 0);
+            }
         }
     }
     Ok(())
+}
+
+#[test]
+fn late_game_liquidation_allocations_round_trip_through_manual_and_autosave() -> Result<(), String>
+{
+    // Keep the two reported bounds independent: ownership is read first and
+    // could otherwise mask a regression in the liquidation count validation.
+    late_game_ai_allocations_round_trip(0, 13)
+}
+
+#[test]
+fn late_game_ownership_allocations_round_trip_through_manual_and_autosave() -> Result<(), String> {
+    for count in [601, usize::from(u16::MAX)] {
+        late_game_ai_allocations_round_trip(count, 0)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn late_game_ai_allocations_round_trip_through_manual_and_autosave() -> Result<(), String> {
+    late_game_ai_allocations_round_trip(601, 13)
 }
 
 #[test]
@@ -381,7 +420,11 @@ fn manual_and_autosave_resume_due_construction_once_in_saved_order() {
                 assert_eq!(world.pending_world.count, 2);
                 assert_eq!(world.ledgers.players[0].cash, 9900.);
                 assert_eq!(
-                    postings.iter().map(|p| p.amount).collect::<Vec<_>>(),
+                    postings
+                        .iter()
+                        .filter_map(crate::session::restore::Presentation::posting)
+                        .map(|p| p.amount)
+                        .collect::<Vec<_>>(),
                     [-10., -30., -20., -40.]
                 );
                 let pending: Vec<_> = world

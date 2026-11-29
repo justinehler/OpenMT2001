@@ -5,9 +5,37 @@ use super::{CommandAssets, Inputs, Policy, Session};
 mod business_actions;
 mod construction;
 mod event_cards;
+mod held_cards;
 mod openings;
 pub mod presentation;
 use construction::QueuedCommand;
+
+/// Presentation emitted synchronously by native saved actions. State has
+/// already changed; the Host delivers these in order after attaching its UI.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Presentation {
+    AccountPosted(crate::economy::AccountPosting),
+    TargetedSound { actor_is_current: bool },
+    BuildingAppearance { building: usize },
+    RefreshInterface,
+    EventCardNotice(Box<crate::prompt_queue::Request>),
+}
+
+impl From<crate::economy::AccountPosting> for Presentation {
+    fn from(posting: crate::economy::AccountPosting) -> Self {
+        Self::AccountPosted(posting)
+    }
+}
+
+#[cfg(test)]
+impl Presentation {
+    fn posting(&self) -> Option<crate::economy::AccountPosting> {
+        match self {
+            Self::AccountPosted(posting) => Some(*posting),
+            _ => None,
+        }
+    }
+}
 
 /// 450a30 checks packet+0xc before its command-kind switch. Its unsigned JA
 /// readmits any future packet on the total-clock list. A value of -1 reaches
@@ -498,7 +526,7 @@ impl<'data> Session<'data> {
         input: Inputs<'_, 'data>,
         policy: Policy,
         saved_bytes: &[u8],
-    ) -> Result<(Self, Vec<crate::economy::AccountPosting>), String> {
+    ) -> Result<(Self, Vec<Presentation>), String> {
         Self::load_original_with_presentation_style(input, policy, saved_bytes, None)
     }
 
@@ -507,7 +535,7 @@ impl<'data> Session<'data> {
         policy: Policy,
         saved_bytes: &[u8],
         style: Option<&crate::board_style::Style>,
-    ) -> Result<(Self, Vec<crate::economy::AccountPosting>), String> {
+    ) -> Result<(Self, Vec<Presentation>), String> {
         let mut calls = Vec::new();
         let session = Self::load_original_with_catalog(
             input,
@@ -547,7 +575,7 @@ impl<'data> Session<'data> {
         saved_bytes: &[u8],
         style: Option<&crate::board_style::Style>,
         process: Option<crate::process_runtime::Handle>,
-    ) -> Result<(Self, Vec<crate::economy::AccountPosting>), String> {
+    ) -> Result<(Self, Vec<Presentation>), String> {
         let mut calls = Vec::new();
         let session = Self::load_original_with_catalog(
             input,
@@ -568,7 +596,7 @@ impl<'data> Session<'data> {
         saved_bytes: &[u8],
         catalog: Option<crate::level_catalog::Catalog>,
         profile_path: Option<std::path::PathBuf>,
-        presentation: Option<&mut Vec<crate::economy::AccountPosting>>,
+        presentation: Option<&mut Vec<Presentation>>,
         style: Option<&crate::board_style::Style>,
         process: Option<crate::process_runtime::Handle>,
     ) -> Result<Self, String> {
@@ -590,7 +618,7 @@ impl<'data> Session<'data> {
         saved_bytes: &[u8],
         catalog: Option<crate::level_catalog::Catalog>,
         profile_path: Option<std::path::PathBuf>,
-        presentation: Option<&mut Vec<crate::economy::AccountPosting>>,
+        presentation: Option<&mut Vec<Presentation>>,
         style: Option<&crate::board_style::Style>,
         process: Option<crate::process_runtime::Handle>,
         dispatch: Option<crate::process_dispatch::Seed>,
@@ -619,7 +647,7 @@ impl<'data> Session<'data> {
         saved_bytes: &[u8],
         catalog: Option<crate::level_catalog::Catalog>,
         profile_path: Option<std::path::PathBuf>,
-        presentation: Option<&mut Vec<crate::economy::AccountPosting>>,
+        presentation: Option<&mut Vec<Presentation>>,
         style: Option<&crate::board_style::Style>,
         process: Option<crate::process_runtime::Handle>,
         dispatch: Option<crate::process_dispatch::Seed>,
@@ -708,6 +736,11 @@ impl<'data> Session<'data> {
         Ok(session)
     }
 
+    /// Transfer calls retained by a headless load to an attached presentation owner.
+    pub fn take_restored_presentation(&mut self) -> Vec<Presentation> {
+        std::mem::take(&mut self.restored_presentation)
+    }
+
     /// Current-player transfers use the original self-notice filter. Priced
     /// transfers require the presentation companion to own their cash cues;
     /// appearance and AI callbacks remain outside this bounded path.
@@ -717,7 +750,7 @@ impl<'data> Session<'data> {
         owner: u8,
         amount: i32,
         assets: &CommandAssets<'_, '_>,
-        mut presentation: Option<&mut Vec<crate::economy::AccountPosting>>,
+        mut presentation: Option<&mut Vec<Presentation>>,
     ) -> Result<(), String> {
         use crate::live_commands::{self, Event};
         let word =
@@ -793,7 +826,7 @@ impl<'data> Session<'data> {
                         presentation
                             .as_mut()
                             .ok_or("saved immediate property cash cue lacks presentation owner")?
-                            .push(posting);
+                            .push(posting.into());
                     }
                     Ok(())
                 }
@@ -817,7 +850,7 @@ impl<'data> Session<'data> {
         &mut self,
         command: crate::business_sale::Command,
         assets: &CommandAssets<'_, '_>,
-        calls: &mut Vec<crate::economy::AccountPosting>,
+        calls: &mut Vec<Presentation>,
     ) -> Result<(), String> {
         use crate::business_sale::{self, Call};
         let business = self
@@ -893,7 +926,7 @@ impl<'data> Session<'data> {
             |call, world| match call {
                 Call::AccountPosted(posting) => {
                     if posting.amount != 0. && current_player == Some(posting.player) {
-                        calls.push(posting);
+                        calls.push(posting.into());
                     }
                     Ok(())
                 }
@@ -982,6 +1015,10 @@ impl<'data> Session<'data> {
                 })
             })
             .collect();
+        let procedural = std::cell::RefCell::new(crate::map_script::procedural::Context {
+            random: &mut self.procedural_random_state,
+            selected: &mut self.building_selection,
+        });
         let script_random = std::cell::RefCell::new(&mut self.script_random_state);
         let mut context = self.world.script_context(
             assets.image,
@@ -997,6 +1034,7 @@ impl<'data> Session<'data> {
             },
         )?;
         context.script_random = Some(&script_random);
+        context.procedural = Some(&procedural);
         let mut geometry =
             BuildingGeometry::new(assets.board, assets.file, std::mem::take(&mut self.models));
         let result = (|| {
@@ -1028,7 +1066,7 @@ impl<'data> Session<'data> {
         &mut self,
         save: &SaveFile<'_>,
         assets: &CommandAssets<'_, '_>,
-        presentation: Option<&mut Vec<crate::economy::AccountPosting>>,
+        presentation: Option<&mut Vec<Presentation>>,
     ) -> Result<(), String> {
         self.restore_original_state_with_port(save, assets, presentation, None)
     }
@@ -1037,7 +1075,7 @@ impl<'data> Session<'data> {
         &mut self,
         save: &SaveFile<'_>,
         assets: &CommandAssets<'_, '_>,
-        mut presentation: Option<&mut Vec<crate::economy::AccountPosting>>,
+        mut presentation: Option<&mut Vec<Presentation>>,
         port: Option<&presentation::Port>,
     ) -> Result<(), String> {
         if self.saved_logic_mode.is_some() {
@@ -1053,6 +1091,7 @@ impl<'data> Session<'data> {
         let saved_clock = save.clock()?;
         let scheduled = save.scheduled()?;
         let modern_presentation = crate::session_save::verified_modern_presentation_queue(save)?;
+        let retained_runtime = crate::save::extension::Extension::parse(save)?.is_some();
         let mut restored_commands = Vec::with_capacity(scheduled.len());
         let mut immediate_terms_topology = std::collections::VecDeque::new();
         let mut immediate_sale = None;
@@ -1386,6 +1425,7 @@ impl<'data> Session<'data> {
                     Ok(())
                 },
             };
+            let mut held_card = None;
             restore::player(
                 player,
                 &mut self.roster.manager,
@@ -1396,22 +1436,33 @@ impl<'data> Session<'data> {
                     current_player: &mut current,
                     initial_cash: self.world.player_money,
                 },
-                |reference, card, manager| {
-                    // 48c800 calls 41bc30 after copying the prefix. Its 32
-                    // broadcast marks the card used, then 33 delivers it to
-                    // this player's newly constructed event auxiliary.
-                    deck.draw_specific(card, |dealt, _| {
-                        let row = manager
-                            .players
-                            .iter_mut()
-                            .find(|row| row.reference == reference)
-                            .ok_or("held-card player disappeared")?;
-                        let auxiliary =
-                            u32::from_le_bytes(row.bytes[0x21c..0x220].try_into().unwrap());
-                        crate::event_cards::lifecycle::receive(row, auxiliary, dealt)
-                    })
+                |_, card, _| {
+                    held_card = Some(card);
+                    Ok(())
                 },
             )?;
+            // 48c800's request follows prefix copy. The deck rebuilds now,
+            // but its 33 reply waits for the normal player inbox pass.
+            if let Some(card) = held_card {
+                let mut messages = crate::player_messages::Context {
+                    arena: crate::player_messages::Arena {
+                        next: self.allocation_next,
+                    },
+                    current_player: current,
+                    network: [false; 2],
+                    prior: [0; 48],
+                };
+                held_cards::restore(
+                    card,
+                    &mut self.roster.manager,
+                    deck,
+                    &mut messages,
+                    assets.image,
+                    saved_clock.calendar[4],
+                    retained_runtime,
+                )?;
+                self.allocation_next = messages.arena.next;
+            }
         }
         self.roster.status.current_player = current;
         self.roster.status.ai_count = self
@@ -1561,6 +1612,14 @@ impl<'data> Session<'data> {
                         std::mem::replace(&mut self.world.catalog.info, pre_queue_catalog.clone());
                     let saved_commodities =
                         std::mem::replace(&mut self.world.commodities.rows, pre_queue_commodities);
+                    let mut messages = crate::player_messages::Context {
+                        arena: crate::player_messages::Arena {
+                            next: self.allocation_next,
+                        },
+                        current_player: self.roster.status.current_player,
+                        network: [false; 2],
+                        prior: [0; 48],
+                    };
                     let result = event_cards::apply(
                         command,
                         &mut self.event_cards,
@@ -1568,10 +1627,15 @@ impl<'data> Session<'data> {
                         &mut self.roster,
                         &mut self.population.business_counts,
                         &mut self.hooks.utilities,
+                        &mut messages,
                         &self.world.clock,
                         assets.image,
-                        presentation.as_deref_mut(),
+                        presentation
+                            .as_deref_mut()
+                            .or(Some(&mut self.restored_presentation)),
+                        |building, row| business_actions::appearance(&self.models, building, row),
                     );
+                    self.allocation_next = messages.arena.next;
                     self.world.catalog.info = saved_catalog;
                     self.world.commodities.rows = saved_commodities;
                     result?;
@@ -1903,6 +1967,30 @@ impl<'data> Session<'data> {
                 &self.world.buildings,
                 0x591318,
             )?;
+            let hour = self.world.clock.hour() as i32;
+            let city = &mut self.world.city;
+            let mut planner = crate::ai_script::planning::World {
+                image: assets.image,
+                parameters: city.building_parameters,
+                categories: &city.categories,
+                buildings: &city.buildings,
+                catalog: &city.catalog.info,
+                products: &city.catalog.products,
+                commodities: &city.commodities.rows,
+                residents: &city.ledgers.residents,
+                components: &mut city.construction_components,
+                hour,
+                mode: city.objective.kind as u32,
+                allowance: i32::from_le_bytes(
+                    assets
+                        .image
+                        .at(0x541c7c, 4)?
+                        .try_into()
+                        .map_err(|_| "AI allowance truncated")?,
+                ),
+                discount: assets.image.f32_at(0x53be78)?,
+                affordability_override: false,
+            };
             self.roster.scripts.initialize_loaded(
                 &mut crate::ai_script::Initialization {
                     precision: crate::x87::Precision::Pc64,
@@ -1910,10 +1998,14 @@ impl<'data> Session<'data> {
                     manager: &mut self.roster.manager,
                     category_counts: &mut self.roster.category_counts,
                     chains: &chains,
-                    buildings: &self.world.buildings,
-                    businesses: &self.world.ledgers.businesses,
+                    buildings: &city.buildings,
+                    businesses: &mut city.ledgers.businesses,
+                    catalog: &city.catalog.info,
+                    products: &city.catalog.products,
+                    ownership: &self.roster.ai_ownership,
+                    planner: Some(&mut planner),
                     difficulty: self.difficulty as i32,
-                    current_hour: self.world.clock.hour() as i32,
+                    current_hour: hour,
                     count_tick: None,
                 },
                 &default_ai,

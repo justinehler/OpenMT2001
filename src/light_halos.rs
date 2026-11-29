@@ -89,6 +89,21 @@ pub(crate) struct Layer {
     pub camera: crate::flyby::CameraSample,
     pub viewport: [f32; 2],
     signals: Option<SignalGlows>,
+    pub signal_meshes: Vec<SignalMesh>,
+    pub signal_era: u32,
+    pub signal_distance: u8,
+    pub draw_distance_scale: f32,
+}
+
+/// One material of one era's post. Retaining separate draws keeps per-post
+/// visibility independent of the original material and daylight inputs.
+#[cfg(feature = "graphics")]
+#[derive(Clone)]
+pub(crate) struct SignalMesh {
+    pub draw: usize,
+    pub post: usize,
+    pub late: bool,
+    pub bounds: crate::render_scene::InspectionObject,
 }
 
 /// 0x44dbe0's junction traffic-light glow points. Unlike the lamps they have
@@ -184,6 +199,10 @@ impl Layer {
             camera,
             viewport: viewport.map(|v| v as f32),
             signals,
+            signal_meshes: Vec::new(),
+            signal_era: 0,
+            signal_distance: 35,
+            draw_distance_scale: 1.,
         })
     }
 
@@ -244,6 +263,46 @@ impl Layer {
         };
         let scene_view =
             crate::camera::scene_view_with_up(self.camera.eye, self.camera.target, self.camera.up);
+        let signal_far =
+            crate::traffic_lights::far_distance(self.signal_distance, self.draw_distance_scale)?;
+        let visibility = (near < signal_far)
+            .then(|| {
+                crate::picking::QueryProjection::new(
+                    self.viewport[0],
+                    self.viewport[1],
+                    self.camera.vertical_fov,
+                    near,
+                    signal_far,
+                )
+            })
+            .transpose()?;
+        let mut visible_posts = vec![false; signals.posts.len()];
+        let mut changed = Vec::new();
+        for mesh in &self.signal_meshes {
+            let post = signals
+                .posts
+                .get(mesh.post)
+                .ok_or("signal mesh post missing")?;
+            let visible = mesh.late == ((self.signal_era as i32) >= 2)
+                && post.within_distance(&scene_view, signal_far)
+                && visibility.as_ref().is_some_and(|visibility| {
+                    visibility.visible(
+                        &mesh
+                            .bounds
+                            .bounds
+                            .map(|p| crate::camera::transform_scene_point(scene_view, p)),
+                        crate::camera::transform_scene_point(scene_view, mesh.bounds.center),
+                        mesh.bounds.radius,
+                    )
+                });
+            visible_posts[mesh.post] |= visible;
+            let draw = draws
+                .get_mut(mesh.draw)
+                .ok_or("signal mesh surface missing")?;
+            if draw.set_visible(visible) {
+                changed.push(mesh.draw);
+            }
+        }
         let draw = draws
             .get_mut(signals.draw)
             .ok_or("signal glow surface missing")?;
@@ -253,7 +312,11 @@ impl Layer {
             .as_mut()
             .ok_or("signal glow alpha missing")?
             .clear();
-        for post in &signals.posts {
+        for (post, visible) in signals.posts.iter().zip(visible_posts) {
+            // 0x44dbe0 tests the descriptor's visible bit before adding points.
+            if !visible {
+                continue;
+            }
             let Some(glow) = post.glow(&signals.lanes)? else {
                 continue;
             };
@@ -282,7 +345,8 @@ impl Layer {
             .as_mut()
             .ok_or("signal glow specular missing")?
             .resize(draw.vertices.len(), [0.; 3]);
-        Ok(vec![signals.draw])
+        changed.push(signals.draw);
+        Ok(changed)
     }
     pub fn fill(&self, draws: &mut [crate::render_scene::OwnedDraw]) -> Result<Vec<usize>, String> {
         let [near, far] = crate::camera::city_clip(self.camera.eye[1])?;
@@ -318,7 +382,7 @@ impl Layer {
 
 /// 004f4230 expands each point in eye space and adds depth before projection.
 #[cfg(feature = "graphics")]
-fn push_billboard(
+pub fn push_billboard(
     draw: &mut crate::render_scene::OwnedDraw,
     view: glam::Mat4,
     near: f32,
@@ -461,6 +525,10 @@ mod tests {
             road_draw: None,
             pools: None,
             signals: None,
+            signal_meshes: Vec::new(),
+            signal_era: 0,
+            signal_distance: 35,
+            draw_distance_scale: 1.,
             camera: crate::flyby::CameraSample {
                 eye: [0., 17., 0.],
                 target: [0., 17., -100.],
@@ -491,6 +559,173 @@ mod tests {
             layer.fill(&mut draws).unwrap();
             assert_eq!(draws[0].borrowed().vertices.len(), count);
         }
+    }
+
+    #[cfg(feature = "graphics")]
+    #[test]
+    fn synthetic_signal_meshes_and_glows_share_the_post_cutoff() {
+        use crate::{
+            render::SurfaceMode,
+            render_scene::{InspectionObject, OwnedDraw},
+        };
+        let camera = crate::flyby::CameraSample {
+            eye: [0., 10., 0.],
+            target: [0., 10., 1.],
+            up: [0., 1., 0.],
+            vertical_fov: 53.,
+        };
+        let mut draws = (0..3)
+            .map(|i| {
+                let mut draw = OwnedDraw::texture_page(
+                    if i == 2 {
+                        SurfaceMode::LightHalos
+                    } else {
+                        SurfaceMode::StaticOpaque
+                    },
+                    1,
+                    1,
+                    vec![255; 4].into(),
+                );
+                if i == 2 {
+                    draw.diffuse_alpha = Some(Vec::new());
+                } else {
+                    draw.vertices = vec![[0.; 8]; 3];
+                    draw.specular = Some(vec![[0.; 3]; 3]);
+                }
+                draw
+            })
+            .collect::<Vec<_>>();
+        let mut layer = Layer {
+            groups: Vec::new(),
+            threshold: 255,
+            enabled: false,
+            detail: 0,
+            road_draw: None,
+            pools: None,
+            camera,
+            viewport: [640., 480.],
+            signal_meshes: Vec::new(),
+            signal_era: 0,
+            signal_distance: 0,
+            draw_distance_scale: 1.,
+            signals: Some(SignalGlows {
+                draw: 2,
+                posts: vec![crate::traffic_lights::Post {
+                    position: [0.; 3],
+                    yaw: 0.,
+                    mask: 1,
+                    crossing: 0,
+                    lights: [[0.; 3]; 4],
+                }],
+                lanes: vec![[0; 32]],
+            }),
+        };
+        for detail in [0, 100] {
+            for scale in [1., 2.] {
+                layer.signal_distance = detail;
+                layer.draw_distance_scale = scale;
+                let far = crate::traffic_lights::far_distance(detail, scale).unwrap();
+                for era in [1, 2] {
+                    layer.signal_era = era;
+                    for (depth, expected) in [
+                        (far.next_down(), true),
+                        (far, false),
+                        (far.next_up(), false),
+                        (-1., false),
+                    ] {
+                        let post = &mut layer.signals.as_mut().unwrap().posts[0];
+                        post.position = [0., 0., depth];
+                        // Both points remain inside the city and signal far
+                        // planes, even when the post origin is just outside.
+                        post.lights = [[0., 10., far - 20.]; 4];
+                        let bounds = InspectionObject {
+                            kind: 0,
+                            center: [0., 10., depth],
+                            radius: 2.,
+                            bounds: std::array::from_fn(|i| {
+                                [
+                                    if i & 1 == 0 { -1. } else { 1. },
+                                    if i & 2 == 0 { 9. } else { 11. },
+                                    depth + if i & 4 == 0 { -1. } else { 1. },
+                                ]
+                            }),
+                        };
+                        layer.signal_meshes = [false, true]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(draw, late)| SignalMesh {
+                                draw,
+                                post: 0,
+                                late,
+                                bounds: bounds.clone(),
+                            })
+                            .collect();
+                        for green in [false, true] {
+                            layer.signals.as_mut().unwrap().lanes[0][0] = u8::from(green);
+                            layer.fill(&mut draws).unwrap();
+                            for (draw, late) in draws[..2].iter().zip([false, true]) {
+                                assert_eq!(
+                                    draw.borrowed().vertices.len(),
+                                    if expected && late == (era >= 2) { 3 } else { 0 },
+                                    "detail {detail}, scale {scale}, depth {depth}, era {era}"
+                                );
+                            }
+                            assert_eq!(draws[2].vertices.len(), if expected { 12 } else { 0 });
+                            if expected {
+                                assert_eq!(
+                                    &draws[2].vertices[0][3..6],
+                                    if green { &[0., 1., 0.] } else { &[1., 0., 0.] }
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // A post outside the model frustum cannot emit an otherwise visible
+        // glow, even with a passing origin depth.
+        layer.signals.as_mut().unwrap().posts[0].position = [0., 0., 100.];
+        for mesh in &mut layer.signal_meshes {
+            mesh.bounds.center = [10_000., 10., 100.];
+        }
+        layer.fill(&mut draws).unwrap();
+        assert!(draws[2].vertices.is_empty());
+        // Neighboring posts sharing a material are admitted independently.
+        layer.signal_distance = 0;
+        layer.draw_distance_scale = 1.;
+        layer.signals.as_mut().unwrap().posts[0].position[2] = 120.;
+        let mut neighbor = layer.signals.as_ref().unwrap().posts[0];
+        neighbor.position[2] = 119.;
+        neighbor.lights = [[0., 10., 100.]; 4];
+        layer.signals.as_mut().unwrap().posts.push(neighbor);
+        draws.push(draws[0].clone());
+        draws.push(draws[1].clone());
+        for (draw, late) in [(3, false), (4, true)] {
+            layer.signal_meshes.push(SignalMesh {
+                draw,
+                post: 1,
+                late,
+                bounds: InspectionObject {
+                    kind: 0,
+                    bounds: [[0., 10., 119.]; 8],
+                    center: [0., 10., 119.],
+                    radius: 1.,
+                },
+            });
+        }
+        layer.fill(&mut draws).unwrap();
+        assert!(draws[0].borrowed().vertices.is_empty());
+        assert!(draws[1].borrowed().vertices.is_empty());
+        assert!(draws[3].borrowed().vertices.is_empty());
+        assert_eq!(draws[4].borrowed().vertices.len(), 3);
+        assert_eq!(draws[2].vertices.len(), 12);
+        // Extreme diagnostic heights can put the near plane beyond the
+        // signal cutoff; that hides posts instead of rejecting the frame.
+        layer.camera.eye[1] = 2000.;
+        layer.camera.target[1] = 2000.;
+        layer.fill(&mut draws).unwrap();
+        assert!(draws[4].borrowed().vertices.is_empty());
+        assert!(draws[2].vertices.is_empty());
     }
 
     #[test]

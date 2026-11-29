@@ -281,6 +281,7 @@ pub struct Renderer {
     pipeline: wgpu::RenderPipeline,
     overlay_pipeline: wgpu::RenderPipeline,
     ui_depth_pipeline: wgpu::RenderPipeline,
+    single_sample_ui: Option<[wgpu::RenderPipeline; 2]>,
     static_pipeline: wgpu::RenderPipeline,
     sky_pipeline: wgpu::RenderPipeline,
     star_pipeline: wgpu::RenderPipeline,
@@ -392,7 +393,48 @@ impl Renderer {
             label: Some("diagnostic surfaces"),
             source: wgpu::ShaderSource::Wgsl(include_str!("surface.wgsl").into()),
         });
-        let make_pipeline = |mode: SurfaceMode| {
+        // Prepared UI bindings must work with both sample counts. Automatic
+        // layouts are pipeline-exclusive, so MSAA variants share an explicit
+        // layout. Original keeps its existing automatic pipeline descriptors.
+        let ui_layout = (sample_count > 1).then(|| {
+            let bindings = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("shared UI bindings"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: std::num::NonZeroU64::new(96),
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                ],
+            });
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("shared UI pipeline layout"),
+                bind_group_layouts: &[Some(&bindings)],
+                immediate_size: 0,
+            })
+        });
+        let make_pipeline = |mode: SurfaceMode, sample_count| {
             let scaled_stars = mode == SurfaceMode::Stars && logical_size.is_some();
             let water = matches!(
                 mode,
@@ -474,7 +516,11 @@ impl Renderer {
             };
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("scene surfaces"),
-                layout: None,
+                layout: if matches!(mode, SurfaceMode::Overlay | SurfaceMode::UiDepth) {
+                    ui_layout.as_ref()
+                } else {
+                    None
+                },
                 vertex: wgpu::VertexState {
                     module: &shader,
                     entry_point: Some(if scaled_stars {
@@ -483,7 +529,7 @@ impl Renderer {
                         "vertex_main"
                     }),
                     compilation_options: wgpu::PipelineCompilationOptions {
-                        // Only single-sample frames, as in the original: the
+                        // Only single-sample attachments, as in the original: the
                         // offset puts pixel-aligned edges on pixel centers, so
                         // multisampling would blend every UI and screen edge.
                         constants: if sample_count == 1
@@ -629,28 +675,35 @@ impl Renderer {
                 cache: None,
             })
         };
-        let overlay_pipeline = make_pipeline(SurfaceMode::Overlay);
-        let ui_depth_pipeline = make_pipeline(SurfaceMode::UiDepth);
-        let pipeline = make_pipeline(SurfaceMode::Diagnostic);
-        let water_pipeline = make_pipeline(SurfaceMode::WaterBase);
-        let water_fallback_pipeline = make_pipeline(SurfaceMode::WaterFallback);
-        let water_first_pipeline = make_pipeline(SurfaceMode::WaterFirst);
-        let water_quality_pipeline = make_pipeline(SurfaceMode::WaterQuality);
-        let static_pipeline = make_pipeline(SurfaceMode::StaticLit);
-        let sky_pipeline = make_pipeline(SurfaceMode::Sky);
-        let star_pipeline = make_pipeline(SurfaceMode::Stars);
-        let result_particle_pipeline = make_pipeline(SurfaceMode::ResultParticles);
-        let result_firework_pipeline = make_pipeline(SurfaceMode::ResultFireworks);
-        let halo_pipeline = make_pipeline(SurfaceMode::LightHalos);
-        let light_pool_volume_pipeline = make_pipeline(SurfaceMode::LightPoolVolume);
-        let light_pool_glow_pipeline = make_pipeline(SurfaceMode::LightPoolGlow);
-        let chimney_smoke_pipeline = make_pipeline(SurfaceMode::ChimneySmoke);
-        let tree_foliage_pipeline = make_pipeline(SurfaceMode::TreeFoliage);
-        let celestial_pipeline = make_pipeline(SurfaceMode::Celestial);
-        let cloud_pipeline = make_pipeline(SurfaceMode::Clouds);
-        let static_opaque_pipeline = make_pipeline(SurfaceMode::StaticOpaque);
-        let facade_pipeline = make_pipeline(SurfaceMode::FacadeBlend);
-        let landlord_medallion_pipeline = make_pipeline(SurfaceMode::LandlordMedallion);
+        let overlay_pipeline = make_pipeline(SurfaceMode::Overlay, sample_count);
+        let ui_depth_pipeline = make_pipeline(SurfaceMode::UiDepth, sample_count);
+        let single_sample_ui = (sample_count > 1).then(|| {
+            [
+                make_pipeline(SurfaceMode::Overlay, 1),
+                make_pipeline(SurfaceMode::UiDepth, 1),
+            ]
+        });
+        let pipeline = make_pipeline(SurfaceMode::Diagnostic, sample_count);
+        let water_pipeline = make_pipeline(SurfaceMode::WaterBase, sample_count);
+        let water_fallback_pipeline = make_pipeline(SurfaceMode::WaterFallback, sample_count);
+        let water_first_pipeline = make_pipeline(SurfaceMode::WaterFirst, sample_count);
+        let water_quality_pipeline = make_pipeline(SurfaceMode::WaterQuality, sample_count);
+        let static_pipeline = make_pipeline(SurfaceMode::StaticLit, sample_count);
+        let sky_pipeline = make_pipeline(SurfaceMode::Sky, sample_count);
+        let star_pipeline = make_pipeline(SurfaceMode::Stars, sample_count);
+        let result_particle_pipeline = make_pipeline(SurfaceMode::ResultParticles, sample_count);
+        let result_firework_pipeline = make_pipeline(SurfaceMode::ResultFireworks, sample_count);
+        let halo_pipeline = make_pipeline(SurfaceMode::LightHalos, sample_count);
+        let light_pool_volume_pipeline = make_pipeline(SurfaceMode::LightPoolVolume, sample_count);
+        let light_pool_glow_pipeline = make_pipeline(SurfaceMode::LightPoolGlow, sample_count);
+        let chimney_smoke_pipeline = make_pipeline(SurfaceMode::ChimneySmoke, sample_count);
+        let tree_foliage_pipeline = make_pipeline(SurfaceMode::TreeFoliage, sample_count);
+        let celestial_pipeline = make_pipeline(SurfaceMode::Celestial, sample_count);
+        let cloud_pipeline = make_pipeline(SurfaceMode::Clouds, sample_count);
+        let static_opaque_pipeline = make_pipeline(SurfaceMode::StaticOpaque, sample_count);
+        let facade_pipeline = make_pipeline(SurfaceMode::FacadeBlend, sample_count);
+        let landlord_medallion_pipeline =
+            make_pipeline(SurfaceMode::LandlordMedallion, sample_count);
         let surface_sampler = device.create_sampler(&surface_sampler_descriptor(1));
         Self {
             submission_profile: None,
@@ -665,6 +718,7 @@ impl Renderer {
             bypass_texture_cache: std::cell::Cell::new(false),
             overlay_pipeline,
             ui_depth_pipeline,
+            single_sample_ui,
             sky_pipeline,
             star_pipeline,
             star_size: logical_size.map(|size| {
@@ -1671,12 +1725,17 @@ impl Renderer {
         // viewport, whose pixel centers are integers. wgpu centers are at
         // n + 0.5, so translate UI by half a target pixel after projection.
         // Applying this in target pixels also covers resized/enhanced frames.
-        let pixel_center = [
-            1. / target.texture().width() as f32,
-            -1. / target.texture().height() as f32,
-        ];
+        // The opt-in aspect layout draws UI through a narrower viewport, and
+        // clip space spans that viewport, not the whole target.
+        let (ui_viewport, pixel_center) = ui_render_geometry(
+            self.aspect_ui,
+            overlay,
+            preserve_depth,
+            target.texture().width(),
+            target.texture().height(),
+        );
         for draw in draws.clone() {
-            if self.sample_count == 1
+            if target.texture().sample_count() == 1
                 && matches!(draw.mode, SurfaceMode::Overlay | SurfaceMode::UiDepth)
             {
                 self.queue.write_buffer(
@@ -1727,27 +1786,24 @@ impl Renderer {
                 }),
                 ..Default::default()
             });
-            if self.aspect_ui && overlay && !preserve_depth {
-                let width = target.texture().width() as f32;
-                let height = target.texture().height() as f32;
-                let scale = (width / 4.).min(height / 3.);
-                let w = scale * 4.;
-                let h = scale * 3.;
-                let x = (width - w) / 2.;
-                let y = (height - h) / 2.;
-                pass.set_viewport(x, y, w, h, 0., 1.);
-                pass.set_scissor_rect(
-                    x.floor() as u32,
-                    y.floor() as u32,
-                    ((x + w).ceil() - x.floor()) as u32,
-                    ((y + h).ceil() - y.floor()) as u32,
-                );
+            if let Some([x, y, w, h]) = ui_viewport {
+                pass.set_viewport(x as f32, y as f32, w as f32, h as f32, 0., 1.);
+                pass.set_scissor_rect(x, y, w, h);
             }
             for draw in draws {
                 if draw.count == 0 {
                     continue;
                 }
-                pass.set_pipeline(self.pipeline_for(draw.mode));
+                let pipeline = match (
+                    &self.single_sample_ui,
+                    target.texture().sample_count(),
+                    draw.mode,
+                ) {
+                    (Some([overlay, _]), 1, SurfaceMode::Overlay) => overlay,
+                    (Some([_, ui_depth]), 1, SurfaceMode::UiDepth) => ui_depth,
+                    _ => self.pipeline_for(draw.mode),
+                };
+                pass.set_pipeline(pipeline);
                 // Keep texture, view, and sampler owned until submission; the
                 // bind group references each resource for this pass.
                 let _keep_alive = (
@@ -1786,6 +1842,90 @@ mod pavement_tests;
 
 #[cfg(test)]
 mod anisotropy_tests;
+
+/// No viewport/scissor override outside the opt-in UI pass; its shift retains
+/// the original target-sized calculation exactly.
+fn ui_render_geometry(
+    aspect_ui: bool,
+    overlay: bool,
+    preserve_depth: bool,
+    width: u32,
+    height: u32,
+) -> (Option<[u32; 4]>, [f32; 2]) {
+    let viewport =
+        (aspect_ui && overlay && !preserve_depth).then(|| aspect_ui_viewport(width, height));
+    let [_, _, ui_width, ui_height] = viewport.unwrap_or([0, 0, width, height]);
+    (viewport, [1. / ui_width as f32, -1. / ui_height as f32])
+}
+
+/// Centred 4:3 UI viewport `[x, y, width, height]` in whole target pixels.
+/// A fractional origin or size would put every UI edge between pixels (a
+/// 1707x960 fixed-scale target at 16:9 has an odd margin), so the size is
+/// rounded and the origin floored; the canvas is then at most one pixel off
+/// centre.
+fn aspect_ui_viewport(width: u32, height: u32) -> [u32; 4] {
+    let scale = (width as f32 / 4.).min(height as f32 / 3.);
+    let w = ((scale * 4.).round() as u32).clamp(1, width.max(1));
+    let h = ((scale * 3.).round() as u32).clamp(1, height.max(1));
+    [
+        (width - w.min(width)) / 2,
+        (height - h.min(height)) / 2,
+        w,
+        h,
+    ]
+}
+
+#[cfg(test)]
+mod aspect_ui_viewport_tests {
+    use super::{aspect_ui_viewport, ui_render_geometry};
+
+    #[test]
+    fn legacy_ui_geometry_matches_main_exactly() {
+        // Main uses the full target's default viewport/scissor and these two
+        // reciprocals for every non-aspect layout. Original is fixed 1280x960;
+        // stretch/pillarbox also cover half scale and native 16:9 targets.
+        for (layout, sizes) in [
+            ("Original", &[[1280, 960]][..]),
+            ("stretch", &[[1280, 960], [640, 480], [1920, 1080]][..]),
+            ("pillarbox", &[[1280, 960], [640, 480], [1440, 1080]][..]),
+        ] {
+            for &[width, height] in sizes {
+                let full_target = [0, 0, width, height];
+                let main_shift = [1. / width as f32, -1. / height as f32];
+                for overlay in [false, true] {
+                    for preserve_depth in [false, true] {
+                        let (viewport, shift) =
+                            ui_render_geometry(false, overlay, preserve_depth, width, height);
+                        assert_eq!(viewport, None, "{layout}");
+                        assert_eq!(viewport.unwrap_or(full_target), full_target, "viewport");
+                        assert_eq!(viewport.unwrap_or(full_target), full_target, "scissor");
+                        assert_eq!(shift.map(f32::to_bits), main_shift.map(f32::to_bits));
+                    }
+                }
+            }
+        }
+        // Even aspect mode must leave world and depth-preserving passes alone.
+        for (overlay, preserve_depth) in [(false, false), (false, true), (true, true)] {
+            let (viewport, shift) = ui_render_geometry(true, overlay, preserve_depth, 1707, 960);
+            assert_eq!(viewport, None);
+            assert_eq!(
+                shift.map(f32::to_bits),
+                [1. / 1707., -1. / 960.].map(f32::to_bits)
+            );
+        }
+    }
+
+    #[test]
+    fn aspect_ui_viewport_is_centred_four_by_three_on_whole_pixels() {
+        assert_eq!(aspect_ui_viewport(1280, 960), [0, 0, 1280, 960]);
+        assert_eq!(aspect_ui_viewport(1920, 1080), [240, 0, 1440, 1080]);
+        // Fixed scale at 16:9: the 427-pixel margin splits 213/214.
+        assert_eq!(aspect_ui_viewport(1707, 960), [213, 0, 1280, 960]);
+        assert_eq!(aspect_ui_viewport(800, 800), [0, 100, 800, 600]);
+        assert_eq!(aspect_ui_viewport(1, 1), [0, 0, 1, 1]);
+    }
+}
+
 #[cfg(all(test, feature = "capture"))]
 mod ui_pixel_center_tests;
 

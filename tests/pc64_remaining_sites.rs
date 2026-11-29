@@ -130,6 +130,83 @@ fn word(bytes: &[u8], at: usize) -> u32 {
 }
 
 #[test]
+fn initial_margin_keeps_the_product_through_each_slot_store() {
+    let bytes = pricing_image();
+    let image = PeImage::parse(&bytes).unwrap();
+    // Markup zero makes both stored prices zero. The second margin product
+    // is -(4098 + 2^-12), exactly an f32 midpoint; the preceding -2^-42
+    // survives PC64 addition and selects 0xc5801001. PC53 loses that term.
+    // The three-slot case separately pins the f32 store after every slot.
+    for (values, stocks, pc64, pc53) in [
+        (
+            vec![2_f32.powi(-42), 1. + 2_f32.powi(-12)],
+            vec![1_u16, 4097],
+            0xc580_1001,
+            0xc580_1000,
+        ),
+        (
+            vec![2_f32.powi(24), 1., 1.],
+            vec![1, 1, 1],
+            (-16_777_216_f32).to_bits(),
+            (-16_777_216_f32).to_bits(),
+        ),
+    ] {
+        let mut info = [0; 0x74];
+        info[0x4c] = values.len() as u8;
+        let products: Vec<_> = values
+            .iter()
+            .map(|&value| business_initialize::Product {
+                value,
+                markup: 0.,
+                fraction: 1.,
+            })
+            .collect();
+        let binary64 = values
+            .iter()
+            .zip(&stocks)
+            .fold(0_f32, |previous, (&value, &stock)| {
+                (-f64::from(value) * f64::from(stock) + f64::from(previous)) as f32
+            });
+        assert_eq!(binary64.to_bits(), pc53);
+        for (precision, expected) in [(Precision::Pc64, pc64), (Precision::Pc53, pc53)] {
+            let mut business = [0; 0x220];
+            // initialize clears the economic value before the first slot.
+            business[0x20..0x24].copy_from_slice(&123_f32.to_le_bytes());
+            for (slot, stock) in stocks.iter().enumerate() {
+                let at = 0x80 + slot * 0x34;
+                business[at..at + 2].copy_from_slice(&stock.to_le_bytes());
+            }
+            let mut building = [0; building_pool::RECORD_SIZE];
+            building[8] = 1;
+            business_initialize::initialize(
+                &mut business,
+                &mut building,
+                &business_initialize::Inputs {
+                    precision,
+                    hour: 0,
+                    timestamp: 100,
+                    initializer: 1,
+                    info: &info,
+                    products: &products,
+                },
+                &image,
+                &mut |_, _| panic!("no stock charge before hour six"),
+            )
+            .unwrap();
+            assert_eq!(word(&business, 0x20), expected);
+            assert_eq!(
+                word(&business, 0x218),
+                stocks.iter().map(|&s| u32::from(s)).sum()
+            );
+            for slot in 0..values.len() {
+                assert_eq!(word(&business, 0x1c4 + slot * 4), 0);
+                assert_eq!(word(&business, 0x1ec + slot * 4), 0);
+            }
+        }
+    }
+}
+
+#[test]
 fn people_capacity_retains_density_plus_bias_through_ftol() {
     let mut building = [0; building_pool::RECORD_SIZE];
     building[8] = 1;

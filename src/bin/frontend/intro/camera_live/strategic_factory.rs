@@ -15,7 +15,17 @@ pub fn tree(c: &Cells) -> Result<Tree, String> {
                 return Err("actual C factory has cyclic/shared child".into());
             }
             let vtable = c.word(p)?;
-            let call = c.word(vtable + 0x14)?;
+            // Dispatcher 0x43e870 (slot +0x14) calls specialized slot +0x18.
+            // Tables: button 0x525220, slider 0x525290, image 0x5252b8,
+            // report 0x5252e0, selector 0x525308, base 0x52597c/0x525abc,
+            // action 0x5259a4.
+            let dispatch = c.word(vtable + 0x14)?;
+            if dispatch != 0x43e870 {
+                return Err(format!(
+                    "C child {p:08x} vtable {vtable:08x} has unsupported dispatcher {dispatch:08x} at +14"
+                ));
+            }
+            let call = c.word(vtable + 0x18)?;
             let handler = match call {
                 0x43fb70 => Handler::Ret43fb70,
                 0x430690 => Handler::Report430690,
@@ -61,6 +71,11 @@ pub fn tree(c: &Cells) -> Result<Tree, String> {
     visit(c, first, &mut nodes, &mut BTreeSet::new())?;
     Tree::installed(Some(first), nodes)
 }
+
+#[cfg(test)]
+#[path = "strategic_factory_tests.rs"]
+mod tests;
+
 ///40f53a ->430a70 actual list+65c enabled[-1], before any bounds guard.
 ///This is intentionally fallible. PE static zero-fill proves no heap byte.
 ///Only a real owned allocator/header producer may make this read available.

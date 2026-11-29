@@ -278,27 +278,7 @@ impl Assets {
                 true,
                 10.,
             )?;
-            let end = notice
-                .actor
-                .iter()
-                .position(|b| *b == 0)
-                .ok_or("Unterminated auction bidder")?;
-            let actor =
-                ascii(std::str::from_utf8(&notice.actor[..end]).map_err(|e| e.to_string())?)?;
-            let value = notice.amount as i32;
-            let amount = ui::integer_money(
-                value,
-                self.language(2243)?,
-                self.language(2244)?.first() != Some(&0x4c),
-            );
-            let mut text = self.language(1567)?.to_vec();
-            for value in [&actor, &amount] {
-                let at = text
-                    .windows(2)
-                    .position(|p| p == [b'%' - 32, b's' - 32])
-                    .ok_or("Auction bid substitution missing")?;
-                text.splice(at..at + 2, value.iter().copied());
-            }
+            let text = self.bid_text(notice)?;
             self.text(&mut surfaces, 0, &text, layout.bid, false, 8.)?;
         }
         let draws = surfaces.iter().map(Surface::draw).collect::<Vec<_>>();
@@ -324,6 +304,31 @@ impl Assets {
             ],
             None,
         )
+    }
+    fn bid_text(&self, notice: &Notice) -> Result<Vec<u8>, String> {
+        let end = notice
+            .actor
+            .iter()
+            .position(|b| *b == 0)
+            .ok_or("Unterminated auction bidder")?;
+        // 41d700 substitutes the stored bytes through 4e7fe0 -> 4e7690.
+        let actor = openmt2001::prompt_format::map_text(&notice.actor[..end], self.language(0)?)
+            .ok_or("Auction language map truncated")?;
+        let value = notice.amount as i32;
+        let amount = ui::integer_money(
+            value,
+            self.language(2243)?,
+            self.language(2244)?.first() != Some(&0x4c),
+        );
+        let mut text = self.language(1567)?.to_vec();
+        for value in [&actor, &amount] {
+            let at = text
+                .windows(2)
+                .position(|p| p == [b'%' - 32, b's' - 32])
+                .ok_or("Auction bid substitution missing")?;
+            text.splice(at..at + 2, value.iter().copied());
+        }
+        Ok(text)
     }
     fn language(&self, id: u32) -> Result<&[u8], String> {
         self.strings
@@ -441,4 +446,60 @@ pub fn verify_panel(scene: &openmt2001::render_scene::Scene, player: &[u8; 440])
         }
     }
     let _ = (scene, notice);
+}
+
+#[test]
+fn announcement_names_follow_selected_language() {
+    let mut strings = vec![vec![]; 2245];
+    strings[0] = (0..224).map(|n| n as u8).collect();
+    strings[0][0xe9 - 32] = 137;
+    strings[1567] = ascii("%s bid %s.").unwrap();
+    strings[2243] = ascii("$").unwrap();
+    strings[2244] = vec![b'L'];
+    let mut assets = Assets {
+        layouts: vec![],
+        portraits: vec![],
+        buttons: [Surface::solid(), Surface::solid()],
+        fonts: [vec![], vec![]],
+        tabs: [vec![], vec![]],
+        strings,
+        category_titles: [0; 52],
+    };
+    for (name, glyphs) in [
+        (
+            b"Andr\xe9".as_slice(),
+            [ascii("Andr").unwrap(), vec![137]].concat(),
+        ),
+        (b"Dog".as_slice(), ascii("Dog").unwrap()),
+    ] {
+        let mut actor = [0; 96];
+        actor[..name.len()].copy_from_slice(name);
+        actor[name.len() + 1] = b'X';
+        let notice = Notice {
+            category: 0,
+            character: 0,
+            actor,
+            amount: 12500,
+            seconds: Some(120),
+        };
+        for (placement, suffix) in [(b'L', " bid $12500."), (b'R', " bid 12500$.")] {
+            assets.strings[2244] = vec![placement];
+            assert_eq!(
+                assets.bid_text(&notice).unwrap(),
+                [glyphs.clone(), ascii(suffix).unwrap()].concat()
+            );
+            assert_eq!(notice.actor, actor);
+        }
+    }
+    assets.strings[0][0xe9 - 32] = 149;
+    let mut actor = [0; 96];
+    actor[..5].copy_from_slice(b"Andr\xe9");
+    let notice = Notice {
+        category: 0,
+        character: 0,
+        actor,
+        amount: 0,
+        seconds: None,
+    };
+    assert_eq!(assets.bid_text(&notice).unwrap()[4], 149);
 }
