@@ -1,5 +1,6 @@
 //! `Intro::draw_inspection`, a phase of `Intro::draw` (#99).
 use super::*;
+use openmt2001::stall::SenderExt;
 
 impl Intro {
     pub(super) fn draw_inspection(&mut self, presenter: &Presenter) -> Result<bool, String> {
@@ -275,7 +276,10 @@ impl Intro {
                     if let Some(sender) = &view._fresh_session {
                         let (reply, response) = mpsc::channel();
                         if sender
-                            .send(FreshRequest::PropertyOffer { request, reply })
+                            .stall_send(
+                                FreshRequest::PropertyOffer { request, reply },
+                                openmt2001::stall_site!("channel send"),
+                            )
                             .is_ok()
                         {
                             view.property_pending = Some(PendingPropertyInspection {
@@ -316,12 +320,15 @@ impl Intro {
                     if let Some(sender) = &view._fresh_session {
                         let (reply, response) = mpsc::channel();
                         if sender
-                            .send(FreshRequest::PropertyRights {
-                                category,
-                                panel_mode: request.panel_mode,
-                                activate: request.activate,
-                                reply,
-                            })
+                            .stall_send(
+                                FreshRequest::PropertyRights {
+                                    category,
+                                    panel_mode: request.panel_mode,
+                                    activate: request.activate,
+                                    reply,
+                                },
+                                openmt2001::stall_site!("channel send"),
+                            )
                             .is_ok()
                         {
                             view.rights_pending = Some(PendingRightsInspection {
@@ -348,7 +355,10 @@ impl Intro {
                 {
                     let (reply, response) = mpsc::channel();
                     if sender
-                        .send(FreshRequest::Planning { category, reply })
+                        .stall_send(
+                            FreshRequest::Planning { category, reply },
+                            openmt2001::stall_site!("channel send"),
+                        )
                         .is_ok()
                     {
                         view.planning_pending = Some(response);
@@ -359,11 +369,15 @@ impl Intro {
                     view.utility_report.dirty = false;
                 }
             }
-            let hovered = view.scene_pointer().and_then(|point| {
-                self.assets
-                    .selection
-                    .pick(view.camera, &view.scene, point, view.selected)
-            });
+            let person_pool = self.camera_physical.left_shift() && !view.strategic;
+            let hovered = view
+                .scene_pointer()
+                .filter(|_| !person_pool)
+                .and_then(|point| {
+                    self.assets
+                        .selection
+                        .pick(view.camera, &view.scene, point, view.selected)
+                });
             // Strategic mode retains 4c2ba0's immediate business-only path.
             // Normal mode also walks visible vehicle and entrance descriptors.
             let caption_hit = if let Some(point) =
@@ -371,6 +385,15 @@ impl Intro {
             {
                 if view.strategic {
                     hovered.filter(|hit| hit.building.is_some()).map(Into::into)
+                } else if person_pool {
+                    crate::selection::person_pick(
+                        view.people.as_ref(),
+                        view.camera,
+                        &view.scene,
+                        u32::from(view.settings_menu.graphics.distance),
+                        point,
+                        self.camera_physical.left_shift(),
+                    )?
                 } else {
                     self.assets.selection.caption_pick(
                         view.camera,
@@ -385,16 +408,25 @@ impl Intro {
                 None
             };
             if caption_hit != view.camera_focus.world_target() {
-                let text = crate::tooltip::world::caption(
-                    caption_hit,
-                    &self.assets.selection.blocks,
-                    &view.scene.inspection_buildings,
-                    view.locator
-                        .as_ref()
-                        .map(|l| l.financial_records())
-                        .unwrap_or(&view.scene.saved_players),
-                    &self.assets.ui_text.fonts().language,
-                )?;
+                let text =
+                    if let Some(crate::tooltip::world::Target::Descriptor { kind: 1 | 2, id }) =
+                        caption_hit
+                    {
+                        view.people.as_ref().map_or(Ok(None), |people| {
+                            people.caption(id, &self.assets.ui_text.fonts().language)
+                        })?
+                    } else {
+                        crate::tooltip::world::caption(
+                            caption_hit,
+                            &self.assets.selection.blocks,
+                            &view.scene.inspection_buildings,
+                            view.locator
+                                .as_ref()
+                                .map(|l| l.financial_records())
+                                .unwrap_or(&view.scene.saved_players),
+                            &self.assets.ui_text.fonts().language,
+                        )?
+                    };
                 view.camera_focus
                     .show_world(caption_hit.zip(text), view.strategic);
             }
@@ -585,10 +617,19 @@ impl Intro {
                     &mut view.scene,
                     &mut view.prepared,
                 )?;
-                self.renderer.draw_prepared(
+                self.assets.sidewalk_labels.update(
+                    &self.renderer,
+                    &mut self.sidewalk_labels,
+                    &mut self.sidewalk_shading,
+                    &view.scene,
+                    view.camera,
+                    view.settings_menu.graphics.distance,
+                )?;
+                self.renderer.draw_prepared_with_pavement_labels(
                     &self.frame_target.color_view,
                     &self.frame_target.depth_view,
                     &view.prepared,
+                    &self.sidewalk_labels,
                 );
                 if view.dust.active && view.dust.prepared.is_some() {
                     // Recompute the billboard basis after camera movement, even
@@ -611,19 +652,6 @@ impl Intro {
                             .ok_or("dust draw lost prepared resources")?,
                     );
                 }
-                self.assets.sidewalk_labels.update(
-                    &self.renderer,
-                    &mut self.sidewalk_labels,
-                    &mut self.sidewalk_shading,
-                    &view.scene,
-                    view.camera,
-                    view.settings_menu.graphics.distance,
-                )?;
-                self.renderer.draw_world_overlay(
-                    &self.frame_target.color_view,
-                    &self.frame_target.depth_view,
-                    &self.sidewalk_labels,
-                );
                 for index in 0..self.mr_monopoly_draws {
                     self.renderer.update_camera(
                         &self.mr_monopoly,

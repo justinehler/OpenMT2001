@@ -1189,6 +1189,19 @@ fn slider_contains([l, t, r, b]: [f32; 4], [x, y]: [f32; 2]) -> bool {
     x >= l && x <= r && y >= t && y <= b
 }
 
+/// 0x4326d0: max(primary rows, secondary rows) - visible rows + 1,
+/// clamped to zero at 0x4327fe. Callers supply the actual row count; empty
+/// viewport slots are not list entries. The scroll offset has its own clamp.
+pub fn list_slider_extent(rows: usize, visible: usize) -> i32 {
+    if rows < visible {
+        0
+    } else {
+        rows.saturating_sub(visible)
+            .saturating_add(1)
+            .min(i32::MAX as usize) as i32
+    }
+}
+
 pub struct Slider {
     pub bounds: [f32; 4],
     pub vertical: bool,
@@ -1281,6 +1294,18 @@ impl Slider {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn list_slider_extent_uses_actual_entries_including_the_native_boundary() {
+        for rows in [0, 1, 2, 6, 20] {
+            assert_eq!(super::list_slider_extent(rows, 21), 0);
+        }
+        // 4326d0 adds one after subtracting capacity. Exactly full and
+        // overflowing lists retain that native boundary and handle sizing.
+        assert_eq!(super::list_slider_extent(21, 21), 1);
+        assert_eq!(super::list_slider_extent(22, 21), 2);
+        assert_eq!(super::list_slider_extent(40, 21), 20);
+    }
+
     #[test]
     fn city_header_uses_the_active_tab_bank_without_moving_tab_tops() {
         let window = [30., 29.6, 190., 300.];

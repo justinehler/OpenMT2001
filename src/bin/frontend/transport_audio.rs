@@ -95,7 +95,8 @@ fn checked_name(
 
 fn pcm16(path: &Path) -> Result<Vec<f32>, String> {
     let path = original_case_path(path)?;
-    let bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let bytes = openmt2001::stall::read(&path, openmt2001::stall_site!("scenario/audio file read"))
+        .map_err(|error| format!("{}: {error}", path.display()))?;
     if bytes.len() < 44
         || &bytes[..4] != b"RIFF"
         || &bytes[8..12] != b"WAVE"
@@ -130,6 +131,7 @@ fn pcm16(path: &Path) -> Result<Vec<f32>, String> {
 /// actual directory entry so the same private assets load on case-sensitive
 /// Linux/macOS filesystems as well as Windows.
 pub(crate) fn original_case_path(path: &Path) -> Result<PathBuf, String> {
+    let _stage = openmt2001::stall_stage!("audio file path lookup");
     if path.is_file() {
         return Ok(path.to_path_buf());
     }

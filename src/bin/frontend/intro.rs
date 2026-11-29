@@ -1,3 +1,4 @@
+use openmt2001::stall::SenderExt;
 #[path = "intro/connected_start.rs"]
 pub(crate) mod connected_start;
 use crate::{frame_target::FrameTarget, present::Presenter};
@@ -197,7 +198,10 @@ impl Assets {
         Ok(&self.primary_products)
     }
     fn load_primary_path(paths: Paths, source_options: &str) -> Result<Self, String> {
-        let read = |path: PathBuf| fs::read(&path).map_err(|e| format!("{}: {e}", path.display()));
+        let read = |path: PathBuf| {
+            openmt2001::stall::read(&path, openmt2001::stall_site!("frontend asset file read"))
+                .map_err(|e| format!("{}: {e}", path.display()))
+        };
         let build_file = read(paths.scene.join("BuildEditorModels/BuildFile.dat"))?;
         let executable = read(paths.executable)?;
         let (process_runtime, activity) =
@@ -967,7 +971,6 @@ struct LoadedInspection {
 }
 #[derive(Default)]
 struct SnapshotCache {
-    converted_textures: openmt2001::texture::LoaderCache,
     /// Converted era road textures for the retained city's road pages.
     road_textures: openmt2001::road_textures::Loader,
     /// Exact renderer inputs, compared directly; simulation remains authoritative.
@@ -1818,6 +1821,7 @@ impl Intro {
     }
 
     fn retire_inspection(&mut self) {
+        openmt2001::stall::end_session();
         self.focus.detach();
         if let Some(process) = &self.process_frontend {
             process.borrow_mut().draining();
@@ -2213,10 +2217,26 @@ impl Intro {
             }
             // Otherwise the pass shows what the cached world pick holds; a
             // pointer over a panel leaves that pick empty.
-            let pick = view
-                .scene_pointer()
-                .and(view.hovered)
-                .map(camera_live::WorldPick::from_hit);
+            let pick = if self.camera_physical.left_shift() && !view.strategic {
+                view.world_caption_pointer(&self.assets.time_panel, self.menu.as_ref())
+                    .and_then(|point| {
+                        crate::selection::person_pick(
+                            view.people.as_ref(),
+                            view.camera,
+                            &view.scene,
+                            u32::from(view.settings_menu.graphics.distance),
+                            point,
+                            self.camera_physical.left_shift(),
+                        )
+                        .ok()
+                        .flatten()
+                    })
+                    .map(camera_live::WorldPick::from_target)
+            } else {
+                view.scene_pointer()
+                    .and(view.hovered)
+                    .map(camera_live::WorldPick::from_hit)
+            };
             let choosing_footprint = view.planning.as_ref().is_some_and(|form| form.step == 2);
             let paused = view
                 .live_status
@@ -2239,11 +2259,14 @@ impl Intro {
             .ok_or("construction requires a retained fresh city")?;
         let (reply, result) = mpsc::channel();
         sender
-            .send(FreshRequest::Build {
-                form,
-                submit,
-                reply,
-            })
+            .stall_send(
+                FreshRequest::Build {
+                    form,
+                    submit,
+                    reply,
+                },
+                openmt2001::stall_site!("channel send"),
+            )
             .map_err(|e| e.to_string())?;
         Ok(result)
     }
@@ -2693,14 +2716,10 @@ impl Intro {
         for layer in frontend_draw::layers(review) {
             match layer {
                 frontend_draw::Layer::Background => {
-                    self.renderer.draw_prepared(
+                    self.renderer.draw_prepared_with_pavement_labels(
                         &self.frame_target.color_view,
                         &self.frame_target.depth_view,
                         &self.prepared,
-                    );
-                    self.renderer.draw_world_overlay(
-                        &self.frame_target.color_view,
-                        &self.frame_target.depth_view,
                         &self.sidewalk_labels,
                     );
                     self.renderer.draw_world_overlay(

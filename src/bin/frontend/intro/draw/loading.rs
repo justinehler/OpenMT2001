@@ -1,5 +1,6 @@
 //! `Intro::receive_loading`, a phase of `Intro::draw` (#99).
 use super::*;
+use openmt2001::stall::SenderExt;
 
 impl Intro {
     pub(super) fn receive_loading(
@@ -647,9 +648,10 @@ impl Intro {
                             if !refreshing && view.camera_producer.is_some() {
                                 if let Some(sender) = &view._fresh_session {
                                     let (reply, result) = mpsc::channel();
-                                    if let Err(error) =
-                                        sender.send(FreshRequest::UiCameraReady { reply })
-                                    {
+                                    if let Err(error) = sender.stall_send(
+                                        FreshRequest::UiCameraReady { reply },
+                                        openmt2001::stall_site!("channel send"),
+                                    ) {
                                         view.camera_producer
                                             .as_mut()
                                             .expect("attached producer")

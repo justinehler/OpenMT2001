@@ -135,6 +135,25 @@ pub enum SurfaceMode {
     WaterQuality,
 }
 
+// 004b3928 submits pavement names before 004b3c37's lamp pools. Their
+// DESTCOLOR/SRCALPHA pass must see the already painted letters in the target.
+fn pavement_draw_order<'a, T>(
+    city: &'a [T],
+    lettering: &'a [T],
+    mode: impl Fn(&T) -> SurfaceMode,
+) -> impl Iterator<Item = &'a T> + Clone {
+    let at = city
+        .iter()
+        .position(|draw| {
+            matches!(
+                mode(draw),
+                SurfaceMode::LightPoolVolume | SurfaceMode::LightPoolGlow
+            )
+        })
+        .unwrap_or(city.len());
+    city[..at].iter().chain(lettering).chain(&city[at..])
+}
+
 fn diffuse_fragment_constants(mode: SurfaceMode) -> &'static [(&'static str, f64)] {
     // State1 UI and state4 halos use -0.5, while state12 fireworks use zero
     // (00458fb0). These draws share their color/alpha shader, not their mip bias.
@@ -831,6 +850,25 @@ impl Renderer {
         self.submit(target, depth, &scene.draws, false, false);
     }
 
+    /// Paint depth-tested pavement names before the city's lamp pools so
+    /// their destination-color blending brightens the names with the pavement.
+    /// Other world overlays retain their separate submission order.
+    pub fn draw_prepared_with_pavement_labels(
+        &self,
+        target: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+        city: &PreparedScene,
+        lettering: &PreparedScene,
+    ) {
+        self.submit(
+            target,
+            depth,
+            pavement_draw_order(&city.draws, &lettering.draws, |draw| draw.mode),
+            false,
+            false,
+        );
+    }
+
     /// Refresh a GUI scene, retaining camera/vertex buffers and bindings for
     /// unchanged materials. Different textures or modes replace only that draw;
     /// a different draw count prepares the complete new layout.
@@ -882,8 +920,8 @@ impl Renderer {
     }
 
     /// Draw world geometry after the base scene using its retained depth.
-    /// Pavement lettering uses this so buildings and other nearer surfaces
-    /// occlude it exactly as they do other ground geometry.
+    /// Pavement lettering uses `draw_prepared_with_pavement_labels` instead
+    /// so the lamp pools can modify its already painted destination color.
     pub fn draw_world_overlay(
         &self,
         target: &wgpu::TextureView,
@@ -1101,7 +1139,10 @@ impl Renderer {
                 );
             }
         }
-        self.queue.submit(Some(encoder.finish()));
+        {
+            let _stage = crate::stall_stage!("queue submit");
+            self.queue.submit(Some(encoder.finish()))
+        };
         Ok(())
     }
 
@@ -1613,11 +1654,11 @@ impl Renderer {
         }
     }
 
-    fn submit(
+    fn submit<'a>(
         &self,
         target: &wgpu::TextureView,
         depth: &wgpu::TextureView,
-        draws: &[GpuDraw],
+        draws: impl IntoIterator<Item = &'a GpuDraw> + Clone,
         overlay: bool,
         preserve_depth: bool,
     ) {
@@ -1634,7 +1675,7 @@ impl Renderer {
             1. / target.texture().width() as f32,
             -1. / target.texture().height() as f32,
         ];
-        for draw in draws {
+        for draw in draws.clone() {
             if self.sample_count == 1
                 && matches!(draw.mode, SurfaceMode::Overlay | SurfaceMode::UiDepth)
             {
@@ -1726,7 +1767,10 @@ impl Renderer {
         }
         let commands = encoder.finish();
         let submit_started = encode_started.map(|_| std::time::Instant::now());
-        self.queue.submit([commands]);
+        {
+            let _stage = crate::stall_stage!("queue submit");
+            self.queue.submit([commands])
+        };
         if let (Some(profile), Some(encode), Some(submit)) =
             (&self.submission_profile, encode_started, submit_started)
         {
@@ -1735,6 +1779,10 @@ impl Renderer {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "render/pavement_tests.rs"]
+mod pavement_tests;
 
 #[cfg(test)]
 mod anisotropy_tests;
@@ -2480,7 +2528,7 @@ mod depth_tests {
         let build = read("OPENMT2001_BUILD_FILE");
         let suncols = read("OPENMT2001_SUNCOLS");
         let save = read("OPENMT2001_SAVE_ONE");
-        let assemble = |phase, cache: Option<&mut crate::texture::LoaderCache>| {
+        let assemble = |phase, cached_entry| {
             let request = crate::render_scene::Request {
                 build_file: &build,
                 source: crate::render_scene::Source::Save(&save),
@@ -2496,20 +2544,19 @@ mod depth_tests {
                 height: 960,
                 animated: true,
             };
-            if let Some(cache) = cache {
-                crate::render_scene::assemble_with_style_cached(request, None, cache).unwrap()
+            if cached_entry {
+                crate::render_scene::assemble_with_style_cached(request, None).unwrap()
             } else {
                 crate::render_scene::assemble(request).unwrap()
             }
         };
-        let mut converted = crate::texture::LoaderCache::default();
-        let scene = assemble(9, Some(&mut converted));
+        let scene = assemble(9, true);
         for phase in [10, 21] {
             let started = std::time::Instant::now();
-            let plain = assemble(phase, None);
+            let plain = assemble(phase, false);
             let uncached = started.elapsed();
             let started = std::time::Instant::now();
-            let cached = assemble(phase, Some(&mut converted));
+            let cached = assemble(phase, true);
             let elapsed = started.elapsed();
             assert_eq!(plain.draws.len(), cached.draws.len());
             for (a, b) in plain.draws.iter().zip(&cached.draws) {
@@ -2530,7 +2577,7 @@ mod depth_tests {
                 }
             }
             eprintln!(
-                "Original city hour {phase} assembly: uncached {uncached:?}, cached original conversions {elapsed:?}; all draw vertices/colors/specular/textures equal"
+                "Original city hour {phase} assembly: uncached {uncached:?}, cached entry {elapsed:?}; all draw vertices/colors/specular/textures equal"
             );
         }
         let started = std::time::Instant::now();
