@@ -139,9 +139,11 @@ fn business_heading_band(row: BusinessRow, visible: usize) -> Option<([f32; 4], 
     }
     // 430e60..430f59 fills the preceding style1 heading when style2 begins.
     // It uses palette 5362cc, the same solid green as the step headings.
-    let top = BUSINESS_LIST[1] + 2. + visible as f32 * BUSINESS_ROW_HEIGHT;
+    // 430ef2/430f22 anchors its ten-pixel band to the following row's
+    // three-pixel inset, so the live gap moves even the first band's top.
+    let bottom = BUSINESS_LIST[1] + 3. + (visible + 1) as f32 * BUSINESS_ROW_HEIGHT;
     Some((
-        [BUSINESS_LIST[0], top, BUSINESS_LIST[2], top + 10.],
+        [BUSINESS_LIST[0], bottom - 10., BUSINESS_LIST[2], bottom],
         0xff01762f,
     ))
 }
@@ -2012,7 +2014,7 @@ fn verify_native_retail_rows(state: &State, data: &[u8]) {
             // planner's 42311b/423124 gap2 to the captured heading position.
             let mut expected = f32::from_bits(fixture_word(at + 8 + axis * 4));
             if axis == 1 || axis == 3 {
-                expected += visible as f32 * 2.;
+                expected += (visible + 1) as f32 * 2.;
             }
             assert_eq!(
                 value.to_bits(),
@@ -3963,7 +3965,7 @@ mod type_list_tests {
                     business_heading_band(BusinessRow::Heading(id), visible).unwrap();
                 assert_eq!(bounds[0], BUSINESS_LIST[0]);
                 assert_eq!(bounds[2], BUSINESS_LIST[2]);
-                assert_eq!(bounds[1], 73.6 + visible as f32 * 11.);
+                assert_eq!(bounds[1], 75.6 + visible as f32 * 11.);
                 assert_eq!(bounds[3] - bounds[1], 10.);
                 assert!(bounds[3] <= BUSINESS_LIST[3]);
                 assert_eq!(color, 0xff01762f);
