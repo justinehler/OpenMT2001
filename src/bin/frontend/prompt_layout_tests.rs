@@ -225,6 +225,7 @@ fn synthetic_assets() -> Assets {
         fonts: vec![vec![Surface::solid()], vec![Surface::solid()]],
         tabs: vec![tab.clone(), tab],
         strings,
+        warning_strings: Default::default(),
         title: layout.title,
         body: layout.body,
         button: layout.button,
