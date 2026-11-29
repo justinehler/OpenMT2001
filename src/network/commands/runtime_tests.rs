@@ -1186,7 +1186,6 @@ fn event_cards_loopback_apply_once_at_125_with_identical_ledgers_targets_and_rng
     let owners = vec![Some(0), Some(peer), None];
     let mut authority = Adapter::new(hb, true, 0, owners.clone()).unwrap();
     let mut replica = Adapter::new(cb, false, peer, owners).unwrap();
-    // These sessions start at Total100, within an existing window ending125.
     // The authority sits at its ceiling (tick 100) and hasn't granted yet, so
     // commits minted now are due at 125, beyond the granted window.
     authority.admit_deadline(0, 100).unwrap();
