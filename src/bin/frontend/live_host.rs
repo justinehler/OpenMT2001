@@ -2001,7 +2001,7 @@ impl Host {
                     match request {
                         Ok(request) => {
                             self.tutorial_arrows.clear();
-                            self.pending_prompts.push(request);
+                            self.admit_script_prompt(request);
                         }
                         Err(error) => self.fail(error),
                     }
@@ -3166,6 +3166,20 @@ impl Host {
         self.stats = Some(stats);
         Ok(sequence)
     }
+    fn admit_script_prompt(&mut self, request: prompt_queue::Request) {
+        self.policy.scheduler.modal_activated();
+        self.pending_prompts.push(request);
+    }
+    fn advance_prompt_updates(&mut self, pause: &openmt2001::pause::State) {
+        if !self.policy.calendar.suppress_rollover_query && pause.bytes[3] as i8 <= 0 {
+            self.prompt_updates = self.prompt_updates.wrapping_add(u64::from(
+                openmt2001::time_panel::instance_passes(
+                    self.interface_mode(),
+                    self.policy.scheduler.iterations,
+                )[0],
+            ));
+        }
+    }
     /// The UI mode 0x4b5370 leaves the interface groups in. Statistics
     /// (0x49dcb0) and Options (0x49e860) both switch to mode 4, whose
     /// passes are zero: a prompt under either keeps its timeout and arming
@@ -3224,19 +3238,18 @@ impl Host {
                 }
             },
         )?;
+        self.advance_prompt_updates(&session.world.city.pause);
         if self.policy.calendar.suppress_rollover_query
             || session.world.city.pause.bytes[3] as i8 > 0
         {
             return Ok(());
         }
         let mode = self.interface_mode();
-        self.prompt_updates = self.prompt_updates.wrapping_add(u64::from(
-            openmt2001::time_panel::instance_passes(mode, self.policy.scheduler.iterations)[0],
-        ));
         //465490 switches GUI8b1050 to1 before any auction widget is shown.
         //Normal GUI0/2/3 share the other manager. Hidden Time widgets do not
         //receive428dc0, and their Chance caches survive subsequent city loads.
         for _ in 0..self.policy.scheduler.iterations {
+            // 0x4207d0 ages the rival activity list, not modal "Card Used" notices.
             self.notices.tick();
             self.market_share.interface_tick();
         }
