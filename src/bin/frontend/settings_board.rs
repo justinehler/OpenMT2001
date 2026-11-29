@@ -1,14 +1,27 @@
 //! Board-version panel: native492090 layout,492380 selection,492590 accept.
 use super::*;
+
+// 0x42e430 fills text with palette entry 9 (0x5362ac), the shared hover RGB,
+// then changes the hovered row to entry 0 (white) at 0x42e951.
+const ROW_TEXT_COLOR: u32 = openmt2001::frontend_list::HOVER_COLOR | 0xff000000;
+// Opaque match to the reference hover frame. The original 0x42ea7e pulses
+// entry 9's alpha; keep this screen's requested fixed appearance.
+const ROW_HOVER_COLOR: u32 = 0xff61b8ca;
+
 impl Assets {
     #[cfg(any(test, feature = "test-support"))]
     pub fn board_point_for_test(&self, name: crate::board_selection::Name) -> Option<[f32; 2]> {
         let row = self.boards.iter().position(|entry| entry.name == name)?;
-        let bounds = self.panel(Page::Board).regions[2];
-        Some([
-            bounds[0] + 2.,
-            bounds[1] + row as f32 * self.board_pitch + 2.,
-        ])
+        let bounds = self.board_row_bounds(row);
+        Some([bounds[0] + 2., bounds[1]])
+    }
+
+    // 0x42e430 paints full-pitch bands two units below the list origin.
+    // Share those rectangles with hover/click input, including the row edges.
+    fn board_row_bounds(&self, visible_row: usize) -> [f32; 4] {
+        let [l, t, r, _] = self.panel(Page::Board).regions[2];
+        let top = t + visible_row as f32 * self.board_pitch + 2.;
+        [l, top, r - 16., top + self.board_pitch]
     }
 
     pub(super) fn board_visible_rows(&self) -> usize {
@@ -74,20 +87,31 @@ impl Assets {
             .skip(scroll)
             .take(self.board_visible_rows())
         {
-            let top = t + (row - scroll) as f32 * self.board_pitch;
-            let bounds = [l, top, r - 16., top + self.board_pitch];
-            if selected == Some(row) || hovered == Some(Button::BoardRow(row)) {
-                //42e430 draws full-pitch bars at+2 using536294/5362ac.
+            let bounds = self.board_row_bounds(row - scroll);
+            let is_hovered = hovered == Some(Button::BoardRow(row));
+            if selected == Some(row) || is_hovered {
                 art.rect(
-                    [l, top + 2., r - 16., top + self.board_pitch + 2.],
-                    [if hovered == Some(Button::BoardRow(row)) {
-                        0xbb6ed1e1
+                    bounds,
+                    [if is_hovered {
+                        ROW_HOVER_COLOR
                     } else {
-                        0xff288be1
+                        openmt2001::frontend_list::SELECTED_COLOR
                     }; 4],
                 );
             }
-            crate::ui::text_widget_style0(&mut text, &self.tab3, &entry.label, bounds, 0xff90c0c0)?;
+            // Preserve the text placement; style 0 supplies its own inset.
+            let text_bounds = [bounds[0], bounds[1] - 2., bounds[2], bounds[3] - 2.];
+            crate::ui::text_widget_style0(
+                &mut text,
+                &self.tab3,
+                &entry.label,
+                text_bounds,
+                if is_hovered {
+                    0xffffffff
+                } else {
+                    ROW_TEXT_COLOR
+                },
+            )?;
         }
         let mut icons = Vec::new();
         let point = |button| match button {
@@ -179,8 +203,13 @@ impl View {
                 Button::BoardTrack
             });
         }
-        let row = self.board_scroll + ((y - t) / assets.board_pitch) as usize;
-        (row < assets.boards.len()).then_some(Button::BoardRow(row))
+        (0..assets.board_visible_rows())
+            .take(assets.boards.len().saturating_sub(self.board_scroll))
+            .find(|&row| {
+                let [l, t, r, b] = assets.board_row_bounds(row);
+                x >= l && x < r && y >= t && y < b
+            })
+            .map(|row| Button::BoardRow(self.board_scroll + row))
     }
 }
 
@@ -209,6 +238,124 @@ mod tests {
         .unwrap();
         fs::write(path.join("tycoon.bin"), rows.concat()).unwrap();
         fs::write(path.join("board.prm"), b"// synthetic board").unwrap();
+    }
+
+    fn list_assets() -> Assets {
+        let mut assets = super::super::settings_draw_tests::synthetic_assets();
+        // The enabled vertical up arrow uses texture 105.
+        assets.slider_textures.push(Surface::solid());
+        assets.boards = [b"aaa", b"bbb", b"ccc", b"ddd", b"eee"]
+            .into_iter()
+            .map(|name| board_selection::Entry {
+                name: Name::parse(name).unwrap(),
+                label: vec![33],
+            })
+            .collect();
+        assets.panels[Page::Board.index()].regions = vec![
+            [10., 10., 610., 50.],
+            [170., 120., 455., 140.],
+            [170., 140., 455., 173.],
+            [0.; 4],
+            [270., 370., 360., 400.],
+        ];
+        assets
+    }
+
+    fn rgb(color: u32) -> [f32; 3] {
+        [16, 8, 0].map(|shift| ((color >> shift) & 255) as f32 / 255.)
+    }
+
+    #[test]
+    fn board_rows_paint_cyan_text_and_opaque_hover_with_white_text() {
+        let assets = list_assets();
+        for hovered in [None, Some(Button::BoardRow(2)), Some(Button::BoardRow(3))] {
+            let surfaces = assets.board_surfaces(Some(3), 1, hovered, None).unwrap();
+            let art = &surfaces[0];
+            let bar = |visible_row, color| {
+                let [l, t, r, b] = assets.board_row_bounds(visible_row);
+                let at = art
+                    .vertices
+                    .as_chunks::<6>()
+                    .0
+                    .iter()
+                    .position(|quad| {
+                        quad.iter().map(|v| [v[0], v[1]]).eq([
+                            [l, t],
+                            [l, b],
+                            [r, b],
+                            [l, t],
+                            [r, b],
+                            [r, t],
+                        ]) && quad.iter().all(|v| v[3..6] == rgb(color))
+                    })
+                    .expect("full-pitch row band");
+                assert_eq!(&art.alpha[at * 6..at * 6 + 6], &[255; 6]);
+            };
+            bar(
+                2,
+                if hovered == Some(Button::BoardRow(3)) {
+                    0xff61b8ca
+                } else {
+                    0xff288be1
+                },
+            );
+            if hovered == Some(Button::BoardRow(2)) {
+                bar(1, 0xff61b8ca);
+            }
+            // The last four surfaces are the list's two font pages and Ok's.
+            let text = &surfaces[surfaces.len() - 4..surfaces.len() - 2];
+            let glyphs = text
+                .iter()
+                .flat_map(|s| s.vertices.as_chunks::<6>().0)
+                .collect::<Vec<_>>();
+            assert_eq!(glyphs.len(), 4, "list heading and three visible rows");
+            for (row, glyph) in (1..=3).zip(&glyphs[1..]) {
+                let expected = if hovered == Some(Button::BoardRow(row)) {
+                    0xffffffff
+                } else {
+                    0xff6ed1e1
+                };
+                assert!(glyph.iter().all(|v| v[3..6] == rgb(expected)), "row {row}");
+            }
+            assert!(
+                text.iter()
+                    .flat_map(|s| &s.alpha)
+                    .all(|alpha| *alpha == 255)
+            );
+        }
+    }
+
+    #[test]
+    fn board_hover_and_click_share_drawn_row_edges_after_scrolling() {
+        let assets = list_assets();
+        assert_eq!(assets.board_row_bounds(0), [170., 142., 439., 153.]);
+        assert_eq!(assets.board_row_bounds(2), [170., 164., 439., 175.]);
+        for scroll in [0, 1, 2] {
+            let mut view = View {
+                page: Some(Page::Board),
+                board_scroll: scroll,
+                ..View::default()
+            };
+            for visible_row in 0..3 {
+                let row = scroll + visible_row;
+                let [l, t, _, b] = assets.board_row_bounds(visible_row);
+                for y in [t, b - 1., b - 0.01] {
+                    let pointer = [l + 2., y];
+                    assert_eq!(
+                        view.hit(&assets, Page::Board, pointer),
+                        Some(Button::BoardRow(row))
+                    );
+                    click(&mut view, &assets, pointer);
+                    assert_eq!(view.board_row, Some(row), "row {row} at y={y}");
+                }
+            }
+            assert_eq!(view.board_hit(&assets, [180., 141.99]), None, "top padding");
+            assert_eq!(
+                view.board_hit(&assets, [180., 175.]),
+                None,
+                "below last drawn row"
+            );
+        }
     }
 
     #[test]
@@ -378,6 +525,17 @@ mod tests {
             .unwrap();
         assert!(surfaces.iter().any(|surface| !surface.vertices.is_empty()));
         let executable = read("EXE");
+        let image = openmt2001::pe::PeImage::parse(&executable).unwrap();
+        for (address, color) in [
+            (0x536288, 0xffffffff),
+            (0x5362ac, ROW_TEXT_COLOR),
+            (0x536294, openmt2001::frontend_list::SELECTED_COLOR),
+        ] {
+            assert_eq!(
+                u32::from_le_bytes(image.at(address, 4).unwrap().try_into().unwrap()),
+                color
+            );
+        }
         let mut resources = crate::ui_text::resources::UiTextResources::load(
             &executable,
             &installer,
