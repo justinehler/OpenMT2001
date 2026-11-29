@@ -592,6 +592,12 @@ impl App {
             },
             _ => true,
         };
+        if let (Some(intro), Some(presenter)) = (&mut self.intro, &self.presenter) {
+            let size = presenter.window.inner_size();
+            if intro.engine_settings_event(&event, [size.width, size.height]) {
+                return;
+            }
+        }
         if let Some(intro) = &mut self.intro
             && intro.inspecting()
         {
@@ -852,8 +858,10 @@ impl App {
                         event_loop.exit();
                         return;
                     }
+                    let before_session =
+                        self.intro.as_ref().is_some_and(|intro| !intro.inspecting());
                     if let Some(menu) = self.intro.as_mut().and_then(|intro| intro.menu.as_mut()) {
-                        menu.desktop_ui_event1(sample);
+                        menu.desktop_ui_event1(sample, before_session);
                         if menu.take_desktop_exit() {
                             //Writer only; an in-progress central quit still waits
                             //for its actual tail. Normal menu exit has no tail.

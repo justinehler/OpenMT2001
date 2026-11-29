@@ -348,3 +348,52 @@ fn settings_draw_original_slider_extents() {
         assert_slider_draw(&assets, page, controls, expected, icon);
     }
 }
+
+/// The original submission bytes remain the same through an engine-page visit;
+/// the page adds a separate submission and never edits original UI surfaces.
+#[test]
+fn settings_draw_engine_page_round_trip_leaves_original_main_and_graphics_byte_identical() {
+    fn bytes(surfaces: &[Surface]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for surface in surfaces {
+            bytes.extend(surface.width.to_le_bytes());
+            bytes.extend(surface.height.to_le_bytes());
+            bytes.extend((surface.vertices.len() as u64).to_le_bytes());
+            for vertex in &surface.vertices {
+                for value in vertex {
+                    bytes.extend(value.to_bits().to_le_bytes());
+                }
+            }
+            bytes.extend(&surface.alpha);
+            bytes.extend(&surface.pixels);
+        }
+        bytes
+    }
+    let assets = synthetic_assets();
+    let root = openmt2001::fixtures::scratch("engine-page-draw-noop").join("unused-profile");
+    for page in [Page::Main, Page::Graphics] {
+        let before = bytes(&assets.surfaces(state(page)).unwrap());
+        // Baseline from the unchanged original Settings surface generator.
+        use sha2::{Digest, Sha256};
+        let expected = match page {
+            Page::Main => "e323c8b328a48f71d6eebab8b581dc2d6342630a2a31c3bd5c9705fd8d038584",
+            Page::Graphics => "c7d00a0f994b772b4c17db391309b8e40ad85bb8d2f2484d1e76429316b05669",
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            format!("{:x}", Sha256::digest(&before)),
+            expected,
+            "{page:?} original baseline"
+        );
+        let mut engine = crate::render_settings::EnginePage::new(
+            crate::render_settings::RenderSettings::original(),
+        );
+        engine.open();
+        let overlay = assets.engine_page_surfaces(&engine).unwrap();
+        assert_ne!(bytes(&overlay), before);
+        assert_eq!(bytes(&assets.surfaces(state(page)).unwrap()), before);
+        engine.close(&root).unwrap();
+        assert_eq!(bytes(&assets.surfaces(state(page)).unwrap()), before);
+        assert!(!root.exists());
+    }
+}

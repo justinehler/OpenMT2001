@@ -472,4 +472,58 @@ fn property_reports_and_offer_input() {
     );
     assert_eq!(view.take_rights_open(), Some(category));
     assert!(!view.property_rights_open());
+
+    // Auction admission uses the same category-status projection consumed by
+    // the live Host and Intro. Capture its selected-property presentation.
+    let mut auction_categories = categories;
+    let mut controller = openmt2001::ai_messages::offers::auction::admission::Controller::default();
+    let mut presentation = Default::default();
+    view.select(None);
+    view.select(Some(category));
+    openmt2001::ai_messages::offers::auction::admission::admit(
+        category as u32,
+        u32::MAX,
+        1000,
+        &mut openmt2001::ai_messages::offers::auction::admission::World {
+            controller: &mut controller,
+            categories: &mut auction_categories,
+            active: &[1, 1],
+            presentation: &mut presentation,
+            current_slot: 0,
+            tutorial: false,
+            network: [false; 2],
+            command_prior: [0; 20],
+        },
+        |_, _| Ok(()),
+    )
+    .unwrap();
+    let locked = openmt2001::property_status::locked_categories(&auction_categories);
+    view.apply_property_status(&locked);
+    assert_eq!(view.selection_caption(), Some(1407));
+    let (_pending, _) = assets
+        .ordinary_property_body(&renderer, &report, category, &view)
+        .unwrap();
+    let policy = assets.ordinary_toolbar_policy(
+        &report,
+        category,
+        true,
+        !locked.contains(&category),
+        [true; 3],
+    );
+    let _toolbar = assets
+        .ordinary_toolbar_scene(
+            &renderer,
+            policy,
+            &crate::locator::toolbar_collapse::Input::default(),
+            &view,
+            true,
+        )
+        .unwrap();
+    #[cfg(feature = "capture")]
+    crate::capture_test::capture_scene_overlays(
+        &renderer,
+        &scene,
+        &[&_pending, &_toolbar],
+        "frontend/property-auction-pending.png",
+    );
 }

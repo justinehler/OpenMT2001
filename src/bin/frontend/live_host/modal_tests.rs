@@ -2,6 +2,62 @@ use super::*;
 use openmt2001::{archive::ArchiveIndex, build_file::BuildFile, pe::PeImage};
 
 #[test]
+fn script_modal_admission_resets_speed_and_preserves_paused_lifetime() {
+    for speed in [1, 4] {
+        for script_paused in [false, true] {
+            let mut host = Host::new([0.; 3]);
+            host.game_active = true;
+            host.policy.scheduler.iterations = speed;
+            let mut pause = openmt2001::pause::State::default();
+            let mut timers = openmt2001::timers::startup_tasks([0; 20]);
+            if script_paused {
+                pause
+                    .pause(0, |change, _| {
+                        change.apply(&mut timers);
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+            let before = (pause.clone(), timers.clone());
+            let request =
+                script_request(&[Value::Number(1.), Value::Number(2.)], false, true).unwrap();
+            host.admit_script_prompt(request);
+            assert_eq!(host.policy.scheduler.iterations, 1, "reset on admission");
+            let mut ui = prompt_queue::State::default();
+            ui.advance_to(host.prompt_updates());
+            ui.submit(host.pending_prompts.pop().unwrap());
+            for _ in 0..1000 {
+                host.advance_prompt_updates(&pause);
+                ui.advance_to(host.prompt_updates());
+                assert!(ui.take_dialog_replies().is_empty());
+            }
+            host.advance_prompt_updates(&pause);
+            ui.advance_to(host.prompt_updates());
+            assert_eq!(ui.take_dialog_replies().len(), 1, "expires on update 1001");
+            assert_eq!(
+                (pause, timers),
+                before,
+                "admission does not alter pause owners"
+            );
+            assert_eq!(host.policy.scheduler.iterations, 1, "1x remains selected");
+        }
+    }
+}
+
+#[test]
+fn script_modal_admission_leaves_connected_speed_unchanged() {
+    for speed in [1, 4] {
+        let mut host = Host::new([0.; 3]);
+        host.policy.scheduler.network_enabled = true;
+        host.policy.scheduler.iterations = speed;
+        host.admit_script_prompt(
+            script_request(&[Value::Number(1.), Value::Number(2.)], false, true).unwrap(),
+        );
+        assert_eq!(host.policy.scheduler.iterations, speed);
+    }
+}
+
+#[test]
 #[ignore = "requires original v1.4 assets; live modal worker callbacks and UI group updates"]
 fn original_live_modal_keys_and_timeouts() {
     std::thread::Builder::new()
@@ -73,6 +129,17 @@ fn original_live_modal_keys_and_timeouts() {
                 .unwrap();
                 let mut host = Host::new([0.; 3]);
                 host.begin_presentation(&session).unwrap();
+                host.take_prompts(&session);
+                host.set_fast(true);
+                session.hooks.commands.push((
+                    level_script::Command::Prompt,
+                    vec![Value::Number(1.), Value::Number(2.)],
+                ));
+                host.collect_script_prompts(&session);
+                // The UI consumes this same speed field (ClockSample and
+                // bottom_controls_with_state), including after dismissal.
+                assert_eq!(host.status(&session).speed, 1);
+                assert_eq!(host.policy.scheduler.iterations, 1);
                 let mut ui = prompt_queue::State::default();
                 ui.advance_to(host.status(&session).prompt_updates);
                 let mut request =

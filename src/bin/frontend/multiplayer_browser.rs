@@ -77,6 +77,7 @@ pub(super) struct BrowserPanel {
     fonts: Vec<Font>,
 }
 pub(super) struct Presentation<'a> {
+    pub ui_tick: u32,
     pub strings: &'a [Vec<u8>],
     pub controls: &'a [(usize, [f32; 4], Vec<u8>, bool)],
     pub address: &'a [u8],
@@ -315,6 +316,7 @@ impl BrowserPanel {
             self.control_bounds(1),
             false,
             view.editing && !view.probing,
+            view.ui_tick,
         )?;
         for (id, bounds, text, enabled) in view.controls {
             let hovered = view.pointer.is_some_and(|p| super::inside(*bounds, p));

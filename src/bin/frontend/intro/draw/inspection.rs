@@ -243,6 +243,11 @@ impl Intro {
             if let Some(menu) = &self.menu {
                 view.utility_report
                     .select(view.utility_category(&self.assets.selection.blocks));
+                view.utility_report.apply_property_status(
+                    view.live_status
+                        .as_ref()
+                        .map_or(&[], |status| status.auction_locked_categories.as_slice()),
+                );
                 let side_policy = view.toolbar_policy(menu, &self.assets.selection.blocks, true);
                 view.toolbar_input.update(
                     side_policy,
@@ -754,6 +759,7 @@ impl Intro {
                         &self.renderer,
                         chat,
                         &view.chat_panel,
+                        menu.ui_tick(),
                     )?;
                     self.renderer.draw_overlay(
                         &self.frame_target.color_view,
@@ -1117,6 +1123,7 @@ impl Intro {
                     banner,
                 );
             }
+            self.draw_engine_page()?;
             self.frame_target.resolve(&self.renderer);
             // 0x458af0 captures the fully painted frame, interface included.
             if self.screenshot.take_pending() {
