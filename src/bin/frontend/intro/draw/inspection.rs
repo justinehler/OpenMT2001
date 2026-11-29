@@ -359,11 +359,15 @@ impl Intro {
                     view.utility_report.dirty = false;
                 }
             }
-            let hovered = view.scene_pointer().and_then(|point| {
-                self.assets
-                    .selection
-                    .pick(view.camera, &view.scene, point, view.selected)
-            });
+            let person_pool = self.camera_physical.left_shift() && !view.strategic;
+            let hovered = view
+                .scene_pointer()
+                .filter(|_| !person_pool)
+                .and_then(|point| {
+                    self.assets
+                        .selection
+                        .pick(view.camera, &view.scene, point, view.selected)
+                });
             // Strategic mode retains 4c2ba0's immediate business-only path.
             // Normal mode also walks visible vehicle and entrance descriptors.
             let caption_hit = if let Some(point) =
@@ -371,6 +375,15 @@ impl Intro {
             {
                 if view.strategic {
                     hovered.filter(|hit| hit.building.is_some()).map(Into::into)
+                } else if person_pool {
+                    crate::selection::person_pick(
+                        view.people.as_ref(),
+                        view.camera,
+                        &view.scene,
+                        u32::from(view.settings_menu.graphics.distance),
+                        point,
+                        self.camera_physical.left_shift(),
+                    )?
                 } else {
                     self.assets.selection.caption_pick(
                         view.camera,
@@ -385,16 +398,25 @@ impl Intro {
                 None
             };
             if caption_hit != view.camera_focus.world_target() {
-                let text = crate::tooltip::world::caption(
-                    caption_hit,
-                    &self.assets.selection.blocks,
-                    &view.scene.inspection_buildings,
-                    view.locator
-                        .as_ref()
-                        .map(|l| l.financial_records())
-                        .unwrap_or(&view.scene.saved_players),
-                    &self.assets.ui_text.fonts().language,
-                )?;
+                let text =
+                    if let Some(crate::tooltip::world::Target::Descriptor { kind: 1 | 2, id }) =
+                        caption_hit
+                    {
+                        view.people.as_ref().map_or(Ok(None), |people| {
+                            people.caption(id, &self.assets.ui_text.fonts().language)
+                        })?
+                    } else {
+                        crate::tooltip::world::caption(
+                            caption_hit,
+                            &self.assets.selection.blocks,
+                            &view.scene.inspection_buildings,
+                            view.locator
+                                .as_ref()
+                                .map(|l| l.financial_records())
+                                .unwrap_or(&view.scene.saved_players),
+                            &self.assets.ui_text.fonts().language,
+                        )?
+                    };
                 view.camera_focus
                     .show_world(caption_hit.zip(text), view.strategic);
             }

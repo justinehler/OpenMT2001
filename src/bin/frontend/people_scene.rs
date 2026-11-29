@@ -335,6 +335,7 @@ struct Part {
 struct Resident {
     auxiliary: [u8; 284],
     definition: [u8; 116],
+    name: [u32; 2],
     row: usize,
     bag: Option<(usize, u32)>,
 }
@@ -530,6 +531,19 @@ impl Layer {
                 Ok(Resident {
                     auxiliary: *auxiliary,
                     definition: session.resident_models[row].definition,
+                    name: {
+                        let index =
+                            u32::from_le_bytes(auxiliary[0x38..0x3c].try_into().unwrap()) as usize;
+                        let node = session
+                            .world
+                            .ledgers
+                            .residents
+                            .nodes
+                            .get(index)
+                            .ok_or("resident descriptor outside live pool")?
+                            .as_bytes();
+                        [4, 8].map(|at| u32::from_le_bytes(node[at..at + 4].try_into().unwrap()))
+                    },
                     row,
                     bag: if auxiliary[0xb8] & 1 == 0 {
                         None
@@ -736,6 +750,84 @@ impl Layer {
         scene.draws.append(&mut self.surfaces);
     }
 
+    /// 500220 walks the person pool alone (4c2ba0, left Shift), retaining
+    /// descriptor +38 as the live resident identity. Visibility/LOD uses the
+    /// renderer's 4e0b50 policy; picking uses its normal-model transformed box
+    /// (5000f0), including when the submitted mesh is the distant LOD.
+    pub fn pick(
+        &self,
+        sample: openmt2001::flyby::CameraSample,
+        detail: u32,
+        scale: f32,
+        world_size: [f32; 2],
+        point: [i32; 2],
+        left_shift: bool,
+    ) -> Result<Option<crate::tooltip::world::Target>, String> {
+        if !left_shift {
+            return Ok(None);
+        }
+        let policy = Policy::from_detail(detail, scale)?.distances;
+        let [near, _] = camera::city_clip(sample.eye[1])?;
+        if near >= policy.far_distance {
+            return Ok(None);
+        }
+        let projection = QueryProjection::new(
+            world_size[0],
+            world_size[1],
+            sample.vertical_fov,
+            near,
+            policy.far_distance,
+        )?;
+        let view = camera::scene_view_with_up(sample.eye, sample.target, sample.up);
+        let mut nearest = f32::from_bits(0x497423f0);
+        let mut hit = None;
+        for resident in &self.residents {
+            if policy
+                .initial_pose(&resident.auxiliary, &resident.definition, view, &projection)?
+                .is_none()
+            {
+                continue;
+            }
+            let object_view = object_view(view, object_matrix(&resident.auxiliary)?);
+            let d = |at| f32::from_le_bytes(resident.definition[at..at + 4].try_into().unwrap());
+            let bounds = std::array::from_fn(|i| {
+                camera::transform_scene_point(
+                    object_view,
+                    [d(i * 12), d(i * 12 + 4), d(i * 12 + 8)],
+                )
+            });
+            let center = camera::transform_scene_point(object_view, [d(96), d(100), d(104)]);
+            if projection.query(&bounds, center, d(112), point, &mut nearest)? {
+                hit = Some(crate::tooltip::world::Target::Descriptor {
+                    kind: u16::from_le_bytes(resident.auxiliary[0x30..0x32].try_into().unwrap()),
+                    id: u32::from_le_bytes(resident.auxiliary[0x38..0x3c].try_into().unwrap())
+                        as usize,
+                });
+            }
+        }
+        Ok(hit)
+    }
+
+    /// 43e0a0's kinds 1/2 use resident +4/+8 language rows (first/last name).
+    pub fn caption(
+        &self,
+        id: usize,
+        language: &openmt2001::packed_language::PackedLanguage,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let Some(resident) = self.residents.iter().find(|resident| {
+            u32::from_le_bytes(resident.auxiliary[0x38..0x3c].try_into().unwrap()) as usize == id
+        }) else {
+            return Ok(None);
+        };
+        let mut text = language.row(resident.name[0])?.to_vec();
+        text.extend(
+            openmt2001::prompt_format::map_text(b" ", language.row(0)?)
+                .ok_or("resident name character map incomplete")?,
+        );
+        text.extend_from_slice(language.row(resident.name[1])?);
+        Ok(Some(text))
+    }
+
     pub fn reframe(
         &self,
         scene: &mut openmt2001::render_scene::Scene,
@@ -806,6 +898,162 @@ pub fn initial_draws(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pick_resident(id: u32, kind: u16, position: [f32; 3]) -> Resident {
+        let mut auxiliary = [0; 284];
+        for (i, value) in position.into_iter().enumerate() {
+            auxiliary[4 + i * 4..8 + i * 4].copy_from_slice(&value.to_le_bytes());
+        }
+        for at in [0x1c, 0x20, 0x24] {
+            auxiliary[at..at + 4].copy_from_slice(&1_f32.to_le_bytes());
+        }
+        auxiliary[0x30..0x32].copy_from_slice(&kind.to_le_bytes());
+        auxiliary[0x38..0x3c].copy_from_slice(&id.to_le_bytes());
+        auxiliary[0xb8] = 1;
+        let vertices: Vec<_> = [[-1_f32, 0., -1.], [1., 4., 1.]]
+            .into_iter()
+            .flatten()
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        Resident {
+            auxiliary,
+            definition: openmt2001::mesh::model_definition(&vertices).unwrap(),
+            name: [1, 2],
+            row: 0,
+            bag: None,
+        }
+    }
+
+    fn pick_layer(residents: Vec<Resident>) -> Layer {
+        let mut tga = vec![0; 18 + 384 * 177 * 4];
+        tga[2] = 2;
+        tga[12..14].copy_from_slice(&384_u16.to_le_bytes());
+        tga[14..16].copy_from_slice(&177_u16.to_le_bytes());
+        tga[16..18].copy_from_slice(&[32, 8]);
+        let markers = 18 + (177 - 97) * 384 * 4;
+        tga[markers] = 64;
+        tga[markers + 4] = 192;
+        Layer {
+            residents,
+            models: Default::default(),
+            suncolors: openmt2001::lighting::SunColors::parse(&tga).unwrap(),
+            initial_time: (0, 0),
+            surfaces: vec![],
+            range: 0..0,
+        }
+    }
+
+    fn pick_camera() -> openmt2001::flyby::CameraSample {
+        openmt2001::flyby::CameraSample {
+            eye: [0., 2., -20.],
+            target: [0., 2., 0.],
+            up: [0., 1., 0.],
+            vertical_fov: 45.,
+        }
+    }
+
+    #[test]
+    fn citizen_pick_requires_shift_and_keeps_nearest_live_identity() {
+        use crate::tooltip::world::Target;
+        let layer = pick_layer(vec![
+            pick_resident(71, 2, [0., 0., 10.]),
+            pick_resident(29, 1, [0., 0., 0.]),
+        ]);
+        let pick = |shift, point| {
+            layer
+                .pick(pick_camera(), 50, 1., [1024., 768.], point, shift)
+                .unwrap()
+        };
+        assert_eq!(pick(false, [512, 384]), None);
+        assert_eq!(
+            pick(true, [512, 384]),
+            Some(Target::Descriptor { kind: 1, id: 29 })
+        );
+        assert_eq!(pick(true, [0, 0]), None);
+        // Reversing pool order still chooses nearest, not the final record.
+        let layer = pick_layer(layer.residents.into_iter().rev().collect());
+        assert_eq!(
+            layer
+                .pick(pick_camera(), 50, 1., [1024., 768.], [512, 384], true)
+                .unwrap(),
+            Some(Target::Descriptor { kind: 1, id: 29 })
+        );
+    }
+
+    #[test]
+    fn citizen_pick_uses_renderer_enable_frustum_distance_and_lod_guards() {
+        let mut disabled = pick_resident(1, 1, [0., 0., 0.]);
+        disabled.auxiliary[0xb8] = 0;
+        for resident in [
+            disabled,
+            pick_resident(2, 1, [0., 0., -40.]),
+            pick_resident(3, 1, [100., 0., 0.]),
+            pick_resident(4, 1, [0., 0., 500.]),
+        ] {
+            let layer = pick_layer(vec![resident]);
+            assert_eq!(
+                layer
+                    .pick(pick_camera(), 0, 1., [1024., 768.], [512, 384], true)
+                    .unwrap(),
+                None
+            );
+        }
+        let layer = pick_layer(vec![pick_resident(5, 2, [0., 0., 40.])]);
+        assert_eq!(
+            layer
+                .pick(pick_camera(), 0, 1., [1024., 768.], [512, 384], true)
+                .unwrap(),
+            Some(crate::tooltip::world::Target::Descriptor { kind: 2, id: 5 }),
+            "distant LOD retains its normal-model pick box"
+        );
+    }
+
+    #[test]
+    fn citizen_pick_does_not_share_nearest_depth_with_buildings() {
+        let sample = pick_camera();
+        let view = camera::scene_view_with_up(sample.eye, sample.target, sample.up);
+        let projection = QueryProjection::new(1024., 768., 45., 1., 3000.).unwrap();
+        let building = crate::selection::pick_objects(
+            &projection,
+            view,
+            &[openmt2001::render_scene::InspectionObject::from_definition(
+                9,
+                &pick_resident(0, 1, [0.; 3]).definition,
+                openmt2001::street_furniture::Pose {
+                    position: [0., 0., -10.],
+                    yaw: 0.,
+                },
+            )],
+            [512, 384],
+            &mut 1_000_000.,
+        )
+        .unwrap();
+        assert_eq!(building, Some(0));
+        let layer = pick_layer(vec![pick_resident(19, 1, [0.; 3])]);
+        assert_eq!(
+            layer
+                .pick(sample, 50, 1., [1024., 768.], [512, 384], true)
+                .unwrap(),
+            Some(crate::tooltip::world::Target::Descriptor { kind: 1, id: 19 }),
+            "4c2ba0 switches pools even with a nearer building"
+        );
+    }
+
+    #[test]
+    fn citizen_caption_joins_live_name_language_rows() {
+        let layer = pick_layer(vec![pick_resident(42, 2, [0.; 3])]);
+        let language = openmt2001::packed_language::PackedLanguage::test_rows(vec![
+            (0..224).map(|i| i as u8).collect(),
+            b"Ada".iter().map(|b| b - 32).collect(),
+            b"Lovelace".iter().map(|b| b - 32).collect(),
+        ]);
+        let text = layer.caption(42, &language).unwrap().unwrap();
+        assert_eq!(
+            text.iter().map(|b| b + 32).collect::<Vec<_>>(),
+            b"Ada Lovelace"
+        );
+        assert_eq!(layer.caption(0, &language).unwrap(), None);
+    }
 
     #[test]
     fn draw_distance_scale_preserves_original_and_lod() {
@@ -977,6 +1225,7 @@ mod tests {
             residents: vec![Resident {
                 auxiliary,
                 definition: [0; 116],
+                name: [0; 2],
                 row: 2,
                 bag: Some((2, 0xff123456)),
             }],
