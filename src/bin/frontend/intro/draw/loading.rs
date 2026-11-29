@@ -417,17 +417,11 @@ impl Intro {
                         let menu = self.menu.as_ref().ok_or("refresh menu assets missing")?;
                         // Selection is a prospective presentation index, never
                         // the C stable key or raw current-selection authority.
-                        view.selected = previous.selected.and_then(|hit| {
-                            let building = match hit.building {
-                                Some(index) => {
-                                    let slot = previous.scene.inspection_buildings.get(index)?.runtime_slot?;
-                                    Some(view.scene.inspection_buildings.iter()
-                                        .position(|b| b.runtime_slot == Some(slot))?)
-                                }
-                                None => None,
-                            };
-                            Some(crate::selection::Hit { category: hit.category, building })
-                        });
+                        view.selected = refresh::remap_selection(
+                            previous.selected,
+                            &previous.scene.inspection_buildings,
+                            &view.scene.inspection_buildings,
+                        );
                         let inputs = refresh::Inputs {
                             previous_buildings: &previous.scene.inspection_buildings,
                             next_scene: (&view.scene).into(),
@@ -563,33 +557,24 @@ impl Intro {
                                 view.details_pressed = previous.details_pressed;
                                 view.strategic = previous.strategic;
                                 view.return_camera = previous.return_camera.map(|mut state| {
-                                    state.selected = state.selected.and_then(|hit| {
-                                        let building = match hit.building {
-                                            Some(index) => {
-                                                let slot = previous
-                                                    .scene
-                                                    .inspection_buildings
-                                                    .get(index)?
-                                                    .runtime_slot?;
-                                                Some(
-                                                    view.scene
-                                                        .inspection_buildings
-                                                        .iter()
-                                                        .position(|b| {
-                                                            b.runtime_slot == Some(slot)
-                                                        })?,
-                                                )
-                                            }
-                                            None => None,
-                                        };
-                                        Some(crate::selection::Hit {
-                                            category: hit.category,
-                                            building,
-                                        })
-                                    });
+                                    state.selected = refresh::remap_selection(
+                                        state.selected,
+                                        &previous.scene.inspection_buildings,
+                                        &view.scene.inspection_buildings,
+                                    );
                                     state
                                 });
+                                let lost_building = previous.selected.is_some_and(|hit| hit.building.is_some())
+                                    && view.selected.is_some_and(|hit| hit.building.is_none());
                                 camera_producer::commit_refresh(previous, &mut view);
+                                if lost_building && let Some(hit) = view.selected {
+                                    // The snapshot may precede the demolition status update.
+                                    // Use the same parent-block camera transaction in that order too.
+                                    if !view.camera_turns.iter().any(|pending| matches!(pending.event,
+                                        camera_producer::Event::Block { selected, .. } if selected == hit)) {
+                                        view.focus_category(hit.category, &self.assets.selection);
+                                    }
+                                }
                                 view.details_visible = previous.details_visible;
                                 view.toolbar_input = std::mem::take(&mut previous.toolbar_input);
                                 // Read the current event-thread sample; never

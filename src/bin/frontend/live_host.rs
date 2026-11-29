@@ -40,6 +40,8 @@ pub struct Status {
     pub pulse_lights: openmt2001::pulse_lights::PulseLights,
     pub chimney_smoke: openmt2001::chimney_smoke::Smoke,
     pub demolition_points: Vec<openmt2001::demolition_effect::Point>,
+    /// Applied demolition commands, drained by the next interface status.
+    pub demolished_buildings: Vec<u16>,
     pub stats: Option<openmt2001::stats_panel::Snapshot>,
     pub comparison: Option<openmt2001::comparison::Snapshot>,
     pub chat: Option<openmt2001::network::chat::View>,
@@ -352,6 +354,7 @@ pub struct Host {
     tutorial_enabled_controls: std::collections::BTreeSet<u32>,
     pub tutorial_interaction: openmt2001::tutorial_two_interaction::State,
     tutorial_camera_events: Vec<TutorialCameraAction>,
+    demolished_buildings: Vec<u16>,
     tutorial_build_type: i32,
     tutorial_build_use: i32,
     tutorial_end_requested: Option<bool>,
@@ -594,6 +597,7 @@ impl Host {
             tutorial_enabled_controls: Default::default(),
             tutorial_interaction: Default::default(),
             tutorial_camera_events: Vec::new(),
+            demolished_buildings: Vec::new(),
             tutorial_build_type: -1,
             tutorial_build_use: 999,
             tutorial_end_requested: None,
@@ -1542,6 +1546,7 @@ impl Host {
             pulse_lights: session.pulse_lights.clone(),
             chimney_smoke: session.chimney_smoke.clone(),
             demolition_points: session.demolition_points.clone(),
+            demolished_buildings: std::mem::take(&mut self.demolished_buildings),
             stats,
             comparison: self.comparison.as_ref().map(|state| state.snapshot.clone()),
             chat: session
@@ -2236,6 +2241,7 @@ impl Host {
         let interface_ticks = self.interface_ticks;
         let mut autosave_retired = false;
         let mut autosave_fatal = None;
+        let demolished_buildings = &mut self.demolished_buildings;
         let omitted = &mut self.pending_presentation;
         let transport_audio = self.transport_audio.clone();
         let auction_audio = self.auction_audio.clone();
@@ -2797,11 +2803,12 @@ impl Host {
                     openmt2001::demolition::Call::RefreshInterface,
                 )) => Ok(0),
                 Event::Command(openmt2001::live_commands::Event::Demolition(
-                    openmt2001::demolition::Call::RefreshBuilding { .. },
+                    openmt2001::demolition::Call::RefreshBuilding { building },
                 )) => {
-                    // Core applied4075e0's +3c clear. Selected interface drawing
-                    // is refreshed by the authoritative scene snapshot.
-                    omitted.insert(0x4075e0);
+                    // 0x451458 refreshes the selected panel after detaching the
+                    // business, then 0x4075e0 clears its pending byte. Deliver the
+                    // same update for human, city and AI command producers.
+                    demolished_buildings.push(building);
                     Ok(0)
                 }
                 Event::Command(openmt2001::live_commands::Event::Business(
