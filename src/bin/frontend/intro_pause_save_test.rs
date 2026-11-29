@@ -292,8 +292,8 @@ fn menu_loaded_active_auction_still_freezes_normal_city_clock() {
             host.begin_presentation(&loaded).unwrap();
             host.set_running(true);
             host.activate_saved_auction(&mut loaded).unwrap();
-            continuation.apply(&mut loaded).unwrap();
-            host.restore_auction_widgets(continuation.host.as_ref(), &loaded)
+            let state = continuation.apply(&mut loaded).unwrap();
+            host.restore_auction_widgets(state, &loaded)
                 .unwrap();
             assert!(!loaded.world.pause.has_reason());
             assert_eq!(loaded.world.clock.timing[5], 2);

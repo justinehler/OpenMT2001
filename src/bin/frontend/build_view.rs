@@ -22,6 +22,7 @@ pub struct Assets {
     styles: Vec<Styles>,
     order: [u32; 45],
     block_titles: [Option<u32>; 52],
+    title_bounds: [f32; 4],
     special_residential_groups: [[i32; 4]; 52],
     text_colors: [u32; 17],
     business_list_color: u32,
@@ -119,6 +120,17 @@ fn business_row(point: [f32; 2]) -> Option<usize> {
     (0..BUSINESS_ROWS as i32)
         .contains(&row)
         .then_some(row as usize)
+}
+#[cfg(test)]
+pub(super) fn business_row_points() -> impl ExactSizeIterator<Item = [i32; 2]> {
+    // Center each whole row using the same inset and pitch as 42f640's
+    // hit test. State::pointer takes twice the 640x480 UI coordinates.
+    (0..BUSINESS_ROWS).map(|row| {
+        [
+            (BUSINESS_LIST[0] + BUSINESS_LIST[2]) as i32,
+            ((BUSINESS_LIST[1] + 3. + (row as f32 + 0.5) * BUSINESS_ROW_HEIGHT) * 2.) as i32,
+        ]
+    })
 }
 fn business_selection(row: usize) -> ([f32; 4], u32) {
     // Original430c58/430deb:3px margin, one-pixel inset on lower edge.
@@ -219,6 +231,10 @@ impl PlateCells {
 fn hit(rect: [f32; 4], p: [f32; 2]) -> bool {
     p[0] >= rect[0] && p[0] <= rect[2] && p[1] >= rect[1] && p[1] <= rect[3]
 }
+// 42346c..42347d uses the same base+3 caption as the block panel.
+fn block_title_id(base: u32) -> u32 {
+    base + 3
+}
 fn type_text(kind: u32) -> u32 {
     [860, 859, 861][kind as usize]
 }
@@ -269,7 +285,13 @@ impl Assets {
         };
         let image = openmt2001::pe::PeImage::parse(exe)?;
         let mesh = openmt2001::mesh::CachedMesh::parse(payload(name)?)?;
-        base.push(ui::mpp_background(&mesh, 9, &image)?);
+        // 423409..423459 replaces the shared grey backing with the block colour.
+        base.push(ui::mpp_background_title(&mesh, 9, &image, Some([0; 4]))?);
+        let title_bounds = openmt2001::ui_mesh::regions(&mesh, 9)?
+            .into_iter()
+            .find(|region| region.name == "P_MAIN_TITLE_AREA_BACKING")
+            .ok_or("Planning title backing missing")?
+            .bounds;
         let textures = TextureSet::parse(payload("gamedata2/GenericTextures640/textures.gtd")?)
             .map_err(|e| e.to_string())?
             .textures
@@ -317,7 +339,8 @@ impl Assets {
         for block in openmt2001::board::Board::from_v14(&image)?.blocks {
             *block_titles
                 .get_mut(block.id)
-                .ok_or("Planning block outside category range")? = Some(block.text_id);
+                .ok_or("Planning block outside category range")? =
+                Some(block_title_id(block.text_id));
         }
         let mut special_residential_groups = [[-1; 4]; 52];
         for (identity, members) in special_residential_groups.iter_mut().enumerate() {
@@ -332,6 +355,7 @@ impl Assets {
             styles,
             order,
             block_titles,
+            title_bounds,
             special_residential_groups,
             text_colors: {
                 let colors = image.at(0x536288, 17 * 4)?;
@@ -483,11 +507,74 @@ impl Assets {
         }
         Ok(businesses)
     }
+    fn paint_title(&self, context: &Context, title: &mut [Surface]) -> Result<Surface, String> {
+        // 423409..423459: opaque block colour on the left, one-third alpha
+        // on the right, just like the block panel's title backing.
+        let color = word(&context.category_record, 0x94);
+        let faded = (color & 0x00ff_ffff) | (((color >> 24) / 3) << 24);
+        let mut backing = Surface::solid();
+        backing.rect(self.title_bounds, [color, color, faded, faded]);
+        let block_title = self
+            .block_titles
+            .get(context.category)
+            .copied()
+            .flatten()
+            .ok_or("Planning block has no original name")?;
+        ui::text_widget_style4(
+            title,
+            &self.tabs[0],
+            self.strings
+                .get(block_title as usize)
+                .ok_or("Planning heading")?,
+            [40.403656, 5.6, 175.66975, 28.],
+            self.text_colors[0],
+        )?;
+        Ok(backing)
+    }
+    fn paint_buttons(
+        &self,
+        state: &State,
+        surfaces: &mut Vec<Surface>,
+        body: &mut [Surface],
+    ) -> Result<(), String> {
+        // 423914/423bed disable Accept on steps 1-3 and enable it on step 4.
+        // 443090 renders its text before checking the disabled flag, so the
+        // caption stays white even while clicks are ignored (424a7f..424a98).
+        // 420f20 registers native one-based normal/hover/disabled/pressed
+        // handles: Cancel 83/85/144/84, Accept 80/82/144/81.
+        for (bounds, label, normal, hover, pressed, disabled) in [
+            (CANCEL, 1436, 82, 84, 83, false),
+            (ACCEPT, 1511, 79, 81, 80, state.step < 3),
+        ] {
+            let over = state.pointer.is_some_and(|point| hit(bounds, point));
+            let index = if disabled {
+                143
+            } else if over && state.pressed.is_some_and(|origin| hit(bounds, origin)) {
+                pressed
+            } else if over {
+                hover
+            } else {
+                normal
+            };
+            let mut button = self.textures[index].clone();
+            rect(&mut button, bounds, 0xffffffff);
+            surfaces.push(button);
+            self.label(
+                body,
+                label,
+                [bounds[0] + 8., bounds[1] + 7., bounds[2] - 4., bounds[3]],
+                self.text_colors[0],
+            )?;
+        }
+        Ok(())
+    }
     pub fn prepare(&self, renderer: &Renderer, state: &mut State) -> Result<(), String> {
         if !state.dirty {
             return Ok(());
         }
         let mut surfaces = self.base.clone();
+        let mut title = self.fonts[0].clone();
+        surfaces.push(self.paint_title(&state.context, &mut title)?);
         // Shared MPP mode3 takes the default title icon path in 41edb0.
         let mut title_icon = self.textures[20].clone();
         let title_icon_bounds = [
@@ -499,7 +586,6 @@ impl Assets {
         rect(&mut title_icon, title_icon_bounds, 0xffffffff);
         surfaces.push(title_icon);
         let mut body = self.fonts[1].clone();
-        let mut title = self.fonts[0].clone();
         let mut quality_font = if state.step == 3 && state.kind != 2 {
             self.fonts[2].clone()
         } else {
@@ -508,21 +594,6 @@ impl Assets {
         let mut panel = Surface::solid();
         let mut controls = Vec::new();
         let step_titles = [1512, 1522, 1514, 1515];
-        let block_title = self
-            .block_titles
-            .get(state.context.category)
-            .copied()
-            .flatten()
-            .ok_or("Planning block has no original name")?;
-        ui::text_widget_style4(
-            &mut title,
-            &self.tabs[0],
-            self.strings
-                .get(block_title as usize)
-                .ok_or("Planning heading")?,
-            [40.403656, 5.6, 175.66975, 28.],
-            self.text_colors[0],
-        )?;
         // Supplied native captures show only completed/current stage circles:
         // two in Screenshots/4.jpg, all four in Screenshots/3.jpg.
         for (i, bounds) in STEPS.into_iter().enumerate().take(state.step + 1) {
@@ -896,36 +967,7 @@ impl Assets {
                 controls.push(arrow);
             }
         }
-        // 420f20 registers native one-based normal/hover/disabled/pressed
-        // handles: Cancel 83/85/144/84, Accept 80/82/144/81.
-        for (bounds, label, normal, hover, pressed, disabled) in [
-            (CANCEL, 1436, 82, 84, 83, false),
-            (ACCEPT, 1511, 79, 81, 80, !state.can_submit()),
-        ] {
-            let over = state.pointer.is_some_and(|point| hit(bounds, point));
-            let index = if disabled {
-                143
-            } else if over && state.pressed.is_some_and(|origin| hit(bounds, origin)) {
-                pressed
-            } else if over {
-                hover
-            } else {
-                normal
-            };
-            let mut button = self.textures[index].clone();
-            rect(&mut button, bounds, 0xffffffff);
-            surfaces.push(button);
-            self.label(
-                &mut body,
-                label,
-                [bounds[0] + 8., bounds[1] + 7., bounds[2] - 4., bounds[3]],
-                if disabled {
-                    0xff999999
-                } else {
-                    self.text_colors[0]
-                },
-            )?;
-        }
+        self.paint_buttons(state, &mut surfaces, &mut body)?;
         surfaces.push(panel);
         surfaces.extend(controls);
         surfaces.extend(title);
@@ -2242,8 +2284,7 @@ pub fn verify_live_context(
         if expected {
             assert_eq!(list.step, 1, "two residential choices retain list stage");
             let row = list.businesses.iter().position(|&id| id == 43).unwrap();
-            let y = (BUSINESS_ROW_TOP + (row as f32 + 0.5) * BUSINESS_ROW_HEIGHT) * 2.;
-            assert!(click(&mut list, [196, y as i32]));
+            assert!(click(&mut list, business_row_points().nth(row).unwrap()));
             assert_eq!(list.business, Some(43));
         } else {
             assert_eq!(list.business, Some(42));
@@ -2530,7 +2571,7 @@ pub fn verify_live_context(
     assert_eq!(business_count, state.businesses.len() + 3);
     assert_eq!(state.preview_business, None);
     assert!(
-        !click(&mut state, [200, 158]),
+        !click(&mut state, business_row_points().next().unwrap()),
         "Retail group heading cannot select a business"
     );
     assert_eq!(state.step, 1);
@@ -2556,7 +2597,7 @@ pub fn verify_live_context(
     assert_eq!(state.scroll, 0, "up arrow reverses the business list");
     state.scroll(-100);
     assert_eq!(state.scroll, business_count - BUSINESS_ROWS);
-    state.pointer(Some([200, 313]));
+    state.pointer(Some(business_row_points().last().unwrap()));
     assert_eq!(
         state.hovered_business(),
         state.display_rows.last().and_then(|row| row.business())
@@ -2564,15 +2605,14 @@ pub fn verify_live_context(
     state.scroll(100);
     assert_eq!(state.scroll, 0);
     state.scroll = separator - 5;
-    let separator_y = ((BUSINESS_ROW_TOP + 5.5 * BUSINESS_ROW_HEIGHT) * 2.) as i32;
     assert!(
-        !click(&mut state, [200, separator_y]),
+        !click(&mut state, business_row_points().nth(5).unwrap()),
         "blank separator cannot select a business"
     );
     assert_eq!(state.step, 1);
     state.scroll = 0;
     // Original 43ec30 list selection does not emit the generic 443360 cue.
-    state.pointer(Some([200, 158]));
+    state.pointer(Some(business_row_points().next().unwrap()));
     assert!(!state.mouse(true));
     assert!(!state.pointer_click_cue());
     state.pointer(Some([700, 700]));
@@ -2593,7 +2633,7 @@ pub fn verify_live_context(
     // A release over a list row after pressing elsewhere must not select it.
     state.pointer(Some([196, 116]));
     state.mouse(true);
-    state.pointer(Some([200, 158]));
+    state.pointer(Some(business_row_points().next().unwrap()));
     assert!(!state.mouse(false));
     assert_eq!(state.step, 1);
     assert_eq!(
@@ -2601,7 +2641,7 @@ pub fn verify_live_context(
         None,
         "the Day heading is not a business"
     );
-    assert!(click(&mut state, [200, 176]));
+    assert!(click(&mut state, business_row_points().nth(1).unwrap()));
     assert_eq!(state.step, 2);
     // The retained completed-stage circle remains clickable under both
     // window transforms while the base-plate drag stage is open.
@@ -2807,7 +2847,7 @@ pub fn verify_live_context(
         for stage in 0..=3 {
             state.step = stage;
             if stage == 1 {
-                state.pointer(Some([200, 158]));
+                state.pointer(Some(business_row_points().next().unwrap()));
             }
             state.dirty = true;
             assets.prepare(&renderer, &mut state).unwrap();
@@ -3992,6 +4032,10 @@ mod type_list_tests {
             players: Vec::new(),
             era: 0,
         };
+        assets().open(context).unwrap()
+    }
+
+    fn assets() -> Assets {
         Assets {
             base: Vec::new(),
             textures: Vec::new(),
@@ -4001,20 +4045,96 @@ mod type_list_tests {
             styles: vec![Styles::default()],
             order: std::array::from_fn(|id| id as u32),
             block_titles: [None; 52],
+            title_bounds: [30., 5., 190., 28.],
             special_residential_groups: [[-1; 4]; 52],
             text_colors: [0; 17],
             business_list_color: 0,
             entry_bounds: [0.; 4],
             input_bounds: [0., 0., 200., 300.],
         }
-        .open(context)
-        .unwrap()
     }
 
     fn click(state: &mut State, point: [i32; 2]) -> bool {
         state.pointer(Some(point));
         state.mouse(true);
         state.mouse(false)
+    }
+
+    #[test]
+    fn title_draw_uses_block_colour_and_base_plus_three_caption() {
+        let mut assets = assets();
+        assets.tabs[0] = ui::synthetic_text_font(4, 6);
+        assets.text_colors[0] = 0xffffffff;
+        assets.strings = vec![Vec::new(); 4];
+        assets.strings[0] = b"BALTIC AVENUE".iter().map(|b| b - 32).collect();
+        assets.strings[3] = b"BALTIC".iter().map(|b| b - 32).collect();
+        assets.block_titles[0] = Some(block_title_id(0));
+        let mut state = planner(1);
+        for color in [0xff492c58u32, 0xff0168ad] {
+            state.context.category_record[0x94..0x98].copy_from_slice(&color.to_le_bytes());
+            let mut glyphs = vec![Surface::solid(); 2];
+            let backing = assets.paint_title(&state.context, &mut glyphs).unwrap();
+            let mut expected = Surface::solid();
+            expected.rect(
+                assets.title_bounds,
+                [
+                    color,
+                    color,
+                    (color & 0xffffff) | 0x55000000,
+                    (color & 0xffffff) | 0x55000000,
+                ],
+            );
+            assert_eq!(backing.vertices, expected.vertices);
+            assert_eq!(backing.alpha, expected.alpha);
+            let mut short = vec![Surface::solid(); 2];
+            ui::text_widget_style4(
+                &mut short,
+                &assets.tabs[0],
+                &assets.strings[3],
+                [40.403656, 5.6, 175.66975, 28.],
+                0xffffffff,
+            )
+            .unwrap();
+            assert!(!glyphs[0].vertices.is_empty());
+            assert_eq!(glyphs[0].vertices, short[0].vertices);
+            assert_eq!(glyphs[1].vertices, short[1].vertices);
+        }
+    }
+
+    #[test]
+    fn accept_keeps_white_text_before_selection_and_ignores_clicks() {
+        let mut assets = assets();
+        assets.tabs[1] = ui::synthetic_text_font(4, 6);
+        assets.text_colors[0] = 0xffffffff;
+        assets.strings = vec![vec![1]; 1512];
+        assets.textures = (0..144)
+            .map(|id| {
+                let mut texture = Surface::solid();
+                texture.pixels[0] = id;
+                texture
+            })
+            .collect();
+        let mut state = planner(1);
+        for step in 0..4 {
+            state.step = step;
+            state.pointer = None;
+            let mut surfaces = Vec::new();
+            let mut glyphs = vec![Surface::solid(); 2];
+            assets
+                .paint_buttons(&state, &mut surfaces, &mut glyphs)
+                .unwrap();
+            assert_eq!(surfaces[1].pixels[0], if step < 3 { 143 } else { 79 });
+            assert!(!glyphs[0].vertices.is_empty());
+            assert!(
+                glyphs
+                    .iter()
+                    .flat_map(|page| &page.vertices)
+                    .all(|v| v[3..6] == [1.; 3])
+            );
+            assert!(!click(&mut state, [140, 552]));
+            assert_eq!(state.step, step);
+            assert!(!state.submit);
+        }
     }
 
     #[test]
@@ -4085,6 +4205,39 @@ mod type_list_tests {
         assert_eq!(state.step, 0);
         assert!(click(&mut state, [200, 100]));
         assert_eq!((state.kind, state.step), (0, 1));
+    }
+
+    #[test]
+    fn tutorial_business_choice_rejects_wrong_rows_and_accepts_required_rows() {
+        // Original 425034 emits event87 before 42504d..425060 checks the
+        // required Use index. Rejection must leave the planner at step 1.
+        for required in [1, 4, 12] {
+            let mut state = planner(1);
+            state.step = 1;
+            state.display_rows = vec![BusinessRow::Heading(1526)];
+            state
+                .display_rows
+                .extend((0..14).map(BusinessRow::Business));
+            state.set_tutorial_build_use(required);
+            for (row, point) in business_row_points().enumerate() {
+                assert_eq!(business_row(point.map(|v| v as f32 / 2.)), Some(row));
+            }
+            let wrong = if required == 1 { 2 } else { 1 };
+            let point = business_row_points().nth(wrong).unwrap();
+            assert!(click(&mut state, point));
+            assert_eq!(state.take_tutorial_control(), Some(87));
+            assert_eq!(state.step, 1, "wrong use rejected for Use{required}");
+            assert_eq!(state.business, None);
+            if required as usize >= BUSINESS_ROWS {
+                state.scroll(-100);
+            }
+            let visible = required as usize - state.scroll;
+            let point = business_row_points().nth(visible).unwrap();
+            assert!(click(&mut state, point));
+            assert_eq!(state.take_tutorial_control(), Some(87));
+            assert_eq!(state.step, 2, "required use admitted for Use{required}");
+            assert_eq!(state.business, Some(required as u32 - 1));
+        }
     }
 
     #[test]

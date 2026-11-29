@@ -1,4 +1,6 @@
 //! Buffer-only Lua 4.0 embedding. Game callbacks return before C raises errors.
+mod recovery;
+
 use std::{
     ffi::{CStr, CString, c_char, c_int, c_void},
     marker::PhantomData,
@@ -60,6 +62,7 @@ unsafe extern "C" {
         id: u32,
         absolute: c_int,
     ) -> c_int;
+    fn mt4_iterate_binding(runtime: *mut c_void, name: *const c_char) -> c_int;
     fn mt4_new() -> *mut c_void;
     fn mt4_free(runtime: *mut c_void);
     fn mt4_error(runtime: *mut c_void) -> *const c_char;
@@ -273,6 +276,9 @@ impl Runtime {
             ai: &'a mut dyn crate::script_events::Host,
         }
         impl crate::script_events::Host for Host<'_, '_> {
+            fn admit_pending(&mut self, events: &mut crate::script_events::Events) {
+                self.ai.admit_pending(events);
+            }
             fn invoke(
                 &mut self,
                 event: crate::script_events::Event,
@@ -357,6 +363,13 @@ impl Runtime {
     pub fn set_number(&mut self, name: &str, number: f64) -> Result<(), String> {
         let name = CString::new(name).map_err(|_| "Lua global name contains NUL")?;
         self.check(unsafe { mt4_set_number(self.raw.as_ptr(), name.as_ptr(), number) })
+    }
+    /// Original 0x4db3b0: visit table-valued entries of argument 1 with
+    /// callback(key, value), returning its first non-nil result. Lua owns
+    /// traversal and callback errors throughout the protected C operation.
+    pub fn register_iterate(&mut self) -> Result<(), String> {
+        let name = c"C_Iterate";
+        self.check(unsafe { mt4_iterate_binding(self.raw.as_ptr(), name.as_ptr()) })
     }
     pub fn register(&mut self, name: &str, id: u32) -> Result<(), String> {
         let name = CString::new(name).map_err(|_| "Lua function name contains NUL")?;
@@ -733,6 +746,9 @@ impl Drop for Runtime {
         }
     }
 }
+
+#[cfg(test)]
+mod iterate_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1253,7 +1269,7 @@ mod tests {
         assert!(
             runtime
                 .execute("missing", b"C_RunScript('absent.lua')", &mut handler)
-                .is_err()
+                .is_ok()
         );
         runtime
             .script_buffer("scripts/bad.lua", b"this is not Lua")
@@ -1261,7 +1277,7 @@ mod tests {
         assert!(
             runtime
                 .execute("bad", b"C_RunScript('scripts/bad.lua')", &mut handler)
-                .is_err()
+                .is_ok()
         );
         runtime
             .script_buffer("scripts/bad.lua", b"value=19")
@@ -1329,7 +1345,7 @@ mod tests {
         assert!(
             runtime
                 .execute("bad property", b"Scores.missing=4", &mut handler)
-                .is_err()
+                .is_ok()
         );
         runtime
             .execute(

@@ -1,4 +1,4 @@
-//! Private original report fixture, excluding font/draw host seams.
+//! Business report regressions and a private original report fixture.
 use super::*;
 #[test]
 #[ignore = "private original property report fixture"]
@@ -24,6 +24,10 @@ fn matches_native_property_reports() {
     let players = word(&bytes, &mut at) as usize;
     let hour = word(&bytes, &mut at);
     let tick = word(&bytes, &mut at);
+    let clock = openmt2001::clock::Clock {
+        calendar: [hour, 0, 0, 0, 0],
+        timing: [tick, tick, 0, 0, 0, 0],
+    };
     let categories: [[u8; 380]; 52] = records(&bytes, &mut at, 52).try_into().unwrap();
     let buildings = records(&bytes, &mut at, 600);
     let businesses = records(&bytes, &mut at, 600);
@@ -38,10 +42,10 @@ fn matches_native_property_reports() {
             businesses: &businesses,
             info: &info,
             products: &products,
-            hour,
-            tick,
+            clock: &clock,
         },
         players,
+        0,
         &image,
     )
     .unwrap();
@@ -65,10 +69,10 @@ fn matches_native_property_reports() {
             businesses: &businesses,
             info: &info,
             products: &products,
-            hour,
-            tick,
+            clock: &clock,
         },
         players,
+        0,
         &image,
         &resolved,
     )
@@ -212,10 +216,10 @@ fn matches_native_property_reports() {
                 businesses: &controlled,
                 info: &info,
                 products: &products,
-                hour,
-                tick,
+                clock: &clock,
             },
             players,
+            0,
             &image,
         )
         .unwrap();
@@ -226,4 +230,167 @@ fn matches_native_property_reports() {
         );
     }
     assert_eq!(at, bytes.len());
+}
+
+fn put(bytes: &mut [u8], at: usize, value: u32) {
+    bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+fn synthetic_image() -> Vec<u8> {
+    let mut bytes = vec![0; 0x40100];
+    bytes[..2].copy_from_slice(b"MZ");
+    put(&mut bytes, 0x3c, 0x40);
+    bytes[0x40..0x44].copy_from_slice(b"PE\0\0");
+    bytes[0x44..0x46].copy_from_slice(&0x14cu16.to_le_bytes());
+    bytes[0x46..0x48].copy_from_slice(&1u16.to_le_bytes());
+    bytes[0x54..0x56].copy_from_slice(&32u16.to_le_bytes());
+    bytes[0x58..0x5a].copy_from_slice(&0x10bu16.to_le_bytes());
+    put(&mut bytes, 0x74, 0x400000);
+    put(&mut bytes, 0x84, 0x120000);
+    put(&mut bytes, 0x88, 0x40000);
+    put(&mut bytes, 0x8c, 0x100);
+    for (address, value) in [
+        (0x52502c, 0.5f32),
+        (0x525034, 1.),
+        (0x5250e0, 0.01),
+        (0x525af4, 0.6),
+        (0x525c50, 0.4),
+    ] {
+        put(&mut bytes, address - 0x520000 + 0x100, value.to_bits());
+    }
+    let at = 0x5250e8 - 0x520000 + 0x100;
+    bytes[at..at + 8].copy_from_slice(&0.5f64.to_le_bytes());
+    for (i, category) in [0i32, 1, -1, -1].into_iter().enumerate() {
+        put(
+            &mut bytes,
+            0x5397ac - 0x520000 + 0x100 + i * 4,
+            category as u32,
+        );
+    }
+    bytes
+}
+
+struct SyntheticBlock {
+    categories: [[u8; 380]; 52],
+    buildings: [[u8; 916]; 3],
+    businesses: [[u8; 544]; 3],
+    clock: openmt2001::clock::Clock,
+}
+impl SyntheticBlock {
+    fn new() -> Self {
+        let mut block = Self {
+            categories: [[0; 380]; 52],
+            buildings: [[0; 916]; 3],
+            businesses: [[0; 544]; 3],
+            clock: openmt2001::clock::Clock {
+                calendar: [6, 0, 0, 0, 0],
+                timing: [62_500, 100, 0, 0, 0, 0],
+            },
+        };
+        block.categories[0][5] = 2;
+        put(&mut block.categories[0], 0x15c, 0x591318);
+        for (slot, owner) in [1, 2, 0].into_iter().enumerate() {
+            let building = &mut block.buildings[slot];
+            put(building, 0x1c, slot as u32);
+            put(building, 0x30, 100);
+            put(building, 0x38, 1000f32.to_bits());
+            put(building, 0x40, 0x617628);
+            if slot < 2 {
+                put(building, 0x44, 0x591318 + (slot as u32 + 1) * 916);
+            }
+            block.businesses[slot][8..10].copy_from_slice(&(slot as i16).to_le_bytes());
+            block.businesses[slot][0xa] = owner;
+        }
+        block
+    }
+    fn report(&self, viewer: u8, image: &PeImage<'_>) -> Result<Report, String> {
+        let memberships = crate::block_information::land_rent::runtime_memberships(
+            &self.categories,
+            &self.buildings,
+        )?;
+        Report::from_memberships(
+            &SavedInputs {
+                categories: &self.categories,
+                buildings: &self.buildings,
+                businesses: &self.businesses,
+                info: &[[0; 116]; 45],
+                products: &[[[0; 2]; 6]; 45],
+                clock: &self.clock,
+            },
+            2,
+            viewer,
+            image,
+            &memberships,
+        )
+    }
+}
+fn money(report: &Report, slot: usize) -> f32 {
+    report
+        .rows(0, 4, false)
+        .iter()
+        .find_map(|row| match row {
+            Row::Business {
+                slot: actual,
+                value: Value::Money(value),
+                ..
+            } if *actual == slot => Some(*value),
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[test]
+fn own_business_uses_sale_while_rival_and_city_use_takeover_for_each_viewer() {
+    let bytes = synthetic_image();
+    let image = PeImage::parse(&bytes).unwrap();
+    let block = SyntheticBlock::new();
+    for (viewer, expected) in [(0, [400., 2000., 2000.]), (1, [2000., 400., 2000.])] {
+        let report = block.report(viewer, &image).unwrap();
+        assert_eq!(
+            std::array::from_fn::<_, 3, _>(|slot| money(&report, slot)),
+            expected
+        );
+    }
+    assert!(block.report(2, &image).is_err());
+}
+
+#[test]
+fn takeover_decay_uses_normal_ticks_at_the_625_tick_boundary() {
+    let bytes = synthetic_image();
+    let image = PeImage::parse(&bytes).unwrap();
+    let mut block = SyntheticBlock::new();
+    for normal in [100, 724, 725] {
+        block.clock.timing[1] = normal;
+        for total in [normal, 62_500, 125_000] {
+            block.clock.timing[0] = total;
+            let report = block.report(1, &image).unwrap();
+            assert_eq!(money(&report, 1), 400.);
+            for slot in [0, 2] {
+                let expected = if normal < 725 { 2000. } else { 1980.1 };
+                // The original keeps binary32 intermediates in its decay premium.
+                assert!(
+                    (money(&report, slot) - expected).abs() < 0.0002,
+                    "slot{slot}, total{total}, normal{normal}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn takeover_rows_keep_location_premium_and_complete_group_discount() {
+    let bytes = synthetic_image();
+    let image = PeImage::parse(&bytes).unwrap();
+    let mut block = SyntheticBlock::new();
+    put(&mut block.categories[0], 0x84, 1f32.to_bits());
+    let report = block.report(1, &image).unwrap();
+    assert_eq!(money(&report, 0), 2500.);
+    assert_eq!(money(&report, 1), 400.);
+    assert_eq!(money(&report, 2), 2500.);
+
+    block.categories[1][5] = 2;
+    let report = block.report(1, &image).unwrap();
+    assert_eq!(money(&report, 0), 600.);
+    assert_eq!(money(&report, 1), 400.);
+    assert_eq!(money(&report, 2), 600.);
 }

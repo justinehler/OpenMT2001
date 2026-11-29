@@ -3,6 +3,7 @@
 //! objectives. This is the map/population stage, not the complete boot sequence.
 mod business;
 pub mod camera;
+pub mod interface_controls;
 pub mod objective_selection;
 mod player;
 pub mod prompt_dismiss;
@@ -19,9 +20,11 @@ pub enum Command {
     Objective,
     Prompt,
     TutorialDisableAllControls,
+    TutorialEnableAllControls,
     TutorialDisableAllPicking,
     TutorialEnableAllPicking,
     TutorialDisableCameraControl,
+    TutorialEnableCameraControl,
     TutorialArrow,
     TutorialMessage,
     TutorialDismissPrompt,
@@ -56,6 +59,9 @@ pub enum Command {
     ResultDisableBypass,
     ResultCredits,
     ResultEnd,
+    ResultEndCutScene,
+    ResultCutSceneString,
+    ResultLogos,
 }
 
 pub trait Hooks: crate::map_script::Hooks {
@@ -157,6 +163,7 @@ pub struct Context<'a, 'image> {
     pub precision: crate::x87::Precision,
     /// Borrow the retained script stream across nested and scheduled calls.
     pub script_random: Option<&'a std::cell::RefCell<&'a mut u32>>,
+    pub procedural: Option<&'a std::cell::RefCell<crate::map_script::procedural::Context<'a>>>,
     pub building_parameters: crate::building_parameters::BuildingKinds,
     pub total_clock: u32,
     pub image: &'a crate::pe::PeImage<'image>,
@@ -285,11 +292,14 @@ impl Bindings {
         self.selected_objective.bind(level);
     }
 
-    /// Reserves callback IDs1..14,100..164,200..290,300..406,500..502,600..609,700..750,800..810. Host buffers
+    /// Reserves callback IDs1..14,100..164,200..290,300..406,500..502,600..609,700..756,800..810. Host buffers
     /// registered with Runtime::script_buffer satisfy nested C_RunScript calls.
     pub fn register(vm: &mut Runtime, image: &crate::pe::PeImage<'_>) -> Result<Self, String> {
         register_calendar(vm)?;
+        vm.register_iterate()?;
+        interface_controls::register(vm)?;
         let map = crate::map_script::Bindings::register(vm, 1, 2)?;
+        vm.register_coerced("C_BuildRandomCity", 756, "")?;
         business::register(vm)?;
         let commodities = crate::commodity_script::Bindings::register(vm, image, 100)?;
         let properties = crate::initial_conditions::Bindings::register(vm, 300)?;
@@ -342,9 +352,6 @@ impl Bindings {
             ),
             ("Pause", 9),
             ("Unpause", 10),
-            ("TutorialDisableAllControls", 720),
-            ("TutorialDisableAllPicking", 721),
-            ("TutorialDisableCameraControl", 722),
         ] {
             vm.register(name, id)?;
         }
@@ -517,7 +524,6 @@ impl Bindings {
         // Native 4dc4a7, 4dc5ec and 4dc605 bind the three Tutorial 2
         // position/picking methods to 4db740, 4db970 and 4db9e0.
         vm.register_coerced("TutorialPositionPrompt", 731, "NN")?;
-        vm.register("TutorialEnableAllPicking", 746)?;
         vm.register_coerced("TutorialEnableBlockPicking", 732, "N")?;
         vm.register_coerced("TutorialEnableBuildingPicking", 733, "N")?;
         //4dac40: two tonumber arguments and a lua_isnumber-gated third.
@@ -538,7 +544,7 @@ impl Bindings {
         }
         vm.execute(
             "Game bindings",
-            b"Camera={SetFlybyMode=C_ResultFlyby}; Interface={ForcePlayerToBid=TutorialForceBid,ForcePlayerToPass=TutorialForcePass,ForcePlayerToPullOut=TutorialForcePullOut,CreatePrompt=CreatePrompt,CreateEventList=TutorialCreateEventList,CreateMessage=TutorialCreateMessage,DismissPrompt=TutorialDismissPrompt,AddArrow=TutorialAddArrow,DisableAllControls=TutorialDisableAllControls,DisableAll3DPicking=TutorialDisableAllPicking,EnableAll3DPicking=TutorialEnableAllPicking,DisableCameraControl=TutorialDisableCameraControl,EnableControl=TutorialEnableControl,EnableControlAndChildren=TutorialEnableControlAndChildren,DisableControl=TutorialDisableControl,PositionPrompt=TutorialPositionPrompt,EnableBlockPicking=TutorialEnableBlockPicking,EnableBuildingPicking=TutorialEnableBuildingPicking,SetTutorialType=TutorialSetBuildType,SetTutorialUse=TutorialSetBuildUse}",
+            b"Camera={SetFlybyMode=C_ResultFlyby}; Interface={ForcePlayerToBid=TutorialForceBid,ForcePlayerToPass=TutorialForcePass,ForcePlayerToPullOut=TutorialForcePullOut,CreatePrompt=CreatePrompt,CreateEventList=TutorialCreateEventList,CreateMessage=TutorialCreateMessage,DismissPrompt=TutorialDismissPrompt,AddArrow=TutorialAddArrow,DisableAllControls=TutorialDisableAllControls,EnableAllControls=TutorialEnableAllControls,DisableAll3DPicking=TutorialDisableAllPicking,EnableAll3DPicking=TutorialEnableAllPicking,DisableCameraControl=TutorialDisableCameraControl,EnableCameraControl=TutorialEnableCameraControl,EnableControl=TutorialEnableControl,EnableControlAndChildren=TutorialEnableControlAndChildren,DisableControl=TutorialDisableControl,PositionPrompt=TutorialPositionPrompt,EnableBlockPicking=TutorialEnableBlockPicking,EnableBuildingPicking=TutorialEnableBuildingPicking,SetTutorialType=TutorialSetBuildType,SetTutorialUse=TutorialSetBuildUse}",
             &mut |_, _| Err("unexpected binding callback".into()),
         )?;
         camera::register(vm)?;
@@ -570,6 +576,10 @@ impl Bindings {
         let mut live_context = *context;
         live_context.update_clock(state.clock);
         let context = &live_context;
+        if let Some(command) = interface_controls::command(id) {
+            hooks.command(command, arguments)?;
+            return Ok(None);
+        }
         if business::contains(id) {
             return business::handle(
                 id,
@@ -625,7 +635,7 @@ impl Bindings {
                 },
             );
         }
-        if self.map.contains(id) {
+        if self.map.contains(id) || id == 756 {
             // Reborrow current resident storage for every map command. A map
             // mutation after People.Create therefore invalidates real residents.
             let mut utility_owners = [0; 4];
@@ -671,7 +681,25 @@ impl Bindings {
                 notifications: context.notifications,
                 construction_components: *state.construction_components,
             };
-            let result = self.map.handle(id, arguments, &mut map, geometry, hooks);
+            let result = if id == 756 {
+                let owner = context
+                    .procedural
+                    .ok_or("C_BuildRandomCity requires its live generator RNG and selection")?;
+                let mut owner = owner
+                    .try_borrow_mut()
+                    .map_err(|_| "random-city state is already borrowed")?;
+                crate::map_script::procedural::build_random_city(
+                    &mut map,
+                    state.definitions,
+                    state.clock.calendar[2] as i32,
+                    &mut owner,
+                    geometry,
+                    hooks,
+                )
+                .map(|_| None)
+            } else {
+                self.map.handle(id, arguments, &mut map, geometry, hooks)
+            };
             // Preserve partial side effects even if a later required host call fails.
             *state.construction_components = map.construction_components;
             return result;
@@ -805,20 +833,23 @@ impl Bindings {
                 hooks.command(command, arguments)?;
                 Ok(None)
             }
+            753..=755 => {
+                let command = match id {
+                    753 => Command::ResultEndCutScene,
+                    754 => Command::ResultCutSceneString,
+                    755 => Command::ResultLogos,
+                    _ => unreachable!(),
+                };
+                hooks.command(command, arguments)?;
+                Ok(None)
+            }
             708 => random::handle(context.script_random, arguments).map(Some),
             750 => {
                 player::money(state.current_player, state.players, state.player_accounts).map(Some)
             }
-            746 => {
-                hooks.command(Command::TutorialEnableAllPicking, arguments)?;
-                Ok(None)
-            }
             725 | 749 => prompt_dismiss::handle(id, hooks),
-            720..=724 | 726..=733 => {
+            723..=724 | 726..=733 => {
                 let command = match id {
-                    720 => Command::TutorialDisableAllControls,
-                    721 => Command::TutorialDisableAllPicking,
-                    722 => Command::TutorialDisableCameraControl,
                     723 => Command::TutorialArrow,
                     724 => Command::TutorialMessage,
                     726 => Command::TutorialEnableControl,

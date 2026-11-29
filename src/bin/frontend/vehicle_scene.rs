@@ -176,78 +176,6 @@ impl Layer {
         scene.draws.append(&mut self.surfaces);
     }
 
-    /// 500220's descriptor narrow phase, gated by the same active/height/LOD
-    /// policy as 44d4b0's visible vehicles. Preserve the auxiliary instance ID.
-    pub fn pick(
-        &self,
-        sample: openmt2001::flyby::CameraSample,
-        detail: u32,
-        scale: f32,
-        world_size: [f32; 2],
-        point: [i32; 2],
-        nearest: &mut f32,
-    ) -> Result<Option<usize>, String> {
-        let policy = Policy::from_detail(detail, scale)?.distances;
-        let [near, _] = camera::city_clip(sample.eye[1])?;
-        if near >= policy.far_distance {
-            return Ok(None);
-        }
-        let projection = QueryProjection::new(
-            world_size[0],
-            world_size[1],
-            sample.vertical_fov,
-            near,
-            policy.far_distance,
-        )?;
-        let view = camera::scene_view_with_up(sample.eye, sample.target, sample.up);
-        let mut hit = None;
-        for (id, auxiliary) in self.auxiliaries.iter().enumerate() {
-            let vehicle = u32::from_le_bytes(auxiliary[0x38..0x3c].try_into().unwrap()) as usize;
-            let y = f32::from_le_bytes(auxiliary[8..12].try_into().unwrap());
-            if self
-                .records
-                .get(vehicle)
-                .ok_or("road auxiliary vehicle outside pool")?[0x14]
-                == 0
-                || !visible_height(y)
-            {
-                continue;
-            }
-            let handle = u32::from_le_bytes(auxiliary[..4].try_into().unwrap());
-            let offset = handle
-                .checked_sub(0x689080)
-                .ok_or("road model below catalogue")?;
-            if offset % 16 != 0 || offset / 16 >= 87 {
-                return Err("road model outside catalogue".into());
-            }
-            let definition = self.definitions[(offset / 16) as usize]
-                .as_ref()
-                .ok_or("active road model absent")?;
-            if policy
-                .initial_pose(auxiliary, definition, view, &projection)?
-                .is_none()
-            {
-                continue;
-            }
-            let object_view = crate::people_scene::object_view(
-                view,
-                crate::people_scene::object_matrix(auxiliary)?,
-            );
-            let d = |at| f32::from_le_bytes(definition[at..at + 4].try_into().unwrap());
-            let bounds = std::array::from_fn(|i| {
-                camera::transform_scene_point(
-                    object_view,
-                    [d(i * 12), d(i * 12 + 4), d(i * 12 + 8)],
-                )
-            });
-            let center = camera::transform_scene_point(object_view, [d(96), d(100), d(104)]);
-            if projection.query(&bounds, center, d(112), point, nearest)? {
-                hit = Some(id);
-            }
-        }
-        Ok(hit)
-    }
-
     pub fn reframe(
         &self,
         scene: &mut openmt2001::render_scene::Scene,
@@ -334,7 +262,15 @@ impl Layer {
             let definition = self.definitions[slot]
                 .as_ref()
                 .ok_or("active road model absent")?;
-            let Some(lod) = policy.initial_pose(auxiliary, definition, view, &projection)? else {
+            // 0x4e0b50 reads the normal model flags before choosing a LOD.
+            let normal = self
+                .models
+                .get(slot * 2)
+                .and_then(Option::as_ref)
+                .ok_or("active road model absent")?;
+            let Some(lod) =
+                policy.initial_pose(auxiliary, definition, normal.flags, view, &projection)?
+            else {
                 continue;
             };
             let model = self.models[slot * 2 + lod]
@@ -386,6 +322,106 @@ mod tests {
         tga[markers] = 64;
         tga[markers + 4] = 192;
         tga
+    }
+
+    fn clipping_layer(flags: u32) -> Layer {
+        let mut auxiliary = [0; 284];
+        auxiliary[..4].copy_from_slice(&0x689080_u32.to_le_bytes());
+        auxiliary[0xb8] = 1;
+        for at in [0x1c, 0x20, 0x24] {
+            auxiliary[at..at + 4].copy_from_slice(&1_f32.to_le_bytes());
+        }
+        auxiliary[8..12].copy_from_slice(&2_f32.to_le_bytes());
+        let mut definition = [0; 116];
+        for corner in 0..8 {
+            for axis in 0..3 {
+                let value = if corner & (1 << axis) == 0 {
+                    -4_f32
+                } else {
+                    4.
+                };
+                let at = corner * 12 + axis * 4;
+                definition[at..at + 4].copy_from_slice(&value.to_le_bytes());
+            }
+        }
+        definition[112..].copy_from_slice(&7_f32.to_le_bytes());
+        let mut records: Box<[[u8; 208]; 200]> =
+            vec![[0; 208]; 200].into_boxed_slice().try_into().unwrap();
+        records[0][0x14] = 1;
+        // Different LOD flags catch consulting the selected LOD's flags instead
+        // of the normal model's flags, as required by 0x4e0b50.
+        let models = [flags, flags ^ 8]
+            .into_iter()
+            .enumerate()
+            .map(|(lod, flags)| {
+                Some(Model {
+                    flags,
+                    parts: vec![crate::object_scene::Part {
+                        page: 0,
+                        vertices: vec![[0., 0., 0., 0., 0., 0., lod as f32, 0.]; 3],
+                        normals: vec![[0., 0., 1.]; 3],
+                    }],
+                })
+            })
+            .collect();
+        Layer {
+            records,
+            auxiliaries: vec![auxiliary],
+            definitions: vec![Some(definition)],
+            models: Arc::new(models),
+            suncolors: openmt2001::lighting::SunColors::parse(&synthetic_suncols()).unwrap(),
+            surfaces: vec![],
+            range: 0..1,
+            signal_lanes: vec![],
+        }
+    }
+
+    #[test]
+    fn road_drawing_uses_normal_mesh_flags_at_depth_boundaries() {
+        let sample = openmt2001::flyby::CameraSample {
+            eye: [0., 2., 0.],
+            target: [0., 2., 1.],
+            up: [0., 1., 0.],
+            vertical_fov: 45.,
+        };
+        let mut draws = vec![OwnedDraw::texture_page(
+            openmt2001::render::SurfaceMode::StaticOpaque,
+            1,
+            1,
+            vec![255; 4].into(),
+        )];
+        for flags in [0x1001, 0x1009] {
+            let mut layer = clipping_layer(flags);
+            let light = layer.suncolors.sample(12, 0).unwrap();
+            for scale in [1_f32, 2.] {
+                let far = 500. * scale;
+                for (depth, visible, lod) in [
+                    (100., true, 0.),
+                    (far - 8., true, 1.),
+                    (far, flags & 8 == 0, 1.),
+                    (far + 0.25, flags & 8 == 0, 1.),
+                    (far + 8., false, 1.),
+                    (-0.25, flags & 8 == 0, 0.),
+                    (-8., false, 0.),
+                ] {
+                    layer.auxiliaries[0][12..16].copy_from_slice(&depth.to_le_bytes());
+                    layer
+                        .fill(&mut draws, sample, 0, scale, &light, [1280., 960.])
+                        .unwrap();
+                    let context = format!("flags {flags:x}, scale {scale}, depth {depth}");
+                    assert_eq!(!draws[0].vertices.is_empty(), visible, "{context}");
+                    if visible {
+                        assert_eq!(draws[0].vertices[0][6], lod, "{context}");
+                    }
+                }
+            }
+            layer.auxiliaries[0][12..16].copy_from_slice(&100_f32.to_le_bytes());
+            layer.auxiliaries[0][0xb8] = 0;
+            layer
+                .fill(&mut draws, sample, 0, 1., &light, [1280., 960.])
+                .unwrap();
+            assert!(draws[0].vertices.is_empty());
+        }
     }
 
     #[test]
@@ -462,55 +498,6 @@ mod tests {
             up: [0., 1., 0.],
             vertical_fov: 45.,
         };
-        assert_eq!(
-            layer
-                .pick(sample, 50, 1., [1280., 960.], [640, 480], &mut 1_000_000.)
-                .unwrap(),
-            Some(0)
-        );
-        assert_eq!(
-            layer
-                .pick(sample, 50, 1., [1280., 960.], [640, 480], &mut 1.)
-                .unwrap(),
-            None
-        );
-        layer.records[0][0x14] = 0;
-        assert_eq!(
-            layer
-                .pick(sample, 50, 1., [1280., 960.], [640, 480], &mut 1_000_000.)
-                .unwrap(),
-            None
-        );
-        layer.records[0][0x14] = 1;
-        layer.auxiliaries[0][8..12].copy_from_slice(&(-2_f32).to_le_bytes());
-        assert_eq!(
-            layer
-                .pick(sample, 50, 1., [1280., 960.], [640, 480], &mut 1_000_000.)
-                .unwrap(),
-            None
-        );
-        layer.auxiliaries[0][8..12].copy_from_slice(&2_f32.to_le_bytes());
-        // The vertical FOV is fixed, so a 16:9 viewport moves the same pick
-        // region right by half the added width. A 4:3 pick would not move it.
-        let wide = crate::frame_target::world_logical_size(
-            [1920, 1080],
-            crate::render_settings::FrameLayout::Stretch,
-        );
-        let region = |size: [f32; 2]| -> Vec<i32> {
-            (0..size[0] as i32)
-                .filter(|&x| {
-                    layer
-                        .pick(sample, 50, 1., size, [x, 480], &mut 1_000_000.)
-                        .unwrap()
-                        == Some(0)
-                })
-                .collect()
-        };
-        let (narrow, shifted) = (region([1280., 960.]), region(wide));
-        assert!(narrow[0] > 0, "the region must not be clipped at the edge");
-        let offset = ((wide[0] - 1280.) / 2.).round() as i32;
-        assert!((shifted[0] - narrow[0] - offset).abs() <= 1);
-        assert!((shifted[shifted.len() - 1] - narrow[narrow.len() - 1] - offset).abs() <= 1);
         layer
             .fill(&mut draws, sample, 50, 1., &light, [1280., 960.])
             .unwrap();
@@ -697,6 +684,7 @@ mod tests {
                 .initial_pose(
                     auxiliary,
                     layer.definitions[slot].as_ref().unwrap(),
+                    layer.models[slot * 2].as_ref().unwrap().flags,
                     view,
                     &projection,
                 )

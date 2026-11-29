@@ -1459,15 +1459,19 @@ fn tutorial_eight(mode: crate::compatibility::Mode) {
         assert_eq!(planning.step, 0, "wrong type rejected");
         assert_eq!(click(&mut planning, [100, 100]), Some(86));
         host.tutorial_event(&mut session, &assets, 86).unwrap();
-        assert_eq!(click(&mut planning, [100, 186]), Some(87));
+        let wrong_row = if use_index == 1 { 2 } else { 1 };
+        let wrong_use = crate::build_view::business_row_points()
+            .nth(wrong_row)
+            .unwrap();
+        assert_eq!(click(&mut planning, wrong_use), Some(87));
         host.tutorial_event(&mut session, &assets, 87).unwrap();
         assert_eq!(planning.step, 1, "wrong use rejected");
         'uses: for scroll in 0..45 {
             if scroll > 0 {
                 planning.scroll(-1);
             }
-            for row in 0..10 {
-                if click(&mut planning, [100, 150 + row * 18]) == Some(87) {
+            for point in crate::build_view::business_row_points() {
+                if click(&mut planning, point) == Some(87) {
                     host.tutorial_event(&mut session, &assets, 87).unwrap();
                     if planning.step == 2 {
                         break 'uses;
@@ -4421,7 +4425,9 @@ fn original_tutorial_twelve_lease_auction_flow() {
     );
     // 42504d compares the selected list index with SetTutorialUse(1).
     // Use row1 is visible without scrolling in the original list.
-    planning.pointer(Some([200, 175]));
+    planning.pointer(Some(
+        crate::build_view::business_row_points().nth(1).unwrap(),
+    ));
     assert_eq!(planning.tutorial_control_at(), Some(87));
     assert!(!planning.mouse(true));
     assert!(planning.mouse(false));
