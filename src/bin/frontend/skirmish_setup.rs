@@ -358,7 +358,7 @@ impl SetupPanel {
                     .get(id * 2..id * 2 + 2)
                     .ok_or("missing font pages")?
                     .iter()
-                    .map(Surface::new)
+                    .map(Surface::from_cached_texture)
                     .collect(),
                 tab: fs::read(installer.join("Standard/fonts").join(name))
                     .map_err(|e| e.to_string())?,
@@ -369,7 +369,7 @@ impl SetupPanel {
             .map_err(|e| e.to_string())?
             .textures
             .iter()
-            .map(Surface::new)
+            .map(Surface::from_cached_texture)
             .collect();
         let panel = Self {
             headings: [2226, 2228],

@@ -399,14 +399,14 @@ impl Assets {
         .map_err(|e| e.to_string())?
         .textures
         .iter()
-        .map(Surface::new)
+        .map(Surface::from_cached_texture)
         .collect();
         let fonts =
             openmt2001::texture::TextureSet::parse(payload("gamedata2/font640/textures.gtd")?)
                 .map_err(|e| e.to_string())?
                 .textures[6..8]
                 .iter()
-                .map(Surface::new)
+                .map(Surface::from_cached_texture)
                 .collect();
         let image = openmt2001::pe::PeImage::parse(exe)?;
         let body = u32::from_le_bytes(image.at(0x5362c0, 4)?.try_into().unwrap());

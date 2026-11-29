@@ -148,9 +148,9 @@ impl Assets {
         for (side, first) in [105, 93].into_iter().enumerate() {
             for state in 0..4 {
                 slider_textures[first + state] =
-                    Surface::new(generic.textures.get(first + state).ok_or_else(|| {
-                        format!("original Save Game scrollbar arrow {side}:{state} missing")
-                    })?);
+                    Surface::from_cached_texture(generic.textures.get(first + state).ok_or_else(
+                        || format!("original Save Game scrollbar arrow {side}:{state} missing"),
+                    )?);
             }
         }
         let tab1 = fs::read(installer.join("Standard/fonts/tahoma12bldnoantip.tab"))
@@ -190,9 +190,18 @@ impl Assets {
             bounds,
             list_layout,
             info_layout,
-            font1: atlas.textures[2..4].iter().map(Surface::new).collect(),
-            font2: atlas.textures[4..6].iter().map(Surface::new).collect(),
-            font4: atlas.textures[8..10].iter().map(Surface::new).collect(),
+            font1: atlas.textures[2..4]
+                .iter()
+                .map(Surface::from_cached_texture)
+                .collect(),
+            font2: atlas.textures[4..6]
+                .iter()
+                .map(Surface::from_cached_texture)
+                .collect(),
+            font4: atlas.textures[8..10]
+                .iter()
+                .map(Surface::from_cached_texture)
+                .collect(),
             tab1,
             tab2,
             tab4,

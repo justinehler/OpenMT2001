@@ -3450,6 +3450,7 @@ fn original_tutorial_six_management_flow() {
     );
     host.tutorial_event(&mut session, &assets, control).unwrap();
     let demolition_status = host.status(&session);
+    let mut demolition_updates = demolition_status.demolished_buildings.clone();
     let final_prompt = demolition_status.prompts.last().unwrap().clone();
     assert_eq!(final_prompt.dismissal_id, 24);
     // Native demolition has two floor-count*25 waits around the model
@@ -3459,15 +3460,26 @@ fn original_tutorial_six_management_flow() {
             break;
         }
         host.frame(&mut session, &assets, 40);
+        let status = host.status(&session);
+        demolition_updates.extend(status.demolished_buildings);
         assert!(
-            host.status(&session).failure.is_none(),
+            status.failure.is_none(),
             "natural demolition consumer: {:?}",
-            host.status(&session).failure
+            status.failure
         );
     }
     assert_eq!(
         session.world.buildings[owned_slot][0x3f], 0,
         "actual queued demolition removes the building"
+    );
+    assert_eq!(
+        demolition_updates,
+        vec![owned_slot as u16],
+        "one applied command reaches the parent-block selection consumer"
+    );
+    assert!(
+        host.status(&session).demolished_buildings.is_empty(),
+        "later dust/status updates do not repeat the camera request"
     );
     let refreshed = session
         .scene(
