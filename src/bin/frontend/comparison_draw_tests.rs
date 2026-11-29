@@ -271,6 +271,7 @@ fn chat_lines_use_sender_colour_and_stack_up_from_city_bottom() {
             parameter_bits: 10000f32.to_bits(),
             difficulty: 0,
             map: b"Map".to_vec(),
+            map_checksum: 0,
         },
         b"Host".to_vec(),
         0,

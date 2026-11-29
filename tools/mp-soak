@@ -6,7 +6,8 @@ usage: tools/mp-soak GAME [--days N | --ticks N] [--players N] [--ai N]
                      [--scenario NET] [--map NAME] [--target N]
                      [--difficulty 0|1|2] [--pace-ms N] [--out DIR]
                      [--timeout SECONDS] [--host-actions FILE]
-                     [--drop-host TICK | --quit-host TICK | --drop-client N:TICK]
+                     [--drop-host TICK | --drop-host-in-auction |
+                      --quit-host TICK | --drop-client N:TICK]
                      [--client-actions N:FILE]... -- PEER_OPTIONS...
 
 GAME is the `game` binary (cargo build --release -p openmt-game --features
@@ -34,8 +35,21 @@ how many of each action the game applied and refused.
 hourly log reaches TICK. --quit-host TICK uses Options > Quit > Yes instead.
 Survivors run to their own end; their hours are compared through the host's
 last hour, then against each other through the end. Their final outcome and tick are printed.
+
+--drop-host-in-auction waits for both humans to report the same live bidding
+window, then kills the host. The host uses --auctions wait; request the auction
+from the client so the host has the first human turn and holds it for the drop:
+
+  tools/mp-soak GAME --days 1 --drop-host-in-auction --timeout 180 \\
+      --client-actions 1:tools/mp-soak-actions/auction-drop-client.txt \\
+      -- --fixtures --dialogs last --auctions pass
+
+The check fails unless the promoted client resolves that auction exactly once
+and advances its clock afterward. This mode requires two humans; --ai is allowed.
+
 """
 import argparse
+import json
 import os
 import re
 import socket
@@ -109,6 +123,59 @@ def drop_when_reached(drop, peers, out):
     return True
 
 
+def events(log_path):
+    """Read complete JSON lines; a running peer can be partway through a write."""
+    with open(log_path) as log:
+        for line in log:
+            try:
+                yield json.loads(line)
+            except json.JSONDecodeError:
+                continue
+
+
+def latest_auction(log):
+    return next((event for event in reversed(list(log))
+                 if event.get("auction") in ("bidding", "settling", "resolved")), None)
+
+
+def bidding_on_both(out):
+    """Use the latest lifecycle state, never an old bidding announcement."""
+    try:
+        states = [latest_auction(events(os.path.join(out, f"{name}.log")))
+                  for name in ("host", "client1")]
+    except OSError:
+        return None
+    if any(not state or state["auction"] != "bidding" for state in states):
+        return None
+    if any(states[0].get(key) != states[1].get(key) for key in ("auction_id", "category")):
+        return None
+    return states
+
+
+def auction_survived(log_path, opened):
+    """Require one closure after promotion and a running clock after closure."""
+    log = list(events(log_path))
+    resolved = [(i, event) for i, event in enumerate(log)
+                if event.get("auction") == "resolved"
+                and event.get("auction_id") == opened["auction_id"]
+                and event.get("category") == opened["category"]]
+    promoted = next((i for i, event in enumerate(log)
+                     if event.get("event") == "promoted"), None)
+    if len(resolved) != 1 or promoted is None or resolved[0][0] <= promoted:
+        print("client1 did not resolve the dropped auction exactly once after promotion",
+              file=sys.stderr)
+        return False
+    if latest_auction(log[:promoted]) != opened:
+        print("client1 left bidding before promotion", file=sys.stderr)
+        return False
+    summary = next((event for event in reversed(log) if "peer" in event), {})
+    if summary.get("tick", 0) <= resolved[0][1]["tick"]:
+        print("client1 clock did not advance after the auction resolved", file=sys.stderr)
+        return False
+    print(f"client1 auction after promotion: {json.dumps(resolved[0][1])}")
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Run a headless connected soak and compare the peers.",
@@ -140,6 +207,11 @@ def main():
         "--drop-host", type=int, metavar="TICK",
         help="kill the host (SIGKILL) once its hourly log reaches TICK; "
         "compare survivors through the host's last hour and against each other afterwards",
+    )
+    loss.add_argument(
+        "--drop-host-in-auction", action="store_true",
+        help="kill the host while both humans report bidding; use a client buy "
+        "action and --auctions pass (the host overrides this with wait)",
     )
     loss.add_argument(
         "--quit-host", type=int, metavar="TICK",
@@ -175,6 +247,10 @@ def main():
         drop = ("host", 0, args.drop_host)
     if args.quit_host is not None and args.quit_host < 0:
         parser.error("--quit-host needs a nonnegative tick")
+    if args.drop_host_in_auction:
+        if args.players != 2:
+            parser.error("--drop-host-in-auction requires exactly two humans")
+        drop = ("host", 0, None)
 
     out = args.out or tempfile.mkdtemp(prefix="mp-soak-")
     os.makedirs(out, exist_ok=True)
@@ -193,6 +269,8 @@ def main():
         host += ["--target", str(args.target)]
     if args.quit_host is not None:
         host += ["--quit-at", str(args.quit_host)]
+    if args.drop_host_in_auction:
+        host += ["--auctions", "wait"]
     commands = [("host", host)] + [
         (f"client{n}", common + ["--join", f"127.0.0.1:{port}"])
         for n in range(1, args.players)
@@ -225,13 +303,24 @@ def main():
         print(f"started {name} (pid {process.pid}): {' '.join(command)}", file=sys.stderr)
 
     dropped = False
+    auction_opened = None
 
     failed = False
     try:
         running = list(peers)
         while running:
             if drop and not dropped:
-                dropped = drop_when_reached(drop, peers, out)
+                if args.drop_host_in_auction:
+                    bidding = bidding_on_both(out)
+                    if bidding and peers[0][1].poll() is None:
+                        for name, state in zip(("host", "client1"), bidding):
+                            print(f"{name} auction at drop: {json.dumps(state)}")
+                        auction_opened = bidding[1]
+                        peers[0][1].kill()
+                        dropped = True
+                        print("dropping host during auction bidding", file=sys.stderr)
+                else:
+                    dropped = drop_when_reached(drop, peers, out)
             for peer in list(running):
                 name, process = peer[0], peer[1]
                 status = process.poll()
@@ -246,7 +335,7 @@ def main():
                     print(f"timed out after {args.timeout} s", file=sys.stderr)
                     failed = True
                 break
-            time.sleep(0.5)
+            time.sleep(0.01 if args.drop_host_in_auction and not dropped else 0.5)
         # A failed peer usually takes the others with it; give them a moment
         # to report, then stop only the processes this script started.
         deadline = time.monotonic() + 10
@@ -268,8 +357,20 @@ def main():
 
     logs = [os.path.join(out, f"{name}.log") for name, _ in commands]
     if drop and not dropped:
-        print(f"{drop[0]} never reached tick {drop[2]}", file=sys.stderr)
+        reason = "both peers never reached auction bidding" if args.drop_host_in_auction else (
+            f"{drop[0]} never reached tick {drop[2]}")
+        print(reason, file=sys.stderr)
         failed = True
+    if auction_opened:
+        # Recheck the closed host log: reject a settlement racing the kill.
+        state = latest_auction(events(logs[0]))
+        if (not state or state["auction"] != "bidding"
+                or any(state.get(key) != auction_opened[key]
+                       for key in ("auction_id", "category"))):
+            print("host left bidding before it was killed", file=sys.stderr)
+            failed = True
+        if not auction_survived(logs[1], auction_opened):
+            failed = True
     lost = ["--lost", str(drop[1])] if dropped else []
     if args.quit_host is not None:
         with open(logs[0]) as log:

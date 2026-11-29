@@ -1497,6 +1497,13 @@ pub struct Intro {
     /// The presented frame; Alt+F5 reads it back (0x458af0).
     frame_target: FrameTarget,
     render_scale: crate::render_settings::RenderScale,
+    engine_page: crate::render_settings::EnginePage,
+    engine_page_prepared: Option<(
+        crate::render_settings::RenderSettings,
+        usize,
+        bool,
+        PreparedScene,
+    )>,
     started: Instant,
     last_sample: Option<usize>,
     ended: bool,
@@ -1913,6 +1920,11 @@ impl Intro {
             [window.width, window.height],
         );
         frame_target.set_post_aa(&renderer, settings.post_aa);
+        // Seed the page from engine.ini, not the effective settings, so that
+        // --preset/--render overrides are never written back to the file.
+        let engine_page = crate::render_settings::EnginePage::new(
+            crate::render_settings::RenderSettings::load(&assets.inputs.profile_root),
+        );
         Ok(Self {
             camera_worker: None,
             camera_worker_failure: None,
@@ -1929,6 +1941,8 @@ impl Intro {
             strategic_scene: crate::strategic_scene::View::default(),
             frame_target,
             render_scale: settings.render_scale,
+            engine_page,
+            engine_page_prepared: None,
             started: Instant::now(),
             last_sample: None,
             ended: false,
@@ -2009,6 +2023,35 @@ impl Intro {
         if opening::skip_key(key) {
             self.open_menu();
         }
+    }
+    fn draw_engine_page(&mut self) -> Result<(), String> {
+        if !self.engine_page.visible() {
+            self.engine_page_prepared = None;
+            return Ok(());
+        }
+        let page = &self.engine_page;
+        let failed = page.error.is_some();
+        if self
+            .engine_page_prepared
+            .as_ref()
+            .is_none_or(|(settings, row, error, _)| {
+                *settings != page.settings || *row != page.selected || *error != failed
+            })
+        {
+            let panel = self
+                .assets
+                .settings_menu
+                .prepare_engine_page(&self.renderer, page)?;
+            self.engine_page_prepared = Some((page.settings.clone(), page.selected, failed, panel));
+        }
+        if let Some((_, _, _, panel)) = &self.engine_page_prepared {
+            self.renderer.draw_overlay(
+                &self.frame_target.color_view,
+                &self.frame_target.depth_view,
+                panel,
+            );
+        }
+        Ok(())
     }
     pub fn inspection_cursor_presented(&mut self) {
         if let Some(state) = self
@@ -2632,6 +2675,7 @@ impl Intro {
                 }
             }
         }
+        self.draw_engine_page()?;
         presenter.profile_menu_submit(submit_started);
         self.frame_target.resolve(&self.renderer);
         presenter

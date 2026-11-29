@@ -186,6 +186,7 @@ pub fn encode(frame: &Frame) -> Result<Vec<u8>> {
             payload.extend_from_slice(&settings.parameter_bits.to_le_bytes());
             payload.push(settings.difficulty);
             blob(&mut payload, &settings.map);
+            payload.extend_from_slice(&settings.map_checksum.to_le_bytes());
             payload.extend_from_slice(&snapshot.revision.to_le_bytes());
             for slot in &snapshot.rows {
                 payload.push(match slot.player.kind {
@@ -611,6 +612,7 @@ pub fn decode(bytes: &[u8]) -> Result<Frame> {
                 parameter_bits: reader.word()?,
                 difficulty: reader.byte()?,
                 map: reader.blob()?,
+                map_checksum: reader.word()?,
             };
             let revision = u64::from_le_bytes(reader.take()?);
             let mut rows = Vec::with_capacity(SLOTS);

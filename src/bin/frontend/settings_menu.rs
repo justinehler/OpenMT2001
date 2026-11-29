@@ -236,7 +236,7 @@ impl Assets {
                     .ok_or("missing Options border mesh")?;
                 let tex = TextureSet::parse(payload(mesh.texture_names[part.texture as usize])?)
                     .map_err(|e| e.to_string())?;
-                let mut surface = Surface::new(&tex.textures[0]);
+                let mut surface = Surface::from_cached_texture(&tex.textures[0]);
                 for i in part.vertex_indices() {
                     surface
                         .vertices
@@ -311,14 +311,23 @@ impl Assets {
         let panels: [Panel; 5] = panels.try_into().map_err(|_| "settings panel count")?;
         let atlas = TextureSet::parse(payload("gamedata2/font640/textures.gtd")?)
             .map_err(|e| e.to_string())?;
-        let fonts = atlas.textures[8..10].iter().map(Surface::new).collect();
-        let font1 = atlas.textures[2..4].iter().map(Surface::new).collect();
-        let font3 = atlas.textures[6..8].iter().map(Surface::new).collect();
+        let fonts = atlas.textures[8..10]
+            .iter()
+            .map(Surface::from_cached_texture)
+            .collect();
+        let font1 = atlas.textures[2..4]
+            .iter()
+            .map(Surface::from_cached_texture)
+            .collect();
+        let font3 = atlas.textures[6..8]
+            .iter()
+            .map(Surface::from_cached_texture)
+            .collect();
         let generic = TextureSet::parse(payload("gamedata2/GenericTextures640/textures.gtd")?)
             .map_err(|e| e.to_string())?;
         let mut slider_textures = vec![Surface::solid(); 113];
         for (i, slot) in slider_textures.iter_mut().enumerate().skip(93) {
-            *slot = Surface::new(
+            *slot = Surface::from_cached_texture(
                 generic
                     .textures
                     .get(i)
@@ -332,7 +341,7 @@ impl Assets {
                 generic
                     .textures
                     .get(i)
-                    .map(Surface::new)
+                    .map(Surface::from_cached_texture)
                     .ok_or("original Options radio missing")
             })
             .into_iter()
@@ -344,7 +353,7 @@ impl Assets {
                 generic
                     .textures
                     .get(i)
-                    .map(Surface::new)
+                    .map(Surface::from_cached_texture)
                     .ok_or("original Gameplay checkbox missing")
             })
             .into_iter()
@@ -361,8 +370,8 @@ impl Assets {
         let bin = fs::read(language.join("tycoon.bin")).map_err(|e| e.to_string())?;
         let mut cursor = 0usize;
         let mut rows = Vec::new();
-        for bytes in off.chunks_exact(2) {
-            let end = cursor + u16::from_le_bytes(bytes.try_into().unwrap()) as usize;
+        for bytes in off.as_chunks::<2>().0 {
+            let end = cursor + u16::from_le_bytes(*bytes) as usize;
             rows.push(
                 bin.get(cursor..end)
                     .ok_or("settings language row outside data")?,
@@ -687,6 +696,96 @@ impl Assets {
             .map(Surface::draw)
             .collect::<Vec<_>>();
         renderer.prepare(&draws, VIEW, None)
+    }
+    /// A separate engine-owned overlay. Original page surfaces never depend on
+    /// engine settings, and no original control region is repurposed.
+    pub fn prepare_engine_page(
+        &self,
+        renderer: &Renderer,
+        page: &crate::render_settings::EnginePage,
+    ) -> Result<PreparedScene, String> {
+        let surfaces = self.engine_page_surfaces(page)?;
+        let draws = self
+            .panel(Page::Main)
+            .base
+            .iter()
+            .chain(&surfaces)
+            .map(Surface::draw)
+            .collect::<Vec<_>>();
+        renderer.prepare(&draws, VIEW, None)
+    }
+    fn engine_page_surfaces(
+        &self,
+        page: &crate::render_settings::EnginePage,
+    ) -> Result<Vec<Surface>, String> {
+        let text = |pages: &mut [Surface], tab: &[u8], ascii: &[u8], bounds, color| {
+            let encoded = ascii.iter().map(|byte| byte - 32).collect::<Vec<_>>();
+            crate::ui::text_widget_style9(pages, tab, &encoded, bounds, color)
+        };
+        let mut art = Surface::solid();
+        art.rect([48., 48., 592., 432.], [0xff000a28; 4]);
+        art.rect(
+            [48., 48., 592., 89.],
+            [0xff6e04ab, 0xff6e04ab, 0xff370255, 0xff370255],
+        );
+        let mut title = self.fonts.clone();
+        let mut rows = self.font1.clone();
+        let mut footer = self.font3.clone();
+        text(
+            &mut title,
+            &self.tab,
+            b"Engine settings",
+            [64., 50., 576., 86.],
+            0xffffffff,
+        )?;
+        for (row, (label, value)) in crate::render_settings::EnginePage::LABELS
+            .iter()
+            .zip(page.values())
+            .enumerate()
+        {
+            let [l, t, r, b] = crate::render_settings::EnginePage::row_bounds(row);
+            if page.selected == row {
+                art.rect([l, t, r, b], [0xff344b67; 4]);
+            }
+            text(
+                &mut rows,
+                &self.tab1,
+                label.as_bytes(),
+                [l, t, 320., b],
+                0xff3afd87,
+            )?;
+            text(
+                &mut rows,
+                &self.tab1,
+                value.as_bytes(),
+                [320., t, r, b],
+                0xffffffff,
+            )?;
+        }
+        text(
+            &mut footer,
+            &self.tab3,
+            b"Changes take effect after restarting the game.",
+            [64., 374., 576., 394.],
+            0xffffffff,
+        )?;
+        let message = if page.error.is_some() {
+            b"Could not save engine.ini. F10 or Esc retries.".as_slice()
+        } else {
+            b"Click or Left/Right: change   Up/Down: select   F10/Esc: close".as_slice()
+        };
+        text(
+            &mut footer,
+            &self.tab3,
+            message,
+            [56., 400., 584., 422.],
+            0xffffffff,
+        )?;
+        let mut surfaces = vec![art];
+        surfaces.extend(title);
+        surfaces.extend(rows);
+        surfaces.extend(footer);
+        Ok(surfaces)
     }
     /// Panel overlays shared by rendering and CPU-only draw-output tests.
     fn surfaces(&self, state: MenuState) -> Result<Vec<Surface>, String> {

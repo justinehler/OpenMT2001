@@ -8,6 +8,50 @@ use crate::{
 };
 use std::time::{Duration, Instant};
 
+/// Original 0x451458 refreshes the panel through 0x41f410 and 0x4077d0.
+/// Its parent mode (0x408880, mode 5) clears the building/related selection
+/// while retaining the block (0x4089ab/b5), calls 0x482580 with 120/80,
+/// then sets camera kind 12 through 0x4e06c0 (0x4089bf/c6).
+/// Match the applied command's pool identity, never the current UI action.
+pub(super) fn demolished_category(
+    selected: Option<crate::selection::Hit>,
+    buildings: &[openmt2001::render_scene::InspectionBuilding],
+    demolished: &[u16],
+) -> Option<usize> {
+    let hit = selected?;
+    let slot = buildings.get(hit.building?)?.runtime_slot?;
+    demolished
+        .iter()
+        .any(|&building| usize::from(building) == slot)
+        .then_some(hit.category)
+}
+
+/// A render snapshot can lose the building before the interface consumes its
+/// demolition update. The category remains selected independently of that pool
+/// row, just as 0x4075e0 clears the building while retaining the block.
+pub(super) fn remap_selection(
+    selected: Option<crate::selection::Hit>,
+    previous: &[openmt2001::render_scene::InspectionBuilding],
+    next: &[openmt2001::render_scene::InspectionBuilding],
+) -> Option<crate::selection::Hit> {
+    selected.map(|hit| {
+        let building = hit.building.and_then(|index| {
+            let old = previous.get(index)?;
+            let slot = old.runtime_slot?;
+            next.iter().position(|row| {
+                row.runtime_slot == Some(slot)
+                    && row.category == old.category
+                    && (!super::building_has_management_link(old)
+                        || super::building_has_management_link(row))
+            })
+        });
+        crate::selection::Hit {
+            category: hit.category,
+            building,
+        }
+    })
+}
+
 #[derive(Default)]
 pub(super) struct Retry {
     pub(super) error: Option<String>,

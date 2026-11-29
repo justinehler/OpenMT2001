@@ -35,6 +35,29 @@ impl Drop for Scripts {
     }
 }
 
+#[test]
+fn probe_advertises_the_host_launch_map_checksum() {
+    let scripts = Scripts::new().with(MAP, b"synthetic map bytes");
+    let host = Handle::spawn_with_timeout(
+        owner(),
+        host_open(settings_for(MAP)),
+        WAIT,
+        Some(scripts.0.clone()),
+    )
+    .unwrap();
+    let Update::Lobby(initial) = wait(&host, |u| matches!(u, Update::Lobby(_))) else {
+        panic!()
+    };
+    let probe = spawn_worker(owner(), Open::Probe(initial.address)).unwrap();
+    let Update::Probed(selection) = wait(&probe, |u| matches!(u, Update::Probed(_))) else {
+        panic!()
+    };
+    assert_eq!(
+        selection.snapshot.settings.map_checksum,
+        checksum(b"synthetic map bytes")
+    );
+}
+
 fn bytes(length: usize) -> Vec<u8> {
     (0..length).map(|i| (i * 7 % 253) as u8).collect()
 }
@@ -76,11 +99,18 @@ fn open_pair(
     client_scripts: &Scripts,
     settings: &Settings,
 ) -> (Handle, Handle) {
+    open_pair_with_host_scripts(Some(host_scripts), client_scripts, settings)
+}
+fn open_pair_with_host_scripts(
+    host_scripts: Option<&Scripts>,
+    client_scripts: &Scripts,
+    settings: &Settings,
+) -> (Handle, Handle) {
     let host = Handle::spawn_with_timeout(
         owner(),
         host_open(settings.clone()),
         WAIT,
-        Some(host_scripts.0.clone()),
+        host_scripts.map(|s| s.0.clone()),
     )
     .unwrap();
     let Update::Lobby(initial) = wait(&host, |u| matches!(u, Update::Lobby(_))) else {
@@ -257,7 +287,25 @@ fn path_traversal_map_names_are_refused() {
     // A host advertising such a name cannot make a joining player write it.
     let host_scripts = Scripts::new().with(MAP, b"-- host");
     let client_scripts = Scripts::new();
-    let (host, join) = open_pair(&host_scripts, &client_scripts, &settings_for("../evil.lua"));
+    let host = Handle::spawn_with_timeout(
+        owner(),
+        host_open(settings_for("../evil.lua")),
+        WAIT,
+        Some(host_scripts.0.clone()),
+    )
+    .unwrap();
+    let Update::Failed(error) = wait(&host, |u| matches!(u, Update::Failed(_))) else {
+        panic!()
+    };
+    assert!(
+        error.contains("unsafe or excluded Skirmish map basename"),
+        "{error}"
+    );
+    drop(host);
+    // Simulate a forged advertisement without a local filesystem: clients
+    // still reject an unsafe name before attempting to download or write it.
+    let (host, join) =
+        open_pair_with_host_scripts(None, &client_scripts, &settings_for("../evil.lua"));
     let mut forged = content(&settings_for(MAP), &host_scripts);
     forged.map_checksum = 1;
     host.prepared(Ok(forged)).unwrap();

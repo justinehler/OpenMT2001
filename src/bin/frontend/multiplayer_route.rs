@@ -40,8 +40,9 @@ enum Page {
 }
 struct Browser {
     address: String,
-    result: Option<Selection>,
-    selected: bool,
+    results: Vec<Selection>,
+    selected: Option<usize>,
+    scroll: browser_panel::Scroll,
     editing: bool,
     port: u16,
     join_only: bool,
@@ -51,8 +52,9 @@ impl Default for Browser {
     fn default() -> Self {
         Self {
             address: String::new(),
-            result: None,
-            selected: false,
+            results: Vec::new(),
+            selected: None,
+            scroll: Default::default(),
             editing: false,
             port: DEFAULT_PORT,
             join_only: false,
@@ -62,14 +64,14 @@ impl Default for Browser {
 }
 impl Browser {
     fn invalidate(&mut self) {
-        self.result = None;
-        self.selected = false;
+        self.results.clear();
+        self.selected = None;
+        self.scroll = Default::default();
         self.map_missing = false;
     }
     fn selection(&self) -> Option<&Selection> {
-        self.result.as_ref().filter(|r| {
-            self.selected
-                && direct_address(&self.address, self.port).ok() == Some(r.address)
+        self.selected.and_then(|i| self.results.get(i)).filter(|r| {
+            direct_address(&self.address, self.port).ok() == Some(r.address)
                 && r.snapshot.capacity().0 < r.snapshot.capacity().1
         })
     }
@@ -77,6 +79,8 @@ impl Browser {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Target {
     Browser(usize),
+    BrowserRow(usize),
+    BrowserScroll(browser_panel::ScrollAction),
     Setup(setup::Action),
     Lobby(usize),
     Difficulty(usize),
@@ -269,28 +273,33 @@ impl Route {
         Ok(())
     }
     fn probed(&mut self, selection: Selection) {
-        // Probe metadata has a map name, but no content checksum. The download
-        // path uses this same catalog to require both picker and launch copies;
-        // differing contents are checked at Start. Match Windows names by case.
-        self.browser.map_missing = match std::str::from_utf8(&selection.snapshot.settings.map)
+        self.browser.map_missing = self.map_missing(&selection);
+        if let Some(row) = self
+            .browser
+            .results
+            .iter()
+            .position(|r| r.address == selection.address)
+        {
+            self.browser.results[row] = selection;
+        } else {
+            self.browser.results.push(selection);
+        }
+        self.browser.selected = None;
+        self.browser.scroll.description_first = 0;
+        self.worker = None;
+    }
+    fn map_missing(&self, selection: &Selection) -> bool {
+        let settings = &selection.snapshot.settings;
+        match std::str::from_utf8(&settings.map)
             .map_err(|e| e.to_string())
-            .and_then(|name| {
-                crate::skirmish_maps::check_name(name)?;
-                let maps = crate::skirmish_maps::Catalog::discover(&self.scripts)?;
-                Ok(!maps
-                    .names()
-                    .iter()
-                    .any(|local| local.eq_ignore_ascii_case(name)))
-            }) {
-            Ok(missing) => missing,
+            .and_then(|name| crate::skirmish_maps::local_checksum(&self.scripts, name))
+        {
+            Ok(checksum) => checksum != Some(settings.map_checksum),
             Err(error) => {
                 fail(error);
                 true
             }
-        };
-        self.browser.result = Some(selection);
-        self.browser.selected = false;
-        self.worker = None;
+        }
     }
     /// Show a map download step. The downloading status and overwrite question
     /// hold the waiting page; the two error notices are modal (0x450870, 0x450a30).
@@ -409,9 +418,8 @@ impl Route {
     fn browser_info(&self) -> Result<[Vec<u8>; 5], String> {
         let Some(result) = self
             .browser
-            .result
-            .as_ref()
-            .filter(|_| self.browser.selected)
+            .selected
+            .and_then(|i| self.browser.results.get(i))
         else {
             return Ok(Default::default());
         };
@@ -482,11 +490,19 @@ impl Route {
                 .or_else(|| {
                     if self.worker.is_none() && inside(self.browser_panel.control_bounds(1), p) {
                         Some(Target::Browser(1))
-                    } else if self.worker.is_none()
-                        && self.browser.result.is_some()
-                        && inside(self.browser_panel.control_bounds(3), p)
-                    {
-                        Some(Target::Browser(3))
+                    } else if self.worker.is_none() {
+                        self.browser_panel
+                            .scroll_hit(p)
+                            .ok()
+                            .flatten()
+                            .map(Target::BrowserScroll)
+                            .or_else(|| {
+                                self.browser_panel
+                                    .list_layout()
+                                    .ok()?
+                                    .hit(p, self.browser.scroll.first, self.browser.results.len())
+                                    .map(Target::BrowserRow)
+                            })
                     } else {
                         None
                     }
@@ -530,6 +546,12 @@ impl Route {
         self.press = None;
     }
     pub fn pointer(&mut self, p: [f32; 2]) {
+        if let Some(Target::BrowserScroll(action @ browser_panel::ScrollAction { part: 2, .. })) =
+            self.press
+        {
+            self.activate(Some(Target::BrowserScroll(action)), Some(p));
+            self.press = Some(Target::BrowserScroll(action));
+        }
         if let Some(Target::Setup(
             action @ (setup::Action::Scroll { part: 2, .. } | setup::Action::MapScroll { part: 2 }),
         )) = self.press
@@ -577,11 +599,30 @@ impl Route {
             Some(Target::Browser(1)) => self.browser.editing = true,
             Some(Target::Browser(2)) => {
                 let address = direct_address(&self.browser.address, self.browser.port)?;
-                self.browser.invalidate();
+                self.browser.selected = None;
+                self.browser.scroll.description_first = 0;
                 self.browser.editing = false;
                 self.worker = Some(Handle::open(Open::Probe(address))?);
             }
-            Some(Target::Browser(3)) => self.browser.selected = self.browser.result.is_some(),
+            Some(Target::BrowserRow(row)) => {
+                if let Some(result) = self.browser.results.get(row) {
+                    self.browser.map_missing = self.map_missing(result);
+                    self.browser.address = result.address.to_string();
+                    self.browser.selected = Some(row);
+                    self.browser.editing = false;
+                    self.browser.scroll.description_first = 0;
+                }
+            }
+            Some(Target::BrowserScroll(action)) => {
+                let info = self.browser_info()?;
+                self.browser_panel.activate_scroll(
+                    &mut self.browser.scroll,
+                    action,
+                    p.unwrap_or_default(),
+                    self.browser.results.len(),
+                    &info[4],
+                )?;
+            }
             Some(Target::Browser(4)) => {
                 let selection = self
                     .browser
@@ -625,6 +666,7 @@ impl Route {
                             parameter_bits: h.objective_target.to_bits(),
                             difficulty: h.difficulty as u8,
                             map: h.map,
+                            map_checksum: 0,
                         };
                         self.worker = Some(Handle::open_with_scripts(
                             Open::Host {
@@ -711,7 +753,8 @@ impl Route {
                 s.text(text);
             }
         } else if self.is_editing() {
-            self.browser.invalidate();
+            self.browser.selected = None;
+            self.browser.scroll.description_first = 0;
             self.browser.address.extend(
                 text.chars()
                     .filter(|c| c.is_ascii_graphic())
@@ -729,11 +772,28 @@ impl Route {
                 s.backspace();
             }
         } else if self.is_editing() {
-            self.browser.invalidate();
+            self.browser.selected = None;
+            self.browser.scroll.description_first = 0;
             self.browser.address.pop();
         }
     }
     pub fn scroll(&mut self, p: Option<[f32; 2]>, delta: i32) {
+        if self.page == Page::Browser
+            && let Some(p) = p
+        {
+            let result = self.browser_info().and_then(|info| {
+                self.browser_panel.wheel(
+                    &mut self.browser.scroll,
+                    p,
+                    delta,
+                    self.browser.results.len(),
+                    &info[4],
+                )
+            });
+            if let Err(error) = result {
+                fail(error);
+            }
+        }
         if self.page == Page::Setup
             && let (Some(s), Some(p)) = (&mut self.setup, p)
             && let Err(e) = self.setup_panel.scroll(s, p, delta)
@@ -854,14 +914,18 @@ impl Route {
                     address: &encode(&self.map, self.browser.address.as_bytes())?,
                     editing: self.browser.editing,
                     probing: self.worker.is_some(),
-                    row: self
+                    rows: &self
                         .browser
-                        .result
-                        .as_ref()
-                        .map(|r| session_row(&r.snapshot.settings.name))
-                        .map(|text| encode(&self.map, &text))
-                        .transpose()?,
+                        .results
+                        .iter()
+                        .map(|r| encode(&self.map, &session_row(&r.snapshot.settings.name)))
+                        .collect::<Result<Vec<_>, _>>()?,
                     selected: self.browser.selected,
+                    scroll: &self.browser.scroll,
+                    scroll_press: match self.press {
+                        Some(Target::BrowserScroll(action)) => Some(action),
+                        _ => None,
+                    },
                     map_missing: self.browser.map_missing,
                     info: &self.browser_info()?,
                     pointer: p,
@@ -934,6 +998,7 @@ mod tests {
                     parameter_bits: 10000f32.to_bits(),
                     difficulty: 0,
                     map: map.to_vec(),
+                    map_checksum: openmt2001::network::map_transfer::checksum(b"map"),
                 },
                 b"Host".to_vec(),
                 0,
@@ -990,7 +1055,7 @@ mod tests {
             .unwrap();
         assert!(route.page == Page::Browser);
         route
-            .activate_inner(Some(Target::Browser(3)), None)
+            .activate_inner(Some(Target::BrowserRow(0)), None)
             .unwrap();
         assert!(route.browser.selection().is_some());
         route.open(Catalog::default(), b"Player", 2);
@@ -1022,7 +1087,7 @@ mod tests {
             !route.browser.map_missing,
             "Windows map lookup ignores case"
         );
-        route.browser.selected = true;
+        route.browser.selected = Some(0);
         assert!(
             !route.browser.map_missing,
             "selection does not change the condition"
@@ -1035,6 +1100,40 @@ mod tests {
             route.notice.is_none(),
             "bad metadata is logged, never drawn"
         );
+    }
+    #[test]
+    fn multiplayer_probe_compares_content_checksum_after_matching_the_name() {
+        let maps = Maps::new();
+        let mut route = test_route();
+        route.scripts = maps.0.clone();
+        let selection = probe_selection(b"custom.lua", 2310);
+        route.probed(selection.clone());
+        assert!(route.browser.map_missing, "absent map");
+        maps.pair("custom.lua");
+        std::fs::write(maps.0.join("MAPS/custom.lua"), b"different").unwrap();
+        route.probed(selection.clone());
+        assert!(
+            route.browser.map_missing,
+            "same name with different contents"
+        );
+        maps.pair("custom.lua");
+        route.probed(selection);
+        assert!(!route.browser.map_missing, "matching contents");
+        assert_eq!(
+            route.browser.results.len(),
+            1,
+            "reprobe replaces the same address"
+        );
+        route.probed(probe_selection(b"custom.lua", 2311));
+        assert_eq!(
+            route.browser.results.len(),
+            2,
+            "distinct manual addresses stay listed"
+        );
+        route
+            .activate_inner(Some(Target::BrowserRow(0)), None)
+            .unwrap();
+        assert_eq!(route.browser.selection().unwrap().address.port(), 2310);
     }
     #[test]
     fn session_row_uses_the_original_two_decimal_version_format() {
@@ -1116,7 +1215,7 @@ mod tests {
             route.strings[id] = vec![(id - 1600) as u8];
         }
         route.browser.address = "127.0.0.1:2310".into();
-        route.browser.result = Some(Selection {
+        route.browser.results.push(Selection {
             address: route.browser.address.parse().unwrap(),
             session: [1; 16],
             snapshot: Snapshot::host(
@@ -1126,6 +1225,7 @@ mod tests {
                     parameter_bits: 10000f32.to_bits(),
                     difficulty: 0,
                     map: b"empty.lua".to_vec(),
+                    map_checksum: 0,
                 },
                 b"Host".to_vec(),
                 0,
@@ -1137,7 +1237,7 @@ mod tests {
             std::array::from_fn::<_, 5, _>(|_| Vec::<u8>::new())
         );
         route
-            .activate_inner(Some(Target::Browser(3)), None)
+            .activate_inner(Some(Target::BrowserRow(0)), None)
             .unwrap();
         assert!(
             route
@@ -1150,8 +1250,8 @@ mod tests {
         for (difficulty, id) in [1654, 1655, 1658].into_iter().enumerate() {
             route
                 .browser
-                .result
-                .as_mut()
+                .results
+                .first_mut()
                 .unwrap()
                 .snapshot
                 .settings
@@ -1201,7 +1301,7 @@ mod tests {
         assert!(route.visible);
         assert!(route.notice.is_none());
         assert!(route.map_prompt.is_none());
-        assert!(route.browser.result.is_none());
+        assert!(route.browser.results.is_empty());
         assert!(route.title(999999).unwrap().is_empty());
     }
     #[test]
@@ -1213,6 +1313,7 @@ mod tests {
                 parameter_bits: 2f32.to_bits(),
                 difficulty: 0,
                 map: b"default".to_vec(),
+                map_checksum: 0,
             },
             b"Host".to_vec(),
             0,
@@ -1223,19 +1324,19 @@ mod tests {
             ..Default::default()
         };
         assert!(b.selection().is_none());
-        b.result = Some(Selection {
+        b.results.push(Selection {
             address: b.address.parse().unwrap(),
             session: [1; 16],
             snapshot,
         });
         assert!(b.selection().is_none());
-        b.selected = true;
+        b.selected = Some(0);
         assert!(b.selection().is_some());
         b.address = "127.0.0.1:2311".into();
         assert!(b.selection().is_none());
         b.invalidate();
-        assert!(b.result.is_none());
-        assert!(!b.selected);
+        assert!(b.results.is_empty());
+        assert!(b.selected.is_none());
     }
     #[test]
     fn lobby_chat_limits_each_character_by_width_and_bytes() {
@@ -1318,6 +1419,7 @@ mod tests {
                             parameter_bits: 2f32.to_bits(),
                             difficulty: 0,
                             map: b"default".to_vec(),
+                            map_checksum: 0,
                         },
                         b"Host".to_vec(),
                         1,

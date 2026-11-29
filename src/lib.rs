@@ -36,6 +36,7 @@ pub mod market;
 pub mod material;
 pub mod mesh;
 pub mod mmpx;
+pub mod navigator_map;
 pub mod network;
 pub mod opening_sequence;
 pub mod panels;

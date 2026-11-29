@@ -169,7 +169,10 @@ impl Assets {
         Font::parse(&tab)?;
         Ok(Self {
             border,
-            pages: font.textures[6..8].iter().map(Surface::new).collect(),
+            pages: font.textures[6..8]
+                .iter()
+                .map(Surface::from_cached_texture)
+                .collect(),
             tab,
             strings: strings.iter().map(|s| s.to_vec()).collect(),
             labels: labels(&regions)?,

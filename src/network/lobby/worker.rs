@@ -535,7 +535,16 @@ fn run(
         address
     };
     let mut snapshot = match &open {
-        Open::Host { snapshot, .. } => Some(snapshot.clone()),
+        Open::Host { snapshot, .. } => {
+            let mut snapshot = snapshot.clone();
+            if let Some(scripts) = scripts {
+                let name =
+                    std::str::from_utf8(&snapshot.settings.map).map_err(|e| e.to_string())?;
+                snapshot.settings.map_checksum =
+                    crate::skirmish_maps::local_checksum(scripts, name)?.unwrap_or(0);
+            }
+            Some(snapshot)
+        }
         _ => None,
     };
     if let Some(snapshot) = &snapshot {

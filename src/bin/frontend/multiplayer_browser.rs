@@ -75,6 +75,7 @@ pub(super) struct BrowserPanel {
     base: Vec<Surface>,
     regions: Vec<Region>,
     fonts: Vec<Font>,
+    generic: Vec<Surface>,
 }
 pub(super) struct Presentation<'a> {
     pub ui_tick: u32,
@@ -83,13 +84,35 @@ pub(super) struct Presentation<'a> {
     pub address: &'a [u8],
     pub editing: bool,
     pub probing: bool,
-    pub row: Option<Vec<u8>>,
-    pub selected: bool,
+    pub rows: &'a [Vec<u8>],
+    pub selected: Option<usize>,
+    pub scroll: &'a Scroll,
+    pub scroll_press: Option<ScrollAction>,
     pub map_missing: bool,
     pub info: &'a [Vec<u8>; 5],
     pub pointer: Option<[f32; 2]>,
     pub pressed: bool,
     pub panel_alpha: u8,
+}
+/// Offsets shared by painting, row hit testing and scrollbar input.
+#[derive(Default)]
+pub(super) struct Scroll {
+    pub first: usize,
+    pub description_first: usize,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ScrollAction {
+    pub description: bool,
+    pub part: usize,
+}
+impl Scroll {
+    fn value(&mut self, description: bool) -> &mut usize {
+        if description {
+            &mut self.description_first
+        } else {
+            &mut self.first
+        }
+    }
 }
 impl BrowserPanel {
     pub(super) fn new(
@@ -141,17 +164,24 @@ impl BrowserPanel {
                     .get(id * 2..id * 2 + 2)
                     .ok_or("missing browser font pages")?
                     .iter()
-                    .map(Surface::new)
+                    .map(Surface::from_cached_texture)
                     .collect(),
                 tab: fs::read(installer.join("Standard/fonts").join(name))
                     .map_err(|e| e.to_string())?,
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
+        let generic = TextureSet::parse(payload("gamedata2\\GenericTextures640\\textures.gtd")?)
+            .map_err(|e| e.to_string())?
+            .textures
+            .iter()
+            .map(Surface::new)
+            .collect();
         let panel = Self {
             base,
             regions,
             fonts,
+            generic,
         };
         for name in [
             "TITLE_AREA",
@@ -191,12 +221,101 @@ impl BrowserPanel {
             // Keep the transport field within the left pane, below the session list.
             bounds[0] += 3.;
             bounds[1] = bounds[3] - 25.;
-            bounds[2] -= 3.;
+            bounds[2] -= 19.;
             bounds[3] -= 3.;
         } else if id == 3 {
             bounds[3] = bounds[1] + 20.;
+            bounds[2] -= 16.;
         }
         bounds
+    }
+    fn panel_bounds(&self, description: bool) -> Result<[f32; 4], String> {
+        self.bounds(if description {
+            "SCEN_INFO7"
+        } else {
+            "SESSION_SESSION_LIST"
+        })
+    }
+    pub(super) fn slider(&self, description: bool) -> Result<[f32; 4], String> {
+        let b = self.panel_bounds(description)?;
+        Ok([b[2] - 16., b[1], b[2], b[3]])
+    }
+    pub(super) fn list_layout(&self) -> Result<openmt2001::frontend_list::Layout, String> {
+        let mut b = self.panel_bounds(false)?;
+        b[2] -= 16.;
+        // The transport entry is below the manually probed session rows.
+        b[3] = self.control_bounds(1)[1];
+        openmt2001::frontend_list::Layout::from_font(b, &self.fonts[1].tab)
+    }
+    pub(super) fn description(&self, text: &[u8]) -> Result<CampaignDescription, String> {
+        CampaignDescription::new(&self.fonts[1].tab, text, self.panel_bounds(true)?)
+    }
+    pub(super) fn limit(
+        &self,
+        description: bool,
+        rows: usize,
+        text: &[u8],
+    ) -> Result<usize, String> {
+        if description {
+            Ok(self.description(text)?.limit())
+        } else {
+            Ok(rows.saturating_sub(self.list_layout()?.visible_rows()))
+        }
+    }
+    pub(super) fn scroll_hit(&self, point: [f32; 2]) -> Result<Option<ScrollAction>, String> {
+        for description in [false, true] {
+            let b = self.slider(description)?;
+            for (part, bounds) in ui::slider_arrows(b, true)
+                .into_iter()
+                .chain([ui::slider_track(b, true)])
+                .enumerate()
+            {
+                if super::inside(bounds, point) {
+                    return Ok(Some(ScrollAction { description, part }));
+                }
+            }
+        }
+        Ok(None)
+    }
+    pub(super) fn activate_scroll(
+        &self,
+        scroll: &mut Scroll,
+        action: ScrollAction,
+        point: [f32; 2],
+        rows: usize,
+        text: &[u8],
+    ) -> Result<(), String> {
+        let max = self.limit(action.description, rows, text)?;
+        let value = scroll.value(action.description);
+        *value = match action.part {
+            0 => value.saturating_sub(1).min(max),
+            1 => value.saturating_add(1).min(max),
+            2 => ui::slider_selection(
+                ui::slider_track(self.slider(action.description)?, true),
+                point[1],
+                max as i32,
+                true,
+            ) as usize,
+            _ => (*value).min(max),
+        };
+        Ok(())
+    }
+    pub(super) fn wheel(
+        &self,
+        scroll: &mut Scroll,
+        point: [f32; 2],
+        delta: i32,
+        rows: usize,
+        text: &[u8],
+    ) -> Result<(), String> {
+        for description in [false, true] {
+            if super::inside(self.panel_bounds(description)?, point) {
+                let max = self.limit(description, rows, text)?;
+                let value = scroll.value(description);
+                *value = (*value as i64 + i64::from(delta)).clamp(0, max as i64) as usize;
+            }
+        }
+        Ok(())
     }
     pub(super) fn draw(
         &self,
@@ -270,26 +389,40 @@ impl BrowserPanel {
                 },
             )?;
         }
-        let description = CampaignDescription::new(
+        self.description(&view.info[4])?.paint(
+            &mut pages[1],
             &self.fonts[1].tab,
-            &view.info[4],
-            self.bounds("SCEN_INFO7")?,
+            view.scroll.description_first,
         )?;
-        description.paint(&mut pages[1], &self.fonts[1].tab, 0)?;
-        if let Some(row) = &view.row {
-            if view.selected {
-                shapes.rect(self.control_bounds(3), [0xff01762f; 4]);
-            }
-            ui::text_widget_style3(
+        let layout = self.list_layout()?;
+        for (i, row) in view
+            .rows
+            .iter()
+            .enumerate()
+            .skip(view.scroll.first)
+            .take(layout.visible_rows())
+        {
+            ui::list_highlight(
+                &mut shapes,
+                layout,
+                i - view.scroll.first,
+                view.selected == Some(i),
+                view.pointer
+                    .and_then(|p| layout.hit(p, view.scroll.first, view.rows.len()))
+                    == Some(i),
+                view.ui_tick,
+            );
+            ui::list_text(
                 &mut pages[1],
                 &self.fonts[1].tab,
                 row,
-                self.control_bounds(3),
-                0xffffffff,
+                layout,
+                i - view.scroll.first,
             )?;
-        } else {
-            let mut bounds = self.bounds("SESSION_SESSION_LIST")?;
-            bounds[3] -= 28.;
+        }
+        if view.rows.is_empty() {
+            let mut bounds = self.panel_bounds(false)?;
+            bounds[3] = self.control_bounds(1)[1];
             let mut text = Vec::new();
             if view.probing {
                 text.extend_from_slice(Text::Searching.get(view.strings));
@@ -301,6 +434,32 @@ impl BrowserPanel {
                 &self.fonts[1].tab,
                 0,
             )?;
+        }
+        let mut images = Vec::new();
+        for description in [false, true] {
+            let maximum = self.limit(description, view.rows.len(), &view.info[4])?;
+            let first = if description {
+                view.scroll.description_first
+            } else {
+                view.scroll.first
+            };
+            ui::Slider {
+                bounds: self.slider(description)?,
+                vertical: true,
+                value: first as f32,
+                range: [0., maximum as f32],
+                pointer: view.pointer,
+                pressed: if view.pressed
+                    && view
+                        .scroll_press
+                        .is_some_and(|a| a.description == description)
+                {
+                    view.pointer
+                } else {
+                    None
+                },
+            }
+            .paint(&mut shapes, &mut images, &self.generic);
         }
         let entry = self.control_bounds(1);
         shapes.rect(entry, [0xff909090; 4]);
@@ -337,6 +496,7 @@ impl BrowserPanel {
         }
         let mut surfaces = self.base.clone();
         surfaces.push(shapes);
+        surfaces.extend(images);
         surfaces.extend(pages.into_iter().flatten());
         crate::modal_frame::set_alpha(&mut surfaces, view.panel_alpha);
         renderer.prepare(
@@ -368,12 +528,117 @@ impl BrowserPanel {
             base: vec![],
             regions: vec![],
             fonts: vec![],
+            generic: vec![],
         }
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn panel() -> BrowserPanel {
+        let mut panel = BrowserPanel::inert();
+        panel.regions = [
+            ("SESSION_SESSION_LIST", [20., 50., 240., 200.]),
+            ("SCEN_INFO7", [270., 100., 490., 160.]),
+        ]
+        .into_iter()
+        .map(|(name, bounds)| Region {
+            name: format!("NETWORK_{name}"),
+            part: 0,
+            bounds,
+        })
+        .collect();
+        panel.fonts = (0..2)
+            .map(|_| Font {
+                pages: vec![],
+                tab: ui::synthetic_text_font(5, 10),
+            })
+            .collect();
+        panel
+    }
+    #[test]
+    fn browser_list_arrows_move_first_visible_row_and_hit_the_scrolled_row() {
+        let panel = panel();
+        let mut scroll = Scroll::default();
+        let layout = panel.list_layout().unwrap();
+        let count = layout.visible_rows() + 3;
+        let arrows = ui::slider_arrows(panel.slider(false).unwrap(), true);
+        let point = |b: [f32; 4]| [(b[0] + b[2]) / 2., (b[1] + b[3]) / 2.];
+        let down = panel.scroll_hit(point(arrows[1])).unwrap().unwrap();
+        panel
+            .activate_scroll(&mut scroll, down, point(arrows[1]), count, &[])
+            .unwrap();
+        assert_eq!(scroll.first, 1);
+        assert_eq!(layout.hit([30., 54.], scroll.first, count), Some(1));
+        for _ in 0..10 {
+            panel
+                .activate_scroll(&mut scroll, down, point(arrows[1]), count, &[])
+                .unwrap();
+        }
+        assert_eq!(scroll.first, 3);
+        let up = panel.scroll_hit(point(arrows[0])).unwrap().unwrap();
+        panel
+            .activate_scroll(&mut scroll, up, point(arrows[0]), count, &[])
+            .unwrap();
+        assert_eq!(scroll.first, 2);
+        assert_eq!(layout.hit(point(arrows[0]), scroll.first, count), None);
+        panel
+            .activate_scroll(&mut scroll, down, point(arrows[1]), 1, &[])
+            .unwrap();
+        assert_eq!(scroll.first, 0, "fitting content never scrolls");
+    }
+    #[test]
+    fn browser_description_arrows_scroll_wrapped_lines_and_clamp() {
+        let panel = panel();
+        // The frontend stores glyph indices; glyph 0 separates words.
+        // Each 45-glyph word fits alone in the description's text width.
+        let text: Vec<u8> = (1..=8)
+            .flat_map(|glyph| std::iter::repeat_n(glyph, 45).chain([0]))
+            .collect();
+        let mut scroll = Scroll::default();
+        let b = ui::slider_arrows(panel.slider(true).unwrap(), true)[1];
+        let p = [(b[0] + b[2]) / 2., (b[1] + b[3]) / 2.];
+        let down = panel.scroll_hit(p).unwrap().unwrap();
+        panel
+            .activate_scroll(&mut scroll, down, p, 0, &text)
+            .unwrap();
+        assert_eq!(scroll.description_first, 1);
+        assert_eq!(
+            panel
+                .description(&text)
+                .unwrap()
+                .rows()
+                .nth(scroll.description_first),
+            Some([2; 45].as_slice())
+        );
+        panel
+            .wheel(&mut scroll, [280., 110.], 100, 0, &text)
+            .unwrap();
+        assert_eq!(
+            scroll.description_first,
+            panel.description(&text).unwrap().limit()
+        );
+        panel
+            .activate_scroll(
+                &mut scroll,
+                ScrollAction {
+                    description: true,
+                    part: 0,
+                },
+                p,
+                0,
+                &text,
+            )
+            .unwrap();
+        assert_eq!(
+            scroll.description_first,
+            panel.description(&text).unwrap().limit() - 1
+        );
+        panel
+            .activate_scroll(&mut scroll, down, p, 0, &[1, 2])
+            .unwrap();
+        assert_eq!(scroll.description_first, 0);
+    }
     #[test]
     fn multiplayer_missing_map_value_uses_original_warning_red() {
         assert_eq!(session_color(false), 0xffffffff);
