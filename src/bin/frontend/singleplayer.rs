@@ -2969,9 +2969,8 @@ impl SinglePlayer {
                 pressed && selected == Some(i),
                 i == 0 && (self.busy || !self.keyboard_enabled(i)),
             )?;
-            let mut text = r;
-            text[1] += (r[3] - r[1] - 14.) / 2.;
-            ui::text(
+            // Scenario/character action builders 499230 and 49a670 select style 9.
+            ui::text_widget_style9(
                 &mut fonts,
                 &self.tab,
                 &self.strings[if i == 1 {
@@ -2981,8 +2980,7 @@ impl SinglePlayer {
                 } else {
                     1435
                 }],
-                text,
-                true,
+                r,
                 0xffffffff,
             )?;
         }
