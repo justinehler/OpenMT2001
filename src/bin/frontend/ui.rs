@@ -310,6 +310,22 @@ pub struct MppModes {
     pub icons: [[f32; 4]; 4],
     pub header: [f32; 4],
 }
+/// 0x40db79..0x40dbab: the city caption starts two units below the tab
+/// image's logical height and is 14 units tall. 0x433010 divides before
+/// converting to float; the 39-pixel 1024 bank therefore contributes 24,
+/// rather than the 640 bank's 25. Bank selection is 0x4c0e70; 0x4c71c0
+/// makes 1280/1600 use the 640/800 divisors respectively.
+pub fn city_header(bounds: [f32; 4], tab_heights: [u32; 3], display: [u32; 2]) -> [f32; 4] {
+    let (bank, divisor) = match display[0] {
+        1280 => (0, 480),
+        1600 => (1, 600),
+        640 => (0, display[1].max(1)),
+        800 => (1, display[1].max(1)),
+        _ => (2, display[1].max(1)),
+    };
+    let top = bounds[1] + (tab_heights[bank] * 480 / divisor + 2) as f32;
+    [bounds[0], top, bounds[2], top + 14.]
+}
 pub fn mpp_icon(button: [f32; 4]) -> Result<[f32; 4], String> {
     use openmt2001::x87::Sum;
     let mut icon = [0.; 4];
@@ -1262,6 +1278,33 @@ impl Slider {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn city_header_uses_the_active_tab_bank_without_moving_tab_tops() {
+        let window = [30., 29.6, 190., 300.];
+        // Synthetic image heights exercise the same bank conversion as the
+        // City Information, Player Info and business locator caption.
+        for (display, height) in [
+            ([640, 480], 25.),
+            ([800, 600], 24.),
+            ([1024, 768], 24.),
+            ([1280, 960], 25.),
+            ([1600, 1200], 24.),
+        ] {
+            let header = super::city_header(window, [25, 31, 39], display);
+            assert_eq!(header, [30., 29.6 + height + 2., 190., 29.6 + height + 16.]);
+            assert_eq!(header[3] - header[1], 14.);
+            for count in [4, 6, 3] {
+                let tabs = super::tab_strip(window, [25, 25], count);
+                assert!(tabs.tabs.iter().all(|tab| tab[1] == 31.));
+            }
+            if display == [1024, 768] {
+                assert_eq!(header, [30., 55.6, 190., 69.6]);
+                assert_eq!((header[1] * 1.6).floor(), 88.);
+                assert_eq!((31_f32 * 1.6).round(), 50.);
+            }
+        }
+    }
+
     #[test]
     fn tab_strip_frames_each_button_and_raises_the_selected_tab() {
         use super::{Surface, TAB_BAND_COLOR, mpp_modes, tab_strip, tab_strip_surfaces};
