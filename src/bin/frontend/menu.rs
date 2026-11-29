@@ -800,6 +800,9 @@ impl Menu {
             return;
         }
         self.load.pointer(p);
+        if self.load.visible && self.pressed && self.load.drag_track(self.pressed_origin, p) {
+            self.dirty = true;
+        }
         self.profile.pointer(p);
         self.single.pointer(p);
         if self.profile.visible && self.pressed && self.profile.drag_track(self.pressed_origin, p) {
@@ -1056,6 +1059,12 @@ impl Menu {
         }
         if pressed {
             self.pressed_origin = self.selected;
+            if self.load.visible
+                && let Some(point) = self.pointer_position
+                && self.load.drag_track(self.pressed_origin, point)
+            {
+                self.dirty = true;
+            }
             if self.profile.visible
                 && let Some(point) = self.pointer_position
                 && self.profile.drag_track(self.pressed_origin, point)
@@ -1072,7 +1081,8 @@ impl Menu {
             self.pressed,
             self.pressed_origin,
             self.selected,
-            self.profile.visible && self.profile.is_scroll_track(self.pressed_origin)
+            self.load.visible && self.load.is_scroll_track(self.pressed_origin)
+                || self.profile.visible && self.profile.is_scroll_track(self.pressed_origin)
                 || self.single.visible && self.single.is_scroll_track(self.pressed_origin),
         ) {
             self.activate();
