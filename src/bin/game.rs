@@ -11,6 +11,7 @@ use openmt2001::{auction_controls, auction_labels};
 use openmt2001::{city_people, player_info};
 // The acyclic interface layer lives in crates/frontend (#99); kept nameable
 // as crate::<module> in the binary.
+use openmt_frontend::frame_profile;
 use openmt_frontend::{
     auction_audio, auction_bridge, auction_notice, auction_panel, auction_scene, audio_bus,
     block_information, block_sidewalk_labels, board_selection, business_adjustment, business_edit,

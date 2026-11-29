@@ -1851,11 +1851,14 @@ impl Intro {
     }
     pub fn new(presenter: &Presenter, assets: Assets) -> Result<Self, String> {
         let sidewalk_camera = assets.flyby.sample(0.)?;
-        let renderer = Renderer::from_device(
+        let mut renderer = Renderer::from_device(
             presenter.device.clone(),
             presenter.queue.clone(),
             "native surface device".into(),
         );
+        if let Some(profile) = &presenter.frame_profile {
+            renderer.submission_profile = Some(profile.renderer_hook());
+        }
         let draws: Vec<_> = assets.scene.draws.iter().map(|d| d.borrowed()).collect();
         let prepared = renderer.prepare(&draws, assets.scene.camera, assets.scene.fog)?;
         // Original normal city render 4b3870 calls 4b3130; the executable's
