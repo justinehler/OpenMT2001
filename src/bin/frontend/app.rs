@@ -767,7 +767,7 @@ impl App {
                                 let result = crate::intro::Intro::new(
                                     self.presenter.as_ref().unwrap(),
                                     assets,
-                                    self.render_settings.ui_filter,
+                                    &self.render_settings,
                                 );
                                 match result {
                                     Ok(mut intro) => {
