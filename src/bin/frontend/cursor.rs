@@ -66,7 +66,7 @@ impl Images {
 
 /// Size of the original's virtual UI space. With `HardwareCursor = false` the original
 /// hides the OS pointer (0x438fd0) and 0x4390a0 draws the cursor quad in this space.
-/// The host scales the image and hotspot per axis with the presented 4:3 frame,
+/// The host scales the image and hotspot per axis with the presented frame,
 /// using the same rectangle as drawing and pointer input.
 const UI_SPACE: [u32; 2] = [640, 480];
 
@@ -355,7 +355,7 @@ mod tests {
     }
 
     #[test]
-    fn software_cursor_uses_the_uniform_frame_scale_in_wide_windows() {
+    fn pillarbox_cursor_follows_the_four_by_three_frame_axes() {
         for (window, expected) in [
             ([1280, 480], 1.0),
             ([1920, 1080], 2.25),
@@ -368,9 +368,10 @@ mod tests {
                 "{window:?}"
             );
         }
-        // A fractional frame width must not introduce per-axis rounding differences.
+        // The rectangle retains subpixel dimensions; each axis uses its own scale.
         let scale = ui_scale([1920, 1079], false, FrameLayout::Pillarbox);
-        assert_eq!(scale[0], scale[1]);
+        assert_eq!(scale[1], 1079. / 480.);
+        assert!((scale[0] - scale[1]).abs() < 0.0000001);
     }
 
     #[test]
