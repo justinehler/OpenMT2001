@@ -681,6 +681,9 @@ impl Intro {
             inspection_camera = view.camera;
         }
         self.start_requested_city(inspection_camera)?;
+        if self.loading.is_some() || self.inspection.is_some() {
+            self.backdrop_audio.stop();
+        }
         self.receive_loading(presenter, inspection_camera, inspection_controls)?;
         self.service_camera_requests()?;
         // Loading can replace the retained city during this frame.

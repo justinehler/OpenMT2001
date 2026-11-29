@@ -5,6 +5,8 @@ use crate::{frame_target::FrameTarget, present::Presenter};
 
 #[path = "intro/attract.rs"]
 mod attract;
+#[path = "intro/backdrop_audio.rs"]
+mod backdrop_audio;
 #[path = "intro/camera_keys.rs"]
 mod camera_keys;
 #[path = "intro/camera_live.rs"]
@@ -169,6 +171,7 @@ pub struct Assets {
     result_audio: crate::result_presentation::audio::Assets,
     auction_audio: crate::auction_audio::Assets,
     transport_audio: crate::transport_audio::Assets,
+    backdrop_random_state: u32,
     era_audio: crate::era_audio::Assets,
     gameplay_sound: crate::gameplay_sound::Assets,
     time_panel: crate::time_panel::Assets,
@@ -483,6 +486,8 @@ impl Assets {
             result_audio,
             auction_audio,
             transport_audio,
+            backdrop_random_state: openmt2001::startup_rng::Snapshot::from_seed(seed)
+                .state(0x8af3ec),
             era_audio,
             gameplay_sound,
             time_panel,
@@ -1548,6 +1553,7 @@ pub struct Intro {
     last_sample: Option<usize>,
     ended: bool,
     opening: openmt2001::opening_sequence::Controller,
+    backdrop_audio: backdrop_audio::Backdrop,
     credit_rows: Vec<crate::fresh_city::result::CreditRow>,
     pub(crate) restart_intro_music: bool,
     attract_menu: Option<crate::menu::Menu>,
@@ -1713,6 +1719,15 @@ impl Intro {
             self.audio_levels,
         )?;
         self.install_focus_effects(Box::new(process_frontend::Provider(process.clone())))?;
+        if process.borrow().city_audio_enabled() {
+            process
+                .borrow()
+                .audio
+                .preload_effects(&crate::audio_bus::preload::names(
+                    &openmt2001::pe::PeImage::parse(&self.assets.inputs.executable)?,
+                    &self.assets.inputs.installer,
+                )?);
+        }
         self.process_frontend = Some(process);
         Ok(())
     }
@@ -2007,6 +2022,7 @@ impl Intro {
             last_sample: None,
             ended: false,
             opening: Default::default(),
+            backdrop_audio: Default::default(),
             credit_rows: Vec::new(),
             restart_intro_music: false,
             attract_menu: None,
@@ -2661,6 +2677,20 @@ impl Intro {
             }
             self.assets.flyby.sample((time - tick as f64) as f32)?
         };
+        if self.inspection.is_none() && self.loading.is_none() {
+            let audio_camera = if let Some(orbit) = &mut self.menu_camera {
+                orbit.sample(tick, 0.)
+            } else {
+                self.assets.flyby.current()
+            };
+            self.backdrop_audio.service(
+                &self.assets,
+                self.process_frontend.as_ref(),
+                audio_camera,
+                tick as u32,
+                self.audio_levels.effects,
+            );
+        }
         self.sidewalk_camera = camera;
         let mut changed = self.assets.scene.reframe(camera)?;
         if let Some(menu) = &self.menu {

@@ -26,14 +26,14 @@ impl Cells<'_> {
         if selected == *self.profile {
             return Ok(());
         }
-        let snapshot = match &selected {
-            Some(path) => Snapshot::load(path)?,
+        let snapshot = match menu.as_ref() {
+            Some(menu) => menu.load_selected_settings()?,
             None => Snapshot::default(),
         };
         // An actual identity change is a writer even when durable bytes match.
         // This preserves SharedAudio saved fields and desired pause.
         if let Some(process) = process {
-            process.borrow_mut().commit_levels(snapshot.audio);
+            process.borrow_mut().restore_levels(snapshot.audio);
         }
         *self.profile = selected;
         *self.saved = snapshot;

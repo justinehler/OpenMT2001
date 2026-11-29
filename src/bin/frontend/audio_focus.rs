@@ -157,6 +157,12 @@ impl SharedAudio {
     pub fn service_effects(&self) {
         self.0.borrow_mut().effects.service();
     }
+    pub fn preload_effects(&self, names: &[String]) {
+        let mut state = self.0.borrow_mut();
+        for name in names {
+            state.effects.preload(name);
+        }
+    }
     pub fn reset_effects(&self) {
         self.0.borrow_mut().effects.reset();
     }
@@ -180,6 +186,21 @@ impl SharedAudio {
         self.0.borrow_mut().music = level;
         for sink in self.targets() {
             sink.volume(level);
+        }
+    }
+    /// 49c1e0 dispatches only the edited control. Profile activation passes
+    /// no previous value so it still restores both controls in native order.
+    pub fn commit_levels(
+        &self,
+        previous: Option<crate::settings_menu::Levels>,
+        levels: crate::settings_menu::Levels,
+        music_enabled: bool,
+    ) {
+        if music_enabled && previous.is_none_or(|old| old.music != levels.music) {
+            self.set_music(levels.music);
+        }
+        if previous.is_none_or(|old| old.effects != levels.effects) {
+            self.set_effects(levels.effects);
         }
     }
     pub fn source_gain(&self, level: i32) -> f32 {
