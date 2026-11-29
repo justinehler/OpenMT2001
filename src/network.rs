@@ -229,7 +229,9 @@ impl State {
                     return Err(Error::Phase);
                 }
             }
-            Message::Transfer(_)
+            Message::Authority { .. }
+            | Message::ResumeRejected { .. }
+            | Message::Transfer(_)
             | Message::CommandRequest(_)
             | Message::CommandCommit(_)
             | Message::CommandDeadline { .. }
@@ -243,7 +245,9 @@ impl State {
                     return Err(Error::Phase);
                 }
             }
-            Message::Hello | Message::Probe | Message::Welcome { .. } => return Err(Error::Tag),
+            Message::Resume { .. } | Message::Hello | Message::Probe | Message::Welcome { .. } => {
+                return Err(Error::Tag);
+            }
         }
         let peer = self.peers[usize::from(connection.slot)]
             .as_mut()
@@ -525,6 +529,21 @@ pub enum Message {
     /// Client standby addresses in lobby admission order; never world state.
     Directory {
         entries: Vec<directory::Entry>,
+    },
+    /// Playing-phase handshake; application sequences restart after admission.
+    Resume {
+        slot: u8,
+        next_enqueued: u64,
+        deadline: u32,
+    },
+    /// Catch-up is complete; requests now target this authority.
+    Authority {
+        slot: u8,
+        deadline: u32,
+    },
+    /// The retained prefix cannot repair this survivor (ahead or too far behind).
+    ResumeRejected {
+        ahead: bool,
     },
     StartCommit,
     StartFailure,

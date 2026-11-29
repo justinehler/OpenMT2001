@@ -356,6 +356,24 @@ fn finance(
     )
 }
 
+/// 467820: one weighted stage choice. `peers` is the whole roster; the peer
+/// comparison within it stops at the live-player count.
+fn choose_stage(
+    player: &mut Player,
+    peers: &[Option<&Player>],
+    image: &PeImage<'_>,
+    world: &mut World<'_>,
+) -> Result<u32, String> {
+    crate::ai_scoring::choose(
+        player,
+        peers,
+        world.active_player_count,
+        image,
+        world.strategy_mode,
+        |query, player| score_query(query, player, peers, image, world),
+    )
+}
+
 fn score_query(
     call: crate::ai_scoring::Query,
     player: &Player,
@@ -1411,7 +1429,7 @@ pub fn advance(
                                 let value=match call.address {
                                     0x466fa0=>{finance(player,&peers,profiles,image,world,controls.normal_tick,call.arguments[0] as u8!=0)?;0},
                                     0x476a70=>u32::from(crate::ai_strategy_queries::any_category_flag(world.categories)),
-                                    0x467820=>crate::ai_scoring::choose(player,&peers,image,world.strategy_mode,|query,player|score_query(query,player,&peers,image,world))?,
+                                    0x467820=>choose_stage(player,&peers,image,world)?,
                                     0x4727d0=>crate::ai_actions::queries::trouble_hours(player,world.cash_statuses,time.hour)? as u32,
                                     0x47b950=>u32::from(crate::ai_actions::queries::liquidation_needed(player,profiles,world.cash_statuses,time.hour,image)?),
                                     0x47d700=>crate::ai_actions::queries::limit(player,profiles,false)?,
@@ -1732,3 +1750,5 @@ pub fn advance(
 mod income_tests;
 #[cfg(all(test, feature = "lua4"))]
 mod liquidation_tests;
+#[cfg(test)]
+mod stage_tests;

@@ -308,7 +308,7 @@ impl Transport {
     ) -> Result<(), Error> {
         if matches!(
             message,
-            Message::Hello | Message::Probe | Message::Welcome { .. }
+            Message::Hello | Message::Probe | Message::Welcome { .. } | Message::Resume { .. }
         ) {
             return Err(Error::Handshake);
         }

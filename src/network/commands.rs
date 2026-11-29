@@ -427,6 +427,18 @@ pub struct Ingress {
 /// One item of the worker's ordered gameplay channel.
 #[derive(Debug)]
 pub enum Gameplay {
+    Authority {
+        binding: SessionBinding,
+        slot: u8,
+    },
+    Ceiling {
+        binding: SessionBinding,
+        tick: u32,
+    },
+    Absent {
+        binding: SessionBinding,
+        slot: u8,
+    },
     Frame(Box<Ingress>),
     /// Every old-authority frame precedes this role transition; departure
     /// follows it so only the new authority schedules status and removal.
@@ -688,6 +700,9 @@ impl Adapter {
     pub fn is_host(&self) -> bool {
         self.host
     }
+    pub fn authority_peer(&self) -> u8 {
+        self.authority
+    }
     /// Consume the ordered handoff after all preceding client frames applied.
     pub fn take_promotion(&mut self) -> bool {
         std::mem::take(&mut self.promotion)
@@ -931,7 +946,9 @@ impl Adapter {
         if binding != self.binding || connection.attempt != binding.attempt() {
             return Err(Error::World);
         }
-        let peer = connection.slot();
+        self.lose_peer(connection.slot())
+    }
+    fn lose_peer(&mut self, peer: u8) -> Result<()> {
         if !self.host || peer == self.authority {
             return Err(Error::Peer);
         }
@@ -1286,6 +1303,32 @@ impl Adapter {
         }
         while let Some(item) = worker.poll_gameplay() {
             let ingress = match item {
+                Gameplay::Authority { binding, slot } => {
+                    if binding != self.binding {
+                        return Err(Error::World.to_string());
+                    }
+                    self.authority = slot;
+                    continue;
+                }
+                Gameplay::Ceiling {
+                    binding,
+                    tick: deadline,
+                } => {
+                    if binding != self.binding {
+                        return Err(Error::World.to_string());
+                    }
+                    if deadline > self.deadline {
+                        self.apply_deadline(self.next_enqueued, deadline, tick, pause, tasks)?;
+                    }
+                    continue;
+                }
+                Gameplay::Absent { binding, slot } => {
+                    if binding != self.binding {
+                        return Err(Error::World.to_string());
+                    }
+                    self.lose_peer(slot).map_err(|e| e.to_string())?;
+                    continue;
+                }
                 Gameplay::Frame(ingress) => *ingress,
                 Gameplay::Promoted { binding } => {
                     if binding != self.binding {
