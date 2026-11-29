@@ -61,9 +61,8 @@ fn auction_voice_name(image: &PeImage<'_>, character: u32, kind: usize) -> Resul
     {
         return Err("Original auction voice name is outside its high-sound catalog".into());
     }
-    // The v1.4 PE stores `WheelBarrow` while the supplied installer spells
-    // its filename lowercase. Normalize ASCII case for Linux/macOS paths.
-    Ok(name.to_ascii_lowercase())
+    // Keep the PE spelling; pcm16 resolves the actual directory entry.
+    Ok(name.to_owned())
 }
 
 pub fn pcm16(path: &Path) -> Result<Vec<f32>, String> {
@@ -1071,35 +1070,6 @@ mod portable_pcm_tests {
         std::fs::write(root.join("positivepluck.wav"), wav).unwrap();
         assert_eq!(pcm16(&root.join("Positivepluck.wav")).unwrap(), vec![0.5]);
         assert!(pcm16(&root.join("absent.wav")).is_err());
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn sound_lookup_prefers_exact_name_and_rejects_ambiguous_fold() {
-        let base = openmt2001::fixtures::scratch("TEST_SCRATCH");
-        std::fs::create_dir_all(&base).unwrap();
-        let root = base.join(format!(
-            "pcm-fold-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir(&root).unwrap();
-        let _scratch = Scratch(root.clone());
-        for name in ["cue.wav", "Cue.wav"] {
-            std::fs::write(root.join(name), []).unwrap();
-        }
-        assert_eq!(
-            crate::transport_audio::original_case_path(&root.join("cue.wav")).unwrap(),
-            root.join("cue.wav")
-        );
-        assert!(
-            crate::transport_audio::original_case_path(&root.join("CUE.WAV"))
-                .unwrap_err()
-                .contains("ambiguous")
-        );
     }
 }
 

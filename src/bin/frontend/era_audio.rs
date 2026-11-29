@@ -104,7 +104,7 @@ impl Assets {
         let mut found = Vec::with_capacity(SONGS.len());
         for (address, name) in SONGS {
             checked_name(image, address, name)?;
-            let path = directory.join(name);
+            let path = crate::transport_audio::original_case_path(&directory.join(name))?;
             if !path.is_file() {
                 return Err(format!("{}: original era song missing", path.display()));
             }
@@ -112,7 +112,7 @@ impl Assets {
         }
         let songs: [PathBuf; 7] = found.try_into().map_err(|_| "era song catalog length")?;
         checked_name(image, 0x5419bc, "presixoclock.wav")?;
-        let before_six = pcm16(&installer.join("Standard/sound/high/Presixoclock.wav"))?;
+        let before_six = pcm16(&installer.join("Standard/sound/high/presixoclock.wav"))?;
         Ok(Self {
             songs,
             before_six,
