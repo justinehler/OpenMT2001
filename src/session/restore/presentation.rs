@@ -21,7 +21,16 @@ pub fn channel() -> (Port, Inbox) {
     (Port(sender), Inbox(receiver))
 }
 
-pub(super) fn validate_order(save: &crate::save::SaveFile<'_>) -> Result<(), String> {
+pub(super) fn validate_order(
+    save: &crate::save::SaveFile<'_>,
+    port: Option<&Port>,
+) -> Result<(), String> {
+    // The detached pool loader has historically accepted these permutations.
+    // Only a caller claiming synchronous presentation must reject records it
+    // cannot consume on their original side of queue/auction callbacks.
+    if port.is_none() {
+        return Ok(());
+    }
     let mut tail = false;
     for section in &save.sections {
         match section.tag {

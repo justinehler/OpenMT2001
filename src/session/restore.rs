@@ -296,15 +296,15 @@ pub fn saved_command(packet: &[u8]) -> Result<crate::live_commands::Command, Str
 
 impl<'data> Session<'data> {
     /// The retained pool loader still owns queue/auction consumers separately.
-    /// Admit their original trailing position instead of moving a mode command
-    /// across one of those consumers. A future full dispatcher can lift this
-    /// restriction when it owns those records at their encountered positions.
+    /// A joined UI requires their original trailing position rather than moving
+    /// a mode command across those consumers. Detached callers retain the
+    /// existing pool loader's admission and do not certify a visible UI join.
     fn restore_presentation_records(
         &mut self,
         save: &SaveFile<'_>,
         port: Option<&presentation::Port>,
     ) -> Result<(), String> {
-        presentation::validate_order(save)?;
+        presentation::validate_order(save, port)?;
         let process = self.hooks.process.clone();
         let current = self.roster.status.current_player;
         self.roster.status.current_player = 0;
@@ -626,7 +626,7 @@ impl<'data> Session<'data> {
     ) -> Result<Self, String> {
         let save = SaveFile::parse(saved_bytes)?;
         save.validate_compatibility(input.image)?;
-        presentation::validate_order(&save)?;
+        presentation::validate_order(&save, port)?;
         if port.is_some() && save.auction()?.is_some() && save.clock()?.timing[5] == 2 {
             return Err("active auction restoration requires its synchronous scene consumer before attaching load presentation".into());
         }

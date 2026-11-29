@@ -156,7 +156,8 @@ fn consumer_failure_and_cancellation_stop_before_sixth_store() {
 }
 
 #[test]
-fn presentation_stream_cannot_cross_queued_actions_or_auction_restore() {
+fn joined_order_admission_preserves_detached_queue_and_auction_streams() {
+    let (port, _inbox) = channel();
     for tail in [0x4000, 0x8000] {
         for tag in [0x100, 0x100000, 0x200, 0x400] {
             let mut save = SaveFile {
@@ -170,9 +171,70 @@ fn presentation_stream_cannot_cross_queued_actions_or_auction_restore() {
                     payload: &[],
                 });
             }
-            validate_order(&save).unwrap();
+            validate_order(&save, Some(&port)).unwrap();
+            validate_order(&save, None).unwrap();
             save.sections.reverse();
-            assert!(validate_order(&save).is_err());
+            assert!(validate_order(&save, Some(&port)).is_err());
+            validate_order(&save, None).unwrap();
         }
+    }
+}
+
+#[test]
+fn writer_stream_is_admitted_with_queued_actions_and_active_auction() {
+    use crate::save::writer::{self, Auction, Resident, Scheduled, State};
+    let (port, _inbox) = channel();
+    let businesses = vec![[0; 544]; 600];
+    let buildings = vec![[0; 916]; 600];
+    let accounts = vec![[0; 144]; 2000];
+    let residents: Vec<_> = (0..2000)
+        .map(|_| Resident {
+            prefix: &[0; 330],
+            active: 0,
+        })
+        .collect();
+    let mut header = [0; 24];
+    header[..4].copy_from_slice(&1u32.to_le_bytes());
+    let scheduled = [Scheduled {
+        header: &header,
+        packet: None,
+    }];
+    for active in [false, true] {
+        let mut categories = [[0; 380]; 52];
+        let mut auction = [0; 344];
+        auction[0x7c] = u8::from(active);
+        let mut state = State {
+            compatibility: &[0; 40],
+            level: 200003,
+            difficulty: 1,
+            current_cash: 0.,
+            players: &[],
+            businesses: &businesses,
+            buildings: &buildings,
+            building_base: 0,
+            building_sentinel_next: 0,
+            categories: &mut categories,
+            residents: &residents,
+            cameras: &[[0; 196]; 2],
+            calendar: [0; 5],
+            timing: [0; 6],
+            pending: &[0; 3588],
+            resident_accounts: &accounts,
+            scheduled: &scheduled,
+            auction: Some(Auction {
+                record: &mut auction,
+                countdown: 10,
+            }),
+            objective: &[0; 60],
+            business_info: &[[0; 116]; 45],
+            commodities: &[[0; 28]; 32],
+            history: &[0; 0x10f44],
+            session_option_word: 0,
+        };
+        let bytes = writer::encode(&mut state, u32::MAX, [0; 4]).unwrap();
+        let save = SaveFile::parse(&bytes).unwrap();
+        assert_eq!(save.sections.iter().any(|s| s.tag == 0x8000), active);
+        assert!(save.sections.iter().any(|s| s.tag == 0x4000));
+        validate_order(&save, Some(&port)).unwrap();
     }
 }

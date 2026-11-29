@@ -5,6 +5,10 @@ use crate::session::{Inputs, Policy, Session};
 use std::{fs, thread, time::Duration};
 
 fn load(mode: u32, port: Option<&Port>) -> Vec<u8> {
+    load_with_early_queue(mode, port, false)
+}
+
+fn load_with_early_queue(mode: u32, port: Option<&Port>, early_queue: bool) -> Vec<u8> {
     let read = |key| fs::read(crate::fixtures::path(key)).unwrap();
     let executable = read("EXE");
     let image = crate::pe::PeImage::parse(&executable).unwrap();
@@ -19,6 +23,23 @@ fn load(mode: u32, port: Option<&Port>) -> Vec<u8> {
     let default = crate::fixtures::path("DEFAULT_SETTINGS");
     let scripts = default.parent().unwrap().parent().unwrap();
     let mut bytes = read("SAVE_ONE");
+    if early_queue {
+        // Main admits kind > 1 queue nodes and removes them without a world
+        // callback. Such a record must not narrow detached load admission just
+        // because a later camera or timing record needs a joined UI elsewhere.
+        let save = crate::save::SaveFile::parse(&bytes).unwrap();
+        let at = save
+            .sections
+            .iter()
+            .find(|s| s.tag == 0x100)
+            .unwrap()
+            .offset;
+        let mut queue = Vec::new();
+        for word in [0x4000u32, 24, 2, 0, 0, 0, 0, 0] {
+            queue.extend_from_slice(&word.to_le_bytes());
+        }
+        bytes.splice(at..at, queue);
+    }
     let save = crate::save::SaveFile::parse(&bytes).unwrap();
     let original_clock = save.clock().unwrap();
     assert_eq!(original_clock.timing[4], 0, "fixture must be normal mode");
@@ -82,6 +103,19 @@ fn load(mode: u32, port: Option<&Port>) -> Vec<u8> {
     session
         .save_v2(&image, cameras, original_clock.timing[5])
         .unwrap()
+}
+
+#[test]
+#[ignore = "requires supplied original city assets and SAVE_ONE"]
+fn detached_load_retains_admission_of_presentation_after_inert_queue() {
+    thread::Builder::new()
+        .stack_size(32 * 1024 * 1024)
+        .spawn(|| {
+            assert_eq!(load(0, None), load_with_early_queue(0, None, true));
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 #[test]
