@@ -1,0 +1,408 @@
+use super::*;
+use openmt2001::render_scene::{
+    InitializedApartmentInspection, InspectionBuilding, SavedBusinessInspection,
+};
+
+fn font() -> Vec<u8> {
+    let mut tab = vec![0; 4 + 96 * 44];
+    tab[..4].copy_from_slice(&96u32.to_le_bytes());
+    for glyph in 0..96 {
+        let at = 4 + glyph * 44;
+        tab[at + 32..at + 36].copy_from_slice(&6i32.to_le_bytes());
+        tab[at + 36..at + 40].copy_from_slice(&9i32.to_le_bytes());
+    }
+    tab
+}
+fn encoded(s: &str) -> Vec<u8> {
+    s.bytes().map(|b| b - 32).collect()
+}
+fn extent(pages: &[Surface]) -> [f32; 4] {
+    pages
+        .iter()
+        .flat_map(|p| &p.vertices)
+        .fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |b, v| {
+            [
+                b[0].min(v[0]),
+                b[1].min(v[1]),
+                b[2].max(v[0]),
+                b[3].max(v[1]),
+            ]
+        })
+}
+fn rgb(color: u32) -> [f32; 3] {
+    [
+        ((color >> 16) & 255) as f32 / 255.,
+        ((color >> 8) & 255) as f32 / 255.,
+        (color & 255) as f32 / 255.,
+    ]
+}
+
+#[test]
+fn locator_and_poll_captions_are_centred_and_white() {
+    for (label, bounds, middle) in [
+        ("LOCATOR", [32., 7., 187., 21.], true),
+        ("COMMISSION POLL", [32., 7., 187., 21.], true),
+        ("Select a block to poll.", [32., 32., 187., 48.], false),
+        ("HEMPSTEAD HARBOR", [32., 23., 187., 35.], false),
+    ] {
+        let mut pages = vec![Surface::solid()];
+        if middle {
+            pages =
+                navigator_report::paint_title(&pages, &font(), &encoded(label), bounds, 0xffffffff)
+                    .unwrap();
+        } else {
+            paint_poll_caption(&mut pages, &font(), &encoded(label), bounds, 0xffffffff).unwrap();
+        }
+        let [l, _, r, _] = extent(&pages);
+        assert!(
+            ((l + r) - (bounds[0] + bounds[2])).abs() <= 2.,
+            "{label}: {l}..{r}"
+        );
+        assert!(pages[0].vertices.iter().all(|v| v[3..6] == [1.; 3]));
+    }
+}
+
+#[test]
+fn locate_rows_use_large_font_green_headers_and_white_items() {
+    assert_eq!(
+        report_text::FONT_TABLE,
+        "Standard/fonts/tahoma10bldnoantip.tab"
+    );
+    let layout = report_text::Layout {
+        bounds: [30., 72., 170., 220.],
+    };
+    let mut palette = [0xffffffff; 18];
+    palette[17] = 0xff28813a;
+    palette[16] = 0xffeeffff;
+    for label in ["Accommodation", "Day Businesses", "PARK PLACE"] {
+        let mut pages = vec![Surface::solid()];
+        let mut solid = Surface::solid();
+        paint_locate_row(
+            &mut pages,
+            &font(),
+            &mut solid,
+            &layout,
+            0,
+            &encoded(label),
+            true,
+            false,
+            &palette,
+        )
+        .unwrap();
+        assert_eq!(extent(std::slice::from_ref(&solid)), layout.heading(0));
+        assert!(solid.vertices.iter().all(|v| v[3..6] == rgb(palette[17])));
+        assert_eq!(extent(&pages)[3] - extent(&pages)[1], 9.);
+    }
+    let mut pages = vec![Surface::solid()];
+    let mut solid = Surface::solid();
+    paint_locate_row(
+        &mut pages,
+        &font(),
+        &mut solid,
+        &layout,
+        1,
+        &encoded("Bakery"),
+        false,
+        false,
+        &palette,
+    )
+    .unwrap();
+    assert!(solid.vertices.is_empty());
+    assert!(pages[0].vertices.iter().all(|v| v[3..6] == [1.; 3]));
+    assert_eq!(extent(&pages)[3] - extent(&pages)[1], 9.);
+}
+
+#[test]
+fn locate_scrollbar_paints_the_entire_blue_track() {
+    let pages = vec![Surface::solid()];
+    let arrows = std::array::from_fn(|_| std::array::from_fn(|_| Surface::solid()));
+    let list = navigator_report::List {
+        pages: &pages,
+        tab: &font(),
+        strings: &[],
+        palette: &[0; 18],
+        arrows: &arrows,
+    };
+    let layout = navigator_report::Layout {
+        list: report_text::Layout {
+            bounds: [30., 72., 170., 220.],
+        },
+        scrollbar: [174., 74., 190., 225.],
+    };
+    let out = list.paint_scrollbar(Surface::solid(), &layout, 100, 0, None, None);
+    let (track, color) =
+        ui::slider_background(ui::slider_track(layout.scrollbar, true), true, true);
+    assert_eq!(color, 0xcc183088);
+    assert_eq!(
+        extent(&[Surface {
+            vertices: out[0].vertices[..6].to_vec(),
+            ..Surface::solid()
+        }]),
+        track
+    );
+    assert!(out[0].vertices[..6].iter().all(|v| v[3..6] == rgb(color)));
+}
+
+fn building(kind: u32, slot: usize, apartment: bool) -> InspectionBuilding {
+    let mut record = [0; 0x220];
+    record[4..8].copy_from_slice(&kind.to_le_bytes());
+    record[0x210..0x214].copy_from_slice(&(slot as u32 + 1000).to_le_bytes());
+    InspectionBuilding {
+        category: slot % 52,
+        saved_slot: Some(slot),
+        runtime_slot: Some(slot),
+        lot: [0; 4],
+        height: 1,
+        kind: 0,
+        quality: 0,
+        saved_business: None,
+        initialized_business: (!apartment).then_some(SavedBusinessInspection {
+            slot,
+            record,
+            owner_character: Some(0),
+            business_type: kind,
+            name_text_id: 0,
+            account: openmt2001::economy::BusinessAccount {
+                cost_balance: 0.,
+                balance: 0.,
+            },
+        }),
+        initialized_apartment: apartment.then_some(InitializedApartmentInspection {
+            slot,
+            name_text_id: 0,
+            record,
+            owner_character: None,
+        }),
+        saved_owner_character: (!apartment).then_some(0),
+        camera_entrance: None,
+        bounds: [[0.; 3]; 8],
+        center: [0.; 3],
+        radius: 1.,
+        translation: [0.; 3],
+    }
+}
+
+#[test]
+fn all_matching_buildings_flash_for_the_original_32_tick_period() {
+    let mut rows = [[0; 0x74]; 45];
+    rows[4][0x70..0x74].copy_from_slice(&(1u32 << 7).to_le_bytes());
+    rows[5][0x70..0x74].copy_from_slice(&((1u32 << 7) | (1 << 31)).to_le_bytes());
+    let catalog = BusinessCatalog::from_rows(rows);
+    // More than one original renderer batch (100), across all blocks/owners.
+    let buildings: Vec<_> = (0usize..203)
+        .map(|i| {
+            building(
+                if i.is_multiple_of(3) {
+                    4
+                } else if i % 3 == 1 {
+                    5
+                } else {
+                    6
+                },
+                i,
+                false,
+            )
+        })
+        .collect();
+    for tick in 0..96 {
+        let mut state = refresh_ui_tests::fresh();
+        state.dirty = false;
+        state.observe_flash_tick(tick);
+        for (i, building) in buildings.iter().enumerate() {
+            let base = [0xffdd1010, 0xff1044dd, 0xff808080][i % 3];
+            let expected = |matches| {
+                if matches && tick % 32 >= 17 {
+                    0xffffffff
+                } else {
+                    base
+                }
+            };
+            assert_eq!(
+                locate_footprint_color(
+                    building,
+                    Some(&catalog),
+                    base,
+                    true,
+                    Some(7),
+                    None,
+                    state.flash_tick
+                ),
+                expected(i % 3 != 2),
+                "commodity tick {tick} building {i}"
+            );
+            assert_eq!(
+                locate_footprint_color(
+                    building,
+                    Some(&catalog),
+                    base,
+                    false,
+                    Some(4),
+                    None,
+                    state.flash_tick
+                ),
+                expected(i.is_multiple_of(3)),
+                "type tick {tick} building {i}"
+            );
+        }
+    }
+    let apartment = building(42, 1, true);
+    assert_eq!(
+        locate_footprint_color(&apartment, None, 0xff808080, false, Some(42), None, 17),
+        0xffffffff
+    );
+    assert_eq!(
+        locate_footprint_color(&buildings[0], None, 0xffdd1010, false, None, Some(1000), 17),
+        0xffffffff
+    );
+    assert_eq!(
+        locate_footprint_color(&buildings[1], None, 0xff1044dd, false, None, Some(1000), 17),
+        0xff1044dd
+    );
+    assert_eq!(
+        commodity_color(0xff123456, 1 << 31, Some(31), 17),
+        0xffffffff
+    );
+    assert_eq!(
+        commodity_color(0xff123456, u32::MAX, Some(32), 17),
+        0xff123456
+    );
+}
+
+#[test]
+fn city_owned_housing_stays_grey_unless_it_matches() {
+    let mut b = building(42, 1, true);
+    let base = owner_color(&[0xffee0000; 10], b.saved_owner_character).unwrap();
+    assert_eq!(base, 0xff808080);
+    for tick in 0..64 {
+        assert_eq!(
+            locate_footprint_color(&b, None, base, false, Some(4), None, tick),
+            base
+        );
+    }
+    b.initialized_apartment = None;
+    assert_eq!(
+        locate_footprint_color(&b, None, base, false, None, None, 17),
+        0xffffffff
+    );
+}
+
+#[test]
+fn only_flash_phase_changes_invalidate_the_retained_panel() {
+    let mut state = refresh_ui_tests::fresh();
+    for tick in 0..96 {
+        state.dirty = false;
+        state.observe_flash_tick(tick);
+        assert_eq!(
+            state.dirty,
+            tick > 0 && (tick % 32 == 17 || tick.is_multiple_of(32))
+        );
+    }
+}
+
+#[test]
+#[cfg(feature = "capture")]
+#[ignore = "requires original save/assets and GPU"]
+fn capture_locator_and_poll_fidelity() {
+    use openmt2001::render_scene::{OriginalAssets, Request, Source, assemble};
+    let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
+    let executable = read("EXE");
+    let archive = read("ARCHIVE_BIN");
+    let directory = read("ARCHIVE_DIR");
+    let installer = openmt2001::fixtures::path("INSTALLER");
+    let strings = openmt2001::packed_language::PackedLanguage::load(
+        &openmt2001::fixtures::path("LANGUAGE").join("tycoon"),
+    )
+    .unwrap();
+    let index = ArchiveIndex::parse(&directory, archive.len() as u64).unwrap();
+    let assets = Assets::load(&index, &archive, &installer, &strings.rows(), &executable).unwrap();
+    let build = read("BUILD_FILE");
+    let save = read("OPENMT2001_SAVE_ONE");
+    let camera = crate::navigation::Navigation::load(&index, &archive, &executable)
+        .unwrap()
+        .camera;
+    let scene = assemble(Request {
+        build_file: &build,
+        source: Source::Save(&save),
+        original: Some(OriginalAssets {
+            executable: &executable,
+            directory: &directory,
+            archive: &archive,
+        }),
+        suncols: None,
+        phase: None,
+        camera: Some(camera),
+        width: 1280,
+        height: 960,
+        animated: false,
+    })
+    .unwrap();
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    if cfg!(windows) {
+        descriptor.backends = wgpu::Backends::DX12;
+    }
+    let renderer = pollster::block_on(Renderer::new(descriptor)).unwrap();
+    let mut state = assets.state(&scene).unwrap().unwrap();
+    state.open = true;
+    state.refresh_scene(&scene);
+    let capture = |state: &Locator, name: &str| {
+        let panel = assets.prepare(&renderer, state, &scene).unwrap();
+        let path = openmt2001::fixtures::scratch("LOCATOR_474").join(format!("{name}.png"));
+        crate::capture_test::capture(&renderer, Some(&panel), &scene, path.to_str().unwrap());
+    };
+    capture(&state, "owned");
+    state.my_business = false;
+    state.selected = Some(42);
+    capture(&state, "businesses");
+    // Exercise the production building loop, including apartments and every
+    // matching retail building, rather than only the selection predicate.
+    for tick in [0, 17, 31, 32] {
+        state.observe_flash_tick(tick);
+        let surface = assets.footprints(&state, &scene).unwrap();
+        assert_eq!(surface.vertices.len(), scene.inspection_buildings.len() * 6);
+        for (building, vertices) in scene
+            .inspection_buildings
+            .iter()
+            .zip(surface.vertices.as_chunks::<6>().0)
+        {
+            let base = owner_color(&assets.owner_palette, building.saved_owner_character).unwrap();
+            let color = locate_footprint_color(
+                building,
+                state.catalog.as_ref(),
+                base,
+                false,
+                Some(42),
+                None,
+                tick,
+            );
+            assert!(vertices.iter().all(|v| v[3..6] == rgb(color)));
+        }
+    }
+    state.commodity = true;
+    std::mem::swap(&mut state.rows, &mut state.other_rows);
+    state.selected = scene
+        .inspection_buildings
+        .iter()
+        .filter_map(|b| b.business())
+        .filter_map(|b| state.catalog.as_ref()?.row(b.business_type as usize))
+        .map(|row| u32::from_le_bytes(row[0x70..0x74].try_into().unwrap()))
+        .find(|&mask| mask != 0)
+        .map(|mask| mask.trailing_zeros());
+    if let Some(row) = state
+        .rows
+        .iter()
+        .position(|r| Some(r.kind) == state.selected)
+    {
+        state.scroll = row.saturating_sub(3);
+    }
+    state.observe_flash_tick(0);
+    capture(&state, "commodities-owner");
+    state.observe_flash_tick(17);
+    capture(&state, "commodities-white");
+    state.poll_info = true;
+    state.poll_category = None;
+    capture(&state, "poll-prompt");
+    let save = openmt2001::save::SaveFile::parse(&save).unwrap();
+    state.polls = Some(openmt2001::consumer_poll::Poll::from_save(&save).unwrap());
+    state.poll_category = Some(41);
+    capture(&state, "poll-block");
+}
