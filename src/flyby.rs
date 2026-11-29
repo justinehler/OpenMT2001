@@ -96,8 +96,10 @@ impl Playback {
             let request = self.requests[(frame - 1).min(self.requests.len() - 1)];
             self.camera
                 .request_flyby(request.eye, request.target, request.up)?;
-            self.camera.common()?;
         }
+        // 4e02d0 resumes its common camera update after 483c20 returns,
+        // including when the catch skipped this tick's route request.
+        self.camera.common()?;
         Ok(())
     }
     /// The menu inherits the simulation pose, rather than a render extrapolation.
@@ -265,9 +267,11 @@ mod tests {
             };
             playback.advance_with_handler_to(2, &mut catch).unwrap();
             if !handler.is_empty() {
+                let mut common_only = before.clone();
+                common_only.common().unwrap();
                 assert_eq!(
-                    playback.camera, before,
-                    "wrap catch precedes route sampling"
+                    playback.camera, common_only,
+                    "handled wrap performs no new route request"
                 );
             }
             playback.advance_with_handler_to(2, &mut catch).unwrap();
@@ -286,6 +290,21 @@ mod tests {
                 "the tick after wrap sampled frame1"
             );
         }
+    }
+    #[test]
+    fn flyby_handled_wrap_keeps_the_common_camera_update() {
+        let bytes = authored_track(&[pose([4.; 3], [2.; 3]), pose([8.; 3], [4.; 3])]);
+        let mut playback = Playback::new(&Flyby::parse(&bytes).unwrap()).unwrap();
+        playback.advance_looping_to(1).unwrap();
+        let before = playback.camera.clone();
+        let mut common_only = before.clone();
+        common_only.common().unwrap();
+        playback.advance_with_handler_to(2, || Ok(true)).unwrap();
+        assert_eq!(playback.camera, common_only);
+        assert_ne!(
+            playback.camera, before,
+            "a present handler suppresses the route sample, not common easing"
+        );
     }
     #[test]
     fn startup_flyby_preincrements_eases_and_copies_at_strict_l1_boundary() {

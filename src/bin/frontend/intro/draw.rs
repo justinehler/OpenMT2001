@@ -363,10 +363,13 @@ impl Intro {
                         .ok_or("Result worker missing at flyby end")?;
                     let (reply, answer) = mpsc::channel();
                     sender
-                        .stall_send(FreshRequest::ResultEvent {
-                            name: "FlybyEnded",
-                            reply,
-                        }, openmt2001::stall_site!("channel send"))
+                        .stall_send(
+                            FreshRequest::ResultEvent {
+                                name: "FlybyEnded",
+                                reply,
+                            },
+                            openmt2001::stall_site!("channel send"),
+                        )
                         .map_err(|e| e.to_string())?;
                     result.flyby_step = Some(step);
                     result.pending = Some(answer);
