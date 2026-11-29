@@ -1,6 +1,41 @@
 use super::*;
 use crate::{business_binding, business_pool, lua4::Value, pe::PeImage};
 
+fn observe_people_creation(runtime: &mut crate::lua4::Runtime) {
+    runtime
+        .execute(
+            "population observer",
+            b"function ObservePeople(n,a,b,c) observed_people=n end",
+            &mut |_, _| Err("unexpected observer callback".into()),
+        )
+        .unwrap();
+    // People is a tagged property table (original registration 0x4dcfb0).
+    // Ordinary Lua assignment reaches its scalar setter; replace only this
+    // test's Create closure through the raw member-registration bridge.
+    runtime
+        .alias_function("People", "Create", "ObservePeople")
+        .unwrap();
+}
+
+#[test]
+fn population_observer_preserves_live_people_properties() {
+    let mut runtime = crate::lua4::Runtime::new().unwrap();
+    let bindings = crate::startup_settings::Bindings::register(&mut runtime, 600).unwrap();
+    crate::population_script::register(&mut runtime, 6).unwrap();
+    observe_people_creation(&mut runtime);
+    let mut settings = crate::startup_settings::State::fresh();
+    runtime
+        .execute(
+            "observed population call",
+            b"People.itchycounter=7; People.Create(800,-1,-1,-1); itchy=People.itchycounter",
+            &mut |id, args| bindings.handle(id, args, &mut settings),
+        )
+        .unwrap();
+    assert_eq!(runtime.number("observed_people").unwrap(), Some(800.));
+    assert_eq!(runtime.number("itchy").unwrap(), Some(7.));
+    assert_eq!(settings.itchy_counter, 7);
+}
+
 fn put(row: &mut [u8], at: usize, value: u32) {
     row[at..at + 4].copy_from_slice(&value.to_le_bytes());
 }
@@ -523,15 +558,15 @@ fn original_randomlevel_contract() {
         .unwrap();
     context.procedural = Some(&owner);
     let mut scripts = crate::level_startup::Scripts::new(&image).unwrap();
+    observe_people_creation(&mut scripts.runtime);
     let mut geometry = Geometry::default();
     let mut hooks = TestHooks::default();
     // Observe the unrelated People.Create call, so this isolated generator
     // test does not claim to compare 800 residents with a native oracle.
-    let default_hub = b"People.Create=function(n,a,b,c) observed_people=n end";
     scripts
         .initialize(
             crate::level_startup::Sources {
-                default_hub,
+                default_hub: b"",
                 scenario_name: "RANDOMLEVEL",
                 scenario_hub: &source,
             },
