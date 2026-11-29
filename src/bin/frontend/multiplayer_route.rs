@@ -467,8 +467,8 @@ impl Route {
         let local = view.snapshot.local_row(view.local_peer);
         match id {
             0..=11 => {
-                local == Some(id / 2)
-                    || view.host && view.snapshot.rows[id / 2].player.kind == RowKind::Ai
+                let player = &view.snapshot.rows[id / 2].player;
+                local == Some(id / 2) && !player.ready || view.host && player.kind == RowKind::Ai
             }
             12..=17 => view.host && view.snapshot.rows[id - 12].peer.is_none(),
             18..=23 => local == Some(id - 18),
@@ -1405,8 +1405,7 @@ mod tests {
             map_prompt: None,
         }
     }
-    #[test]
-    fn lobby_chat_input_holds_typed_text_and_enter_sends_one_echo() {
+    fn host_route() -> Route {
         let mut route = test_route();
         route.worker = Some(
             Handle::open_isolated(
@@ -1437,6 +1436,69 @@ mod tests {
             route.poll();
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+        route
+    }
+    #[test]
+    fn ready_local_character_arrows_ignore_input_until_unticked() {
+        let mut route = host_route();
+        let original = route.view.as_ref().unwrap().snapshot.rows[0].player.token;
+        assert!(route.view.as_ref().unwrap().snapshot.rows[0].player.ready);
+        for id in [0, 1] {
+            assert!(!route.enabled(id));
+            route.activate_inner(Some(Target::Lobby(id)), None).unwrap();
+        }
+        // A ready client uses the same lock, independent of the host row.
+        let mut client = test_route();
+        let mut view = route.view.as_ref().unwrap().clone();
+        view.snapshot
+            .request(
+                1,
+                openmt2001::network::lobby::Request::Join {
+                    name: b"Guest".to_vec(),
+                    token: 2,
+                },
+            )
+            .unwrap();
+        view.local_peer = 1;
+        view.host = false;
+        client.view = Some(view);
+        for ready in [true, false] {
+            client.view.as_mut().unwrap().snapshot.rows[1].player.ready = ready;
+            for id in [2, 3] {
+                assert_eq!(client.enabled(id), !ready);
+                if ready {
+                    client
+                        .activate_inner(Some(Target::Lobby(id)), None)
+                        .unwrap();
+                }
+            }
+        }
+        route.activate_inner(Some(Target::Lobby(18)), None).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while route.view.as_ref().unwrap().snapshot.rows[0].player.ready {
+            assert!(std::time::Instant::now() < deadline, "ready did not clear");
+            route.poll();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(
+            route.view.as_ref().unwrap().snapshot.rows[0].player.token,
+            original
+        );
+        for (id, token) in [(1, (original + 1) % 10), (0, original)] {
+            assert!(route.enabled(id));
+            route.activate_inner(Some(Target::Lobby(id)), None).unwrap();
+            while route.view.as_ref().unwrap().snapshot.rows[0].player.token != token {
+                assert!(std::time::Instant::now() < deadline, "arrow did not cycle");
+                route.poll();
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+        route.back();
+    }
+    #[test]
+    fn lobby_chat_input_holds_typed_text_and_enter_sends_one_echo() {
+        let mut route = host_route();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         assert!(route.is_editing());
         route.text("hi there\u{7}");
         route.erase();

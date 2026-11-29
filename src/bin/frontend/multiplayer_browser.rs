@@ -375,20 +375,7 @@ impl BrowserPanel {
                 0xffeeeeee,
             )?;
         }
-        for (i, text) in view.info[..4].iter().enumerate() {
-            ui::text_widget_style3(
-                &mut pages[1],
-                &self.fonts[1].tab,
-                text,
-                self.bounds(&format!("SCEN_INFO{}", i + 1))?,
-                // The selection handler colours only the Map value (row 0).
-                if i == 0 {
-                    session_color(view.map_missing)
-                } else {
-                    0xffffffff
-                },
-            )?;
-        }
+        self.paint_values(&mut pages[1], view.info, view.map_missing)?;
         self.description(&view.info[4])?.paint(
             &mut pages[1],
             &self.fonts[1].tab,
@@ -522,6 +509,28 @@ impl BrowserPanel {
             None,
         )
     }
+    fn paint_values(
+        &self,
+        pages: &mut [Surface],
+        info: &[Vec<u8>; 5],
+        map_missing: bool,
+    ) -> Result<(), String> {
+        for (i, text) in info[..4].iter().enumerate() {
+            ui::text_widget_style9(
+                pages,
+                &self.fonts[1].tab,
+                text,
+                self.bounds(&format!("SCEN_INFO{}", i + 1))?,
+                // The selection handler colours only the Map value (row 0).
+                if i == 0 {
+                    session_color(map_missing)
+                } else {
+                    0xffffffff
+                },
+            )?;
+        }
+        Ok(())
+    }
     #[cfg(test)]
     pub(super) fn inert() -> Self {
         Self {
@@ -555,6 +564,35 @@ mod tests {
             })
             .collect();
         panel
+    }
+    #[test]
+    fn session_information_values_are_centred_within_each_row() {
+        let mut panel = panel();
+        for row in 1..=4 {
+            panel.regions.push(Region {
+                name: format!("NETWORK_SCEN_INFO{row}"),
+                part: 0,
+                bounds: [270., 50. + row as f32 * 20., 490., 70. + row as f32 * 20.],
+            });
+        }
+        let info = [vec![1; 9], vec![2; 3], vec![3; 15], vec![4; 4], vec![5; 30]];
+        let mut pages = vec![Surface::solid(); 2];
+        panel.paint_values(&mut pages, &info, false).unwrap();
+        let mut at = 0;
+        for (i, text) in info[..4].iter().enumerate() {
+            let b = panel.bounds(&format!("SCEN_INFO{}", i + 1)).unwrap();
+            let width = ui::text_width(&panel.fonts[1].tab, text, 1.).unwrap() as f32;
+            let expected = b[0] + ((b[2] - b[0] - width) * 0.5 + 0.5).trunc();
+            // Font quads use the original half-pixel raster offset.
+            assert_eq!(
+                pages[0].vertices[at][0] + 0.5,
+                expected,
+                "value row {}",
+                i + 1
+            );
+            at += text.len() * 6;
+        }
+        assert_eq!(pages[0].vertices.len(), at, "description paints separately");
     }
     #[test]
     fn browser_list_arrows_move_first_visible_row_and_hit_the_scrolled_row() {

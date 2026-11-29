@@ -750,7 +750,14 @@ impl RosterPanel {
                         self.image(
                             &mut images,
                             if id % 2 == 0 { 97 } else { 101 }
-                                + if !view.enabled[id] {
+                                // Ready locks input, but the original keeps the
+                                // local human's arrows blue (49f3a0 lobby).
+                                + if !view.enabled[id]
+                                    && !(view.network_host.is_some()
+                                        && p.kind == Kind::Human
+                                        && i == view.local_row
+                                        && p.ready)
+                                {
                                     3
                                 } else if selected == Some(id) {
                                     if pressed { 2 } else { 1 }
@@ -946,6 +953,10 @@ mod tests {
     fn network_lobby_headers_status_tokens_and_chat_match_host_and_client() {
         use openmt2001::network::lobby::{Request, Settings, Snapshot};
         let mut panel = synthetic_panel();
+        for id in [97, 101] {
+            panel.generic[id].pixels = vec![0, 100, 255, 255];
+            panel.generic[id + 3].pixels = vec![100, 100, 100, 255];
+        }
         for (id, text) in [
             (1615, "Scenario"),
             (1879, "Difficulty"),
@@ -1026,7 +1037,7 @@ mod tests {
                 }
                 let local = usize::from(!host);
                 let enabled = std::array::from_fn(|id| match id {
-                    0..=11 => id / 2 == local,
+                    0..=11 => id / 2 == local && !rows[local].ready,
                     25 => host && snapshot.start_enabled(),
                     _ => true,
                 });
@@ -1103,7 +1114,22 @@ mod tests {
                 };
                 for (i, participant) in rows.iter().enumerate() {
                     for id in [2 * i, 2 * i + 1] {
-                        assert_eq!(has_image(panel.action_bounds(id).unwrap()), i == local);
+                        let bounds = panel.action_bounds(id).unwrap();
+                        assert_eq!(has_image(bounds), i == local);
+                        if i == local {
+                            let arrow = images
+                                .iter()
+                                .find(|s| {
+                                    s.vertices[0][..2] == bounds[..2]
+                                        && s.vertices[2][..2] == bounds[2..]
+                                })
+                                .unwrap();
+                            assert_eq!(
+                                arrow.pixels,
+                                [0, 100, 255, 255],
+                                "local arrows stay blue even when ready locks their input"
+                            );
+                        }
                     }
                     if participant.kind == Kind::Human {
                         let token = panel.bounds(&format!("TOKEN_P{}", i + 1)).unwrap();
