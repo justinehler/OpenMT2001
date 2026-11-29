@@ -59,7 +59,7 @@ impl std::fmt::Display for UnresolvedOutcome {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "Unresolved outcome: player {}, reason {}, roster length {}, objective kind {}, target bits {:#010x}; command retained without presenting a result",
+            "Unresolved outcome: winner {}, reason {}, roster length {}, objective kind {}, target bits {:#010x}; command retained without presenting a result",
             self.winner, self.reason, self.roster_len, self.objective_kind, self.target_bits,
         )
     }

@@ -149,7 +149,7 @@ fn exercise(player: i32) {
         .iter()
         .map(|p| p.bytes.clone())
         .collect();
-    let manager_before = roster.manager.bytes.clone();
+    let manager_before = roster.manager.bytes;
     let mut timers = openmt2001::timers::startup_tasks([0; 20]);
     let timers_before = timers.clone();
     let mut queue = live_commands::Queue::default();
@@ -222,14 +222,14 @@ fn exercise(player: i32) {
         })
     };
     let result = dispatch();
-    if player < 0 || player >= 2 {
+    if !(0..2).contains(&player) {
         let error = result.unwrap_err();
         // A retry reaches the same signed identity and still has no side effects.
         assert_eq!(dispatch().unwrap_err(), error);
         assert!(seen.is_empty());
         host.fail(error.clone());
         assert_eq!(host.failure.as_deref(), Some(error.as_str()));
-        assert!(error.contains(&format!("player {player}, reason 2, roster length 2")));
+        assert!(error.contains(&format!("winner {player}, reason 2, roster length 2")));
         assert!(error.contains("objective kind 3, target bits 0x437a0000"));
         assert!(!host.running);
         assert_eq!(host.pending_prompts, prompts_before);
