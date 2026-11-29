@@ -7,7 +7,7 @@ use openmt2001::{
     render::{SurfaceMode, TexturedDraw},
     texture::{TextureRecord, loader_pixels},
 };
-pub use text_entry::text_entry;
+pub use text_entry::{text_entry, text_entry_style0};
 
 pub use openmt2001::human_dialog::integer_money;
 
@@ -665,14 +665,17 @@ pub const FIELD_CAPTION_COLOR: u32 = 0xff3afd87;
 pub const FIELD_HEADER_BAR: u32 = 0xff01762f;
 pub const FIELD_VALUE_BAND: u32 = 0x801f2f70;
 
-/// Green section captions shared by the single-player setup screens.
+/// Original 4a2f86/4a2fe9/4a3052/4a30bb and 49964a select style 9:
+/// center each caption using its glyph extent, including vertical offsets.
+/// The black outline is already in the font image. 4419f0 -> 4e7730 ->
+/// 4554e0 submits one textured quad per glyph, without a shadow pass.
 pub fn section_header(
     pages: &mut [Surface],
     tab: &[u8],
     encoded: &[u8],
     bounds: [f32; 4],
 ) -> Result<(), String> {
-    text(pages, tab, encoded, bounds, true, SECTION_HEADER_COLOR)
+    text_widget_style9(pages, tab, encoded, bounds, SECTION_HEADER_COLOR)
 }
 pub fn text_fit(
     pages: &mut [Surface],
@@ -1701,7 +1704,13 @@ pub fn synthetic_text_font(width: i32, height: i32) -> Vec<u8> {
 fn singleplayer_text_style_section_header_draws_palette_entry_16_mint() {
     let tab = synthetic_text_font(7, 10);
     let mut pages = vec![Surface::solid(); 2];
+    // Synthetic embossed font art: opaque black edge, white face, faded edge.
+    // The original 4554e0 callback draws that image once, tinted by palette 16.
+    pages[0].width = 3;
+    pages[0].pixels = vec![0, 0, 0, 255, 255, 255, 255, 255, 0, 0, 0, 127];
+    let pixels = pages[0].pixels.clone();
     section_header(&mut pages, &tab, &[33, 34], [10., 20., 110., 40.]).unwrap();
+    assert_eq!(pages[0].pixels, pixels);
     assert_eq!(pages[0].vertices.len(), 12);
     let mint = [0x3a, 0xfd, 0x87].map(|c: u8| f32::from(c) / 255.);
     for vertex in &pages[0].vertices {
@@ -1711,7 +1720,26 @@ fn singleplayer_text_style_section_header_draws_palette_entry_16_mint() {
     }
     assert_eq!(pages[0].alpha, [255; 12]);
     assert_eq!(pages[0].vertices[0][0], 53.5);
-    assert_eq!(pages[0].vertices[2][1], 19.5);
+    assert_eq!(pages[0].vertices[2][1], 24.5);
+}
+
+#[test]
+fn section_header_centers_glyph_extent_instead_of_the_w_line_height() {
+    let mut tab = synthetic_text_font(7, 10);
+    for (glyph, height, offset) in [(33usize, 8i32, 3i32), (34, 12, 4)] {
+        let at = 4 + glyph * 44;
+        tab[at + 36..at + 40].copy_from_slice(&height.to_le_bytes());
+        tab[at + 40..at + 44].copy_from_slice(&offset.to_le_bytes());
+    }
+    let mut pages = vec![Surface::solid(); 2];
+    section_header(&mut pages, &tab, &[33, 34], [10.75, 20.75, 110.75, 44.75]).unwrap();
+    // 4406a0 style 9 centers the maximum height + offset (16), not W (10).
+    // Its integer origin is (54, 24), before glyph offsets and the half pixel.
+    assert_eq!(&pages[0].vertices[2][..2], &[60.5, 26.5]);
+    assert_eq!(&pages[0].vertices[8][..2], &[66.5, 27.5]);
+    assert_eq!(pages[0].vertices[6][1], 39.5);
+    assert_eq!(pages[0].vertices.len(), 12);
+    assert!(pages[1].vertices.is_empty());
 }
 
 #[cfg(test)]

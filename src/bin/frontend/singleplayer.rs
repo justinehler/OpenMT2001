@@ -497,6 +497,32 @@ mod campaign_picker_tests {
     }
 
     #[test]
+    fn singleplayer_text_style_difficulty_rows_keep_style3_centering_and_pitch() {
+        let mut panel = panel();
+        panel.tab = ui::synthetic_text_font(7, 11);
+        for glyph in 0..95 {
+            let at = 4 + glyph * 44 + 40;
+            panel.tab[at..at + 4].copy_from_slice(&3i32.to_le_bytes());
+        }
+        panel.strings.resize(0x755, vec![]);
+        for (i, top) in [121.122, 140.052, 158.993].into_iter().enumerate() {
+            panel.strings[0x754 - i] = vec![33];
+            panel.scenario.bounds[16 - i] = [378.698, top, 603.254, top + 18.];
+        }
+        let mut pages = vec![Surface::solid(); 2];
+        panel.scenario_difficulty_labels(&mut pages).unwrap();
+        let rows = pages[0].vertices.as_chunks::<6>().0;
+        assert_eq!(rows.len(), 3);
+        // 4406a0: top truncation + (18 - W height 11) / 2 + rise 3.
+        for (row, top) in rows.iter().zip([126.5, 145.5, 163.5]) {
+            assert_eq!(&row[2][..2], &[386.5, top]);
+        }
+        assert_eq!(rows[1][2][1] - rows[0][2][1], 19.);
+        assert_eq!(rows[2][2][1] - rows[1][2][1], 18.);
+        assert!(pages[1].vertices.is_empty());
+    }
+
+    #[test]
     fn native_flags_preserve_registration_order_and_real_ids() {
         let mut catalog = catalog(&[200901, 300001, 200003, 100000, 500001, 200902, 200900]);
         catalog.levels[5].bytes[0x86c..0x870].fill(0); // locked
@@ -2542,6 +2568,21 @@ impl SinglePlayer {
         }
         Ok(pages)
     }
+    fn scenario_difficulty_labels(&self, fonts: &mut [Surface]) -> Result<(), String> {
+        // 499b2e/499c15/499cfc select style 3 for Bronze/Silver/Gold:
+        // left inset 2 and vertical centering using the W line height.
+        for i in 0..3 {
+            ui::text_widget_style3(
+                fonts,
+                &self.tab,
+                &self.strings[0x754 - i],
+                self.scenario.bounds[16 - i],
+                0xffffffff,
+            )?;
+        }
+        Ok(())
+    }
+
     pub fn draw(
         &self,
         renderer: &Renderer,
@@ -2782,15 +2823,8 @@ impl SinglePlayer {
                     if self.difficulty == i { 174 } else { 175 },
                     b[19 - i],
                 )?;
-                ui::text(
-                    &mut fonts,
-                    &self.tab,
-                    &self.strings[0x754 - i],
-                    b[16 - i],
-                    false,
-                    0xffffffff,
-                )?;
             }
+            self.scenario_difficulty_labels(&mut fonts)?;
             self.campaign_description()?.paint(
                 &mut scenario_list_fonts,
                 &self.scenario_list_tab,

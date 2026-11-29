@@ -12,6 +12,16 @@ fn layout(
     bounds: [f32; 4],
     centered: bool,
 ) -> Result<EntryLayout, String> {
+    layout_with_origin(tab, encoded, bounds, centered, true)
+}
+
+fn layout_with_origin(
+    tab: &[u8],
+    encoded: &[u8],
+    bounds: [f32; 4],
+    centered: bool,
+    vertically_centered: bool,
+) -> Result<EntryLayout, String> {
     let width = text_width(tab, encoded, 1.)? as f32;
     let metric = |glyph: u8, field: usize| -> Result<i32, String> {
         let at = 4 + usize::from(glyph) * 44 + field;
@@ -40,7 +50,12 @@ fn layout(
         } else {
             2.
         };
-    let y = t.trunc() + ((b - t - metric(b'W' - 32, 36)? as f32) * 0.5).trunc();
+    let y = t.trunc()
+        + if vertically_centered {
+            ((b - t - metric(b'W' - 32, 36)? as f32) * 0.5).trunc()
+        } else {
+            0.
+        };
     // 443dab measures ASCII "I" at 5365c0; 443ede submits a solid quad.
     // The measured cell is its advance (including the -1 font gap), and
     // its bitmap height. No special block glyph is drawn by the original.
@@ -68,6 +83,32 @@ pub fn text_entry(
     active: bool,
 ) -> Result<(), String> {
     let entry = layout(tab, encoded, bounds, centered)?;
+    draw_entry(pages, shapes, tab, encoded, bounds, entry, active)
+}
+
+/// Original Skirmish input creation (4a3483/4a3496) retains the style 0
+/// from 4405fe. Its text and caret use the top origin, without W centering.
+pub fn text_entry_style0(
+    pages: &mut [Surface],
+    shapes: &mut Surface,
+    tab: &[u8],
+    encoded: &[u8],
+    bounds: [f32; 4],
+    active: bool,
+) -> Result<(), String> {
+    let entry = layout_with_origin(tab, encoded, bounds, false, false)?;
+    draw_entry(pages, shapes, tab, encoded, bounds, entry, active)
+}
+
+fn draw_entry(
+    pages: &mut [Surface],
+    shapes: &mut Surface,
+    tab: &[u8],
+    encoded: &[u8],
+    bounds: [f32; 4],
+    entry: EntryLayout,
+    active: bool,
+) -> Result<(), String> {
     text_at(
         pages,
         &openmt2001::font::Font::parse(tab)?,
@@ -115,6 +156,31 @@ mod tests {
             tab[at + 40..at + 44].copy_from_slice(&offset.to_le_bytes());
         }
         tab
+    }
+
+    #[test]
+    fn style0_input_keeps_text_and_caret_at_the_native_top_origin() {
+        let tab = font();
+        let mut pages = [Surface::solid(), Surface::solid()];
+        let mut shapes = Surface::solid();
+        text_entry_style0(
+            &mut pages,
+            &mut shapes,
+            &tab,
+            &[b'A' - 32],
+            [10.75, 20.75, 110.75, 38.75],
+            true,
+        )
+        .unwrap();
+        assert_eq!(&pages[0].vertices[2][..2], &[20.5, 22.5]);
+        assert_eq!(&shapes.vertices[0][..2], &[20., 22.]);
+        assert_eq!(&shapes.vertices[2][..2], &[25., 33.]);
+        assert_eq!(
+            layout(&tab, &[b'A' - 32], [10.75, 20.75, 110.75, 38.75], false)
+                .unwrap()
+                .text,
+            [12., 23.]
+        );
     }
 
     #[test]
