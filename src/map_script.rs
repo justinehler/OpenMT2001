@@ -1,5 +1,7 @@
 //! Original AddBuilding/AddBusiness callbacks over caller-owned live pools.
 //! Model/notification/accounting dependencies are explicit, never skipped.
+pub mod procedural;
+
 use crate::{
     building_pool, business_binding, business_pool,
     lua4::{Runtime, Value},
@@ -255,6 +257,25 @@ impl State<'_, '_> {
             self.image,
         )?;
         self.construction_components = cost.components;
+        self.create_building(
+            request,
+            slot,
+            cost.building_argument_bits(),
+            geometry,
+            hooks,
+        )
+        .map(Some)
+    }
+
+    fn create_building(
+        &mut self,
+        request: &Building,
+        slot: usize,
+        total_cost: u32,
+        geometry: &mut impl building_pool::GeometryBinding,
+        hooks: &mut impl Hooks,
+    ) -> Result<i32, String> {
+        let category = &self.world.categories[request.category];
         let center = building_pool::center(category, request.rectangle, self.image)?;
         building_pool::initialize_with_parameters(
             &mut self.world.buildings[slot],
@@ -265,7 +286,7 @@ impl State<'_, '_> {
                 variation: request.variation,
                 kind: request.kind,
                 quality: request.quality,
-                total_cost: cost.building_argument_bits(),
+                total_cost,
                 date: self.date,
             },
             &self.building_parameters,
@@ -293,13 +314,21 @@ impl State<'_, '_> {
         if identity > -1 {
             hooks.building_created(identity as usize)?;
         }
-        Ok(Some(identity))
+        Ok(identity)
     }
     pub fn add_business(
         &mut self,
         request: &Business,
         hooks: &mut impl Hooks,
     ) -> Result<(), String> {
+        self.create_business(request, hooks).map(|_| ())
+    }
+
+    fn create_business(
+        &mut self,
+        request: &Business,
+        hooks: &mut impl Hooks,
+    ) -> Result<bool, String> {
         let index = usize::try_from(request.building).map_err(|_| "negative map building index")?;
         if index >= self.world.buildings.len() {
             return Err("map building index leaves pool".into());
@@ -315,7 +344,7 @@ impl State<'_, '_> {
             hooks,
         )?
         else {
-            return Ok(());
+            return Ok(false);
         };
         let hooks = std::cell::RefCell::new(hooks);
         self.runtime.bind(
@@ -332,7 +361,8 @@ impl State<'_, '_> {
             self.image,
             &mut |call, world| hooks.borrow_mut().binding_call(call, world),
             &mut |record, amount| hooks.borrow_mut().stock_charge(record, amount),
-        )
+        )?;
+        Ok(true)
     }
 }
 

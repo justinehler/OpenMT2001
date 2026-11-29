@@ -156,6 +156,7 @@ fn encode_with_cards(
         tutorial_state: 0,
         result_present: false,
         script_random_state: 0,
+        procedural_random_state: 0,
         credit_random_state: 0,
         particle_random_state: 0,
         allocation_next: 0x100000,

@@ -245,6 +245,7 @@ impl World {
         Ok(level_script::Context {
             precision: host.precision,
             script_random: None,
+            procedural: None,
             building_parameters: self.city.building_parameters,
             total_clock: self.clock.timing[0],
             image,
