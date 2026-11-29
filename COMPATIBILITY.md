@@ -65,6 +65,18 @@ lookup and reports an error for this unsupported out-of-table case. It does
 not emulate arbitrary adjacent original memory. Cached original normals and
 textures, foliage lighting, placement and simulation remain unchanged.
 
+### Tree billboard fog
+
+The original selects table or vertex fog from device capabilities
+(0x4f5410, 0x4f09a0). Its hardware tree billboards supply a fully visible
+vertex fog factor (0xff in the specular alpha byte, 0x4f4230). The engine
+preserves that vertex-fog result for foliage, matching the dark crowns in
+the captured Starting Out and Sandbox overview. Previously it imposed
+city eye-depth fog on every crown, making existing trees fade into the lawns.
+Trunks retain city fog, and foliage placement, textures and lighting palettes
+are unchanged. Original driver-dependent table-fog variations are not emulated
+for foliage.
+
 ## Offline Skirmish maps
 
 The map picker follows the supplied v1.4 executable's separate conditions and
