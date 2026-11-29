@@ -39,6 +39,7 @@ pub struct World<'a> {
     pub buildings: &'a [[u8; 0x394]],
     pub businesses: &'a mut [[u8; 0x220]],
     pub ownership: &'a mut crate::ai_ownership::Storage,
+    pub removed_business_kind: u32,
     pub allocation_next: &'a mut u32,
     pub message_routing: Option<crate::player_messages::Routing>,
     pub global_reset: &'a mut u8,
@@ -353,6 +354,24 @@ fn finance(
         periodic,
         &balances,
         projected,
+    )
+}
+
+/// 467820: one weighted stage choice. `peers` is the whole roster; the peer
+/// comparison within it stops at the live-player count.
+fn choose_stage(
+    player: &mut Player,
+    peers: &[Option<&Player>],
+    image: &PeImage<'_>,
+    world: &mut World<'_>,
+) -> Result<u32, String> {
+    crate::ai_scoring::choose(
+        player,
+        peers,
+        world.active_player_count,
+        image,
+        world.strategy_mode,
+        |query, player| score_query(query, player, peers, image, world),
     )
 }
 
@@ -685,6 +704,7 @@ fn liquidation_finalize(
             businesses: world.businesses,
             catalog: world.catalog,
             ownership: world.ownership,
+            removed_business_kind: world.removed_business_kind,
             residents: world.residents,
             commodity_active: &world.commodity_active,
         },
@@ -1048,6 +1068,7 @@ fn developed_target(
         businesses: world.businesses,
         catalog: world.catalog,
         ownership: world.ownership,
+        removed_business_kind: world.removed_business_kind,
         residents: world.residents,
         commodity_active: &world.commodity_active,
     };
@@ -1411,7 +1432,7 @@ pub fn advance(
                                 let value=match call.address {
                                     0x466fa0=>{finance(player,&peers,profiles,image,world,controls.normal_tick,call.arguments[0] as u8!=0)?;0},
                                     0x476a70=>u32::from(crate::ai_strategy_queries::any_category_flag(world.categories)),
-                                    0x467820=>crate::ai_scoring::choose(player,&peers,image,world.strategy_mode,|query,player|score_query(query,player,&peers,image,world))?,
+                                    0x467820=>choose_stage(player,&peers,image,world)?,
                                     0x4727d0=>crate::ai_actions::queries::trouble_hours(player,world.cash_statuses,time.hour)? as u32,
                                     0x47b950=>u32::from(crate::ai_actions::queries::liquidation_needed(player,profiles,world.cash_statuses,time.hour,image)?),
                                     0x47d700=>crate::ai_actions::queries::limit(player,profiles,false)?,
@@ -1732,3 +1753,5 @@ pub fn advance(
 mod income_tests;
 #[cfg(all(test, feature = "lua4"))]
 mod liquidation_tests;
+#[cfg(test)]
+mod stage_tests;

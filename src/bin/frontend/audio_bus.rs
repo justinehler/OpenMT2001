@@ -191,6 +191,31 @@ impl Bus {
     pub fn connect_test_output(&mut self, output: &Mixer, channels: u16, sample_rate: u32) {
         self.connect_to(output, channels, sample_rate);
     }
+    /// Exercise the same background probe without touching a host device.
+    #[cfg(test)]
+    pub(crate) fn probe_test_output(
+        &mut self,
+        channels: u16,
+        sample_rate: u32,
+        open: impl FnOnce() -> Option<Mixer> + Send + 'static,
+    ) {
+        if let Some(output) = self.output.poll_with(move || {
+            Some((
+                OpenedOutput {
+                    mixer: open()?,
+                    channels,
+                    sample_rate,
+                },
+                (),
+            ))
+        }) {
+            self.connect_to(&output.mixer, output.channels, output.sample_rate);
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn expire_test_output(&mut self) {
+        self.output.started = Some(Instant::now() - OUTPUT_OPEN_TIMEOUT);
+    }
     #[cfg(test)]
     pub fn level(&self) -> u8 {
         self.level

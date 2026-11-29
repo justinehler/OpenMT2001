@@ -88,7 +88,6 @@ impl Intro {
                     .menu
                     .as_ref()
                     .and_then(|menu| view.panel_tooltip(menu, &self.assets.selection.blocks));
-                let panel_icon = panel_target.map(|(_, id)| id);
                 let target = panel_target
                     .map(|(key, id)| {
                         use camera_live::focus::ChildKey;
@@ -108,22 +107,9 @@ impl Intro {
                             && view.time_panel.tooltip_ready()
                     })
                     .map(|(_, id)| id)
-                    .zip(view.pointer.map(|p| p.map(|v| v / 2)))
+                    .zip(view.pointer.map(crate::tooltip::pointer_anchor))
                     .or(navigator_tooltip)
-                    .or_else(|| {
-                        visible_icon.zip(view.pointer.map(|point| {
-                            //New CityMode captions use the same 640-space
-                            //pointer as the live focus owner and speed help.
-                            if panel_icon.is_some()
-                                || speed_icon.is_some()
-                                || matches!(icon, Some(1150..=1153))
-                            {
-                                point.map(|v| v / 2)
-                            } else {
-                                point
-                            }
-                        }))
-                    });
+                    .or_else(|| visible_icon.zip(view.pointer.map(crate::tooltip::pointer_anchor)));
                 if tooltip_state != view.tooltip_state {
                     view.tooltip = tooltip_state
                         .map(|(text_id, point)| {

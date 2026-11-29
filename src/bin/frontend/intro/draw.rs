@@ -205,6 +205,7 @@ impl Intro {
                         .apply(crate::era_audio::Operation::Stop)?;
                     let music = match self.assets.result_audio.play_with_audio(
                         music_address,
+                        view.era_audio_player.music_output(),
                         &self
                             .process_frontend
                             .as_ref()
@@ -223,7 +224,7 @@ impl Intro {
                         fireworks,
                         fireworks_draw,
                         fireworks_ticks: 0,
-                        _music: music,
+                        music,
                         samples,
                         started: Instant::now(),
                         phase: ResultPhase::Flyby,
@@ -254,6 +255,11 @@ impl Intro {
         let Some(result) = view.result.as_mut() else {
             return Ok(false);
         };
+        if let Some(music) = &mut result.music
+            && let Err(error) = music.poll(view.era_audio_player.music_output())
+        {
+            eprintln!("{error}");
+        }
         let service_tick = (result.started.elapsed().as_secs_f64() * 50.) as usize;
         if let Some(fireworks) = &mut result.fireworks {
             while result.fireworks_ticks < service_tick {

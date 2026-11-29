@@ -80,6 +80,30 @@ const PROJECTION: [f32; 16] = [
     0.,
     1.,
 ];
+/// 41b800 calls 441150/441220, both using 4e8410 -> 4e7fe0 before wrapping.
+fn body_text(strings: &[Vec<u8>], panel: Panel) -> Result<Vec<u8>, String> {
+    let body = strings.get(panel.body as usize).ok_or("Card body")?;
+    let value = if let Some(amount) = panel.amount {
+        let digits = ui::decimal2(f32::from_bits(amount))?
+            .bytes()
+            .map(|b| b - 32)
+            .collect::<Vec<_>>();
+        let symbol = strings.get(2243).ok_or("Card currency")?;
+        let left = strings.get(2244).and_then(|s| s.first()) == Some(&0x4c);
+        Some(if left {
+            [symbol.as_slice(), digits.as_slice()].concat()
+        } else {
+            [digits.as_slice(), symbol.as_slice()].concat()
+        })
+    } else {
+        None
+    };
+    let arguments = value
+        .as_deref()
+        .map(openmt2001::prompt_format::Argument::Glyphs);
+    Ok(openmt2001::prompt_format::resource(body, strings, arguments.as_slice()).glyphs)
+}
+
 pub struct Assets {
     main: [f32; 4],
     base: Vec<Surface>,
@@ -232,27 +256,7 @@ impl Assets {
             self.strings.get(1134).ok_or("Card title")?,
             self.title,
         )?;
-        let mut body = self
-            .strings
-            .get(panel.body as usize)
-            .ok_or("Card body")?
-            .clone();
-        if let Some(amount) = panel.amount {
-            let digits = ui::decimal2(f32::from_bits(amount))?
-                .bytes()
-                .map(|b| b - 32)
-                .collect::<Vec<_>>();
-            let symbol = self.strings.get(2243).ok_or("Card currency")?;
-            let left = self.strings.get(2244).and_then(|s| s.first()) == Some(&0x4c);
-            let value = if left {
-                [symbol.as_slice(), digits.as_slice()].concat()
-            } else {
-                [digits.as_slice(), symbol.as_slice()].concat()
-            };
-            if let Some(at) = body.windows(2).position(|v| v == [b'%' - 32, b's' - 32]) {
-                body.splice(at..at + 2, value);
-            }
-        }
+        let body = body_text(&self.strings, panel)?;
         self.text(&mut surfaces, 0, &body, self.body)?;
         for (i, (&visible, &bounds)) in panel.buttons.iter().zip(&self.buttons).enumerate() {
             if !visible {
@@ -310,6 +314,97 @@ impl Assets {
 mod tests {
     use super::*;
     use openmt2001::{pe::PeImage, player_manager::Player};
+    fn encoded(text: &[u8]) -> Vec<u8> {
+        text.iter().map(|b| b - 32).collect()
+    }
+    fn text_rows(text: &[u8]) -> Vec<Vec<u8>> {
+        let mut rows = vec![vec![]; 2449];
+        rows[0] = (0..224).map(|n| n as u8).collect();
+        rows[1] = encoded(text);
+        rows[2243] = encoded(b"$");
+        rows[2244] = vec![b'L'];
+        rows[2247 + 21 * 4] = encoded(b"Electric Company");
+        rows
+    }
+    fn panel(amount: Option<f32>) -> Panel {
+        Panel {
+            card: 0,
+            body: 1,
+            amount: amount.map(f32::to_bits),
+            buttons: [false; 4],
+        }
+    }
+    #[test]
+    fn body_resolves_block_and_preserves_amount_and_currency_layout() {
+        let mut rows = text_rows(b"Owner of %b21: %s.");
+        assert_eq!(
+            body_text(&rows, panel(Some(10.125))).unwrap(),
+            encoded(b"Owner of Electric Company: $10.13.")
+        );
+        rows[2244] = vec![b'R'];
+        assert_eq!(
+            body_text(&rows, panel(Some(10.125))).unwrap(),
+            encoded(b"Owner of Electric Company: 10.13$.")
+        );
+    }
+    #[test]
+    fn body_without_block_placeholders_keeps_existing_output() {
+        for (text, amount, expected) in [
+            (
+                b"Collect %s.".as_slice(),
+                Some(200.),
+                b"Collect $200.00.".as_slice(),
+            ),
+            (b"Keep this card.", None, b"Keep this card."),
+        ] {
+            assert_eq!(
+                body_text(&text_rows(text), panel(amount)).unwrap(),
+                encoded(expected)
+            );
+        }
+        assert_eq!(
+            body_text(&text_rows(b"Owner of %b21."), panel(None)).unwrap(),
+            encoded(b"Owner of Electric Company.")
+        );
+    }
+    #[test]
+    #[ignore = "requires original card table, language and board labels"]
+    fn every_original_card_body_resolves_block_placeholders() {
+        let bytes = fs::read(openmt2001::fixtures::path("EXE")).unwrap();
+        let image = PeImage::parse(&bytes).unwrap();
+        let language = openmt2001::packed_language::PackedLanguage::load(
+            &openmt2001::fixtures::path("LANGUAGE").join("tycoon"),
+        )
+        .unwrap();
+        let strings = crate::tooltip::localized_strings(
+            &openmt2001::fixtures::path("INSTALLER"),
+            &language.rows(),
+        )
+        .unwrap();
+        let placeholder = encoded(b"%b");
+        let mut checked = 0;
+        for card in 0..openmt2001::event_cards::COUNT as u32 {
+            let row = openmt2001::event_cards::lifecycle::card_row(&image, card).unwrap();
+            let panel = Panel {
+                card,
+                body: word(row, 4),
+                ..panel(Some(10.))
+            };
+            let formatted = openmt2001::prompt_format::resource(
+                &strings[panel.body as usize],
+                &strings,
+                &[openmt2001::prompt_format::Argument::Glyphs(&encoded(
+                    b"$10.00",
+                ))],
+            );
+            assert!(formatted.complete, "card {card}");
+            let text = body_text(&strings, panel).unwrap();
+            assert_eq!(text, formatted.glyphs, "card {card}");
+            assert!(!text.windows(2).any(|w| w == placeholder), "card {card}");
+            checked += 1;
+        }
+        assert_eq!(checked, openmt2001::event_cards::COUNT);
+    }
     fn player(mode: u32, valid: bool) -> Player {
         let mut p = Player {
             reference: 1,
@@ -411,7 +506,20 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let assets = Assets::load(&index, &archive, installer, &strings).unwrap();
-        for (card, mode, valid) in [(1, 1, false), (65, 1, false), (65, 2, true)] {
+        let brownouts = (0..openmt2001::event_cards::COUNT as u32)
+            .find(|&card| {
+                word(
+                    openmt2001::event_cards::lifecycle::card_row(&image, card).unwrap(),
+                    4,
+                ) == 1330
+            })
+            .unwrap();
+        for (card, mode, valid) in [
+            (1, 1, false),
+            (65, 1, false),
+            (65, 2, true),
+            (brownouts, 1, false),
+        ] {
             let p = player(mode, valid);
             let panel = Panel::present(card, &p, &image).unwrap();
             let mut input = Input::default();

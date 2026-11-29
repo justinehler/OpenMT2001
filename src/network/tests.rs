@@ -516,3 +516,43 @@ fn startup_standby_messages_round_trip_ipv4_and_ipv6() {
         );
     }
 }
+
+#[test]
+fn migration_messages_round_trip_and_reject_invalid_slots() {
+    for message in [
+        Message::Resume {
+            slot: 4,
+            next_enqueued: 278,
+            deadline: 8125,
+        },
+        Message::Authority {
+            slot: 4,
+            deadline: 8150,
+        },
+        Message::ResumeTail { from: 275 },
+        Message::ResumeRejected { ahead: true },
+        Message::ResumeRejected { ahead: false },
+    ] {
+        let frame = Frame {
+            session: [5; 16],
+            sequence: 0,
+            message,
+        };
+        assert_eq!(
+            codec::decode(&codec::encode(&frame).unwrap()).unwrap(),
+            frame
+        );
+    }
+    for slot in [0, SLOTS as u8, 255] {
+        let frame = Frame {
+            session: [5; 16],
+            sequence: 0,
+            message: Message::Resume {
+                slot,
+                next_enqueued: 0,
+                deadline: 25,
+            },
+        };
+        assert_eq!(codec::encode(&frame), Err(Error::Peer));
+    }
+}

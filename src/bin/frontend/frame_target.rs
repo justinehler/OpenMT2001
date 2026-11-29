@@ -159,7 +159,13 @@ impl FrameTarget {
         layout: FrameLayout,
         window: [u32; 2],
     ) -> Self {
-        if scale == RenderScale::Fixed && renderer.sample_count() == 1 {
+        if scale != RenderScale::Fixed {
+            renderer.set_star_logical_size(world_logical_size(window, layout));
+        }
+        if layout != FrameLayout::Aspect
+            && scale == RenderScale::Fixed
+            && renderer.sample_count() == 1
+        {
             return Self::original(presenter, renderer);
         }
         Self::new(
@@ -207,7 +213,7 @@ impl FrameTarget {
         renderer.queue.submit([encoder.finish()]);
     }
 
-    /// Only Native follows window resizes; Fixed and factors retain their targets.
+    /// Native follows window size; Aspect also follows its ratio at fixed/factor scales.
     pub fn resize(
         &mut self,
         presenter: &impl FramePresenter,
@@ -216,7 +222,12 @@ impl FrameTarget {
         layout: FrameLayout,
         window: [u32; 2],
     ) {
-        if scale != RenderScale::Native {
+        // Factors retain their attachments, but their world projection also
+        // follows the window aspect. Retained star draws share this uniform.
+        if scale != RenderScale::Fixed {
+            renderer.set_star_logical_size(world_logical_size(window, layout));
+        }
+        if scale != RenderScale::Native && layout != FrameLayout::Aspect {
             return;
         }
         let size = physical_size(
@@ -252,6 +263,16 @@ pub fn physical_size(
     window: [u32; 2],
     limit: u32,
 ) -> [u32; 2] {
+    if layout == FrameLayout::Aspect {
+        let [width, height] = world_logical_size(window, layout);
+        let size = match scale {
+            RenderScale::Fixed => [width, height],
+            RenderScale::Factor(factor) => [width * factor, height * factor],
+            RenderScale::Native => window.map(|v| v.max(1) as f32),
+        };
+        let fit = (limit.max(1) as f32 / size[0].max(size[1]).max(1.)).min(1.);
+        return size.map(|v| (v * fit).round().max(1.) as u32);
+    }
     let size = match scale {
         RenderScale::Fixed => return LOGICAL_SIZE,
         RenderScale::Factor(factor) => LOGICAL_SIZE.map(|v| v as f32 * factor),

@@ -321,6 +321,12 @@ pub(crate) fn measure_with_gap(tab: &[u8], name: &[u8], gap: i32) -> Result<i32,
             .ok_or("tooltip width overflow".into())
     })
 }
+/// 43e3dc/43e41a read the normalized mouse position, not the hovered widget's
+/// rectangle. Inspection stores it in 1280x960 space; the painter uses 640x480.
+pub fn pointer_anchor(point: [i32; 2]) -> [i32; 2] {
+    point.map(|value| value / 2)
+}
+
 fn rectangle(point: [i32; 2], size: [f32; 2]) -> [f32; 4] {
     let width = (f64::from(size[0]) + 20.) as f32;
     let height = f64::from(size[1]) + 4.;
@@ -366,6 +372,28 @@ pub fn localized_strings(installer: &Path, base: &[&[u8]]) -> Result<Vec<Vec<u8>
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn city_side_icon_tooltips_use_the_same_normalized_pointer_anchor() {
+        // 1024x768: Close Panel at y=8..46, the next side icon at y=124..162.
+        // Their pointer positions in Inspection's doubled UI coordinate space.
+        let close = super::pointer_anchor([40, 34]);
+        let second = super::pointer_anchor([40, 178]);
+        assert_eq!(close, [20, 17]);
+        assert_eq!(second, [20, 89]);
+        // 43e3dc places each box 33 logical pixels below the mouse, with
+        // 43e41a's width-dependent horizontal adjustment and 20x4 padding.
+        let close_box = super::rectangle(close, [42., 10.]);
+        let second_box = super::rectangle(second, [87., 10.]);
+        assert_eq!([close_box[1], close_box[3]], [50., 64.]);
+        assert_eq!([second_box[1], second_box[3]], [122., 136.]);
+        assert!((close_box[0] - 18.0625).abs() < 0.0001);
+        assert!((second_box[0] - 16.65625).abs() < 0.0001);
+        // At 1024x768 the tops are y=80 and y=195.2, rather than y=337.6
+        // from feeding the second icon's unconverted y=178 to the painter.
+        assert_eq!(close_box[1] * 1.6, 80.);
+        assert_eq!(second_box[1] * 1.6, 195.2);
+    }
+
     #[test]
     fn city_panel_identifiers_resolve_localized_rows_and_keep_the_combined_price_caption() {
         let expected: [(u32, &[u8]); 7] = [

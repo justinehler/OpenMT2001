@@ -36,10 +36,13 @@ impl From<u32> for Reply {
 
 /// Original callbacks471f50/47ff20 can inspect the current player. Peer bytes
 /// are read in roster order; the current player is represented by None.
+/// `active_player_count` is the manager's count of live players (86d1fc), which
+/// elimination lowers, not the roster size (86d1f8).
 pub fn contribute(
     entry: u32,
     player: &Player,
     peers: &[Option<&Player>],
+    active_player_count: u32,
     image: &PeImage<'_>,
     scores: &mut [i32; 2],
     mut query: impl FnMut(Query) -> Result<Reply, String>,
@@ -118,7 +121,10 @@ pub fn contribute(
             let owned = i32::from(u16::from_le_bytes(
                 player.bytes[0xb44..0xb46].try_into().unwrap(),
             ));
-            for (slot, peer) in peers.iter().enumerate() {
+            // 47a490 walks roster slots up to the live-player count. Once a
+            // player is out, the last slots are never compared, although the
+            // players in them may still be active.
+            for (slot, peer) in peers.iter().take(active_player_count as usize).enumerate() {
                 let peer = peer.unwrap_or(player);
                 if peer.bytes[0x10] != 0
                     && peer.bytes[0x1bc] != player.bytes[0x1bc]
@@ -152,15 +158,22 @@ fn income_weight(mut amount: Sum, image: &PeImage<'_>) -> Result<i32, String> {
 pub fn choose(
     player: &mut Player,
     peers: &[Option<&Player>],
+    active_player_count: u32,
     image: &PeImage<'_>,
     mode: i32,
     mut query: impl FnMut(Query, &Player) -> Result<Reply, String>,
 ) -> Result<u32, String> {
     choose_with(player, mode, |entry, player, scores| {
         if let Some(entry) = entry {
-            contribute(entry, player, peers, image, scores, |call| {
-                query(call, player)
-            })?;
+            contribute(
+                entry,
+                player,
+                peers,
+                active_player_count,
+                image,
+                scores,
+                |call| query(call, player),
+            )?;
             Ok(0)
         } else {
             Ok(query(Query::FirstDay, player)?.value)
@@ -287,28 +300,36 @@ mod tests {
             exe[at..at + groups.len()].copy_from_slice(groups);
             let image = PeImage::parse(&exe).unwrap();
             let mut cursor = 0;
-            contribute(entry, &player, &peers, &image, &mut scores, |query| {
-                let (h, args) = &trace[cursor];
-                cursor += 1;
-                let (address, expected_args) = match query {
-                    Query::FirstDay => (0x470ad0, vec![]),
-                    Query::GroupSize(i) => (0x46e380, vec![i]),
-                    Query::OwnedInGroup(i) => (0x46e490, vec![player.reference, i]),
-                    Query::UtilityOrTransport(i) => (0x476920, vec![i]),
-                    Query::Income => (0x471f50, vec![0, player.reference]),
-                    Query::OccupiedArea(i) => (0x473c90, vec![i]),
-                    Query::OwnsGroup(i) => (0x48a770, vec![i]),
-                    Query::LandscapeCount(i) => (0x477780, vec![i]),
-                    Query::OwnedCategories => (0x46afe0, vec![]),
-                    Query::BusinessCount(i) => (0x47ff20, vec![i]),
-                };
-                assert_eq!(address, h[0], "{name} target");
-                assert_eq!(expected_args, *args, "{name} args");
-                Ok(Reply {
-                    value: h[3],
-                    extended: Sum::from_f32(f32::from_bits(h[4])).unwrap(),
-                })
-            })
+            contribute(
+                entry,
+                &player,
+                &peers,
+                peers.len() as u32,
+                &image,
+                &mut scores,
+                |query| {
+                    let (h, args) = &trace[cursor];
+                    cursor += 1;
+                    let (address, expected_args) = match query {
+                        Query::FirstDay => (0x470ad0, vec![]),
+                        Query::GroupSize(i) => (0x46e380, vec![i]),
+                        Query::OwnedInGroup(i) => (0x46e490, vec![player.reference, i]),
+                        Query::UtilityOrTransport(i) => (0x476920, vec![i]),
+                        Query::Income => (0x471f50, vec![0, player.reference]),
+                        Query::OccupiedArea(i) => (0x473c90, vec![i]),
+                        Query::OwnsGroup(i) => (0x48a770, vec![i]),
+                        Query::LandscapeCount(i) => (0x477780, vec![i]),
+                        Query::OwnedCategories => (0x46afe0, vec![]),
+                        Query::BusinessCount(i) => (0x47ff20, vec![i]),
+                    };
+                    assert_eq!(address, h[0], "{name} target");
+                    assert_eq!(expected_args, *args, "{name} args");
+                    Ok(Reply {
+                        value: h[3],
+                        extended: Sum::from_f32(f32::from_bits(h[4])).unwrap(),
+                    })
+                },
+            )
             .unwrap();
             assert_eq!(cursor, trace.len(), "{name} full trace");
             assert_eq!(scores, expected, "{name} scores");
