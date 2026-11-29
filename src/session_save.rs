@@ -11,7 +11,7 @@ use crate::{
     live_commands::Command,
     save::{SaveFile, extension, writer},
 };
-pub use auction::{AuctionContinuation, AuctionHostState};
+pub use auction::{AuctionContinuation, AuctionHostState, AuctionLoadMode};
 
 pub fn word(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())

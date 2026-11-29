@@ -178,14 +178,15 @@ mod tests {
             button: MouseButton::Right,
             down,
         };
-        project_camera_sample(&mut physical, None, right(true));
+        project_camera_sample(&mut physical, None, right(true)).unwrap();
         let mut angle = camera.angle;
         for _ in 0..20 {
             // The OS pointer is pinned at the window's right edge; only the
             // device keeps reporting motion.
             for _ in 0..3 {
-                project_camera_sample(&mut physical, None, PhysicalSample::Pointer);
-                project_camera_sample(&mut physical, None, PhysicalSample::Motion([2., 0.]));
+                project_camera_sample(&mut physical, None, PhysicalSample::Pointer).unwrap();
+                project_camera_sample(&mut physical, None, PhysicalSample::Motion([2., 0.]))
+                    .unwrap();
             }
             assert_eq!(poll(&mut physical, &mut camera), [6, 0]);
             assert!(camera.angle < angle, "the camera keeps turning");
@@ -193,7 +194,7 @@ mod tests {
         }
         // Window pointer moves alone never move the camera.
         for _ in 0..3 {
-            project_camera_sample(&mut physical, None, PhysicalSample::Pointer);
+            project_camera_sample(&mut physical, None, PhysicalSample::Pointer).unwrap();
         }
         assert_eq!(poll(&mut physical, &mut camera), [0, 0]);
         assert_eq!(camera.angle, angle);

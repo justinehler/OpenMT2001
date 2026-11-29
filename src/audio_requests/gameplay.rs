@@ -2,6 +2,7 @@
 //! firework cues (original 4ad760 owner). The binary's `gameplay_sound::Player`
 //! serves them.
 use crate::pe::PeImage;
+use crate::stall::{ReceiverExt, SenderExt};
 use std::sync::mpsc;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,10 +47,18 @@ pub fn request(
 ) -> Result<u32, String> {
     let Some(sender) = sender else { return Ok(0) };
     let (reply, answer) = mpsc::channel();
-    if sender.send(Request { operation, reply }).is_err() {
+    if sender
+        .stall_send(
+            Request { operation, reply },
+            crate::stall_site!("channel send"),
+        )
+        .is_err()
+    {
         return Ok(0);
     }
-    answer.recv().unwrap_or(Ok(0))
+    answer
+        .stall_recv(crate::stall_site!("channel recv"))
+        .unwrap_or(Ok(0))
 }
 
 /// Script sound requests can arise while the UI is waiting for a worker reply.
@@ -58,7 +67,10 @@ pub fn request(
 pub fn enqueue(sender: &Option<mpsc::Sender<Request>>, operation: Operation) -> Result<(), String> {
     let Some(sender) = sender else { return Ok(()) };
     let (reply, _answer) = mpsc::channel();
-    let _ = sender.send(Request { operation, reply });
+    let _ = sender.stall_send(
+        Request { operation, reply },
+        crate::stall_site!("channel send"),
+    );
     Ok(())
 }
 

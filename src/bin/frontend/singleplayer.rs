@@ -142,6 +142,40 @@ mod campaign_picker_tests {
         }
     }
 
+    #[test]
+    fn campaign_difficulty_cursor_is_hand_for_each_radio_including_selected() {
+        let mut panel = panel();
+        panel.visible = true;
+        panel.scenario.bounds.fill([700., 500., 710., 510.]);
+        for (i, part) in [19, 18, 17].into_iter().enumerate() {
+            panel.scenario.bounds[part] =
+                [100. + i as f32 * 40., 100., 120. + i as f32 * 40., 120.];
+        }
+        for difficulty in 0..3 {
+            panel.difficulty = difficulty;
+            for radio in 0..3 {
+                let point = [110. + radio as f32 * 40., 110.];
+                assert_eq!(panel.hit(point), Some(2 + radio));
+                assert_eq!(
+                    crate::cursor::control_kind(panel.enabled_cursor_hover(point)),
+                    3
+                );
+                panel.busy = true;
+                assert_eq!(
+                    crate::cursor::control_kind(panel.enabled_cursor_hover(point)),
+                    0
+                );
+                panel.busy = false;
+            }
+        }
+        assert_eq!(
+            crate::cursor::control_kind(panel.enabled_cursor_hover([400., 100.])),
+            0
+        );
+        panel.visible = false;
+        assert!(!panel.enabled_cursor_hover([110., 110.]));
+    }
+
     fn tutorial_test_font() -> Vec<u8> {
         let mut tab = vec![0; 4 + 96 * 44];
         tab[..4].copy_from_slice(&96u32.to_le_bytes());
@@ -1986,6 +2020,16 @@ impl SinglePlayer {
             return false;
         }
         native_generic_click(self.visible, self.busy, self.character_screen, i)
+    }
+    /// Radios use image triggers (0x4992f0 -> 0x43ef70 -> 0x42f1e0),
+    /// which share the hand with the ordinary buttons. List rows and slider
+    /// children also inherit the base widget cursor (0x43e700/43e870).
+    pub fn enabled_cursor_hover(&self, point: [f32; 2]) -> bool {
+        if !self.visible {
+            return false;
+        }
+        self.hit(point)
+            .is_some_and(|i| self.keyboard_enabled(i) && (!self.busy || i == 1))
     }
     /// Identity of the actual active displayed roster slot, never an editable
     /// human selection. Ordinary non-Custom display has only its human slot.

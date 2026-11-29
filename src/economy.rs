@@ -1591,6 +1591,9 @@ pub fn replenish_business_record(
 
 /// Original 004722f0 quote calculation, not a purchase or money transfer.
 /// Preserve product order and the original per-product f32 accumulation store.
+/// No caller was found in v1.4. Live restocking instead uses 00461c40 through
+/// `replenish_business_record`: turnover, capacity and modifiers make its cost
+/// different, and it retains the total across slots until the accounting stores.
 pub fn restocking_cost(lines: &[RestockLine]) -> f32 {
     let mut total = 0f32;
     for line in lines {
