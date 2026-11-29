@@ -62,6 +62,20 @@ pub struct EyeFog {
     pub end: f32,
 }
 
+impl EyeFog {
+    /// Move both endpoints together, preserving the original horizon fade.
+    pub fn with_distance_scale(self, scale: f32) -> Self {
+        if scale == 1. {
+            return self;
+        }
+        Self {
+            start: self.start * scale,
+            end: self.end * scale,
+            ..self
+        }
+    }
+}
+
 /// Material state for one textured surface draw.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SurfaceMode {

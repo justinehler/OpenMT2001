@@ -235,6 +235,7 @@ pub struct Layer {
     previous_time: Option<(u32, u32)>,
     previous_camera: Option<CameraSample>,
     previous_size: Option<[u32; 2]>,
+    previous_distance_scale: Option<f32>,
     previous_palette: Option<[u32; 9]>,
     pub submissions: Vec<i32>,
     pub foliage_counts: [usize; 3],
@@ -258,6 +259,7 @@ impl Layer {
             previous_time: None,
             previous_camera: None,
             previous_size: None,
+            previous_distance_scale: None,
             previous_palette: None,
             submissions: Vec::new(),
             foliage_counts: [0; 3],
@@ -276,6 +278,7 @@ impl Layer {
         self.previous_time = None;
         self.previous_camera = None;
         self.previous_size = None;
+        self.previous_distance_scale = None;
         self.previous_palette = None;
         let r = &self.resources;
         let mut surfaces = r.surfaces.clone();
@@ -311,6 +314,7 @@ impl Layer {
         sample: CameraSample,
     ) -> Result<Vec<usize>, String> {
         let r = &self.resources;
+        let distance_scale = scene.draw_distance_scale();
         let size = scene
             .viewport_size()
             .ok_or("tree layer needs animated scene viewport")?;
@@ -327,6 +331,7 @@ impl Layer {
         )?;
         let changed_foliage = self.previous_camera != Some(sample)
             || self.previous_size != Some(size)
+            || self.previous_distance_scale != Some(distance_scale)
             || self.previous_palette != Some(palette);
         let view = camera::scene_view_with_up(sample.eye, sample.target, sample.up);
         let gpu_view = camera::view_with_up(sample.eye, sample.target, sample.up);
@@ -344,7 +349,7 @@ impl Layer {
             gpu_view[13],
             gpu_view[14],
         ];
-        let [near, far] = camera::city_clip(sample.eye[1])?;
+        let [near, far] = camera::city_clip_scaled(sample.eye[1], distance_scale)?;
         let projection = camera::projection(
             sample.vertical_fov,
             near,
@@ -431,6 +436,7 @@ impl Layer {
         self.previous_time = Some(time);
         self.previous_camera = Some(sample);
         self.previous_size = Some(size);
+        self.previous_distance_scale = Some(distance_scale);
         self.previous_palette = Some(palette);
         // Immutable world points, unchanged camera/viewport and identical
         // quantized colours produce the same leaves. Fog/camera uniforms are
