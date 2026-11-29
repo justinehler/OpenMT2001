@@ -65,11 +65,13 @@ connected options (--host only):
                         demolish, card, chat (see headless/actions.rs). Each
                         goes through the windowed game's entry point for the
                         same clicks; a refused action prints a refusal line
-`game headless --compare HOST_LOG CLIENT_LOG...` checks connected outputs
+`game headless --compare [--lost N]... HOST_LOG CLIENT_LOG...` checks connected outputs
 hour by hour (tools/mp-soak runs a whole soak).
+Lost peers are numbered from 0 (host); survivors must finish cleanly.
 A connected peer prints one line per game hour with a digest of each shared
 gameplay save tag, a line for every desync sample comparison the host makes,
-and stops with a nonzero status on a reported desync or a lost peer. Its tick
+and reports whether it reached its budget, returned to the menu after host
+loss, or showed a result. A desync or failure exits with a nonzero status. Its tick
 count must be a multiple of 200 (a sample tick) and defaults to one day.
 
 original files (either --fixtures, or --assets/--scene-root/--executable):
@@ -528,6 +530,9 @@ pub enum End {
     },
     /// A connected peer quit through Options (`--quit-at`).
     Quit,
+    /// A connected client played its granted ticks after losing its host,
+    /// then the live Host stopped its city and returned to the main menu.
+    Menu,
     /// A connected run reached its end, but the host reported `count`
     /// desync differences on the way.
     Desync {
@@ -1079,6 +1084,7 @@ fn end_line(out: &mut dyn Write, end: &End, ticks: u32) -> Result<(), String> {
                 End::Autosaves { count } => format!("autosaves {count}"),
                 End::Stalled { frames } => format!("stalled {frames} frames"),
                 End::Quit => "quit".to_owned(),
+                End::Menu => "returned to menu".to_owned(),
                 End::Desync { count } => format!("desync {count} differences"),
                 End::Failure(error) => format!("failure: {}", error.escape_debug()),
             },
@@ -1244,7 +1250,7 @@ pub fn main(args: impl IntoIterator<Item = String>) -> i32 {
                 .unwrap_or_else(|_| Err("headless runner panicked".into()))
         });
     match result {
-        Ok(End::Ticks | End::Result { .. } | End::Autosaves { .. } | End::Quit) => 0,
+        Ok(End::Ticks | End::Result { .. } | End::Autosaves { .. } | End::Quit | End::Menu) => 0,
         Ok(_) => 1,
         Err(error) => {
             eprintln!("{error}");
