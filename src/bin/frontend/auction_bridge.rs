@@ -48,12 +48,11 @@ impl View {
         actor: i32,
         component: usize,
     ) -> Result<Option<f64>, String> {
+        let Some(actors) = &self.actors else {
+            return Ok(None);
+        };
         let actor = usize::try_from(actor).map_err(|_| "negative auction actor index")?;
-        let state = &self
-            .actors
-            .as_ref()
-            .ok_or("Camera.GetActorPosition outside mode2")?
-            .state;
+        let state = &actors.state;
         let pose = state
             .poses
             .get(actor)

@@ -52,7 +52,7 @@ pub trait Context {
         )
     }
     fn script_actor_position(&self, _actor: i32, _component: usize) -> Result<Option<f64>, String> {
-        Err("Camera.GetActorPosition requires the current mode2 scene".into())
+        Ok(None)
     }
     /// Actual pending sound/listener work from current vectors, before Sample.
     /// This must not wait on FreshRequest while the worker waits on this ack.
@@ -241,6 +241,7 @@ impl Endpoint {
         if self.inbox.try_script(|request| {
             use openmt2001::camera::script_api::Request;
             match request {
+                request @ Request::Adopt(_) => owner.adopt_script(request),
                 Request::ActorPosition { actor, component } => {
                     context.script_actor_position(actor, component)
                 }

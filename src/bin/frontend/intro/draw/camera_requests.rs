@@ -4,6 +4,7 @@ use super::*;
 impl Intro {
     pub(super) fn service_camera_requests(&mut self) -> Result<(), String> {
         if let Some(view) = &mut self.inspection {
+            camera_producer::script::service(view, &self.assets)?;
             if let Some(receiver) = &view.camera_ready {
                 match receiver.try_recv() {
                     Ok(Ok(())) => {

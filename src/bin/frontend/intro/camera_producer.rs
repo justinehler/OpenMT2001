@@ -8,6 +8,9 @@ use openmt2001::camera::{
     bank::{Bank, Capture, RawRecord, StrategicTransition},
 };
 
+#[path = "camera_producer/script.rs"]
+pub(super) mod script;
+
 /// Saved raw camera records do not store the retained gameplay renderer FOV.
 pub(super) const STRATEGIC_FOV: f32 = crate::navigation::STRATEGIC_VERTICAL_FOV;
 
@@ -216,7 +219,7 @@ impl Core {
         // 004e02d0 skips callbacks for kind 6, selected by 004b9e57.
         // Running mode12 here clamps the start center Z=-595 to -500,
         // moving the otherwise passive overview on its second idle tick.
-        !ui_strategic && !matches!(self.kind(), 4 | 6)
+        !ui_strategic && !matches!(self.kind(), 3 | 4 | 6)
     }
     pub(super) fn new(owner: camera_live::owner::Owner) -> Self {
         Self { owner }
@@ -330,6 +333,16 @@ impl Producer {
     }
     pub(super) fn capture(&self) -> Capture {
         self.core.capture()
+    }
+    pub(super) fn script(
+        &mut self,
+        request: openmt2001::camera::script_api::Request,
+    ) -> Result<Option<f64>, String> {
+        if matches!(request, openmt2001::camera::script_api::Request::Adopt(_)) {
+            self.core.owner.adopt_script(request)
+        } else {
+            self.core.owner.script(request)
+        }
     }
     pub(super) fn attachment(&self) -> Attachment {
         self.attachment
@@ -924,10 +937,10 @@ impl Core {
             }
             RawCommit::Prefix => {
                 self.owner.restore(prepared.prefix);
-                if let Some(kind) = prepared.kind {
-                    self.owner.set_kind(kind);
-                }
             }
+        }
+        if let Some(kind) = prepared.kind {
+            self.owner.set_kind(kind);
         }
         if !prepared.view.active.same_pose(&self.capture().records()[0]) {
             self.project(prepared.view.active.camera)
@@ -1285,6 +1298,7 @@ pub(super) fn commit_refresh(previous: &mut Inspection, next: &mut Inspection) {
     transfer(&mut previous.camera_producer, &mut next.camera_producer)
         .expect("preflighted empty refresh producer destination");
     next.camera_ready = previous.camera_ready.take();
+    next.camera_script_inbox = previous.camera_script_inbox.take();
     next.camera_epoch = previous.camera_epoch;
     next.camera_turns = std::mem::take(&mut previous.camera_turns);
     next.tutorial_camera_seen = previous.tutorial_camera_seen;

@@ -225,3 +225,64 @@ fn shipped_auction_camera_script_runs_without_lua_error() {
         })
         .unwrap();
 }
+
+#[test]
+fn missing_scene_preserves_defined_argument_suffix_and_rejects_invalid_stack() {
+    let mut runtime = Runtime::new().unwrap();
+    register(&mut runtime).unwrap();
+    let mut hooks = crate::session::Hooks::new();
+    runtime
+        .execute(
+            "no scene",
+            b"X,Y,Z,W=Camera.GetActorPosition(7,8,9,10)",
+            &mut |id, args| invoke(&mut hooks, id, args),
+        )
+        .unwrap();
+    for (name, value) in [
+        ("X", Some(8.)),
+        ("Y", Some(9.)),
+        ("Z", Some(10.)),
+        ("W", None),
+    ] {
+        assert_eq!(runtime.number(name).unwrap(), value);
+    }
+    let error = runtime
+        .execute(
+            "invalid original stack",
+            b"Camera.GetActorPosition(0)",
+            &mut |id, args| invoke(&mut hooks, id, args),
+        )
+        .unwrap_err();
+    assert!(error.contains("invalid Lua stack"), "{error}");
+    runtime
+        .execute(
+            "later valid call",
+            b"Camera.x=12; X=Camera.x",
+            &mut |id, args| invoke(&mut hooks, id, args),
+        )
+        .unwrap();
+    assert_eq!(runtime.number("X").unwrap(), Some(12.));
+}
+
+#[test]
+#[ignore = "requires original EXE fixture"]
+fn headless_initial_camera_paths_come_from_the_executable() {
+    let executable = std::fs::read(crate::fixtures::path("EXE")).unwrap();
+    let image = crate::pe::PeImage::parse(&executable).unwrap();
+    let mut runtime = Runtime::new().unwrap();
+    register(&mut runtime).unwrap();
+    let mut hooks = crate::session::Hooks::new();
+    hooks.load_script_camera_paths(&image).unwrap();
+    runtime.execute("initial curves without a window", b"Camera.BezCalcPosition(0); Camera.BezCalcLookat(0); X=Camera.x; Y=Camera.y; Z=Camera.z; LX=Camera.lx; LY=Camera.ly; LZ=Camera.lz",&mut |id,args| invoke(&mut hooks,id,args)).unwrap();
+    for (address, names) in [(0x551dc8, ["X", "Y", "Z"]), (0x551df8, ["LX", "LY", "LZ"])] {
+        for (name, bytes) in names
+            .into_iter()
+            .zip(image.at(address, 12).unwrap().chunks_exact(4))
+        {
+            assert_eq!(
+                runtime.number(name).unwrap(),
+                Some(f64::from(f32::from_le_bytes(bytes.try_into().unwrap())))
+            );
+        }
+    }
+}

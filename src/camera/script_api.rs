@@ -1,6 +1,18 @@
 //! Script operations on the existing raw camera bank. Paths are separate native
 //! process globals (551dc8/551df8), not a second evolving camera record.
 use super::bank::Bank;
+
+const PROPERTIES: [Property; 9] = [
+    Property::X,
+    Property::Y,
+    Property::Z,
+    Property::LookX,
+    Property::LookY,
+    Property::LookZ,
+    Property::InertiaValue,
+    Property::PositionInertia,
+    Property::TargetInertia,
+];
 use crate::x87::Sum;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,7 +65,12 @@ impl Property {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
-    Mode { mode: u32, target: u32 },
+    /// Move startup/headless script storage into the presentation owner.
+    Adopt(Box<State>),
+    Mode {
+        mode: u32,
+        target: u32,
+    },
     View(u32),
     SetPositionPath([u32; 12]),
     SetLookatPath([u32; 12]),
@@ -61,11 +78,14 @@ pub enum Request {
     CalculateLookat(u32),
     Get(Property),
     Set(Property, u32),
-    ActorPosition { actor: i32, component: usize },
+    ActorPosition {
+        actor: i32,
+        component: usize,
+    },
 }
 pub type Handler = dyn FnMut(Request) -> Result<Option<f64>, String> + Send;
 
-#[derive(Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Paths {
     position: [u32; 12],
     lookat: [u32; 12],
@@ -92,6 +112,14 @@ impl Paths {
     /// and the registered float pointers do. No sample or inertia tick runs.
     pub fn apply(&mut self, bank: &mut Bank, request: Request) -> Result<Option<f64>, String> {
         match request {
+            Request::Adopt(state) => {
+                for (index, property) in PROPERTIES.into_iter().enumerate() {
+                    if state.written & (1 << index) != 0 {
+                        self.apply(bank, Request::Set(property, state.values[index]))?;
+                    }
+                }
+                *self = state.paths;
+            }
             Request::SetPositionPath(path) => self.position = path,
             Request::SetLookatPath(path) => self.lookat = path,
             Request::CalculatePosition(t) | Request::CalculateLookat(t) => {
@@ -144,10 +172,87 @@ impl Paths {
                 return Err("camera mode/view requires its UI owner".into());
             }
             Request::ActorPosition { .. } => {
-                return Err("actor query requires the current mode2 scene".into());
+                // 4d9fa0 returns three without pushing outside mode 2. The Lua
+                // adapter preserves its argument suffix where that is defined.
+                return Ok(None);
             }
         }
         Ok(None)
+    }
+}
+
+/// Script storage before a presentation owner exists (including headless).
+/// Adoption consumes it: subsequent calls use the owner's Bank and Paths only.
+/// The mask transports actual script writes without replacing unrelated live
+/// startup/save fields with a reconstructed camera record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct State {
+    values: [u32; 9],
+    written: u16,
+    paths: Paths,
+}
+impl Default for State {
+    fn default() -> Self {
+        // Normal level entry follows 4b9d40's world-reset setters. Derive its
+        // script-visible numeric defaults without inventing a second live bank.
+        let mut bank = Bank::loader_zero_storage();
+        let mut dirty = 0;
+        bank.set_target_words([0, 6f32.to_bits(), (-10f32).to_bits()]);
+        bank.set_world_reset_final_fields(&mut dirty);
+        Self::from_bank(&bank, Paths::default())
+    }
+}
+impl State {
+    pub fn from_bank(bank: &Bank, paths: Paths) -> Self {
+        Self {
+            values: PROPERTIES.map(|property| {
+                let at = property.offset();
+                if matches!(
+                    property,
+                    Property::PositionInertia | Property::TargetInertia
+                ) {
+                    u32::from(bank.primary()[at])
+                } else {
+                    let mut bytes = [0; 4];
+                    bytes.copy_from_slice(&bank.primary()[at..at + 4]);
+                    u32::from_le_bytes(bytes)
+                }
+            }),
+            written: 0,
+            paths,
+        }
+    }
+    /// Saved records replace numeric values, not the process-global curves.
+    pub fn restore_values(&mut self, capture: super::bank::Capture) {
+        self.values = Self::from_bank(&Bank::from_capture(capture), Paths::default()).values;
+        self.written = 0;
+    }
+    pub fn load_paths(&mut self, image: &crate::pe::PeImage<'_>) -> Result<(), String> {
+        self.paths = Paths::from_image(image)?;
+        Ok(())
+    }
+    pub fn into_request(self) -> Request {
+        Request::Adopt(Box::new(self))
+    }
+    pub fn apply(&mut self, request: Request) -> Result<Option<f64>, String> {
+        let mut bank = Bank::loader_zero_storage();
+        for (property, value) in PROPERTIES.into_iter().zip(self.values) {
+            self.paths.apply(&mut bank, Request::Set(property, value))?;
+        }
+        let changed = match request {
+            Request::Set(property, _) => PROPERTIES
+                .iter()
+                .position(|p| *p == property)
+                .map(|i| 1 << i)
+                .unwrap_or(0),
+            Request::CalculatePosition(_) => 0b000_000_111,
+            Request::CalculateLookat(_) => 0b000_111_000,
+            _ => 0,
+        };
+        let result = self.paths.apply(&mut bank, request)?;
+        self.values = Self::from_bank(&bank, Paths::default()).values;
+        self.written |= changed;
+        Ok(result)
     }
 }
 
@@ -189,4 +294,30 @@ fn cubic(path: &[u32; 12], t: f32) -> Result<[f32; 3], String> {
         *value = total.to_f32();
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn headless_restore_keeps_process_paths_and_uses_saved_properties() {
+        let mut state = State::default();
+        state
+            .apply(Request::SetPositionPath([9f32.to_bits(); 12]))
+            .unwrap();
+        let mut bank = Bank::loader_zero_storage();
+        Paths::default()
+            .apply(&mut bank, Request::Set(Property::X, 12f32.to_bits()))
+            .unwrap();
+        state.restore_values(bank.capture());
+        assert_eq!(state.apply(Request::Get(Property::X)).unwrap(), Some(12.));
+        state.apply(Request::CalculatePosition(0)).unwrap();
+        assert_eq!(state.apply(Request::Get(Property::X)).unwrap(), Some(9.));
+        let mut owner = Bank::from_capture(bank.capture());
+        Paths::default()
+            .apply(&mut owner, state.into_request())
+            .unwrap();
+        assert_eq!(&owner.primary()[0x34..0x38], &9f32.to_le_bytes());
+    }
 }

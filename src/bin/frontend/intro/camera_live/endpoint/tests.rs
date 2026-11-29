@@ -942,3 +942,72 @@ fn script_handler_rejects_retired_owner_without_fallback() {
     .unwrap_err();
     assert!(error.contains("retired"));
 }
+
+#[test]
+fn headless_camera_values_and_initializer_paths_move_to_the_same_owner() {
+    use openmt2001::lua4::{Runtime, Value};
+    let (_, saved, _, errors) = drive(Ui::default(), |worker, initial, source| {
+        let mut hooks = openmt2001::session::Hooks::new();
+        let mut vm = Runtime::new().unwrap();
+        openmt2001::level_script::camera::register(&mut vm).unwrap();
+        let invoke = |hooks: &mut openmt2001::session::Hooks, id, args: &[Value]| {
+            openmt2001::level_script::camera::handle(id, args, hooks)
+        };
+        let script = br#"
+            A=Camera.x; B=Camera.y; C=Camera.z; D=Camera.lx; E=Camera.ly; F=Camera.lz;
+            G=Camera.inertiavalue; H=Camera.posinertia; I=Camera.targinertia;
+            Camera.x=1.25; Camera.y=2.5; Camera.z=3.75;
+            Camera.lx=4.25; Camera.ly=5.5; Camera.lz=6.75;
+            Camera.inertiavalue=7; Camera.posinertia=0; Camera.targinertia=1;
+            X=Camera.x; Y=Camera.y; Z=Camera.z; LX=Camera.lx; LY=Camera.ly; LZ=Camera.lz;
+            IV=Camera.inertiavalue; PI=Camera.posinertia; TI=Camera.targinertia;
+            Camera.SetPositionPath(0,1,2, 1,2,3, 2,3,4, 3,4,5);
+            Camera.SetLookatPath(3,6,9, 3,6,9, 3,6,9, 3,6,9);
+            Camera.BezCalcPosition(2); Camera.BezCalcLookat(0.5);
+            BX=Camera.x; BY=Camera.y; BZ=Camera.z; BLX=Camera.lx; BLY=Camera.ly; BLZ=Camera.lz;
+        "#;
+        vm.execute("headless initializer", script, &mut |id, args| {
+            invoke(&mut hooks, id, args)
+        })
+        .unwrap();
+        let names = [
+            "X", "Y", "Z", "LX", "LY", "LZ", "IV", "PI", "TI", "BX", "BY", "BZ", "BLX", "BLY",
+            "BLZ",
+        ];
+        let expected = names.map(|name| vm.number(name).unwrap());
+        install(worker, initial, source);
+        hooks
+            .install_script_camera(worker.script_handler())
+            .unwrap();
+        vm.execute("paths retained after install",b"Camera.BezCalcPosition(2); Camera.BezCalcLookat(0.5); BX=Camera.x; BY=Camera.y; BZ=Camera.z; BLX=Camera.lx; BLY=Camera.ly; BLZ=Camera.lz",&mut |id,args| invoke(&mut hooks,id,args)).unwrap();
+        for name in ["BX", "BY", "BZ", "BLX", "BLY", "BLZ"] {
+            assert_eq!(
+                vm.number(name).unwrap(),
+                expected[names.iter().position(|n| *n == name).unwrap()]
+            );
+        }
+        vm.execute("with owner", script, &mut |id, args| {
+            invoke(&mut hooks, id, args)
+        })
+        .unwrap();
+        assert_eq!(names.map(|name| vm.number(name).unwrap()), expected);
+        // A Lua error must not disable the VM or ordinary owner requests.
+        assert!(
+            vm.execute(
+                "bad script camera call",
+                b"Camera.BezCalcPosition(0/0)",
+                &mut |id, args| invoke(&mut hooks, id, args)
+            )
+            .is_err()
+        );
+        vm.execute(
+            "valid call after Lua error",
+            b"Camera.x=12",
+            &mut |id, args| invoke(&mut hooks, id, args),
+        )
+        .unwrap();
+        worker.request(Operation::RawCapture).unwrap();
+    });
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(&saved.records()[0][0x34..0x38], &12f32.to_le_bytes());
+}

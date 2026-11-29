@@ -522,6 +522,7 @@ pub struct Worker {
 /// replacement gets a new generation/channel and an explicit Install instead.
 pub struct Inbox {
     script_receiver: mpsc::Receiver<script::Call>,
+    script_initial: Option<openmt2001::camera::script_api::State>,
     generation: Generation,
     next: Sequence,
     installed: bool,
@@ -553,6 +554,7 @@ pub fn channel(generation: Generation) -> (Worker, Inbox) {
         },
         Inbox {
             script_receiver,
+            script_initial: None,
             generation,
             next: 0,
             installed: false,
@@ -561,6 +563,18 @@ pub fn channel(generation: Generation) -> (Worker, Inbox) {
             retired,
         },
     )
+}
+
+/// Script-only attachment to the normal presentation producer. Startup state
+/// travels with its inbox, so publishing a loaded city never waits for drawing.
+pub fn script_channel(
+    generation: Generation,
+    state: openmt2001::camera::script_api::State,
+) -> (Box<openmt2001::camera::script_api::Handler>, Inbox) {
+    let (worker, mut inbox) = channel(generation);
+    inbox.installed = true;
+    inbox.script_initial = Some(state);
+    (worker.script_handler(), inbox)
 }
 
 fn validate_observation(boundary: Boundary, observation: &Observation) -> Result<(), String> {

@@ -1696,6 +1696,9 @@ impl<'data> Session<'data> {
         }
         self.world.objective = saved_objective;
         self.history = saved_history;
+        if let Some(state) = &mut self.hooks.script_camera_state {
+            state.restore_values(crate::camera::bank::Capture::from_records(cameras));
+        }
         self.saved_cameras = Some(cameras);
         self.session_option_word = session_option_word;
         self.saved_logic_mode = Some(game_mode);

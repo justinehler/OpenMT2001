@@ -102,8 +102,18 @@ static int host_number_results(lua_State *L) {
         status = runtime->handler(runtime->context, id, values, 2, &result,
                                   runtime->error, sizeof(runtime->error));
         if (status < 0) lua_error(L, runtime->error);
-        if (status == 1) lua_pushnumber(L, result);
-        else lua_pushnil(L);
+        if (status == 0) {
+            /* 4d9fa0 returns 3 without pushing outside mode 2. With at least
+             * three arguments the original returns their final three values.
+             * Fewer arguments read below its C frame: reject that undefined
+             * result rather than expose a function marker/foreign stack data.
+             * Remove our adapter upvalues before selecting the same suffix. */
+            if (arguments < results)
+                lua_error(L, "Camera.GetActorPosition outside mode2 would read invalid Lua stack");
+            lua_settop(L, arguments);
+            return results;
+        }
+        lua_pushnumber(L, result);
     }
     return results;
 }
@@ -669,7 +679,7 @@ static void protected_operation(lua_State *L, void *data) {
         lua_pushcclosure(L, host_coerced, 3);
         lua_setglobal(L, op->name);
         break;
-    case 24:
+    case 25:
         lua_pushuserdata(L, op->runtime);
         lua_pushnumber(L, op->id);
         lua_pushnumber(L, op->count);
@@ -738,7 +748,7 @@ int mt4_register(mt4_runtime *runtime, const char *name, uint32_t id) {
 }
 int mt4_register_number_results(mt4_runtime *runtime, const char *name, uint32_t id, size_t count) {
     mt4_operation op;
-    memset(&op, 0, sizeof(op)); op.runtime = runtime; op.action = 24;
+    memset(&op, 0, sizeof(op)); op.runtime = runtime; op.action = 25;
     op.name = name; op.id = id; op.count = count; return perform(&op);
 }
 int mt4_register_properties(mt4_runtime *runtime, const char *name, uint32_t id) {

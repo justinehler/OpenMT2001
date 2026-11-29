@@ -888,3 +888,29 @@ fn city_view_notice_click_leaves_city_view_for_the_hidden_rows_block() {
         );
     }
 }
+
+#[test]
+fn ordinary_fixed_free_calls_commit_kind_even_without_raw_pose_writes() {
+    let assets = crate::selection::Assets::descriptor_test_assets(vec![], [0; 116]);
+    let mut owner = new_process_owner().unwrap();
+    owner.world_reset_final_fields();
+    let mut core = Core::new(owner);
+    let mut view = View {
+        active: fresh(),
+        strategic: false,
+        normal_return: None,
+    };
+    core.project(view.active.camera).unwrap();
+    let before = core.capture();
+    for mode in [3, 6, 3] {
+        core.event(&mut view, Event::ScriptKind(mode), Resolved::Local, &assets)
+            .unwrap();
+        assert_eq!(core.kind(), mode);
+        assert!(!core.legacy_callback_enabled(false));
+        assert_eq!(
+            &core.capture().records()[0][0x34..0x64],
+            &before.records()[0][0x34..0x64]
+        );
+        assert_eq!(core.capture().records()[1], before.records()[1]);
+    }
+}

@@ -1872,6 +1872,7 @@ impl<'data> Session<'data> {
         } else {
             Hooks::new()
         };
+        hooks.load_script_camera_paths(input.image)?;
         hooks.process = process; // Before top-level, initialize and Level dispatch.
         // Session launches (campaign, Sandbox, Skirmish, network, tutorial
         // and restore) originate after 4b9c3c. The pre-reset boot/flyby
@@ -2459,6 +2460,7 @@ impl<'data> Session<'data> {
 pub struct Hooks {
     pub script_camera: Option<Box<crate::camera::script_api::Handler>>,
     pub script_camera_result: bool,
+    script_camera_state: Option<crate::camera::script_api::State>,
     process: Option<crate::process_runtime::Handle>,
     /// Only an audited original terminal forced-auction EVENT invocation.
     forced_auction_allowed: bool,
@@ -2501,6 +2503,31 @@ impl Hooks {
             self.script_prompt_closes.push(self.commands.len());
         }
     }
+    pub fn load_script_camera_paths(
+        &mut self,
+        image: &crate::pe::PeImage<'_>,
+    ) -> Result<(), String> {
+        self.script_camera_state
+            .as_mut()
+            .ok_or("script camera already installed")?
+            .load_paths(image)
+    }
+    pub fn take_script_camera_state(&mut self) -> Result<crate::camera::script_api::State, String> {
+        self.script_camera_state
+            .take()
+            .ok_or_else(|| "script camera already installed".into())
+    }
+    /// Move, never mirror, the initializer camera values and executable paths.
+    /// A failed transfer stops installation; it cannot resume a stale fallback.
+    pub fn install_script_camera(
+        &mut self,
+        mut handler: Box<crate::camera::script_api::Handler>,
+    ) -> Result<(), String> {
+        let state = self.take_script_camera_state()?;
+        let result = handler(state.into_request());
+        self.script_camera = Some(handler);
+        result.map(|_| ())
+    }
     pub fn new() -> Self {
         Self::with_dispatch(
             crate::timers::startup_tasks([0; 20]),
@@ -2518,6 +2545,7 @@ impl Hooks {
         Self {
             process: None,
             script_camera: None,
+            script_camera_state: Some(Default::default()),
             script_camera_result: false,
             forced_auction_allowed: false,
             forced_auction_handlers: Default::default(),
@@ -2668,9 +2696,14 @@ impl level_script::Hooks for Hooks {
         &mut self,
         request: crate::camera::script_api::Request,
     ) -> Result<Option<f64>, String> {
-        self.script_camera
-            .as_mut()
-            .ok_or("script camera owner absent")?(request)
+        if let Some(camera) = &mut self.script_camera {
+            camera(request)
+        } else {
+            self.script_camera_state
+                .as_mut()
+                .ok_or("script camera authority already transferred")?
+                .apply(request)
+        }
     }
     fn command(
         &mut self,

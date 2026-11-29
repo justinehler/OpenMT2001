@@ -417,7 +417,7 @@ impl Owner {
                 let mut state = Primary::decode(*raw)?;
                 let mut trig = PortableTrig;
                 let effects = match state.view().mode {
-                    4 | 6 => Vec::new(),
+                    3 | 4 | 6 => Vec::new(),
                     12 => state.mode12(input.mode12, &mut trig)?,
                     13 => state.mode13(input.mode13, &mut trig)?,
                     _ => return Err("unimplemented raw camera callback identity"),
@@ -440,6 +440,14 @@ impl Owner {
             })
             .map_err(str::to_owned)?;
         Ok(self.sampled())
+    }
+    pub fn adopt_script(
+        &mut self,
+        request: openmt2001::camera::script_api::Request,
+    ) -> Result<Option<f64>, String> {
+        let result = self.script_paths.apply(&mut self.bank, request)?;
+        self.script_paths_loaded = true;
+        Ok(result)
     }
     pub fn script_paths_loaded(&self) -> bool {
         self.script_paths_loaded

@@ -743,9 +743,14 @@ impl Host {
         let result = worker.request_with_handler(operation, |call| {
             camera_session_service::handle(session, call)
         });
-        session.hooks.script_camera = Some(worker.script_handler());
+        let script_result = if result.is_ok() {
+            session.hooks.install_script_camera(worker.script_handler())
+        } else {
+            Ok(())
+        };
         self.camera_bridge = Some(worker);
         match result.and_then(|mut observation| {
+            script_result?;
             Self::check_camera_finalization(&observation)?;
             if let Some(writeback) = observation.strategic_writeback.take() {
                 writeback.commit(session)?;

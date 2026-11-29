@@ -923,6 +923,7 @@ struct LoadedInspection {
     camera_epoch: Option<openmt2001::level_startup::SourceEpoch>,
     camera_publisher: Option<crate::save_menu::camera_source::Publisher>,
     camera_inbox: Option<crate::live_host::camera_bridge::Inbox>,
+    camera_script_inbox: Option<crate::live_host::camera_bridge::Inbox>,
     save_profile_root: Option<PathBuf>,
     logic_tick: Option<u32>,
     construction_active: bool,
@@ -1245,6 +1246,7 @@ struct Inspection {
     camera_focus: camera_live::focus::Focus,
     navigation_click_latched: bool,
     camera_endpoint: Option<camera_live::endpoint::Endpoint>,
+    camera_script_inbox: Option<crate::live_host::camera_bridge::Inbox>,
     camera_capture_pending: Option<(
         crate::save_menu::Target,
         mpsc::Receiver<Result<openmt2001::camera::bank::Capture, String>>,
@@ -1818,6 +1820,13 @@ impl Intro {
     }
 
     fn retire_inspection(&mut self) {
+        if let Some(inbox) = self
+            .inspection
+            .as_mut()
+            .and_then(|view| view.camera_script_inbox.take())
+        {
+            inbox.retire();
+        }
         self.focus.detach();
         if let Some(process) = &self.process_frontend {
             process.borrow_mut().draining();

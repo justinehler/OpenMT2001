@@ -64,6 +64,7 @@ fn inspection(assets: &Assets) -> Inspection {
         camera_focus: Default::default(),
         navigation_click_latched: Default::default(),
         camera_endpoint: None,
+        camera_script_inbox: None,
         camera_capture_pending: None,
         camera_ui: Some(State::new(
             Globals::after_normal_initialization(OriginalGraphicsPolicy::NormalD3d, false),
