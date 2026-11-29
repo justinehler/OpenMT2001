@@ -1260,14 +1260,14 @@ impl<'data> Session<'data> {
                     };
                     immediate_terms_topology
                         .push_back(immediate_open_after_required_records(save, section.offset));
-                    restored_commands.push((
-                        crate::live_commands::Command::Terms(terms),
+                    restored_commands.push(QueuedCommand {
+                        command: crate::live_commands::Command::Terms(terms),
                         domain,
-                        due,
+                        queue_due: due,
                         admission_due,
-                        false,
-                        true,
-                    ));
+                        direct: false,
+                        immediate: true,
+                    });
                     continue;
                 }
                 let wait = event
@@ -1330,21 +1330,6 @@ impl<'data> Session<'data> {
                 direct: kind == 1,
                 immediate: immediate && !readmitted_packet,
             });
-        }
-        if !immediate_terms.is_empty()
-            && restored_commands.iter().any(|record| {
-                record.immediate
-                    && matches!(
-                        record.command,
-                        crate::live_commands::Command::Build(_)
-                            | crate::live_commands::Command::Demolish(_)
-                    )
-            })
-        {
-            return Err(
-                "mixed immediate construction and business terms require ordered joint restoration"
-                    .into(),
-            );
         }
         let saved_auction = save.auction()?;
         let saved_players = save.players()?;
