@@ -331,38 +331,3 @@ fn native_load_movement_explains_zero_tick_digest_difference() {
         &loaded.as_bytes()[0xf4..0x148]
     );
 }
-
-#[test]
-#[ignore = "native 45be80/45cf50 load advances movement: resident +f4 position, +11c remaining distance and +ac/+b0/+b4 local pose differ from uninterrupted state"]
-fn moving_resident_uninterrupted_digest_is_not_a_native_load_invariant() {
-    let bytes = card_image();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
-    let mut control = State::new(&image);
-    control.world.ledgers.residents.active_count = 1;
-    control.world.ledgers.residents.nodes[0] = moving_resident();
-    control
-        .world
-        .creation
-        .auxiliary
-        .allocate(&[0; 284])
-        .unwrap();
-    let bytes = control.save(&image, false);
-    let mut loaded = State::load(&bytes, &image);
-    for _ in 0..3 {
-        control.advance(&image);
-        loaded.advance(&image);
-    }
-    assert_eq!(
-        crate::session_save::word(control.world.ledgers.residents.nodes[0].as_bytes(), 0xf4),
-        486f32.to_bits()
-    );
-    assert_eq!(
-        crate::session_save::word(loaded.world.ledgers.residents.nodes[0].as_bytes(), 0xf4),
-        488f32.to_bits()
-    );
-    assert_eq!(
-        loaded.digest(),
-        control.digest(),
-        "native load movement changes the full state digest"
-    );
-}
