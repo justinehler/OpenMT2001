@@ -12,12 +12,13 @@ use construction::QueuedCommand;
 
 /// Presentation emitted synchronously by native saved actions. State has
 /// already changed; the Host delivers these in order after attaching its UI.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Presentation {
     AccountPosted(crate::economy::AccountPosting),
     TargetedSound { actor_is_current: bool },
     BuildingAppearance { building: usize },
     RefreshInterface,
+    EventCardNotice(Box<crate::prompt_queue::Request>),
 }
 
 impl From<crate::economy::AccountPosting> for Presentation {
