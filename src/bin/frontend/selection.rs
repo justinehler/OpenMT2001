@@ -28,6 +28,29 @@ fn world_pointer(point: [i32; 2], size: [f32; 2]) -> [i32; 2] {
     ]
 }
 
+/// 4c2ba0 switches to pool 6899a0 while left Shift is held in normal city
+/// mode. It starts a fresh nearest depth: buildings/vehicles do not occlude
+/// this descriptor-only query. Strategic mode continues its property picker.
+pub fn person_pick(
+    people: Option<&crate::people_scene::Layer>,
+    camera: openmt2001::flyby::CameraSample,
+    scene: &openmt2001::render_scene::Scene,
+    detail: u32,
+    point: [i32; 2],
+    left_shift: bool,
+) -> Result<Option<crate::tooltip::world::Target>, String> {
+    people.map_or(Ok(None), |people| {
+        people.pick(
+            camera,
+            detail,
+            scene.draw_distance_scale(),
+            scene.world_size,
+            world_pointer(point, scene.world_size),
+            left_shift,
+        )
+    })
+}
+
 /// Geometry is independent of camera frames; only the world pulse phase moves it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MarkerState {
@@ -103,8 +126,8 @@ impl CategoryFrustum {
     }
 }
 
-/// 500220 walks visible descriptor boxes, sharing the nearest distance with
-/// category objects. Static entrance definitions retain their rendered poses.
+/// Synthetic projected bounds for pool-separation tests; not a city picker.
+#[cfg(test)]
 pub fn pick_objects(
     projection: &openmt2001::picking::QueryProjection,
     view: [f32; 12],
@@ -384,79 +407,6 @@ impl Assets {
             block.center[1] + self.center[2],
         ]
     }
-    pub fn caption_pick(
-        &self,
-        camera: openmt2001::flyby::CameraSample,
-        scene: &openmt2001::render_scene::Scene,
-        vehicles: Option<&crate::vehicle_scene::Layer>,
-        detail: u32,
-        point: [i32; 2],
-        city: Option<Hit>,
-    ) -> Result<Option<crate::tooltip::world::Target>, String> {
-        use crate::tooltip::world::Target;
-        use openmt2001::camera as cpu;
-        let frustum = CategoryFrustum::with_distance_scale(
-            camera,
-            scene.draw_distance_scale(),
-            scene.world_size,
-        )?;
-        let point = world_pointer(point, scene.world_size);
-        let mut nearest = f32::from_bits(0x497423f0);
-        let mut target = city.map(Target::City);
-        if let Some(hit) = city {
-            if let Some(index) = hit.building {
-                let b = &scene.inspection_buildings[index];
-                let view = cpu::translated_scene_view(frustum.view, b.translation);
-                frustum.projection.query(
-                    &b.bounds.map(|p| cpu::transform_scene_point(view, p)),
-                    cpu::transform_scene_point(view, b.center),
-                    b.radius,
-                    point,
-                    &mut nearest,
-                )?;
-            } else {
-                let b = &self.blocks[hit.category];
-                let (bounds, _) = frustum.category(
-                    b.id,
-                    b.center,
-                    scene.category_model_heights.get(&b.id).copied(),
-                )?;
-                frustum.projection.query(
-                    &bounds.bounds,
-                    bounds.center,
-                    bounds.radius,
-                    point,
-                    &mut nearest,
-                )?;
-            }
-        }
-        if let Some(id) = pick_objects(
-            &frustum.projection,
-            frustum.view,
-            &scene.inspection_objects,
-            point,
-            &mut nearest,
-        )? {
-            target = Some(Target::Descriptor {
-                kind: scene.inspection_objects[id].kind,
-                id,
-            });
-        }
-        if let Some(vehicles) = vehicles
-            && let Some(id) = vehicles.pick(
-                camera,
-                detail,
-                scene.draw_distance_scale(),
-                scene.world_size,
-                point,
-                &mut nearest,
-            )?
-        {
-            target = Some(Target::Descriptor { kind: 3, id });
-        }
-        Ok(target)
-    }
-
     pub fn pick(
         &self,
         camera: openmt2001::flyby::CameraSample,
@@ -581,68 +531,6 @@ mod tests {
     }
 
     #[test]
-    fn entrance_hover_preserves_kind_pose_identity_and_nearest_depth() {
-        use openmt2001::{mesh, render_scene::InspectionObject, street_furniture::Pose};
-        let samples = [[-2_f32, 0., -1.], [2., 4., 1.]];
-        let bytes: Vec<_> = samples
-            .into_iter()
-            .flatten()
-            .flat_map(f32::to_le_bytes)
-            .collect();
-        let definition = mesh::model_definition(&bytes).unwrap();
-        let projection =
-            openmt2001::picking::QueryProjection::new(1280., 960., 45., 1., 3000.).unwrap();
-        let view =
-            openmt2001::camera::scene_view_with_up([0., 2., -20.], [0., 2., 0.], [0., 1., 0.]);
-        for kind in [5, 6] {
-            let objects = [
-                InspectionObject::from_definition(
-                    kind,
-                    &definition,
-                    Pose {
-                        position: [0., 0., 10.],
-                        yaw: 180.,
-                    },
-                ),
-                InspectionObject::from_definition(
-                    kind,
-                    &definition,
-                    Pose {
-                        position: [0., 0., 0.],
-                        yaw: 90.,
-                    },
-                ),
-            ];
-            let mut nearest = 1_000_000.;
-            let id = pick_objects(&projection, view, &objects, [640, 480], &mut nearest)
-                .unwrap()
-                .unwrap();
-            assert_eq!(id, 1);
-            assert_eq!(objects[id].kind, kind);
-            assert!(nearest < 30.);
-            let mut nearer_building = 5.;
-            assert_eq!(
-                pick_objects(
-                    &projection,
-                    view,
-                    &objects,
-                    [640, 480],
-                    &mut nearer_building
-                )
-                .unwrap(),
-                None
-            );
-            assert_eq!(
-                pick_objects(&projection, view, &objects, [0, 0], &mut 1_000_000.).unwrap(),
-                None
-            );
-            // The model's all-frame engine Z has already been flipped once.
-            assert!((objects[1].bounds[0][0] - 1.).abs() < 0.00001);
-            assert!((objects[1].bounds[0][2] + 2.).abs() < 0.00001);
-        }
-    }
-
-    #[test]
     fn draw_distance_scale_extends_category_culling() {
         let sample = openmt2001::flyby::CameraSample {
             eye: [0., 10., 0.],
@@ -688,8 +576,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn marker_refresh_tracks_world_phase_without_animating_hover_or_render_frames() {
+    fn synthetic_scene() -> openmt2001::render_scene::Scene {
         // A synthetic square model supplies a real Scene without original assets/GPU.
         let mut build = [0u8; 204];
         for (index, word) in [
@@ -724,7 +611,7 @@ mod tests {
         build[156..160].copy_from_slice(&10f32.to_le_bytes());
         build[160] = 1; // flat roof
         build[180..184].copy_from_slice(&1u32.to_le_bytes()); // one model layer
-        let scene = openmt2001::render_scene::assemble(openmt2001::render_scene::Request {
+        openmt2001::render_scene::assemble(openmt2001::render_scene::Request {
             build_file: &build,
             source: openmt2001::render_scene::Source::Model {
                 index: 0,
@@ -739,7 +626,156 @@ mod tests {
             height: crate::frame_target::LOGICAL_SIZE[1],
             animated: false,
         })
+        .unwrap()
+    }
+
+    fn non_property_draw_does_not_capture_hover(kind: u16) {
+        use openmt2001::{mesh, render::SurfaceMode, render_scene::InspectionBuilding};
+        let mut scene = synthetic_scene();
+        let assets = Assets::descriptor_test_assets(
+            vec![Block {
+                id: 0,
+                name: "Block".into(),
+                text_id: 1,
+                kind: 0,
+                center: [0.; 2],
+                size: [82.; 2],
+                pavement_color: 0,
+                flags: 0,
+                street_sides: 0,
+            }],
+            [0; 116],
+        );
+        let sample = openmt2001::flyby::CameraSample {
+            eye: [0., 5., -100.],
+            target: [0., 5., 0.],
+            up: [0., 1., 0.],
+            vertical_fov: 45.,
+        };
+        // A rendered non-property object is in front of a building/block.
+        // Kinds 3/5/6 belong to separate pools, not 4c2ba0's 688740 walk.
+        let mut draw = openmt2001::render_scene::OwnedDraw::texture_page(
+            SurfaceMode::StaticOpaque,
+            1,
+            1,
+            vec![255; 4].into(),
+        );
+        draw.vertices = vec![
+            [-5., 0., -50., 1., 1., 1., 0., 0.],
+            [5., 0., -50., 1., 1., 1., 1., 0.],
+            [0., 10., -50., 1., 1., 1., 0.5, 1.],
+        ];
+        // Pin that the pointer actually intersects the foreground volume.
+        let definition = mesh::model_definition(
+            &draw
+                .vertices
+                .iter()
+                .flat_map(|v| v[..3].iter().flat_map(|f| f.to_le_bytes()))
+                .collect::<Vec<_>>(),
+        )
         .unwrap();
+        let f = |at| f32::from_le_bytes(definition[at..at + 4].try_into().unwrap());
+        let bounds = std::array::from_fn(|i| [f(i * 12), f(i * 12 + 4), -f(i * 12 + 8)]);
+        let center = [f(96), f(100), -f(104)];
+        let frustum = CategoryFrustum::new(sample).unwrap();
+        let mut foreground_depth = 1_000_000.;
+        assert!(
+            frustum
+                .projection
+                .query(
+                    &bounds.map(|p| openmt2001::camera::transform_scene_point(frustum.view, p)),
+                    openmt2001::camera::transform_scene_point(frustum.view, center),
+                    f(112),
+                    [640, 480],
+                    &mut foreground_depth,
+                )
+                .unwrap()
+        );
+        scene.draws.push(draw);
+        scene.inspection_buildings = vec![InspectionBuilding {
+            category: 0,
+            saved_slot: None,
+            runtime_slot: Some(0),
+            lot: [0; 4],
+            height: 10,
+            kind: 0,
+            quality: 0,
+            saved_business: None,
+            initialized_business: None,
+            initialized_apartment: None,
+            saved_owner_character: None,
+            camera_entrance: None,
+            bounds,
+            center,
+            radius: f(112),
+            translation: [0., 0., 100.],
+        }];
+        let building = Some(Hit {
+            category: 0,
+            building: Some(0),
+        });
+        assert_eq!(
+            assets.pick(sample, &scene, [640, 480], None),
+            building,
+            "kind {kind}"
+        );
+        let language = openmt2001::packed_language::PackedLanguage::test_rows(vec![
+            (0..224).map(|i| i as u8).collect(),
+            b"Block".iter().map(|b| b - 32).collect(),
+        ]);
+        // An unlinked building suppresses its caption; the foreground object
+        // must not replace it with a Vehicle/Subway/Parking literal caption.
+        assert_eq!(
+            crate::tooltip::world::caption(
+                building.map(Into::into),
+                &assets.blocks,
+                &scene.inspection_buildings,
+                &[],
+                &language,
+            )
+            .unwrap(),
+            None
+        );
+        scene.inspection_buildings.clear();
+        let hit = assets.pick(sample, &scene, [640, 480], None);
+        assert_eq!(
+            hit,
+            Some(Hit {
+                category: 0,
+                building: None
+            }),
+            "kind {kind}"
+        );
+        assert_eq!(
+            crate::tooltip::world::caption(
+                hit.map(Into::into),
+                &assets.blocks,
+                &[],
+                &[],
+                &language,
+            )
+            .unwrap(),
+            Some(b"Block".iter().map(|b| b - 32).collect())
+        );
+        assert_eq!(assets.pick(sample, &scene, [0, 0], None), None);
+    }
+
+    #[test]
+    fn road_vehicle_hover_keeps_property_behind_it() {
+        non_property_draw_does_not_capture_hover(3);
+    }
+    #[test]
+    fn subway_entrance_hover_keeps_property_behind_it() {
+        non_property_draw_does_not_capture_hover(5);
+    }
+    #[test]
+    fn parking_entrance_hover_keeps_property_behind_it() {
+        non_property_draw_does_not_capture_hover(6);
+    }
+
+    #[test]
+    fn marker_refresh_tracks_world_phase_without_animating_hover_or_render_frames() {
+        let scene = synthetic_scene();
         let blocks = [0., 200.]
             .into_iter()
             .enumerate()

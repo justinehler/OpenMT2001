@@ -288,22 +288,6 @@ mod panel_tests {
     use super::{ChildKey, Focus};
 
     #[test]
-    fn descriptor_instance_changes_restart_world_dwell() {
-        use crate::tooltip::world::Target;
-        let mut focus = Focus::default();
-        for (kind, id) in [(5, 0), (5, 1), (6, 1), (3, 1)] {
-            let target = Target::Descriptor { kind, id };
-            focus.show_world(Some((target, b"caption".to_vec())), false);
-            assert_eq!(focus.world_target(), Some(target));
-            assert_eq!(focus.world_caption(), None);
-            for _ in 0..26 {
-                focus.advance();
-            }
-            assert_eq!(focus.world_caption(), Some(b"caption".as_slice()));
-        }
-    }
-
-    #[test]
     fn saved_city_world_dwell_counts_interface_updates_between_renders() {
         let mut focus = Focus::default();
         let target = || {

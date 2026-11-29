@@ -49,7 +49,7 @@ pub(super) fn decode(
         return Ok(None);
     };
     let word = |bytes: &[u8], at| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
-    if !matches!(word(packet, 4), 0x0f | 0x10 | 0x11 | 0x12 | 0x15) {
+    if !matches!(word(packet, 4), 0x0f | 0x10 | 0x11 | 0x12 | 0x15 | 0x1a) {
         return Ok(None);
     }
     let domain = match word(event.header, 4) {
@@ -113,7 +113,7 @@ pub(super) fn apply(
     clock: &Clock,
     image: &crate::pe::PeImage<'_>,
     geometry: &mut impl crate::building_pool::GeometryBinding,
-    mut presentation: Option<&mut Vec<crate::economy::AccountPosting>>,
+    mut presentation: Option<&mut Vec<super::Presentation>>,
 ) -> Result<(), String> {
     let current = roster
         .manager
@@ -136,7 +136,7 @@ pub(super) fn apply(
                 && posting.amount != 0.
                 && let Some(calls) = presentation.as_deref_mut()
             {
-                calls.push(posting);
+                calls.push(posting.into());
             }
             Ok(())
         }

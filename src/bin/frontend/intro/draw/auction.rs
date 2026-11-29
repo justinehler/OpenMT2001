@@ -28,6 +28,8 @@ impl Intro {
                 return Ok(true);
             };
             view.auction.reframe(&self.renderer, self.world_size)?;
+            view.auction
+                .update_participants(&self.renderer, &auction.participants)?;
             view.auction_panel.set_world_size(self.world_size);
             view.auction
                 .update_spotlights(&self.renderer, &auction.spotlights)?;
@@ -38,14 +40,14 @@ impl Intro {
                 .ok_or("Auction scene missing")?
                 .0;
             self.renderer.draw_prepared(
-                &self.frame_target.color_view,
-                &self.frame_target.depth_view,
+                &self.frame_target.world_color_view,
+                &self.frame_target.world_depth_view,
                 scene,
             );
             if let Some(lights) = &view.auction.spotlights {
                 self.renderer.draw_world_overlay(
-                    &self.frame_target.color_view,
-                    &self.frame_target.depth_view,
+                    &self.frame_target.world_color_view,
+                    &self.frame_target.world_depth_view,
                     lights,
                 );
             }

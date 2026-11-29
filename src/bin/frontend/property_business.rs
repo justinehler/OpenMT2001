@@ -81,11 +81,15 @@ pub struct SavedInputs<'a> {
     pub businesses: &'a [[u8; 544]],
     pub info: &'a [[u8; 116]],
     pub products: &'a [[[u32; 2]; 6]; 45],
-    pub hour: u32,
-    pub tick: u32,
+    pub clock: &'a openmt2001::clock::Clock,
 }
 impl Report {
-    pub fn from_runtime(w: &World, players: usize, image: &PeImage<'_>) -> Result<Self, String> {
+    pub fn from_runtime(
+        w: &World,
+        players: usize,
+        current_roster_slot: u8,
+        image: &PeImage<'_>,
+    ) -> Result<Self, String> {
         let memberships =
             crate::block_information::land_rent::runtime_memberships(&w.categories, &w.buildings)?;
         Self::from_memberships(
@@ -95,10 +99,10 @@ impl Report {
                 businesses: &w.ledgers.businesses,
                 info: w.catalog.info.rows(),
                 products: &w.catalog.products,
-                hour: w.clock.calendar[0],
-                tick: w.clock.timing[0],
+                clock: &w.clock,
             },
             players,
+            current_roster_slot,
             image,
             &memberships,
         )
@@ -107,21 +111,30 @@ impl Report {
     pub fn from_saved_indices(
         w: &SavedInputs<'_>,
         players: usize,
+        current_roster_slot: u8,
         image: &PeImage<'_>,
     ) -> Result<Self, String> {
         let categories: Vec<_> = w.categories.iter().map(|c| c.as_slice()).collect();
         let memberships = crate::block_information::land_rent::saved_memberships(&categories)?;
-        Self::from_memberships(w, players, image, &memberships)
+        Self::from_memberships(w, players, current_roster_slot, image, &memberships)
     }
     pub(super) fn from_memberships(
         w: &SavedInputs<'_>,
         players: usize,
+        current_roster_slot: u8,
         image: &PeImage<'_>,
         memberships: &[Vec<usize>],
     ) -> Result<Self, String> {
         if memberships.len() != w.categories.len() {
             return Err("property report membership categories".into());
         }
+        if usize::from(current_roster_slot) >= players {
+            return Err("property report viewing player outside roster".into());
+        }
+        // Business owners encode the zero-based roster slot plus one.
+        let viewing_owner = current_roster_slot
+            .checked_add(1)
+            .ok_or("property report viewing owner overflow")?;
         let refs: Vec<u32> = (1..=players as u32).collect();
         let price_world = openmt2001::business_takeover::PriceWorld {
             categories: w.categories,
@@ -178,7 +191,8 @@ impl Report {
                             return Err("property report product count".into());
                         }
                         let label = word(info, 8);
-                        let active_accent = accent(b, info, &w.products[kind], w.hour, today);
+                        let active_accent =
+                            accent(b, info, &w.products[kind], w.clock.calendar[0], today);
                         let amount = if today {
                             let mut amount = Sum::from_f32(image.f32_at(0x525040)?)?;
                             for field in 0..13 {
@@ -242,13 +256,16 @@ impl Report {
                             accent: active_accent,
                             negative: false,
                         });
-                        let value = if owner == 0 {
-                            openmt2001::business_takeover::price(slot, &price_world, w.tick, image)
-                                .map_err(|e| {
-                                    format!(
-                                        "property value category{category_id} building{slot}: {e}"
-                                    )
-                                })?
+                        let value = if owner != viewing_owner {
+                            openmt2001::business_takeover::price(
+                                slot,
+                                &price_world,
+                                w.clock.timing[1],
+                                image,
+                            )
+                            .map_err(|e| {
+                                format!("property value category{category_id} building{slot}: {e}")
+                            })?
                         } else {
                             openmt2001::ai_actions::liquidation_score::business_value(
                                 b,

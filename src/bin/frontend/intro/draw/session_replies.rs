@@ -1,5 +1,6 @@
 //! `Intro::poll_session_replies`, a phase of `Intro::draw` (#99).
 use super::*;
+use openmt2001::stall::SenderExt;
 
 impl Intro {
     /// Returns whether the fresh city should be refreshed after the result
@@ -55,12 +56,13 @@ impl Intro {
                     && let Some(sender) = &view._fresh_session
                 {
                     sender
-                        .send(FreshRequest::Card(
-                            crate::fresh_city::cards::Action::Select {
+                        .stall_send(
+                            FreshRequest::Card(crate::fresh_city::cards::Action::Select {
                                 category: selected.0,
                                 building: selected.1,
-                            },
-                        ))
+                            }),
+                            openmt2001::stall_site!("channel send"),
+                        )
                         .map_err(|e| e.to_string())?;
                     view.card_selection = Some(selected);
                 }
@@ -88,7 +90,10 @@ impl Intro {
                     .ok_or("Abandonment has no live session")?;
                 let (reply, answer) = mpsc::channel();
                 sender
-                    .send(FreshRequest::HumanDialog(response, reply))
+                    .stall_send(
+                        FreshRequest::HumanDialog(response, reply),
+                        openmt2001::stall_site!("channel send"),
+                    )
                     .map_err(|e| e.to_string())?;
                 view.game_options.quit_reply = Some(answer);
             }
@@ -130,13 +135,17 @@ impl Intro {
                             }
                             if let Some(sender) = &view._fresh_session {
                                 sender
-                                    .send(FreshRequest::WindowTexturePublished(image.revision))
+                                    .stall_send(
+                                        FreshRequest::WindowTexturePublished(image.revision),
+                                        openmt2001::stall_site!("channel send"),
+                                    )
                                     .map_err(|error| error.to_string())?;
                             }
                         }
                         crate::live_host::report_status(&status, view.live_status.as_ref());
                         view.stats_requested = status.stats.is_some();
-                        tutorial_completed = status.tutorial_completed;
+                        tutorial_completed =
+                            status.tutorial_completed && status.result_review.is_none();
                         if let Some(category) = refresh::demolished_category(
                             view.selected,
                             &view.scene.inspection_buildings,
@@ -235,6 +244,9 @@ impl Intro {
                                     .as_ref()
                                     .is_some_and(|p| p.error().is_some()),
                         );
+                        if status.financial.is_some() {
+                            openmt2001::stall::hud_delivered();
+                        }
                         view.live_status = Some(status);
                         view.status_pending = None;
                     }
@@ -256,10 +268,13 @@ impl Intro {
             {
                 let (reply, result) = mpsc::channel();
                 sender
-                    .send(FreshRequest::Status {
-                        camera: view.camera.eye,
-                        reply,
-                    })
+                    .stall_send(
+                        FreshRequest::Status {
+                            camera: view.camera.eye,
+                            reply,
+                        },
+                        openmt2001::stall_site!("channel send"),
+                    )
                     .map_err(|e| e.to_string())?;
                 view.status_pending = Some(result);
                 view.last_status_query = Instant::now();
@@ -292,7 +307,11 @@ impl Intro {
                                 view.camera,
                             )?);
                             if let Some(trees) = &mut view.trees {
-                                changed.extend(trees.reframe(&mut view.scene, view.camera)?);
+                                changed.extend(trees.reframe(
+                                    &mut view.scene,
+                                    view.camera,
+                                    view.settings_menu.graphics.detail,
+                                )?);
                             }
                             if let Some(people) = &view.people {
                                 changed.extend(people.reframe(
@@ -357,7 +376,10 @@ impl Intro {
             {
                 let (reply, result) = mpsc::channel();
                 sender
-                    .send(FreshRequest::LogicTick(reply))
+                    .stall_send(
+                        FreshRequest::LogicTick(reply),
+                        openmt2001::stall_site!("channel send"),
+                    )
                     .map_err(|e| e.to_string())?;
                 view.environment_pending = Some(result);
             }
@@ -397,7 +419,10 @@ fn apply_prompt_updates(
         let sender = sender.ok_or("Prompt has no live session")?;
         let (reply, answer) = mpsc::channel();
         sender
-            .send(FreshRequest::DismissPrompt(id, Some(reply)))
+            .stall_send(
+                FreshRequest::DismissPrompt(id, Some(reply)),
+                openmt2001::stall_site!("channel send"),
+            )
             .map_err(|error| error.to_string())?;
         *pending = Some(answer);
     }
@@ -405,7 +430,10 @@ fn apply_prompt_updates(
         let sender = sender.ok_or("Human dialog has no live session")?;
         let (reply, answer) = mpsc::channel();
         sender
-            .send(FreshRequest::HumanDialog(response, reply))
+            .stall_send(
+                FreshRequest::HumanDialog(response, reply),
+                openmt2001::stall_site!("channel send"),
+            )
             .map_err(|error| error.to_string())?;
         *pending = Some(answer);
     }
@@ -515,7 +543,9 @@ mod modal_frame_tests {
             // old head is unlinked, without making the old modal visible.
             let mut next = prompts.request().unwrap();
             next.dialog.as_mut().unwrap().context = 29;
-            reply.send(vec![next]).unwrap();
+            reply
+                .stall_send(vec![next], openmt2001::stall_site!("channel send"))
+                .unwrap();
             prompts.finish_dismiss(pending.take().unwrap().try_recv().unwrap());
             assert!(prompts.visible());
             assert_eq!(prompts.request().unwrap().dialog.unwrap().context, 29);

@@ -1,5 +1,6 @@
 //! `impl Intro`: draw_result .. draw, split out of `intro.rs` (#99).
 use super::*;
+use openmt2001::stall::SenderExt;
 #[path = "draw/adjustment.rs"]
 mod adjustment;
 #[path = "draw/auction.rs"]
@@ -58,7 +59,10 @@ impl Intro {
                 .ok_or("Result has no retained worker")?;
             let (reply, answer) = mpsc::channel();
             sender
-                .send(FreshRequest::ResultState { reply })
+                .stall_send(
+                    FreshRequest::ResultState { reply },
+                    openmt2001::stall_site!("channel send"),
+                )
                 .map_err(|e| e.to_string())?;
             view.result_pending = Some(answer);
         }
@@ -77,7 +81,11 @@ impl Intro {
                             view.camera,
                         )?;
                         if let Some(trees) = &mut view.trees {
-                            changed.extend(trees.reframe(&mut view.scene, view.camera)?);
+                            changed.extend(trees.reframe(
+                                &mut view.scene,
+                                view.camera,
+                                view.settings_menu.graphics.detail,
+                            )?);
                         }
                         for index in changed {
                             let draw = &view.scene.draws[index];
@@ -194,7 +202,7 @@ impl Intro {
                         state.credits,
                         state.credit_rows,
                     );
-                    controller.set_identifier(state.cut_scene_identifier);
+                    state.update_controller(&mut controller);
                     let music_address = view
                         .live_status
                         .as_ref()
@@ -205,6 +213,7 @@ impl Intro {
                         .apply(crate::era_audio::Operation::Stop)?;
                     let music = match self.assets.result_audio.play_with_audio(
                         music_address,
+                        view.era_audio_player.music_output(),
                         &self
                             .process_frontend
                             .as_ref()
@@ -223,7 +232,7 @@ impl Intro {
                         fireworks,
                         fireworks_draw,
                         fireworks_ticks: 0,
-                        _music: music,
+                        music,
                         samples,
                         started: Instant::now(),
                         phase: ResultPhase::Flyby,
@@ -238,6 +247,7 @@ impl Intro {
                         actors,
                         actor_draws: actor_draws.len(),
                         title: None,
+                        logo: None,
                         letterbox: None,
                     });
                     view.keys = [false; 4];
@@ -254,6 +264,11 @@ impl Intro {
         let Some(result) = view.result.as_mut() else {
             return Ok(false);
         };
+        if let Some(music) = &mut result.music
+            && let Err(error) = music.poll(view.era_audio_player.music_output())
+        {
+            eprintln!("{error}");
+        }
         let service_tick = (result.started.elapsed().as_secs_f64() * 50.) as usize;
         if let Some(fireworks) = &mut result.fireworks {
             while result.fireworks_ticks < service_tick {
@@ -278,7 +293,10 @@ impl Intro {
                     .ok_or("Result worker missing at credits edge")?;
                 let (reply, answer) = mpsc::channel();
                 sender
-                    .send(FreshRequest::ResultCredits { reply })
+                    .stall_send(
+                        FreshRequest::ResultCredits { reply },
+                        openmt2001::stall_site!("channel send"),
+                    )
                     .map_err(|e| e.to_string())?;
                 result.credit_pending = Some(answer);
             }
@@ -289,10 +307,13 @@ impl Intro {
                     .ok_or("Result worker missing at cutscene end")?;
                 let (reply, answer) = mpsc::channel();
                 sender
-                    .send(FreshRequest::ResultEvent {
-                        name: "CutSceneEnded",
-                        reply,
-                    })
+                    .stall_send(
+                        FreshRequest::ResultEvent {
+                            name: "CutSceneEnded",
+                            reply,
+                        },
+                        openmt2001::stall_site!("channel send"),
+                    )
                     .map_err(|e| e.to_string())?;
                 result.cutscene_pending = Some(answer);
             }
@@ -319,7 +340,11 @@ impl Intro {
                 }
                 let mut changed = view.scene.reframe(sample)?;
                 if let Some(trees) = &mut view.trees {
-                    changed.extend(trees.reframe(&mut view.scene, sample)?);
+                    changed.extend(trees.reframe(
+                        &mut view.scene,
+                        sample,
+                        view.settings_menu.graphics.detail,
+                    )?);
                 }
                 let draw_distance = u32::from(view.settings_menu.graphics.distance);
                 changed.extend(view.detail_visibility.reframe(
@@ -383,10 +408,13 @@ impl Intro {
                     .ok_or("Result worker missing at flyby end")?;
                 let (reply, answer) = mpsc::channel();
                 sender
-                    .send(FreshRequest::ResultEvent {
-                        name: "FlybyEnded",
-                        reply,
-                    })
+                    .stall_send(
+                        FreshRequest::ResultEvent {
+                            name: "FlybyEnded",
+                            reply,
+                        },
+                        openmt2001::stall_site!("channel send"),
+                    )
                     .map_err(|e| e.to_string())?;
                 result.pending = Some(answer);
             }
@@ -394,10 +422,7 @@ impl Intro {
                 match receiver.try_recv() {
                     Ok(state) => {
                         result.state = state?;
-                        result
-                            .controller
-                            .set_identifier(result.state.cut_scene_identifier);
-                        result.controller.set_bypass(result.state.bypass_enabled);
+                        result.state.update_controller(&mut result.controller);
                         result.pending = None;
                         result.phase = ResultPhase::CutScene;
                     }
@@ -413,7 +438,7 @@ impl Intro {
                 Ok(state) => {
                     result.state = state?;
                     result.cutscene_pending = None;
-                    if result.state.end_requested.is_none() {
+                    if result.state.end_requested.is_none() && !result.state.cut_scene_unhandled {
                         return Err("Result CutSceneEnded did not request Game.End".into());
                     }
                     let sender = view
@@ -422,7 +447,10 @@ impl Intro {
                         .ok_or("Result worker missing at completion")?;
                     let (reply, answer) = mpsc::channel();
                     sender
-                        .send(FreshRequest::ResultComplete { reply })
+                        .stall_send(
+                            FreshRequest::ResultComplete { reply },
+                            openmt2001::stall_site!("channel send"),
+                        )
                         .map_err(|e| e.to_string())?;
                     result.completed = Some(answer);
                 }
@@ -487,13 +515,13 @@ impl Intro {
             &mut view.prepared,
         )?;
         self.renderer.draw_prepared(
-            &self.frame_target.color_view,
-            &self.frame_target.depth_view,
+            &self.frame_target.world_color_view,
+            &self.frame_target.world_depth_view,
             &view.prepared,
         );
         self.renderer.draw_world_overlay(
-            &self.frame_target.color_view,
-            &self.frame_target.depth_view,
+            &self.frame_target.world_color_view,
+            &self.frame_target.world_depth_view,
             &result.actors,
         );
         self.frame_target.finish_world(&self.renderer);
@@ -511,11 +539,32 @@ impl Intro {
                 bars,
             );
         }
-        let title_id = result
-            .controller
-            .title_visible()
-            .then(|| result.state.text_id())
-            .flatten();
+        if let Some((card, alpha)) = result.controller.card() {
+            if result
+                .logo
+                .as_ref()
+                .is_none_or(|(c, a, _)| *c != card || *a != alpha)
+            {
+                result.logo = Some((
+                    card,
+                    alpha,
+                    self.assets
+                        .opening
+                        .prepare_card(&self.renderer, card, alpha)?,
+                ));
+            }
+            if let Some((_, _, scene)) = &result.logo {
+                self.renderer.draw_overlay(
+                    &self.frame_target.color_view,
+                    &self.frame_target.depth_view,
+                    scene,
+                );
+            }
+        } else {
+            result.logo = None;
+        }
+        let title_id = (result.controller.title_visible() && result.state.has_title())
+            .then_some(result.state.title_revision);
         let credit_row = result.controller.credit_row();
         let text_alpha = result.controller.alpha();
         if (title_id.is_none() && credit_row.is_none()) || text_alpha == 0 {
@@ -549,6 +598,25 @@ impl Intro {
     }
 
     pub fn draw(&mut self, presenter: &Presenter) -> Result<(), String> {
+        let _stage = openmt2001::stall_stage!("Intro draw");
+        // Failed/cancelled loads return to the frontend without a retained city.
+        // An accepted start below arms monitoring again in this same draw pass.
+        if self.loading.is_none()
+            && self
+                .inspection
+                .as_ref()
+                .is_none_or(|view| view._fresh_session.is_none())
+        {
+            openmt2001::stall::end_session();
+        }
+        openmt2001::stall::dialog(self.inspection.as_ref().is_some_and(|view| {
+            view.game_options.open
+                || view.settings_menu.page.is_some()
+                || view.save_dialog.visible
+                || view.prompts.visible()
+                || view.result.is_some()
+                || view.auction.scene.is_some()
+        }));
         self.assets.scene.world_size = self.world_size;
         if let Some(view) = &mut self.inspection
             && view.scene.world_size != self.world_size
@@ -564,6 +632,24 @@ impl Intro {
                 &mut view.prepared,
                 view.settings_menu.graphics,
             )?;
+            // Options updates are live even while the city camera and clock
+            // are stationary. Tree retention makes unchanged frames cheap.
+            if let Some(trees) = &mut view.trees {
+                for index in trees.set_detail(
+                    &mut view.scene,
+                    view.camera,
+                    view.settings_menu.graphics.detail,
+                )? {
+                    let draw = &view.scene.draws[index];
+                    self.renderer.update_dynamic_surface(
+                        &mut view.prepared,
+                        index,
+                        &draw.borrowed(),
+                        draw.view_projection.unwrap_or(view.scene.camera),
+                        view.scene.fog,
+                    )?;
+                }
+            }
         }
         let graphics = self
             .menu

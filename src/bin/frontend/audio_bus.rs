@@ -51,7 +51,12 @@ impl<T: Send + 'static> OutputProbe<T> {
             if std::thread::Builder::new()
                 .name("audio-output".into())
                 .spawn(move || {
-                    if let Some((output, stream)) = open() {
+                    let opened = {
+                        let _diagnostic = openmt2001::stall::register("audio-output/probe");
+                        let _stage = openmt2001::stall_stage!("audio output open");
+                        open()
+                    };
+                    if let Some((output, stream)) = opened {
                         if ready_tx.send(output).is_ok() {
                             let _ = lifetime_rx.recv();
                         }
@@ -190,6 +195,31 @@ impl Bus {
     #[cfg(any(test, feature = "test-support"))]
     pub fn connect_test_output(&mut self, output: &Mixer, channels: u16, sample_rate: u32) {
         self.connect_to(output, channels, sample_rate);
+    }
+    /// Exercise the same background probe without touching a host device.
+    #[cfg(test)]
+    pub(crate) fn probe_test_output(
+        &mut self,
+        channels: u16,
+        sample_rate: u32,
+        open: impl FnOnce() -> Option<Mixer> + Send + 'static,
+    ) {
+        if let Some(output) = self.output.poll_with(move || {
+            Some((
+                OpenedOutput {
+                    mixer: open()?,
+                    channels,
+                    sample_rate,
+                },
+                (),
+            ))
+        }) {
+            self.connect_to(&output.mixer, output.channels, output.sample_rate);
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn expire_test_output(&mut self) {
+        self.output.started = Some(Instant::now() - OUTPUT_OPEN_TIMEOUT);
     }
     #[cfg(test)]
     pub fn level(&self) -> u8 {

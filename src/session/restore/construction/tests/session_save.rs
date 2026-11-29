@@ -64,6 +64,24 @@ fn encode(
     image: &crate::pe::PeImage<'_>,
     autosave: bool,
 ) -> Result<Vec<u8>, String> {
+    encode_with_cards(
+        world,
+        roster,
+        queue,
+        image,
+        autosave,
+        &crate::event_cards::Deck::new([1, 2, 3]),
+    )
+}
+
+fn encode_with_cards(
+    world: &mut level_startup::World,
+    roster: &mut level_startup::Roster,
+    queue: &live_commands::Queue,
+    image: &crate::pe::PeImage<'_>,
+    autosave: bool,
+    cards: &crate::event_cards::Deck,
+) -> Result<Vec<u8>, String> {
     let population = population(&world.city, image)?;
     let city = &mut world.city;
     let mut runtime = crate::lua4::Runtime::new()?;
@@ -126,7 +144,7 @@ fn encode(
             head: 0,
             tail: 0,
         },
-        event_cards: &crate::event_cards::Deck::new([1, 2, 3]),
+        event_cards: cards,
         pulse_lights: &crate::pulse_lights::PulseLights::from_bytes(&lights)?,
         demolition_effects: &crate::demolition_effect::Manager::new(17),
         policy: &crate::session::Policy {
@@ -363,7 +381,11 @@ fn manual_and_autosave_resume_due_construction_once_in_saved_order() {
                 assert_eq!(world.pending_world.count, 2);
                 assert_eq!(world.ledgers.players[0].cash, 9900.);
                 assert_eq!(
-                    postings.iter().map(|p| p.amount).collect::<Vec<_>>(),
+                    postings
+                        .iter()
+                        .filter_map(crate::session::restore::Presentation::posting)
+                        .map(|p| p.amount)
+                        .collect::<Vec<_>>(),
                     [-10., -30., -20., -40.]
                 );
                 let pending: Vec<_> = world
@@ -613,7 +635,7 @@ fn unsupported_due_outcomes_elimination_and_auction_commands_stay_save_errors() 
 }
 
 #[test]
-fn event_card_stays_an_explicit_save_error_but_future_card_is_retained() {
+fn event_cards_keep_runtime_admission_for_manual_and_autosave() {
     let image_bytes = image_bytes();
     let image = crate::pe::PeImage::parse(&image_bytes).unwrap();
     for autosave in [false, true] {
@@ -631,20 +653,13 @@ fn event_card_stays_an_explicit_save_error_but_future_card_is_retained() {
                 due,
                 false,
             );
-            let result = encode(&mut world, &mut roster, &queue, &image, autosave);
-            if due == 100 {
-                assert!(
-                    result
-                        .unwrap_err()
-                        .contains("Cannot save due-now command 1a")
-                );
-            } else {
-                assert_eq!(
-                    verified_modern_presentation_queue(&SaveFile::parse(&result.unwrap()).unwrap())
-                        .unwrap(),
-                    [false]
-                );
-            }
+            let bytes = encode(&mut world, &mut roster, &queue, &image, autosave).unwrap();
+            assert_eq!(
+                verified_modern_presentation_queue(&SaveFile::parse(&bytes).unwrap()).unwrap(),
+                [due == 100]
+            );
         }
     }
 }
+
+mod continuation;

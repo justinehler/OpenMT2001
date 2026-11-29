@@ -505,7 +505,7 @@ fn put_u32(record: &mut [u8], offset: usize, value: u32) {
 
 fn add_f32(record: &mut [u8], offset: usize, amount: f32) {
     let old = f32::from_le_bytes(record[offset..offset + 4].try_into().unwrap());
-    let next = (f64::from(old) + f64::from(amount)) as f32;
+    let next = crate::x87::exceptional::add(f64::from(old), f64::from(amount)) as f32;
     record[offset..offset + 4].copy_from_slice(&next.to_le_bytes());
 }
 
@@ -557,6 +557,17 @@ pub fn update_monopoly(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn account_addition_stores_real_indefinite_and_preserves_operand_nan() {
+        let mut record = f32::INFINITY.to_le_bytes();
+        add_f32(&mut record, 0, f32::NEG_INFINITY);
+        assert_eq!(u32::from_le_bytes(record), 0xffc0_0000);
+        let nan = f32::from_bits(0x7fc1_2345);
+        record = nan.to_le_bytes();
+        add_f32(&mut record, 0, 1.);
+        assert_eq!(u32::from_le_bytes(record), nan.to_bits());
+    }
 
     #[test]
     #[ignore = "requires original compensated property capture"]

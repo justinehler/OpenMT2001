@@ -1,5 +1,7 @@
 //! Original0047f930/0047f970 lazy city price and residential-rent cache.
 
+use crate::x87::exceptional::{add, div, mul};
+
 pub struct Inputs<'a> {
     pub businesses: &'a [[u8; 544]],
     pub buildings: &'a [[u8; 64]],
@@ -68,7 +70,7 @@ impl Cache {
                 }
                 let at = 0x1c4 + slot * 4;
                 let price = f32::from_le_bytes(business[at..at + 4].try_into().unwrap());
-                *cached = (f64::from(*cached) + f64::from(price)) as f32;
+                *cached = add(f64::from(*cached), f64::from(price)) as f32;
                 count += 1;
             }
             let baseline = inputs.commodities[commodity];
@@ -82,9 +84,13 @@ impl Cache {
                 price.div(crate::x87::Sum::from_i32(count + 1))?;
                 *cached = price.to_f32();
             } else {
-                *cached = ((f64::from(baseline.value) * f64::from(baseline.markup)
-                    + f64::from(*cached))
-                    / f64::from(count + 1)) as f32;
+                *cached = div(
+                    add(
+                        mul(f64::from(baseline.value), f64::from(baseline.markup)),
+                        f64::from(*cached),
+                    ),
+                    f64::from(count + 1),
+                ) as f32;
             }
         }
         self.rent = 0.;
@@ -112,13 +118,14 @@ impl Cache {
                 weighted.add_f32(self.rent)?;
                 self.rent = weighted.to_f32();
             } else {
-                self.rent = (f64::from(rent) * f64::from(units) + f64::from(self.rent)) as f32;
+                self.rent =
+                    add(mul(f64::from(rent), f64::from(units)), f64::from(self.rent)) as f32;
             }
             capacity = capacity.wrapping_add(i32::from(units));
         }
         // Zero capacity is unguarded in the original x87 calculation.
         if capacity == 0 || !self.rent.is_finite() {
-            self.rent = (f64::from(self.rent) / f64::from(capacity)) as f32;
+            self.rent = div(f64::from(self.rent), f64::from(capacity)) as f32;
         } else {
             let mut rent = crate::x87::Sum::from_f32(self.rent)?;
             rent.div(crate::x87::Sum::from_i32(capacity))?;
@@ -131,6 +138,36 @@ impl Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_city_stores_real_indefinite_rent() {
+        let businesses = vec![[0; 544]; 600];
+        let buildings = vec![[0; 64]; 600];
+        let catalogs = crate::shopping::Catalogs {
+            commodities: std::array::from_fn(|_| Vec::new()),
+            fractions: std::array::from_fn(|_| Vec::new()),
+        };
+        let commodities = [crate::resident::Commodity {
+            active: false,
+            value: 1.,
+            markup: 1.,
+        }; 32];
+        let mut cache = Cache {
+            dirty: true,
+            prices: [0.; 32],
+            rent: 0.,
+        };
+        let rent = cache
+            .residential_rent(&Inputs {
+                businesses: &businesses,
+                buildings: &buildings,
+                catalogs: &catalogs,
+                commodities: &commodities,
+            })
+            .unwrap();
+        assert_eq!(rent.to_bits(), 0xffc0_0000);
+        assert_eq!(cache.rent.to_bits(), rent.to_bits());
+    }
 
     #[test]
     #[ignore = "requires original full market/rent cache observations"]

@@ -87,6 +87,13 @@ run:
                         --autosaves)
   --days N              advance N game days (15000 ticks each)
   --every N             report every N ticks (default: on each new hour)
+  --fine-window T0,T1[,N]  also report from absolute Total tick T0 through T1
+                        (inclusive), every N ticks (default 1; local runs only).
+                        Frames are not split: a skipped window tick reports
+                        once at the first tick reached at or after it
+  --trace-ai T0,T1      trace AI draws, auction commands, bid budgets and floor
+                        planning to stderr from absolute Total tick T0 through
+                        T1 (inclusive; local runs only)
   --difficulty 0|1|2    fresh city only (default 1)
   --character N         fresh city only (default 4)
   --seed N              host RNG seed, decimal or 0x hex (default 0). A save
@@ -167,6 +174,8 @@ pub struct Options {
     pub paths: Paths,
     pub ticks: u32,
     pub every: Option<u32>,
+    pub fine_window: Option<FineWindow>,
+    pub trace_ai: Option<(u32, u32)>,
     pub frame_ms: i32,
     pub dialogs: DialogPolicy,
     pub auctions: AuctionPolicy,
@@ -185,6 +194,54 @@ pub struct Options {
     pub quit_at: Option<u32>,
     /// Connected runs: timed actions for the local human (`--actions`).
     pub actions: Option<actions::Script>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FineWindow {
+    start: u32,
+    end: u32,
+    step: u32,
+}
+
+impl FineWindow {
+    fn parse(text: &str) -> Result<Self, String> {
+        let values = text
+            .split(',')
+            .map(number)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| format!("--fine-window takes T0,T1[,N]: {error}"))?;
+        let (start, end, step) = match *values.as_slice() {
+            [start, end] => (start, end, 1),
+            [start, end, step] => (start, end, step),
+            _ => return Err("--fine-window takes T0,T1[,N]".into()),
+        };
+        if start > end {
+            return Err("--fine-window requires T0 <= T1".into());
+        }
+        if step == 0 {
+            return Err("--fine-window step N must be positive".into());
+        }
+        Ok(Self { start, end, step })
+    }
+
+    fn contains(self, tick: u32) -> bool {
+        (self.start..=self.end).contains(&tick) && (tick - self.start).is_multiple_of(self.step)
+    }
+
+    /// Has a scheduled Total tick been crossed in (previous, tick]? Several
+    /// missed samples in one frame coalesce into one report at the reached tick.
+    fn crossed(self, previous: u32, tick: u32) -> bool {
+        if previous >= tick {
+            return false;
+        }
+        let first = self.start.max(previous + 1);
+        let last = self.end.min(tick);
+        if first > last {
+            return false;
+        }
+        let remainder = (first - self.start) % self.step;
+        remainder == 0 || self.step - remainder <= last - first
+    }
 }
 
 impl Paths {
@@ -243,6 +300,21 @@ fn number(text: &str) -> Result<u32, String> {
     .map_err(|_| format!("not a number: {text}"))
 }
 
+fn parse_trace_ai(text: &str) -> Result<(u32, u32), String> {
+    let values = text
+        .split(',')
+        .map(number)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("--trace-ai takes T0,T1: {error}"))?;
+    let [start, end] = *values.as_slice() else {
+        return Err("--trace-ai takes T0,T1".into());
+    };
+    if start > end {
+        return Err("--trace-ai requires T0 <= T1".into());
+    }
+    Ok((start, end))
+}
+
 impl Options {
     pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Self, String> {
         let mut args = args.into_iter();
@@ -271,6 +343,8 @@ impl Options {
             },
             ticks: 250,
             every: None,
+            fine_window: None,
+            trace_ai: None,
             frame_ms: 40,
             dialogs: DialogPolicy::Last,
             auctions: AuctionPolicy::Pass,
@@ -303,6 +377,8 @@ impl Options {
                     }
                     options.every = Some(every);
                 }
+                "--fine-window" => options.fine_window = Some(FineWindow::parse(&value()?)?),
+                "--trace-ai" => options.trace_ai = Some(parse_trace_ai(&value()?)?),
                 "--difficulty" => {
                     difficulty = match value()?.as_str() {
                         "0" => 0,
@@ -462,6 +538,12 @@ impl Options {
             );
         }
         if connected {
+            if options.trace_ai.is_some() {
+                return Err("--trace-ai needs a local start; not --host or --join".into());
+            }
+            if options.fine_window.is_some() {
+                return Err("--fine-window needs a local start; not --host or --join".into());
+            }
             if seeded {
                 return Err("--seed: the host's lobby chooses a connected game's seed".into());
             }
@@ -916,6 +998,13 @@ pub fn run(options: &Options, out: &mut dyn Write) -> Result<End, String> {
             saved_auction = metadata.and_then(|metadata| metadata.auction);
         }
     }
+    // Session construction can seed players before the saved clock is restored.
+    // Start tracing only once its Total tick is authoritative, including restored
+    // auction setup, and disable it on every return from this run.
+    let _trace = options
+        .trace_ai
+        .map(|(start, end)| openmt2001::ai_trace::enable(start, end, session.world.clock.timing[0]))
+        .transpose()?;
     session.chimney_smoke.bind_archive(&index, &files.archive)?;
     let assets = crate::fresh_city::CommandAssets {
         image: &image,
@@ -947,8 +1036,13 @@ pub fn run(options: &Options, out: &mut dyn Write) -> Result<End, String> {
         host.apply_restored_presentation(restored_presentation)?;
         host.activate_saved_auction(&mut session)?;
         if let Some(continuation) = saved_auction {
-            continuation.apply(&mut session)?;
-            host.restore_auction_widgets(continuation.host.as_ref(), &session)?;
+            // Checkpoint/sim-diff runs compare the saved bidding itself. The
+            // player-facing Load Game uses the ordinary room restart instead.
+            let state = continuation.apply_with_mode(
+                &mut session,
+                crate::session_save::AuctionLoadMode::ExactContinuation,
+            )?;
+            host.restore_auction_widgets(state, &session)?;
         }
         Ok::<_, String>(())
     })();
@@ -994,6 +1088,30 @@ fn line(out: &mut dyn Write, text: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+fn report_checkpoint(
+    host: &crate::live_host::Host,
+    session: &mut crate::fresh_city::Session<'_>,
+    image: &openmt2001::pe::PeImage<'_>,
+    options: &Options,
+    out: &mut dyn Write,
+) -> Result<(), String> {
+    let tick = session.world.clock.timing[0];
+    line(out, &digest(session))?;
+    if options.rng {
+        line(out, &rng_report(session, tick))?;
+    }
+    if let Some(dir) = &options.checkpoint_saves {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        write_save(
+            host,
+            session,
+            image,
+            &dir.join(format!("checkpoint-{tick}.sav")),
+        )?;
+    }
+    Ok(())
+}
+
 fn advance(
     host: &mut crate::live_host::Host,
     session: &mut crate::fresh_city::Session<'_>,
@@ -1006,11 +1124,19 @@ fn advance(
     const STALL_FRAMES: u32 = 30_000;
     let start = session.world.clock.timing[0];
     let target = start.saturating_add(options.ticks);
-    line(out, &digest(session))?;
-    if options.rng {
-        line(out, &rng_report(session, start))?;
+    if options
+        .fine_window
+        .is_some_and(|window| window.contains(start))
+    {
+        report_checkpoint(host, session, assets.image, options, out)?;
+    } else {
+        line(out, &digest(session))?;
+        if options.rng {
+            line(out, &rng_report(session, start))?;
+        }
     }
     let mut last_tick = start;
+    let mut last_reported_tick = start;
     let mut last_hour = session.world.clock.hour();
     let mut still = 0;
     let mut autosaves = 0;
@@ -1044,28 +1170,31 @@ fn advance(
         let report = match options.every {
             Some(every) => (tick - start) / every != (last_tick - start) / every,
             None => session.world.clock.hour() != last_hour,
-        };
+        } || options
+            .fine_window
+            .is_some_and(|window| window.crossed(last_tick, tick));
         last_tick = tick;
         last_hour = session.world.clock.hour();
         if report {
-            line(out, &digest(session))?;
-            if options.rng {
-                line(out, &rng_report(session, tick))?;
-            }
-            if let Some(dir) = &options.checkpoint_saves {
-                std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-                write_save(
-                    host,
-                    session,
-                    assets.image,
-                    &dir.join(format!("checkpoint-{tick}.sav")),
-                )?;
-            }
+            report_checkpoint(host, session, assets.image, options, out)?;
+            last_reported_tick = tick;
         }
     };
-    line(out, &digest(session))?;
-    if options.rng {
-        line(out, &rng_report(session, session.world.clock.timing[0]))?;
+    let tick = session.world.clock.timing[0];
+    if options
+        .fine_window
+        .is_some_and(|window| window.crossed(last_tick, tick))
+    {
+        // Autosave limits and modal policies can end a frame before its usual
+        // checkpoint branch. Preserve any fine sample that frame crossed.
+        report_checkpoint(host, session, assets.image, options, out)?;
+    } else if options.fine_window.is_none() || last_reported_tick != tick {
+        // Fine samples may coincide with the final digest. Keep one report per
+        // tick in windowed runs, retaining the existing output otherwise.
+        line(out, &digest(session))?;
+        if options.rng {
+            line(out, &rng_report(session, tick))?;
+        }
     }
     end_line(out, &end, session.world.clock.timing[0] - start)?;
     Ok(end)
@@ -1381,6 +1510,192 @@ mod tests {
         assert!(with(&["--save", "y", "--checkpoint-saves", "d", "--rng"]).is_ok());
     }
 
+    #[test]
+    fn parses_fine_windows_and_rejects_invalid_values() {
+        let with = |window| {
+            parse(&[
+                "--save",
+                "a.sav",
+                "--assets",
+                "a",
+                "--scene-root",
+                "b",
+                "--executable",
+                "c/d",
+                "--every",
+                "25",
+                "--fine-window",
+                window,
+            ])
+        };
+        for (text, expected) in [
+            ("10,20", (10, 20, 1)),
+            ("10,20,3", (10, 20, 3)),
+            ("0,0", (0, 0, 1)),
+            (
+                "4294967295,4294967295,4294967295",
+                (u32::MAX, u32::MAX, u32::MAX),
+            ),
+        ] {
+            let options = with(text).unwrap();
+            assert_eq!(options.every, Some(25));
+            let window = options.fine_window.unwrap();
+            assert_eq!((window.start, window.end, window.step), expected);
+        }
+        for text in [
+            "",
+            "10",
+            "10,20,1,2",
+            "10,",
+            ",20",
+            "10,20,",
+            "10,20,0",
+            "20,10",
+            "-1,20",
+            "x,20",
+            "10,x",
+            "10,20,x",
+            "0,4294967296",
+            "0,20,4294967296",
+        ] {
+            let error = with(text).unwrap_err();
+            assert!(error.contains("--fine-window"), "{text:?}: {error}");
+        }
+        assert!(
+            parse(&["--save", "a.sav", "--fine-window"])
+                .unwrap_err()
+                .contains("--fine-window requires a value")
+        );
+    }
+
+    #[test]
+    fn parses_ai_trace_windows_and_rejects_invalid_values() {
+        let with = |window| {
+            parse(&[
+                "--save",
+                "a.sav",
+                "--assets",
+                "a",
+                "--scene-root",
+                "b",
+                "--executable",
+                "c/d",
+                "--trace-ai",
+                window,
+            ])
+        };
+        for (text, expected) in [
+            ("10,20", (10, 20)),
+            ("0,0", (0, 0)),
+            ("0x10,0x20", (16, 32)),
+            ("4294967295,4294967295", (u32::MAX, u32::MAX)),
+        ] {
+            assert_eq!(with(text).unwrap().trace_ai, Some(expected));
+        }
+        for text in [
+            "",
+            "10",
+            "10,20,1",
+            "10,",
+            ",20",
+            "20,10",
+            "-1,20",
+            "x,20",
+            "10,x",
+            "0,4294967296",
+        ] {
+            let error = with(text).unwrap_err();
+            assert!(error.contains("--trace-ai"), "{text:?}: {error}");
+        }
+        assert!(
+            parse(&["--save", "a.sav", "--trace-ai"])
+                .unwrap_err()
+                .contains("--trace-ai requires a value")
+        );
+        assert!(USAGE.contains("--trace-ai T0,T1"));
+    }
+
+    #[test]
+    fn rejects_ai_traces_on_connected_runs() {
+        for mut args in [
+            vec!["--host", "2310", "--scenario", "net0"],
+            vec!["--join", "127.0.0.1:2310"],
+        ] {
+            args.extend([
+                "--assets",
+                "a",
+                "--scene-root",
+                "b",
+                "--executable",
+                "c/d",
+                "--trace-ai",
+                "10,20",
+            ]);
+            let error = parse(&args).unwrap_err();
+            assert!(error.contains("--trace-ai needs a local start"), "{error}");
+        }
+    }
+
+    #[test]
+    fn fine_window_reports_crossed_total_ticks_once() {
+        let window = FineWindow::parse("100,110,3").unwrap();
+        for tick in 95..=115 {
+            assert_eq!(window.contains(tick), [100, 103, 106, 109].contains(&tick));
+        }
+        for (previous, tick, expected) in [
+            (95, 99, false),
+            (99, 100, true),
+            (100, 100, false), // paused frames do not repeat a sample
+            (100, 102, false),
+            (102, 104, true),  // reaches the first tick after missed 103
+            (104, 108, true),  // crosses 106
+            (108, 115, true),  // crosses 109, even though the frame ends past T1
+            (109, 115, false), // T1 itself is not on this step's schedule
+            (95, 115, true),   // several missed ticks coalesce
+            (115, 120, false),
+        ] {
+            assert_eq!(
+                window.crossed(previous, tick),
+                expected,
+                "{previous}..{tick}"
+            );
+        }
+        let inclusive = FineWindow::parse("100,110,5").unwrap();
+        assert!(inclusive.crossed(109, 110));
+        let single = FineWindow::parse("100,100").unwrap();
+        assert!(single.crossed(99, 101));
+        assert!(!single.crossed(100, 101));
+        let maximum = FineWindow::parse("0,4294967295,4294967295").unwrap();
+        assert!(maximum.crossed(1, u32::MAX));
+        assert!(!maximum.crossed(1, u32::MAX - 1));
+        assert!(!maximum.crossed(u32::MAX, u32::MAX));
+    }
+
+    #[test]
+    fn rejects_fine_windows_on_connected_runs() {
+        for start in [
+            vec!["--host", "2310", "--scenario", "net0"],
+            vec!["--join", "127.0.0.1:2310"],
+        ] {
+            let mut args = start;
+            args.extend([
+                "--assets",
+                "a",
+                "--scene-root",
+                "b",
+                "--executable",
+                "c/d",
+                "--fine-window",
+                "10,20",
+            ]);
+            let error = parse(&args).unwrap_err();
+            assert!(
+                error.contains("--fine-window needs a local start"),
+                "{error}"
+            );
+        }
+    }
+
     /// Checkpoint and `--write-save` saves take the Host's auction widgets, as
     /// the live autosave does. Without them no auction phase can be saved; with
     /// them each phase the original writes (tag 8000 whenever the controller is
@@ -1549,6 +1864,8 @@ mod tests {
             paths: Paths::from_fixtures(None, None).unwrap(),
             ticks,
             every: Some(25),
+            fine_window: None,
+            trace_ai: None,
             frame_ms: 40,
             dialogs: DialogPolicy::Last,
             auctions: AuctionPolicy::Pass,
@@ -1620,6 +1937,109 @@ mod tests {
             report.ends_with("{\"end\":\"ticks\",\"ticks\":500}\n"),
             "{report}"
         );
+    }
+
+    #[test]
+    #[ignore = "requires original assets and the in-progress original save"]
+    fn ai_trace_preserves_digest_lines() {
+        let mut options = fixture_options(
+            Start::Save {
+                path: openmt2001::fixtures::path("SAVE_ONE"),
+                seed: 0,
+            },
+            500,
+        );
+        options.rng = true;
+        let (plain_end, plain) = run_once(&options);
+        assert_eq!(plain_end, End::Ticks, "{plain}");
+        let start: u32 = plain
+            .lines()
+            .next()
+            .unwrap()
+            .strip_prefix("{\"tick\":")
+            .unwrap()
+            .split(',')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        options.trace_ai = Some((start, start.saturating_add(options.ticks)));
+        let (traced_end, traced) = run_once(&options);
+        assert_eq!(traced_end, plain_end);
+        // All digest, RNG and end lines must remain byte-for-byte identical.
+        assert_eq!(traced, plain);
+        options.trace_ai = None;
+        assert_eq!(run_once(&options), (plain_end, plain));
+    }
+
+    #[test]
+    #[ignore = "requires original assets and the in-progress original save"]
+    fn fine_window_checkpoints_preserve_shared_states() {
+        use std::collections::BTreeMap;
+        let tick_of = |line: &str| -> u32 {
+            line.strip_prefix("{\"tick\":")
+                .unwrap()
+                .split(',')
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap()
+        };
+        let mut plain = fixture_options(
+            Start::Save {
+                path: openmt2001::fixtures::path("SAVE_ONE"),
+                seed: 0,
+            },
+            100,
+        );
+        plain.rng = true;
+        let (end, plain_report) = run_once(&plain);
+        assert_eq!(end, End::Ticks, "{plain_report}");
+        let start = tick_of(plain_report.lines().next().unwrap());
+        let root = openmt2001::fixtures::scratch("HEADLESS_FINE_WINDOW")
+            .join(format!("fine-window-{}", std::process::id()));
+        let mut fine = plain.clone();
+        fine.fine_window = Some(FineWindow {
+            start: start + 26,
+            end: start + 100,
+            step: 1,
+        });
+        fine.checkpoint_saves = Some(root.clone());
+        let (end, fine_report) = run_once(&fine);
+        assert_eq!(end, End::Ticks, "{fine_report}");
+        let mut digests = BTreeMap::new();
+        let mut rngs = BTreeMap::new();
+        for line in fine_report.lines() {
+            let reports = if line.contains("\"state\":") {
+                &mut digests
+            } else if line.contains("\"rng\":") {
+                &mut rngs
+            } else {
+                continue;
+            };
+            assert!(
+                reports.insert(tick_of(line), line).is_none(),
+                "duplicate: {line}"
+            );
+        }
+        for line in plain_report.lines() {
+            let reports = if line.contains("\"state\":") {
+                &digests
+            } else if line.contains("\"rng\":") {
+                &rngs
+            } else {
+                continue;
+            };
+            assert_eq!(reports.get(&tick_of(line)), Some(&line));
+        }
+        assert!(digests.len() > 5, "no extra fine samples: {fine_report}");
+        for tick in digests.keys().copied().filter(|&tick| tick != start) {
+            assert!(rngs.contains_key(&tick));
+            let bytes = std::fs::read(root.join(format!("checkpoint-{tick}.sav"))).unwrap();
+            let save = openmt2001::save::SaveFile::parse(&bytes).unwrap();
+            assert_eq!(save.clock().unwrap().timing[0], tick);
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// The first midnight digest of a run, without the state hash: a V2 reload

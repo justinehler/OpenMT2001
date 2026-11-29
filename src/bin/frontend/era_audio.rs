@@ -2,6 +2,7 @@
 //! 4952f0 registers seven music files; 4ad6f0 forwards (era, repeat) to
 //! the sound manager. Music decoding is deferred until an era is selected.
 use openmt2001::pe::PeImage;
+use openmt2001::stall::SenderExt;
 use rodio::Source;
 use std::{
     path::{Path, PathBuf},
@@ -37,7 +38,8 @@ pub struct Assets {
 
 fn pcm16(path: &Path) -> Result<Vec<f32>, String> {
     let path = crate::transport_audio::original_case_path(path)?;
-    let bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let bytes = openmt2001::stall::read(&path, openmt2001::stall_site!("audio file read"))
+        .map_err(|error| format!("{}: {error}", path.display()))?;
     if bytes.len() < 44
         || &bytes[..4] != b"RIFF"
         || &bytes[8..12] != b"WAVE"
@@ -68,6 +70,7 @@ fn pcm16(path: &Path) -> Result<Vec<f32>, String> {
 }
 
 fn decode(ffmpeg: &Path, path: &Path) -> Result<Vec<f32>, String> {
+    let _stage = openmt2001::stall_stage!("audio ffmpeg decode");
     let mut command = Command::new(ffmpeg);
     command
         .args(["-v", "error", "-nostdin", "-i"])
@@ -322,6 +325,12 @@ impl Player {
         music_bus || effects_bus
     }
 
+    /// Result music replaces the era song on this same asynchronously opened
+    /// output. Callers use combined_mixer because SharedAudio owns their gain.
+    pub fn music_output(&mut self) -> &mut crate::audio_bus::Bus {
+        &mut self.music_bus
+    }
+
     pub fn apply(&mut self, operation: Operation) -> Result<u32, String> {
         match operation {
             Operation::Stop => {
@@ -344,7 +353,11 @@ impl Player {
                     std::thread::Builder::new()
                         .name(format!("openmt-era-music-{index}"))
                         .spawn(move || {
-                            let _ = sender.send(decode(&ffmpeg, &path));
+                            let _diagnostic = openmt2001::stall::register("era-music-decode");
+                            let _ = sender.stall_send(
+                                decode(&ffmpeg, &path),
+                                openmt2001::stall_site!("channel send"),
+                            );
                         })
                         .map_err(|error| format!("era music decoder thread: {error}"))?;
                     Ok(receiver)

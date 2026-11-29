@@ -625,7 +625,10 @@ impl Menu {
         self.pressed = false;
         self.pressed_origin = None;
         use crate::live_host::ResultMenu;
-        if matches!(target, ResultMenu::Scenarios | ResultMenu::Tutorials) {
+        if matches!(
+            target,
+            ResultMenu::Scenarios | ResultMenu::Tutorials | ResultMenu::Custom
+        ) {
             let current = self.profile.store.current.ok_or("Result profile missing")?;
             let name = &self.profile.store.names[current];
             let path = crate::campaign_store::profile_path(
@@ -636,6 +639,9 @@ impl Menu {
             crate::campaign_store::load_progress(&mut catalog, &path)?;
             if target == ResultMenu::Tutorials {
                 self.single.open_tutorial(name, catalog, path);
+            } else if target == ResultMenu::Custom {
+                self.single
+                    .open_custom(name, catalog, path, self.assets.scripts_root.clone());
             } else {
                 self.single.open(false, name, catalog, path);
             }
@@ -794,6 +800,9 @@ impl Menu {
             return;
         }
         self.load.pointer(p);
+        if self.load.visible && self.pressed && self.load.drag_track(self.pressed_origin, p) {
+            self.dirty = true;
+        }
         self.profile.pointer(p);
         self.single.pointer(p);
         if self.profile.visible && self.pressed && self.profile.drag_track(self.pressed_origin, p) {
@@ -892,12 +901,13 @@ impl Menu {
                     .settings
                     .action_cursor_hover(page, Some(p), true);
         }
-        // These routes have separate control policies; their hover is not yet closed.
-        if self.skirmish.visible()
-            || self.single.visible
-            || self.profile.visible
-            || self.single_mode
-        {
+        if self.single.visible {
+            return self.single.enabled_cursor_hover(p);
+        }
+        if self.skirmish.visible() {
+            return self.skirmish.hit(p).is_some();
+        }
+        if self.profile.visible || self.single_mode {
             return false;
         }
         if self.load.visible {
@@ -1049,6 +1059,12 @@ impl Menu {
         }
         if pressed {
             self.pressed_origin = self.selected;
+            if self.load.visible
+                && let Some(point) = self.pointer_position
+                && self.load.drag_track(self.pressed_origin, point)
+            {
+                self.dirty = true;
+            }
             if self.profile.visible
                 && let Some(point) = self.pointer_position
                 && self.profile.drag_track(self.pressed_origin, point)
@@ -1065,7 +1081,8 @@ impl Menu {
             self.pressed,
             self.pressed_origin,
             self.selected,
-            self.profile.visible && self.profile.is_scroll_track(self.pressed_origin)
+            self.load.visible && self.load.is_scroll_track(self.pressed_origin)
+                || self.profile.visible && self.profile.is_scroll_track(self.pressed_origin)
                 || self.single.visible && self.single.is_scroll_track(self.pressed_origin),
         ) {
             self.activate();

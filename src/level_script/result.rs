@@ -10,6 +10,9 @@ pub(super) fn register(vm: &mut Runtime) -> Result<(), String> {
         ("C_ResultCutSceneIdentifier", 703, "n"),
         ("C_ResultCredits", 706, "S"), // 4dadb0: last-argument tostring.
         ("C_ResultEnd", 707, "E"),
+        ("C_ResultEndCutScene", 753, ""), // 4dace0: ignores all arguments.
+        ("C_ResultCutSceneString", 754, "S"), // 4dad10: tostring(-1).
+        ("C_ResultLogos", 755, "S"),      // 4dad90: non-null tostring(-1).
     ] {
         vm.register_coerced(name, id, shape)?;
     }
@@ -22,6 +25,9 @@ pub(super) fn register(vm: &mut Runtime) -> Result<(), String> {
         ("DisableCutSceneBypass", "C_ResultDisableBypass"),
         ("SetCredits", "C_ResultCredits"),
         ("End", "C_ResultEnd"),
+        ("EndCutScene", "C_ResultEndCutScene"),
+        ("SetCutSceneString", "C_ResultCutSceneString"),
+        ("SetLogos", "C_ResultLogos"),
     ] {
         vm.alias_function("Game", member, function)?;
     }
@@ -35,9 +41,188 @@ mod tests {
 
     fn runtime() -> Runtime {
         let mut vm = Runtime::new().unwrap();
+        vm.set_number("true", 1.).unwrap();
         super::super::register_game_performance(&mut vm).unwrap();
         register(&mut vm).unwrap();
         vm
+    }
+
+    #[test]
+    fn cutscene_controls_use_native_last_argument_conversions() {
+        let mut vm = runtime();
+        let mut result = ResultPresentation::new(Sequence::Win, (0, 1));
+        for (input, expected) in [
+            ("", None),
+            ("nil", None),
+            ("false", None),
+            ("true", Some("1")),
+            ("Game", None),
+            ("{}", None),
+            ("function() end", None),
+            ("0", Some("0")),
+            ("-17.5", Some("-17.5")),
+            ("''", Some("")),
+            ("'literal title'", Some("literal title")),
+            ("nil, 12", Some("12")),
+            ("'title', nil", None),
+            ("1, 2, 'last'", Some("last")),
+        ] {
+            for (name, id, command) in [
+                ("SetLogos", 755, super::super::Command::ResultLogos),
+                (
+                    "SetCutSceneString",
+                    754,
+                    super::super::Command::ResultCutSceneString,
+                ),
+            ] {
+                let mut calls = 0;
+                vm.execute(
+                    "cutscene conversion",
+                    format!("Game.{name}({input})").as_bytes(),
+                    &mut |actual_id, args| {
+                        calls += 1;
+                        assert_eq!(actual_id, id);
+                        assert_eq!(
+                            args,
+                            [
+                                expected
+                                    .map_or(Value::Nil, |s| Value::Bytes(s.as_bytes().to_vec()))
+                            ]
+                        );
+                        let applied = result.apply(&command, args);
+                        if name == "SetLogos" {
+                            applied?;
+                            assert_eq!(result.logos, expected.is_some());
+                        } else if let Some(text) = expected {
+                            applied?;
+                            assert_eq!(result.cut_scene_string.as_deref(), Some(text.as_bytes()));
+                        } else {
+                            assert!(applied.is_err());
+                        }
+                        Ok(None)
+                    },
+                )
+                .unwrap();
+                assert_eq!(calls, 1);
+            }
+        }
+        vm.execute(
+            "end ignores arguments",
+            b"Game.EndCutScene(nil, {}, function() end)",
+            &mut |id, args| {
+                assert_eq!(id, 753);
+                assert!(args.is_empty());
+                result.apply(&super::super::Command::ResultEndCutScene, args)?;
+                Ok(None)
+            },
+        )
+        .unwrap();
+        assert!(result.cut_scene_end_requested);
+        assert_eq!(
+            result.end_requested, None,
+            "EndCutScene must not finish the level directly"
+        );
+    }
+
+    #[test]
+    fn literal_copy_stops_at_the_first_c_string_terminator() {
+        let mut vm = runtime();
+        let mut result = ResultPresentation::new(Sequence::Win, (0, 1));
+        vm.execute(
+            "embedded terminator",
+            b"Game.SetCutSceneString('front\\000tail')",
+            &mut |id, args| {
+                assert_eq!(id, 754);
+                result.apply(&super::super::Command::ResultCutSceneString, args)?;
+                Ok(None)
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            result.cut_scene_string.as_deref(),
+            Some(b"front".as_slice())
+        );
+    }
+
+    #[test]
+    fn retained_controls_reach_the_presenting_owner_and_dispatch_completion_once() {
+        let mut vm = runtime();
+        let mut result = ResultPresentation::new(Sequence::Win, (0, 1));
+        let mut controller = crate::result_controller::Controller::new(false, false, 0);
+        vm.execute("logo state", b"Game.SetLogos(0)", &mut |id, args| {
+            assert_eq!(id, 755);
+            result.apply(&super::super::Command::ResultLogos, args)?;
+            Ok(None)
+        })
+        .unwrap();
+        result.update_controller(&mut controller);
+        for _ in 0..356 {
+            assert!(!controller.tick(false));
+        }
+        assert_eq!(
+            controller.card(),
+            Some((crate::opening_sequence::Card::Publisher, 255))
+        );
+        vm.execute(
+            "script close",
+            b"Game.EndCutScene(); function CATCHEVENT_CutSceneEnded() Game.End(1,1) end",
+            &mut |id, args| {
+                assert_eq!(id, 753);
+                result.apply(&super::super::Command::ResultEndCutScene, args)?;
+                Ok(None)
+            },
+        )
+        .unwrap();
+        result.update_controller(&mut controller);
+        let mut callbacks = 0;
+        for _ in 0..200 {
+            if controller.tick(false) {
+                callbacks += 1;
+                vm.call("CATCHEVENT_CutSceneEnded", &[0.], &mut |id, args| {
+                    assert_eq!(id, 707);
+                    result.apply(&super::super::Command::ResultEnd, args)?;
+                    Ok(None)
+                })
+                .unwrap();
+            }
+        }
+        assert_eq!(callbacks, 1);
+        assert_eq!(result.end_requested, Some(1));
+    }
+
+    #[test]
+    fn title_setters_share_one_buffer_and_invalid_identifiers_preserve_it() {
+        let mut vm = runtime();
+        let mut result = ResultPresentation::new(Sequence::Win, (0, 1));
+        for (source, id, literal) in [
+            ("Game.SetCutSceneIdentifier(1)", Some(1767), None),
+            ("Game.SetCutSceneString('A title')", None, Some("A title")),
+            ("Game.SetCutSceneIdentifier(99)", None, Some("A title")),
+            ("Game.SetCutSceneIdentifier(-1)", None, Some("A title")),
+            ("Game.SetCutSceneIdentifier('2')", Some(1768), None),
+            ("Game.SetCutSceneString('')", None, Some("")),
+            ("Game.SetCutSceneIdentifier(3)", Some(1769), None),
+        ] {
+            vm.execute("title ordering", source.as_bytes(), &mut |id, args| {
+                let command = match id {
+                    703 => super::super::Command::ResultCutSceneIdentifier,
+                    754 => super::super::Command::ResultCutSceneString,
+                    _ => panic!("unexpected title callback"),
+                };
+                result.apply(&command, args)?;
+                Ok(None)
+            })
+            .unwrap();
+            assert_eq!(result.text_id(), id);
+            assert_eq!(
+                result.cut_scene_string.as_deref(),
+                literal.map(str::as_bytes)
+            );
+            assert_eq!(
+                result.has_title(),
+                id.is_some() || literal.is_some_and(|s| !s.is_empty())
+            );
+        }
     }
 
     #[test]

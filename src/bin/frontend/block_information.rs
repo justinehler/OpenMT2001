@@ -281,6 +281,7 @@ impl Report {
         report.businesses = Some(business::Report::from_runtime(
             world,
             players.records.len(),
+            current_roster_slot,
             image,
         )?);
         Ok(Some(report))

@@ -9,6 +9,7 @@ use winit::{
 
 #[derive(Default)]
 pub struct PhysicalInput {
+    left_shift: bool,
     held: [bool; 4],
     taps: [bool; 4],
     buttons: [bool; 2],
@@ -19,6 +20,10 @@ pub struct PhysicalInput {
 
 impl PhysicalInput {
     pub fn key(&mut self, key: PhysicalKey, down: bool) {
+        if key == PhysicalKey::Code(KeyCode::ShiftLeft) {
+            self.left_shift = down;
+            return;
+        }
         let index = match key {
             PhysicalKey::Code(KeyCode::ArrowRight) => 0,
             PhysicalKey::Code(KeyCode::ArrowLeft) => 1,
@@ -36,6 +41,11 @@ impl PhysicalInput {
             MouseButton::Right => self.buttons[1] = down,
             _ => (),
         }
+    }
+
+    /// 4c2ba0 reads scan 2a only; right Shift does not select the person pool.
+    pub fn left_shift(&self) -> bool {
+        self.left_shift
     }
 
     /// Relative device motion (winit `DeviceEvent::MouseMotion`), standing in
@@ -84,6 +94,7 @@ impl PhysicalInput {
     }
 
     pub fn unfocus(&mut self) {
+        self.left_shift = false;
         self.held = [false; 4];
         self.taps = [false; 4];
         self.buttons = [false; 2];
@@ -95,6 +106,21 @@ impl PhysicalInput {
 #[cfg(test)]
 mod tests {
     use super::PhysicalInput;
+    #[test]
+    fn citizen_pick_modifier_is_left_shift_only_and_clears_on_focus_loss() {
+        use winit::keyboard::{KeyCode, PhysicalKey};
+        let mut input = PhysicalInput::default();
+        input.key(PhysicalKey::Code(KeyCode::ShiftRight), true);
+        assert!(!input.left_shift());
+        input.key(PhysicalKey::Code(KeyCode::ShiftLeft), true);
+        input.consumed();
+        assert!(input.left_shift());
+        input.key(PhysicalKey::Code(KeyCode::ShiftLeft), false);
+        assert!(!input.left_shift());
+        input.key(PhysicalKey::Code(KeyCode::ShiftLeft), true);
+        input.unfocus();
+        assert!(!input.left_shift());
+    }
     use crate::intro::process_frontend::{PhysicalSample, project_camera_sample};
     use openmt2001::camera::BlockCamera;
     use winit::event::MouseButton;
@@ -128,14 +154,15 @@ mod tests {
             button: MouseButton::Right,
             down,
         };
-        project_camera_sample(&mut physical, None, right(true));
+        project_camera_sample(&mut physical, None, right(true)).unwrap();
         let mut angle = camera.angle;
         for _ in 0..20 {
             // The OS pointer is pinned at the window's right edge; only the
             // device keeps reporting motion.
             for _ in 0..3 {
-                project_camera_sample(&mut physical, None, PhysicalSample::Pointer);
-                project_camera_sample(&mut physical, None, PhysicalSample::Motion([2., 0.]));
+                project_camera_sample(&mut physical, None, PhysicalSample::Pointer).unwrap();
+                project_camera_sample(&mut physical, None, PhysicalSample::Motion([2., 0.]))
+                    .unwrap();
             }
             assert_eq!(poll(&mut physical, &mut camera), [6, 0]);
             assert!(camera.angle < angle, "the camera keeps turning");
@@ -143,7 +170,7 @@ mod tests {
         }
         // Window pointer moves alone never move the camera.
         for _ in 0..3 {
-            project_camera_sample(&mut physical, None, PhysicalSample::Pointer);
+            project_camera_sample(&mut physical, None, PhysicalSample::Pointer).unwrap();
         }
         assert_eq!(poll(&mut physical, &mut camera), [0, 0]);
         assert_eq!(camera.angle, angle);

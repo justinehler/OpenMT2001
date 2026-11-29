@@ -28,6 +28,11 @@ pub struct Layout {
     pub bounds: [f32; 4],
 }
 impl Layout {
+    /// The rich-text list's style0 Y inset, retaining the full body height.
+    pub fn message_bounds(&self) -> [f32; 4] {
+        let [l, t, r, b] = self.bounds;
+        [l, t + 3., r, b]
+    }
     pub fn line(&self, row: usize, right: bool) -> [f32; 4] {
         let [l, t, r, _] = self.bounds;
         let y = t + 3. + row as f32 * ROW_PITCH;
@@ -41,6 +46,74 @@ impl Layout {
     pub fn visible_rows(&self) -> usize {
         ((self.bounds[3] - self.bounds[1] - 5.) / ROW_PITCH).max(0.) as usize
     }
+}
+
+/// City Information's People list (40dc09..40dd05) uses the same font3,
+/// style0/2 columns as the block lists, starting at main.top + 70.
+pub struct PeoplePage {
+    pub list: Layout,
+    pub caption: [f32; 4],
+    pub selector: [f32; 4],
+    pub backing: [f32; 4],
+}
+
+pub const PEOPLE_BACKING_COLOR: u32 = 0xcc183088;
+
+impl PeoplePage {
+    pub fn new(main: [f32; 4], selector: [f32; 4]) -> Self {
+        let [l, t, r, b] = main;
+        let [sl, st, sr, sb] = selector;
+        Self {
+            list: Layout {
+                bounds: [l, t + 70., r, b - 5.],
+            },
+            // 40e266..40e2eb: font3/style4; 40e193..40e206: style1.
+            caption: [sl, st + 4., sr, sb + 4.],
+            selector: [sl, st + 21., sr, sb + 21.],
+            // 40fdaf..40fe36 paints this translucent navy rectangle.
+            backing: [sl + 4., st + 22., sr - 4., sb + 16.],
+        }
+    }
+
+    pub fn heading(&self, row: usize) -> [f32; 4] {
+        // 42fa34..42fae6 backs up ten units from the next ordinary row.
+        let [l, _, r, _] = self.list.bounds;
+        let bottom = self.list.line(row + 1, false)[1];
+        [l, bottom - 10., r, bottom]
+    }
+}
+
+pub fn paint_people_rows(
+    pages: &mut [Surface],
+    tab: &[u8],
+    strings: &[Vec<u8>],
+    rows: &[openmt2001::city_people::Row],
+    page: &PeoplePage,
+    palette: &[u32; 18],
+) -> Result<(), String> {
+    for (i, row) in rows.iter().enumerate() {
+        let label = &strings[row.label as usize];
+        match row.style {
+            0 => {
+                let value = format!("{}{}", row.value, if row.label == 1453 { "" } else { "%" });
+                paint_linked_pair(
+                    pages,
+                    tab,
+                    &page.list,
+                    i,
+                    [label, &value.bytes().map(|b| b - 32).collect::<Vec<_>>()],
+                    [palette[0], palette[VALUE_PALETTE]],
+                )?;
+            }
+            1 => {
+                let mut bounds = page.list.line(i, false);
+                bounds[3] += ROW_PITCH;
+                ui::text(pages, tab, label, bounds, false, palette[16])?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Both columns retain full-size glyphs. The original moves a value to the
@@ -173,7 +246,7 @@ impl LeasePage {
 }
 
 /// 405eff..405fb4: the closed-rights message title on the Build page, which
-/// 404eb0 fills with 1201..1203.
+/// 404eb0 fills with 1201..1203 or 1406 while rights are pending.
 pub fn rights_message_bounds([l, t, r, _]: [f32; 4]) -> [f32; 4] {
     [l + 5., t + 80., r - 5., t + 180.]
 }
@@ -189,6 +262,38 @@ pub fn paint_title(
     text: &[u8],
     align: Align,
     color: u32,
+) -> Result<usize, String> {
+    paint_wrapped(pages, tab, bounds, text, align, color, 0.)
+}
+
+/// 41f663/41f696: the report list's left column uses style0, Y inset3,
+/// and a two-unit gap between full-size rows, including wrapped messages.
+pub fn paint_message(
+    pages: &mut [Surface],
+    tab: &[u8],
+    layout: &Layout,
+    text: &[u8],
+    color: u32,
+) -> Result<usize, String> {
+    paint_wrapped(
+        pages,
+        tab,
+        layout.message_bounds(),
+        text,
+        Align::Left,
+        color,
+        2.,
+    )
+}
+
+fn paint_wrapped(
+    pages: &mut [Surface],
+    tab: &[u8],
+    bounds: [f32; 4],
+    text: &[u8],
+    align: Align,
+    color: u32,
+    gap: f32,
 ) -> Result<usize, String> {
     let font = openmt2001::font::Font::parse(tab)?;
     let text = text.strip_suffix(&[0]).unwrap_or(text);
@@ -212,11 +317,12 @@ pub fn paint_title(
             .unwrap(),
     ) as f32;
     // 440540 leaves at least one visible row, however short the control.
-    let visible = ((b - t) / pitch).max(1.) as usize;
+    let advance = pitch + gap;
+    let visible = ((b - t + gap) / advance).max(1.) as usize;
     let count = rows.len().min(visible);
     let top = t.trunc()
         + match align {
-            Align::Middle => ((b - t - rows.len() as f32 * pitch) * 0.5).trunc(),
+            Align::Middle => ((b - t - (rows.len() as f32 * advance - gap)) * 0.5).trunc(),
             _ => 0.,
         };
     for (index, row) in rows.into_iter().take(count).enumerate() {
@@ -229,7 +335,7 @@ pub fn paint_title(
         for glyph in font.layout(
             row,
             openmt2001::font::Layout {
-                origin: [l.trunc() + x, top + index as f32 * pitch],
+                origin: [l.trunc() + x, top + index as f32 * advance],
                 depth: 0.5,
                 scale: 1.,
                 gap: -1,
@@ -257,6 +363,129 @@ mod tests {
             bytes[at..at + 4].copy_from_slice(&0.25f32.to_le_bytes());
         }
         bytes
+    }
+
+    #[test]
+    fn people_page_matches_original_list_positions_colors_and_selector() {
+        let main = [30.4, 29.6, 188.8, 298.4];
+        let page = PeoplePage::new(main, [30.4, 60., 188.8, 76.]);
+        assert_eq!(page.caption, [30.4, 64., 188.8, 80.]);
+        assert_eq!(page.selector, [30.4, 81., 188.8, 97.]);
+        assert_eq!(page.backing, [34.4, 82., 184.8, 92.]);
+        assert_eq!(PEOPLE_BACKING_COLOR, 0xcc183088);
+        assert_eq!(page.list.line(0, false), [32.4, 102.6, 185.8, 113.6]);
+        for (row, top, pixel_y) in [(2, 125.6, 201.), (7, 180.6, 289.), (12, 235.6, 377.)] {
+            let band = page.heading(row);
+            for (actual, expected) in band.into_iter().zip([30.4, top, 188.8, top + 10.]) {
+                assert!((actual - expected).abs() < 0.001);
+            }
+            assert_eq!((band[1] * 1.6).round(), pixel_y);
+        }
+        let mut rows = vec![openmt2001::city_people::Row {
+            style: 0,
+            label: 1453,
+            value: 600,
+        }];
+        for _ in 0..3 {
+            for style in [2, 1, 0, 0, 0] {
+                rows.push(openmt2001::city_people::Row {
+                    style,
+                    label: 1,
+                    value: 80,
+                });
+            }
+        }
+        let mut strings = vec![vec![1]; 1454];
+        strings[1453] = vec![1, 2];
+        let mut palette = [0; 18];
+        palette[0] = 0xffffffff;
+        palette[3] = 0xff288be1;
+        palette[9] = 0xff6ed1e1;
+        palette[16] = 0xff3afd87;
+        let mut pages = [Surface::solid(), Surface::solid()];
+        paint_people_rows(
+            &mut pages,
+            &synthetic_font(),
+            &strings,
+            &rows,
+            &page,
+            &palette,
+        )
+        .unwrap();
+        let glyphs = pages[0]
+            .vertices
+            .as_chunks::<6>()
+            .0
+            .iter()
+            .collect::<Vec<_>>();
+        let mut glyph = 0;
+        for (row, data) in rows.iter().enumerate() {
+            if data.style == 2 {
+                continue;
+            }
+            let y = 102.6 + row as f32 * 11.;
+            assert!((glyphs[glyph][2][1] - (y.trunc() + 2.5)).abs() < 0.001);
+            let label_color = if data.style == 1 {
+                [58. / 255., 253. / 255., 135. / 255.]
+            } else {
+                [1.; 3]
+            };
+            assert_eq!(&glyphs[glyph][0][3..6], &label_color);
+            glyph += strings[data.label as usize].len();
+            if data.style == 0 {
+                assert_eq!(
+                    &glyphs[glyph][0][3..6],
+                    &[110. / 255., 209. / 255., 225. / 255.]
+                );
+                assert!((glyphs[glyph][2][1] - (y.trunc() + 2.5)).abs() < 0.001);
+                glyph += 3; // 600 or 80%
+            }
+        }
+        assert_eq!(glyph, glyphs.len());
+        assert!(pages[1].vertices.is_empty());
+    }
+
+    #[test]
+    fn empty_block_message_wraps_at_full_font_height() {
+        let tab = ui::synthetic_text_font(6, 9);
+        let layout = Layout {
+            bounds: [30.4, 69.6, 172.8, 296.4],
+        };
+        let text = b"There are currently no businesses on this block.".map(|b| b - 32);
+        let mut pages = [Surface::solid(), Surface::solid()];
+        assert_eq!(
+            paint_message(&mut pages, &tab, &layout, &text, 0xffffffff).unwrap(),
+            2
+        );
+        let vertices = &pages[0].vertices;
+        let first = b"There are currently no".len();
+        assert_eq!(vertices.len(), (text.len() - 1) * 6);
+        for (index, glyph) in vertices.as_chunks::<6>().0.iter().enumerate() {
+            assert_eq!(glyph[0][1] - glyph[2][1], 9.);
+            assert_eq!(glyph[1][0] - glyph[0][0], 6.);
+            assert_eq!(
+                glyph[2][1],
+                71.5 + if index < first { 0. } else { ROW_PITCH }
+            );
+        }
+        assert_eq!(vertices[first * 6][0], 31.5);
+    }
+
+    #[test]
+    fn pending_rights_message_wraps_at_full_font_height() {
+        let tab = ui::synthetic_text_font(6, 9);
+        let bounds = rights_message_bounds([30.4, 29.6, 188.8, 298.4]);
+        let text = b"Waiting for Building Rights to become available.".map(|b| b - 32);
+        let mut pages = [Surface::solid(), Surface::solid()];
+        assert_eq!(
+            paint_title(&mut pages, &tab, bounds, &text, Align::Left, 0xffffffff).unwrap(),
+            2
+        );
+        let first = b"Waiting for Building Rights".len();
+        for (index, glyph) in pages[0].vertices.as_chunks::<6>().0.iter().enumerate() {
+            assert_eq!(glyph[0][1] - glyph[2][1], 9.);
+            assert_eq!(glyph[2][1], 108.5 + if index < first { 0. } else { 9. });
+        }
     }
 
     #[test]
@@ -435,6 +664,21 @@ mod tests {
     #[ignore = "requires original font3 metrics and executable palette"]
     fn block_report_style_matches_original_assets() {
         let tab = std::fs::read(openmt2001::fixtures::path("INSTALLER").join(FONT_TABLE)).unwrap();
+        let message = b"There are currently no businesses on this block.".map(|b| b - 32);
+        // 41f5ef reserves the 16-unit indicator in the 158.4-unit panel.
+        let (offsets, wrapped) =
+            openmt2001::prompt_queue::wrap_with_gap(&tab, &message, 142, -1).unwrap();
+        let rows = offsets
+            .windows(2)
+            .map(|pair| &wrapped[pair[0]..(pair[1] - 1).min(wrapped.len())])
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rows,
+            [
+                b"There are currently no".map(|b| b - 32).as_slice(),
+                b"businesses on this block.".map(|b| b - 32).as_slice(),
+            ]
+        );
         let sample = 4 + usize::from(b'W' - 32) * 44;
         let height = i32::from_le_bytes(tab[sample + 36..sample + 40].try_into().unwrap());
         assert_eq!(height as f32 + 2., ROW_PITCH);

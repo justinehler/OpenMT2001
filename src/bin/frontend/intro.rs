@@ -1,3 +1,4 @@
+use openmt2001::stall::SenderExt;
 #[path = "intro/connected_start.rs"]
 pub(crate) mod connected_start;
 use crate::{frame_target::FrameTarget, present::Presenter};
@@ -109,6 +110,7 @@ fn sync_graphics_options(
 ) -> Result<(), String> {
     let mut changed = scene.apply_water_options(graphics.water_effects, graphics.detail)?;
     changed.extend(scene.apply_halo_options(graphics.halos, graphics.detail)?);
+    changed.extend(scene.set_signal_distance(graphics.distance)?);
     let updates = changed
         .into_iter()
         .map(|i| (i, scene.draws[i].borrowed()))
@@ -197,7 +199,10 @@ impl Assets {
         Ok(&self.primary_products)
     }
     fn load_primary_path(paths: Paths, source_options: &str) -> Result<Self, String> {
-        let read = |path: PathBuf| fs::read(&path).map_err(|e| format!("{}: {e}", path.display()));
+        let read = |path: PathBuf| {
+            openmt2001::stall::read(&path, openmt2001::stall_site!("frontend asset file read"))
+                .map_err(|e| format!("{}: {e}", path.display()))
+        };
         let build_file = read(paths.scene.join("BuildEditorModels/BuildFile.dat"))?;
         let executable = read(paths.executable)?;
         let (process_runtime, activity) =
@@ -934,7 +939,7 @@ struct LoadedInspection {
     saved_viewpoint: Option<(CameraSample, openmt2001::camera::BlockCamera)>,
     saved_prior_mode: Option<u32>,
     saved_auction: Option<crate::session_save::AuctionContinuation>,
-    restored_presentation: Vec<openmt2001::economy::AccountPosting>,
+    restored_presentation: Vec<openmt2001::session::restore::Presentation>,
     auction_requests: Option<mpsc::Receiver<crate::auction_bridge::Request>>,
     auction_audio_requests: Option<mpsc::Receiver<crate::auction_audio::Request>>,
     transport_audio_requests: Option<mpsc::Receiver<crate::transport_audio::Request>>,
@@ -967,7 +972,6 @@ struct LoadedInspection {
 }
 #[derive(Default)]
 struct SnapshotCache {
-    converted_textures: openmt2001::texture::LoaderCache,
     /// Converted era road textures for the retained city's road pages.
     road_textures: openmt2001::road_textures::Loader,
     /// Exact renderer inputs, compared directly; simulation remains authoritative.
@@ -1191,6 +1195,7 @@ enum FreshRequest {
         action: crate::business_edit::Action,
         reply: mpsc::Sender<Result<[u8; 544], String>>,
     },
+    ReportActivity(openmt2001::business_report::activity::Subscription),
     Run(bool),
     Focus(focus::Event),
     Options {
@@ -1425,7 +1430,7 @@ struct ResultView {
     fireworks: Option<crate::result_presentation::fireworks::Fireworks>,
     fireworks_draw: Option<usize>,
     fireworks_ticks: usize,
-    _music: Option<(rodio::OutputStream, crate::audio_bus::focus::Music)>,
+    music: Option<crate::result_presentation::audio::Playback>,
     samples: Vec<CameraSample>,
     started: Instant,
     phase: ResultPhase,
@@ -1441,7 +1446,8 @@ struct ResultView {
     actor_light: openmt2001::lighting::SceneLight,
     actors: PreparedScene,
     actor_draws: usize,
-    title: Option<(Option<u32>, Option<usize>, u8, PreparedScene)>,
+    title: Option<(Option<u64>, Option<usize>, u8, PreparedScene)>,
+    logo: Option<(openmt2001::opening_sequence::Card, u8, PreparedScene)>,
     letterbox: Option<(u8, PreparedScene)>,
 }
 #[path = "intro/inspection.rs"]
@@ -1818,6 +1824,7 @@ impl Intro {
     }
 
     fn retire_inspection(&mut self) {
+        openmt2001::stall::end_session();
         self.focus.detach();
         if let Some(process) = &self.process_frontend {
             process.borrow_mut().draining();
@@ -2135,7 +2142,7 @@ impl Intro {
                 pointer,
             )?;
         }
-        self.frame_target.resolve(&self.renderer);
+
         presenter
             .present_binding(&self.frame_target.binding)
             .map_err(|e| e.to_string())
@@ -2166,7 +2173,7 @@ impl Intro {
                     .menu
                     .as_ref()
                     .is_some_and(|menu| menu.enabled_cursor_hover());
-            return Some(if hover { 3 } else { 0 });
+            return Some(crate::cursor::control_kind(hover));
         }
         self.inspection.as_ref().map(|view| {
             if let Some(state) = &view.camera_ui {
@@ -2194,10 +2201,11 @@ impl Intro {
                     0
                 };
             }
-            if self.menu.as_ref().is_some_and(|menu| {
-                view.toolbar_target(menu, &self.assets.selection.blocks)
-                    .is_some()
-            }) {
+            if self
+                .menu
+                .as_ref()
+                .is_some_and(|menu| view.control_cursor_hover(menu, &self.assets.selection.blocks))
+            {
                 return 3;
             }
             // Original mode12/13 use cursor2 for right-only and cursor3 for both buttons.
@@ -2213,10 +2221,26 @@ impl Intro {
             }
             // Otherwise the pass shows what the cached world pick holds; a
             // pointer over a panel leaves that pick empty.
-            let pick = view
-                .scene_pointer()
-                .and(view.hovered)
-                .map(camera_live::WorldPick::from_hit);
+            let pick = if self.camera_physical.left_shift() && !view.strategic {
+                view.world_caption_pointer(&self.assets.time_panel, self.menu.as_ref())
+                    .and_then(|point| {
+                        crate::selection::person_pick(
+                            view.people.as_ref(),
+                            view.camera,
+                            &view.scene,
+                            u32::from(view.settings_menu.graphics.distance),
+                            point,
+                            self.camera_physical.left_shift(),
+                        )
+                        .ok()
+                        .flatten()
+                    })
+                    .map(camera_live::WorldPick::from_target)
+            } else {
+                view.scene_pointer()
+                    .and(view.hovered)
+                    .map(camera_live::WorldPick::from_hit)
+            };
             let choosing_footprint = view.planning.as_ref().is_some_and(|form| form.step == 2);
             let paused = view
                 .live_status
@@ -2239,11 +2263,14 @@ impl Intro {
             .ok_or("construction requires a retained fresh city")?;
         let (reply, result) = mpsc::channel();
         sender
-            .send(FreshRequest::Build {
-                form,
-                submit,
-                reply,
-            })
+            .stall_send(
+                FreshRequest::Build {
+                    form,
+                    submit,
+                    reply,
+                },
+                openmt2001::stall_site!("channel send"),
+            )
             .map_err(|e| e.to_string())?;
         Ok(result)
     }
@@ -2279,7 +2306,7 @@ impl Intro {
     pub(crate) fn camera_physical_sample(
         &mut self,
         sample: process_frontend::PhysicalSample,
-    ) -> Result<(), String> {
+    ) -> Result<(), process_frontend::PhysicalInputError> {
         let mut gates = pause_keys::Gates::default();
         if matches!(
             sample,
@@ -2315,7 +2342,14 @@ impl Intro {
                 }
             ) && let Some(graph) = &view.ui_graph
             {
-                gates.text_entry = graph.chat_guard57e794_plus345()? != 0;
+                // This read has no side effects: reject only this press when
+                // the chat gate is unavailable; releases and later input live on.
+                gates.text_entry = graph.chat_guard57e794_plus345().map_err(|cause| {
+                    process_frontend::PhysicalInputError::GateRead {
+                        gate: "pause text-entry",
+                        cause,
+                    }
+                })? != 0;
             }
             gates.text_entry |= view.chat_panel.open;
             gates.suppressed = pause_keys::suppressed(&self.assets.process_runtime)?;
@@ -2334,7 +2368,7 @@ impl Intro {
             &mut self.camera_physical,
             self.inspection.as_mut(),
             sample,
-        );
+        )?;
         Ok(())
     }
     fn dispatch_camera_shortcut(&mut self, sample: process_frontend::PhysicalSample) {
@@ -2408,7 +2442,11 @@ impl Intro {
             }
             let mut changed = view.scene.reframe(view.camera)?;
             if let Some(trees) = &mut view.trees {
-                changed.extend(trees.reframe(&mut view.scene, view.camera)?);
+                changed.extend(trees.reframe(
+                    &mut view.scene,
+                    view.camera,
+                    view.settings_menu.graphics.detail,
+                )?);
             }
             changed.extend(view.detail_visibility.reframe(
                 &mut view.scene,
@@ -2552,7 +2590,11 @@ impl Intro {
             view.reframe_pending = false;
             let mut changed = view.scene.reframe(view.camera)?;
             if let Some(trees) = &mut view.trees {
-                changed.extend(trees.reframe(&mut view.scene, view.camera)?);
+                changed.extend(trees.reframe(
+                    &mut view.scene,
+                    view.camera,
+                    view.settings_menu.graphics.detail,
+                )?);
             }
             changed.extend(view.detail_visibility.reframe(
                 &mut view.scene,
@@ -2693,19 +2735,15 @@ impl Intro {
         for layer in frontend_draw::layers(review) {
             match layer {
                 frontend_draw::Layer::Background => {
-                    self.renderer.draw_prepared(
-                        &self.frame_target.color_view,
-                        &self.frame_target.depth_view,
+                    self.renderer.draw_prepared_with_pavement_labels(
+                        &self.frame_target.world_color_view,
+                        &self.frame_target.world_depth_view,
                         &self.prepared,
-                    );
-                    self.renderer.draw_world_overlay(
-                        &self.frame_target.color_view,
-                        &self.frame_target.depth_view,
                         &self.sidewalk_labels,
                     );
                     self.renderer.draw_world_overlay(
-                        &self.frame_target.color_view,
-                        &self.frame_target.depth_view,
+                        &self.frame_target.world_color_view,
+                        &self.frame_target.world_depth_view,
                         &self.mr_monopoly,
                     );
                     self.frame_target.finish_world(&self.renderer);

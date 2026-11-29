@@ -174,7 +174,7 @@ fn check_cash_presenter(case: u32, trace: &[(u32, Vec<u32>)]) {
     let calls = cash.iter().filter(|(address, _)| *address == 0x4ad760).map(|(_, values)| {
         openmt2001::economy::AccountPosting {
             player: 0, amount: if values[0] == 0x541cc8 { 1. } else { -1. },
-        }
+        }.into()
     }).collect();
     host.apply_restored_presentation(calls).unwrap();
     let queued: Vec<_> = requests.try_iter().map(|request| request.operation).collect();

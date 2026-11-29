@@ -964,10 +964,14 @@ impl View {
         {
             self.scroll_to_pointer(assets, p);
         }
-        let Some(data) = &self.inspection else {
-            self.hovered = None;
-            return;
-        };
+        self.hovered = self.cursor_target(assets, point);
+    }
+    /// Read the same enabled controls as pointer routing without changing input.
+    pub fn enabled_cursor_hover(&self, assets: &Assets, point: Option<[f32; 2]>) -> bool {
+        self.cursor_target(assets, point).is_some()
+    }
+    fn cursor_target(&self, assets: &Assets, point: Option<[f32; 2]>) -> Option<usize> {
+        let data = self.inspection.as_ref()?;
         let mode = (0..6)
             .find(|&i| data.permissions.modes[i] && point.is_some_and(|p| hit(assets.modes[i], p)));
         let action = self.action_pending.is_none()
@@ -1009,12 +1013,11 @@ impl View {
                 })
             })
             .flatten();
-        self.hovered = mode
-            .or(information.map(|i| 100 + i))
+        mode.or(information.map(|i| 100 + i))
             .or(action.then_some(6))
             .or(detail.map(|i| 7 + i))
             .or(scrollbar)
-            .or(row.map(|i| 9 + i));
+            .or(row.map(|i| 9 + i))
     }
     pub fn mouse(&mut self, assets: &Assets, point: Option<[f32; 2]>, down: bool) {
         self.pointer(assets, point);
