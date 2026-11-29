@@ -1469,19 +1469,27 @@ impl Host {
         }
         Ok(())
     }
-    fn refresh_reports(
-        &mut self,
-        session: &mut Session<'_>,
-        assets: &CommandAssets<'_, '_>,
-    ) -> Result<(), String> {
-        let blocked = self
+    fn report_media_blocked(&self) -> Result<bool, String> {
+        // 0x4baa10 delivers activity to enabled panel groups. Without a report
+        // subscription there is no report callback to gate on the media probe.
+        if self.report_activity.is_none() {
+            return Ok(true);
+        }
+        Ok(self
             .process_runtime
             .as_ref()
             .map(|process| process.byte(process_runtime::Byte::Media8fca98))
             .transpose()
             .map_err(|e| e.to_string())?
             .unwrap_or(0)
-            != 0;
+            != 0)
+    }
+    fn refresh_reports(
+        &mut self,
+        session: &mut Session<'_>,
+        assets: &CommandAssets<'_, '_>,
+    ) -> Result<(), String> {
+        let blocked = self.report_media_blocked()?;
         if let Some(report) = &self.report_activity {
             let mut closed = false;
             let retained = report.tick(blocked, || {

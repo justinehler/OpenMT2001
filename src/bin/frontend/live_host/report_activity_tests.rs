@@ -2,6 +2,28 @@
 use super::*;
 
 #[test]
+fn report_timer_without_open_panel_does_not_require_media_probe() {
+    let (process, _) = process_runtime::test_frontend_startup();
+    let mut host = Host::new([0.; 3]);
+    host.process_runtime = Some(process.clone());
+    assert_eq!(
+        process.byte(process_runtime::Byte::Media8fca98),
+        Err(process_runtime::Error::MediaProbeUnavailable)
+    );
+    assert!(host.report_media_blocked().unwrap());
+
+    let (subscription, _stream) = openmt2001::business_report::activity::subscribe(0, 0);
+    host.report_activity = Some(subscription);
+    assert!(host.report_media_blocked().is_err());
+    process
+        .validate_media(process_runtime::MediaSite::Startup4b94eb, || {
+            Ok(process_runtime::MediaOutcome::Valid)
+        })
+        .unwrap();
+    assert!(!host.report_media_blocked().unwrap());
+}
+
+#[test]
 #[ignore = "requires original scripts, models and saved city"]
 fn report_activity_live_host_refreshes_and_closes_on_registered_tick() {
     std::thread::Builder::new()
