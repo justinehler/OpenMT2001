@@ -73,6 +73,7 @@ fn layout_with_origin(
 }
 
 /// Draw the original style 3 (left) or 4 (centered) input row and block caret.
+#[allow(clippy::too_many_arguments)] // Font, geometry, alignment, focus and interface phase.
 pub fn text_entry(
     pages: &mut [Surface],
     shapes: &mut Surface,
@@ -81,9 +82,10 @@ pub fn text_entry(
     bounds: [f32; 4],
     centered: bool,
     active: bool,
+    counter: u32,
 ) -> Result<(), String> {
     let entry = layout(tab, encoded, bounds, centered)?;
-    draw_entry(pages, shapes, tab, encoded, bounds, entry, active)
+    draw_entry(pages, shapes, tab, encoded, bounds, entry, active, counter)
 }
 
 /// Original Skirmish input creation (4a3483/4a3496) retains the style 0
@@ -95,11 +97,13 @@ pub fn text_entry_style0(
     encoded: &[u8],
     bounds: [f32; 4],
     active: bool,
+    counter: u32,
 ) -> Result<(), String> {
     let entry = layout_with_origin(tab, encoded, bounds, false, false)?;
-    draw_entry(pages, shapes, tab, encoded, bounds, entry, active)
+    draw_entry(pages, shapes, tab, encoded, bounds, entry, active, counter)
 }
 
+#[allow(clippy::too_many_arguments)] // Shared input layout, focus and interface phase.
 fn draw_entry(
     pages: &mut [Surface],
     shapes: &mut Surface,
@@ -108,6 +112,7 @@ fn draw_entry(
     bounds: [f32; 4],
     entry: EntryLayout,
     active: bool,
+    counter: u32,
 ) -> Result<(), String> {
     text_at(
         pages,
@@ -124,9 +129,8 @@ fn draw_entry(
         },
     )?;
     if active {
-        // Native 443df7 pulses white alpha with the global UI counter. These
-        // cached host panels retain their steady visibility policy. This
-        // reference-frame alpha blends to light grey-blue on the input backing.
+        // 0x443dc4..0x443dfc passes 255 and the central 822d38 counter
+        // to 0x4b4e90, then extracts the low byte as the white caret alpha.
         let caret = [
             entry.caret[0].max(bounds[0]),
             entry.caret[1].max(bounds[1]),
@@ -134,7 +138,10 @@ fn draw_entry(
             entry.caret[3].min(bounds[3]),
         ];
         if caret[0] < caret[2] && caret[1] < caret[3] {
-            shapes.rect(caret, [0xafffffff; 4]);
+            shapes.rect(
+                caret,
+                [(u32::from(openmt2001::frontend_list::pulse_alpha(counter)) << 24) | 0xffffff; 4],
+            );
         }
     }
     Ok(())
@@ -170,6 +177,7 @@ mod tests {
             &[b'A' - 32],
             [10.75, 20.75, 110.75, 38.75],
             true,
+            0,
         )
         .unwrap();
         assert_eq!(&pages[0].vertices[2][..2], &[20.5, 22.5]);
@@ -181,6 +189,38 @@ mod tests {
                 .text,
             [12., 23.]
         );
+    }
+
+    #[test]
+    fn caret_draw_uses_the_full_interface_counter_cycle() {
+        let tab = font();
+        for tick in 0..32 {
+            let draw = |counter| {
+                let mut pages = [Surface::solid(), Surface::solid()];
+                let mut shapes = Surface::solid();
+                text_entry(
+                    &mut pages,
+                    &mut shapes,
+                    &tab,
+                    &[],
+                    [10., 20., 110., 51.],
+                    true,
+                    true,
+                    counter,
+                )
+                .unwrap();
+                shapes
+            };
+            let shapes = draw(tick);
+            assert_eq!(shapes.vertices.len(), 6);
+            assert_eq!(
+                shapes.alpha,
+                [openmt2001::frontend_list::pulse_alpha(tick); 6]
+            );
+            assert_eq!(shapes.alpha, draw(tick + 32).alpha);
+            assert_ne!(shapes.alpha, draw(tick + 1).alpha);
+            assert_eq!(shapes.vertices, draw(tick + 1).vertices);
+        }
     }
 
     #[test]
@@ -211,6 +251,7 @@ mod tests {
             [10., 20., 110., 51.],
             true,
             true,
+            0,
         )
         .unwrap();
         assert_eq!(shapes.vertices.len(), 6);
@@ -235,6 +276,7 @@ mod tests {
             [10., 20., 110., 51.],
             false,
             false,
+            0,
         )
         .unwrap();
         assert!(shapes.vertices.is_empty());
@@ -253,6 +295,7 @@ mod tests {
             [10., 20., 60., 51.],
             true,
             true,
+            0,
         )
         .unwrap();
         assert!(

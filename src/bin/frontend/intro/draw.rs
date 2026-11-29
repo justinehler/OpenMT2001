@@ -496,6 +496,7 @@ impl Intro {
             &self.frame_target.depth_view,
             &result.actors,
         );
+        self.frame_target.finish_world(&self.renderer);
         // 4b27e0 draws the bars over the world, before the caption, and the
         // HUD stays hidden for the whole sequence.
         let height = result.controller.letterbox_height();
@@ -655,6 +656,20 @@ impl Intro {
         self.sync_management_selection()?;
         self.poll_planning()?;
         let refresh = self.poll_session_replies()?;
+        let counter = self
+            .assets
+            .process_runtime
+            .count822d38()
+            .map_err(|e| e.to_string())?;
+        if self.inspection.is_some()
+            && let Some(menu) = &mut self.menu
+        {
+            menu.observe_ui_tick(counter);
+        }
+        if let Some(view) = &mut self.inspection {
+            view.save_dialog.ui_tick = counter;
+            view.settings_menu.observe_ui_tick(counter);
+        }
         if self.draw_result(presenter)? {
             return Ok(());
         }

@@ -47,6 +47,7 @@ impl Intro {
                     lights,
                 );
             }
+            self.frame_target.finish_world(&self.renderer);
             if let Some(status) = &view.live_status {
                 if view.prompts.request().is_some()
                     || view.stats_requested

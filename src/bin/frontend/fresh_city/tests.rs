@@ -1090,6 +1090,11 @@ fn exercise_live_auction(
         &session.roster.manager.players[initiator].bytes[0x158..0x1b8]
     );
     assert!(status.auction_locked_categories.contains(&category));
+    assert!(!status.pending_presentation.contains(&0x41ed10));
+    let mut property = crate::utility_report::View::default();
+    property.select(Some(category));
+    property.apply_property_status(&status.auction_locked_categories);
+    assert_eq!(property.selection_caption(), Some(1407));
     // Exercise the real scheduled controller while the announcement is
     // active. Original1040=-1 postpones continuation actions, so this tests
     // valuation without pretending the remaining strategy is complete.
