@@ -584,6 +584,95 @@ fn valid_profile(name: &str) -> bool {
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         })
 }
+/// Decode the AI runtime record shared by retained-session loads.
+pub(crate) fn restore_ai_runtime(
+    roster: &mut crate::level_startup::Roster,
+    demand: &mut crate::ai_demand::State,
+    bytes: &[u8],
+    has_auction: bool,
+) -> Result<(), String> {
+    let mut a = Input::new(bytes);
+    let profiles = a.blob()?;
+    if profiles.len() != roster.profiles.len() * 0x650 {
+        return Err("V2 AI profile pool size invalid".into());
+    }
+    for (dst, src) in roster.profiles.iter_mut().zip(profiles.chunks_exact(0x650)) {
+        if has_auction {
+            dst.copy_from_slice(src);
+        }
+    }
+    let counts = a.blob()?;
+    if counts.len() != roster.category_counts.len() * 4 {
+        return Err("V2 category count size invalid".into());
+    }
+    for (dst, src) in roster
+        .category_counts
+        .iter_mut()
+        .zip(counts.chunks_exact(4))
+    {
+        if has_auction {
+            *dst = word(src, 0);
+        }
+    }
+    roster.proposal_identity = a.word()?;
+    let n = a.word()?;
+    if n > 12 {
+        return Err("V2 ownership list count exceeds roster".into());
+    }
+    let mut ownership = std::collections::BTreeMap::new();
+    for _ in 0..n {
+        let reference = a.word()?;
+        let b = a.blob()?;
+        // 46aa40 grows these allocations with u16 counters, including the
+        // secondary list's repeated business IDs; 600 is not a row limit.
+        if b.len() % 28 != 0 || b.len() / 28 > usize::from(u16::MAX) {
+            return Err("V2 AI ownership list invalid".into());
+        }
+        let rows = b
+            .chunks_exact(28)
+            .map(|row| row.try_into().map_err(|_| "V2 AI ownership row invalid"))
+            .collect::<Result<Vec<[u8; 28]>, _>>()?;
+        if ownership.insert(reference, rows).is_some() {
+            return Err("duplicate V2 ownership reference".into());
+        }
+    }
+    if has_auction {
+        roster.ai_ownership.lists = ownership;
+    }
+    let n = a.word()? as usize;
+    // This map holds individual allocation rows, not one target per player.
+    // Its u32 keys may describe retained tails as well as live candidates.
+    // Bound the count by the encoded rows available, reserving the demand tail.
+    let remaining = a.bytes.len() - a.at;
+    let row_bytes = remaining
+        .checked_sub(33 * 264 + 4)
+        .ok_or("truncated V2 runtime state")?;
+    if n > row_bytes / 16 {
+        return Err("V2 liquidation target count invalid".into());
+    }
+    let mut targets = std::collections::BTreeMap::new();
+    for _ in 0..n {
+        let reference = a.word()?;
+        let bytes: [u8; 12] = a
+            .take(12)?
+            .try_into()
+            .map_err(|_| "V2 liquidation target invalid")?;
+        if targets.insert(reference, bytes).is_some() {
+            return Err("duplicate V2 liquidation reference".into());
+        }
+    }
+    roster.liquidation_targets.clear();
+    let demand_bytes = a.take(33 * 264)?;
+    let ready = u8::try_from(a.word()?).map_err(|_| "V2 demand ready byte invalid")?;
+    if has_auction {
+        roster.liquidation_targets = targets;
+        demand.rows.as_flattened_mut().copy_from_slice(demand_bytes);
+        demand.ready = ready;
+    }
+    a.end()?;
+    Ok(())
+}
+
 impl<'data> Session<'data> {
     pub fn save_v2(
         &mut self,
@@ -872,83 +961,12 @@ impl<'data> Session<'data> {
             &mut city.creation.auxiliary,
             ext.required(5)?,
         )?;
-        let mut a = Input::new(ext.required(6)?);
-        let profiles = a.blob()?;
-        if profiles.len() != self.roster.profiles.len() * 0x650 {
-            return Err("V2 AI profile pool size invalid".into());
-        }
-        for (dst, src) in self
-            .roster
-            .profiles
-            .iter_mut()
-            .zip(profiles.chunks_exact(0x650))
-        {
-            if has_auction {
-                dst.copy_from_slice(src);
-            }
-        }
-        let counts = a.blob()?;
-        if counts.len() != self.roster.category_counts.len() * 4 {
-            return Err("V2 category count size invalid".into());
-        }
-        for (dst, src) in self
-            .roster
-            .category_counts
-            .iter_mut()
-            .zip(counts.chunks_exact(4))
-        {
-            if has_auction {
-                *dst = word(src, 0);
-            }
-        }
-        self.roster.proposal_identity = a.word()?;
-        let n = a.word()?;
-        if n > 12 {
-            return Err("V2 ownership list count exceeds roster".into());
-        }
-        let mut ownership = std::collections::BTreeMap::new();
-        for _ in 0..n {
-            let reference = a.word()?;
-            let b = a.blob()?;
-            if b.len() % 28 != 0 || b.len() > 600 * 28 {
-                return Err("V2 AI ownership list invalid".into());
-            }
-            if ownership
-                .insert(
-                    reference,
-                    b.chunks_exact(28).map(|b| b.try_into().unwrap()).collect(),
-                )
-                .is_some()
-            {
-                return Err("duplicate V2 ownership reference".into());
-            }
-        }
-        if has_auction {
-            self.roster.ai_ownership.lists = ownership;
-        }
-        let n = a.word()?;
-        if n > 6 {
-            return Err("V2 liquidation target count invalid".into());
-        }
-        self.roster.liquidation_targets.clear();
-        for _ in 0..n {
-            let reference = a.word()?;
-            let bytes = a.take(12)?.try_into().unwrap();
-            if has_auction {
-                self.roster.liquidation_targets.insert(reference, bytes);
-            }
-        }
-        let demand = a.take(33 * 264)?;
-        let ready = u8::try_from(a.word()?).map_err(|_| "V2 demand ready byte invalid")?;
-        if has_auction {
-            self.world
-                .ai_demand
-                .rows
-                .as_flattened_mut()
-                .copy_from_slice(demand);
-            self.world.ai_demand.ready = ready;
-        }
-        a.end()?;
+        restore_ai_runtime(
+            &mut self.roster,
+            &mut self.world.ai_demand,
+            ext.required(6)?,
+            has_auction,
+        )?;
         let mut a = Input::new(ext.required(7)?);
         let cursor = a.word()?;
         self.world.available.clear();
