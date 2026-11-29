@@ -529,7 +529,11 @@ pub struct Roster {
 pub struct RosterCity<'a> {
     pub categories: &'a [[u8; 0x17c]; 52],
     pub buildings: &'a [[u8; 0x394]],
-    pub businesses: &'a [[u8; 0x220]],
+    pub businesses: &'a mut [[u8; 0x220]],
+    pub catalog: &'a crate::business_pool::BusinessCatalog,
+    pub products: &'a [[[u32; 2]; 6]; 45],
+    pub ownership: &'a dyn crate::ai_script::selection::Ownership,
+    pub planner: Option<&'a mut dyn crate::ai_script::planning::Planner>,
     pub clock: &'a crate::clock::Clock,
     pub building_base: u32,
     pub difficulty: i32,
@@ -919,38 +923,69 @@ impl Roster {
         let image = construction.image;
         // Temporarily detach storage so initialize can borrow the roster. Always
         // restore it before propagating errors, preserving partial native writes.
-        let mut ownership = std::mem::take(&mut self.ai_ownership);
+        let allowance = i32::from_le_bytes(
+            image
+                .at(0x541c7c, 4)?
+                .try_into()
+                .map_err(|_| "AI allowance truncated")?,
+        );
+        let discount = image.f32_at(0x53be78)?;
+        let ownership = std::cell::RefCell::new(std::mem::take(&mut self.ai_ownership));
+        let clock = &world.clock;
+        let city = &mut world.city;
+        let mut planner = crate::ai_script::planning::World {
+            image,
+            parameters: city.building_parameters,
+            categories: &city.categories,
+            buildings: &city.buildings,
+            catalog: &city.catalog.info,
+            products: &city.catalog.products,
+            commodities: &city.commodities.rows,
+            residents: &city.ledgers.residents,
+            components: &mut city.construction_components,
+            hour: clock.hour() as i32,
+            mode: city.objective.kind as u32,
+            allowance,
+            discount,
+            affordability_override: false,
+        };
         let result = self.initialize(
             pending,
             inputs,
             construction,
             RosterCity {
-                categories: &world.categories,
-                buildings: &world.buildings,
-                businesses: &world.ledgers.businesses,
-                clock: &world.clock,
+                categories: &city.categories,
+                buildings: &city.buildings,
+                businesses: &mut city.ledgers.businesses,
+                catalog: &city.catalog.info,
+                products: &city.catalog.products,
+                ownership: &ownership,
+                planner: Some(&mut planner),
+                clock,
                 building_base: 0x591318,
                 difficulty,
             },
-            &mut |manager, reference| {
+            &mut |manager, reference, businesses| {
                 let player = manager
                     .players
                     .iter_mut()
                     .find(|p| p.reference == reference)
                     .ok_or("fresh ownership player is unresolved")?;
                 crate::ai_ownership::maintain_player(
-                    &mut ownership,
+                    &mut *ownership
+                        .try_borrow_mut()
+                        .map_err(|_| "fresh ownership storage already borrowed")?,
                     player,
-                    &world.categories,
-                    &world.buildings,
-                    &world.ledgers.businesses,
+                    &city.categories,
+                    &city.buildings,
+                    businesses,
                     image,
-                    &world.catalog.info,
+                    &city.catalog.info,
                     &mut allocate_ownership,
                 )
             },
         );
-        self.ai_ownership = ownership;
+        self.ai_ownership = ownership.into_inner();
         result?;
         world.ledgers.players = self
             .manager
@@ -1025,8 +1060,12 @@ impl Roster {
         pending: &crate::player_script::PendingRoster,
         inputs: crate::player_script::RosterInputs<'_>,
         construction: &mut crate::player_constructor::RosterConstruction<'_>,
-        city: RosterCity<'_>,
-        after_reset: &mut impl FnMut(&mut crate::player_manager::Manager, u32) -> Result<(), String>,
+        mut city: RosterCity<'_>,
+        after_reset: &mut impl FnMut(
+            &mut crate::player_manager::Manager,
+            u32,
+            &mut [[u8; 544]],
+        ) -> Result<(), String>,
     ) -> Result<(), String> {
         let chains = crate::building_pool::category_chains(
             city.categories,
@@ -1045,6 +1084,13 @@ impl Roster {
                 chains: &chains,
                 buildings: city.buildings,
                 businesses: city.businesses,
+                catalog: city.catalog,
+                products: city.products,
+                ownership: city.ownership,
+                planner: city
+                    .planner
+                    .as_mut()
+                    .map(|p| &mut **p as &mut dyn crate::ai_script::planning::Planner),
                 difficulty: city.difficulty,
                 current_hour: city.clock.hour() as i32,
                 count_tick: Some(city.clock.timing[1]),
