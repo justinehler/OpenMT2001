@@ -625,7 +625,10 @@ impl Menu {
         self.pressed = false;
         self.pressed_origin = None;
         use crate::live_host::ResultMenu;
-        if matches!(target, ResultMenu::Scenarios | ResultMenu::Tutorials) {
+        if matches!(
+            target,
+            ResultMenu::Scenarios | ResultMenu::Tutorials | ResultMenu::Custom
+        ) {
             let current = self.profile.store.current.ok_or("Result profile missing")?;
             let name = &self.profile.store.names[current];
             let path = crate::campaign_store::profile_path(
@@ -636,6 +639,9 @@ impl Menu {
             crate::campaign_store::load_progress(&mut catalog, &path)?;
             if target == ResultMenu::Tutorials {
                 self.single.open_tutorial(name, catalog, path);
+            } else if target == ResultMenu::Custom {
+                self.single
+                    .open_custom(name, catalog, path, self.assets.scripts_root.clone());
             } else {
                 self.single.open(false, name, catalog, path);
             }

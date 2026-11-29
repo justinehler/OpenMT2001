@@ -6,6 +6,8 @@ mod auction_camera;
 pub mod camera_bridge;
 #[path = "live_host/camera_session_service.rs"]
 pub mod camera_session_service;
+#[path = "live_host/direct_end.rs"]
+mod direct_end;
 use auction_camera::AuctionCamera;
 #[path = "live_host/process_runtime.rs"]
 pub mod process_runtime;
@@ -250,6 +252,7 @@ pub enum ResultReview {
 pub enum ResultMenu {
     Scenarios,
     Tutorials,
+    Custom,
     Main,
 }
 impl ResultMenu {
@@ -257,9 +260,8 @@ impl ResultMenu {
     /// (4ba1d0) with completed=false. A nonzero session option word (0x8fca9c:
     /// Skirmish 1, Custom 3) takes the main menu first. Otherwise a tutorial
     /// opens the tutorial picker (0x88d384) and a campaign scenario the
-    /// scenario picker (0x885e7c). The Custom picker (0x886338, mode-0 Custom
-    /// only) and the network session list (0x86da48) have no counterpart yet
-    /// and keep the main menu.
+    /// scenario picker (0x885e7c). This shared Options/network route retains
+    /// its existing main-menu fallback for Custom and network session lists.
     fn after_abandonment(
         level: &openmt2001::level_catalog::Level,
         session_option_word: u32,
@@ -357,6 +359,7 @@ pub struct Host {
     demolished_buildings: Vec<u16>,
     tutorial_build_type: i32,
     tutorial_build_use: i32,
+    direct_end: direct_end::State,
     tutorial_end_requested: Option<bool>,
     tutorial_completed: bool,
     event_list_visible: bool,
@@ -389,6 +392,7 @@ impl Host {
         if self.presentation_started {
             return Ok(());
         }
+        self.bind_direct_end(session);
         let cash = current_cash(session)?;
         let mut runtime = self
             .time_runtime
@@ -601,6 +605,7 @@ impl Host {
             demolished_buildings: Vec::new(),
             tutorial_build_type: -1,
             tutorial_build_use: 999,
+            direct_end: Default::default(),
             tutorial_end_requested: None,
             tutorial_completed: false,
             event_list_visible: false,
@@ -1700,6 +1705,7 @@ impl Host {
         self.collect_script_prompts(session);
         session.dispatch_session_event("TutorialEvent", callback as i32, assets, false)?;
         self.collect_script_prompts(session);
+        self.settle_direct_end(session);
         Ok(())
     }
     /// A committed 3D navigation pick is admitted by the original tutorial
@@ -1738,6 +1744,7 @@ impl Host {
             .ok_or("Tutorial pick has no active prompt")?;
         session.dispatch_session_event("Picked3D", callback, assets, false)?;
         self.collect_script_prompts(session);
+        self.settle_direct_end(session);
         Ok(true)
     }
     pub fn human_card(
@@ -1963,6 +1970,7 @@ impl Host {
         if self.stop_retired_camera() || (self.camera_bridge.is_some() && self.failure.is_some()) {
             return;
         }
+        self.bind_direct_end(session);
         for index in self.commands_seen..session.hooks.commands.len() {
             self.collect_script_closes(session, index);
             let (command, arguments) = &session.hooks.commands[index];
@@ -2159,7 +2167,9 @@ impl Host {
                     if let Err(error) = hidden {
                         self.fail(error);
                     }
-                    if session.tutorial_state == 1 {
+                    if session.connected.is_none() && session.result_presentation().is_none() {
+                        self.observe_direct_end(arguments);
+                    } else if session.tutorial_state == 1 {
                         self.tutorial_end_requested = Some(matches!(arguments.first(),
                             Some(Value::Number(value)) if *value != 0.));
                     }
@@ -2207,7 +2217,7 @@ impl Host {
             return;
         }
         self.collect_script_prompts(session);
-        if self.stop_retired_camera() {
+        if self.settle_direct_end(session) || self.stop_retired_camera() {
             return;
         }
         if !self.running || self.failure.is_some() || session.world.pause.has_reason() {
@@ -2854,6 +2864,9 @@ impl Host {
             return;
         }
         self.collect_script_prompts(session);
+        if self.settle_direct_end(session) {
+            return;
+        }
         let result = result.and_then(|()| {
             if let Some(auction) = &mut self.auction {
                 auction.refresh_participants(session)?;
@@ -3093,10 +3106,10 @@ impl Host {
     }
     fn result_review(&self, catalog: &openmt2001::level_catalog::Catalog) -> Option<ResultReview> {
         self.result_completed.then(|| {
-            if let Some(menu) = self.abandoned_menu {
-                ResultReview::Menu(menu)
-            } else if self.stats.is_some() {
+            if self.stats.is_some() {
                 ResultReview::Statistics
+            } else if let Some(menu) = self.abandoned_menu {
+                ResultReview::Menu(menu)
             } else {
                 ResultReview::Menu(ResultMenu::for_level(
                     catalog
@@ -3486,6 +3499,9 @@ impl Host {
         if self.stop_retired_camera() || self.failure.is_some() || self.result_completed {
             return;
         }
+        if self.settle_direct_end(session) {
+            return;
+        }
         self.collect_synchronization_dialog(session);
         // The native warning dispatcher blocks until OK. Retain the city and
         // its timers while the frontend owns the modal, then play on.
@@ -3529,6 +3545,9 @@ impl Host {
                 return;
             }
             self.collect_script_prompts(session);
+            if self.settle_direct_end(session) {
+                return;
+            }
         }
         if self.stop_retired_camera() || self.failure.is_some() {
             return;
