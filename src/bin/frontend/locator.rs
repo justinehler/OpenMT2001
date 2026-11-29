@@ -2351,7 +2351,7 @@ impl Assets {
                 .strategic_state
                 .as_ref()
                 .filter(|_| !state.city_info)
-                .map_or(matches!(report_mode, 2 | 3 | 4), |s| s.marker_mode == 0);
+                .map_or(matches!(report_mode, 2..=4), |s| s.marker_mode == 0);
             let mut dots = self.people_dot.clone();
             if let Some(report) = &state.city_people {
                 let matrix = glam::Mat4::from_cols_array(&scene.camera);
