@@ -186,6 +186,8 @@ fn rights_acquisition_services(
                 drop(view.take_cues());
                 if let Ok((auction, reply)) = capture_rx.try_recv() {
                     println!("Auction capture renderer: {}", renderer.adapter_name);
+                    view.update_participants(&renderer, &auction.participants)
+                        .unwrap();
                     view.update_spotlights(&renderer, &auction.spotlights)
                         .unwrap();
                     let offsets = fs::read(inputs.language.join("tycoon.off")).unwrap();
