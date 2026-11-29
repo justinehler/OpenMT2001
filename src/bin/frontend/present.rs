@@ -11,6 +11,24 @@ use std::{
 use wgpu::util::DeviceExt;
 use winit::window::Window;
 
+/// Pick the greatest supported opt-in count no higher than the request.
+pub(crate) fn clamp_sample_count(
+    requested: u8,
+    color: wgpu::TextureFormatFeatureFlags,
+    depth: wgpu::TextureFormatFeatureFlags,
+) -> u32 {
+    [8, 4, 2, 1]
+        .into_iter()
+        .find(|&count| {
+            count <= u32::from(requested.max(1))
+                && (count == 1
+                    || color.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE))
+                && color.sample_count_supported(count)
+                && depth.sample_count_supported(count)
+        })
+        .unwrap_or(1)
+}
+
 #[derive(Default)]
 struct CompletionProfile {
     submitted: AtomicU64,
@@ -37,6 +55,7 @@ pub struct Presenter {
     surface: wgpu::Surface<'static>,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    sample_count: u32,
     config: wgpu::SurfaceConfiguration,
     blit: Blit,
     cached: Option<(wgpu::Texture, wgpu::BindGroup, usize)>,
@@ -45,11 +64,11 @@ pub struct Presenter {
 }
 impl Presenter {
     pub async fn new(window: Arc<Window>) -> Result<Self, Box<dyn std::error::Error>> {
-        Self::with_filter(window, RenderSettings::original().present_filter).await
+        Self::with_settings(window, &RenderSettings::original()).await
     }
-    pub async fn with_filter(
+    pub async fn with_settings(
         window: Arc<Window>,
-        filter: PresentFilter,
+        settings: &RenderSettings,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
         if cfg!(windows) && std::env::var_os("WGPU_BACKEND").is_none() {
@@ -66,9 +85,35 @@ impl Presenter {
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("OpenMT2001 native"),
+                // 2x/8x may exceed WebGPU's guaranteed format capabilities.
+                required_features: if settings.msaa > 1 {
+                    adapter.features() & wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
+                } else {
+                    wgpu::Features::empty()
+                },
                 ..Default::default()
             })
             .await?;
+        use openmt2001::render::{COLOR_FORMAT, DEPTH_FORMAT};
+        let flags = |format: wgpu::TextureFormat| {
+            let supported = adapter.get_texture_format_features(format).flags;
+            if device
+                .features()
+                .contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)
+            {
+                supported
+            } else {
+                supported & format.guaranteed_format_features(device.features()).flags
+            }
+        };
+        let sample_count =
+            clamp_sample_count(settings.msaa, flags(COLOR_FORMAT), flags(DEPTH_FORMAT));
+        if sample_count != u32::from(settings.msaa) {
+            eprintln!(
+                "Graphics: MSAA {}x clamped to {sample_count}x for color/depth support",
+                settings.msaa
+            );
+        }
         let size = window.inner_size();
         let mut config = surface
             .get_default_config(&adapter, size.width.max(1), size.height.max(1))
@@ -88,7 +133,7 @@ impl Presenter {
         config.present_mode = wgpu::PresentMode::Fifo;
         config.desired_maximum_frame_latency = 2;
         surface.configure(&device, &config);
-        let blit = Blit::with_filter(&device, config.format, filter);
+        let blit = Blit::with_filter(&device, config.format, settings.present_filter);
         eprintln!(
             "Graphics: {} ({:?}); presentation {:?}, requested frame latency {}",
             adapter.get_info().name,
@@ -101,6 +146,7 @@ impl Presenter {
             surface,
             device,
             queue,
+            sample_count,
             config,
             blit,
             cached: None,
@@ -108,6 +154,10 @@ impl Presenter {
             profile: std::env::var_os("OPENMT2001_PROFILE_PACE")
                 .map(|_| RefCell::new(PresentProfile::default())),
         })
+    }
+
+    pub fn sample_count(&self) -> u32 {
+        self.sample_count
     }
 
     /// Queue completion is distinct from physical display scanout. Keep this
@@ -673,7 +723,40 @@ impl Blit {
 
 #[cfg(test)]
 mod tests {
-    use super::frame_rect;
+    use super::{clamp_sample_count, frame_rect};
+
+    #[test]
+    fn msaa_clamps_to_common_color_depth_and_resolve_support() {
+        use wgpu::TextureFormatFeatureFlags as Flags;
+        let all = Flags::MULTISAMPLE_X2 | Flags::MULTISAMPLE_X4 | Flags::MULTISAMPLE_X8;
+        let color = all | Flags::MULTISAMPLE_RESOLVE;
+        for requested in [1, 2, 4, 8] {
+            assert_eq!(
+                clamp_sample_count(requested, color, all),
+                u32::from(requested)
+            );
+        }
+        for (requested, color, depth, expected) in [
+            (8, color, Flags::MULTISAMPLE_X4, 4),
+            (
+                4,
+                Flags::MULTISAMPLE_X2 | Flags::MULTISAMPLE_RESOLVE,
+                all,
+                2,
+            ),
+            (
+                2,
+                Flags::MULTISAMPLE_X4 | Flags::MULTISAMPLE_RESOLVE,
+                all,
+                1,
+            ),
+            (8, color, Flags::empty(), 1),
+            (8, all, all, 1),
+            (0, color, all, 1),
+        ] {
+            assert_eq!(clamp_sample_count(requested, color, depth), expected);
+        }
+    }
 
     #[test]
     fn frame_rect_centres_the_largest_four_by_three_frame() {

@@ -1875,6 +1875,7 @@ impl Intro {
             "native surface device".into(),
             (settings.render_scale != crate::render_settings::RenderScale::Fixed)
                 .then_some(crate::frame_target::LOGICAL_SIZE),
+            presenter.sample_count(),
         );
         // Original passes None, so the override directory is never listed.
         renderer.set_texture_overrides(
@@ -2628,6 +2629,7 @@ impl Intro {
             }
         }
         presenter.profile_menu_submit(submit_started);
+        self.frame_target.resolve(&self.renderer);
         presenter
             .present_binding(&self.frame_target.binding)
             .map_err(|e| e.to_string())
