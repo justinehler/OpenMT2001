@@ -76,7 +76,7 @@ fn aircraft_keeps_signed_level_at_500_and_releases_only_above() {
         route(&mut player, id, 500.);
         assert!(!voice.empty());
         // Signed source -2 maps to command -4432, with no source-level clamp.
-        assert!((voice.volume() - 0.006081350).abs() < 1e-8);
+        assert!((voice.volume() - 0.006_081_35).abs() < 1e-8);
         window(&mut output, 0.003040675);
         route(&mut player, id, 500.01);
         assert!(voice.empty());
