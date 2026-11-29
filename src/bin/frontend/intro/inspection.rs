@@ -1040,8 +1040,10 @@ impl Inspection {
         {
             return None;
         }
-        self.scene_pointer().filter(|point| {
-            let point = point.map(|v| v as f32 * 0.5);
+        self.scene_pointer().filter(|_| {
+            let Some(point) = self.pointer.map(|p| p.map(|v| v as f32 * 0.5)) else {
+                return true;
+            };
             let time_covered = self
                 .live_status
                 .as_ref()
@@ -1057,7 +1059,15 @@ impl Inspection {
         })
     }
     pub(super) fn scene_pointer(&self) -> Option<[i32; 2]> {
-        self.pointer.filter(|[x, y]| {
+        if self.pointer.is_none() {
+            return self.world_pointer.filter(|_| {
+                self.adjustment.is_none()
+                    && self.planning.is_none()
+                    && self.planning_pending.is_none()
+                    && !self.locator_blocked
+            });
+        }
+        let point = self.pointer.filter(|[x, y]| {
             if self.adjustment.is_some()
                 || self.planning.is_some()
                 || self.planning_pending.is_some()
@@ -1098,6 +1108,7 @@ impl Inspection {
                     let y = *y as f32 * 0.5;
                     x < *l || x > *r || y < *t || y > *b
                 })
-        })
+        });
+        point.map(|point| self.world_pointer.unwrap_or(point))
     }
 }

@@ -15,7 +15,7 @@ impl Intro {
         };
         match event {
             WindowEvent::CursorMoved { position, .. } => {
-                let [x, y, width, height] = crate::present::frame_rect(size, self.frame_layout);
+                let [x, y, width, height] = crate::present::ui_rect(size, self.frame_layout);
                 let scale = [width / 640., height / 480.];
                 self.engine_page
                     .pointer((scale[0] > 0. && scale[1] > 0.).then(|| {
@@ -511,6 +511,12 @@ impl Intro {
             }
             view.cursor = Some(position);
             view.pointer = internal_pointer(position, size, self.frame_layout);
+            view.world_pointer = if self.frame_layout == crate::render_settings::FrameLayout::Aspect
+            {
+                world_pointer(position, size, self.frame_layout)
+            } else {
+                None
+            };
             let time_input = !view
                 .live_status
                 .as_ref()
@@ -2337,6 +2343,7 @@ impl Intro {
             view.mouse_buttons = [false; 2];
             view.drag = [0; 2];
             view.cursor = None;
+            view.world_pointer = None;
         }
     }
 }
