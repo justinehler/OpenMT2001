@@ -16,8 +16,9 @@ use winit::{
 type Error = Box<dyn std::error::Error>;
 const FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 60);
 
-/// Menu coordinates in the presented 640x480 frame. Clamp black-bar positions
-/// to the frame edges, including during a held slider or scrollbar drag.
+/// Menu coordinates in the presented 640x480 frame. Positions in the black
+/// bars or outside the window map outside 0..640 x 0..480, as they always have
+/// at 4:3, so held drags keep their existing behaviour.
 fn menu_pointer(position: [f64; 2], size: [u32; 2]) -> Option<[f32; 2]> {
     let [x, y, width, _] = crate::present::frame_rect(size);
     let scale = width / 640.;
@@ -25,8 +26,8 @@ fn menu_pointer(position: [f64; 2], size: [u32; 2]) -> Option<[f32; 2]> {
         return None;
     }
     Some([
-        ((position[0] as f32 - x) / scale).clamp(0., 640.),
-        ((position[1] as f32 - y) / scale).clamp(0., 480.),
+        (position[0] as f32 - x) / scale,
+        (position[1] as f32 - y) / scale,
     ])
 }
 
@@ -1253,6 +1254,7 @@ mod pointer_tests {
                 [123.25, 234.75],
                 size.map(|v| f64::from(v) * 0.5),
                 size.map(f64::from),
+                [-15.5, f64::from(size[1]) + 40.],
             ] {
                 let previous = [
                     (position[0] as f32 - (size[0] as f32 - scale * 640.) / 2.) / scale,
@@ -1264,20 +1266,22 @@ mod pointer_tests {
     }
 
     #[test]
-    fn menu_pointer_maps_frame_centre_and_clamps_black_bars() {
+    fn menu_pointer_maps_frame_centre_and_black_bars_outside_the_ui() {
         assert_eq!(menu_pointer([960., 540.], [1920, 1080]), Some([320., 240.]));
         assert_eq!(menu_pointer([240., 0.], [1920, 1080]), Some([0., 0.]));
         assert_eq!(
             menu_pointer([1680., 1080.], [1920, 1080]),
             Some([640., 480.])
         );
-        assert_eq!(menu_pointer([0., 540.], [1920, 1080]), Some([0., 240.]));
+        // Black bars land outside the UI rather than on its edge entries.
         assert_eq!(
-            menu_pointer([1920., 540.], [1920, 1080]),
-            Some([640., 240.])
+            menu_pointer([0., 540.], [1920, 1080]),
+            Some([-240. / 2.25, 240.])
         );
-        assert_eq!(menu_pointer([400., 0.], [800, 800]), Some([320., 0.]));
-        assert_eq!(menu_pointer([400., 800.], [800, 800]), Some([320., 480.]));
+        assert_eq!(
+            menu_pointer([400., 0.], [800, 800]),
+            Some([320., -100. / 1.25])
+        );
         for size in [[0, 0], [0, 480], [640, 0]] {
             assert_eq!(menu_pointer([0., 0.], size), None);
         }
