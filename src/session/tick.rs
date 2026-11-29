@@ -1330,6 +1330,7 @@ impl Session<'_> {
                                             }),
                                             categories:&mut city.categories,buildings:&city.buildings,businesses:&mut city.ledgers.businesses,
                                             ownership:&mut self.roster.ai_ownership,
+                                            removed_business_kind:crate::ai_developed_targets::removed_business_kind(&city.configuration.timetables),
                                             allocation_next:&mut message_context.arena.next,
                                             global_reset:&mut city.ai_demand.ready,
                                             income:crate::ai_finance::IncomeTotals::from_economy(&dispatch.population.properties,context.utilities),

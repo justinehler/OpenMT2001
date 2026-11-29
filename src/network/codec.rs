@@ -10,7 +10,7 @@
 //! 22=map piece (name, final u8, data length u16, data), 23=dropped command,
 //! 24=standby directory (count, slot/rank/address entries), 25=resume handshake
 //! (slot, next commit, deadline), 26=authority (slot, inherited deadline),
-//! 27=resume refusal (ahead u8). StartReady includes a u16 standby port.
+//! 27=resume refusal (ahead u8), 28=standby tail request (from u64). StartReady includes a u16 standby port.
 //! Hello and Probe have a zero session and no payload; Welcome has the host's session and
 //! one assigned-slot byte (1 through 5). Both use sequence zero, outside the application
 //! sequence. Payloads are field encodings,
@@ -42,7 +42,11 @@ impl Decoder {
     pub(super) fn accept(&mut self, frame: &Frame) -> Result<()> {
         if matches!(
             frame.message,
-            Message::Hello | Message::Probe | Message::Welcome { .. } | Message::Resume { .. }
+            Message::Hello
+                | Message::Probe
+                | Message::Welcome { .. }
+                | Message::Resume { .. }
+                | Message::ResumeTail { .. }
         ) {
             return Err(Error::Tag);
         }
@@ -110,7 +114,7 @@ fn validate(message: &Message) -> Result<()> {
                 return Err(Error::Peer);
             }
         }
-        Message::ResumeRejected { .. } => {}
+        Message::ResumeRejected { .. } | Message::ResumeTail { .. } => {}
         Message::CommandRequest(request) => {
             if request.payload.len() > 128 {
                 return Err(Error::Oversized);
@@ -256,6 +260,10 @@ pub fn encode(frame: &Frame) -> Result<Vec<u8>> {
             payload.push(*slot);
             payload.extend_from_slice(&deadline.to_le_bytes());
             26
+        }
+        Message::ResumeTail { from } => {
+            payload.extend_from_slice(&from.to_le_bytes());
+            28
         }
         Message::ResumeRejected { ahead } => {
             payload.push(u8::from(*ahead));
@@ -596,6 +604,9 @@ pub fn decode(bytes: &[u8]) -> Result<Frame> {
             slot: reader.byte()?,
             deadline: reader.word()?,
         },
+        28 => Message::ResumeTail {
+            from: u64::from_le_bytes(reader.take()?),
+        },
         27 => Message::ResumeRejected {
             ahead: reader.boolean()?,
         },
@@ -696,7 +707,11 @@ fn envelope(frame: &Frame) -> Result<()> {
     }
     if matches!(
         frame.message,
-        Message::Hello | Message::Probe | Message::Welcome { .. } | Message::Resume { .. }
+        Message::Hello
+            | Message::Probe
+            | Message::Welcome { .. }
+            | Message::Resume { .. }
+            | Message::ResumeTail { .. }
     ) && frame.sequence != 0
     {
         return Err(Error::Sequence);

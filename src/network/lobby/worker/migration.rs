@@ -68,6 +68,12 @@ impl History {
     }
 }
 
+struct ResumePeer {
+    slot: u8,
+    next: u64,
+    socket: Option<TcpStream>,
+}
+
 pub(super) struct Coordinator<'a> {
     pub owner: &'a Owner,
     pub binding: SessionBinding,
@@ -132,7 +138,39 @@ impl Coordinator<'_> {
                     Ok(socket)
                 });
             match connected {
-                Ok(socket) => {
+                Ok(mut socket) => {
+                    // The standby exchange is outside application sequences.
+                    // Keep the worker here so its History cannot change while
+                    // the successor asks for the reported prefix (possibly more
+                    // than once when another peer bridges an expired window).
+                    let end = Instant::now() + RESUME_WINDOW + self.timeout;
+                    loop {
+                        match read_message(&mut socket, session, end, self.cancel)? {
+                            Message::ResumeTail { from } => match self.history.tail(from) {
+                                Ok(tail) => {
+                                    for commit in tail {
+                                        send_message(
+                                            &mut socket,
+                                            session,
+                                            Message::CommandCommit(commit),
+                                            end,
+                                            self.cancel,
+                                        )?;
+                                    }
+                                }
+                                Err(ahead) => send_message(
+                                    &mut socket,
+                                    session,
+                                    Message::ResumeRejected { ahead },
+                                    end,
+                                    self.cancel,
+                                )?,
+                            },
+                            Message::Authority { slot, .. } if slot == candidate => break,
+                            Message::ResumeRejected { ahead } => return Err(rejected(ahead)),
+                            _ => return Err("Unexpected standby resume reply".into()),
+                        }
+                    }
                     let connection = self
                         .owner
                         .admit_resume(self.binding, socket, session, candidate, true)
@@ -178,7 +216,7 @@ impl Coordinator<'_> {
                 break;
             }
             // Resume has a fixed 13-byte payload. Read exactly it, leaving any
-            // following application bytes for the newly adopted transport.
+            // following standby messages unread.
             let mut bytes = [0; codec::HEADER + 13];
             if read_until(
                 &mut socket,
@@ -204,59 +242,117 @@ impl Coordinator<'_> {
             if frame.session != session
                 || frame.sequence != 0
                 || !expected.contains(&slot)
-                || resumed.iter().any(|(p, _)| *p == slot)
+                || resumed.iter().any(|peer: &ResumePeer| peer.slot == slot)
             {
                 continue;
             }
-            let tail = self.history.tail(next_enqueued);
-            if let Err(ahead) = tail {
-                let bytes = codec::encode(&Frame {
+            self.history.deadline = self.history.deadline.max(deadline);
+            resumed.push(ResumePeer {
+                slot,
+                next: next_enqueued,
+                socket: Some(socket),
+            });
+        }
+        // Try the longest prefix first. If its window expired, a shorter peer
+        // may still bridge the gap, after which the longest can supply the rest.
+        // One absolute transfer deadline also bounds a silent or broken donor.
+        let transfer_end = end.max(Instant::now() + self.timeout);
+        resumed.sort_by_key(|peer| std::cmp::Reverse(peer.next));
+        loop {
+            let mut advanced = false;
+            for peer in &mut resumed {
+                if peer.next <= self.history.next {
+                    continue;
+                }
+                let Some(socket) = peer.socket.as_mut() else {
+                    continue;
+                };
+                let tail = fetch_tail(
+                    socket,
                     session,
-                    sequence: 0,
-                    message: Message::ResumeRejected { ahead },
-                })
-                .map_err(|e| e.to_string())?;
-                let _ = write_until(
-                    &mut socket,
-                    &bytes,
-                    end.min(Instant::now() + self.timeout),
+                    self.history.next,
+                    peer.next,
+                    transfer_end,
                     self.cancel,
                 );
-                self.departed[usize::from(slot)] = true;
-                // Count a rejected survivor as answered, but never send it grants.
-                resumed.push((slot, None));
-                continue;
+                match tail {
+                    Ok(Some(tail)) => {
+                        for commit in tail {
+                            self.history
+                                .retain(&Message::CommandCommit(commit.clone()))?;
+                            self.publish(Gameplay::Adopted {
+                                binding: self.binding,
+                                commit,
+                            })?;
+                        }
+                        advanced = true;
+                        break;
+                    }
+                    Ok(None) => (), // Another peer may bridge this expired window.
+                    Err(_) => peer.socket = None,
+                }
             }
-            let connection = self
-                .owner
-                .admit_resume(self.binding, socket, session, slot, false)
-                .map_err(|e| e.to_string())?;
-            self.peers[usize::from(slot)] = Some(connection);
-            self.history.deadline = self.history.deadline.max(deadline);
-            resumed.push((
-                slot,
-                Some((connection, tail.map_err(|_| "Missing migration tail")?)),
-            ));
+            if !advanced {
+                break;
+            }
         }
-        for (slot, resumed) in &resumed {
-            let Some((connection, tail)) = resumed else {
+        // Resolve every tail while donors are still in the standby exchange.
+        // Adopting a long prefix can evict entries that a shorter peer retained;
+        // those entries can still repair an even farther-behind survivor.
+        let mut tails = Vec::new();
+        for index in 0..resumed.len() {
+            let from = resumed[index].next;
+            tails.push(self.catch_up(&mut resumed, session, from, transfer_end));
+        }
+        for (peer, tail) in resumed.into_iter().zip(tails) {
+            let Some(mut socket) = peer.socket else {
                 continue;
             };
+            let tail = match tail {
+                Ok(tail) => tail,
+                Err(ahead) => {
+                    let _ = send_message(
+                        &mut socket,
+                        session,
+                        Message::ResumeRejected { ahead },
+                        transfer_end,
+                        self.cancel,
+                    );
+                    continue;
+                }
+            };
+            // End the standby exchange before adopting either end. Application
+            // sequences restart at zero, independently of the tail transfer.
+            send_message(
+                &mut socket,
+                session,
+                Message::Authority {
+                    slot: self.local_peer,
+                    deadline: self.history.deadline,
+                },
+                transfer_end,
+                self.cancel,
+            )?;
+            let connection = self
+                .owner
+                .admit_resume(self.binding, socket, session, peer.slot, false)
+                .map_err(|e| e.to_string())?;
+            self.peers[usize::from(peer.slot)] = Some(connection);
             for commit in tail {
                 self.owner
-                    .send_reliable(*connection, Message::CommandCommit(commit.clone()))
+                    .send_reliable(connection, Message::CommandCommit(commit))
                     .map_err(|e| e.to_string())?;
             }
             self.owner
                 .send_reliable(
-                    *connection,
+                    connection,
                     Message::Authority {
                         slot: self.local_peer,
                         deadline: self.history.deadline,
                     },
                 )
                 .map_err(|e| e.to_string())?;
-            self.departed[usize::from(*slot)] = false;
+            self.departed[usize::from(peer.slot)] = false;
         }
         self.publish(Gameplay::Ceiling {
             binding: self.binding,
@@ -271,6 +367,122 @@ impl Coordinator<'_> {
         }
         Ok(())
     }
+    fn catch_up(
+        &self,
+        peers: &mut [ResumePeer],
+        session: [u8; 16],
+        mut from: u64,
+        end: Instant,
+    ) -> Result<Vec<Commit>, bool> {
+        if from > self.history.next {
+            return Err(true);
+        }
+        let mut commits = Vec::new();
+        loop {
+            if let Ok(tail) = self.history.tail(from) {
+                commits.extend(tail);
+                return Ok(commits);
+            }
+            let mut advanced = false;
+            for peer in peers.iter_mut() {
+                if peer.next <= from || peer.next > self.history.next {
+                    continue;
+                }
+                let Some(socket) = peer.socket.as_mut() else {
+                    continue;
+                };
+                match fetch_tail(socket, session, from, peer.next, end, self.cancel) {
+                    Ok(Some(tail)) => {
+                        commits.extend(tail);
+                        from = peer.next;
+                        advanced = true;
+                        break;
+                    }
+                    Ok(None) => (),
+                    Err(_) => peer.socket = None,
+                }
+            }
+            if !advanced {
+                return Err(false);
+            }
+        }
+    }
+}
+
+pub(super) fn rejected(ahead: bool) -> String {
+    if ahead {
+        "Cannot resume: missing successor commits exceed every survivor's retained history."
+    } else {
+        "Cannot resume: missing commits exceed the successor's retained history."
+    }
+    .into()
+}
+
+/// Handshake frames use sequence zero and are never admitted to the transport's
+/// application decoder. Read one bounded frame without consuming its successor.
+fn read_message(
+    socket: &mut TcpStream,
+    session: [u8; 16],
+    end: Instant,
+    cancel: &AtomicBool,
+) -> Result<Message, String> {
+    let mut header = [0; codec::HEADER];
+    read_until(socket, &mut header, end, cancel).map_err(|e| e.to_string())?;
+    let length = u32::from_le_bytes(
+        header[8..12]
+            .try_into()
+            .map_err(|_| "Invalid frame header")?,
+    ) as usize;
+    if length > codec::MAX_FRAME - codec::HEADER {
+        return Err("Standby frame exceeds maximum size".into());
+    }
+    let mut bytes = header.to_vec();
+    bytes.resize(codec::HEADER + length, 0);
+    read_until(socket, &mut bytes[codec::HEADER..], end, cancel).map_err(|e| e.to_string())?;
+    let frame = codec::decode(&bytes).map_err(|e| e.to_string())?;
+    if frame.session != session || frame.sequence != 0 {
+        return Err("Invalid standby session or sequence".into());
+    }
+    Ok(frame.message)
+}
+fn send_message(
+    socket: &mut TcpStream,
+    session: [u8; 16],
+    message: Message,
+    end: Instant,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    let bytes = codec::encode(&Frame {
+        session,
+        sequence: 0,
+        message,
+    })
+    .map_err(|e| e.to_string())?;
+    write_until(socket, &bytes, end, cancel).map_err(|e| e.to_string())
+}
+fn fetch_tail(
+    socket: &mut TcpStream,
+    session: [u8; 16],
+    from: u64,
+    next: u64,
+    end: Instant,
+    cancel: &AtomicBool,
+) -> Result<Option<Vec<Commit>>, String> {
+    // A peer cannot retain more than HISTORY entries. Avoid asking it for an
+    // unbounded stream, but allow another donor to bridge this gap first.
+    if next.saturating_sub(from) > HISTORY as u64 {
+        return Ok(None);
+    }
+    send_message(socket, session, Message::ResumeTail { from }, end, cancel)?;
+    let mut tail = Vec::new();
+    for order in from..next {
+        match read_message(socket, session, end, cancel)? {
+            Message::CommandCommit(commit) if commit.order == order => tail.push(commit),
+            Message::ResumeRejected { ahead: false } if tail.is_empty() => return Ok(None),
+            _ => return Err("Invalid standby commit tail".into()),
+        }
+    }
+    Ok(Some(tail))
 }
 
 /// Socket timeouts apply per read/write and restart after partial progress.
@@ -370,55 +582,108 @@ mod tests {
 #[cfg(test)]
 mod loopback_tests {
     use super::*;
+
     #[test]
-    fn an_ahead_survivor_ends_with_an_explicit_prefix_error() {
-        let (host, mut clients) = super::super::tests::playing_peers(2);
-        let (late, late_slot) = clients.pop().unwrap();
-        let (early, _) = clients.pop().unwrap();
-        let binding = host.bind_world(1).unwrap();
-        early.bind_world(2).unwrap();
-        let late_binding = late.bind_world(3).unwrap();
-        let state = host.owner.lock().unwrap();
-        let peer = state.peers[usize::from(late_slot)].as_ref().unwrap();
-        let target = Connection {
-            attempt: binding.attempt(),
-            slot: late_slot,
-            identity: peer.identity,
-        };
-        drop(state);
-        host.send_gameplay(
-            binding,
-            Some(target),
-            Message::CommandCommit(Commit {
-                order: 0,
-                due: 35,
-                request: network::commands::Request::player_removal(0, 0),
-            }),
-        )
-        .unwrap();
-        host.submit_chat(b"ahead prefix".to_vec(), None).unwrap();
+    fn shorter_survivor_bridges_expired_windows_for_successor_and_trailing_peer() {
+        let (host, mut clients) = super::super::tests::playing_peers(4);
+        let (trailing, _) = clients.pop().unwrap();
+        let (longest, longest_slot) = clients.pop().unwrap();
+        let (bridge, bridge_slot) = clients.pop().unwrap();
+        let (successor, successor_slot) = clients.pop().unwrap();
+        let hb = host.bind_world(1).unwrap();
+        let sb = successor.bind_world(2).unwrap();
+        bridge.bind_world(3).unwrap();
+        longest.bind_world(4).unwrap();
+        trailing.bind_world(5).unwrap();
+        for (slot, next) in [(bridge_slot, 200), (longest_slot, 300)] {
+            let state = host.owner.lock().unwrap();
+            let target = Connection {
+                attempt: hb.attempt(),
+                slot,
+                identity: state.peers[usize::from(slot)].as_ref().unwrap().identity,
+            };
+            drop(state);
+            for order in 0..next {
+                host.send_gameplay(
+                    hb,
+                    Some(target),
+                    Message::CommandCommit(Commit {
+                        order,
+                        due: 35,
+                        request: network::commands::Request::player_removal(order, 0),
+                    }),
+                )
+                .unwrap();
+            }
+        }
         let end = Instant::now() + Duration::from_secs(60);
-        while !late.chat_view().is_some_and(|view| {
-            view.lines
-                .iter()
-                .any(|line| line.text.ends_with(b"ahead prefix"))
-        }) {
-            assert!(Instant::now() < end);
-            thread::sleep(Duration::from_millis(5));
+        let mut prefixes = [Vec::new(), Vec::new(), Vec::new()];
+        for ((client, next), prefix) in [(&bridge, 200), (&longest, 300), (&trailing, 0)]
+            .into_iter()
+            .zip(&mut prefixes)
+        {
+            while prefix.len() < next {
+                if let Some(Gameplay::Frame(ingress)) = client.poll_gameplay()
+                    && let Message::CommandCommit(commit) = ingress.message
+                {
+                    prefix.push(commit.order);
+                }
+                assert!(Instant::now() < end);
+                thread::sleep(Duration::from_millis(1));
+            }
         }
         drop(host);
+        let mut adopted = Vec::new();
         loop {
-            if let Some(Update::Failed(error)) = late.poll() {
-                assert!(error.contains("ahead of the successor"), "{error}");
-                assert!(
-                    late.validate_binding(late_binding)
-                        .unwrap_err()
-                        .contains("ahead of the successor")
-                );
-                break;
+            match successor.poll_gameplay() {
+                Some(Gameplay::Adopted { commit, .. }) => adopted.push(commit.order),
+                Some(Gameplay::Promoted { .. }) => break,
+                _ => (),
             }
-            assert!(Instant::now() < end);
-            thread::sleep(Duration::from_millis(5));
+            assert!(
+                Instant::now() < end,
+                "successor did not adopt the longest prefix"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(adopted, (0..300).collect::<Vec<_>>());
+        successor.set_authority(sb, successor_slot).unwrap();
+        // The next authority commit must follow the adopted prefix on every
+        // survivor, including the bridging peer which needs another 100 entries.
+        successor
+            .send_gameplay(
+                sb,
+                None,
+                Message::CommandCommit(Commit {
+                    order: 300,
+                    due: 40,
+                    request: network::commands::Request::player_removal(300, 0),
+                }),
+            )
+            .unwrap();
+        for (client, mut commits) in [&bridge, &longest, &trailing].into_iter().zip(prefixes) {
+            let mut authority = false;
+            while commits.len() < 301 {
+                match client.poll_gameplay() {
+                    Some(Gameplay::Frame(ingress)) => {
+                        if let Message::CommandCommit(commit) = ingress.message {
+                            commits.push(commit.order);
+                        }
+                    }
+                    Some(Gameplay::Authority { slot, .. }) => {
+                        assert_eq!(slot, successor_slot);
+                        authority = true;
+                    }
+                    _ => (),
+                }
+                assert!(
+                    Instant::now() < end,
+                    "survivor did not receive the merged tail"
+                );
+                thread::sleep(Duration::from_millis(1));
+            }
+            assert!(authority);
+            assert_eq!(commits, (0..301).collect::<Vec<_>>());
         }
     }
 }
