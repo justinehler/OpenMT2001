@@ -601,17 +601,40 @@ pub(crate) fn internal_pointer(
     size: [u32; 2],
     layout: crate::render_settings::FrameLayout,
 ) -> Option<[i32; 2]> {
-    let [x, y, width, height] = crate::present::frame_rect(size, layout).map(f64::from);
+    let [x, y, width, height] = crate::present::ui_rect(size, layout).map(f64::from);
     let scale = [width / 1280., height / 960.];
     if scale[0] <= 0. || scale[1] <= 0. {
         return None;
     }
     let point = [(position[0] - x) / scale[0], (position[1] - y) / scale[1]];
-    if point[0] >= 0. && point[0] < 1280. && point[1] >= 0. && point[1] < 960. {
+    let inside = if layout == crate::render_settings::FrameLayout::Aspect {
+        point[0] <= 1280. && point[1] <= 960.
+    } else {
+        point[0] < 1280. && point[1] < 960.
+    };
+    if point[0] >= 0. && point[1] >= 0. && inside {
         Some(point.map(|v| v.round() as i32))
     } else {
         None
     }
+}
+
+/// Picking retains the full-window stretch mapping in aspect mode.
+pub(crate) fn world_pointer(
+    position: [f64; 2],
+    size: [u32; 2],
+    layout: crate::render_settings::FrameLayout,
+) -> Option<[i32; 2]> {
+    internal_pointer(
+        position,
+        size,
+        match layout {
+            crate::render_settings::FrameLayout::Aspect => {
+                crate::render_settings::FrameLayout::Stretch
+            }
+            other => other,
+        },
+    )
 }
 
 /// Saved non-block views may start outside the normal block pan clamp.
@@ -1347,6 +1370,8 @@ struct Inspection {
     mouse_buttons: [bool; 2],
     drag: [i32; 2],
     pointer: Option<[i32; 2]>,
+    /// Whole-window coordinates in the opt-in aspect layout, for world picking.
+    world_pointer: Option<[i32; 2]>,
     hovered: Option<crate::selection::Hit>,
     selected: Option<crate::selection::Hit>,
     title_state: Option<(Option<crate::selection::Hit>, Option<crate::selection::Hit>)>,
@@ -1400,7 +1425,7 @@ struct ResultView {
     fireworks: Option<crate::result_presentation::fireworks::Fireworks>,
     fireworks_draw: Option<usize>,
     fireworks_ticks: usize,
-    _music: Option<(rodio::OutputStream, crate::audio_bus::focus::Music)>,
+    music: Option<crate::result_presentation::audio::Playback>,
     samples: Vec<CameraSample>,
     started: Instant,
     phase: ResultPhase,
@@ -1911,6 +1936,8 @@ impl Intro {
         if let Some(profile) = &presenter.frame_profile {
             renderer.submission_profile = Some(profile.renderer_hook());
         }
+        renderer
+            .set_aspect_ui(settings.frame_layout == crate::render_settings::FrameLayout::Aspect);
         renderer.set_ui_mmpx(settings.ui_filter == crate::render_settings::UiFilter::Mmpx2x);
         let software_cursor = assets
             .cursors

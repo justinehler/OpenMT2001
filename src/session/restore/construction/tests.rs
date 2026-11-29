@@ -171,7 +171,7 @@ pub(in crate::session::restore) fn save(
     .unwrap()
 }
 
-fn restore(
+pub(in crate::session::restore) fn restore(
     bytes: &[u8],
     world: &mut level_startup::World,
     roster: &mut level_startup::Roster,
@@ -186,6 +186,7 @@ fn restore(
         values: [0; 6],
     };
     let mut utilities = economy::Utilities::new([0; 4]);
+    let mut cards = crate::event_cards::Deck::new([1, 2, 3]);
     let mut messages = crate::player_messages::Context {
         arena: crate::player_messages::Arena { next: 0x30000000 },
         current_player: roster.status.current_player,
@@ -202,6 +203,19 @@ fn restore(
         decode(&save, event, section.offset, &clock, false)?
             .unwrap()
             .restore(&mut queue, |command| {
+                if let Command::EventCard(command) = command {
+                    return super::super::event_cards::apply(
+                        command,
+                        &mut cards,
+                        &mut world.city,
+                        roster,
+                        &mut counts,
+                        &mut utilities,
+                        &world.clock,
+                        image,
+                        Some(&mut postings),
+                    );
+                }
                 if matches!(command, Command::Convert(_) | Command::Takeover(_)) {
                     return super::super::business_actions::apply(
                         command,

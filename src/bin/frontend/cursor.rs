@@ -95,7 +95,7 @@ fn ui_scale(size: [u32; 2], hardware_cursor: bool, layout: FrameLayout) -> [f64;
     if hardware_cursor || size[0] == 0 || size[1] == 0 {
         return [1.0, 1.0];
     }
-    let [_, _, width, height] = crate::present::frame_rect(size, layout);
+    let [_, _, width, height] = crate::present::ui_rect(size, layout);
     [
         f64::from(width) / f64::from(UI_SPACE[0]),
         f64::from(height) / f64::from(UI_SPACE[1]),
@@ -733,9 +733,14 @@ pub fn presentation(
 
 /// Map physical client coordinates to the cursor's virtual UI space.
 pub fn pointer(position: [f64; 2], size: [u32; 2], layout: FrameLayout) -> Option<[f32; 2]> {
-    let [x, y, width, height] = crate::present::frame_rect(size, layout);
+    let [x, y, width, height] = crate::present::ui_rect(size, layout);
     let [px, py] = position.map(|v| v as f32);
-    if width <= 0. || height <= 0. || px < x || py < y || px >= x + width || py >= y + height {
+    let beyond = if layout == FrameLayout::Aspect {
+        px > x + width || py > y + height
+    } else {
+        px >= x + width || py >= y + height
+    };
+    if width <= 0. || height <= 0. || px < x || py < y || beyond {
         return None;
     }
     Some([(px - x) * 640. / width, (py - y) * 480. / height])
@@ -744,6 +749,25 @@ pub fn pointer(position: [f64; 2], size: [u32; 2], layout: FrameLayout) -> Optio
 #[cfg(test)]
 mod mode_tests {
     use super::*;
+    #[test]
+    fn frame_layout_aspect_cursor_has_square_scale_and_rejects_the_world_margins() {
+        assert_eq!(
+            ui_scale([1920, 1080], false, FrameLayout::Aspect),
+            [2.25, 2.25]
+        );
+        assert_eq!(
+            pointer([240., 540.], [1920, 1080], FrameLayout::Aspect),
+            Some([0., 240.])
+        );
+        assert_eq!(
+            pointer([1680., 540.], [1920, 1080], FrameLayout::Aspect),
+            Some([640., 240.])
+        );
+        assert_eq!(
+            pointer([100., 540.], [1920, 1080], FrameLayout::Aspect),
+            None
+        );
+    }
     #[test]
     fn flag_selects_cursor_owner_and_focus_or_leaving_restores_system_pointer() {
         for kind in 0..COUNT {

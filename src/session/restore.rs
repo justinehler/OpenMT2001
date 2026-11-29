@@ -4,6 +4,7 @@ use super::{CommandAssets, Inputs, Policy, Session};
 
 mod business_actions;
 mod construction;
+mod event_cards;
 mod openings;
 pub mod presentation;
 use construction::QueuedCommand;
@@ -1257,14 +1258,6 @@ impl<'data> Session<'data> {
                         return Err("priced saved self-transfer requires normal original load without auction activation".into());
                     }
                 } else {
-                    //41bdf0 has a separate modal tail and targeted sound;
-                    //801dec only suppresses demand callbacks, not those UI calls.
-                    if event
-                        .packet
-                        .is_some_and(|packet| packet[4..8] == 0x1au32.to_le_bytes())
-                    {
-                        return Err("saved immediate event card requires synchronous modal and targeted presentation owners".into());
-                    }
                     // Other packets still require a synchronous native owner.
                     return Err(
                         "saved immediate packet needs native 4810e0/450a30 synchronous dispatch"
@@ -1562,6 +1555,33 @@ impl<'data> Session<'data> {
             )?;
         }
         for record in restored_commands {
+            if let crate::live_commands::Command::EventCard(command) = &record.command {
+                if record.immediate {
+                    let saved_catalog =
+                        std::mem::replace(&mut self.world.catalog.info, pre_queue_catalog.clone());
+                    let saved_commodities =
+                        std::mem::replace(&mut self.world.commodities.rows, pre_queue_commodities);
+                    let result = event_cards::apply(
+                        command,
+                        &mut self.event_cards,
+                        &mut self.world.city,
+                        &mut self.roster,
+                        &mut self.population.business_counts,
+                        &mut self.hooks.utilities,
+                        &self.world.clock,
+                        assets.image,
+                        presentation.as_deref_mut(),
+                    );
+                    self.world.catalog.info = saved_catalog;
+                    self.world.commodities.rows = saved_commodities;
+                    result?;
+                } else {
+                    record.restore(&mut self.live_commands, |_| {
+                        Err("future event card unexpectedly entered load dispatch".into())
+                    })?;
+                }
+                continue;
+            }
             if matches!(
                 record.command,
                 crate::live_commands::Command::Build(_)

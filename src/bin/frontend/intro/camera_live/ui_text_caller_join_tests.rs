@@ -189,6 +189,7 @@ fn inspection(assets: &Assets) -> Inspection {
         mouse_buttons: Default::default(),
         drag: Default::default(),
         pointer: None,
+        world_pointer: None,
         hovered: None,
         selected: None,
         title_state: None,
