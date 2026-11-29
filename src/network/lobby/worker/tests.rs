@@ -791,6 +791,139 @@ fn playing_client_that_loses_the_host_resumes_without_failure() {
     }
 }
 
+/// Flush a granted prefix and a removal before closing the real authority link.
+fn commit_removal_then_close(host: Handle, removed_peer: u8) -> Vec<Message> {
+    let roster = host.chat_view().unwrap().snapshot;
+    let player = roster
+        .rows
+        .iter()
+        .filter(|row| {
+            matches!(
+                row.player.kind,
+                network::RowKind::Human | network::RowKind::Ai
+            )
+        })
+        .position(|row| row.peer == Some(removed_peer))
+        .unwrap();
+    let messages = vec![
+        Message::CommandDeadline { after: 0, tick: 50 },
+        Message::CommandCommit(network::commands::Commit {
+            order: 0,
+            due: 35,
+            request: network::commands::Request::player_removal(0, player as u8),
+        }),
+        Message::CommandDeadline { after: 1, tick: 75 },
+    ];
+    let connections: Vec<_> = {
+        let state = host.owner.lock().unwrap();
+        state
+            .peers
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, peer)| {
+                peer.as_ref().map(|peer| Connection {
+                    attempt: host.attempt,
+                    slot: slot as u8,
+                    identity: peer.identity,
+                })
+            })
+            .collect()
+    };
+    // Queue directly on the same reliable transport so dropping the handle
+    // cannot race an unprocessed outgoing worker command.
+    for connection in connections {
+        for message in &messages {
+            host.owner
+                .send_reliable(connection, message.clone())
+                .unwrap();
+        }
+    }
+    host.owner.flush(host.attempt).unwrap();
+    drop(host);
+    messages
+}
+
+#[test]
+fn removed_playing_client_that_loses_the_host_ends_without_failure() {
+    let (host, mut clients) = playing_peers(1);
+    let (client, peer) = clients.pop().unwrap();
+    host.bind_world(1).unwrap();
+    let binding = client.bind_world(2).unwrap();
+    assert_eq!(client.validate_binding(binding), Ok(()));
+    // Keep ingress unread until both the prefix and EOF are on the socket.
+    let unread = client.owner.lock().unwrap();
+    let messages = commit_removal_then_close(host, peer);
+    drop(unread);
+    let deadline = Instant::now() + WAIT;
+    loop {
+        match client
+            .updates
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        {
+            Ok(update) => assert!(!matches!(update, Update::Failed(_)), "{update:?}"),
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(error) => panic!("removed client worker did not finish: {error}"),
+        }
+    }
+    assert!(client.host_lost());
+    // Retirement clears the world binding; the retained failure slot must
+    // stay empty once the worker has exited.
+    assert_eq!(*client.failure.lock().unwrap(), None);
+    let received: Vec<_> = client
+        .gameplay
+        .try_iter()
+        .map(|item| {
+            let network::commands::Gameplay::Frame(ingress) = item else {
+                panic!("removed client attempted migration: {item:?}");
+            };
+            assert_eq!(ingress.binding, binding);
+            ingress.message
+        })
+        .collect();
+    assert_eq!(received, messages);
+}
+
+#[test]
+fn playing_survivor_promotes_past_a_removed_client_when_the_host_leaves() {
+    let (host, mut clients) = playing_peers(2);
+    let (survivor, survivor_peer) = clients.pop().unwrap();
+    let (removed, removed_peer) = clients.pop().unwrap();
+    host.bind_world(1).unwrap();
+    removed.bind_world(2).unwrap();
+    let binding = survivor.bind_world(3).unwrap();
+    let directory = survivor.owner.lock().unwrap().directory.clone();
+    assert_eq!(
+        network::directory::successor(&directory, &[true; SLOTS]),
+        Some(removed_peer)
+    );
+    let removed_unread = removed.owner.lock().unwrap();
+    let survivor_unread = survivor.owner.lock().unwrap();
+    let messages = commit_removal_then_close(host, removed_peer);
+    drop(removed_unread);
+    drop(survivor_unread);
+    let deadline = Instant::now() + WAIT;
+    let mut received = Vec::new();
+    loop {
+        match survivor.poll_gameplay() {
+            Some(network::commands::Gameplay::Frame(ingress)) => received.push(ingress.message),
+            Some(network::commands::Gameplay::Promoted { binding: seen }) => {
+                assert_eq!(seen, binding);
+                break;
+            }
+            _ => (),
+        }
+        assert!(Instant::now() < deadline, "survivor did not promote");
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(received, messages);
+    assert!(!survivor.host_lost());
+    assert_eq!(survivor.validate_binding(binding), Ok(()));
+    survivor.set_authority(binding, survivor_peer).unwrap();
+    while let Some(update) = survivor.poll() {
+        assert!(!matches!(update, Update::Failed(_)), "{update:?}");
+    }
+}
+
 #[cfg(feature = "lua4")]
 #[test]
 fn playing_worker_orders_real_commits_before_deadlines_and_resumes_retained_tasks() {

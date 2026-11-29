@@ -970,7 +970,9 @@ fn run(
                         let lost_authority = connection.is_some_and(|c| {
                             c.slot() == authority && peers[usize::from(authority)] == Some(c)
                         });
-                        if !lost_authority {
+                        // A removed local player has already left networking;
+                        // retain its queued result commits without migrating.
+                        if !lost_authority || departed[usize::from(local_peer)] {
                             host_lost.store(true, Ordering::Relaxed);
                             return Ok(());
                         }
