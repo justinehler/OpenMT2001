@@ -1953,6 +1953,17 @@ impl Intro {
             self.last_sample = None;
         }
     }
+    pub(crate) fn launch_multiplayer(&mut self, options: crate::multiplayer_launch::Options) {
+        // Port/name alone configure later manual entry without skipping the intro.
+        if options.mode.is_some() {
+            self.open_menu();
+        }
+        if let Some(menu) = &mut self.menu {
+            menu.launch_multiplayer(options);
+        } else if let Some(assets) = &mut self.assets.menu {
+            assets.configure_multiplayer(options);
+        }
+    }
     pub fn skip_opening(&mut self, key: winit::keyboard::NamedKey) {
         if self.attract_menu.is_some() {
             // Attract uses admitted physical held samples and the controller's

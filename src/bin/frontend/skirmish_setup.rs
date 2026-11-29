@@ -176,6 +176,16 @@ impl State {
             self.name.push(b);
         }
     }
+    /// The launch parser stores 31 bytes (0x4c7500); the host name field
+    /// and the lobby settings retain their 16-byte limit.
+    pub(crate) fn set_session_name(&mut self, name: &[u8]) {
+        self.name = name
+            .iter()
+            .copied()
+            .take_while(|&b| b != 0)
+            .take(16)
+            .collect();
+    }
     pub fn backspace(&mut self) {
         if self.visible && self.name_focused {
             self.name.pop();
@@ -1547,6 +1557,19 @@ mod tests {
 #[cfg(test)]
 mod map_catalog_state_tests {
     use super::*;
+    #[test]
+    fn multiplayer_launch_session_name_respects_the_host_field_limit() {
+        let mut state = state();
+        state.set_session_name(&[b'x'; 40]);
+        assert_eq!(state.name, [b'x'; 16]);
+        state.name_focused = true;
+        state.text("more");
+        assert_eq!(state.name.len(), 16);
+        state.backspace();
+        assert_eq!(state.name.len(), 15);
+        state.set_session_name(b"Game night");
+        assert_eq!(state.name, b"Game night");
+    }
     fn state() -> State {
         State {
             visible: true,

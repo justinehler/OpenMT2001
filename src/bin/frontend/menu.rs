@@ -61,6 +61,11 @@ pub struct Assets {
     pub bounds: Vec<[f32; 4]>,
 }
 impl Assets {
+    pub(crate) fn configure_multiplayer(&mut self, options: crate::multiplayer_launch::Options) {
+        if let Some(route) = &mut self.multiplayer {
+            route.configure_launch(options);
+        }
+    }
     #[allow(clippy::too_many_arguments)] // Independent original-input roots and V2 output roots.
     pub fn load(
         index: &ArchiveIndex,
@@ -366,6 +371,7 @@ pub struct Menu {
     desktop_exit_requested: bool,
     dirty: bool,
     single_mode: bool,
+    network_launch_pending: bool,
 }
 #[derive(Clone, Copy)]
 enum MenuCuePage {
@@ -713,6 +719,7 @@ impl Menu {
             desktop_exit_requested: false,
             dirty: true,
             single_mode: false,
+            network_launch_pending: false,
         }
     }
     pub fn select(&mut self, selected: Option<usize>, pressed: bool) {
@@ -730,6 +737,26 @@ impl Menu {
             self.selected = selected;
             self.pressed = pressed;
             self.dirty = true;
+        }
+    }
+    pub(crate) fn launch_multiplayer(&mut self, options: crate::multiplayer_launch::Options) {
+        self.network_launch_pending = options.mode.is_some();
+        self.multiplayer.configure_launch(options);
+        if self.network_launch_pending
+            && self.profile.store.current.is_none()
+            && !self.profile.visible
+        {
+            self.profile.open_selection();
+        }
+        self.resume_network_launch();
+    }
+    fn resume_network_launch(&mut self) {
+        if self.network_launch_pending && !self.profile.visible {
+            self.network_launch_pending = false;
+            if self.profile.store.current.is_some() {
+                self.selected = Some(3);
+                self.activate();
+            }
         }
     }
     pub fn pointer(&mut self, p: [f32; 2]) {
@@ -1360,6 +1387,7 @@ impl Menu {
         if self.desktop_exit_requested {
             return Ok(());
         }
+        self.resume_network_launch();
         self.multiplayer.poll();
         if self.multiplayer.visible {
             let panel = self.multiplayer.draw(
