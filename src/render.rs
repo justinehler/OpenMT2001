@@ -33,6 +33,26 @@ struct TextureCache {
 pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
+fn surface_sampler_descriptor(anisotropy: u16) -> wgpu::SamplerDescriptor<'static> {
+    wgpu::SamplerDescriptor {
+        label: Some("repeat surface sampler"),
+        address_mode_u: wgpu::AddressMode::Repeat,
+        address_mode_v: wgpu::AddressMode::Repeat,
+        address_mode_w: wgpu::AddressMode::Repeat,
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        // wgpu requires linear mag/min/mip filters for anisotropy. Opting in
+        // therefore implies trilinear filtering, independently of fidelity #67.
+        mipmap_filter: if anisotropy > 1 {
+            wgpu::MipmapFilterMode::Linear
+        } else {
+            wgpu::MipmapFilterMode::Nearest
+        },
+        anisotropy_clamp: anisotropy,
+        ..Default::default()
+    }
+}
+
 /// Original linear table fog on a device advertising FOGTABLE and WFOG.
 /// Distances use eye-space depth, not radial distance or depth-buffer values.
 #[derive(Clone, Copy, Debug)]
@@ -239,6 +259,7 @@ pub struct Renderer {
     window_texture: RefCell<Option<WindowTextureGpu>>,
     surface_sampler: wgpu::Sampler,
     ui_mmpx: bool,
+    anisotropic_surface_sampler: Option<wgpu::Sampler>,
     #[cfg(any(test, feature = "capture"))]
     bypass_texture_cache: std::cell::Cell<bool>,
 }
@@ -528,22 +549,14 @@ impl Renderer {
         let static_opaque_pipeline = make_pipeline(SurfaceMode::StaticOpaque);
         let facade_pipeline = make_pipeline(SurfaceMode::FacadeBlend);
         let landlord_medallion_pipeline = make_pipeline(SurfaceMode::LandlordMedallion);
-        let surface_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("repeat surface sampler"),
-            address_mode_u: wgpu::AddressMode::Repeat,
-            address_mode_v: wgpu::AddressMode::Repeat,
-            address_mode_w: wgpu::AddressMode::Repeat,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-            ..Default::default()
-        });
+        let surface_sampler = device.create_sampler(&surface_sampler_descriptor(1));
         Self {
             submission_profile: None,
             texture_cache: RefCell::default(),
             window_texture: RefCell::default(),
             surface_sampler,
             ui_mmpx: false,
+            anisotropic_surface_sampler: None,
             #[cfg(any(test, feature = "capture"))]
             bypass_texture_cache: std::cell::Cell::new(false),
             overlay_pipeline,
@@ -571,6 +584,35 @@ impl Renderer {
             queue,
             pipeline,
             adapter_name,
+        }
+    }
+
+    /// Configure sampling before preparing scenes. Reprepare existing scenes
+    /// after changing this setting so their retained bindings use the new sampler.
+    /// Values above one imply trilinear filtering. UI and unmipped images keep
+    /// the original sampler, including when both images share one sampler.
+    pub fn set_surface_anisotropy(&mut self, anisotropy: u8) {
+        let anisotropy = u16::from(anisotropy.clamp(1, 16));
+        self.anisotropic_surface_sampler = (anisotropy > 1).then(|| {
+            self.device
+                .create_sampler(&surface_sampler_descriptor(anisotropy))
+        });
+    }
+
+    fn sampler_for_textures(
+        &self,
+        mode: SurfaceMode,
+        primary: &wgpu::Texture,
+        secondary: Option<&wgpu::Texture>,
+    ) -> &wgpu::Sampler {
+        if !matches!(mode, SurfaceMode::Overlay | SurfaceMode::UiDepth)
+            && primary.mip_level_count() > 1
+            && secondary.is_none_or(|texture| texture.mip_level_count() > 1)
+            && let Some(sampler) = &self.anisotropic_surface_sampler
+        {
+            sampler
+        } else {
+            &self.surface_sampler
         }
     }
 
@@ -1041,13 +1083,16 @@ impl Renderer {
         surface: &mut GpuDraw,
         secondary: (wgpu::Texture, wgpu::TextureView),
     ) {
+        let sampler = self.sampler_for_textures(surface.mode, &surface.texture, Some(&secondary.0));
         if surface
             .secondary
             .as_ref()
             .is_some_and(|old| old.0 == secondary.0)
+            && surface.sampler == *sampler
         {
             return;
         }
+        surface.sampler = sampler.clone();
         surface.bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("retained facade texture bindings"),
             layout: &self.facade_pipeline.get_bind_group_layout(0),
@@ -1097,7 +1142,13 @@ impl Renderer {
             .as_ref()
             .map(|image| self.upload_secondary(draw.mode, image))
             .transpose()?;
-        let sampler = self.surface_sampler.clone();
+        let sampler = self
+            .sampler_for_textures(
+                draw.mode,
+                &texture,
+                secondary.as_ref().map(|image| &image.0),
+            )
+            .clone();
         let mut entries = vec![
             wgpu::BindGroupEntry {
                 binding: 0,
@@ -1481,6 +1532,9 @@ impl Renderer {
         }
     }
 }
+
+#[cfg(test)]
+mod anisotropy_tests;
 
 fn camera_uniform(camera: [f32; 16], fog: Option<EyeFog>) -> Result<[f32; 24], String> {
     if !camera.into_iter().all(f32::is_finite) {
