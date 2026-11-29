@@ -190,7 +190,7 @@ fn restore(
         .iter()
         .zip(save.sections.iter().filter(|section| section.tag == 0x4000))
     {
-        construction::decode(&save, event, section.offset, &clock)?
+        construction::decode(&save, event, section.offset, &clock, false)?
             .unwrap()
             .restore(&mut observed.queue, |command| match command {
                 Command::Open(command) => apply(
