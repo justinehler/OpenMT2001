@@ -34,7 +34,7 @@ pub fn advance(
     crate::ai_trace::player("step", player);
     if let Some(tick) = crate::ai_trace::tick() {
         eprintln!(
-            "AI-CLOCK t={tick} slot={} normal={} day={}",
+            "AI-CLOCK t={tick} slot={} controller_tick={} day_tick={}",
             player.bytes[0x1bc], controls.normal_tick, controls.day_tick
         );
     }
