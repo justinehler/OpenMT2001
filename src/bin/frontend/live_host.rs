@@ -2357,26 +2357,7 @@ impl Host {
                 }
                 Event::Command(openmt2001::live_commands::Event::OutcomeNotice { .. }) => Ok(0),
                 Event::Command(openmt2001::live_commands::Event::Outcome(call)) => {
-                    use openmt2001::outcome_notice::Call;
-                    match call {
-                        Call::Show => human_dialog_ui(prompts, 0x43be20, [0; 4], 0, None)?,
-                        Call::Pause | Call::Timers(_) => return Err(
-                            "Outcome pause/timers reached presentation before Session application"
-                                .into(),
-                        ),
-                        Call::Handler { callback, context } => {
-                            if callback == Some(0x48b490) { *outcome_callback_seen = true; }
-                            if let Some(context) = context { *outcome_context = Some(context); }
-                            prompts.iter_mut().rev().find_map(|r| r.dialog.as_mut())
-                                .ok_or("Outcome modal missing allocated prompt")?.outcome(call)?;
-                        }
-                        other => prompts
-                            .iter_mut()
-                            .rev()
-                            .find_map(|r| r.dialog.as_mut())
-                            .ok_or("Outcome modal missing allocated prompt")?
-                            .outcome(other)?,
-                    }
+                    outcome_ui(call, prompts, outcome_callback_seen, outcome_context)?;
                     Ok(0)
                 }
                 Event::HumanDialog { call, name } => {
@@ -3958,6 +3939,14 @@ fn human_dialog_ui(
 #[cfg(test)]
 #[path = "live_host/property_status_tests.rs"]
 mod property_status_tests;
+
+#[path = "live_host/outcome.rs"]
+mod outcome;
+use outcome::outcome_ui;
+
+#[cfg(test)]
+#[path = "live_host/outcome_tests.rs"]
+mod outcome_tests;
 
 #[cfg(test)]
 mod tests {
