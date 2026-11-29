@@ -850,14 +850,12 @@ impl Load {
                 pressed && selected == Some(i),
                 disabled,
             )?;
-            let mut text = b;
-            text[1] += (b[3] - b[1] - 14.) / 2.;
-            ui::text(
+            // Load action builder 493f90 selects style 9.
+            ui::text_widget_style9(
                 &mut fonts,
                 &self.tab,
                 &self.strings[[1435, 1439, 1434][i]],
-                text,
-                true,
+                b,
                 if disabled { 0xff777777 } else { 0xffffffff },
             )?;
         }

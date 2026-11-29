@@ -2068,6 +2068,7 @@ impl Intro {
                     }
                     if pressed
                         && !view.mouse_buttons[1]
+                        && (!self.camera_physical.left_shift() || view.strategic)
                         && !view
                             .live_status
                             .as_ref()

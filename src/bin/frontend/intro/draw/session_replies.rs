@@ -136,7 +136,8 @@ impl Intro {
                         }
                         crate::live_host::report_status(&status, view.live_status.as_ref());
                         view.stats_requested = status.stats.is_some();
-                        tutorial_completed = status.tutorial_completed;
+                        tutorial_completed =
+                            status.tutorial_completed && status.result_review.is_none();
                         if let Some(category) = refresh::demolished_category(
                             view.selected,
                             &view.scene.inspection_buildings,

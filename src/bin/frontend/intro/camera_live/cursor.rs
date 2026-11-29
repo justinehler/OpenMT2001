@@ -63,6 +63,15 @@ pub struct WorldPick {
 }
 
 impl WorldPick {
+    pub fn from_target(target: crate::tooltip::world::Target) -> Self {
+        match target {
+            crate::tooltip::world::Target::City(hit) => Self::from_hit(hit),
+            crate::tooltip::world::Target::Descriptor { kind, .. } => Self {
+                kind,
+                related: false,
+            },
+        }
+    }
     /// The engine's city pick returns a block, plus the building under the
     /// pointer when one is hit.
     pub fn from_hit(hit: crate::selection::Hit) -> Self {
@@ -128,6 +137,16 @@ pub fn pick_status_requests(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn citizen_targets_reach_the_citizen_cursor() {
+        for kind in [1, 2] {
+            let target = crate::tooltip::world::Target::Descriptor { kind, id: 72 };
+            let pick = Some(WorldPick::from_target(target));
+            assert_eq!(pick_status_state(pick, false), 6);
+            assert_eq!(pick_status_host_index(pick, false, false), 6);
+        }
+    }
 
     fn shown(cursor: &mut Cursor, requests: Vec<CursorRequest>) -> u32 {
         for request in requests {
