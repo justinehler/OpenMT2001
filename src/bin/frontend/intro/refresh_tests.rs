@@ -480,7 +480,7 @@ fn intro_refresh_component_graph_none_keeps_c_and_endpoint_on_late_error() {
     let pins = Pins::new(&old);
     let mut next = Headless::empty();
     let mut retry = Retry::default();
-    let bad = vec![apartment(9, 2.), apartment(8, f32::MAX)];
+    let bad = vec![apartment(9, 2.), apartment(8, f32::NAN)];
     assert_eq!(
         prepare_refresh(
             &mut old,
@@ -492,7 +492,7 @@ fn intro_refresh_component_graph_none_keeps_c_and_endpoint_on_late_error() {
         )
         .err()
         .unwrap(),
-        "apartment potential rent display range"
+        "nonfinite apartment display value"
     );
     pins.assert(&old);
     assert!(!worker.retired());

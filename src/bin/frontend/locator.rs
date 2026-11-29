@@ -13,7 +13,7 @@ use openmt2001::{
     business_pool::BusinessCatalog,
     pe::PeImage,
     render::{PreparedScene, Renderer},
-    render_scene::Scene,
+    render_scene::{InspectionBuilding, Scene},
     texture::TextureSet,
 };
 use std::{fs, path::Path};
@@ -88,6 +88,8 @@ pub struct Assets {
     pub property_lease_available: [bool; 52],
     player_buttons: [[Surface; 4]; 10],
     pub city_layout: ui::MppModes,
+    city_header: [f32; 4],
+    city_tab_heights: [u32; 3],
     people_selector: [f32; 4],
     /// Generic images 13..=17, the tab-row backings of `ui::TabState`.
     tab_backings: [Surface; 5],
@@ -398,6 +400,21 @@ impl Assets {
             return Err("MPP button spacing texture differs from button size".into());
         }
         let city_layout = ui::mpp_modes(regions[9], [button.width, button.height])?;
+        let mut city_tab_heights = [generic.textures[195].height, 0, 0];
+        for (bank, path) in [
+            "gamedata2/GenericTextures800/textures.gtd",
+            "gamedata2/GenericTextures1024/textures.gtd",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let textures = TextureSet::parse(payload(path)?).map_err(|e| e.to_string())?;
+            city_tab_heights[bank + 1] = textures
+                .textures
+                .get(195)
+                .ok_or("missing city tab image")?
+                .height;
+        }
         //40a950/41f750: the informational list starts five pixels below
         //the named main window and reserves the indicator image's width.
         let [l, t, r, b] = regions[9];
@@ -654,6 +671,8 @@ impl Assets {
             offer_button_tab: fs::read(installer.join("Standard/fonts/tahoma11noantip.tab"))
                 .map_err(|e| e.to_string())?,
             currency_suffix: names.get(3).and_then(|s| s.first()).copied() != Some(0x4c),
+            city_header: city_layout.header,
+            city_tab_heights,
             city_layout,
             people_selector,
             prestige_star: Surface::new(&generic.textures[109]),
@@ -707,6 +726,24 @@ impl Assets {
                 std::array::from_fn(|phase| Surface::new(&generic.textures[first + phase]))
             }),
         })
+    }
+    pub fn update_city_header(&mut self, display: [u32; 2]) -> bool {
+        if display.contains(&0) {
+            return false;
+        }
+        let header = ui::city_header(self.main_window, self.city_tab_heights, display);
+        let changed = self.city_header != header;
+        self.city_header = header;
+        changed
+    }
+    fn city_bar_title(&self, fonts: &mut [Surface], encoded: &[u8]) -> Result<(), String> {
+        ui::text_widget_style4(
+            fonts,
+            &self.tab,
+            encoded,
+            self.city_header,
+            self.text_palette[16],
+        )
     }
     /// Original4044b0 fields on the retained original MPP frame. Compact host row placement.
     fn people_arrow_bounds(&self, right: bool) -> [f32; 4] {
@@ -802,6 +839,27 @@ impl Assets {
             return Some(32);
         }
         None
+    }
+    /// 4024b0 installs the fixed 533254 caption IDs on the block tabs.
+    /// Row1161 includes both prices; ownership never changes this caption.
+    pub fn property_tab_tooltip_at(
+        &self,
+        state: &crate::utility_report::View,
+        point: [i32; 2],
+        report: &crate::block_information::Report,
+        category: usize,
+    ) -> Option<(usize, u32)> {
+        if state.property_offer_open() || state.property_rights_open() {
+            return None;
+        }
+        // Special-property tab2 has its own classification-dependent caption.
+        // Do not substitute an ordinary Land Rent caption for that control.
+        let count = if report.categories[category].is_some() {
+            self.property_tab_count(report, category)
+        } else {
+            1
+        };
+        crate::tooltip::block_tab_at(&self.city_layout.buttons, count, point)
     }
     fn property_control_at(
         &self,
@@ -2597,7 +2655,7 @@ impl Assets {
             if state.body_open() && state.poll_info {
                 self.poll_report(state, scene, &mut fonts)?;
             } else if state.body_open() && state.city_info {
-                solid.rect(self.city_layout.header, [self.text_palette[17]; 4]);
+                solid.rect(self.city_header, [self.text_palette[17]; 4]);
                 if state.rights_mode {
                     surfaces.extend(self.rights_report(&mut fonts)?);
                 } else if state.prestige_mode || state.ownership_mode {
@@ -2683,8 +2741,8 @@ impl Assets {
                     );
                     surfaces.push(icon);
                 }
-                solid.rect(self.city_layout.header, [self.text_palette[17]; 4]);
-                self.bar_title(&mut fonts, &self.strings[1447 + mode])?;
+                solid.rect(self.city_header, [self.text_palette[17]; 4]);
+                self.city_bar_title(&mut fonts, &self.strings[1447 + mode])?;
                 if state.my_business {
                     let list = self.owned_list();
                     let mut owned_fonts = self.ownership_fonts.clone();
@@ -2938,7 +2996,7 @@ impl Assets {
         Ok(())
     }
     fn city_report(&self, state: &Locator, fonts: &mut [Surface]) -> Result<Vec<Surface>, String> {
-        self.bar_title(
+        self.city_bar_title(
             fonts,
             &self.strings[if state.prestige_mode { 1443 } else { 1445 }],
         )?;
@@ -2956,7 +3014,7 @@ impl Assets {
         ));
     }
     fn rights_report(&self, fonts: &mut [Surface]) -> Result<Vec<Surface>, String> {
-        self.bar_title(fonts, &self.strings[1444])?;
+        self.city_bar_title(fonts, &self.strings[1444])?;
         navigator_report::Rights {
             pages: &self.fonts,
             tab: &self.tab,
@@ -2975,7 +3033,7 @@ impl Assets {
         solid: &mut Surface,
     ) -> Result<(), String> {
         // Original 410f89 names the page; 4105ef sets its People caption.
-        self.bar_title(fonts, &self.strings[1442])?;
+        self.city_bar_title(fonts, &self.strings[1442])?;
         let [l, top, r, bottom] = self.people_selector;
         ui::text_fit(
             fonts,
@@ -3116,7 +3174,7 @@ impl Assets {
         let mut title = format[..at].to_vec();
         title.extend(name);
         title.extend_from_slice(&format[at + 2..]);
-        self.bar_title(fonts, &title)?;
+        self.city_bar_title(fonts, &title)?;
         for (i, rect) in self.player_period_rects().into_iter().enumerate() {
             let action = Action::PeriodStep(i != 0);
             let variant = if state.pressed == Some(action) {
@@ -3145,7 +3203,7 @@ impl Assets {
             self.text_palette[0],
         )?;
         let mut section = Surface::solid();
-        section.rect(self.city_layout.header, [self.text_palette[17]; 4]);
+        section.rect(self.city_header, [self.text_palette[17]; 4]);
         surfaces.push(section);
         surfaces.extend(self.navigator_list().paint(
             &state.player,
@@ -3193,8 +3251,15 @@ impl Assets {
         colors: Option<&[u32; 600]>,
     ) -> Result<Surface, String> {
         let mut surface = Surface::solid();
-        if !state.body_open() || state.city_info || state.poll_info {
+        if !state.body_open() || state.poll_info {
             return Ok(surface);
+        }
+        if state.city_info {
+            return city_information_footprints(
+                &self.owner_palette,
+                &scene.inspection_buildings,
+                colors,
+            );
         }
         let selected = state.world_selected()?;
         for building in &scene.inspection_buildings {
@@ -3234,24 +3299,7 @@ impl Assets {
             } else {
                 0xffffffff
             };
-            let bounds = building
-                .bounds
-                .map(|p| std::array::from_fn(|i| p[i] + building.translation[i]));
-            let points = footprint(bounds);
-            for i in [0, 1, 2, 0, 2, 3] {
-                let p = points[i];
-                surface.vertices.push([
-                    p[0],
-                    p[1],
-                    p[2],
-                    ((color >> 16) & 255) as f32 / 255.,
-                    ((color >> 8) & 255) as f32 / 255.,
-                    (color & 255) as f32 / 255.,
-                    0.,
-                    0.,
-                ]);
-                surface.alpha.push((color >> 24) as u8);
-            }
+            append_footprint(&mut surface, building, color);
         }
         Ok(surface)
     }
@@ -4135,6 +4183,53 @@ fn type_color(base: u32, kind: u32, selected: Option<u32>, tick: u32) -> u32 {
         base
     }
 }
+// City Information enables the mode-3 footprints at 0x410605. Its refreshed
+// building colours (0x42a600) retain the owner palette or unowned grey, including
+// apartments and city buildings, without Locator's selection highlighting.
+fn city_information_footprints(
+    palette: &[u32; 10],
+    buildings: &[InspectionBuilding],
+    colors: Option<&[u32; 600]>,
+) -> Result<Surface, String> {
+    let mut surface = Surface::solid();
+    for building in buildings {
+        let color = if let Some(colors) = colors {
+            let slot = building
+                .runtime_slot
+                .or(building.saved_slot)
+                .ok_or("City Information footprint has no building slot")?;
+            *colors
+                .get(slot)
+                .ok_or("City Information footprint slot leaves building arena")?
+        } else {
+            owner_color(palette, building.saved_owner_character)?
+        };
+        append_footprint(&mut surface, building, color);
+    }
+    Ok(surface)
+}
+
+fn append_footprint(surface: &mut Surface, building: &InspectionBuilding, color: u32) {
+    let bounds = building
+        .bounds
+        .map(|p| std::array::from_fn(|i| p[i] + building.translation[i]));
+    let points = footprint(bounds);
+    for i in [0, 1, 2, 0, 2, 3] {
+        let p = points[i];
+        surface.vertices.push([
+            p[0],
+            p[1],
+            p[2],
+            ((color >> 16) & 255) as f32 / 255.,
+            ((color >> 8) & 255) as f32 / 255.,
+            (color & 255) as f32 / 255.,
+            0.,
+            0.,
+        ]);
+        surface.alpha.push((color >> 24) as u8);
+    }
+}
+
 fn footprint(bounds: [[f32; 3]; 8]) -> [[f32; 3]; 4] {
     [(0, 2., 2.), (1, -2., 2.), (7, -2., -2.), (6, 2., -2.)].map(|(i, x, z)| {
         [
@@ -4278,6 +4373,119 @@ fn type_list_layout([l, t, r, b]: [f32; 4], scroll_width: f32) -> ([f32; 4], [f3
 
 #[cfg(test)]
 mod tests {
+    fn map_building(lot: [u8; 4], owner: Option<u32>, slot: usize) -> InspectionBuilding {
+        let [x, z, width, depth] = lot.map(f32::from);
+        // Synthetic model bounds for 10-unit lot cells on a block at (100, 200).
+        let bounds = std::array::from_fn(|corner| {
+            [
+                if corner & 1 == 0 {
+                    -width * 5.
+                } else {
+                    width * 5.
+                },
+                if corner & 2 == 0 { 0. } else { 20. },
+                if corner & 4 == 0 {
+                    -depth * 5.
+                } else {
+                    depth * 5.
+                },
+            ]
+        });
+        InspectionBuilding {
+            category: 0,
+            saved_slot: None,
+            runtime_slot: Some(slot),
+            lot,
+            height: 2,
+            kind: 0,
+            quality: 0,
+            saved_business: None,
+            initialized_business: owner.map(|character| {
+                openmt2001::render_scene::SavedBusinessInspection {
+                    slot,
+                    record: [0; 0x220],
+                    owner_character: Some(character),
+                    business_type: 0,
+                    name_text_id: 0,
+                    account: openmt2001::economy::BusinessAccount {
+                        cost_balance: 0.,
+                        balance: 0.,
+                    },
+                }
+            }),
+            initialized_apartment: None,
+            saved_owner_character: owner,
+            camera_entrance: None,
+            bounds,
+            center: [0.; 3],
+            radius: 0.,
+            translation: [65. + x * 10. + width * 5., 0.5, 165. + z * 10. + depth * 5.],
+        }
+    }
+
+    fn assert_map_rect(surface: &Surface, index: usize, rect: [f32; 4], color: u32) {
+        let [left, top, right, bottom] = rect;
+        let corners = [[left, top], [right, top], [right, bottom], [left, bottom]];
+        for (vertex, corner) in surface.vertices[index * 6..index * 6 + 6]
+            .iter()
+            .zip([0, 1, 2, 0, 2, 3])
+        {
+            assert_eq!(&vertex[..3], &[corners[corner][0], 0., corners[corner][1]]);
+            assert_eq!(
+                &vertex[3..6],
+                &[16, 8, 0].map(|shift| ((color >> shift) & 255) as f32 / 255.)
+            );
+        }
+        assert_eq!(
+            &surface.alpha[index * 6..index * 6 + 6],
+            &[(color >> 24) as u8; 6]
+        );
+    }
+
+    #[test]
+    fn city_information_footprints_follow_live_lots_and_owner_colors() {
+        let mut palette = [0; 10];
+        palette[0] = 0xffff0000;
+        palette[2] = 0xff00ff00;
+        palette[6] = 0xffffc0cb;
+        let mut buildings = vec![
+            map_building([0, 0, 2, 3], Some(0), 17),
+            map_building([3, 0, 1, 2], Some(2), 4),
+            map_building([4, 4, 3, 3], None, 99),
+            map_building([0, 5, 2, 2], Some(6), 5),
+        ];
+        buildings[2].kind = 2;
+        // Apartments retain their owner's colour even without a retail record.
+        buildings[3].kind = 1;
+        buildings[3].initialized_business = None;
+        let surface = city_information_footprints(&palette, &buildings, None).unwrap();
+        assert_eq!(surface.vertices.len(), 24);
+        assert_map_rect(&surface, 0, [67., 167., 83., 193.], palette[0]);
+        assert_map_rect(&surface, 1, [97., 167., 103., 183.], palette[2]);
+        assert_map_rect(&surface, 2, [107., 207., 133., 233.], 0xff808080);
+        assert_map_rect(&surface, 3, [67., 217., 83., 233.], palette[6]);
+
+        // Rebuilding the layer consumes the current records after demolition
+        // and ownership changes, with no retained stale rectangles.
+        buildings.remove(0);
+        buildings[0].saved_owner_character = Some(0);
+        let surface = city_information_footprints(&palette, &buildings, None).unwrap();
+        assert_eq!(surface.vertices.len(), 18);
+        assert_map_rect(&surface, 0, [97., 167., 103., 183.], palette[0]);
+
+        // The live graph's colours use pool slots, not the scene's draw order.
+        let mut colors = [0; 600];
+        colors[4] = 0xff123456;
+        colors[99] = 0xff808080;
+        colors[5] = palette[6];
+        buildings[0].saved_slot = Some(1);
+        buildings[2].saved_slot = buildings[2].runtime_slot.take();
+        let surface = city_information_footprints(&palette, &buildings, Some(&colors)).unwrap();
+        assert_map_rect(&surface, 0, [97., 167., 103., 183.], colors[4]);
+        assert_map_rect(&surface, 1, [107., 207., 133., 233.], colors[99]);
+        assert_map_rect(&surface, 2, [67., 217., 83., 233.], colors[5]);
+    }
+
     #[test]
     #[ignore = "requires original Locator list and vertical scrollbar fixture"]
     fn matches_native_locator_list_and_scrollbar() {
@@ -5032,13 +5240,21 @@ mod tests {
             state.mouse(&assets, &scene, Some(city_points[0]), false);
             assert!(!state.prestige_mode && !state.ownership_mode);
 
-            assert!(
-                assets
-                    .footprints(&state, &scene)
-                    .unwrap()
-                    .vertices
-                    .is_empty()
+            let footprints = assets.footprints(&state, &scene).unwrap();
+            assert_eq!(
+                footprints.vertices.len(),
+                scene.inspection_buildings.len() * 6
             );
+            for (building, vertices) in scene
+                .inspection_buildings
+                .iter()
+                .zip(footprints.vertices.as_chunks::<6>().0)
+            {
+                let color =
+                    owner_color(&assets.owner_palette, building.saved_owner_character).unwrap();
+                let rgb = [16, 8, 0].map(|shift| ((color >> shift) & 255) as f32 / 255.);
+                assert!(vertices.iter().all(|vertex| vertex[3..6] == rgb));
+            }
             for mode in 0..4 {
                 assert_eq!(state.people_mode, mode);
                 let prepared = assets.prepare(&renderer, &state, &scene).unwrap();
@@ -6128,6 +6344,36 @@ mod open_facing_fixture {
 #[cfg(test)]
 mod main_title_tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires the supplied archive, installer fonts and v1.4 language"]
+    fn city_header_uses_original_resolution_bank() {
+        let f = crate::business_view::facing_fixture::Inputs::read();
+        let strings = f.strings.iter().map(Vec::as_slice).collect::<Vec<_>>();
+        let mut assets = Assets::load(
+            &f.index(),
+            &f.archive,
+            &f.installer,
+            &strings,
+            &f.executable,
+        )
+        .unwrap();
+        let tabs = assets.city_layout.buttons;
+        let property_header = assets.city_layout.header;
+        assert!(assets.update_city_header([1024, 768]));
+        assert_eq!(assets.city_header[1], 55.6);
+        assert_eq!((assets.city_header[1] * 1.6).floor(), 88.);
+        assert_eq!(assets.city_header[3] - assets.city_header[1], 14.);
+        assert_eq!(
+            (assets.tab_strip(4, Some(0), false)[0].vertices[0][1] * 1.6).round(),
+            50.
+        );
+        assert!(!assets.update_city_header([1024, 768]));
+        assert_eq!(assets.city_layout.buttons, tabs);
+        assert_eq!(assets.city_layout.header, property_header);
+        assert!(assets.update_city_header([640, 480]));
+        assert_eq!(assets.city_header, property_header);
+    }
 
     fn glyph_extent(pages: &[Surface]) -> [f32; 4] {
         pages.iter().flat_map(|p| p.vertices.iter()).fold(

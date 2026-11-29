@@ -40,6 +40,38 @@ fn vertex_main(
     return out;
 }
 
+// Half a logical pixel in clip space. The rasterizer supplies the physical scale.
+override star_half_width: f32 = 1.0;
+override star_half_height: f32 = 1.0;
+
+@vertex
+fn star_vertex(
+    @location(0) position: vec3<f32>,
+    @location(1) color: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) specular: vec3<f32>,
+    @location(4) secondary_uv: vec2<f32>,
+    @location(5) diffuse_alpha: f32,
+    @builtin(vertex_index) corner: u32,
+) -> VertexOutput {
+    let offsets = array<vec2<f32>, 6>(
+        vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-1.0, 1.0),
+        vec2(-1.0, 1.0), vec2(1.0, -1.0), vec2(1.0, 1.0),
+    );
+    var out: VertexOutput;
+    out.clip = scene.camera * vec4(position, 1.0);
+    out.clip = vec4(out.clip.xy + offsets[corner] *
+        vec2(star_half_width, star_half_height) * out.clip.w, out.clip.zw);
+    out.eye_depth = out.clip.w;
+    out.world = position;
+    out.color = color;
+    out.uv = uv;
+    out.specular = specular;
+    out.secondary_uv = secondary_uv;
+    out.diffuse_alpha = diffuse_alpha;
+    return out;
+}
+
 fn apply_fog(color: vec4<f32>, depth: f32) -> vec4<f32> {
     if scene.fog_color.a == 0.0 {
         return color;

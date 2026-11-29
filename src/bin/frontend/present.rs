@@ -376,6 +376,7 @@ pub struct Capture {
 pub struct Blit {
     filter: PresentFilter,
     sharp_layout: Option<wgpu::BindGroupLayout>,
+    sharp_binding: RefCell<Option<([u32; 2], wgpu::BindGroup)>>,
     layout: wgpu::BindGroupLayout,
     surface: wgpu::RenderPipeline,
     capture: wgpu::RenderPipeline,
@@ -490,6 +491,7 @@ impl Blit {
             layout,
             filter,
             sharp_layout,
+            sharp_binding: RefCell::new(None),
         }
     }
 
@@ -526,23 +528,29 @@ impl Blit {
         [width, height]: [u32; 2],
     ) {
         let [x, y, w, h] = frame_rect([width, height]);
-        // Separate immutable data per draw also covers resized windows and captures
-        // without queue-write ordering dependencies. Original allocates nothing.
-        let sharp_binding = self.sharp_layout.as_ref().map(|layout| {
+        // Immutable bindings keep captures and resize encodes independent of
+        // queue-write ordering. Reuse the current size's buffer on every frame.
+        let mut cached = self.sharp_binding.borrow_mut();
+        if let Some(layout) = &self.sharp_layout
+            && cached
+                .as_ref()
+                .is_none_or(|(size, _)| *size != [width, height])
+        {
             let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("Sharp bilinear target size"),
                 contents: bytemuck::cast_slice(&[w, h, 0., 0.]),
                 usage: wgpu::BufferUsages::UNIFORM,
             });
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
+            let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Sharp bilinear target size"),
                 layout,
                 entries: &[wgpu::BindGroupEntry {
                     binding: 0,
                     resource: buffer.as_entire_binding(),
                 }],
-            })
-        });
+            });
+            *cached = Some(([width, height], binding));
+        }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: None,
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -562,7 +570,7 @@ impl Blit {
         pass.set_viewport(x, y, w, h, 0., 1.);
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, binding, &[]);
-        if let Some(binding) = &sharp_binding {
+        if let Some((_, binding)) = cached.as_ref() {
             pass.set_bind_group(1, binding, &[]);
         }
         pass.draw(0..3, 0..1);
@@ -814,7 +822,11 @@ mod render_settings_gpu_tests {
                 }
             }
         }
+        let cached = sharp.sharp_binding.borrow().as_ref().unwrap().1.clone();
+        render(&sharp, 20, 6);
+        assert_eq!(sharp.sharp_binding.borrow().as_ref().unwrap().1, cached);
         let sharp_pixels = render(&sharp, 10, 8);
+        assert_ne!(sharp.sharp_binding.borrow().as_ref().unwrap().1, cached);
         let linear_pixels = render(&linear, 10, 8);
         assert_ne!(sharp_pixels, linear_pixels);
         let transitions = |pixels: &[u8]| {

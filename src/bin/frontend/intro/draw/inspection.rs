@@ -4,6 +4,13 @@ use super::*;
 impl Intro {
     pub(super) fn draw_inspection(&mut self, presenter: &Presenter) -> Result<bool, String> {
         if let Some(view) = &mut self.inspection {
+            let size = presenter.window.inner_size();
+            if let Some(menu) = &mut self.menu
+                && menu.update_city_header([size.width, size.height])
+                && let Some(locator) = &mut view.locator
+            {
+                locator.dirty = true;
+            }
             if view.tutorial_start.holds_loading(
                 view.tutorial_camera_seen,
                 !view.camera_turns.is_empty(),
@@ -84,9 +91,24 @@ impl Intro {
                 let speed_icon = time_icon
                     .filter(|(button, _)| *button == crate::time_panel::Button::Speed)
                     .map(|(_, id)| id);
-                let visible_icon = view
-                    .icon_tooltip_dwell
-                    .advance(speed_icon.or(side_icon).or(icon));
+                let panel_target = self
+                    .menu
+                    .as_ref()
+                    .and_then(|menu| view.panel_tooltip(menu, &self.assets.selection.blocks));
+                let panel_icon = panel_target.map(|(_, id)| id);
+                let target = panel_target
+                    .map(|(key, id)| {
+                        use camera_live::focus::ChildKey;
+                        let identity = match key {
+                            ChildKey::MainToggle => 0x10000,
+                            ChildKey::ComparisonToggle => 0x10001,
+                            ChildKey::MainTab(index) => 0x10002 + index as u32,
+                            _ => id,
+                        };
+                        (identity, id)
+                    })
+                    .or_else(|| speed_icon.or(side_icon).or(icon).map(|id| (id, id)));
+                let visible_icon = view.icon_tooltip_dwell.advance_widget(target);
                 let tooltip_state = time_icon
                     .filter(|(button, _)| {
                         *button == crate::time_panel::Button::ScenarioReminder
@@ -99,7 +121,10 @@ impl Intro {
                         visible_icon.zip(view.pointer.map(|point| {
                             //New CityMode captions use the same 640-space
                             //pointer as the live focus owner and speed help.
-                            if speed_icon.is_some() || matches!(icon, Some(1150..=1153)) {
+                            if panel_icon.is_some()
+                                || speed_icon.is_some()
+                                || matches!(icon, Some(1150..=1153))
+                            {
                                 point.map(|v| v / 2)
                             } else {
                                 point

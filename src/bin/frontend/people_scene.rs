@@ -921,7 +921,7 @@ mod tests {
     }
 
     #[test]
-    fn shopping_bag_pass_reuses_visible_body_frame_pose_and_tint() {
+    fn resident_and_bag_passes_keep_specular_off_and_reuse_frame_pose_and_tint() {
         use openmt2001::{render::SurfaceMode, render_scene::OwnedDraw};
         let mut tga = vec![0; 18 + 384 * 177 * 4];
         tga[2] = 2;
@@ -931,11 +931,16 @@ mod tests {
         let markers = 18 + (177 - 97) * 384 * 4;
         tga[markers] = 64;
         tga[markers + 4] = 192;
+        let diffuse_row = 18 + (177 - 33) * 384 * 4;
+        tga[diffuse_row..diffuse_row + 384 * 4].fill(0x80);
+        let suncolors = openmt2001::lighting::SunColors::parse(&tga).unwrap();
+        let light = suncolors.sample(0, 0).unwrap();
+        let normal = [light.direction[0], light.direction[1], -light.direction[2]];
         let part = |page| {
             vec![Part {
                 page,
                 vertices: vec![[1., 2., 3., 1., 1., 1., 0.25, 0.75]; 3],
-                normals: vec![[0.; 3]; 3],
+                normals: vec![normal; 3],
             }]
         };
         let mut auxiliary = [0; 284];
@@ -950,7 +955,7 @@ mod tests {
                 bag: Some((2, 0xff123456)),
             }],
             models: [((2, true, 9), part(0)), ((34, false, 9), part(1))].into(),
-            suncolors: openmt2001::lighting::SunColors::parse(&tga).unwrap(),
+            suncolors,
             initial_time: (0, 0),
             surfaces: vec![],
             range: 0..2,
@@ -971,6 +976,30 @@ mod tests {
         layer.fill(&mut draws, &[request], (0, 0)).unwrap();
         assert_eq!(draws[0].vertices.len(), 3);
         assert_eq!(draws[1].vertices.len(), 3);
+        // 004b39d2 submits residents through 004b5a60 before 004b3a37
+        // enables specular for road vehicles. A normal facing the sun still
+        // gets no highlight in either resident pass.
+        assert!(draws[0].vertices[0][3..6].iter().all(|&c| c > 0.));
+        assert!(draws.iter().all(|draw| {
+            draw.specular
+                .as_ref()
+                .unwrap()
+                .iter()
+                .all(|&color| color == [0.; 3])
+        }));
+        let palette = openmt2001::lighting::Palette::new(
+            light.diffuse,
+            light.ambient,
+            light.diffuse,
+            0,
+            light.scale,
+        );
+        assert_ne!(
+            palette
+                .shade_specular(normal, light.direction, normal)
+                .unwrap()[1],
+            0xff000000
+        );
         assert_eq!(draws[1].vertices[0][..3], [11., 22., 27.]);
         assert_eq!(
             draws[1].vertices[0][3..6],

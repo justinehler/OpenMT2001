@@ -670,6 +670,9 @@ impl Menu {
     pub fn adjustment_assets(&self) -> &crate::business_adjustment::Assets {
         &self.assets.adjustment
     }
+    pub fn update_city_header(&mut self, display: [u32; 2]) -> bool {
+        self.assets.locator.update_city_header(display)
+    }
     pub fn locator_assets(&self) -> &crate::locator::Assets {
         &self.assets.locator
     }

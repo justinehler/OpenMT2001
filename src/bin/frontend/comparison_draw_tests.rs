@@ -201,7 +201,9 @@ fn comparison_draw_retains_opaque_title_and_six_authored_bar_outlines() {
             }
             let title = &surfaces[17];
             assert_eq!(title.alpha, [255; 6]);
-            assert_eq!(title.pixels, [0, 22, 111, 255]);
+            // The cached navy record is preserved, without a second HSV
+            // round trip changing its green channel from 23 to 22.
+            assert_eq!(title.pixels, [0, 23, 111, 255]);
             assert!(title.vertices.iter().all(|v| v[3..6] == [1.; 3]));
             assert_eq!(
                 [

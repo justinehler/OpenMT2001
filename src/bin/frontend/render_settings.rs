@@ -48,8 +48,6 @@ impl fmt::Display for RenderScale {
 #[derive(Clone, Debug, PartialEq)]
 pub struct RenderSettings {
     pub preset: Preset,
-    /// Consumed by the render-scale follow-up to #653, after FrameTarget (#656).
-    #[allow(dead_code)]
     pub render_scale: RenderScale,
     /// Consumed by the MSAA follow-up to #653.
     #[allow(dead_code)]
@@ -57,8 +55,7 @@ pub struct RenderSettings {
     /// Consumed by the FXAA follow-up to #653.
     #[allow(dead_code)]
     pub post_aa: PostAa,
-    /// Consumed by the anisotropy follow-up to #653 (after #67).
-    #[allow(dead_code)]
+    /// World textures with mipmaps; values above 1 also force trilinear filtering.
     pub anisotropy: u8,
     pub present_filter: PresentFilter,
     /// CPU-side UI atlas and cursor magnification, applied before upload.

@@ -109,7 +109,8 @@ fn original_matches_hand_built_single_sample_target() {
             blit: Blit::new(&renderer.device, format),
             format,
         };
-        let frame = FrameTarget::original(&presenter, &renderer);
+        let frame = FrameTarget::for_scale(&presenter, &renderer, RenderScale::Fixed, [1920, 1080]);
+        let original = FrameTarget::original(&presenter, &renderer);
         assert_eq!(frame.physical_size(), [1280, 960]);
         // Independent copy of the old Intro descriptors: deliberately do not
         // use FrameTarget's builder or LOGICAL_SIZE for the reference target.
@@ -148,6 +149,11 @@ fn original_matches_hand_built_single_sample_target() {
             &prepared,
         );
         renderer.draw_prepared(&frame.color_view, &frame.depth_view, &prepared);
+        renderer.draw_prepared(&original.color_view, &original.depth_view, &prepared);
+        assert_eq!(
+            readback(&renderer, &frame.color),
+            readback(&renderer, &original.color)
+        );
         let reference = readback(&renderer, &color);
         let actual = readback(&renderer, &frame.color);
         assert_eq!(actual.len(), 1280 * 960 * 4);
@@ -192,4 +198,181 @@ fn physical_size_is_independent_of_logical_size() {
         .unwrap();
     renderer.draw_prepared(&frame.color_view, &frame.depth_view, &empty);
     assert_eq!(readback(&renderer, &frame.color).len(), 317 * 239 * 4);
+}
+
+#[test]
+fn render_scale_dimensions_and_limits() {
+    assert_eq!(
+        physical_size(RenderScale::Fixed, [1920, 1080], 8192),
+        LOGICAL_SIZE
+    );
+    assert_eq!(
+        physical_size(RenderScale::Factor(2.), [1920, 1080], 8192),
+        [2560, 1920]
+    );
+    assert_eq!(
+        physical_size(RenderScale::Factor(0.5), [1920, 1080], 8192),
+        [640, 480]
+    );
+    assert_eq!(
+        physical_size(RenderScale::Factor(1.234), [1, 1], 8192),
+        [1580, 1185]
+    );
+    assert_eq!(
+        physical_size(RenderScale::Native, [1920, 1080], 8192),
+        [1440, 1080]
+    );
+    assert_eq!(
+        physical_size(RenderScale::Native, [3840, 2160], 2048),
+        [2048, 1536]
+    );
+    for window in [[0, 0], [0, 1080], [1920, 0], [1, 1]] {
+        assert_eq!(physical_size(RenderScale::Native, window, 8192), [1, 1]);
+    }
+}
+
+#[test]
+fn fixed_capture_is_original_and_only_native_rebuilds_on_resize() {
+    let renderer = renderer();
+    let presenter = OffscreenPresenter {
+        renderer: &renderer,
+        blit: Blit::new(&renderer.device, COLOR_FORMAT),
+        format: COLOR_FORMAT,
+    };
+    let empty = renderer
+        .prepare(&[], glam::Mat4::IDENTITY.to_cols_array(), None)
+        .unwrap();
+    let original = FrameTarget::original(&presenter, &renderer);
+    let mut fixed = FrameTarget::for_scale(&presenter, &renderer, RenderScale::Fixed, [1920, 1080]);
+    renderer.draw_prepared(&original.color_view, &original.depth_view, &empty);
+    renderer.draw_prepared(&fixed.color_view, &fixed.depth_view, &empty);
+    assert_eq!(
+        readback(&renderer, &fixed.color),
+        readback(&renderer, &original.color)
+    );
+    let texture = fixed.color.clone();
+    for scale in [RenderScale::Fixed, RenderScale::Factor(2.)] {
+        fixed.resize(&presenter, &renderer, scale, [800, 600]);
+        assert_eq!(fixed.color, texture);
+    }
+    fixed.resize(&presenter, &renderer, RenderScale::Native, [1920, 1080]);
+    assert_eq!(fixed.physical_size(), [1440, 1080]);
+    assert_ne!(fixed.color, texture);
+    let texture = fixed.color.clone();
+    fixed.resize(&presenter, &renderer, RenderScale::Native, [1920, 1080]);
+    assert_eq!(fixed.color, texture);
+    fixed.resize(&presenter, &renderer, RenderScale::Native, [0, 0]);
+    assert_eq!(fixed.physical_size(), [1, 1]);
+}
+
+#[test]
+fn double_scale_preserves_scene_and_star_size() {
+    let original_renderer = renderer();
+    let scaled_renderer = Renderer::from_device_with_scaled_stars(
+        original_renderer.device.clone(),
+        original_renderer.queue.clone(),
+        "scaled offscreen test".into(),
+        Some(LOGICAL_SIZE),
+    );
+    let identity = glam::Mat4::IDENTITY.to_cols_array();
+    let triangle = [
+        [-0.8, -0.8, 0.2, 1., 1., 1., 0., 0.],
+        [0.8, -0.8, 0.2, 1., 1., 1., 1., 0.],
+        [0., 0.8, 0.2, 1., 1., 1., 0.5, 1.],
+    ];
+    // Pixel centres make each original star correspond to a complete 2x2 block.
+    let stars = [[
+        2. * 64.5 / 1280. - 1.,
+        1. - 2. * 48.5 / 960.,
+        0.1,
+        1.,
+        1.,
+        1.,
+        0.,
+        0.,
+    ]];
+    let triangle_draw = TexturedDraw {
+        view_projection: Some(identity),
+        vertices: &triangle,
+        specular: None,
+        diffuse_alpha: None,
+        mode: SurfaceMode::StaticLit,
+        width: 1,
+        height: 1,
+        rgba: &[180, 80, 20, 255],
+        mipmaps: false,
+        secondary: None,
+    };
+    let draws = [
+        triangle_draw,
+        TexturedDraw {
+            vertices: &stars,
+            mode: SurfaceMode::Stars,
+            rgba: &[255; 4],
+            ..triangle_draw
+        },
+    ];
+    let capture = |renderer: &Renderer, scale| {
+        let presenter = OffscreenPresenter {
+            renderer,
+            blit: Blit::new(&renderer.device, COLOR_FORMAT),
+            format: COLOR_FORMAT,
+        };
+        let frame = FrameTarget::for_scale(&presenter, renderer, scale, LOGICAL_SIZE);
+        let prepared = renderer.prepare(&draws, identity, None).unwrap();
+        renderer.draw_prepared(&frame.color_view, &frame.depth_view, &prepared);
+        (frame.physical_size(), readback(renderer, &frame.color))
+    };
+    let (size, original) = capture(&original_renderer, RenderScale::Fixed);
+    assert_eq!(size, LOGICAL_SIZE);
+    let (_, fixed) = capture(&original_renderer, RenderScale::Fixed);
+    assert_eq!(fixed, original);
+    let (size, scaled) = capture(&scaled_renderer, RenderScale::Factor(2.));
+    assert_eq!(size, [2560, 1920]);
+    let mut total_error = 0u64;
+    let mut max_error = 0;
+    for y in 0..960 {
+        for x in 0..1280 {
+            for channel in 0..4 {
+                let average = ((0..2)
+                    .flat_map(|dy| (0..2).map(move |dx| (dy, dx)))
+                    .map(|(dy, dx)| {
+                        u32::from(scaled[((y * 2 + dy) * 2560 + x * 2 + dx) * 4 + channel])
+                    })
+                    .sum::<u32>()
+                    + 2)
+                    / 4;
+                let error = average.abs_diff(u32::from(original[(y * 1280 + x) * 4 + channel]));
+                total_error += u64::from(error);
+                max_error = max_error.max(error);
+            }
+        }
+    }
+    // Single-sample edge coverage differs: allow <=100/channel at edges and
+    // <=0.15/channel mean absolute error across the complete RGBA frame.
+    let mean_error = total_error as f64 / original.len() as f64;
+    assert!(
+        max_error <= 100 && mean_error <= 0.15,
+        "max={max_error}, mean={mean_error}"
+    );
+    let star = (48 * 1280 + 64) * 4;
+    assert_eq!(&original[star..star + 4], &[255; 4]);
+    for y in 96..98 {
+        for x in 128..130 {
+            assert_eq!(
+                &scaled[(y * 2560 + x) * 4..(y * 2560 + x) * 4 + 4],
+                &[255; 4]
+            );
+        }
+    }
+    // The quad must cover exactly the four corresponding pixels; its
+    // neighbours keep the renderer's clear colour (the top-left corner).
+    let background = &scaled[..3];
+    assert_ne!(background, &[255; 3]);
+    for (x, y) in [(127, 96), (130, 96), (128, 95), (128, 98)] {
+        assert_eq!(
+            &scaled[(y * 2560 + x) * 4..(y * 2560 + x) * 4 + 3],
+            background
+        );
+    }
 }
