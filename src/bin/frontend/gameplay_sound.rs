@@ -315,6 +315,10 @@ impl Player {
         self.audio.set_effects(effects);
     }
 
+    pub fn output_pending(&mut self) -> bool {
+        self.bus.output_pending()
+    }
+
     pub fn apply(&mut self, operation: Operation) -> Result<u32, String> {
         self.one_shots.retain(|sink| !sink.empty());
         self.ledger_cues.retain(|cue| !cue.sink.empty());

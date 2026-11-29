@@ -1,34 +1,53 @@
 //! Bounded remote command qualification (0x450490 -> 0x451720 -> 0x450a30).
 //!
-//! Native payload schemas below exclude the common 20-byte header (kind at +4,
-//! size +8, Total due +12, delayed byte +16). Construction, business lifecycle/settings, event cards and the short
-//! command16 transfer are qualified. Native auction descriptors use a separate
-//! envelope retaining their delayed flag and additional announcement delay.
+//! Kinds below are hexadecimal. A **bound participant** is the peer bound to
+//! the acting human's compact gameplay row; only the **current authority** may
+//! act for an AI row. Authority-only permissions follow promotion during host
+//! migration, not the original host's peer number. No command request may act
+//! for an arbitrary human row merely because it comes from the authority.
 //!
-//! | Family | Native payload | Remote support |
-//! |---|---|---|
-//! | 0f construction | category i8, rectangle i8[4], height i8, variation/business/kind u32, quality/owner i8, components f32[4] (construction::Command::packet) | supported; quote components retained |
-//! | 10 demolition | +0 category i8, +1 padding, +2 building u16, +4 amount f32 (8 bytes) | supported; linked business owner authorizes; quote retained |
-//! | 11 business open | +0 kind u32, +4 building u32, +8 owner u32, +12 stock_argument u8, +13 padding[3] (16 bytes) | supported; building owner authorizes; authority generates completions |
-//! | 12 conversion | +0 kind u32, +4 building u32, +8 owner u32 (12 bytes) | supported; linked business owner authorizes |
-//! | 13 business sale | +0 business u32, +4 zero-based player u8, +5 padding[3] (8 bytes) | supported; business owner authorizes |
-//! | 15 takeover | +0 building u32 (4 bytes) | supported; category landlord authorizes as buyer |
-//! | 16 property transfer | amount i32, category i16, new owner u8 | supported |
-//! | 16/19/1d/1e/1f/20 auction | native descriptor plus announcement delay | supported; host control, participant-owned actions, a human owner's kind-1d offer acceptance for its own row, and a landlord's kind-19 building-rights request from its own row |
-//! | 27..2a auction notifications | addressed 48-byte inbox descriptor | supported; authority only |
-//! | 18 terms | +0 business u32, +4 stock i16[6], +16 prices f32[6], +40 rent f32 (44 bytes) | supported; business owner authorizes |
-//! | 1a event card | +0 card u32, +4 zero-based player u32, +8 target i32 (12 bytes) | supported; local human or authority-owned AI |
-//! | player messages | player_messages::Packet (48 bytes), recipient/sender/kind/args | supported; client sends to the authority, which routes it and forwards only to the recipient's peer |
-//! | 09 player status | +0 player u32, +4 status u32 (8 bytes) | authority only: bankrupt 0, weakest link 1, objective winner 2, departed 3, last survivor 4 (0x4895b0, 0x4899e0, 0x489df0, 0x450670, 0x4896e0; 0x489500) |
-//! | 0a player removal | +0 player u32 (4 bytes) | authority only, after a status (0x4895b0, 0x4899e0, 0x489df0, 0x450670; 0x48cc50) |
-//! | category-ready/other outcome | internal runtime events | unsupported |
-//! | other native IDs / shapes | no qualified decoder | unsupported |
+//! Ordinary payloads exclude the common 20-byte native header (kind +4,
+//! size +8, Total due +12, delayed byte +16). **Auction envelope** means a
+//! complete 52-byte descriptor plus a separate u32 announcement delay (56 bytes);
+//! its delayed flag is retained. Kind 16 has two distinct qualified schemas.
 //!
-//! Every other kind/schema returns Unsupported. This is not full multiplayer
-//! command coverage. Property offers travel as player messages (kinds 0x22/0x23
-//! and their 0x24/0x26 replies); the authority's broadcaster turns a city offer
-//! into a kind-1d or kind-16 command. The submitting gameplay caller
-//! still owns its original quote/offer policy; a wire owner is never authority.
+//! | Kind / family | Qualified payload | Who may submit / limits | Original reference |
+//! |---|---|---|---|
+//! | 09 player status / result | player i32, status u32 (8 bytes) | Authority only: bankrupt 0, weakest link 1, objective winner 2, departed/quit 3, last survivor 4; tie is player -1, status 2, owner 0 | 0x489500; producers 0x4895b0, 0x4899e0, 0x489df0, 0x450670, 0x4896e0 |
+//! | 0a player removal | zero-based player u32 (4 bytes) | Authority only; follows the player's status | 0x48cc50; removal 0x48ca40 |
+//! | 0f construction | category/rectangle/height, variation/business/kind, quality/owner, quote components (`construction::Command::packet`, 40 bytes) | Bound participant, or authority for AI; retained quote, authority admits occupancy | 0x4517f2; consumer 0x450ffe |
+//! | 10 demolition | category i8, padding u8, building u16, amount f32 (8 bytes) | Bound participant, or authority for AI; linked business owner (building owner if unlinked), not landlord; retained quote | 0x48ad20; consumer 0x451458 |
+//! | 11 business open | kind/building/owner u32, stock_argument u8, `padding[3]` (16 bytes) | Bound building owner, or authority for AI; authority alone generates pending-world completions, including remote humans' buildings | 0x48ad80; consumer 0x45110e..0x451263 |
+//! | 12 conversion | kind/building/owner u32 (12 bytes) | Bound participant, or authority for AI; linked business owner | 0x48adf0 |
+//! | 13 business sale | business u32, zero-based player u8, `padding[3]` (8 bytes) | Bound business owner, or authority for AI | 0x48ae60; consumer 0x451366 |
+//! | 15 takeover | building u32 (4 bytes) | Bound category landlord as buyer, or authority for AI | 0x445300; consumer 0x451264 |
+//! | 16 property transfer (short) | amount i32, category i16, new owner u8 (7 bytes) | Bound new owner, or authority for AI | 0x450a30, case 16 |
+//! | 16 property transfer (auction) | Auction envelope | Authority only, request owner 0 | 0x451720 / 0x450a30 |
+//! | 18 business terms | business u32, stock `i16[6]`, prices `f32[6]`, rent f32 (44 bytes) | Bound business owner, or authority for AI | 0x461c40 |
+//! | 19 building rights | Auction envelope | Authority control with owner 0; otherwise bound category landlord, or authority for AI, requesting for its own row in delayed +25 form | 0x4050d0 / 0x445cc0; 0x450a30, case 0x19 |
+//! | 1a event card | card u32, zero-based player u32, target i32 (12 bytes) | Bound participant, or authority for AI; validated card/target | 0x41bc90; AI evaluation 0x470b80 |
+//! | 1d auction / offer admission | Auction envelope | Authority control with owner 0; otherwise bound accepting owner, or authority for AI, acting for its own row (bidder word names proposer) | 0x48b350, choice 0; admission 0x465330 |
+//! | 1e announcement / 20 closure | Auction envelope, delayed flag set | Authority only, request owner 0 | 0x451720 / 0x4644e0 |
+//! | 1f bid 0 / pass 1 / withdraw 2 | Auction envelope, immediate, no additional delay; action/participant/amount words | Bound participant, or authority for AI; authority may also withdraw (action 2) a disconnected human | 0x464610; departure withdrawal 0x464f60 |
+//! | 1f control actions 3..4 | Auction envelope, immediate, no additional delay | Authority only, request owner 0 | 0x464610 |
+//! | 27..2a auction notifications | Addressed 48-byte inbox descriptor padded to an auction envelope, immediate, no additional delay | Authority only, request owner 0 | 0x451720 / 0x450a30 |
+//! | Player messages (signed kind >= 21) | `player_messages::Packet` (48 bytes), sender/recipient/kind/args | Any admitted peer, but a client's sender must be its bound human row; clients send to authority, which routes locally, broadcasts, or forwards only to the recipient's peer | 0x48cab0 / 0x451720 / 0x4e2590 / 0x450a30 |
+//! | Category-ready | Internal runtime event, no remote request decoder | Allowed in the connected queue; generated locally by the property/auction lifecycle | 0x450a30 |
+//! | Other command kinds / schemas | No qualified decoder | Unsupported as command requests; other live command variants are refused by the connected queue drain | 0x450a30 |
+//!
+//! The kind-08 tick ceiling is separate authority-only connection control
+//! (`Message::CommandDeadline`), not a queued command request (0x481680).
+//! Migration is an ordered authority transition, not another qualified command
+//! kind. The queue drain in `session::tick` permits the gameplay variants above,
+//! including `OutcomeNotice`, `Eliminate`, and local `CategoryReady`.
+//!
+//! Player messages use a separate envelope, so their signed-kind >= 0x21 rule
+//! does not qualify those kinds as ordinary command requests. Property offers
+//! use kinds 0x22/0x23 and replies 0x24/0x26; the authority's broadcaster turns a
+//! city offer into kind 0x1d or 0x16. Auction notifications can also use the
+//! player-message path. These transport rules do not establish full gameplay
+//! coverage for every inbox kind. The submitting gameplay caller still owns its
+//! original quote/offer policy; a wire owner is never authority.
 mod auction;
 
 use super::{Connection, Error, Message, Owner, Result, SLOTS, SessionBinding, Transfer};
