@@ -319,6 +319,11 @@ impl Player {
         self.bus.output_pending()
     }
 
+    /// Result music shares the async device and failure cache with its effects.
+    pub fn result_audio_output(&mut self) -> &mut crate::audio_bus::Bus {
+        &mut self.bus
+    }
+
     pub fn apply(&mut self, operation: Operation) -> Result<u32, String> {
         self.one_shots.retain(|sink| !sink.empty());
         self.ledger_cues.retain(|cue| !cue.sink.empty());

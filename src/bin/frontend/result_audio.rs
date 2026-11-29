@@ -67,30 +67,59 @@ impl Assets {
         }
     }
 
-    pub fn play(
-        &self,
-        address: u32,
-        music_level: u8,
-    ) -> Result<(rodio::OutputStream, rodio::Sink), String> {
-        let samples = self.samples(address)?;
-        let stream = rodio::OutputStreamBuilder::open_default_stream()
-            .map_err(|error| format!("result audio device unavailable: {error}"))?;
-        let sink = connect(samples, stream.mixer(), music_level);
-        Ok((stream, sink))
-    }
-
-    /// Complete focus adapter route. The process keeps `audio` across views;
-    /// result ownership keeps the existing stream and registered music Sink.
+    /// Attach to the gameplay Bus's neutral output. SharedAudio already applies
+    /// the music preference, so the effects master must not scale this source.
     pub fn play_with_audio(
         &self,
         address: u32,
+        mixer: &rodio::mixer::Mixer,
         audio: &crate::audio_bus::focus::SharedAudio,
-    ) -> Result<(rodio::OutputStream, crate::audio_bus::focus::Music), String> {
-        let samples = self.samples(address)?;
-        let stream = rodio::OutputStreamBuilder::open_default_stream()
-            .map_err(|error| format!("result audio device unavailable: {error}"))?;
-        let sink = connect_managed(samples, stream.mixer(), audio)?;
-        Ok((stream, sink))
+    ) -> Result<crate::audio_bus::focus::Music, String> {
+        connect_managed(self.samples(address)?, mixer, audio)
+    }
+}
+
+/// Result draw owns this queue and the song, while gameplay owns the stream.
+/// Match gameplay's readiness gate: overdue cues start from their beginning
+/// when ready, or are discarded if opening fails or exceeds the Bus timeout.
+pub struct Attachment {
+    pending_music: Option<u32>,
+    music: Option<crate::audio_bus::focus::Music>,
+    cues: Vec<super::fireworks::Cue>,
+}
+impl Attachment {
+    pub fn new(address: u32) -> Self {
+        Self {
+            pending_music: Some(address),
+            music: None,
+            cues: Vec::new(),
+        }
+    }
+
+    pub fn queue(&mut self, cue: super::fireworks::Cue) {
+        self.cues.push(cue);
+    }
+
+    /// Called by the result draw before applying the returned effects in order.
+    /// A pending or permanently unavailable device never waits on this thread.
+    pub fn service(
+        &mut self,
+        assets: &Assets,
+        bus: &mut crate::audio_bus::Bus,
+        audio: &crate::audio_bus::focus::SharedAudio,
+    ) -> Result<Vec<super::fireworks::Cue>, String> {
+        if bus.output_pending() {
+            return Ok(Vec::new());
+        }
+        let Some(mixer) = bus.combined_mixer() else {
+            self.pending_music = None;
+            self.cues.clear();
+            return Ok(Vec::new());
+        };
+        if let Some(address) = self.pending_music.take() {
+            self.music = Some(assets.play_with_audio(address, mixer, audio)?);
+        }
+        Ok(std::mem::take(&mut self.cues))
     }
 }
 
@@ -104,6 +133,10 @@ fn connect_managed(
     sink.append(rodio::buffer::SamplesBuffer::new(2, 44100, samples.to_vec()).repeat_infinite())?;
     Ok(sink)
 }
+
+#[cfg(test)]
+#[path = "result_audio_async_tests.rs"]
+mod async_tests;
 
 #[cfg(test)]
 mod focus_tests {
@@ -166,10 +199,12 @@ mod focus_tests {
 }
 
 // Share the native nominal music transfer with the era music master.
+#[cfg(test)]
 pub fn set_level(sink: &rodio::Sink, music_level: u8) {
     sink.set_volume(crate::music_gain::amplitude(music_level));
 }
 
+#[cfg(test)]
 fn connect(samples: &[f32], mixer: &rodio::mixer::Mixer, music_level: u8) -> rodio::Sink {
     let sink = rodio::Sink::connect_new(mixer);
     set_level(&sink, music_level);
@@ -553,7 +588,9 @@ mod repeat_tests {
     #[test]
     fn unsupported_result_address_is_rejected_before_opening_output() {
         let assets = assets();
-        match assets.play(0x542c20, 100) {
+        let (mixer, _) = rodio::mixer::mixer(2, 44100);
+        let audio = crate::audio_bus::focus::SharedAudio::new(100, 100);
+        match assets.play_with_audio(0x542c20, &mixer, &audio) {
             Err(error) => assert_eq!(error, "unsupported result music address 00542c20"),
             Ok(_) => panic!("intro address must not be accepted as a result song"),
         }

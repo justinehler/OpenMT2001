@@ -203,27 +203,12 @@ impl Intro {
                         .music_address;
                     view.era_audio_player
                         .apply(crate::era_audio::Operation::Stop)?;
-                    let music = match self.assets.result_audio.play_with_audio(
-                        music_address,
-                        &self
-                            .process_frontend
-                            .as_ref()
-                            .ok_or("Result requires process audio owner")?
-                            .borrow()
-                            .audio,
-                    ) {
-                        Ok(playing) => Some(playing),
-                        Err(error) => {
-                            eprintln!("{error}");
-                            None
-                        }
-                    };
                     view.result = Some(ResultView {
                         state,
                         fireworks,
                         fireworks_draw,
                         fireworks_ticks: 0,
-                        _music: music,
+                        audio: crate::result_presentation::audio::Attachment::new(music_address),
                         samples,
                         started: Instant::now(),
                         phase: ResultPhase::Flyby,
@@ -260,10 +245,28 @@ impl Intro {
                 result.fireworks_ticks += 1;
                 fireworks.tick()?;
                 for cue in fireworks.take_sounds() {
+                    result.audio.queue(cue);
+                }
+            }
+        }
+        let cues = result.audio.service(
+            &self.assets.result_audio,
+            view.gameplay_sound_player.result_audio_output(),
+            &self
+                .process_frontend
+                .as_ref()
+                .ok_or("Result requires process audio owner")?
+                .borrow()
+                .audio,
+        );
+        match cues {
+            Ok(cues) => {
+                for cue in cues {
                     view.gameplay_sound_player
                         .apply(crate::gameplay_sound::Operation::ResultFirework(cue))?;
                 }
             }
+            Err(error) => eprintln!("{error}"),
         }
         while result.serviced_ticks < service_tick
             && result.cutscene_pending.is_none()

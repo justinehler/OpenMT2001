@@ -192,6 +192,30 @@ impl Bus {
         self.connect_to(output, channels, sample_rate);
     }
     #[cfg(test)]
+    pub(crate) fn start_test_output<K>(
+        &mut self,
+        open: impl FnOnce() -> Option<(Mixer, K)> + Send + 'static,
+        channels: u16,
+        sample_rate: u32,
+    ) {
+        self.output.poll_with(move || {
+            open().map(|(mixer, stream)| {
+                (
+                    OpenedOutput {
+                        mixer,
+                        channels,
+                        sample_rate,
+                    },
+                    stream,
+                )
+            })
+        });
+    }
+    #[cfg(test)]
+    pub(crate) fn expire_test_output(&mut self) {
+        self.output.started = Instant::now().checked_sub(OUTPUT_OPEN_TIMEOUT);
+    }
+    #[cfg(test)]
     pub fn level(&self) -> u8 {
         self.level
     }
