@@ -1455,7 +1455,7 @@ fn tutorial_eight(mode: crate::compatibility::Mode) {
             .unwrap();
         planning.set_tutorial_build_type(status.tutorial_build_type);
         planning.set_tutorial_build_use(status.tutorial_build_use);
-        assert_eq!(click(&mut planning, [100, 155]), None);
+        assert_eq!(click(&mut planning, [100, 122]), None);
         assert_eq!(planning.step, 0, "wrong type rejected");
         assert_eq!(click(&mut planning, [100, 100]), Some(86));
         host.tutorial_event(&mut session, &assets, 86).unwrap();
@@ -4395,7 +4395,7 @@ fn original_tutorial_twelve_lease_auction_flow() {
     planning.set_tutorial_build_type(host.status(&session).tutorial_build_type);
     planning.set_tutorial_build_use(host.status(&session).tutorial_build_use);
     // Original planner type1 (residential) is the only admitted type.
-    planning.pointer(Some([200, 156]));
+    planning.pointer(Some([200, 122]));
     assert_eq!(planning.tutorial_control_at(), Some(86));
     assert!(!planning.mouse(true));
     assert!(planning.mouse(false));

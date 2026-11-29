@@ -30,11 +30,36 @@ pub struct Assets {
 }
 const CANCEL: [f32; 4] = [118.8038, 264.6, 178.8038, 288.6];
 const ACCEPT: [f32; 4] = [40.4, 264.6, 100.4, 288.6];
-const TYPE: [[f32; 4]; 3] = [
-    [30.4, 43.6, 166.8038, 57.6],
-    [30.4, 71.6, 166.8038, 85.6],
-    [30.4, 99.6, 166.8038, 113.6],
-];
+// 4216ef -> 422d30 creates a ProfileEntryListView below the first heading.
+// Its reset (42df90) uses font3 with a two-pixel gap: 9 + 2 = 11 native
+// pixels (17.6 at 1024x768). These are independent of completed-stage captions.
+const TYPE_LIST: [f32; 4] = [30.4, 43.6, 188.8038, 78.6];
+const TYPE_ROW_HEIGHT: f32 = 11.;
+fn type_row_bounds(row: usize) -> [f32; 4] {
+    let top = TYPE_LIST[1] + row as f32 * TYPE_ROW_HEIGHT;
+    [TYPE_LIST[0], top, TYPE_LIST[2], top + TYPE_ROW_HEIGHT]
+}
+fn type_text_bounds(row: usize) -> [f32; 4] {
+    // 42e000 insets by (2,1); 4406a0 adds 2 to the retained -1 X
+    // offset and truncates the origin before the full-size glyph draw.
+    [33., 44. + row as f32 * TYPE_ROW_HEIGHT, 186.8, TYPE_LIST[3]]
+}
+fn visible_types(context: &Context) -> impl Iterator<Item = usize> {
+    let landlord =
+        context.category_record[5] != 0 && context.category_record[5] == context.current_owner;
+    let active = |id| context.catalog.row(id).is_some_and(|row| row[0x30] != 0);
+    // 423354..42335f compares 445ca0's block-landlord account with the
+    // current player account. Owners always get Retail/Residential and get
+    // Landscape only while catalog row44 is active (423385). Non-owners get
+    // Retail and, when row42 is active (423397), Residential; never Landscape.
+    [
+        Some(0),
+        (landlord || active(42)).then_some(1),
+        (landlord && active(44)).then_some(2),
+    ]
+    .into_iter()
+    .flatten()
+}
 const QUALITY: [[f32; 4]; 3] = [
     [40.4, 170.6, 56.4, 186.6],
     [90.4, 170.6, 106.4, 186.6],
@@ -508,21 +533,17 @@ impl Assets {
             match state.step {
                 0 => {
                     self.heading(&mut body, 1512, STEP_TITLES[0])?;
-                    // 4233ad..4233e2 orders Retail, Residential, Landscape.
-                    // Native 420f20 creates the three row widgets with all
-                    // texture handles set to -1. Their bounds are hit targets,
-                    // not the grey framed buttons previously drawn here.
-                    for (i, id) in [860, 859, 861].into_iter().enumerate() {
-                        let available = !state.type_businesses[i].is_empty();
-                        self.label(
+                    // Profile-list draw 42e4ac/42e4b5 selects font3/cyan9.
+                    for (row, kind) in visible_types(&state.context).enumerate() {
+                        ui::text(
                             &mut body,
-                            id,
-                            TYPE[i],
-                            if available {
-                                self.text_colors[0]
-                            } else {
-                                0xff888888
-                            },
+                            &self.tabs[1],
+                            self.strings
+                                .get(type_text(kind as u32) as usize)
+                                .ok_or("Planning type label")?,
+                            type_text_bounds(row),
+                            false,
+                            self.text_colors[9],
                         )?;
                     }
                 }
@@ -1048,6 +1069,15 @@ pub struct State {
     pub prepared: Option<PreparedScene>,
 }
 impl State {
+    fn type_at(&self, point: [f32; 2]) -> Option<usize> {
+        visible_types(&self.context)
+            .enumerate()
+            .find(|(row, _)| {
+                let bounds = type_row_bounds(*row);
+                hit(bounds, point) && point[1] < bounds[3]
+            })
+            .map(|(_, kind)| kind)
+    }
     /// Record a planner failure. The original planner has no caption for
     /// these, so it is logged rather than drawn.
     pub fn fail(&mut self, error: String) {
@@ -1157,15 +1187,15 @@ impl State {
         if self.step > 2 && hit(STEP_CHOICES[2], p) {
             return Some(90);
         }
-        for (step, bounds) in TYPE.iter().enumerate() {
-            if step < self.step && hit(*bounds, p) {
+        // Completed choices retain their caption bounds, short of the back icons.
+        for (step, bounds) in STEP_CHOICES.iter().enumerate() {
+            if step < self.step && p[0] <= 166.8038 && hit(*bounds, p) {
                 return Some(100 + step as u32);
             }
         }
         match self.step {
-            0 => TYPE
-                .iter()
-                .position(|r| hit(*r, p))
+            0 => self
+                .type_at(p)
                 .filter(|&kind| {
                     !self.type_businesses[kind].is_empty()
                         && (self.tutorial_build_type == -1
@@ -1462,12 +1492,10 @@ impl State {
             return Some(6 + i as u8);
         }
         match self.step {
-            0 => TYPE
-                .iter()
-                .enumerate()
-                .position(|(i, r)| {
-                    hit(*r, p)
-                        && !self.type_businesses[i].is_empty()
+            0 => self
+                .type_at(p)
+                .filter(|&i| {
+                    !self.type_businesses[i].is_empty()
                         && (self.tutorial_build_type == -1 || self.tutorial_build_type == i as i32)
                 })
                 .map(|i| 9 + i as u8),
@@ -1687,9 +1715,9 @@ impl State {
         }
         match self.step {
             0 => {
-                if let Some(kind) = TYPE
-                    .iter()
-                    .position(|rect| hit(*rect, p) && hit(*rect, origin))
+                if let Some(kind) = self
+                    .type_at(p)
+                    .filter(|&kind| self.type_at(origin) == Some(kind))
                 {
                     let businesses = self.type_businesses[kind].clone();
                     if self.tutorial_build_type != -1 && self.tutorial_build_type != kind as i32 {
@@ -2049,6 +2077,30 @@ pub fn verify_live_context(
         "native current-of-total caption stays localized"
     );
     let mut state = assets.open(context).unwrap();
+    #[cfg(feature = "capture")]
+    if openmt2001::fixtures::optional("PLANNER_CAPTURE").is_some() {
+        let output = openmt2001::fixtures::scratch("PLANNER_TYPES_CAPTURE");
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        if cfg!(windows) {
+            descriptor.backends = wgpu::Backends::DX12;
+        }
+        let renderer = pollster::block_on(Renderer::new(descriptor)).unwrap();
+        for landlord in [0, state.context.current_owner] {
+            let mut context = state.context.clone();
+            context.category_record[5] = landlord;
+            let mut panel = assets.open(context).unwrap();
+            assets.prepare(&renderer, &mut panel).unwrap();
+            crate::capture_test::capture_scene_overlays_at_size(
+                &renderer,
+                scene,
+                &[panel.prepared.as_ref().unwrap()],
+                &output
+                    .join(format!("owner-{landlord}.png"))
+                    .to_string_lossy(),
+                [1024, 768],
+            );
+        }
+    }
     if let Some(path) = openmt2001::fixtures::optional("NATIVE_PLANNER_LIST_COLOR") {
         verify_native_list_color(&assets, &std::fs::read(path).unwrap());
     }
@@ -2117,7 +2169,7 @@ pub fn verify_live_context(
             expected,
             "residential hotel list for landlord {landlord}, other owner {other}"
         );
-        assert!(click(&mut list, [196, 156]));
+        assert!(click(&mut list, [196, 122]));
         if expected {
             assert_eq!(list.step, 1, "two residential choices retain list stage");
             let row = list.businesses.iter().position(|&id| id == 43).unwrap();
@@ -2146,9 +2198,16 @@ pub fn verify_live_context(
     // Original 424f71 chooses kinds 1/2. This city's single residential and
     // landscape entries advance directly to the lot-drag stage.
     for (kind, business, window, screen, point) in [
-        (1, 42, [960, 720], [147., 117.], [196, 156]),
-        (2, 44, [1280, 720], [307., 159.], [196, 212]),
+        (1, 42, [960, 720], [147., 91.5], [196, 122]),
+        (2, 44, [1280, 720], [307., 108.], [196, 144]),
     ] {
+        // Exercise the Landscape UI with an owned snapshot, as the original
+        // step-1 list admits it only for the block's landlord.
+        state.context.category_record[5] = if kind == 2 {
+            state.context.current_owner
+        } else {
+            0
+        };
         #[cfg(feature = "capture")]
         let capture_kind = format!("type{kind}");
         let mapped = crate::intro::internal_pointer(screen, window).unwrap();
@@ -2373,6 +2432,7 @@ pub fn verify_live_context(
         assert!(click(&mut state, [34, 74]));
         assert_eq!(state.step, 0);
     }
+    state.context.category_record[5] = 0;
     assert!(click(&mut state, [196, 100]));
     assert_eq!(state.step, 1);
     let business_count = state.display_rows.len();
@@ -3641,5 +3701,128 @@ mod plate_readout_tests {
         state.mouse(false);
         assert_eq!(state.step, 2);
         assert_eq!(state.plate_cells.label(), "1 x 1");
+    }
+}
+
+#[cfg(test)]
+mod type_list_tests {
+    use super::*;
+
+    fn planner(landlord: u8) -> State {
+        let mut rows = [[0; openmt2001::business_pool::BUSINESS_INFO_SIZE];
+            openmt2001::business_pool::BUSINESS_INFO_COUNT];
+        for (id, kind) in [(0, 0u32), (42, 1), (44, 2)] {
+            rows[id][0x0c..0x10].copy_from_slice(&kind.to_le_bytes());
+            rows[id][0x30] = 1;
+            rows[id][0x5c] = 9;
+        }
+        let mut category_record = [0; 0x17c];
+        category_record[5] = landlord;
+        category_record[0x78..0x7c].copy_from_slice(&2u32.to_le_bytes());
+        let context = Context {
+            category: 0,
+            category_record,
+            catalog: openmt2001::business_pool::BusinessCatalog::from_rows(rows),
+            products: [[[0; 2]; 6]; 45],
+            commodities: [[0; 0x1c]; 32],
+            current_owner: 1,
+            player_active: true,
+            category_owners: [0; 52],
+            players: Vec::new(),
+            era: 0,
+        };
+        Assets {
+            base: Vec::new(),
+            textures: Vec::new(),
+            fonts: std::array::from_fn(|_| Vec::new()),
+            tabs: std::array::from_fn(|_| Vec::new()),
+            strings: Vec::new(),
+            styles: vec![Styles::default()],
+            order: std::array::from_fn(|id| id as u32),
+            block_titles: [None; 52],
+            special_residential_groups: [[-1; 4]; 52],
+            text_colors: [0; 17],
+            business_list_color: 0,
+            entry_bounds: [0.; 4],
+            input_bounds: [0., 0., 200., 300.],
+        }
+        .open(context)
+        .unwrap()
+    }
+
+    fn click(state: &mut State, point: [i32; 2]) -> bool {
+        state.pointer(Some(point));
+        state.mouse(true);
+        state.mouse(false)
+    }
+
+    #[test]
+    fn non_landlords_get_two_compact_rows_and_cannot_click_landscape() {
+        for landlord in [0, 2] {
+            let mut state = planner(landlord);
+            assert_eq!(visible_types(&state.context).collect::<Vec<_>>(), [0, 1]);
+            // The 640x480 panel is scaled by 1.6 at 1024x768.
+            for row in 0..2 {
+                assert_eq!(type_text_bounds(row)[..2], [33., 44. + 11. * row as f32]);
+                let [_, top, _, bottom] = type_row_bounds(row);
+                assert!(((bottom - top) * 1.6 - 17.6).abs() < 0.001);
+                assert_eq!(state.type_at([100., top + 5.]), Some(row));
+            }
+            // Landscape's businesses still exist: ownership controls the list.
+            assert_eq!(state.type_businesses[2], [44]);
+            state.pointer(Some([200, 144]));
+            assert_eq!(state.tutorial_control_at(), None);
+            state.mouse(true);
+            assert!(!state.pointer_click_cue());
+            assert!(!state.mouse(false));
+            assert_eq!(state.step, 0);
+            assert_eq!(
+                state.type_at([100., TYPE_LIST[1] + 2. * TYPE_ROW_HEIGHT]),
+                None
+            );
+            assert!(
+                !click(&mut state, [200, 212]),
+                "old Landscape bounds are empty"
+            );
+            assert!(click(&mut state, [200, 122]));
+            assert_eq!((state.kind, state.business, state.step), (1, Some(42), 2));
+        }
+    }
+
+    #[test]
+    fn landlord_gets_three_compact_rows_including_clickable_landscape() {
+        let mut state = planner(1);
+        assert_eq!(visible_types(&state.context).collect::<Vec<_>>(), [0, 1, 2]);
+        assert_eq!(type_text_bounds(2)[..2], [33., 66.]);
+        state.pointer(Some([200, 144]));
+        assert_eq!(state.tutorial_control_at(), Some(86));
+        state.mouse(true);
+        assert!(state.mouse(false));
+        assert_eq!((state.kind, state.business, state.step), (2, Some(44), 2));
+    }
+
+    #[test]
+    fn type_population_matches_original_catalog_activation_gates() {
+        for landlord in [0, 1, 2] {
+            let mut state = planner(landlord);
+            state.context.catalog.row_mut(42).unwrap()[0x30] = 0;
+            state.context.catalog.row_mut(44).unwrap()[0x30] = 0;
+            assert_eq!(
+                visible_types(&state.context).collect::<Vec<_>>(),
+                if landlord == 1 { vec![0, 1] } else { vec![0] }
+            );
+        }
+    }
+
+    #[test]
+    fn type_click_requires_press_and_release_on_the_same_visible_row() {
+        let mut state = planner(1);
+        state.pointer(Some([200, 100]));
+        state.mouse(true);
+        state.pointer(Some([200, 122]));
+        assert!(!state.mouse(false));
+        assert_eq!(state.step, 0);
+        assert!(click(&mut state, [200, 100]));
+        assert_eq!((state.kind, state.step), (0, 1));
     }
 }
