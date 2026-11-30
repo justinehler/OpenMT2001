@@ -56,14 +56,14 @@ from the client so the host has the first human turn and holds it for the drop:
       --client-actions 1:tools/mp-soak-actions/auction-drop-client.txt \\
       -- --fixtures --dialogs last --auctions pass
 
+The check fails unless the promoted client resolves that auction exactly once
+and advances its clock afterward. This mode requires two humans; --ai is allowed.
+
 --delay-ms N --jitter-ms J inserts a loopback userspace TCP relay on the
 initial host/client links. Each direction delays reads by N +/- J ms without
 reordering bytes. --stall-every S periodically holds delivery for durations
 from --stall-seconds 3,10. Migration's new links bypass this relay. This
 models latency and stalls, not internet routing, packet loss or bandwidth.
-
-The check fails unless the promoted client resolves that auction exactly once
-and advances its clock afterward. This mode requires two humans; --ai is allowed.
 
 """
 import argparse
@@ -408,7 +408,12 @@ def main():
         for name, command in commands:
             stdout = open(os.path.join(out, f"{name}.log"), "w")
             stderr = open(os.path.join(out, f"{name}.err"), "w")
-            process = subprocess.Popen(command, stdout=stdout, stderr=stderr)
+            try:
+                process = subprocess.Popen(command, stdout=stdout, stderr=stderr)
+            except BaseException:
+                stdout.close()
+                stderr.close()
+                raise
             peers.append((name, process, stdout, stderr))
             print(f"started {name} (pid {process.pid}): {' '.join(command)}", file=sys.stderr)
         running = list(peers)
