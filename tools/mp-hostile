@@ -3,6 +3,7 @@
 
 usage: tools/mp-hostile GAME --out DIR [--stage lobby|city|auction|migration]
                         [--cases NAME[,NAME...]] [--ticks N] [--timeout S]
+                        [--pace-ms N]
 
 GAME is the native `game` binary (it carries `game headless --host/--join`).
 OPENMT2001_FIXTURES must name the original files, as for tools/mp-soak. Run
@@ -75,6 +76,15 @@ def probes(case, slot):
                    for kind in [0x22, 0x23, 0x24, 0x26, 0x27, 0x29, 0x2a,
                                 0x2e, 0x2f, 0x30, 0x32, 0x33, 0x34]]
         return packets * (1000 if case == "flood" else 1)
+    if case in ("quote-max", "quote-max-one"):
+        # One construction whose quote components are finite but enormous:
+        # all four, or only the first.
+        p = bytearray(40)
+        p[:6] = bytes([7, 0, 1, 0, 1, 1])
+        p[21] = owner
+        for at in (24, 28, 32, 36) if case == "quote-max" else (24,):
+            struct.pack_into("<I", p, at, 0x7f7fffff)
+        return [(13, request(100000, owner, 0x0f, p))]
     if case in ("construction-floats", "terms-floats"):
         result = []
         for i, bits in enumerate([0x7fc00000, 0x7f800000, 0xff800000,
@@ -226,7 +236,7 @@ def raw_attack(case, target, stop, notes):
                     total += 1
                 except OSError:
                     pass
-                if len(opened) > 300:
+                if len(opened) > 150:  # stay under a 256 descriptor limit
                     opened.pop(0).close()
                 time.sleep(.002)
             notes.append(f"{total} connections in 10s")
@@ -368,7 +378,7 @@ class Relay:
                 for s in writes:
                     count = s.send(queues[s][:65536])
                     del queues[s][:count]
-        except (ConnectionResetError, BrokenPipeError):
+        except (ConnectionResetError, BrokenPipeError, ConnectionRefusedError):
             pass  # Disconnection of the offending peer is an allowed result.
         except Exception as error:
             if not self.stop.is_set():
@@ -427,7 +437,7 @@ def run(args, case, stage):
     standby_case = case.startswith(("standby-", "successor-"))
     relay = Relay(target, "none" if standby_case else case, successor if standby_case else None)
     relays.append(relay)
-    common = [args.game, "headless", "--ticks", str(args.ticks), "--pace-ms", "2",
+    common = [args.game, "headless", "--ticks", str(args.ticks), "--pace-ms", str(args.pace_ms),
               "--fixtures", "--dialogs", "last", "--auctions", "pass"]
     host = common + ["--host", str(target), "--scenario", "net0", "--players", "3", "--ai", "1"]
     if stage == "auction":
@@ -587,7 +597,7 @@ def run(args, case, stage):
             result["stderr_tails"] = {n: text[-700:] for n, text in errs.items()}
         if join_seconds is not None:
             result["late_join_seconds"] = join_seconds
-    except RuntimeError as error:
+    except (RuntimeError, OSError) as error:
         result = dict(case=case, stage=stage, passed=False, error=str(error), notes=notes)
     finally:
         stop_attacks.set()
@@ -611,7 +621,8 @@ CASES = {
               "raw-flood", "lobby-malformed", "lobby-oversized", "lobby-truncated",
               "lobby-session", "lobby-sequence", "lobby-requests", "lobby-gameplay",
               "lobby-command", "lobby-sync", "lobby-chat", *LOBBY_AUTHORITY],
-    "city": ["none", "indices", "inbox", "construction-floats", "terms-floats", "offers",
+    "city": ["none", "indices", "inbox", "construction-floats", "quote-max", "quote-max-one",
+             "terms-floats", "offers",
              "wrong-owner", "auction", "authority", "authority-result", "generation",
              "malformed", "truncated", "oversized", "session", "sequence", "flood",
              "stall", "deaf"],
@@ -630,6 +641,8 @@ def main():
     parser.add_argument("--out", required=True)
     parser.add_argument("--ticks", type=int, default=6000)
     parser.add_argument("--timeout", type=int, default=200)
+    parser.add_argument("--pace-ms", type=int, default=2,
+                        help="minimum wall time per frame of each peer (default 2)")
     parser.add_argument("--stage", choices=list(CASES), default="city")
     parser.add_argument("--cases", help="comma-separated; default: every case of the stage")
     args = parser.parse_args()
