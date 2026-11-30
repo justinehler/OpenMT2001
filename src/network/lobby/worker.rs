@@ -1006,9 +1006,13 @@ fn run(
                         if !admitted {
                             return Err("Host refused the join request; probe again.".into());
                         }
-                        pending = Some(Update::Notice(
-                            "Host refused the change; the roster may have changed.".into(),
-                        ));
+                        // A late lobby edit cannot replace the Prepare update
+                        // after the authority has frozen the launch roster.
+                        if starting.is_none() {
+                            pending = Some(Update::Notice(
+                                "Host refused the change; the roster may have changed.".into(),
+                            ));
+                        }
                     }
                     _ => return Err("Unexpected message in lobby.".into()),
                 },
@@ -1341,9 +1345,13 @@ fn run(
                     }
                 }
             } else {
-                let request = roster
-                    .client_edit(local_peer, action)
-                    .map_err(|e| e.to_string())?;
+                let request = match roster.client_edit(local_peer, action) {
+                    Ok(request) => request,
+                    Err(error) => {
+                        pending = Some(Update::Notice(error.to_string()));
+                        continue;
+                    }
+                };
                 owner
                     .send(
                         peers[usize::from(authority)].ok_or("Host connection missing")?,
