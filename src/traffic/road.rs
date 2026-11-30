@@ -176,26 +176,24 @@ pub struct ControllerSettings {
 
 impl ControllerSettings {
     pub fn from_v14(image: &crate::pe::PeImage<'_>) -> Result<Self, String> {
-        let table = |address| -> Result<[[u32; 4]; 12], String> {
-            let data = image.at(address, 12 * 16)?;
-            Ok(std::array::from_fn(|r| {
-                std::array::from_fn(|i| word(data, r * 16 + i * 4))
-            }))
-        };
+        use crate::game_data::transport::{ROAD_GEOMETRY, ROAD_MOTION};
+        let data = image.game_data()?;
+        let geometry = data.get(ROAD_GEOMETRY).map_err(|e| e.to_string())?;
+        let motion = data.get(ROAD_MOTION).map_err(|e| e.to_string())?;
         Ok(Self {
-            masks: table(0x539bc8)?,
-            reservations: table(0x539c88)?,
-            unbounded: image.f32_at(0x525154)?,
-            end_offset: image.f32_at(0x525b3c)?,
-            lookahead: image.f32_at(0x525064)?,
-            entry_space: image.f32_at(0x525b6c)?,
-            spacing: image.f32_at(0x52502c)?,
-            node_fraction: image.f32_at(0x525044)?,
-            distance_scale: image.f32_at(0x525b68)?,
-            maximum_speed: image.f32_at(0x525b64)?,
-            response: image.f32_at(0x525150)?,
-            acceleration: image.f32_at(0x525b60)?,
-            minimum_speed: image.f32_at(0x525b5c)?,
+            masks: geometry.masks,
+            reservations: geometry.reservations,
+            unbounded: motion.unbounded,
+            end_offset: motion.end_offset,
+            lookahead: motion.lookahead,
+            entry_space: motion.entry_space,
+            spacing: motion.spacing,
+            node_fraction: motion.node_fraction,
+            distance_scale: motion.distance_scale,
+            maximum_speed: motion.maximum_speed,
+            response: motion.response,
+            acceleration: motion.acceleration,
+            minimum_speed: motion.minimum_speed,
         })
     }
 }
