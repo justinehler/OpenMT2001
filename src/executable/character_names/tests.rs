@@ -173,7 +173,7 @@ fn original_character_bindings_match_own_offset_oracle() {
             .0
             .iter()
             .map(|length| {
-                let end = cursor + usize::from(u16::from_le_bytes(length.try_into().unwrap()));
+                let end = cursor + usize::from(u16::from_le_bytes(*length));
                 let row = &bin[cursor..end];
                 cursor = end;
                 row
