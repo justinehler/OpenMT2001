@@ -4,6 +4,7 @@ use crate::game_data::{Absence, Requirement, SourceId, StoreBuilder};
 use std::collections::{BTreeMap, BTreeSet};
 mod box_faces;
 mod camera;
+mod captions;
 mod colors;
 mod selectors;
 mod strategic;
@@ -91,6 +92,7 @@ pub(super) fn extract(raw: &RawPe<'_>, builder: &mut StoreBuilder) -> Result<(),
         Ok(value) => builder.insert(PICKING_BOX_FACES, value, false)?,
         Err(reason) => builder.unavailable(PICKING_BOX_FACES, reason)?,
     }
+    captions::register(raw, builder)?;
     Ok(())
 }
 fn word(bytes: &[u8], at: usize) -> Option<u32> {

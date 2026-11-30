@@ -1,6 +1,6 @@
 //! Original Font Group And Panels registration,004bd550.
-//! Font paths come from named source data; other panel registration reads
-//! retain their legacy interface. Textures remain borrowed archive data. This reconstructs registration without executing the original loader.
+//! Paths come from named source data; textures remain borrowed archive data.
+//! This reconstructs registration without executing the original loader.
 
 use crate::texture::TextureRecord;
 use crate::{archive::ArchiveIndex, mesh::CachedMesh, pe::PeImage, texture::TextureSet};
@@ -34,17 +34,12 @@ impl<'a> FontPanels<'a> {
             }
             Ok(&archive[entry.offset as usize..end as usize])
         };
-        let path_at = |address| -> Result<&str, String> {
-            let bytes = image.at(address, 260)?;
-            let end = bytes
-                .iter()
-                .position(|&b| b == 0)
-                .ok_or("unterminated panel path")?;
-            core::str::from_utf8(&bytes[..end]).map_err(|_| "invalid panel path".into())
-        };
         let data = image.game_data()?;
         let fonts = data
             .get(crate::game_data::process::FONT_PATHS)
+            .map_err(|error| error.to_string())?;
+        let resources = data
+            .get(crate::game_data::panels::PANEL_RESOURCES)
             .map_err(|error| error.to_string())?;
         let font = match display_width {
             640 | 1280 => 0,
@@ -53,37 +48,31 @@ impl<'a> FontPanels<'a> {
         };
         let font_path = core::str::from_utf8(&fonts.collections[font])
             .map_err(|_| "invalid font collection path")?;
+        // Mode-1 font preloads do not register textures. The chosen font,
+        // cursors and billboards register every record with dedicated flag0.
         // Font collections share the named source with the text manager.
         let mut textures = TextureSet::parse(payload(font_path)?)
             .map_err(|e| e.to_string())?
             .textures;
         textures.extend(
-            TextureSet::parse(payload(path_at(0x547410)?)?)
+            TextureSet::parse(payload(&resources.cursor)?)
                 .map_err(|e| e.to_string())?
                 .textures,
         );
         let start = textures.len();
         textures.extend(
-            TextureSet::parse(payload(path_at(0x5473e4)?)?)
+            TextureSet::parse(payload(&resources.billboards)?)
                 .map_err(|e| e.to_string())?
                 .textures,
         );
         let billboards = start..textures.len();
 
-        // Ordered path operands of the46 original004fff00 calls. Repeated
+        // Ordered path operands of the source registration calls. Repeated
         // meshes are intentional. Parse their actual name tables so cache
         // registration follows original inputs rather than a flattened list.
-        let paths = [
-            0x5473b8, 0x547398, 0x54736c, 0x547340, 0x547314, 0x5472e0, 0x5472b0, 0x547280,
-            0x547244, 0x547210, 0x5471e8, 0x5471b8, 0x547314, 0x54718c, 0x54715c, 0x547130,
-            0x547108, 0x5470d0, 0x54709c, 0x54706c, 0x547108, 0x547040, 0x547014, 0x546fe4,
-            0x546fb4, 0x546f84, 0x546f58, 0x546f2c, 0x546f00, 0x546ed4, 0x546ea8, 0x546ed4,
-            0x546e7c, 0x546e50, 0x546e20, 0x546df4, 0x546ed4, 0x547108, 0x546f84, 0x546dc4,
-            0x546d94, 0x546d60, 0x546d30, 0x546cfc, 0x546ccc, 0x546e50,
-        ];
         let mut keys: Vec<&str> = Vec::new();
-        for address in paths {
-            let mesh = CachedMesh::parse(payload(path_at(address)?)?)?;
+        for path in &resources.meshes {
+            let mesh = CachedMesh::parse(payload(path)?)?;
             for name in mesh.texture_names {
                 //004ffad0 strips through the final backslash for non-GTD
                 //textures;004fe510 compares only the query length, ASCII-folded.

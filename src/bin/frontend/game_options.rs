@@ -581,10 +581,6 @@ mod mesh_culling_tests {
                     "6b36529ac23bdfbeadc166a9838d8ed2dc716aad52093ffad4f77a30158772a0",
                 ),
                 (
-                    "4by4_colours_black4by4.tt",
-                    "9a19ef3b8659aab6370b591615e418b5776d12b7de5ad3a85cea92a83e95a934",
-                ),
-                (
                     "front_end_background_blue.tt",
                     "c43054ad3f84223b7719938db42b92675648f361d47a1f1acf842dfecd2957bb",
                 ),

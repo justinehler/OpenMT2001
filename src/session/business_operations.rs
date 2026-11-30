@@ -541,6 +541,29 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires supplied 1.0, 1.2, 1.3 and 1.4 executables"]
+    fn original_every_version_lists_conversions_in_the_v14_display_order() {
+        let reference = std::fs::read(crate::fixtures::path("EXE")).unwrap();
+        let reference: Vec<_> = PeImage::parse(&reference)
+            .unwrap()
+            .at(0x53bdc4, 45 * 4)
+            .unwrap()
+            .chunks_exact(4)
+            .map(|bytes| word(bytes, 0))
+            .collect();
+        for key in ["EXE_10", "EXE_12", "EXE_13", "EXE"] {
+            let bytes = std::fs::read(crate::fixtures::path(key)).unwrap();
+            let image = PeImage::parse(&bytes).unwrap();
+            let selectors = image
+                .game_data()
+                .unwrap()
+                .get(crate::game_data::presentation::STRATEGIC_SELECTORS)
+                .unwrap();
+            assert_eq!(selectors.business_order.as_slice(), reference, "{key}");
+        }
+    }
+
+    #[test]
     fn owned_trade_queues_sale_before_marking_selection_pending() {
         let bytes = image_bytes();
         let image = PeImage::parse(&bytes).unwrap();

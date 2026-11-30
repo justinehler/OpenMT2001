@@ -166,9 +166,12 @@ pub fn mpp_background_title(
 ) -> Result<Surface, String> {
     let regions = openmt2001::ui_mesh::regions(mesh, frame)?;
     let mut surface = Surface::solid();
-    for (name, colors) in mpp_palette(u32::from_le_bytes(
-        image.at(0x5362c0, 4)?.try_into().unwrap(),
-    )) {
+    let body = image
+        .game_data()?
+        .get(openmt2001::game_data::front_end::PANEL_COLORS)
+        .map_err(|error| error.to_string())?
+        .body();
+    for (name, colors) in mpp_palette(body) {
         // Original43af30 returns its zero-initialized rectangle when the name
         // is absent (43aca0 with part -1). The v1.4 mesh lacks slider backing2.
         if let Some(region) = regions.iter().find(|r| r.name == name) {

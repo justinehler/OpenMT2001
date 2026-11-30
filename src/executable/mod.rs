@@ -13,6 +13,7 @@ pub(crate) mod instruction_shape;
 pub mod known;
 pub mod model_references;
 pub mod notice;
+mod panels;
 pub mod presentation;
 pub mod process;
 pub mod raw_pe;

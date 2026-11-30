@@ -41,7 +41,11 @@ impl Navigation {
         // Original425120 resolves NAV_BACKING_MAIN (original region0);
         //425440 fills it at depth0.5 before the three textured controls.
         let mut backing = Surface::solid();
-        let color = u32::from_le_bytes(image.at(0x5362c0, 4)?.try_into().unwrap());
+        let color = image
+            .game_data()?
+            .get(openmt2001::game_data::front_end::PANEL_COLORS)
+            .map_err(|error| error.to_string())?
+            .body();
         backing.rect(
             *regions.first().ok_or("missing navigation backing")?,
             [color; 4],
@@ -74,7 +78,13 @@ impl Navigation {
             detail_icons,
             detail_background: Surface::from_cached_texture(&textures.textures[88]),
             bounds,
-            camera: strategic_camera(image.f32_at(0x52508c)?),
+            camera: strategic_camera(
+                image
+                    .game_data()?
+                    .get(openmt2001::game_data::front_end::STRATEGIC_CAMERA)
+                    .map_err(|error| error.to_string())?
+                    .eye_offset,
+            ),
             surfaces,
             icons,
         })

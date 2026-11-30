@@ -142,7 +142,15 @@ impl Assets {
         if mesh.frames != 2 {
             return Err("Auction announcement needs its two original frames".into());
         }
-        let color = u32::from_le_bytes(image.at(0x5362c0, 4)?.try_into().unwrap());
+        let color = image
+            .game_data()?
+            .get(openmt2001::game_data::front_end::PANEL_COLORS)
+            .map_err(|error| error.to_string())?
+            .body();
+        let characters = image
+            .game_data()?
+            .get(openmt2001::game_data::front_end::CHARACTER_RECORDS)
+            .map_err(|error| error.to_string())?;
         let mut layouts = Vec::new();
         for frame in 0..2 {
             let regions = openmt2001::ui_mesh::regions(&mesh, frame)?;
@@ -178,9 +186,8 @@ impl Assets {
         let generic = TextureSet::parse(payload("gamedata2/GenericTextures640/textures.gtd")?)
             .map_err(|e| e.to_string())?;
         let mut portraits = Vec::new();
-        for character in 0..10 {
-            let texture =
-                u32::from_le_bytes(image.at(0x541af8 + character * 40, 4)?.try_into().unwrap());
+        for character in &characters.rows {
+            let texture = character.token;
             portraits.push(Surface::from_cached_texture(
                 generic
                     .textures
