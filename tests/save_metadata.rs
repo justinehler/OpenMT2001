@@ -1,12 +1,16 @@
 #[path = "support/save_metadata.rs"]
 mod fixtures;
 
-use openmt2001::{pe::PeImage, save::SaveFile};
+use openmt2001::{
+    game_data::{SourceId, StoreBuilder, players},
+    pe::PeImage,
+    save::SaveFile,
+};
 
 #[test]
 fn metadata_reader_accepts_intact_metadata_without_admitting_damaged_loads() {
-    // A minimal PE with the supplied executable's compatibility bytes at the
-    // address used by full-load admission. No original files are required.
+    // A minimal PE and an explicit invented compatibility product for full-load
+    // admission. No native address or original files are required.
     let mut executable = vec![0u8; 0x128];
     executable[..2].copy_from_slice(b"MZ");
     executable[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
@@ -16,11 +20,24 @@ fn metadata_reader_accepts_intact_metadata_without_admitting_damaged_loads() {
     executable[0x94..0x96].copy_from_slice(&32u16.to_le_bytes());
     executable[0x98..0x9a].copy_from_slice(&0x10bu16.to_le_bytes());
     executable[0xb4..0xb8].copy_from_slice(&0x400000u32.to_le_bytes());
-    executable[0xc4..0xc8].copy_from_slice(&0x145d1cu32.to_le_bytes());
+    executable[0xc4..0xc8].copy_from_slice(&0x1000u32.to_le_bytes());
     executable[0xc8..0xcc].copy_from_slice(&40u32.to_le_bytes());
     executable[0xcc..0xd0].copy_from_slice(&0x100u32.to_le_bytes());
-    executable[0x100..].fill(0x5a);
-    let image = PeImage::parse(&executable).unwrap();
+    let mut builder = StoreBuilder::new(openmt2001::executable::notice::Report::default());
+    builder
+        .declare(players::SAVE_COMPATIBILITY, SourceId(0), 0, vec![], vec![])
+        .unwrap();
+    builder
+        .insert(
+            players::SAVE_COMPATIBILITY,
+            players::SaveCompatibility {
+                words: [0x5a5a5a5a; 10],
+            },
+            false,
+        )
+        .unwrap();
+    let data = builder.finish().unwrap();
+    let image = PeImage::with_game_data(&executable, &data).unwrap();
 
     for case in fixtures::cases() {
         case.check_full_parse();
