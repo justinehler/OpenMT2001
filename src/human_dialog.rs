@@ -27,6 +27,21 @@ impl Argument {
 /// resets the portrait to 0xffffffff, and producers such as the in-city
 /// (49e970) and desktop (495860) Quit prompts never call the 429af0 setter.
 pub const NO_PORTRAIT: u32 = u32::MAX;
+/// A character's dialog portrait from the copy's own records. A copy whose
+/// records cannot be located shows the dialog without one.
+pub fn character_portrait(image: &crate::pe::PeImage<'_>, character: u32) -> Result<u32, String> {
+    let Ok(portraits) = image
+        .game_data()?
+        .get(crate::game_data::cards::NOTICE_PORTRAITS)
+    else {
+        return Ok(NO_PORTRAIT);
+    };
+    portraits
+        .textures
+        .get(character as usize)
+        .copied()
+        .ok_or_else(|| "dialog character outside original portrait registry".into())
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Dialog {
     pub portrait: u32,
