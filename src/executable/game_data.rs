@@ -14,6 +14,9 @@ pub fn extract(
     image: &crate::pe::PeImage<'_>,
     report: super::notice::Report,
 ) -> Result<GameDataStore, String> {
+    // Legacy extractor notices must join this input's retained report even
+    // when a utility calls extraction outside an application report scope.
+    let _scope = report.enter();
     let mut builder = StoreBuilder::new(report.clone());
     // The retry gate is evaluated only when requested by AI; it is not an
     // executable-admission or whole-city startup requirement.
@@ -141,6 +144,7 @@ pub fn extract(
     super::presentation::extract(image.raw(), &mut builder)?;
     super::model_references::extract_roofs(image.raw(), &mut builder)?;
     super::residents::extract(image.raw(), &mut builder)?;
+    super::process::extract_named(image, &mut builder)?;
     builder.finish()
 }
 

@@ -255,6 +255,36 @@ Native vtables become checked method-role/entity references, never code payload.
 Use the same mutable owner for preimage checks and later mutation. Then remove
 all whole-section imports; do not hide one inside an item called “process data.”
 
+N10 migration status: `process.startup@1` retains the #1157 loader-root
+projection; frontend and headless process birth use the installation's shared
+store. `process.font_selector@1` retains the cached font and two pending batch
+counts for the common text owner. Its extractor checks known-file positions or
+relocation-masked code relationships; missing, ambiguous and malformed results
+remain explicit availability. An unavailable selector disables its cache/batch
+state; registered fonts remain selectable directly with one capability notice.
+The text loader no longer imports whole sections for those three words. A
+missing startup reference retains #1157's existing loader-zero derivation and
+notice; this does not resolve the missing reference.
+
+`process.font_paths@1` supplies the three font collection paths, six font-table
+stems and selected-language format from the supplied executable. The text owner
+and panel atlas share those collections. `process.board_font_path@1` is separate:
+an unresolved optional board-format preimage does not disable core fonts or the
+actual board bank, and leaves native filename scratch unknown. The four known
+copies retain their own core paths; moved-layout discovery uses long code
+relationships, with whole-file/code-section metadata as fast paths. Board-format
+discovery remains unresolved on the supplied 1.0/1.2 copies.
+
+Still open in N10: all 18 primary, 23 frontend and seven auction entity births,
+native method-role normalization, the generic PE/Cells helpers and static
+presentation reads in the constructor families. `Primitives::navigator` still
+uses `Cells::process_allocation`; its retained cells feed caption preimages,
+model/name registrations and subsequent main/property/business/child-five/tail
+construction. That section import cannot be removed until all those consumers
+have named inputs. Startup's separate bulk-allocation compatibility branch is
+compiled only for authored tests. These partial migrations do not establish
+older-version menu/setup/city rendering or N10/N12 closure.
+
 **Common gate for every Layer 1 subsystem PR:** behavior-neutral on actual 1.4
 files; existing original-backed tests still pass on the final head, including
 `executable::`, `initial_conditions` and `shopping`, plus the touched subsystem.
