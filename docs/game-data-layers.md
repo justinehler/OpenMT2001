@@ -37,10 +37,9 @@ These constraints apply to every implementation PR:
 - The installer is never executed, native executable code is never executed,
   and the source is never modified. Cabinets, disc images and user-supplied
   patches are read as data. No protection removal is part of setup.
-- Justin has **not decided whether a pack may ever be distributed**. The format
-  below avoids machine paths and native pointers as identities so that such a
-  decision would not require a format change. No download service, publishing,
-  sharing, licensing mechanism, registry or distribution workflow is designed.
+- The pack is a local artifact. Its format uses no machine paths or native
+  pointers as identities. No download, upload, sharing, licensing, registry or
+  distribution mechanism is part of this design.
 
 ## Layer 1: one interface, semantic identities
 
@@ -420,5 +419,3 @@ pack persistence, and wholesale process-section transport.
 
 Completion means every consumed executable input has a named owner, every
 runtime path uses the validated pack, and setup presents one honest outcome.
-The private contents estimate remains outside this repository; it is evidence
-for Justin's undecided distribution question, not a redistribution plan.
