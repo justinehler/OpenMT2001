@@ -2826,12 +2826,15 @@ fn saved_due_terms_with_tenants(rent: f32) {
 }
 
 #[test]
-fn late_commit_warns_then_applies_once_before_due_now_commands_at_the_retained_tick() {
+fn due_now_and_late_commits_apply_once_before_queued_commands_at_the_retained_tick() {
     let bytes = image_bytes();
     let image = crate::pe::PeImage::parse(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let (_, binding, _) = owner();
-    for host in [true, false] {
+    for (host, due) in [true, false]
+        .into_iter()
+        .flat_map(|host| [99, 100].map(|due| (host, due)))
+    {
         let mut session = TestSession::new(&image, &board);
         let mut adapter = Adapter::new(
             binding,
@@ -2866,7 +2869,7 @@ fn late_commit_warns_then_applies_once_before_due_now_commands_at_the_retained_t
         assert!(!adapter.late_notice.is_waiting());
         assert!(adapter.take_late_ready().is_none());
         session.world.clock.timing[0] = 100;
-        let late = make(1, 99, 7, 500);
+        let late = make(1, due, 7, 500);
         adapter
             .enqueue(
                 &late,
@@ -2876,34 +2879,49 @@ fn late_commit_warns_then_applies_once_before_due_now_commands_at_the_retained_t
             )
             .unwrap();
         assert_eq!(session.queue.snapshot().unwrap().len(), 1);
-        assert!(adapter.take_late_ready().is_none());
         assert_eq!(session.world.ledgers.players[1].cash, 10000.);
-        let notice = adapter.late_notice.next_request().unwrap();
-        let dialog = notice.dialog.unwrap();
-        assert_eq!(
-            (notice.body, dialog.title, dialog.button_count),
-            (
-                LATE_MESSAGE,
-                crate::network::synchronization::sample::WARNING_TITLE,
-                1
-            )
-        );
-        assert!(adapter.late_notice.next_request().is_none());
-        assert!(adapter.take_late_ready().is_none());
-        assert_eq!(
-            adapter.enqueue(
-                &late,
-                &mut session.queue,
-                &mut session.world.city.categories,
-                100
-            ),
-            Err(Error::Sequence)
-        );
-        assert!(adapter.late_notice.dismiss(crate::human_dialog::Reply {
-            callback: 0,
-            context: LATE_MESSAGE,
-            button: 0
-        }));
+        if due < 100 {
+            assert!(!adapter.late_ready());
+            let notice = adapter.late_notice.next_request().unwrap();
+            let dialog = notice.dialog.unwrap();
+            assert_eq!(
+                (notice.body, dialog.title, dialog.button_count),
+                (
+                    LATE_MESSAGE,
+                    crate::network::synchronization::sample::WARNING_TITLE,
+                    1
+                )
+            );
+            assert!(adapter.late_notice.next_request().is_none());
+            assert!(adapter.take_late_ready().is_none());
+            assert_eq!(
+                adapter.enqueue(
+                    &late,
+                    &mut session.queue,
+                    &mut session.world.city.categories,
+                    100
+                ),
+                Err(Error::Sequence)
+            );
+            assert!(adapter.late_notice.dismiss(crate::human_dialog::Reply {
+                callback: 0,
+                context: LATE_MESSAGE,
+                button: 0
+            }));
+        } else {
+            assert!(!adapter.late_notice.is_waiting());
+            assert!(adapter.late_notice.next_request().is_none());
+            assert!(adapter.late_ready());
+            assert_eq!(
+                adapter.enqueue(
+                    &late,
+                    &mut session.queue,
+                    &mut session.world.city.categories,
+                    100
+                ),
+                Err(Error::Sequence)
+            );
+        }
         let command = adapter.take_late_ready().unwrap();
         let mut messages = crate::player_messages::Context {
             arena: crate::player_messages::Arena { next: 0x10000 },
