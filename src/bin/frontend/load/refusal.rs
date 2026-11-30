@@ -8,6 +8,15 @@ pub(crate) enum Failure {
     Storage(String),
 }
 
+impl Failure {
+    pub(crate) fn context(self, context: &str) -> Self {
+        match self {
+            Self::Storage(error) => Self::Storage(format!("{context}: {error}")),
+            other => other,
+        }
+    }
+}
+
 impl From<String> for Failure {
     fn from(error: String) -> Self {
         Self::Storage(error)
@@ -137,6 +146,25 @@ fn original_text(image: &PeImage<'_>, address: u32) -> Result<Vec<u8>, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn storage_context_names_load_operation_and_preserves_native_refusals() {
+        use super::Failure;
+        assert_eq!(
+            Failure::from("zero divisor in finite x87 division")
+                .context("Load Game sample.sav: prepare saved city")
+                .to_string(),
+            "Load Game sample.sav: prepare saved city: zero divisor in finite x87 division"
+        );
+        assert_eq!(
+            Failure::Incompatible.context("Load Game"),
+            Failure::Incompatible
+        );
+        assert_eq!(
+            Failure::UnavailableLevel(7).context("Load Game"),
+            Failure::UnavailableLevel(7)
+        );
+    }
+
     use super::super::{Entry, LevelTextCatalog, Load};
     use super::*;
     use std::{fs, path::PathBuf};

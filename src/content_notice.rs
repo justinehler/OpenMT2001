@@ -7,6 +7,10 @@ pub enum Feature {
     Labels,
     BoardLanguage,
     Era,
+    ProcessStartup,
+    PeopleModels,
+    RoadModels,
+    TransportModels,
 }
 static REPORTED: AtomicU32 = AtomicU32::new(0);
 pub fn once(feature: Feature, message: &str) {

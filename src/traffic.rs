@@ -261,16 +261,9 @@ impl RouteGeometry {
         archive: &[u8],
     ) -> Result<[Self; 8], String> {
         let mut routes = Vec::with_capacity(8);
-        for address in [
-            0x5493b0, 0x549384, 0x549358, 0x54932c, 0x549304, 0x5492d8, 0x5492ac, 0x54927c,
-        ] {
-            let path = image.at(address, 256)?;
-            let end = path
-                .iter()
-                .position(|&b| b == 0)
-                .ok_or("unterminated train locator path")?;
-            let path =
-                std::str::from_utf8(&path[..end]).map_err(|_| "invalid train locator path")?;
+        let references =
+            crate::executable::model_references::TransportModelReferences::extract(image.raw())?;
+        for path in &references.vehicles[12..20] {
             let entry = index
                 .find(path)
                 .ok_or_else(|| format!("missing train locator {path}"))?;

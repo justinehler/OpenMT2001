@@ -69,6 +69,8 @@ pub struct Ticket {
     pub expected: Option<network::Content>,
 }
 enum Command {
+    #[cfg(test)]
+    FlushGameplay(mpsc::Sender<()>),
     Chat(Vec<u8>, Option<network::chat::Recipients>),
     Gameplay(network::SessionBinding, Option<Connection>, Box<Message>),
     /// An authority player message for the peer that owns its recipient.
@@ -76,6 +78,7 @@ enum Command {
     Authority(network::SessionBinding, u8),
     Stage(Box<dyn FnOnce() -> Result<network::Content, String> + Send>),
     Edit(Action),
+    Name(Vec<u8>),
     Prepared(std::result::Result<network::Content, String>),
     DownloadMap,
 }
@@ -283,6 +286,15 @@ impl Handle {
         self.commands
             .try_send(Command::DownloadMap)
             .map_err(|_| "Lobby is busy; try again.".into())
+    }
+    /// Publish a local name through the same owned-row request as a remote peer.
+    pub fn rename(&self, name: Vec<u8>) -> Result<(), String> {
+        Request::Name { name: name.clone() }
+            .validate()
+            .map_err(|e| e.to_string())?;
+        self.commands
+            .try_send(Command::Name(name))
+            .map_err(|e| e.to_string())
     }
     pub fn action(&self, action: Action) -> Result<(), String> {
         self.commands
@@ -1174,6 +1186,11 @@ fn run(
                 other => other,
             };
             let action = match command {
+                #[cfg(test)]
+                Command::FlushGameplay(done) => {
+                    done.send(()).map_err(|_| "Gameplay test waiter closed")?;
+                    continue;
+                }
                 Command::Authority(binding, peer) => {
                     owner.validate_binding(binding).map_err(|e| e.to_string())?;
                     if snapshot.as_ref().and_then(|s| s.local_row(peer)).is_none() {
@@ -1363,6 +1380,27 @@ fn run(
                         )?;
                         map = MapState::Downloading(None);
                         pending = Some(Update::Map(MapStatus::Downloading));
+                    }
+                    continue;
+                }
+                Command::Name(name) => {
+                    if starting.is_none()
+                        && let Some(roster) = snapshot.as_mut().filter(|_| admitted)
+                    {
+                        let request = Request::Name { name };
+                        if host {
+                            if roster.request(local_peer, request).is_ok() {
+                                changed = true;
+                            }
+                        } else {
+                            owner
+                                .send(
+                                    peers[usize::from(authority)]
+                                        .ok_or("Host connection missing")?,
+                                    Message::LobbyRequest(request),
+                                )
+                                .map_err(|e| e.to_string())?;
+                        }
                     }
                     continue;
                 }

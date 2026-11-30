@@ -9,7 +9,9 @@ pub fn load_boundary(
     save: &SaveFile<'_>,
     native_allocation_next: u32,
 ) {
-    allocation_cursor(session, loaded, native_allocation_next);
+    let extension = extension::Extension::parse(save).unwrap().unwrap();
+    let retains_auction = extension.records.contains_key(&14);
+    allocation_cursor(session, loaded, native_allocation_next, retains_auction);
     let city = &mut session.world.city;
     resident_poses(
         &mut city.ledgers.residents,
@@ -23,8 +25,7 @@ pub fn load_boundary(
         assert_eq!(city.auction.presentation.countdown, ticks as u32);
         city.auction.presentation.countdown = (ticks / 50).wrapping_mul(50) as u32;
     }
-    let extension = extension::Extension::parse(save).unwrap().unwrap();
-    if !extension.records.contains_key(&14) {
+    if !retains_auction {
         // These controls are Scenario3 without opponents. Auction snapshots
         // retain their separate AI continuation policy; normal loads rebuild
         // metrics/demand and invalidate market prices (4b9f00/47f8e0).
@@ -280,11 +281,15 @@ pub fn allocation_cursor(
     control: &mut Session<'_>,
     loaded: &Session<'_>,
     native_allocation_next: u32,
+    retains_auction: bool,
 ) {
-    // Observe the native arena before extension restoration. Its rebuilt AI
-    // lists must not overlap later message allocations. Applying the same
-    // floor to the control keeps future message references comparable too.
-    let expected = control.allocation_next.max(native_allocation_next);
+    // Normal loads keep rebuilt native ownership lists. Auction continuation
+    // replaces them, so their temporary allocations must not move the cursor.
+    let expected = if retains_auction {
+        control.allocation_next
+    } else {
+        control.allocation_next.max(native_allocation_next)
+    };
     assert_eq!(loaded.allocation_next, expected);
     control.allocation_next = expected;
 }

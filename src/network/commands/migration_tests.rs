@@ -125,17 +125,7 @@ fn sole_survivor_admits_old_commits_then_promotes_and_commits_departure() {
             10,
         )
         .unwrap();
-    // Ordered chat confirms the final commit reached the client before EOF.
-    host.submit_chat(b"final commit".to_vec(), None).unwrap();
-    let limit = Instant::now() + WAIT;
-    while !link.worker.chat_view().is_some_and(|view| {
-        view.lines
-            .iter()
-            .any(|line| line.text.ends_with(b"final commit"))
-    }) {
-        assert!(Instant::now() < limit);
-        thread::sleep(Duration::from_millis(5));
-    }
+    worker::tests::gameplay_fence(&host, hb, &link.worker);
     drop(host);
     wait_for_handoff(&mut link, &mut session);
     assert_eq!(session.queue.snapshot().unwrap().len(), 1);
@@ -426,18 +416,7 @@ fn requests_sent_to_the_dead_host_keep_their_pending_flags() {
             10,
         )
         .unwrap();
-    link.worker
-        .submit_chat(b"request sent".to_vec(), None)
-        .unwrap();
-    let limit = Instant::now() + WAIT;
-    while !host.chat_view().is_some_and(|view| {
-        view.lines
-            .iter()
-            .any(|line| line.text.ends_with(b"request sent"))
-    }) {
-        assert!(Instant::now() < limit);
-        thread::sleep(Duration::from_millis(5));
-    }
+    worker::tests::gameplay_fence(&link.worker, link.binding, &host);
     // No authority adapter ever committed the request it received.
     drop(host);
     wait_for_handoff(&mut link, &mut session);

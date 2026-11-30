@@ -21,6 +21,8 @@ mod city_keys;
 pub(crate) mod city_ui;
 #[path = "intro/dialog_keys.rs"]
 mod dialog_keys;
+#[path = "intro/end_failure.rs"]
+mod end_failure;
 #[path = "intro/focus.rs"]
 pub(crate) mod focus;
 #[path = "intro/frontend_draw.rs"]
@@ -1577,6 +1579,7 @@ pub struct Intro {
     software_cursor: Option<crate::cursor::Software>,
     camera_worker: Option<camera_producer::WorkerExit>,
     camera_worker_failure: Option<String>,
+    end_failure: Option<PreparedScene>,
     focus: focus::Route,
     pub(crate) process_frontend: Option<process_frontend::Owner>,
     camera_physical: camera_live::PhysicalInput,
@@ -1608,6 +1611,8 @@ pub struct Intro {
         PreparedScene,
     )>,
     started: Instant,
+    city_ui_clock: crate::menu::front_main::Clock,
+    city_ui_updated: Instant,
     last_sample: Option<usize>,
     ended: bool,
     opening: openmt2001::opening_sequence::Controller,
@@ -2074,6 +2079,7 @@ impl Intro {
             software_cursor,
             camera_worker: None,
             camera_worker_failure: None,
+            end_failure: None,
             focus: focus::Route::default(),
             process_frontend: None,
             assets,
@@ -2097,6 +2103,8 @@ impl Intro {
             engine_store: engine_store.clone(),
             engine_page_prepared: None,
             started: Instant::now(),
+            city_ui_clock: Default::default(),
+            city_ui_updated: Instant::now(),
             last_sample: None,
             ended: false,
             opening: Default::default(),
@@ -2967,6 +2975,13 @@ impl Intro {
             }
         }
         self.draw_engine_page()?;
+        if let Some(error) = &self.end_failure {
+            self.renderer.draw_overlay(
+                &self.frame_target.color_view,
+                &self.frame_target.depth_view,
+                error,
+            );
+        }
         presenter.profile_menu_submit(submit_started);
         self.present_frame(presenter)
     }
@@ -2976,6 +2991,9 @@ mod draw;
 #[path = "intro/input.rs"]
 mod input;
 
+#[cfg(test)]
+#[path = "intro/static_detail_tests.rs"]
+mod static_detail_tests;
 #[cfg(test)]
 #[path = "intro/tests.rs"]
 mod tests;

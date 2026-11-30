@@ -452,7 +452,8 @@ fn held_card_load_one_tick_before_hour_waits_until_next_hour() {
                     &image,
                     |event, manager, _| {
                         if let crate::player_tick::Event::Controller {
-                            target: 0x466ca0, ..
+                            controller: crate::executable::identity::Controller::Ai,
+                            ..
                         } = event
                         {
                             crate::ai_tick::advance(

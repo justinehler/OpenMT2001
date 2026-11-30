@@ -1,5 +1,6 @@
 //! Original413de0/4141a0 bid controls and415aa0/415bd0 turn timer geometry.
 use crate::ui::{self, Surface};
+use openmt2001::executable::text_fields::TextEntry;
 use openmt2001::{
     archive::ArchiveIndex,
     mesh::CachedMesh,
@@ -580,11 +581,7 @@ impl Assets {
             ownership_texture,
             background: color,
             category_titles: (0..52)
-                .map(|i| {
-                    image
-                        .at(0x5385a0 + i * 88, 4)
-                        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
-                })
+                .map(|i| image.text_id(TextEntry::CategoryLabel(i)))
                 .collect::<Result<_, _>>()?,
             character_colors: (0..10)
                 .map(|i| {
