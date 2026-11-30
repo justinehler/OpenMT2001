@@ -79,6 +79,7 @@ enum Command {
     Stage(Box<dyn FnOnce() -> Result<network::Content, String> + Send>),
     Edit(Action),
     Name(Vec<u8>),
+    Start(Option<Vec<u8>>),
     Prepared(std::result::Result<network::Content, String>),
     DownloadMap,
 }
@@ -295,6 +296,18 @@ impl Handle {
         self.commands
             .try_send(Command::Name(name))
             .map_err(|e| e.to_string())
+    }
+    /// Start re-reads the host's displayed name, including an unpublished
+    /// draft. A refused Start retains that local value without broadcasting it.
+    pub fn start_with_name(&self, name: Option<Vec<u8>>) -> Result<(), String> {
+        if let Some(name) = &name {
+            Request::Name { name: name.clone() }
+                .validate()
+                .map_err(|e| e.to_string())?;
+        }
+        self.commands
+            .try_send(Command::Start(name))
+            .map_err(|_| "Lobby is busy; try again.".into())
     }
     pub fn action(&self, action: Action) -> Result<(), String> {
         self.commands
@@ -1404,6 +1417,20 @@ fn run(
                     }
                     continue;
                 }
+                Command::Start(name) => {
+                    if !host || starting.is_some() {
+                        continue;
+                    }
+                    let Some(roster) = snapshot.as_mut().filter(|_| admitted) else {
+                        continue;
+                    };
+                    if let Some(name) = name
+                        && roster.request(local_peer, Request::Name { name }).is_err()
+                    {
+                        continue;
+                    }
+                    Action::Start
+                }
                 Command::Edit(action) => action,
                 Command::Stage(_) => unreachable!(),
             };
@@ -1433,6 +1460,17 @@ fn run(
                         start_deadline = Some(Instant::now() + Duration::from_secs(60));
                         pending = Some(Update::Prepare(ticket));
                     } else {
+                        // 0x4a1b40 reads the fields and silently refuses an
+                        // occupied empty name. Keep it local until a row edit
+                        // or a successful Start publishes the roster.
+                        if roster.rows.iter().any(|row| {
+                            matches!(
+                                row.player.kind,
+                                network::RowKind::Human | network::RowKind::Ai
+                            ) && row.player.name.is_empty()
+                        }) {
+                            continue;
+                        }
                         pending = Some(Update::Notice("At least two populated rows must have a character, name and readiness.".into()));
                     }
                 } else if let Open::Host { token_names, .. } = &open {

@@ -122,6 +122,9 @@ fn exe(cab: &[u8]) -> Vec<u8> {
     exe.extend_from_slice(b"trailer");
     exe
 }
+pub(crate) fn synthetic_patch(path: &Path) {
+    std::fs::write(path, exe(&outer(&inner(), "", cab::CompressionType::MsZip))).unwrap();
+}
 fn source(root: &Path, bytes: &[u8]) -> PathBuf {
     let source = root.join("patch.exe");
     std::fs::write(&source, bytes).unwrap();

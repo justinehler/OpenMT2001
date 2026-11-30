@@ -12,6 +12,17 @@ pub fn session_defaults_for_image(image: &crate::pe::PeImage<'_>) -> GameDataSto
     let mut session = defaults(Some(image));
     data.entries.append(&mut session.entries);
     if let Ok(mut ai) = super::testing::authored_ai(image.raw().file_bytes()) {
+        // The AI helper also retains source declarations. Replace only the
+        // inputs that helper explicitly authors, preserving session defaults.
+        let keys = [
+            super::ai::OFFER_VALUATION.id(),
+            super::ai::NEIGHBOR_PARAMETERS.id(),
+            super::ai::SCRIPT_CALLBACKS.id(),
+            super::world::CATEGORY_CATALOG.id(),
+            super::world::GROUP_MEMBERSHIP.id(),
+            OFFER_RETRY.id(),
+        ];
+        ai.entries.retain(|key, _| keys.contains(key));
         data.entries.append(&mut ai.entries);
     }
     data
