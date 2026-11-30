@@ -66,3 +66,21 @@ pub struct AppearanceMaterials {
 impl GameItem for AppearanceMaterials {}
 pub const APPEARANCE_MATERIALS: ItemKey<AppearanceMaterials> =
     ItemKey::new("render", "appearance_materials", 1);
+
+/// Models of the construction scaffold, one per scaffold shape.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScaffoldModels {
+    pub paths: [String; 12],
+}
+impl GameItem for ScaffoldModels {}
+pub const SCAFFOLD_MODELS: ItemKey<ScaffoldModels> = ItemKey::new("render", "scaffold_models", 1);
+
+/// The two opacity curves of the result fireworks. Each is indexed by a
+/// particle's remaining life from -256, so it carries the 256 bytes the game
+/// reaches before the curve itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FireworkFades {
+    pub tables: [[u8; 512]; 2],
+}
+impl GameItem for FireworkFades {}
+pub const FIREWORK_FADES: ItemKey<FireworkFades> = ItemKey::new("render", "firework_fades", 1);

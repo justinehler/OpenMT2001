@@ -7,7 +7,9 @@ use std::collections::BTreeSet;
 mod ambient;
 pub(crate) use ambient::extract as ambient_defaults;
 mod roofs;
+mod scaffolds;
 pub(super) use roofs::extract as extract_roofs;
+pub(super) use scaffolds::extract as extract_scaffolds;
 
 const EXECUTE: u32 = 0x2000_0000;
 const WRITE: u32 = 0x8000_0000;

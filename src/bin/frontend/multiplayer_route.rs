@@ -3,6 +3,7 @@
 use super::skirmish_route::{decode, encode, objective};
 use crate::{skirmish_roster as roster, skirmish_setup as setup};
 use openmt2001::{
+    game_data::interface::{MAP_TRANSFER_NOTICES, MapTransferNotices},
     level_catalog::{Catalog, Labels},
     network::{
         RowKind, discovery,
@@ -182,6 +183,8 @@ pub struct Route {
     catalog: Catalog,
     scripts: PathBuf,
     executable: Vec<u8>,
+    /// The game's own map transfer lines, or why this copy has none.
+    map_notices: Result<MapTransferNotices, String>,
     strings: Vec<Vec<u8>>,
     map: Vec<u8>,
     token_names: [Vec<u8>; 10],
@@ -201,28 +204,16 @@ pub struct Route {
     join_modal: crate::desktop_quit::Modal,
     join_button: [f32; 4],
 }
-/// Executable literals of the map popup and its notices; the popup title and
-/// buttons are language text IDs.
-const MAP_DOWNLOADING_TEXT: u32 = 0x543af0;
-const MAP_OVERWRITE_TEXT: u32 = 0x543b10;
-const MAP_MISSING_TEXT: u32 = 0x539e00;
-const MAP_WRITE_FAILED_TEXT: u32 = 0x539ed4;
+/// The map popup title and buttons are language text IDs.
 const MAP_POPUP_TITLE: usize = 0x8bb;
 const MAP_CANCEL: usize = 0x59c;
 const MAP_OVERWRITE_YES: usize = 0x664;
 const MAP_OVERWRITE_NO: usize = 0x665;
-/// One NUL-terminated executable literal, with line breaks as spaces.
-fn original_text(executable: &[u8], address: u32) -> Result<Vec<u8>, String> {
-    let image = openmt2001::pe::PeImage::parse(executable)?;
-    let mut text = Vec::new();
-    for offset in 0..512 {
-        match image.at(address + offset, 1)?[0] {
-            0 => return Ok(text),
-            byte if byte < 32 => text.push(b' '),
-            byte => text.push(byte),
-        }
-    }
-    Err("map notice text is not terminated".into())
+/// A notice line as drawn, with line breaks as spaces.
+fn notice_line(text: &[u8]) -> Vec<u8> {
+    text.iter()
+        .map(|&byte| if byte < 32 { b' ' } else { byte })
+        .collect()
 }
 fn session_row(name: &[u8]) -> Vec<u8> {
     let mut text = name.to_vec();
@@ -270,7 +261,13 @@ impl Route {
         let mut setup_panel =
             setup::SetupPanel::new(index, archive, installer, strings, executable, 0xbb000a28)?;
         setup_panel.network_mode();
+        let map_notices = openmt2001::pe::PeImage::parse(executable)?
+            .game_data()?
+            .get(MAP_TRANSFER_NOTICES)
+            .cloned()
+            .map_err(|error| error.to_string());
         Ok(Self {
+            map_notices,
             request: None,
             busy: false,
             cancellation: None,
@@ -472,17 +469,20 @@ impl Route {
     /// Show a map download step. The downloading status and overwrite question
     /// hold the waiting page; the two error notices are modal (0x450870, 0x450a30).
     pub fn map_notice(&mut self, status: MapStatus) {
-        let text = match status {
-            MapStatus::Downloading | MapStatus::Overwrite => {
-                self.map_prompt = Some(status);
-                self.page = Page::Waiting;
-                return;
+        if matches!(status, MapStatus::Downloading | MapStatus::Overwrite) {
+            self.map_prompt = Some(status);
+            self.page = Page::Waiting;
+            return;
+        }
+        match &self.map_notices {
+            Ok(notices) => {
+                let text = if status == MapStatus::AuthorityMissing {
+                    &notices.missing
+                } else {
+                    &notices.write_failed
+                };
+                self.notice = Some(notice_line(text).iter().map(|&b| char::from(b)).collect());
             }
-            MapStatus::AuthorityMissing => MAP_MISSING_TEXT,
-            MapStatus::WriteFailed => MAP_WRITE_FAILED_TEXT,
-        };
-        match original_text(&self.executable, text) {
-            Ok(text) => self.notice = Some(text.iter().map(|&b| char::from(b)).collect()),
             Err(error) => fail(error),
         }
     }
@@ -1356,12 +1356,14 @@ impl Route {
         let mut lines = Vec::new();
         let mut heading = Text::Title.get(&self.strings).to_vec();
         if let Some(status) = self.map_prompt {
-            let text = if status == MapStatus::Overwrite {
-                MAP_OVERWRITE_TEXT
-            } else {
-                MAP_DOWNLOADING_TEXT
-            };
-            lines.push(original_text(&self.executable, text)?);
+            // A copy without the line still shows the title and buttons.
+            if let Ok(notices) = &self.map_notices {
+                lines.push(notice_line(if status == MapStatus::Overwrite {
+                    &notices.overwrite
+                } else {
+                    &notices.downloading
+                }));
+            }
             heading = self.map_label(MAP_POPUP_TITLE);
         }
         let selected = match p.and_then(|p| self.target(p)) {
@@ -1952,6 +1954,7 @@ mod tests {
             catalog: Catalog::default(),
             scripts: PathBuf::new(),
             executable: exe.clone(),
+            map_notices: Err("no map notices in this fixture".into()),
             strings: vec![vec![]; 2300],
             map: (0..95).collect(),
             token_names: std::array::from_fn(|i| vec![b'A' + i as u8]),
