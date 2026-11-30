@@ -1,11 +1,11 @@
-//! Direct-IP lobby route. Connect/probe work lives in network::lobby::worker;
+//! LAN and direct-IP lobby route. Connect/probe work lives in network::lobby::worker;
 //! no blocking socket calls, DNS or worker joins occur in this UI adapter.
 use super::skirmish_route::{decode, encode, objective};
 use crate::{skirmish_roster as roster, skirmish_setup as setup};
 use openmt2001::{
     level_catalog::{Catalog, Labels},
     network::{
-        RowKind,
+        RowKind, discovery,
         lobby::{
             Action, Settings, Snapshot,
             worker::{Handle, MapStatus, Open, Selection, Update, View},
@@ -31,16 +31,50 @@ fn host_address(port: u16) -> std::net::SocketAddr {
 fn fail(error: impl std::fmt::Display) {
     eprintln!("Multiplayer: {error}");
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
     Browser,
     Setup,
     Waiting,
     Lobby,
 }
+/// The shared portrait-free prompt at 0x88c0d4 (0x4a63a0/0x4a62a0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum JoinPrompt {
+    Connecting,
+    Failed,
+}
+impl JoinPrompt {
+    fn dialog(self) -> crate::human_dialog::Dialog {
+        crate::human_dialog::Dialog {
+            portrait: crate::human_dialog::NO_PORTRAIT,
+            title: 0x8bb,
+            body: if self == Self::Connecting {
+                0x8ba
+            } else {
+                0x8b9
+            },
+            buttons: [
+                if self == Self::Connecting {
+                    0x59c
+                } else {
+                    0x59d
+                },
+                0,
+            ],
+            button_count: 1,
+            callback: 0x4a6260,
+            timeout: false,
+            ..Default::default()
+        }
+    }
+}
 struct Browser {
     address: String,
     results: Vec<Selection>,
+    direct: Vec<[u8; 16]>,
+    discovery: Option<discovery::Browser>,
+    discovery_started: bool,
     selected: Option<usize>,
     scroll: browser_panel::Scroll,
     editing: bool,
@@ -53,6 +87,9 @@ impl Default for Browser {
         Self {
             address: String::new(),
             results: Vec::new(),
+            direct: Vec::new(),
+            discovery: None,
+            discovery_started: false,
             selected: None,
             scroll: Default::default(),
             editing: false,
@@ -65,9 +102,41 @@ impl Default for Browser {
 impl Browser {
     fn invalidate(&mut self) {
         self.results.clear();
+        self.direct.clear();
+        self.stop_discovery();
         self.selected = None;
         self.scroll = Default::default();
         self.map_missing = false;
+    }
+    fn stop_discovery(&mut self) {
+        self.discovery = None;
+        self.discovery_started = false;
+    }
+    fn discovered(&mut self, selections: Vec<Selection>) {
+        let selected = self
+            .selected
+            .and_then(|i| self.results.get(i))
+            .map(|r| r.session);
+        self.results.retain(|r| {
+            self.direct.contains(&r.session) || selections.iter().any(|s| s.session == r.session)
+        });
+        for selection in selections {
+            if let Some(row) = self
+                .results
+                .iter_mut()
+                .find(|r| r.session == selection.session)
+            {
+                row.snapshot = selection.snapshot;
+            } else if self.results.len() < discovery::MAX_SESSIONS {
+                self.results.push(selection);
+            }
+        }
+        self.selected =
+            selected.and_then(|session| self.results.iter().position(|r| r.session == session));
+        if self.selected.is_none() {
+            self.map_missing = false;
+            self.scroll.description_first = 0;
+        }
     }
     fn selection(&self) -> Option<&Selection> {
         self.selected.and_then(|i| self.results.get(i)).filter(|r| {
@@ -85,6 +154,7 @@ enum Target {
     Lobby(usize),
     Difficulty(usize),
     Chat,
+    JoinButton,
 }
 pub struct Route {
     pub request: Option<crate::intro::connected_start::Request>,
@@ -116,6 +186,9 @@ pub struct Route {
     /// The map popup a joining player sees at Start (0x49f1e0): downloading
     /// with Cancel, or the overwrite question with two answers.
     map_prompt: Option<MapStatus>,
+    join_prompt: Option<JoinPrompt>,
+    join_modal: crate::desktop_quit::Modal,
+    join_button: [f32; 4],
 }
 /// Executable literals of the map popup and its notices; the popup title and
 /// buttons are language text IDs.
@@ -212,6 +285,9 @@ impl Route {
             browser_panel: BrowserPanel::new(index, archive, installer)?,
             chat_input: vec![],
             map_prompt: None,
+            join_prompt: None,
+            join_modal: Default::default(),
+            join_button: [0.; 4],
         })
     }
     pub(crate) fn configure_launch(&mut self, options: Options) {
@@ -236,6 +312,7 @@ impl Route {
         self.browser.invalidate();
         self.press = None;
         self.map_prompt = None;
+        self.clear_join_prompt();
         self.browser.join_only = false;
         self.browser.editing = false;
         let result = match self.launch.mode.take() {
@@ -250,6 +327,61 @@ impl Route {
         };
         if let Err(error) = result {
             fail(error);
+        }
+    }
+    pub(crate) fn configure_join_button(&mut self, bounds: [f32; 4]) {
+        self.join_button = bounds;
+    }
+    pub(crate) fn join_presentation(
+        &self,
+    ) -> Option<(crate::human_dialog::Dialog, &crate::desktop_quit::Modal)> {
+        self.join_modal.active().then_some(())?;
+        Some((self.join_prompt?.dialog(), &self.join_modal))
+    }
+    pub(crate) fn join_right_button(&mut self, down: bool) {
+        self.join_modal.right(down);
+    }
+    pub(crate) fn join_ui_event1(&mut self, sample: crate::desktop_quit::Sample) {
+        for (button, edge) in self.join_modal.event1(sample).into_iter().enumerate() {
+            if edge && self.join_modal.active() {
+                if button == 0 || self.join_prompt == Some(JoinPrompt::Failed) {
+                    self.back();
+                } else {
+                    // 0x4a6260 only cancels for reply zero. Backspace releases
+                    // the progress modal while the asynchronous join continues.
+                    self.join_modal.reply_with(button, |_, _| {});
+                    self.page = Page::Browser;
+                }
+            }
+        }
+    }
+    fn clear_join_prompt(&mut self) {
+        let right = self.join_modal.blocked_by_right();
+        self.join_prompt = None;
+        self.join_modal = Default::default();
+        self.join_modal.right(right);
+        self.press = None;
+    }
+    fn join(
+        &mut self,
+        selection: Selection,
+        open: impl FnOnce(Open, PathBuf) -> Result<Handle, String>,
+    ) {
+        self.page = Page::Waiting;
+        self.join_prompt = Some(JoinPrompt::Connecting);
+        self.join_modal.open(None);
+        self.press = None;
+        let result = open(
+            Open::Join {
+                selection,
+                name: self.name.clone(),
+                token: self.token,
+            },
+            self.scripts.clone(),
+        );
+        match result {
+            Ok(worker) => self.worker = Some(worker),
+            Err(error) => self.apply_update(Update::Failed(error)),
         }
     }
     fn open_host_setup(&mut self) -> Result<(), String> {
@@ -273,20 +405,39 @@ impl Route {
         Ok(())
     }
     fn probed(&mut self, selection: Selection) {
+        self.worker = None;
         self.browser.map_missing = self.map_missing(&selection);
+        if !self.browser.direct.contains(&selection.session) {
+            // Explicitly probed sessions persist when LAN discovery expires.
+            if self.browser.direct.len() >= discovery::MAX_SESSIONS {
+                return;
+            }
+            self.browser.direct.push(selection.session);
+        }
         if let Some(row) = self
             .browser
             .results
             .iter()
-            .position(|r| r.address == selection.address)
+            .position(|r| r.session == selection.session)
         {
-            self.browser.results[row] = selection;
+            self.browser.results[row].snapshot = selection.snapshot;
         } else {
+            if self.browser.results.len() >= discovery::MAX_SESSIONS {
+                if let Some(row) = self
+                    .browser
+                    .results
+                    .iter()
+                    .rposition(|r| !self.browser.direct.contains(&r.session))
+                {
+                    self.browser.results.remove(row);
+                } else {
+                    return;
+                }
+            }
             self.browser.results.push(selection);
         }
         self.browser.selected = None;
         self.browser.scroll.description_first = 0;
-        self.worker = None;
     }
     fn map_missing(&self, selection: &Selection) -> bool {
         let settings = &selection.snapshot.settings;
@@ -359,6 +510,7 @@ impl Route {
         self.page = Page::Browser;
         self.browser.invalidate();
         self.map_prompt = None;
+        self.clear_join_prompt();
         self.notice = None;
         self.press = None;
     }
@@ -368,32 +520,76 @@ impl Route {
         }
     }
     pub fn poll(&mut self) {
+        if self.visible && self.page == Page::Browser {
+            if !self.browser.discovery_started {
+                self.browser.discovery_started = true;
+                match discovery::Browser::open() {
+                    Ok(discovery) => self.browser.discovery = Some(discovery),
+                    Err(error) => fail(error),
+                }
+            }
+            if let Some(selections) = self
+                .browser
+                .discovery
+                .as_ref()
+                .and_then(discovery::Browser::poll)
+            {
+                self.browser.discovered(selections);
+                let limit = self
+                    .browser_panel
+                    .limit(false, self.browser.results.len(), &[])
+                    .unwrap_or(0);
+                self.browser.scroll.first = self.browser.scroll.first.min(limit);
+                if let Some(selection) = self
+                    .browser
+                    .selected
+                    .and_then(|i| self.browser.results.get(i))
+                {
+                    self.browser.map_missing = self.map_missing(selection);
+                }
+            }
+        } else {
+            self.browser.stop_discovery();
+        }
         while let Some(update) = self.worker.as_ref().and_then(Handle::poll) {
-            match update {
-                Update::Prepare(ticket) => {
-                    self.cancellation = self.worker.as_ref().map(Handle::cancellation);
-                    self.request = Some(crate::intro::connected_start::Request {
-                        ticket,
-                        worker: self.worker.take().unwrap(),
-                    });
-                    self.busy = true;
-                    self.page = Page::Waiting;
-                    self.map_prompt = None;
+            self.apply_update(update);
+        }
+        if self.page != Page::Browser || !self.visible {
+            self.browser.stop_discovery();
+        }
+    }
+    fn apply_update(&mut self, update: Update) {
+        match update {
+            Update::Prepare(ticket) => {
+                self.cancellation = self.worker.as_ref().map(Handle::cancellation);
+                let Some(worker) = self.worker.take() else {
+                    return;
+                };
+                self.request = Some(crate::intro::connected_start::Request { ticket, worker });
+                self.busy = true;
+                self.page = Page::Waiting;
+                self.map_prompt = None;
+            }
+            Update::Map(status) => self.map_notice(status),
+            Update::Validated => (),
+            Update::Probed(selection) => {
+                self.probed(selection);
+            }
+            Update::Lobby(view) => {
+                self.clear_join_prompt();
+                self.view = Some(view);
+                self.page = Page::Lobby;
+            }
+            Update::Notice(message) => fail(message),
+            Update::Failed(message) => {
+                let joining = self.join_prompt == Some(JoinPrompt::Connecting);
+                let pointer = self.join_modal.pointer();
+                self.return_to_browser();
+                if joining {
+                    self.join_prompt = Some(JoinPrompt::Failed);
+                    self.join_modal.open(pointer);
                 }
-                Update::Map(status) => self.map_notice(status),
-                Update::Validated => (),
-                Update::Probed(selection) => {
-                    self.probed(selection);
-                }
-                Update::Lobby(view) => {
-                    self.view = Some(view);
-                    self.page = Page::Lobby;
-                }
-                Update::Notice(message) => fail(message),
-                Update::Failed(message) => {
-                    self.return_to_browser();
-                    fail(message);
-                }
+                fail(message);
             }
         }
     }
@@ -414,6 +610,18 @@ impl Route {
             )
         })
         .collect()
+    }
+    fn browser_rows(&self) -> Result<Vec<Vec<u8>>, String> {
+        self.browser
+            .results
+            .iter()
+            .map(|r| {
+                Ok(openmt2001::prompt_format::map_text_lossy(
+                    &session_row(&r.snapshot.settings.name),
+                    &self.map,
+                ))
+            })
+            .collect()
     }
     fn browser_info(&self) -> Result<[Vec<u8>; 5], String> {
         let Some(result) = self
@@ -453,7 +661,7 @@ impl Route {
             .map(|text| text.get(&self.strings).to_vec())
             .unwrap_or_default();
         Ok([
-            encode(&self.map, &settings.map)?,
+            openmt2001::prompt_format::map_text_lossy(&settings.map, &self.map),
             encode(&self.map, format!("{players}/6").as_bytes())?,
             title,
             difficulty,
@@ -479,6 +687,10 @@ impl Route {
         }
     }
     fn target(&self, p: [f32; 2]) -> Option<Target> {
+        if self.join_modal.active() {
+            return (!self.join_modal.blocked_by_right() && inside(self.join_button, p))
+                .then_some(Target::JoinButton);
+        }
         if self.notice.is_some() {
             return Some(Target::Browser(6));
         }
@@ -544,9 +756,14 @@ impl Route {
         self.target(p).map(|_| 0)
     }
     pub fn cancel_input(&mut self) {
+        self.join_modal.cancel_pointer();
         self.press = None;
     }
     pub fn pointer(&mut self, p: [f32; 2]) {
+        if self.join_modal.active() {
+            self.join_modal.cursor(p);
+            return;
+        }
         if let Some(Target::BrowserScroll(action @ browser_panel::ScrollAction { part: 2, .. })) =
             self.press
         {
@@ -569,6 +786,16 @@ impl Route {
     }
     pub fn mouse(&mut self, p: Option<[f32; 2]>, down: bool) {
         let target = p.and_then(|p| self.target(p));
+        if self.join_modal.active() {
+            if let Some(p) = p {
+                self.join_modal.cursor(p);
+            }
+            let hit = (target == Some(Target::JoinButton)).then_some(0);
+            if self.join_modal.left(down, hit).is_some() {
+                self.back();
+            }
+            return;
+        }
         if down {
             self.press = target;
             if let Some(p) = p {
@@ -630,15 +857,7 @@ impl Route {
                     .selection()
                     .ok_or("Select a probed session with an open slot.")?
                     .clone();
-                self.worker = Some(Handle::open_with_scripts(
-                    Open::Join {
-                        selection,
-                        name: self.name.clone(),
-                        token: self.token,
-                    },
-                    self.scripts.clone(),
-                )?);
-                self.page = Page::Waiting;
+                self.join(selection, Handle::open_with_scripts);
             }
             // No to the overwrite question, or Cancel while downloading, leaves
             // the session and keeps the local map (0x49f130, 0x49f190).
@@ -704,6 +923,9 @@ impl Route {
                 .action(Action::Difficulty(row))?,
             _ => (),
         }
+        if self.page != Page::Browser || !self.visible {
+            self.browser.stop_discovery();
+        }
         self.press = None;
         Ok(())
     }
@@ -733,6 +955,9 @@ impl Route {
         }
     }
     pub fn is_editing(&self) -> bool {
+        if self.join_prompt.is_some() {
+            return false;
+        }
         match self.page {
             Page::Browser => self.browser.editing && self.worker.is_none(),
             Page::Setup => self.setup.as_ref().is_some_and(|s| s.name_focused),
@@ -741,7 +966,7 @@ impl Route {
         }
     }
     pub fn text(&mut self, text: &str) {
-        if self.notice.is_some() {
+        if self.notice.is_some() || self.join_prompt.is_some() {
             return;
         }
         if self.page == Page::Lobby {
@@ -779,6 +1004,9 @@ impl Route {
         }
     }
     pub fn scroll(&mut self, p: Option<[f32; 2]>, delta: i32) {
+        if self.join_prompt.is_some() {
+            return;
+        }
         if self.page == Page::Browser
             && let Some(p) = p
         {
@@ -803,6 +1031,15 @@ impl Route {
         }
     }
     pub fn back(&mut self) {
+        if self.join_prompt.is_some() {
+            // 0x4a6260 retires the pending connection and releases the modal;
+            // unlike 0x4a62a0's failure path, it leaves the selection intact.
+            self.worker = None;
+            self.clear_join_prompt();
+            self.page = Page::Browser;
+            self.browser.editing = false;
+            return;
+        }
         if self.notice.take().is_some() {
             return;
         }
@@ -883,7 +1120,7 @@ impl Route {
                 selected,
                 pressed,
                 [&title, &difficulty],
-                |b| encode(&self.map, b),
+                |b| Ok(openmt2001::prompt_format::map_text_lossy(b, &self.map)),
                 roster::Presentation {
                     chat: chat.as_ref().map(|c| (c, self.chat_input.as_slice())),
                     network_host: Some(view.host),
@@ -905,7 +1142,8 @@ impl Route {
         } else {
             self.browser_controls()
         };
-        if self.page == Page::Browser {
+        if self.page == Page::Browser || self.join_prompt.is_some() {
+            let controls = self.browser_controls();
             return self.browser_panel.draw(
                 renderer,
                 browser_panel::Presentation {
@@ -915,12 +1153,7 @@ impl Route {
                     address: &encode(&self.map, self.browser.address.as_bytes())?,
                     editing: self.browser.editing,
                     probing: self.worker.is_some(),
-                    rows: &self
-                        .browser
-                        .results
-                        .iter()
-                        .map(|r| encode(&self.map, &session_row(&r.snapshot.settings.name)))
-                        .collect::<Result<Vec<_>, _>>()?,
+                    rows: &self.browser_rows()?,
                     selected: self.browser.selected,
                     scroll: &self.browser.scroll,
                     scroll_press: match self.press {
@@ -929,8 +1162,8 @@ impl Route {
                     },
                     map_missing: self.browser.map_missing,
                     info: &self.browser_info()?,
-                    pointer: p,
-                    pressed,
+                    pointer: p.filter(|_| !self.join_modal.active()),
+                    pressed: pressed && !self.join_modal.active(),
                     panel_alpha,
                 },
             );
@@ -964,9 +1197,9 @@ impl Route {
 #[cfg(test)]
 mod tests {
     use super::*;
-    struct Maps(PathBuf);
+    pub(super) struct Maps(pub(super) PathBuf);
     impl Maps {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             let root = openmt2001::fixtures::unique_scratch("multiplayer-launch");
             std::fs::create_dir_all(root.join("MAPS/Multiplayer")).unwrap();
             Self(root)
@@ -981,10 +1214,14 @@ mod tests {
             std::fs::remove_dir_all(&self.0).unwrap();
         }
     }
-    fn probe_selection(map: &[u8], port: u16) -> Selection {
+    pub(super) fn probe_selection(map: &[u8], port: u16) -> Selection {
         Selection {
             address: (std::net::Ipv4Addr::LOCALHOST, port).into(),
-            session: [1; 16],
+            session: {
+                let mut session = [1; 16];
+                session[..2].copy_from_slice(&port.to_le_bytes());
+                session
+            },
             snapshot: Snapshot::host(
                 Settings {
                     name: b"Test session".to_vec(),
@@ -1355,7 +1592,31 @@ mod tests {
         assert_eq!(input, vec![b'i'; 50], "the byte cap still applies");
     }
 
-    fn test_route() -> Route {
+    #[test]
+    fn peer_browser_metadata_is_mapped_without_unwinding_the_route() {
+        use crate::ui::peer_text_test as peer;
+        let mut route = test_route();
+        for map in [peer::alphabet(), (0..95).collect()] {
+            route.map = map;
+            for text in peer::cases() {
+                for field in [0, 1] {
+                    if let Some(snapshot) = peer::received_snapshot(&text, field) {
+                        route.browser.results = vec![Selection {
+                            address: "127.0.0.1:1".parse().unwrap(),
+                            session: [7; 16],
+                            snapshot,
+                        }];
+                        route.browser.selected = Some(0);
+                        assert_eq!(route.browser_rows().unwrap().len(), 1);
+                        route.browser_info().unwrap();
+                        assert!(route.page == Page::Browser);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn test_route() -> Route {
         // Only the setup options need a PE here; seven empty synthetic rows
         // keep this chat/worker integration test independent of original files.
         let mut exe = vec![0u8; 0x200 + 7 * 24];
@@ -1397,9 +1658,12 @@ mod tests {
             browser_panel: BrowserPanel::inert(),
             chat_input: vec![],
             map_prompt: None,
+            join_prompt: None,
+            join_modal: Default::default(),
+            join_button: [0.; 4],
         }
     }
-    fn host_route() -> Route {
+    pub(super) fn host_route() -> Route {
         let mut route = test_route();
         route.worker = Some(
             Handle::open_isolated(
@@ -1432,7 +1696,7 @@ mod tests {
         }
         route
     }
-    fn poll_lobby_until(route: &mut Route, ready: impl Fn(&View) -> bool) {
+    pub(super) fn poll_lobby_until(route: &mut Route, ready: impl Fn(&View) -> bool) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         loop {
             route.poll();
@@ -1441,6 +1705,130 @@ mod tests {
             }
             assert!(std::time::Instant::now() < deadline, "lobby update missing");
             std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    #[test]
+    fn browser_lists_discovered_row_without_a_typed_address() {
+        use std::{
+            net::Ipv4Addr,
+            time::{Duration, Instant},
+        };
+        let responder = discovery::Responder::bind((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+        let target = responder.local_addr().unwrap();
+        let host = Handle::open_isolated_with_discovery(
+            Open::Host {
+                address: (Ipv4Addr::LOCALHOST, 0).into(),
+                snapshot: probe_selection(b"default", 0).snapshot,
+                token_names: std::array::from_fn(|i| vec![b'A' + i as u8]),
+            },
+            responder,
+        )
+        .unwrap();
+        let mut route = test_route();
+        route.browser.discovery = Some(
+            discovery::Browser::with_targets(vec![target], Duration::from_millis(50)).unwrap(),
+        );
+        route.browser.discovery_started = true;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while route.browser.results.is_empty() {
+            assert!(Instant::now() < deadline, "discovered session row missing");
+            route.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(route.browser.address.is_empty());
+        assert!(route.worker.is_none());
+        assert_eq!(
+            route.browser_rows().unwrap(),
+            vec![encode(&route.map, b"Test session (v1.40)").unwrap()]
+        );
+        route
+            .activate_inner(Some(Target::BrowserRow(0)), None)
+            .unwrap();
+        assert!(route.browser.selection().is_some());
+        route.browser.scroll.first = 10;
+        drop(host);
+        while !route.browser.results.is_empty() {
+            assert!(Instant::now() < deadline, "closed session row remained");
+            route.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(route.browser.selection().is_none());
+        assert_eq!(route.browser.scroll.first, 0);
+        route.back();
+        assert!(route.browser.discovery.is_none());
+    }
+    #[test]
+    fn discovery_expiry_preserves_direct_sessions_order_and_selection() {
+        let mut route = test_route();
+        let first = probe_selection(b"default", 2310);
+        let direct = probe_selection(b"default", 2311);
+        let third = probe_selection(b"default", 2312);
+        route.browser.discovered(vec![first.clone()]);
+        route.probed(direct.clone());
+        route.browser.discovered(vec![first.clone(), third.clone()]);
+        assert_eq!(
+            route.browser.results,
+            vec![first.clone(), direct.clone(), third.clone()]
+        );
+        route
+            .activate_inner(Some(Target::BrowserRow(1)), None)
+            .unwrap();
+        route.browser.discovered(vec![third.clone()]);
+        assert_eq!(route.browser.results, vec![direct.clone(), third]);
+        assert_eq!(route.browser.selected, Some(0));
+        assert_eq!(route.browser.selection(), Some(&direct));
+        route.browser.discovered(vec![]);
+        assert_eq!(route.browser.results, vec![direct]);
+
+        route.browser.invalidate();
+        route.browser.discovered(
+            (0..20)
+                .map(|i| probe_selection(b"default", 3000 + i))
+                .collect(),
+        );
+        assert_eq!(route.browser.results.len(), discovery::MAX_SESSIONS);
+        let direct = probe_selection(b"default", 4000);
+        route.probed(direct.clone());
+        assert_eq!(route.browser.results.len(), discovery::MAX_SESSIONS);
+        route.browser.discovered(vec![]);
+        assert_eq!(route.browser.results, vec![direct]);
+    }
+    #[test]
+    fn session_aliases_share_one_row_and_direct_ip_retention() {
+        let first = probe_selection(b"default", 2310);
+        let mut alias = first.clone();
+        alias.address = (std::net::Ipv4Addr::new(192, 168, 1, 2), 2310).into();
+        for direct_first in [false, true] {
+            let mut route = test_route();
+            if direct_first {
+                route.probed(first.clone());
+                route.browser.discovered(vec![alias.clone()]);
+            } else {
+                route.browser.discovered(vec![first.clone(), alias.clone()]);
+                assert_eq!(route.browser.results, vec![first.clone()]);
+                route.probed(alias.clone());
+            }
+            assert_eq!(route.browser.results, vec![first.clone()]);
+            route
+                .activate_inner(Some(Target::BrowserRow(0)), None)
+                .unwrap();
+            let mut updated = alias.clone();
+            updated.snapshot.settings.name = b"Updated session".to_vec();
+            route.browser.discovered(vec![updated]);
+            assert_eq!(route.browser.results.len(), 1);
+            assert_eq!(route.browser.results[0].address, first.address);
+            assert_eq!(route.browser.selected, Some(0));
+            assert_eq!(
+                route.browser.selection().unwrap().snapshot.settings.name,
+                b"Updated session"
+            );
+            route.browser.discovered(vec![]);
+            assert_eq!(route.browser.results.len(), 1);
+            assert_eq!(route.browser.results[0].session, first.session);
+            assert!(route.browser.selection().is_some());
+            route.probed(alias.clone());
+            assert_eq!(route.browser.direct, vec![first.session]);
+            assert_eq!(route.browser.results, vec![first.clone()]);
         }
     }
     #[test]
@@ -1557,3 +1945,7 @@ mod tests {
         assert!(route.chat_input.is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "multiplayer_join_tests.rs"]
+mod join_tests;

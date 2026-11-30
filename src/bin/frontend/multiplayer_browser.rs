@@ -250,7 +250,11 @@ impl BrowserPanel {
         openmt2001::frontend_list::Layout::from_font(b, &self.fonts[1].tab)
     }
     pub(super) fn description(&self, text: &[u8]) -> Result<CampaignDescription, String> {
-        CampaignDescription::new(&self.fonts[1].tab, text, self.panel_bounds(true)?)
+        CampaignDescription::new(
+            &self.fonts[1].tab,
+            &ui::supported_text(&self.fonts[1].tab, text)?,
+            self.panel_bounds(true)?,
+        )
     }
     pub(super) fn limit(
         &self,
@@ -400,7 +404,7 @@ impl BrowserPanel {
             ui::list_text(
                 &mut pages[1],
                 &self.fonts[1].tab,
-                row,
+                &ui::supported_text(&self.fonts[1].tab, row)?,
                 layout,
                 i - view.scroll.first,
             )?;
@@ -537,7 +541,7 @@ impl BrowserPanel {
             ui::text_widget_style4(
                 pages,
                 &self.fonts[1].tab,
-                text,
+                &ui::supported_text(&self.fonts[1].tab, text)?,
                 self.bounds(&format!("SCEN_INFO{}", i + 1))?,
                 // The selection handler colours only the Map value (row 0).
                 if i == 0 {
@@ -562,6 +566,40 @@ impl BrowserPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn peer_text_bytes_and_protocol_boundaries_do_not_fail_browser_rows_or_information() {
+        use crate::ui::peer_text_test as peer;
+        let panel = drawable_panel();
+        let strings = vec![vec![]; 2300];
+        for map in [peer::alphabet(), (0..95).collect()] {
+            for text in peer::cases() {
+                for field in [0, 1] {
+                    let _ = peer::received_snapshot(&text, field);
+                }
+                let encoded = openmt2001::prompt_format::map_text_lossy(&text, &map);
+                panel
+                    .surfaces(Presentation {
+                        ui_tick: 0,
+                        strings: &strings,
+                        controls: &[],
+                        address: &[],
+                        editing: false,
+                        probing: false,
+                        rows: std::slice::from_ref(&encoded),
+                        selected: Some(0),
+                        scroll: &Scroll::default(),
+                        scroll_press: None,
+                        map_missing: false,
+                        info: &std::array::from_fn(|_| encoded.clone()),
+                        pointer: None,
+                        pressed: false,
+                        panel_alpha: 255,
+                    })
+                    .unwrap();
+            }
+        }
+    }
+
     fn drawable_panel() -> BrowserPanel {
         let mut panel = panel();
         let mut regions = vec![

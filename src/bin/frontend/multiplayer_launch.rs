@@ -1,7 +1,7 @@
 //! GUI network launch options from the v1.4 parser (0x4c7500).
 use std::{iter::Peekable, net::IpAddr};
 
-pub(crate) const DEFAULT_PORT: u16 = 2310;
+pub(crate) use openmt2001::network::DEFAULT_PORT;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Mode {

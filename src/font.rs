@@ -20,6 +20,11 @@ pub struct GlyphQuad {
     pub uv: [[f32; 2]; 4],
 }
 impl<'a> Font<'a> {
+    /// Whether this font has a record for a mapped character.
+    pub fn contains_glyph(&self, glyph: u8) -> bool {
+        usize::from(glyph) < self.records.len() / 44
+    }
+
     pub fn parse(bytes: &'a [u8]) -> Result<Self, String> {
         let header = bytes.get(..4).ok_or("truncated font table")?;
         let count = u32::from_le_bytes(header.try_into().unwrap()) as usize;
