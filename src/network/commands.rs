@@ -359,7 +359,7 @@ impl Request {
         }
         Ok(command)
     }
-    pub(super) fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         if self.is_auction() {
             return self.auction_payload().map(|_| ());
         }

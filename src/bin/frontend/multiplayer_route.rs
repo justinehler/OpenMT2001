@@ -154,6 +154,7 @@ enum Target {
     Lobby(usize),
     Difficulty(usize),
     Chat,
+    Name,
     JoinButton,
 }
 pub struct Route {
@@ -180,9 +181,10 @@ pub struct Route {
     token: i8,
     press: Option<Target>,
     browser_panel: BrowserPanel,
-    /// The lobby's Chat Window input (0x4a0ff0). It is the lobby's only text field, so
-    /// typing always goes here and Return sends it.
+    /// The lobby's Chat Window input (0x4a0ff0).
     chat_input: Vec<u8>,
+    /// Uncommitted local editor text; remote publications cannot overwrite it.
+    name_input: Option<Vec<u8>>,
     /// The map popup a joining player sees at Start (0x49f1e0): downloading
     /// with Cancel, or the overwrite question with two answers.
     map_prompt: Option<MapStatus>,
@@ -284,6 +286,7 @@ impl Route {
             press: None,
             browser_panel: BrowserPanel::new(index, archive, installer)?,
             chat_input: vec![],
+            name_input: None,
             map_prompt: None,
             join_prompt: None,
             join_modal: Default::default(),
@@ -303,6 +306,7 @@ impl Route {
         self.busy = false;
         self.view = None;
         self.chat_input.clear();
+        self.name_input = None;
         self.catalog = catalog;
         self.name = name.to_vec();
         self.token = token as i8;
@@ -514,6 +518,7 @@ impl Route {
         self.notice = None;
         self.press = None;
         self.chat_input.clear();
+        self.name_input = None;
     }
     pub fn advance_highlight(&mut self) {
         if self.visible && self.page == Page::Lobby {
@@ -562,6 +567,7 @@ impl Route {
     fn apply_update(&mut self, update: Update) {
         match update {
             Update::Prepare(ticket) => {
+                self.name_input = None;
                 self.cancellation = self.worker.as_ref().map(Handle::cancellation);
                 let Some(worker) = self.worker.take() else {
                     return;
@@ -588,6 +594,9 @@ impl Route {
                     && let Some(row) = view.snapshot.local_row(view.local_peer)
                 {
                     view.snapshot.rows[row].player.ready = old.snapshot.rows[old_row].player.ready;
+                }
+                if view.snapshot.local_row(view.local_peer).is_none() {
+                    self.name_input = None;
                 }
                 self.clear_join_prompt();
                 self.view = Some(view);
@@ -752,6 +761,12 @@ impl Route {
                 .find(|(_, b, ..)| inside(*b, p))
                 .map(|(id, ..)| Target::Browser(*id)),
             Page::Lobby => {
+                let view = self.view.as_ref()?;
+                if let Some(row) = view.snapshot.local_row(view.local_peer)
+                    && inside(self.roster_panel.name_bounds(row).ok()?, p)
+                {
+                    return Some(Target::Name);
+                }
                 if inside(self.roster_panel.chat_bounds().ok()?, p) {
                     return Some(Target::Chat);
                 }
@@ -819,6 +834,9 @@ impl Route {
         }
         if down {
             self.press = target;
+            if target == Some(Target::Name) && self.notice.is_none() {
+                self.focus_name();
+            }
             if let Some(p) = p {
                 self.pointer(p);
             }
@@ -843,7 +861,11 @@ impl Route {
         target: Option<Target>,
         p: Option<[f32; 2]>,
     ) -> Result<(), String> {
+        if target != Some(Target::Name) && self.name_input.is_some() {
+            self.commit_name();
+        }
         match target {
+            Some(Target::Name) => (),
             Some(Target::Browser(0)) if !self.browser.join_only => self.open_host_setup()?,
             Some(Target::Browser(1)) => self.browser.editing = true,
             Some(Target::Browser(2)) => {
@@ -956,6 +978,22 @@ impl Route {
         self.press = None;
         Ok(())
     }
+    fn focus_name(&mut self) {
+        if self.name_input.is_none()
+            && let Some(view) = &self.view
+            && let Some(row) = view.snapshot.local_row(view.local_peer)
+        {
+            self.name_input = Some(view.snapshot.rows[row].player.name.clone());
+        }
+    }
+    fn commit_name(&mut self) {
+        if let Some(name) = self.name_input.take()
+            && let Some(worker) = &self.worker
+            && let Err(error) = worker.rename(name)
+        {
+            fail(error);
+        }
+    }
     /// Return on a focused field (443aa0). Lobby chat submits its text
     /// and stays focused; the setup name field commits and loses focus.
     pub fn commit_text(&mut self) {
@@ -965,6 +1003,7 @@ impl Route {
                     fail(error);
                 }
             }
+            Page::Lobby if self.name_input.is_some() => self.commit_name(),
             Page::Lobby => {
                 let text = std::mem::take(&mut self.chat_input);
                 if let Some(worker) = &self.worker
@@ -997,6 +1036,13 @@ impl Route {
             return;
         }
         if self.page == Page::Lobby {
+            if let Some(name) = &mut self.name_input {
+                crate::chat_panel::append_text(name, text, 31, 80, |candidate| {
+                    self.roster_panel
+                        .name_text_width(&encode(&self.map, candidate)?)
+                });
+                return;
+            }
             type_chat_text(&mut self.chat_input, text, |candidate| {
                 self.roster_panel
                     .chat_text_width(&encode(&self.map, candidate)?)
@@ -1017,6 +1063,10 @@ impl Route {
     }
     pub fn erase(&mut self) {
         if self.page == Page::Lobby {
+            if let Some(name) = &mut self.name_input {
+                name.pop();
+                return;
+            }
             self.chat_input.pop();
             return;
         }
@@ -1076,6 +1126,7 @@ impl Route {
         self.request = None;
         self.busy = false;
         self.chat_input.clear();
+        self.name_input = None;
         self.worker = None;
         self.view = None;
         self.press = None;
@@ -1128,7 +1179,11 @@ impl Route {
                         _ => Kind::Empty,
                     },
                     token: usize::try_from(row.player.token).ok(),
-                    name: row.player.name.clone(),
+                    name: if row.peer == Some(view.local_peer) {
+                        self.name_input.as_ref().unwrap_or(&row.player.name).clone()
+                    } else {
+                        row.player.name.clone()
+                    },
                     ready: row.player.ready,
                     difficulty: row.difficulty as i32,
                 }
@@ -1152,7 +1207,7 @@ impl Route {
                     chat: chat.as_ref().map(|c| (c, self.chat_input.as_slice())),
                     network_host: Some(view.host),
                     visible: true,
-                    name_focused: false,
+                    name_focused: self.name_input.is_some(),
                     rows: &rows,
                     enabled: std::array::from_fn(|id| self.enabled(id)),
                     start_enabled: view.snapshot.start_enabled(),
@@ -1763,6 +1818,7 @@ mod tests {
             press: None,
             browser_panel: BrowserPanel::inert(),
             chat_input: vec![],
+            name_input: None,
             map_prompt: None,
             join_prompt: None,
             join_modal: Default::default(),
@@ -2173,6 +2229,112 @@ mod tests {
             client.back();
             host.back();
         }
+    }
+
+    #[test]
+    fn own_name_press_routes_input_and_publishes_host_and_nonzero_guest() {
+        let mut host = host_route();
+        host.roster_panel.test_name_fields();
+        // Occupy row 1 with an AI, so the guest's transport slot 1 owns row 2.
+        host.worker
+            .as_ref()
+            .unwrap()
+            .action(Action::Kind(1))
+            .unwrap();
+        poll_lobby_until(&mut host, |v| v.snapshot.rows[1].player.kind == RowKind::Ai);
+        let probe =
+            Handle::open_isolated(Open::Probe(host.view.as_ref().unwrap().address), None).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let selection = loop {
+            match probe.poll() {
+                Some(Update::Probed(selection)) => break selection,
+                Some(Update::Failed(error)) => panic!("{error}"),
+                _ => (),
+            }
+            assert!(std::time::Instant::now() < deadline, "probe did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        drop(probe);
+        let mut guest = test_route();
+        guest.roster_panel.test_name_fields();
+        guest.worker = Some(
+            Handle::open_isolated(
+                Open::Join {
+                    selection,
+                    name: b"Guest".to_vec(),
+                    token: 3,
+                },
+                None,
+            )
+            .unwrap(),
+        );
+        poll_lobby_until(&mut guest, |_| true);
+        let peer = guest.view.as_ref().unwrap().local_peer;
+        assert_ne!(peer, 0);
+        assert_eq!(
+            guest.view.as_ref().unwrap().snapshot.local_row(peer),
+            Some(2)
+        );
+        assert_ne!(usize::from(peer), 2);
+        poll_lobby_until(&mut host, |v| v.snapshot.local_row(peer) == Some(2));
+        let before = host.view.as_ref().unwrap().snapshot.clone();
+        for (route, row, expected) in [
+            (&mut host, 0, b"Host!".as_slice()),
+            (&mut guest, 2, b"Guest!".as_slice()),
+        ] {
+            let point = [150., 110. + row as f32 * 30.];
+            assert!(route.target(point) == Some(Target::Name));
+            let remote = [150., 110. + (if row == 0 { 2 } else { 0 }) as f32 * 30.];
+            assert!(route.target(remote) != Some(Target::Name));
+            route.mouse(Some(point), true);
+            assert!(route.name_input.is_some(), "focus on press, before release");
+            route.text("x東京\n");
+            route.erase();
+            route.text("!");
+            route.mouse(None, false);
+            assert_eq!(route.name_input.as_deref(), Some(expected));
+            assert!(route.chat_input.is_empty());
+            route.commit_text();
+            assert!(route.name_input.is_none());
+            poll_lobby_until(route, |v| v.snapshot.rows[row].player.name == expected);
+            // Empty Return refuses the edit and restores the published name.
+            route.mouse(Some(point), true);
+            for _ in 0..expected.len() {
+                route.erase();
+            }
+            route.commit_text();
+            assert!(route.name_input.is_none());
+            assert_eq!(
+                route.view.as_ref().unwrap().snapshot.rows[row].player.name,
+                expected
+            );
+            // Chat takes focus on its normal click and typing returns there.
+            route.mouse(Some(point), true);
+            let chat = [350., 310.];
+            route.mouse(Some(chat), true);
+            route.mouse(Some(chat), false);
+            assert!(route.name_input.is_none());
+            route.text("chat");
+            assert_eq!(route.chat_input, b"chat");
+        }
+        poll_lobby_until(&mut host, |v| v.snapshot.rows[2].player.name == b"Guest!");
+        let final_view = host.view.as_ref().unwrap();
+        for row in [1, 3, 4, 5] {
+            assert_eq!(final_view.snapshot.rows[row], before.rows[row]);
+        }
+        for row in [0, 2] {
+            assert_eq!(final_view.snapshot.rows[row].peer, before.rows[row].peer);
+            assert_eq!(
+                final_view.snapshot.rows[row].player.token,
+                before.rows[row].player.token
+            );
+            assert_eq!(
+                final_view.snapshot.rows[row].player.ready,
+                before.rows[row].player.ready
+            );
+        }
+        guest.back();
+        host.back();
     }
 
     #[test]
