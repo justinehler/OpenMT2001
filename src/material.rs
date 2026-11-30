@@ -65,11 +65,15 @@ pub struct MaterialSelection {
 impl BuildingMaterials {
     pub fn from_v14(executable: &[u8]) -> Result<Self, String> {
         let image = PeImage::parse(executable)?;
-        let available = image.at(0x54605c, 45)?;
+        let data = image.game_data()?;
+        let Ok(materials) = data.get(crate::game_data::presentation::MATERIALS) else {
+            return Ok(Self { slots: [None; 720] });
+        };
+        let available = &materials.available;
         let mut slots = [None; 720];
         let mut texture = 0;
         for (group, &present) in available.iter().enumerate() {
-            if present != 0 {
+            if present {
                 for slot in &mut slots[group * 16..group * 16 + 16] {
                     *slot = Some(texture);
                     texture += 1;

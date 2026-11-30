@@ -369,6 +369,8 @@ fn bad_auction_phases_participants_and_amounts_are_identical_noops() {
     for phase in [0, 2, 3] {
         for (action, participant, amount) in [
             (0, 5, 1000),
+            (1, 5, 0),
+            (2, 5, 0),
             (0, 0, 1000),
             (0, 1, 0),
             (0, 1, u32::MAX),
@@ -376,6 +378,10 @@ fn bad_auction_phases_participants_and_amounts_are_identical_noops() {
             (1, 0, 0),
             (2, 0, 0),
         ] {
+            // Out-of-turn pass/withdraw is a native command, not bad input.
+            if phase == 2 && participant == 0 && matches!(action, 1 | 2) {
+                continue;
+            }
             probes.push((
                 phase,
                 auction(
