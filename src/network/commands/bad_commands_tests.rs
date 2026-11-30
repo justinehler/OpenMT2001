@@ -541,6 +541,7 @@ fn targeted_cards_reject_missing_targets_before_releasing_the_deck_or_posting() 
     for subtype in 0..=8 {
         let mut bytes = image_bytes();
         let card = 0x534208 - 0x400000 + 0x200;
+        crate::game_data::cards::seed_fixture(&mut bytes, card);
         put(&mut bytes, card + 8, subtype);
         put(&mut bytes, card + 12, 6);
         let image = crate::pe::PeImage::parse(&bytes).unwrap();
@@ -808,6 +809,7 @@ fn targeted_cards_keep_native_stale_target_effects_and_deck_release() {
     for subtype in [0, 2, 3, 4, 8] {
         let mut bytes = image_bytes();
         let card = 0x534208 - 0x400000 + 0x200;
+        crate::game_data::cards::seed_fixture(&mut bytes, card);
         put(&mut bytes, card + 8, subtype);
         put(&mut bytes, card + 12, 6);
         let image = crate::pe::PeImage::parse(&bytes).unwrap();
