@@ -78,6 +78,7 @@ fn selector_data(bytes: &[u8]) -> openmt2001::game_data::GameDataStore {
                 portraits: std::array::from_fn(|i| {
                     u32::from_le_bytes(bytes[0x300 + i * 40..0x304 + i * 40].try_into().unwrap())
                 }),
+                dialog_portraits: [0; 10],
             },
             false,
         )

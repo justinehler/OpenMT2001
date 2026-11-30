@@ -35,7 +35,7 @@ pub fn character_portrait(image: &crate::pe::PeImage<'_>, character: u32) -> Res
         .get(crate::game_data::presentation::CHARACTER_ART);
     match art {
         Ok(art) => art
-            .badges
+            .dialog_portraits
             .get(character as usize)
             .copied()
             .ok_or("portrait character outside the descriptor table".into()),
@@ -435,8 +435,9 @@ mod portrait_tests {
             builder.finish().unwrap()
         };
         let named = store(Some(CharacterArt {
-            badges: std::array::from_fn(|row| 40 + row as u32),
+            badges: [5; 10],
             portraits: [7; 10],
+            dialog_portraits: std::array::from_fn(|row| 40 + row as u32),
         }));
         let image = PeImage::with_game_data(&bytes, &named).unwrap();
         assert_eq!(character_portrait(&image, 3).unwrap(), 43);

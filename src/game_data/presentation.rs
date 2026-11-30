@@ -50,6 +50,8 @@ pub const FACADE_FALLBACK: ItemKey<FacadeFallback> = ItemKey::new("render", "fac
 pub struct CharacterArt {
     pub badges: [u32; 10],
     pub portraits: [u32; 10],
+    /// The portrait of a message or outcome dialog.
+    pub dialog_portraits: [u32; 10],
 }
 impl GameItem for CharacterArt {}
 pub const CHARACTER_ART: ItemKey<CharacterArt> = ItemKey::new("render", "character_art", 1);
