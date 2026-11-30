@@ -65,5 +65,17 @@ pub fn extract(
             builder.unavailable(AMOUNTS, Absence::DependencyMissing)?;
         }
     }
+    use crate::game_data::audio::AUCTION_VOICES;
+    builder.declare(
+        AUCTION_VOICES,
+        SourceId(0),
+        0,
+        vec![Requirement::Optional("Auction voices")],
+        vec![],
+    )?;
+    match super::audio::auction_voices(image.raw(), true) {
+        Ok((voices, _)) => builder.insert(AUCTION_VOICES, voices, false)?,
+        Err(reason) => builder.unavailable(AUCTION_VOICES, reason)?,
+    }
     builder.finish()
 }

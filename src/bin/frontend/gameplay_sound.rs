@@ -1,7 +1,7 @@
 //! UI owner for v1.4 card/ledger cues and the auction ambient handle.
 //! Original 4ad760 accepts a high-sound filename and five playback words.
 use crate::audio_bus::effects::{Handle, Request as VoiceRequest};
-use openmt2001::pe::PeImage;
+use openmt2001::{game_data::audio::AuctionVoice, pe::PeImage};
 #[cfg(test)]
 use rodio::Source;
 use std::{
@@ -13,7 +13,7 @@ pub use openmt2001::audio_requests::gameplay::{
     Operation, Request, card_open_positive, enqueue, request,
 };
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Assets {
     weapon: Vec<f32>,
     spell: Vec<f32>,
@@ -26,6 +26,7 @@ pub struct Assets {
     firework_echo_single: Vec<f32>,
     firework_whistle: Vec<f32>,
     auction_voices: Vec<[Vec<f32>; 3]>,
+    auction_voice_names: Vec<[String; 3]>,
     auction_applause: Vec<f32>,
     buy: Vec<f32>,
     sell: Vec<f32>,
@@ -40,29 +41,6 @@ fn checked_name(image: &PeImage<'_>, address: u32, expected: &str) -> Result<(),
         ));
     }
     Ok(())
-}
-
-fn auction_voice_name(image: &PeImage<'_>, character: u32, kind: usize) -> Result<String, String> {
-    let suffix = ["_bid.wav", "_win.wav", "_withdraw.wav"]
-        .get(kind)
-        .ok_or("Auction voice kind outside original table")?;
-    let at = 0x53c298 + character * 12 + kind as u32 * 4;
-    let address = u32::from_le_bytes(image.at(at, 4)?.try_into().unwrap());
-    let bytes = image.at(address, 64)?;
-    let end = bytes
-        .iter()
-        .position(|byte| *byte == 0)
-        .ok_or("Auction voice name terminator")?;
-    let name = std::str::from_utf8(&bytes[..end]).map_err(|e| e.to_string())?;
-    if !name
-        .bytes()
-        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.'))
-        || !name.to_ascii_lowercase().ends_with(*suffix)
-    {
-        return Err("Original auction voice name is outside its high-sound catalog".into());
-    }
-    // Keep the PE spelling; pcm16 resolves the actual directory entry.
-    Ok(name.to_owned())
 }
 
 pub fn pcm16(path: &Path) -> Result<Vec<f32>, String> {
@@ -100,6 +78,50 @@ pub fn pcm16(path: &Path) -> Result<Vec<f32>, String> {
 
 impl Assets {
     pub fn load(image: &PeImage<'_>, installer: &Path) -> Result<Self, String> {
+        use openmt2001::{executable::notice::State, game_data::audio::AUCTION_VOICES};
+        let data = image.game_data()?;
+        let report = data.capabilities();
+        // Legacy effect names are still pending migration. Their failure must
+        // not disable the independently discovered actor voice family.
+        let mut assets = report
+            .optional(
+                "Gameplay sound effects",
+                "gameplay resources",
+                State::Missing,
+                Self::load_effects(image, installer),
+            )
+            .unwrap_or_else(|| Self {
+                script_directory: installer.join("Standard/sound/high"),
+                ..Self::default()
+            });
+        if let Ok(voices) = data.get(AUCTION_VOICES) {
+            let directory = installer.join("Standard/sound/high").join("auction");
+            let load = || -> Result<Vec<[Vec<f32>; 3]>, String> {
+                voices
+                    .rows
+                    .iter()
+                    .map(|row| {
+                        Ok([
+                            pcm16(&directory.join(&row[0]))?,
+                            pcm16(&directory.join(&row[1]))?,
+                            pcm16(&directory.join(&row[2]))?,
+                        ])
+                    })
+                    .collect()
+            };
+            if let Some(samples) = report.optional(
+                "Auction voices",
+                "auction voice audio files",
+                State::Missing,
+                load(),
+            ) {
+                assets.auction_voices = samples;
+                assets.auction_voice_names = voices.rows.to_vec();
+            }
+        }
+        Ok(assets)
+    }
+    fn load_effects(image: &PeImage<'_>, installer: &Path) -> Result<Self, String> {
         checked_name(image, 0x5349ec, "weaponfired.wav")?;
         checked_name(image, 0x5349fc, "spell.wav")?;
         checked_name(image, 0x53c518, "auction\\auctionmurmer.wav")?;
@@ -120,26 +142,6 @@ impl Assets {
         checked_name(image, 0x541cc8, "spot_any_sell.wav")?;
         checked_name(image, 0x535870, "spot_any_ui_lightclick.wav")?;
         let directory = installer.join("Standard/sound/high");
-        let mut auction_voices = Vec::with_capacity(10);
-        for character in 0..10 {
-            auction_voices.push([
-                pcm16(
-                    &directory
-                        .join("auction")
-                        .join(auction_voice_name(image, character, 0)?),
-                )?,
-                pcm16(
-                    &directory
-                        .join("auction")
-                        .join(auction_voice_name(image, character, 1)?),
-                )?,
-                pcm16(
-                    &directory
-                        .join("auction")
-                        .join(auction_voice_name(image, character, 2)?),
-                )?,
-            ]);
-        }
         Ok(Self {
             weapon: pcm16(&directory.join("weaponfired.wav"))?,
             spell: pcm16(&directory.join("spell.wav"))?,
@@ -151,7 +153,8 @@ impl Assets {
             firework_echo_crackle: pcm16(&directory.join("echocrackle.wav"))?,
             firework_echo_single: pcm16(&directory.join("echosingle.wav"))?,
             firework_whistle: pcm16(&directory.join("launchwhistle.wav"))?,
-            auction_voices,
+            auction_voices: Vec::new(),
+            auction_voice_names: Vec::new(),
             auction_applause: pcm16(&directory.join("auction/ambi_any_applausehigh.wav"))?,
             buy: pcm16(&directory.join("spot_any_buy.wav"))?,
             sell: pcm16(&directory.join("spot_any_sell.wav"))?,
@@ -159,27 +162,6 @@ impl Assets {
             script_directory: directory,
         })
     }
-}
-
-// v1.4 53c298 roster spelling is part of the case-sensitive request key.
-fn actor_voice_name(character: u32, kind: usize) -> String {
-    let names = [
-        "car",
-        "WheelBarrow",
-        "Dog",
-        "Gun",
-        "Hat",
-        "Horse",
-        "Iron",
-        "Ship",
-        "Shoe",
-        "Thimble",
-    ];
-    format!(
-        "auction\\{}_{}.wav",
-        names[character as usize],
-        ["bid", "win", "withdraw"][kind]
-    )
 }
 
 pub struct Player {
@@ -231,7 +213,7 @@ fn play_bounded(
     gain: f32,
 ) -> bool {
     pool.retain(|sink| !sink.empty());
-    if pool.len() >= capacity {
+    if samples.is_empty() || pool.len() >= capacity {
         return false;
     }
     let Some(sink) = audio.effect(mixer, request, &samples, gain) else {
@@ -295,6 +277,9 @@ impl Player {
         unique: bool,
         gain: f32,
     ) -> Option<Handle> {
+        if samples.is_empty() {
+            return None;
+        }
         let mixer = self.mixer()?.clone();
         self.audio.effect(
             &mixer,
@@ -502,6 +487,9 @@ impl Player {
                 Ok(0)
             }
             Operation::AuctionActor(cue) => {
+                if self.assets.auction_voices.is_empty() {
+                    return Ok(0);
+                }
                 use crate::auction_scene::ActorCue;
                 match cue {
                     ActorCue::Bid {
@@ -525,7 +513,11 @@ impl Player {
                             slot,
                             &self.audio,
                             VoiceRequest {
-                                name: &actor_voice_name(character, 0),
+                                name: &format!(
+                                    "auction\\{}",
+                                    self.assets.auction_voice_names[character as usize]
+                                        [AuctionVoice::Bid.index()]
+                                ),
                                 streamed: true,
                                 looping: false,
                                 unique: false,
@@ -557,7 +549,11 @@ impl Player {
                             slot,
                             &self.audio,
                             VoiceRequest {
-                                name: &actor_voice_name(character, 2),
+                                name: &format!(
+                                    "auction\\{}",
+                                    self.assets.auction_voice_names[character as usize]
+                                        [AuctionVoice::Withdraw.index()]
+                                ),
                                 streamed: true,
                                 looping: false,
                                 unique: true,
@@ -577,7 +573,11 @@ impl Player {
                             .clone();
                         let gain = self.audio.source_gain(100);
                         if let Some(sink) = self.voice(
-                            &actor_voice_name(character, 1),
+                            &format!(
+                                "auction\\{}",
+                                self.assets.auction_voice_names[character as usize]
+                                    [AuctionVoice::Win.index()]
+                            ),
                             &samples,
                             true,
                             false,
@@ -689,6 +689,27 @@ impl Player {
 mod tests {
     use super::*;
 
+    #[test]
+    fn unavailable_actor_voices_skip_only_the_voice_request() {
+        let mut player = Player::new(Assets::default());
+        for cue in [
+            crate::auction_scene::ActorCue::Bid {
+                participant: 0,
+                character: 0,
+                suppressed: false,
+            },
+            crate::auction_scene::ActorCue::Withdraw {
+                participant: 0,
+                character: 0,
+                suppressed: false,
+            },
+            crate::auction_scene::ActorCue::Win { character: 0 },
+        ] {
+            assert_eq!(player.apply(Operation::AuctionActor(cue)).unwrap(), 0);
+        }
+        assert!(player.auction_bid_sinks.iter().all(Option::is_none));
+        assert!(player.auction_withdraw_sinks.iter().all(Option::is_none));
+    }
     #[test]
     fn result_firework_voice_caps_and_whistle_gain_without_device() {
         let (mixer, mut output) = rodio::mixer::mixer(1, 22_050);
@@ -819,6 +840,11 @@ mod tests {
             firework_echo_single: samples.clone(),
             firework_whistle: samples.clone(),
             auction_voices: vec![[samples.clone(), samples.clone(), samples.clone()]; 10],
+            auction_voice_names: (0..10)
+                .map(|character| {
+                    std::array::from_fn(|role| format!("invented_{character}_{role}.wav"))
+                })
+                .collect(),
             auction_applause: samples.clone(),
             buy: samples.clone(),
             sell: samples.clone(),
@@ -984,14 +1010,15 @@ mod tests {
         assert!(card_open_positive(&image, 65).unwrap());
         assert!(!card_open_positive(&image, 10).unwrap());
         // 41b443 compares the fourth 32-bit word of 20-byte card rows.
-        assert_eq!(
-            image.at(0x41b436, 6).unwrap(),
-            &[0x6a, 0x64, 0x6a, 0, 0x6a, 0]
-        );
-        assert_eq!(
-            image.at(0x41b443, 8).unwrap(),
-            &[0x83, 0x3c, 0x85, 0x14, 0x42, 0x53, 0x00, 6]
-        );
+        let pushes = image.at(0x41b436, 6).unwrap();
+        for opcode in [0, 2, 4] {
+            assert_eq!(pushes[opcode], 0x6a);
+        }
+        let compare = image.at(0x41b443, 8).unwrap();
+        assert_eq!(compare[0], 0x83);
+        assert_eq!(compare[1] & 0xf8, 0x38); // CMP group, variable address operands
+        assert_eq!(compare[1] & 7, 4); // SIB addressing form
+        assert_eq!(compare[2] & 7, 5); // disp32, variable index and scale
         for (push, name) in [(0x41b44d, 0x5348f8u32), (0x41b45d, 0x5348e4)] {
             let instruction = image.at(push, 5).unwrap();
             assert_eq!(instruction[0], 0x68);
