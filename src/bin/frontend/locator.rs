@@ -4886,7 +4886,11 @@ mod tests {
         check_rect(&surfaces[0], [180., 83., 193., 284.], 0xcc183088);
     }
 
-    fn map_building(lot: [u8; 4], owner: Option<u32>, slot: usize) -> InspectionBuilding {
+    pub(super) fn map_building(
+        lot: [u8; 4],
+        owner: Option<u32>,
+        slot: usize,
+    ) -> InspectionBuilding {
         let [x, z, width, depth] = lot.map(f32::from);
         // Synthetic model bounds for 10-unit lot cells on a block at (100, 200).
         let bounds = std::array::from_fn(|corner| {
@@ -6850,21 +6854,7 @@ pub mod refresh_ui_tests {
         use openmt2001::render_scene::InspectionBuilding;
         let building = |slot| InspectionBuilding {
             category: 3,
-            saved_slot: None,
-            runtime_slot: Some(slot),
-            lot: [0; 4],
-            height: 1,
-            kind: 1,
-            quality: 0,
-            saved_business: None,
-            initialized_business: None,
-            initialized_apartment: None,
-            saved_owner_character: None,
-            camera_entrance: None,
-            bounds: [[0.; 3]; 8],
-            center: [0.; 3],
-            radius: 1.,
-            translation: [0.; 3],
+            ..super::tests::map_building([0; 4], None, slot)
         };
         let mut old = fresh();
         old.open = true;
