@@ -2,6 +2,8 @@
 use crate::ui::{self, Surface};
 #[path = "locator/activity.rs"]
 pub mod activity;
+#[path = "locator/citizen_panel.rs"]
+mod citizen_panel;
 #[path = "locator/navigator_report.rs"]
 mod navigator_report;
 #[path = "locator/report_text.rs"]
@@ -126,6 +128,7 @@ pub struct Assets {
     tab: Vec<u8>,
     strings: Vec<Vec<u8>>,
     order: [u32; 45],
+    citizen_business_labels: [u32; 45],
     owner_palette: [u32; 10],
     commodity_order: [u32; 32],
     memberships: [u32; 5],
@@ -760,6 +763,15 @@ impl Assets {
             fonts,
             tab,
             strings: strings.iter().map(|s| s.to_vec()).collect(),
+            citizen_business_labels: (0..45)
+                .map(|i| {
+                    Ok(u32::from_le_bytes(
+                        image.at(0x53a964 + i * 116, 4)?.try_into().unwrap(),
+                    ))
+                })
+                .collect::<Result<Vec<_>, String>>()?
+                .try_into()
+                .unwrap(),
             order,
             owner_palette,
             commodity_order,

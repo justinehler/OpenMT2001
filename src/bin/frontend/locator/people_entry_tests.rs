@@ -80,6 +80,7 @@ fn synthetic_assets() -> Assets {
         tab: Vec::new(),
         strings: Vec::new(),
         order: std::array::from_fn(|_| 0),
+        citizen_business_labels: [0; 45],
         owner_palette: std::array::from_fn(|_| 0),
         commodity_order: std::array::from_fn(|_| 0),
         memberships: std::array::from_fn(|_| 0),
