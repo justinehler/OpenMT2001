@@ -5,6 +5,7 @@ pub mod derived;
 pub mod game_data;
 pub mod identity;
 pub mod known;
+pub mod model_references;
 pub mod notice;
 pub mod process;
 pub mod raw_pe;
@@ -14,6 +15,7 @@ pub mod schema;
 pub mod text;
 mod text_banks;
 pub mod text_fields;
+pub mod world;
 
 use raw_pe::RawPe;
 use resolver::{Resolution, ResolveError, ResolvedSpan, Resolver};

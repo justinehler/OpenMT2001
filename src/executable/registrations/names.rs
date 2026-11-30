@@ -3,6 +3,8 @@ use std::{collections::BTreeSet, sync::OnceLock};
 
 use super::*;
 
+mod language_locations;
+
 /// A supplied script symbol and its row in that executable's language bank.
 /// The symbol is the semantic key: native_id must not index a canonical bank.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,10 +54,20 @@ fn bounded_sections(raw: &RawPe<'_>) -> Result<(), String> {
 
 pub fn discover_languages(raw: &RawPe<'_>) -> Result<Vec<LanguageBinding>, String> {
     bounded_sections(raw)?;
+    if let Some((start, count)) = language_locations::known(raw) {
+        return language_at(raw, start, count);
+    }
+    discover_languages_structural(raw)
+}
+
+pub(super) fn discover_languages_structural(
+    raw: &RawPe<'_>,
+) -> Result<Vec<LanguageBinding>, String> {
     let mut found = None;
-    // 0x4dc6f5..0x4dce89 in 1.4: a complete numeric family, immediately
-    // following a different (function) binder. Split by graph, never by a
-    // native address, name contents, numeric row range or whole-file digest.
+    // The final startup family follows a function registration on the same
+    // receiver, switches to the numeric binder and ends at RET. Reference
+    // starts: 1.0 0x4d6935, 1.2 0x4d84d5, 1.3 0x4db555, 1.4 0x4dc6f5.
+    // Counts differ; neither symbol contents nor native row values identify it.
     for section in raw
         .sections()
         .iter()
@@ -68,15 +80,15 @@ pub fn discover_languages(raw: &RawPe<'_>) -> Result<Vec<LanguageBinding>, Strin
             .checked_add(section.rva)
             .ok_or("code address overflow")?;
         let mut offset = 0;
-        let mut calls = Vec::new();
+        let mut calls: Vec<Call> = Vec::new();
+        let mut predecessor = None;
         while offset < bytes.len() {
             let call = numeric_call(&bytes[offset..], UserVa(start + offset as u32));
             if let Some((call, len)) = call {
-                if calls
-                    .last()
-                    .is_some_and(|previous: &Call| previous.graph != call.graph)
+                if let Some(previous) = calls.last()
+                    && previous.graph != call.graph
                 {
-                    language_run(raw, &calls, &mut found)?;
+                    predecessor = Some(*previous);
                     calls.clear();
                 }
                 calls.push(call);
@@ -86,13 +98,15 @@ pub fn discover_languages(raw: &RawPe<'_>) -> Result<Vec<LanguageBinding>, Strin
                 offset += len;
             } else {
                 if bytes[offset] != 0x90 {
-                    language_run(raw, &calls, &mut found)?;
+                    if bytes[offset] == 0xc3 {
+                        language_run(raw, &calls, predecessor, &mut found)?;
+                    }
                     calls.clear();
+                    predecessor = None;
                 }
                 offset += 1;
             }
         }
-        language_run(raw, &calls, &mut found)?;
     }
     found.ok_or_else(|| "missing language registration family".into())
 }
@@ -100,22 +114,47 @@ pub fn discover_languages(raw: &RawPe<'_>) -> Result<Vec<LanguageBinding>, Strin
 fn language_run(
     raw: &RawPe<'_>,
     calls: &[Call],
+    predecessor: Option<Call>,
     found: &mut Option<Vec<LanguageBinding>>,
 ) -> Result<(), String> {
-    if calls.len() != 97 {
+    let Some(first) = calls.first() else {
+        return Ok(());
+    };
+    let Some(previous) = predecessor else {
+        return Ok(());
+    };
+    if previous.graph.receiver != first.graph.receiver
+        || previous.graph.binder == first.graph.binder
+        || !section_has(raw, previous.graph.binder, EXECUTE)
+        || raw.at(previous.graph.binder, 1).is_err()
+        || !section_has(raw, UserVa(previous.bits), EXECUTE)
+        || raw.at(UserVa(previous.bits), 1).is_err()
+    {
         return Ok(());
     }
     let Some(candidate) = validate_window(
         raw,
         calls,
         NumericSpec {
-            count: 97,
+            count: calls.len(),
             values: NumericValues::Integers,
         },
     )?
     else {
         return Ok(());
     };
+    // This catalogue binds distinct symbols to distinct text rows. Other
+    // terminal startup constants reuse numeric values and are not text rows.
+    if candidate
+        .entries
+        .iter()
+        .map(|entry| entry.value)
+        .collect::<BTreeSet<_>>()
+        .len()
+        != candidate.entries.len()
+    {
+        return Ok(());
+    }
     if found.is_some() {
         return Err("ambiguous language registration family".into());
     }
@@ -130,6 +169,40 @@ fn language_run(
             .collect(),
     );
     Ok(())
+}
+
+// Authenticated whole-file metadata is only a shortcut. Still validate the
+// predecessor, every numeric call/name, binder roles and terminal boundary.
+fn language_at(
+    raw: &RawPe<'_>,
+    start: UserVa,
+    count: usize,
+) -> Result<Vec<LanguageBinding>, String> {
+    let before = start.0.checked_sub(20).ok_or("language start underflow")?;
+    let (previous, len) = numeric_call(raw.at(UserVa(before), 20)?, UserVa(before))
+        .ok_or("missing language predecessor")?;
+    if len != 20 {
+        return Err("incorrect language predecessor extent".into());
+    }
+    let mut calls = Vec::with_capacity(count);
+    let mut address = start;
+    for _ in 0..count {
+        let (call, len) = numeric_call(raw.at(address, 20)?, address)
+            .ok_or("malformed known language registration")?;
+        calls.push(call);
+        address = UserVa(
+            address
+                .0
+                .checked_add(len as u32)
+                .ok_or("language address overflow")?,
+        );
+    }
+    if raw.at(address, 1)? != [0xc3] {
+        return Err("missing known language terminal boundary".into());
+    }
+    let mut found = None;
+    language_run(raw, &calls, Some(previous), &mut found)?;
+    found.ok_or_else(|| "invalid known language family".into())
 }
 
 pub fn discover_demand(raw: &RawPe<'_>) -> Result<Vec<Vec<u8>>, String> {

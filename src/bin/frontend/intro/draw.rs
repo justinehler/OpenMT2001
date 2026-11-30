@@ -634,7 +634,10 @@ impl Intro {
     pub fn draw(&mut self, presenter: &Presenter) -> Result<(), String> {
         let _scope = self.assets.inputs.capabilities.enter();
         let saved_city = self.presenting_saved_city();
-        let result = self.draw_inner(presenter);
+        let result = {
+            let _scope = self.assets.inputs.capabilities.enter();
+            self.draw_inner(presenter)
+        };
         if saved_city || self.presenting_saved_city() {
             result.map_err(|error| format!("Load Game: present saved city: {error}"))
         } else {
@@ -652,6 +655,13 @@ impl Intro {
 
     fn draw_inner(&mut self, presenter: &Presenter) -> Result<(), String> {
         let _stage = openmt2001::stall_stage!("Intro draw");
+        let now = Instant::now();
+        self.city_ui_clock.advance_process_counter(
+            now.saturating_duration_since(self.city_ui_updated),
+            self.inspection.is_some(),
+            &self.assets.process_runtime,
+        )?;
+        self.city_ui_updated = now;
         // Failed/cancelled loads return to the frontend without a retained city.
         // An accepted start below arms monitoring again in this same draw pass.
         if self.loading.is_none()
@@ -823,6 +833,7 @@ impl Intro {
             menu.observe_ui_tick(counter);
         }
         if let Some(view) = &mut self.inspection {
+            view.operations.ui_tick = counter;
             view.save_dialog.ui_tick = counter;
             view.settings_menu.observe_ui_tick(counter);
         }
