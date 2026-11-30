@@ -428,6 +428,28 @@ fn checked_operation_process_reads_reread_same_owner_after_real_writer() {
     assert_eq!(ui.join().unwrap(), "stop after source effects");
 }
 #[test]
+fn central_media_read_allows_unprobed_host_and_preserves_known_results() {
+    use super::super::process_runtime::{Byte, MediaOutcome, MediaSite};
+    let process = super::super::process_runtime::test_fixture();
+    assert!(apply_process(None, &1, SessionCall::ProcessByte(Byte::Media8fca98)).is_err());
+    let read = || {
+        apply_process(
+            Some(&process),
+            &1,
+            SessionCall::ProcessByte(Byte::Media8fca98),
+        )
+        .unwrap()
+    };
+    assert_eq!(read(), SessionReply::Byte(0));
+    for (outcome, expected) in [(MediaOutcome::OriginalBypass, 1), (MediaOutcome::Valid, 0)] {
+        process
+            .validate_media(MediaSite::Startup4b94eb, || Ok(outcome))
+            .unwrap();
+        assert_eq!(read(), SessionReply::Byte(expected));
+    }
+}
+
+#[test]
 fn source_absence_and_unimplemented_families_are_not_known_zero() {
     let p = super::super::process_runtime::test_fixture();
     let scene = 1;
@@ -436,14 +458,6 @@ fn source_absence_and_unimplemented_families_are_not_known_zero() {
             .unwrap_err()
             .to_string()
             .contains("Absent")
-    );
-    assert!(
-        apply_process(
-            Some(&p),
-            &scene,
-            SessionCall::ProcessByte(super::super::process_runtime::Byte::Media8fca98)
-        )
-        .is_err()
     );
     assert!(apply_process(Some(&p), &scene, SessionCall::Media4b9210).is_err());
     assert!(apply_process(Some(&p), &scene, SessionCall::Sequence4b1980).is_err());

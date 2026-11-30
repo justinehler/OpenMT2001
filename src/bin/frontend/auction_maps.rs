@@ -316,7 +316,20 @@ mod tests {
         let mut bid = state.clone();
         bid.timer_visible = false;
         let surfaces = assets
-            .surfaces_with_info(&bid, None, false, None, None, &[], None, [1024., 768.])
+            .surfaces_with_info(
+                &bid,
+                None,
+                false,
+                None,
+                None,
+                &[],
+                None,
+                Projection::new(
+                    [1024., 768.],
+                    crate::render_settings::FrameLayout::Stretch,
+                    [1280, 960],
+                ),
+            )
             .unwrap();
         for (i, &[l, t, r, b]) in assets.buttons.iter().enumerate() {
             let drawn = surfaces.iter().any(|s| {
@@ -594,7 +607,7 @@ mod tests {
                 Some(&maps),
                 &[],
                 None,
-                [1280., 960.],
+                Projection::default(),
             )
             .unwrap();
         let title = hud

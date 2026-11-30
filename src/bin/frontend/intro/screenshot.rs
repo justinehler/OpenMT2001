@@ -86,11 +86,16 @@ impl Input {
     }
 }
 
-/// Repaint the presented frame at the window's pixel size and save it in the
-/// working directory. Failures are logged; the game keeps running.
+/// Repaint the presented frame at the window's pixel size. Finder's working
+/// directory is not writable, so macOS uses the per-user screenshots folder.
+/// Failures are logged; the game keeps running.
 pub(super) fn capture(presenter: &Presenter, frame: &wgpu::BindGroup) {
     let saved = presenter.capture(frame).and_then(|shot| {
-        save(Path::new(""), shot.width, shot.height, &shot.rgba).map_err(|e| e.to_string())
+        let directory = output_directory();
+        if !directory.as_os_str().is_empty() {
+            fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+        }
+        save(&directory, shot.width, shot.height, &shot.rgba).map_err(|e| e.to_string())
     });
     match saved {
         Ok(path) => {
@@ -98,6 +103,14 @@ pub(super) fn capture(presenter: &Presenter, frame: &wgpu::BindGroup) {
             eprintln!("Screenshot saved to {}", shown.display());
         }
         Err(error) => eprintln!("Screenshot failed: {error}"),
+    }
+}
+
+fn output_directory() -> PathBuf {
+    if cfg!(target_os = "macos") {
+        crate::profile::default_directory().join("screenshots")
+    } else {
+        PathBuf::new()
     }
 }
 

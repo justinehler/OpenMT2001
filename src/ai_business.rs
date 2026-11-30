@@ -72,6 +72,49 @@ fn price_change(value: f64) -> f64 {
     f64::from(tenths) * f64::from(0.1_f32) + whole
 }
 
+fn price_change_extended(mut value: crate::x87::Sum) -> Result<crate::x87::Sum, &'static str> {
+    use crate::x87::Sum;
+    // 468138..468170 (and 468310..46834a): only the absolute whole
+    // part is stored to f32. The original change survives that store.
+    let whole = value.ftol_low_word().wrapping_abs() as f32;
+    value.add_f32(-whole)?;
+    value.mul_f32(10.)?;
+    let mut change = Sum::from_i32(value.ftol_low_word().wrapping_abs());
+    change.mul_f32(0.1_f32)?;
+    change.add_f32(whole)?;
+    Ok(change)
+}
+
+fn reduced_price(price: f32, ratio: i32) -> Result<f32, &'static str> {
+    use crate::x87::Sum;
+    if let Ok(mut next) = Sum::from_f32(price) {
+        let mut discount = Sum::from_i32(ratio);
+        discount.mul_f32(0.625)?;
+        let maximum = Sum::from_i32(50);
+        if discount.compare(maximum).is_gt() {
+            discount = maximum;
+        }
+        discount.mul_f32(0.01_f32)?;
+        discount.mul(next);
+        next.add(price_change_extended(discount)?.negated());
+        let minimum = Sum::from_f32(0.1_f32)?;
+        Ok(if next.compare(minimum).is_lt() {
+            0.1
+        } else {
+            next.to_f32()
+        })
+    } else {
+        let ratio = (f64::from(ratio) * 0.625).min(50.);
+        let old = f64::from(price);
+        let next = old - price_change(ratio * f64::from(0.01_f32) * old);
+        Ok(if below_or_unordered(next, f64::from(0.1_f32)) {
+            0.1
+        } else {
+            next as f32
+        })
+    }
+}
+
 /// Original4720f0 cost estimate. Unlike actual utility assessment, this is
 /// read-only and keeps utility products/sums in x87 precision until return.
 pub fn estimate_cost(
@@ -189,15 +232,7 @@ pub fn adjust(record: &mut [u8; 544], inputs: &BusinessDayInputs<'_>) -> Result<
             let ratio = (i32::from(quantity) * 100)
                 .checked_div(target)
                 .ok_or("original AI stock ratio divides by zero")?;
-            let ratio = (f64::from(ratio) * 0.625).min(50.0);
-            let old_price = f64::from(float(record, 0x1c4 + slot * 4));
-            let discount = (ratio * f64::from(0.01_f32)) * old_price;
-            let next = old_price - price_change(discount);
-            let next = if below_or_unordered(next, f64::from(0.1_f32)) {
-                0.1
-            } else {
-                next as f32
-            };
+            let next = reduced_price(float(record, 0x1c4 + slot * 4), ratio)?;
             record[price_at..price_at + 4].copy_from_slice(&next.to_le_bytes());
             record[0x208] = 1;
             let wholesale = *inputs
@@ -229,11 +264,17 @@ pub fn adjust(record: &mut [u8; 544], inputs: &BusinessDayInputs<'_>) -> Result<
                 .wrapping_sub(assigned)
                 .checked_div(empty_count)
                 .ok_or("original AI empty-stock division is invalid")?;
-            let growth = f64::from(share) * f64::from(0.1_f32);
-            let requested = if growth < 5.0 {
+            // 468295..4682cf retains share * 0.1 and the pending target
+            // addition through FTOL, including its wrapped low word.
+            let mut growth = crate::x87::Sum::from_i32(share);
+            growth.mul_f32(0.1_f32)?;
+            let requested = if growth.compare(crate::x87::Sum::from_i32(5)).is_lt() {
                 short(record, target_at).wrapping_add(5)
             } else {
-                ftol_low_word(f64::from(short(record, target_at)) + growth) as i16
+                growth.add(crate::x87::Sum::from_i32(i32::from(short(
+                    record, target_at,
+                ))));
+                growth.ftol_low_word() as i16
             };
             inputs.adjust_stock_target(record, slot, requested)?;
             if i32::from(short(record, target_at)) > share {
@@ -300,6 +341,90 @@ pub fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stocked_price_keeps_the_discount_through_both_ftol_calls() {
+        let price = f32::from_bits(0x4f91_22f9);
+        let discount = (61_f64 * 0.625 * f64::from(0.01_f32)) * f64::from(price);
+        let binary64 = (f64::from(price) - price_change(discount)) as f32;
+        assert_eq!(binary64, 3_013_298_176_f32);
+        let mut buildings = [[0; 64]];
+        buildings[0][8] = 1;
+        let mut catalogs = crate::shopping::Catalogs {
+            commodities: std::array::from_fn(|_| vec![]),
+            fractions: std::array::from_fn(|_| vec![]),
+        };
+        catalogs.commodities[0] = vec![0];
+        catalogs.fractions[0] = vec![1.];
+        let settings = crate::economy::BusinessDaySettings {
+            capacity_rates: [100.; 45],
+            utility_rates: [[0.; 4]; 45],
+            catalog_masks: [1; 45],
+        };
+        let inputs = BusinessDayInputs {
+            buildings: &buildings,
+            building_categories: &[0],
+            category_owners: &[0; 52],
+            catalogs: &catalogs,
+            unit_prices: &[0.; 32],
+            settings: &settings,
+        };
+        let mut record = [0; 544];
+        record[0x80..0x82].copy_from_slice(&61_u16.to_le_bytes());
+        for at in [0x1b8, 0x1e0] {
+            record[at..at + 2].copy_from_slice(&100_i16.to_le_bytes());
+        }
+        record[0x1c4..0x1c8].copy_from_slice(&price.to_le_bytes());
+        adjust(&mut record, &inputs).unwrap();
+        assert_eq!(float(&record, 0x1ec), 3_013_297_920_f32);
+        assert_eq!(short(&record, 0x1e0), 90);
+        assert_eq!(record[0x208], 1);
+        assert_eq!(short(&record, 0x80), 61);
+        assert_eq!(float(&record, 0x1c4), price);
+    }
+
+    #[test]
+    fn empty_stock_growth_retains_the_product_through_target_ftol() {
+        let mut buildings = [[0; 64]];
+        // 1 * 9 * 63 * density truncates to capacity 738,197,499.
+        buildings[0][6] = 8;
+        buildings[0][8] = 63;
+        // Keep the exact binary32 witness visible rather than shortening its decimal spelling.
+        #[allow(clippy::excessive_precision)]
+        let density = 1_301_935.625_f32;
+        let capacity = stock_capacity(9, 63, density);
+        assert_eq!(capacity, 738_197_499);
+        // Exact growth is 73,819,751 - 2^-27. Binary64 reaches the integer.
+        let binary64 = ftol_low_word(f64::from(capacity) * f64::from(0.1_f32)) as i16;
+        assert_eq!(binary64, 26_215);
+        let mut catalogs = crate::shopping::Catalogs {
+            commodities: std::array::from_fn(|_| vec![]),
+            fractions: std::array::from_fn(|_| vec![]),
+        };
+        catalogs.commodities[0] = vec![0];
+        catalogs.fractions[0] = vec![1.];
+        let mut settings = crate::economy::BusinessDaySettings {
+            capacity_rates: [0.; 45],
+            utility_rates: [[0.; 4]; 45],
+            catalog_masks: [0; 45],
+        };
+        settings.capacity_rates[0] = density;
+        let inputs = BusinessDayInputs {
+            buildings: &buildings,
+            building_categories: &[0],
+            category_owners: &[0; 52],
+            catalogs: &catalogs,
+            unit_prices: &[0.; 32],
+            settings: &settings,
+        };
+        let mut record = [0; 544];
+        record[0x1ec..0x1f0].copy_from_slice(&1_f32.to_le_bytes());
+        adjust(&mut record, &inputs).unwrap();
+        assert_eq!(short(&record, 0x1e0), 26_214);
+        assert_eq!(record[0x208], 1);
+        assert_eq!(float(&record, 0x1ec), 2.);
+        assert_eq!(short(&record, 0x80), 0);
+    }
 
     #[test]
     #[ignore = "requires original472520 category count observations"]

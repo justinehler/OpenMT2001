@@ -38,6 +38,17 @@ pub fn hover(
     selected: Option<usize>,
     mouse: [i32; 2],
 ) -> Result<Option<QueryHit>, String> {
+    hover_restricted(projection, categories, selected, mouse, None)
+}
+
+/// The tutorial's runtime building ID is applied in 4c3020 before screen_pick.
+pub fn hover_restricted(
+    projection: &QueryProjection,
+    categories: &[QueryCategory],
+    selected: Option<usize>,
+    mouse: [i32; 2],
+    only_building: Option<u32>,
+) -> Result<Option<QueryHit>, String> {
     let mut nearest = f32::from_bits(0x497423f0);
     let mut category = None;
     let mut any_hit = false;
@@ -62,7 +73,7 @@ pub fn hover(
         if !item.visible {
             continue;
         }
-        building = nearest_building(projection, &item.buildings, mouse, None)?;
+        building = nearest_building(projection, &item.buildings, mouse, only_building)?;
         if building.is_some() {
             category = Some(index);
         }
