@@ -11,6 +11,7 @@ pub enum Feature {
     PeopleModels,
     RoadModels,
     TransportModels,
+    CameraPaths,
 }
 pub fn once(feature: Feature, message: &str) {
     use crate::executable::notice::{Report, State};
@@ -25,6 +26,7 @@ pub fn once(feature: Feature, message: &str) {
         Feature::PeopleModels => "People models",
         Feature::RoadModels => "Road models",
         Feature::TransportModels => "Transport models",
+        Feature::CameraPaths => "Camera paths",
     };
     let dependency = match feature {
         Feature::ProcessStartup => {

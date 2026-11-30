@@ -163,7 +163,9 @@ fn production_level_camera_dispatch_moves_city_and_auction_samples_and_reloads_f
 -> Result<(), String> {
     let _warnings = lua4::deny_warnings();
     let bytes = image_bytes();
-    let image = PeImage::parse(&bytes)?;
+    let named =
+        openmt2001::game_data::test_support::session_defaults_for_image(&PeImage::parse(&bytes)?);
+    let image = PeImage::with_game_data(&bytes, &named)?;
     let board = openmt2001::board::Board::from_v14(&image)?;
     let timetable = [
         "ADULT",
