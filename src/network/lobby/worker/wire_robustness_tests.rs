@@ -11,11 +11,22 @@ fn until(mut accept: impl FnMut() -> bool) {
 
 #[test]
 fn wire_robustness_long_stalled_gameplay_consumer_resumes_without_loss() {
-    let (host, clients) = super::tests::playing_peers(1);
+    let (host, clients, content) = super::tests::preparing_peers_with_buffers(1, true);
+    host.prepared(Ok(content)).unwrap();
+    for (client, _) in &clients {
+        super::tests::wait(client, |u| matches!(u, Update::Prepare(_)));
+        client.prepared(Ok(content)).unwrap();
+    }
+    super::tests::wait(&host, |u| matches!(u, Update::Validated));
+    for (client, _) in &clients {
+        super::tests::wait(client, |u| matches!(u, Update::Validated));
+    }
+    host.owner.small_socket_buffers();
+    clients[0].0.owner.small_socket_buffers();
     let client = &clients[0].0;
     let binding = host.bind_world(1).unwrap();
     client.bind_world(2).unwrap();
-    const COUNT: u32 = 2300;
+    const COUNT: u32 = 2400;
     for tick in 26..26 + COUNT {
         host.send_gameplay(binding, None, Message::CommandDeadline { after: 0, tick })
             .unwrap();
@@ -32,15 +43,14 @@ fn wire_robustness_long_stalled_gameplay_consumer_resumes_without_loss() {
             }),
         ))
         .unwrap();
-    until(|| client.gameplay.len() >= GAMEPLAY_CAPACITY - GAMEPLAY_RESERVE);
-    assert!(client.gameplay.len() <= GAMEPLAY_CAPACITY);
+    until(|| client.gameplay.bytes() > 0);
+    assert!(client.gameplay.bytes() <= GAMEPLAY_CAPACITY);
     assert_eq!(client.owner.phase(), Ok(network::Phase::Playing));
     // A modal or stalled window can stop command consumption for much longer
     // than the worker's 10 ms pass. Keep the real worker and TCP connection
     // alive throughout the pause, then require every accepted frame in order.
     thread::sleep(Duration::from_secs(30));
-    assert!(client.gameplay.len() <= GAMEPLAY_CAPACITY - GAMEPLAY_RESERVE + READ_RESERVE);
-    assert!(client.poll_synchronization().is_none());
+    assert!(client.gameplay.bytes() <= GAMEPLAY_CAPACITY);
     assert!(client.failure.lock().unwrap().is_none());
     let mut received = Vec::new();
     until(|| {
@@ -58,7 +68,7 @@ fn wire_robustness_long_stalled_gameplay_consumer_resumes_without_loss() {
     });
     assert_eq!(received, (26..26 + COUNT).collect::<Vec<_>>());
     // The completion marker follows the stalled gameplay prefix on TCP.
-    // Draining gameplay must allow that very marker through the read guard.
+    // The synchronization marker remains ordered after the gameplay prefix.
     until(|| match client.poll_synchronization() {
         Some(ingress) => {
             assert_eq!(
@@ -75,7 +85,7 @@ fn wire_robustness_long_stalled_gameplay_consumer_resumes_without_loss() {
 }
 
 #[test]
-fn wire_robustness_client_synchronization_flood_backpressures_instead_of_ending_host() {
+fn wire_robustness_client_synchronization_burst_retained_without_ending_host() {
     let (host, clients) = super::tests::playing_peers(1);
     let (client, slot) = &clients[0];
     host.bind_world(1).unwrap();
@@ -93,8 +103,8 @@ fn wire_robustness_client_synchronization_flood_backpressures_instead_of_ending_
             )
             .unwrap();
     }
-    until(|| host.synchronization.len() >= SYNCHRONIZATION_CAPACITY - READ_RESERVE);
-    assert!(host.synchronization.len() <= SYNCHRONIZATION_CAPACITY);
+    until(|| host.synchronization.bytes() > 0);
+    assert!(host.synchronization.bytes() <= SYNCHRONIZATION_CAPACITY);
     assert_eq!(host.owner.phase(), Ok(network::Phase::Playing));
     let mut received = Vec::new();
     until(|| {
@@ -109,4 +119,86 @@ fn wire_robustness_client_synchronization_flood_backpressures_instead_of_ending_
         received.len() == COUNT
     });
     assert_eq!(received, (0..COUNT).map(|n| n as u8).collect::<Vec<_>>());
+}
+
+#[test]
+fn stalled_successor_detects_eof_and_reforms_star_before_consumer_resumes() {
+    let (host, clients) = super::tests::playing_peers(2);
+    let (successor, successor_slot) = &clients[0];
+    let survivor = &clients[1].0;
+    let binding = host.bind_world(1).unwrap();
+    successor.bind_world(2).unwrap();
+    survivor.bind_world(3).unwrap();
+    const COUNT: u32 = 2400;
+    for tick in 26..26 + COUNT {
+        host.send_gameplay(binding, None, Message::CommandDeadline { after: 0, tick })
+            .unwrap();
+    }
+    // A marker on the same TCP stream proves the complete prefix is queued
+    // without polling either gameplay consumer. This exceeds the old 256-item
+    // read-pause threshold deterministically, independent of socket timing.
+    super::tests::gameplay_fence(&host, binding, successor);
+    super::tests::gameplay_fence(&host, binding, survivor);
+    drop(host);
+    let end = Instant::now() + Duration::from_secs(8);
+    let mut survivor_frames = 0;
+    loop {
+        if let Some(item) = survivor.poll_gameplay() {
+            match item {
+                Gameplay::Frame(_) => survivor_frames += 1,
+                Gameplay::Authority { slot, .. } => {
+                    assert_eq!(slot, *successor_slot);
+                    break;
+                }
+                item => panic!("unexpected survivor event: {item:?}"),
+            }
+        }
+        assert!(
+            Instant::now() < end,
+            "paused successor missed the rejoin window"
+        );
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(survivor_frames, COUNT);
+    // The successor has not consumed anything throughout EOF and reconnection.
+    // Its complete old-host prefix must still precede promotion.
+    for tick in 26..26 + COUNT {
+        let Some(Gameplay::Frame(frame)) = successor.poll_gameplay() else {
+            panic!("missing prefix")
+        };
+        assert_eq!(frame.message, Message::CommandDeadline { after: 0, tick });
+    }
+    assert!(matches!(
+        successor.poll_gameplay(),
+        Some(Gameplay::Promoted { .. })
+    ));
+    for handle in [successor, survivor] {
+        assert!(!handle.host_lost());
+        handle.validate().unwrap();
+        assert!(handle.failure.lock().unwrap().is_none());
+    }
+}
+
+#[test]
+fn queue_allowance_retains_ten_minutes_of_six_player_bursts_at_four_times_speed() {
+    use ingress::Retained;
+    let (host, _clients) = super::tests::playing_peers(1);
+    let binding = host.bind_world(1).unwrap();
+    let frame = Command::Gameplay(
+        binding,
+        None,
+        Box::new(Message::CommandDeadline { after: 0, tick: 50 }),
+    );
+    // Conservatively allow twenty frames per second per player (120/s total),
+    // plus a 64-byte request allocation, for ten minutes without consumption.
+    let per_frame = (frame.retained_bytes() + 64 + 64)
+        .max(size_of::<Gameplay>() + size_of::<network::commands::Ingress>() + 64 + 64);
+    assert!(
+        600 * 6 * 20 * per_frame <= GAMEPLAY_CAPACITY,
+        "{per_frame} bytes/item"
+    );
+    assert!(600 * 6 * 20 * 128 <= network::transport::MAX_PENDING_BYTES);
+    eprintln!(
+        "stall allowance: {per_frame} bytes/item, 120 items/s, ten minutes within {GAMEPLAY_CAPACITY} bytes"
+    );
 }

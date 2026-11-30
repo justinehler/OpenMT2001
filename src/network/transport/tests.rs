@@ -771,7 +771,15 @@ fn wire_robustness_reliable_backlog_failure_is_bounded_and_isolates_one_link() {
         }
         healthy_peer.is_some() && healthy_host.is_some()
     });
-    for _ in 0..MAX_PENDING_FRAMES * 8 {
+    let frame_bytes = codec::encode(&Frame {
+        session: [1; 16],
+        sequence: 0,
+        message: start(1),
+    })
+    .unwrap()
+    .len();
+    let max_frames = MAX_PENDING_BYTES / frame_bytes;
+    for _ in 0..max_frames + MAX_OUTPUT_FRAMES + 100 {
         host.send_reliable(hp, start(1)).unwrap();
     }
     {
@@ -779,12 +787,11 @@ fn wire_robustness_reliable_backlog_failure_is_bounded_and_isolates_one_link() {
         let link = state.transport.as_ref().unwrap().links[hp.slot() as usize]
             .as_ref()
             .unwrap();
-        assert_eq!(link.pending.len(), MAX_PENDING_FRAMES);
+        assert_eq!(link.pending.len(), max_frames);
+        assert_eq!(link.pending_bytes, max_frames * frame_bytes);
+        assert!(link.pending_bytes <= MAX_PENDING_BYTES);
         assert_eq!(link.write_failure, Some(Error::QueueFull));
-        assert_eq!(
-            link.next_out,
-            (MAX_PENDING_FRAMES + MAX_OUTPUT_FRAMES) as u64
-        );
+        assert_eq!(link.next_out, (max_frames + MAX_OUTPUT_FRAMES) as u64);
     }
     let events = host.pump(ha, None).unwrap();
     assert_eq!(

@@ -177,3 +177,12 @@ impl Stream {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+impl Stream {
+    pub(crate) fn small_socket_buffers(&self) {
+        let socket = socket2::SockRef::from(&self.socket);
+        socket.set_send_buffer_size(8192).unwrap();
+        socket.set_recv_buffer_size(8192).unwrap();
+    }
+}

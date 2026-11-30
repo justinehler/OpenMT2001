@@ -18,7 +18,7 @@ pub(crate) fn captured_owner(handle: &Handle) -> &'static Owner {
 pub(crate) fn transport_closed(owner: &Owner) -> bool {
     owner.lock().unwrap().transport.is_none()
 }
-fn wait(handle: &Handle, mut accept: impl FnMut(&Update) -> bool) -> Update {
+pub(super) fn wait(handle: &Handle, mut accept: impl FnMut(&Update) -> bool) -> Update {
     let deadline = Instant::now() + WAIT;
     loop {
         let update = handle
@@ -856,6 +856,13 @@ fn gameplay_fence_retains_requests_across_multiple_worker_batches() {
 
 /// Pause after Start is sent, before any client reports its content ready.
 fn preparing_peers(count: usize) -> (Handle, Vec<(Handle, u8)>, network::Content) {
+    preparing_peers_with_buffers(count, false)
+}
+
+pub(super) fn preparing_peers_with_buffers(
+    count: usize,
+    small: bool,
+) -> (Handle, Vec<(Handle, u8)>, network::Content) {
     let host = spawn_worker(owner(), host_open(settings())).unwrap();
     let Update::Lobby(initial) = wait(&host, |u| matches!(u, Update::Lobby(_))) else {
         panic!()
@@ -867,8 +874,12 @@ fn preparing_peers(count: usize) -> (Handle, Vec<(Handle, u8)>, network::Content
             panic!()
         };
         drop(probe);
+        let client_owner = owner();
+        client_owner
+            .small_socket_buffers
+            .store(small, Ordering::Relaxed);
         let client = spawn_worker(
-            owner(),
+            client_owner,
             Open::Join {
                 selection,
                 name: format!("Client {token}").into_bytes(),

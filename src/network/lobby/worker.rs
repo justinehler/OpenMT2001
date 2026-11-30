@@ -6,12 +6,10 @@
 mod ingress;
 mod migration;
 
-// Leave space for an entire read pass and the bounded migration history even
-// when the simulation pauses. Stop reading TCP until consumers release space.
-const GAMEPLAY_CAPACITY: usize = 4096;
-const GAMEPLAY_RESERVE: usize = GAMEPLAY_CAPACITY - 256;
-const SYNCHRONIZATION_CAPACITY: usize = 256;
-const READ_RESERVE: usize = SLOTS * (network::stream::MAX_INPUT_FRAMES + 2);
+// Account retained objects and their payload allocations, rather than imposing
+// a small frame count. A paused simulation must not hide TCP EOF from migration.
+const GAMEPLAY_CAPACITY: usize = 128 * 1024 * 1024;
+const SYNCHRONIZATION_CAPACITY: usize = 64 * 1024 * 1024;
 use super::{Action, Request, Snapshot};
 use crate::network::{self, Attempt, Connection, Message, Owner, SLOTS, transport::Event};
 use std::{
@@ -693,12 +691,7 @@ fn run(
         };
         // Preserve unread TCP ingress while this process constructs its world.
         // No committed gameplay message may be consumed with an absent binding.
-        let events = if constructing
-            || promoting
-            || gameplay.remaining() < GAMEPLAY_RESERVE
-            || synchronization.remaining() < READ_RESERVE
-            || outgoing.len() >= GAMEPLAY_CAPACITY / 4
-        {
+        let events = if constructing || promoting {
             owner.flush(attempt).map_err(|e| e.to_string())?;
             Vec::new()
         } else {
