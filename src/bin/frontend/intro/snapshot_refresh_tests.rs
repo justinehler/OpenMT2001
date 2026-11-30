@@ -84,8 +84,17 @@ fn run() {
         for (camera_index, camera) in cameras.into_iter().enumerate() {
             let mut host = crate::live_host::Host::new(camera.eye);
             host.running = true;
+            host.restore_player_pause(&session.world.pause);
             for (step, counter) in [100, 100, 140, 140].into_iter().enumerate() {
                 if step == 3 {
+                    if host.player_paused() {
+                        host.toggle_player_pause(
+                            &mut session.world.pause,
+                            &mut session.hooks.timers,
+                            |_, _| Ok(()),
+                        )
+                        .unwrap();
+                    }
                     let before = session.world.clock.timing[0];
                     host.tick(&mut session, &assets);
                     assert!(host.failure.is_none(), "{:?}", host.failure);
