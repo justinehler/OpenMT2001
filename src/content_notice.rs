@@ -21,7 +21,7 @@ pub fn once(feature: Feature, message: &str) {
         Feature::Era => "Era restoration prompts and sounds",
         Feature::ProcessStartup => "Process startup",
         Feature::PeopleModels => "People models",
-        Feature::RoadModels => "Road vehicle models",
+        Feature::RoadModels => "Road models",
         Feature::TransportModels => "Transport models",
     };
     let dependency = match feature {

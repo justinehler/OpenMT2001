@@ -172,6 +172,8 @@ pub(super) fn validate_local(script: &super::actions::Script) -> Result<(), Stri
                 | Action::Stock { .. }
                 | Action::Rent { .. }
                 | Action::AuctionLeave
+                | Action::AuctionBid { .. }
+                | Action::AuctionPass
                 | Action::Sell { .. }
                 | Action::Takeover { .. }
                 | Action::Demolish { .. }
@@ -182,22 +184,16 @@ pub(super) fn validate_local(script: &super::actions::Script) -> Result<(), Stri
                 | Action::Rights { .. }
         ) {
             return Err(format!(
-                "--actions line {}: {} is unsupported in a local run; only buy, offer, property-sell, price, stock, rent, sell, takeover, demolish, convert, build, card, card-target, rights and auction-leave are supported",
+                "--actions line {}: {} is unsupported in a local run; only buy, offer, property-sell, price, stock, rent, sell, takeover, demolish, convert, build, card, card-target, rights, auction-leave, auction-bid and auction-pass are supported",
                 timed.line,
                 timed.action.name()
             ));
         }
     }
-    let auction = script
-        .actions
-        .iter()
-        .any(|t| matches!(t.action, Action::AuctionLeave));
-    let ordinary = script
-        .actions
-        .iter()
-        .any(|t| !matches!(t.action, Action::AuctionLeave));
+    let auction = script.actions.iter().any(|t| t.action.is_auction());
+    let ordinary = script.actions.iter().any(|t| !t.action.is_auction());
     if auction && ordinary {
-        return Err("local auction-leave actions cannot share a script with other actions".into());
+        return Err("local auction actions cannot share a script with other actions".into());
     }
     Ok(())
 }
@@ -504,7 +500,7 @@ mod tests {
             super::super::actions::Script::parse("10000 rent 30 +1\n20000 chat hello").unwrap();
         assert_eq!(
             validate_local(&script).unwrap_err(),
-            "--actions line 2: chat is unsupported in a local run; only buy, offer, property-sell, price, stock, rent, sell, takeover, demolish, convert, build, card, card-target, rights and auction-leave are supported"
+            "--actions line 2: chat is unsupported in a local run; only buy, offer, property-sell, price, stock, rent, sell, takeover, demolish, convert, build, card, card-target, rights, auction-leave, auction-bid and auction-pass are supported"
         );
         assert!(
             validate_local(
