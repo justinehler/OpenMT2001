@@ -4,6 +4,7 @@
 mod business;
 pub mod camera;
 pub mod interface_controls;
+mod numeric_bindings;
 pub mod objective_selection;
 mod player;
 pub mod prompt_dismiss;
@@ -327,11 +328,10 @@ impl Bindings {
             ("HOUR_9", 9.),
             ("HOUR_21", 21.),
             ("FIXEDCAM", 3.),
-            ("BLOCKCAM", f64::from(image.f32_at(0x4da076)?)),
-            ("BUILDINGCAM", f64::from(image.f32_at(0x4da0c6)?)),
         ] {
             vm.set_number(name, value)?;
         }
+        numeric_bindings::camera(vm, image)?;
         crate::level_catalog::script::register_language(vm, image)?;
         objective_selection::register_constants(vm, image)?;
         for (name, id) in [
@@ -346,153 +346,7 @@ impl Bindings {
             vm.register(name, id)?;
         }
         prompt_dismiss::register(vm)?;
-        for (name, value) in [
-            ("TUT_NAVIGATOR_PANEL", 103.),
-            ("TUT_PCP_OPEN_CLOSE", 76.),
-            ("TUT_PCP_TOGGLE_OPTIONS_LEFT", 77.),
-            ("TUT_PCP_TOGGLE_OPTIONS_RIGHT", 78.),
-            ("TUT_TOGGLE_VIEW", f64::from(image.f32_at(0x4dbe57)?)),
-            ("TUT_MPP_GREENBUTTON_6", f64::from(image.f32_at(0x4dbcef)?)),
-            ("TUT_MPP_GREENBUTTON_1", f64::from(image.f32_at(0x4dbc8b)?)),
-            ("TUT_MPP_GREENBUTTON_3", f64::from(image.f32_at(0x4dbcb3)?)),
-            ("TUT_MPP_GREENBUTTON_2", f64::from(image.f32_at(0x4dbc9f)?)),
-            ("TUT_MPP_GREENBUTTON_4", f64::from(image.f32_at(0x4dbcc7)?)),
-            ("TUT_MPP_GREENBUTTON_5", f64::from(image.f32_at(0x4dbcdb)?)),
-            ("TUT_MPP_INFOBUTTON_1", f64::from(image.f32_at(0x4dbd03)?)),
-            ("TUT_MPP_INFOBUTTON_2", f64::from(image.f32_at(0x4dbd17)?)),
-            ("TUT_MPP_INFOBUTTON_3", f64::from(image.f32_at(0x4dbd2b)?)),
-            ("TUT_MPP_INFOBUTTON_4", f64::from(image.f32_at(0x4dbd3f)?)),
-            ("TUT_MPP_INFOBUTTON_5", f64::from(image.f32_at(0x4dbd53)?)),
-            ("TUT_MPP_BLOCK_LANDRENT", f64::from(image.f32_at(0x4dc14c)?)),
-            (
-                "TUT_MPP_BLOCK_LEFT_TOGGLE",
-                f64::from(image.f32_at(0x4dc160)?),
-            ),
-            (
-                "TUT_MPP_BLOCK_RIGHT_TOGGLE",
-                f64::from(image.f32_at(0x4dc174)?),
-            ),
-            ("TUT_MPP_BLOCK_BUYBLOCK", f64::from(image.f32_at(0x4dc188)?)),
-            (
-                "TUT_BUILD_RIGHTS_BUTTON",
-                f64::from(image.f32_at(0x4dc19c)?),
-            ),
-            (
-                "TUT_GAME_AUCTION_STARTTIMER",
-                f64::from(image.f32_at(0x4dc1b0)?),
-            ),
-            (
-                "TUT_AUCTION_TIMER_PANEL",
-                f64::from(image.f32_at(0x4dc110)?),
-            ),
-            ("TUT_BEGINAUCTION", f64::from(image.f32_at(0x4dc23c)?)),
-            ("TUT_ENDAUCTION", f64::from(image.f32_at(0x4dc250)?)),
-            ("TUT_AUCTION_50", f64::from(image.f32_at(0x4dc264)?)),
-            ("TUT_AUCTION_100", f64::from(image.f32_at(0x4dc278)?)),
-            ("TUT_AUCTION_500", f64::from(image.f32_at(0x4dc28c)?)),
-            ("TUT_MYGO", f64::from(image.f32_at(0x4dc2c8)?)),
-            ("TUT_AUCTION_PASS", f64::from(image.f32_at(0x4dc2b4)?)),
-            ("TUT_AUCTION_PULLOUT", f64::from(image.f32_at(0x4dc2a0)?)),
-            (
-                "TUT_MPP_BUILDING_LEFT_TOGGLE",
-                f64::from(image.f32_at(0x4dc1d8)?),
-            ),
-            (
-                "TUT_MPP_BUILDING_RIGHT_TOGGLE",
-                f64::from(image.f32_at(0x4dc1ec)?),
-            ),
-            ("TUT_HYPERLINK", f64::from(image.f32_at(0x4dc0fc)?)),
-            (
-                "TUT_AERIAL_BUSINESS_LOCATOR",
-                f64::from(image.f32_at(0x4dc124)?),
-            ),
-            (
-                "TUT_AERIAL_LOCATOR_LISTMYBUSINESS",
-                f64::from(image.f32_at(0x4dc138)?),
-            ),
-            // Native 4dbd75..4dbe20 exposes Strategic View tutorial controls.
-            ("TUT_AERIAL_BUTTON_2", f64::from(image.f32_at(0x4dbd7b)?)),
-            ("TUT_AERIAL_BUTTON_3", f64::from(image.f32_at(0x4dbd8f)?)),
-            ("TUT_AERIAL_BUTTON_4", f64::from(image.f32_at(0x4dbda3)?)),
-            (
-                "TUT_AERIAL_INFOBUTTON_1",
-                f64::from(image.f32_at(0x4dbdb7)?),
-            ),
-            (
-                "TUT_AERIAL_INFOBUTTON_2",
-                f64::from(image.f32_at(0x4dbdcb)?),
-            ),
-            (
-                "TUT_AERIAL_INFOBUTTON_3",
-                f64::from(image.f32_at(0x4dbddf)?),
-            ),
-            (
-                "TUT_AERIAL_INFOBUTTON_4",
-                f64::from(image.f32_at(0x4dbdf3)?),
-            ),
-            (
-                "TUT_AERIAL_INFOBUTTON_5",
-                f64::from(image.f32_at(0x4dbe07)?),
-            ),
-            (
-                "TUT_AERIAL_INFOBUTTON_6",
-                f64::from(image.f32_at(0x4dbe1b)?),
-            ),
-            ("TUT_PROMPT_1", 0.), // 4dbf6e uses PUSH imm8 zero.
-            // Original4dbfa2..4dc0d4: actual builder widget registrations.
-            ("TUT_BUILD_SELECT_TYPE", f64::from(image.f32_at(0x4dbfa8)?)),
-            ("TUT_BUILD_SELECT_USE", f64::from(image.f32_at(0x4dbfbc)?)),
-            (
-                "TUT_BUILD_SELECT_BACK_DRAG_BUTTON",
-                f64::from(image.f32_at(0x4dbfd0)?),
-            ),
-            (
-                "TUT_BUILD_SELECT_BACK_DRAG_TEXT",
-                f64::from(image.f32_at(0x4dbfe4)?),
-            ),
-            (
-                "TUT_BUILD_CHANGE_DESIGN",
-                f64::from(image.f32_at(0x4dbff8)?),
-            ),
-            ("TUT_BUILD_CHANGE_FLOOR", f64::from(image.f32_at(0x4dc00c)?)),
-            ("TUT_BUILD_QUALITY_LOW", f64::from(image.f32_at(0x4dc020)?)),
-            ("TUT_BUILD_QUALITY_MED", f64::from(image.f32_at(0x4dc034)?)),
-            ("TUT_BUILD_QUALITY_HIGH", f64::from(image.f32_at(0x4dc048)?)),
-            ("TUT_BUILD_ACCEPT", f64::from(image.f32_at(0x4dc05c)?)),
-            ("TUT_BUILD_CANCEL", f64::from(image.f32_at(0x4dc070)?)),
-            ("TUT_BUILD_PANEL", f64::from(image.f32_at(0x4dc084)?)),
-            ("TUT_END_BUILD", f64::from(image.f32_at(0x4dc098)?)),
-            ("TUT_BUILD_BACKREGION0", f64::from(image.f32_at(0x4dc0ac)?)),
-            ("TUT_BUILD_BACKREGION1", f64::from(image.f32_at(0x4dc0c0)?)),
-            ("TUT_BUILD_BACKREGION2", f64::from(image.f32_at(0x4dc0d4)?)),
-            (
-                "TUT_MPP_BUILDING_LEFT_TOGGLE",
-                f64::from(image.f32_at(0x4dc1d8)?),
-            ),
-            (
-                "TUT_MPP_BUILDING_RIGHT_TOGGLE",
-                f64::from(image.f32_at(0x4dc1ec)?),
-            ),
-            (
-                "TUT_MPP_BUILDING_REFURBISH",
-                f64::from(image.f32_at(0x4dc200)?),
-            ),
-            (
-                "TUT_MPP_BUILDING_DEMOLISH",
-                f64::from(image.f32_at(0x4dc214)?),
-            ),
-            (
-                "TUT_MPP_BUILDING_REFURBISH_LIST",
-                f64::from(image.f32_at(0x4dc228)?),
-            ),
-            ("TUT_BAP_PLUS_BUTTON_1", f64::from(image.f32_at(0x4dc2dc)?)),
-            ("TUT_BAP_MINUS_BUTTON_1", f64::from(image.f32_at(0x4dc2f0)?)),
-            ("TUT_BAP_PLUS_BUTTON_2", f64::from(image.f32_at(0x4dc304)?)),
-            ("TUT_BAP_MINUS_BUTTON_2", f64::from(image.f32_at(0x4dc318)?)),
-            ("TUT_BAP_OK_BUTTON", f64::from(image.f32_at(0x4dc3cc)?)),
-        ] {
-            vm.set_number(name, value)?;
-        }
+        numeric_bindings::tutorial(vm, image)?;
         // Original4db346 registers this for every game script VM.
         random::register(vm)?;
         player::register(vm)?;
