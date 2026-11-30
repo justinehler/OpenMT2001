@@ -502,7 +502,7 @@ impl Route {
             self.visible = false;
         }
     }
-    /// Pre-start host loss returns silently to the session list (0x450160).
+    /// Lobby removal returns silently to the session list (0x450160).
     fn return_to_browser(&mut self) {
         self.worker = None;
         self.view = None;
@@ -513,6 +513,7 @@ impl Route {
         self.clear_join_prompt();
         self.notice = None;
         self.press = None;
+        self.chat_input.clear();
     }
     pub fn advance_highlight(&mut self) {
         if self.visible && self.page == Page::Lobby {
@@ -581,6 +582,7 @@ impl Route {
                 self.page = Page::Lobby;
             }
             Update::Notice(message) => fail(message),
+            Update::Removed => self.return_to_browser(),
             Update::Failed(message) => {
                 let joining = self.join_prompt == Some(JoinPrompt::Connecting);
                 let pointer = self.join_modal.pointer();
@@ -656,13 +658,20 @@ impl Route {
             .iter()
             .filter(|r| matches!(r.player.kind, RowKind::Human | RowKind::Ai))
             .count();
+        // Advertised places include computers, unlike human join admission.
+        let capacity = result
+            .snapshot
+            .rows
+            .iter()
+            .filter(|r| r.player.kind != RowKind::Closed)
+            .count();
         let difficulty = [Text::Easy, Text::Medium, Text::Hard]
             .get(settings.difficulty as usize)
             .map(|text| text.get(&self.strings).to_vec())
             .unwrap_or_default();
         Ok([
             openmt2001::prompt_format::map_text_lossy(&settings.map, &self.map),
-            encode(&self.map, format!("{players}/6").as_bytes())?,
+            encode(&self.map, format!("{players}/{capacity}").as_bytes())?,
             title,
             difficulty,
             description,
@@ -679,7 +688,7 @@ impl Route {
                 local == Some(id / 2) && (view.host || !player.ready)
                     || view.host && player.kind == RowKind::Ai
             }
-            12..=17 => view.host && view.snapshot.rows[id - 12].peer.is_none(),
+            12..=17 => view.host && local != Some(id - 12),
             18..=23 => local == Some(id - 18),
             24 => true,
             25 => view.host && view.snapshot.start_enabled(),
@@ -1521,6 +1530,85 @@ mod tests {
         assert_eq!(info[4], encode(&route.map, b"Custom description").unwrap());
     }
     #[test]
+    fn browser_counts_occupied_and_nonclosed_rows_separately_from_join_admission() {
+        use RowKind::{Ai, Closed, Human, Open};
+        use openmt2001::network::{Frame, Message, Row, codec, lobby::Slot};
+
+        for (kinds, displayed, admission, joinable) in [
+            (
+                [Human, Ai, Open, Open, Closed, Closed],
+                b"2/4",
+                (1, 3),
+                true,
+            ),
+            (
+                [Human, Ai, Human, Ai, Closed, Closed],
+                b"4/4",
+                (2, 2),
+                false,
+            ),
+            (
+                [Human, Closed, Closed, Closed, Closed, Closed],
+                b"1/1",
+                (1, 1),
+                false,
+            ),
+            ([Human; 6], b"6/6", (6, 6), false),
+        ] {
+            let mut selection = probe_selection(b"default", 2310);
+            selection.snapshot.rows = std::array::from_fn(|i| {
+                let kind = kinds[i];
+                let occupied = matches!(kind, Human | Ai);
+                Slot {
+                    player: Row {
+                        kind,
+                        token: if occupied { i as i8 } else { -1 },
+                        ready: occupied,
+                        name: if occupied {
+                            format!("Player {i}").into_bytes()
+                        } else {
+                            vec![]
+                        },
+                    },
+                    peer: (kind == Human).then_some(i as u8),
+                    difficulty: 0,
+                }
+            });
+            // Both discovery and explicit-address probes receive this codec's snapshot.
+            let bytes = codec::encode(&Frame {
+                session: selection.session,
+                sequence: 0,
+                message: Message::Lobby(selection.snapshot),
+            })
+            .unwrap();
+            // A nonsensical advertised row is rejected before presentation.
+            // The final byte is the sixth row's difficulty, bounded to 0..=2.
+            let mut invalid = bytes.clone();
+            *invalid.last_mut().unwrap() = u8::MAX;
+            assert!(codec::decode(&invalid).is_err());
+            let Message::Lobby(snapshot) = codec::decode(&bytes).unwrap().message else {
+                panic!("expected lobby advertisement")
+            };
+            selection.snapshot = snapshot;
+            assert_eq!(selection.snapshot.capacity(), admission);
+            for direct in [false, true] {
+                let mut route = test_route();
+                route.browser.address = selection.address.to_string();
+                if direct {
+                    route.probed(selection.clone());
+                } else {
+                    route.browser.discovered(vec![selection.clone()]);
+                }
+                route.browser.selected = Some(0);
+                assert_eq!(
+                    route.browser_info().unwrap()[1],
+                    encode(&route.map, displayed).unwrap()
+                );
+                assert_eq!(route.browser.selection().is_some(), joinable);
+            }
+        }
+    }
+    #[test]
     fn engine_failures_return_to_browser_without_drawing_an_english_notice() {
         let mut route = test_route();
         route.visible = false;
@@ -1916,6 +2004,79 @@ mod tests {
         client.back();
         host.back();
     }
+    #[test]
+    fn host_row_switch_returns_a_ready_or_unready_guest_silently_to_the_browser() {
+        for ready in [false, true] {
+            let mut host = host_route();
+            let address = host.view.as_ref().unwrap().address;
+            let probe = Handle::open_isolated(Open::Probe(address), None).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            let selection = loop {
+                match probe.poll() {
+                    Some(Update::Probed(selection)) => break selection,
+                    Some(Update::Failed(error)) => panic!("{error}"),
+                    _ => (),
+                }
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            };
+            let mut client = test_route();
+            client.worker = Some(
+                Handle::open_isolated(
+                    Open::Join {
+                        selection,
+                        name: b"Guest".to_vec(),
+                        token: 2,
+                    },
+                    None,
+                )
+                .unwrap(),
+            );
+            poll_lobby_until(&mut client, |_| true);
+            let view = client.view.as_ref().unwrap();
+            let row = view.snapshot.local_row(view.local_peer).unwrap();
+            if ready {
+                client
+                    .activate_inner(Some(Target::Lobby(18 + row)), None)
+                    .unwrap();
+                poll_lobby_until(&mut client, |v| v.snapshot.rows[row].player.ready);
+            }
+            poll_lobby_until(&mut host, |v| {
+                v.snapshot.rows[row].peer.is_some() && v.snapshot.rows[row].player.ready == ready
+            });
+            assert!(!host.enabled(12));
+            assert!(host.enabled(12 + row));
+            assert!((12..=17).all(|id| !client.enabled(id)));
+            client.chat_input = b"unsent".to_vec();
+            host.activate_inner(Some(Target::Lobby(12 + row)), None)
+                .unwrap();
+            while client.page != Page::Browser {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "removed guest stayed in lobby"
+                );
+                client.poll();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(client.visible);
+            assert!(client.worker.is_none());
+            assert!(client.view.is_none());
+            assert!(client.notice.is_none());
+            assert!(client.join_prompt.is_none());
+            assert!(client.request.is_none());
+            assert!(client.cancellation.is_none());
+            assert!(!client.busy);
+            assert!(client.chat_input.is_empty());
+            poll_lobby_until(&mut host, |v| {
+                v.snapshot.rows[row].player.kind == RowKind::Ai
+            });
+            assert!(host.page == Page::Lobby);
+            assert!(host.notice.is_none());
+            client.back();
+            host.back();
+        }
+    }
+
     #[test]
     fn lobby_chat_input_holds_typed_text_and_enter_sends_one_echo() {
         let mut route = host_route();

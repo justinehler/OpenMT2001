@@ -458,7 +458,7 @@ fn demolish_page_shows_not_owner_sentence_instead_of_owner_caption() {
     );
 }
 #[test]
-fn refurbish_draws_centered_white_header_and_each_price_without_cost_row() {
+fn refurbish_draws_centered_white_header_and_each_price() {
     let assets = assets();
     let mut view = View {
         mode: 3,
@@ -519,6 +519,56 @@ fn refurbish_draws_centered_white_header_and_each_price_without_cost_row() {
     );
 }
 #[test]
+fn refurbish_quote_tracks_selection_and_hides_after_reset() {
+    let assets = assets();
+    let mut view = View {
+        mode: 3,
+        inspection: Some(inspection()),
+        ..Default::default()
+    };
+    let list = assets.conversion_list().unwrap();
+    let rows = "Book Store$920.00Clothes Store$1082.00";
+    let assert_quote = |view: &View, quote: &str| {
+        let surfaces = assets.surfaces(view, 128).unwrap();
+        assert_eq!(text(bold(&surfaces)), format!("ref: Bakery{quote}{rows}"));
+        if !quote.is_empty() {
+            let mut expected = assets.fonts[0].clone();
+            ui::text_fit(
+                &mut expected,
+                &assets.tabs[0],
+                &assets.strings[87],
+                assets.layout.quote,
+                false,
+                assets.color,
+            )
+            .unwrap();
+            let caption = &bold(&surfaces).vertices[11 * 6..(11 + 18) * 6];
+            assert_eq!(caption, expected[0].vertices);
+        }
+    };
+    assert_quote(&view, "");
+    click(&mut view, &assets, list.highlight(0));
+    assert_quote(&view, "Cost to Refurbish:$920.00");
+    assert_eq!(view.take_tutorial_producer(), Some((40, 7)));
+    click(&mut view, &assets, list.highlight(1));
+    assert_quote(&view, "Cost to Refurbish:$1082.00");
+    assert_eq!(view.take_tutorial_producer(), Some((40, 7)));
+
+    click(&mut view, &assets, assets.modes[2]);
+    assert_eq!(view.selected, None);
+    assert!(!text(bold(&assets.surfaces(&view, 128).unwrap())).contains("Cost to Refurbish"));
+    click(&mut view, &assets, assets.modes[3]);
+    assert_quote(&view, "");
+
+    click(&mut view, &assets, list.highlight(0));
+    let (tx, rx) = std::sync::mpsc::channel();
+    view.action_pending = Some(rx);
+    tx.send(Ok(true)).unwrap();
+    view.poll();
+    assert_eq!(view.selected, None);
+    assert_quote(&view, "");
+}
+#[test]
 fn refurbish_scrollbar_changes_visible_rows_and_hit_selection() {
     let assets = assets();
     let mut data = inspection();
@@ -542,7 +592,9 @@ fn refurbish_scrollbar_changes_visible_rows_and_hit_selection() {
     click(&mut view, &assets, list.highlight(0));
     assert_eq!(view.selected, Some(1));
     let surfaces = assets.surfaces(&view, 128).unwrap();
-    assert!(text(bold(&surfaces)).starts_with("ref: BakeryBook Store$101.00"));
+    assert!(
+        text(bold(&surfaces)).starts_with("ref: BakeryCost to Refurbish:$101.00Book Store$101.00")
+    );
     let track = ui::slider_track(assets.conversion_scrollbar(), true);
     view.mouse(&assets, Some([188., track[1]]), true);
     view.pointer(&assets, Some([188., track[3] + 30.]));
@@ -600,4 +652,33 @@ fn supplied_action_pages_build_through_production_surface_path() {
         );
         assert!(surfaces.iter().map(|s| s.vertices.len()).sum::<usize>() > 100);
     }
+}
+
+#[test]
+fn trade_completion_cancels_subcontrol_input_and_reloads_inspection() {
+    let assets = assets();
+    let mut view = View {
+        building: Some(17),
+        mode: 2,
+        info: 1,
+        inspection: Some(inspection()),
+        ..Default::default()
+    };
+    let p = Some([
+        (assets.layout.action[0] + assets.layout.action[2]) / 2.,
+        (assets.layout.action[1] + assets.layout.action[3]) / 2.,
+    ]);
+    view.mouse(&assets, p, true);
+    assert!(view.captured());
+    view.trade_completed(16);
+    assert!(view.captured());
+    assert!(!view.refresh);
+    view.trade_completed(17);
+    assert!(!view.captured());
+    assert_eq!(view.mode, 0);
+    assert_eq!(view.info, 0);
+    assert!(view.refresh);
+    view.mouse(&assets, p, false);
+    assert!(view.action.is_none());
+    assert_eq!(view.take_tutorial_control(), None);
 }

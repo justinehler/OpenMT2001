@@ -197,6 +197,9 @@ impl<S: Source> Cabinet<S> {
     pub fn with_limits(source: S, limits: Limits) -> io::Result<Self> {
         parse::open(source, limits)
     }
+    pub(crate) fn source_ref(&self) -> &S {
+        &self.source
+    }
     pub fn files(&self) -> &[File] {
         &self.files
     }
@@ -324,6 +327,17 @@ impl<S: Source> Cabinet<S> {
         extract::extract(self, destination.as_ref(), self.plan(selection)?, progress)
     }
 
+    /// Extract a crate-validated alternate layout using the same confined,
+    /// integrity-checked writer as ordinary cabinet extraction.
+    pub(crate) fn extract_plan(
+        &self,
+        destination: &Path,
+        plan: Plan,
+        progress: impl FnMut(Progress<'_>) -> bool,
+    ) -> io::Result<()> {
+        extract::extract(self, destination, plan, progress)
+    }
+
     /// Stream a descriptor to a caller-owned writer, checking expanded length
     /// and recorded MD5. The writer can contain partial data on error; use
     /// `extract_to` for transactional filesystem output.
@@ -361,7 +375,7 @@ fn safe_leaf(name: &str) -> io::Result<()> {
     }
     Ok(())
 }
-fn directory(name: &str) -> io::Result<String> {
+pub(crate) fn directory(name: &str) -> io::Result<String> {
     if name.is_empty() {
         return Ok(String::new());
     }
