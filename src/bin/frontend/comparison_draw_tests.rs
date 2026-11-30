@@ -180,6 +180,61 @@ fn synthetic_assets() -> Assets {
     }
 }
 
+fn settled_presentation(rows: &[(usize, f32)]) -> Presentation {
+    let mut presentation = Presentation::new(rows);
+    let values: Vec<_> = rows.iter().map(|row| row.1).collect();
+    let ranked = order(&values);
+    let greatest = ranked.first().map_or(0., |&row| values[row]);
+    for (slot, &row) in ranked.iter().enumerate() {
+        presentation.bars[slot] = if greatest > 0. {
+            values[row].max(0.) / greatest
+        } else {
+            0.
+        };
+    }
+    presentation
+}
+
+#[test]
+fn live_rows_draw_retained_amounts_and_bar_fractions() {
+    let assets = synthetic_assets();
+    let mut player = [0u8; 440];
+    player[0x154] = b'A';
+    let data = |value| Data {
+        objective: 0,
+        rows: vec![(0, [value; 9])],
+    };
+    let mut runtime = Runtime::new(data(100.));
+    runtime.refresh(data(50.));
+    runtime.interface_tick();
+    let presentation = &runtime.snapshot.presentation;
+    assert_eq!(presentation.amounts[0].displayed, 98.);
+    let draw = |rows: &[(usize, f32)], presentation: &Presentation| {
+        assets
+            .surfaces(
+                &State::new(0),
+                &[player],
+                rows,
+                &[true; 6],
+                presentation,
+                None,
+                None,
+                true,
+            )
+            .unwrap()
+    };
+    let actual = draw(&[(0, 50.)], presentation);
+    let mut expected = Presentation::new(&[(0, 98.)]);
+    expected.bars[0] = 0.125;
+    let expected = draw(&[(0, 98.)], &expected);
+    for (actual, expected) in actual.iter().zip(&expected) {
+        assert_eq!(actual.vertices, expected.vertices);
+        assert_eq!(actual.alpha, expected.alpha);
+    }
+    let solid = &actual[25];
+    assert_eq!(solid.vertices[2][0], 41.25 + 137.5 / 8.);
+}
+
 #[test]
 fn issue_297_draw_retains_opaque_lit_title_and_six_authored_bar_outlines() {
     let assets = synthetic_assets();
@@ -194,7 +249,16 @@ fn issue_297_draw_retains_opaque_lit_title_and_six_authored_bar_outlines() {
             }
             let rows: Vec<_> = (0..count).map(|i| (i, 100. - i as f32 * 75.)).collect();
             let mut surfaces = assets
-                .surfaces(&state, &players, &rows, &[true; 6], None, None, true)
+                .surfaces(
+                    &state,
+                    &players,
+                    &rows,
+                    &[true; 6],
+                    &settled_presentation(&rows),
+                    None,
+                    None,
+                    true,
+                )
                 .unwrap();
             // #297: the selector is an opaque textured mesh modulated by
             // CPU lighting, while runtime fills retain their own colours.
@@ -257,7 +321,16 @@ fn issue_297_draw_retains_opaque_lit_title_and_six_authored_bar_outlines() {
     let mut closed = State::new(0);
     closed.open = false;
     let surfaces = assets
-        .surfaces(&closed, &[], &[], &[true; 6], None, None, true)
+        .surfaces(
+            &closed,
+            &[],
+            &[],
+            &[true; 6],
+            &Presentation::default(),
+            None,
+            None,
+            true,
+        )
         .unwrap();
     assert!(surfaces.last().unwrap().vertices.is_empty());
     assert_eq!(surfaces[0].alpha, [255; 6]); // No translucent body when closed.
@@ -372,6 +445,7 @@ fn city_view_holds_the_panel_open_without_its_toggle() {
                 &[],
                 &[],
                 &[true; 6],
+                &settled_presentation(&[(0, 100.)]),
                 None,
                 None,
                 view.toggle_visible(),
@@ -418,6 +492,7 @@ fn issue_297_rows_add_gradient_alpha_to_every_player_palette_entry() {
                 &[player],
                 &[(0, 100.)],
                 &[true; 6],
+                &settled_presentation(&[(0, 100.)]),
                 None,
                 None,
                 true,
@@ -458,7 +533,16 @@ fn issue_297_long_title_wraps_at_label_width_with_normal_font_pitch() {
     let glyphs = |text: &[u8]| text.iter().map(|b| b - 32).collect::<Vec<_>>();
     let render = |assets: &Assets| {
         let surfaces = assets
-            .surfaces(&state, &[], &[], &[true; 6], None, None, true)
+            .surfaces(
+                &state,
+                &[],
+                &[],
+                &[true; 6],
+                &Presentation::default(),
+                None,
+                None,
+                true,
+            )
             .unwrap();
         surfaces[surfaces.len() - 2..]
             .iter()
