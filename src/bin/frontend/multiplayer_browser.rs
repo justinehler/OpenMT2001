@@ -242,6 +242,13 @@ impl BrowserPanel {
         let b = self.panel_bounds(description)?;
         Ok([b[2] - 16., b[1], b[2], b[3]])
     }
+    pub(super) fn list_contains(&self, p: [f32; 2]) -> bool {
+        self.panel_bounds(false).is_ok_and(|mut b| {
+            b[2] -= 16.;
+            b[3] = self.control_bounds(1)[1];
+            super::inside(b, p)
+        })
+    }
     pub(super) fn list_layout(&self) -> Result<openmt2001::frontend_list::Layout, String> {
         let mut b = self.panel_bounds(false)?;
         b[2] -= 16.;
@@ -550,6 +557,22 @@ impl BrowserPanel {
         Ok(())
     }
     #[cfg(test)]
+    pub(super) fn input_fixture() -> Self {
+        let mut panel = tests::panel();
+        for (name, bounds) in [
+            ("HOST_BUTTON", [20., 400., 100., 430.]),
+            ("JOIN_BUTTON", [120., 400., 200., 430.]),
+            ("CANCEL_BUTTON", [220., 400., 300., 430.]),
+        ] {
+            panel.regions.push(Region {
+                name: format!("NETWORK_{name}"),
+                part: 0,
+                bounds,
+            });
+        }
+        panel
+    }
+    #[cfg(test)]
     pub(super) fn inert() -> Self {
         Self {
             base: vec![],
@@ -696,7 +719,7 @@ mod tests {
             assert!(text.vertices.iter().all(|vertex| vertex[3..6] == [1.; 3]));
         }
     }
-    fn panel() -> BrowserPanel {
+    pub(super) fn panel() -> BrowserPanel {
         let mut panel = BrowserPanel::inert();
         panel.regions = [
             ("SESSION_SESSION_LIST", [20., 50., 240., 200.]),

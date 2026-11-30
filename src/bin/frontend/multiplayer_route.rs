@@ -124,6 +124,13 @@ enum Target {
     Difficulty(usize),
     Chat,
 }
+#[derive(Default)]
+struct BrowserInput {
+    down: bool,
+    point: Option<[f32; 2]>,
+    list_held: bool,
+    picker: crate::menu::PickerInput,
+}
 pub struct Route {
     pub request: Option<crate::intro::connected_start::Request>,
     pub busy: bool,
@@ -132,6 +139,7 @@ pub struct Route {
     pub notice: Option<String>,
     page: Page,
     browser: Browser,
+    browser_input: BrowserInput,
     launch: Options,
     setup: Option<setup::State>,
     setup_input: setup::Input,
@@ -233,6 +241,7 @@ impl Route {
             notice: None,
             page: Page::Browser,
             browser: Browser::default(),
+            browser_input: BrowserInput::default(),
             launch: Options::default(),
             setup: None,
             setup_input: setup::Input::default(),
@@ -596,6 +605,7 @@ impl Route {
                             .scroll_hit(p)
                             .ok()
                             .flatten()
+                            .filter(|a| self.browser_arrow_enabled(*a))
                             .map(Target::BrowserScroll)
                             .or_else(|| {
                                 self.browser_panel
@@ -649,7 +659,19 @@ impl Route {
         {
             return None;
         }
+        if matches!(
+            self.press,
+            Some(Target::BrowserScroll(browser_panel::ScrollAction {
+                part: 2,
+                ..
+            }))
+        ) {
+            return None;
+        }
         match self.target(p)? {
+            Target::BrowserScroll(a) if a.part < 2 => {
+                Some(200 + usize::from(a.description) * 2 + a.part)
+            }
             Target::Browser(i) if matches!(i, 0 | 4 | 5 | 7) => Some(i),
             Target::Setup(action) => action.cue_id().map(|i| 100 + i),
             Target::Lobby(i) => Some(32 + i),
@@ -659,6 +681,60 @@ impl Route {
     pub fn cancel_input(&mut self) {
         self.press = None;
         self.setup_input.cancel();
+        self.browser_input = BrowserInput::default();
+    }
+    fn browser_arrow_enabled(&self, a: browser_panel::ScrollAction) -> bool {
+        self.browser_info()
+            .and_then(|info| {
+                self.browser_panel
+                    .limit(a.description, self.browser.results.len(), &info[4])
+            })
+            .is_ok_and(|max| max > 0)
+    }
+    // 42eae0 latches the first held pass even over blank list space;
+    // 4a63a0 updates the preview. Moving to another row cannot select again.
+    fn sample_browser(&mut self, p: Option<[f32; 2]>, down: bool, service: bool) {
+        if !down {
+            self.browser_input = BrowserInput::default();
+            return;
+        }
+        self.browser_input.down = down;
+        self.browser_input.point = p;
+        if !self.visible
+            || self.busy
+            || self.page != Page::Browser
+            || self.worker.is_some()
+            || self.notice.is_some()
+        {
+            self.browser_input.list_held = false;
+            self.browser_input.picker.cancel();
+            return;
+        }
+        if matches!(
+            self.press,
+            Some(Target::BrowserScroll(browser_panel::ScrollAction {
+                part: 2,
+                ..
+            }))
+        ) {
+            return;
+        }
+        let target = p.and_then(|p| self.target(p));
+        let in_list = p.is_some_and(|p| self.browser_panel.list_contains(p));
+        let first = in_list && !self.browser_input.list_held;
+        self.browser_input.list_held = in_list;
+        let arrow = match target {
+            Some(Target::BrowserScroll(a)) if a.part < 2 => Some((
+                (0, usize::from(a.description) * 2 + a.part),
+                crate::menu::PickerControl::Repeat,
+            )),
+            _ => None,
+        };
+        if self.browser_input.picker.sample(arrow, service)
+            || first && matches!(target, Some(Target::BrowserRow(_)))
+        {
+            self.activate(target, p);
+        }
     }
     fn sample_setup(&mut self, p: Option<[f32; 2]>, down: bool, service: bool) {
         if !self.visible || self.busy || self.page != Page::Setup || self.notice.is_some() {
@@ -677,6 +753,7 @@ impl Route {
     }
     pub fn service_held(&mut self) {
         self.sample_setup(self.setup_input.point, self.setup_input.down, true);
+        self.sample_browser(self.browser_input.point, self.browser_input.down, true);
     }
     pub fn pointer(&mut self, p: [f32; 2]) {
         if let Some(Target::BrowserScroll(action @ browser_panel::ScrollAction { part: 2, .. })) =
@@ -686,22 +763,31 @@ impl Route {
             self.press = Some(Target::BrowserScroll(action));
         }
         self.sample_setup(Some(p), self.setup_input.down, false);
+        self.sample_browser(Some(p), self.browser_input.down, false);
     }
     pub fn mouse(&mut self, p: Option<[f32; 2]>, down: bool) {
         let target = p.and_then(|p| self.target(p));
         self.sample_setup(p, down, false);
         if down {
             self.press = target;
+            self.sample_browser(p, true, false);
             if let Some(p) = p {
                 self.pointer(p);
             }
-        } else if self
-            .press
-            .take()
-            .is_some_and(|origin| Some(origin) == target)
-            && !matches!(target, Some(Target::Setup(a)) if !a.release_button())
-        {
-            self.activate(target, p);
+        } else {
+            self.sample_browser(p, false, false);
+            if self
+                .press
+                .take()
+                .is_some_and(|origin| Some(origin) == target)
+                && !matches!(target, Some(Target::Setup(a)) if !a.release_button())
+                && !matches!(
+                    target,
+                    Some(Target::BrowserRow(_) | Target::BrowserScroll(_))
+                )
+            {
+                self.activate(target, p);
+            }
         }
     }
     fn activate(&mut self, target: Option<Target>, p: Option<[f32; 2]>) {
@@ -1482,6 +1568,7 @@ mod tests {
     #[test]
     fn mode3_browser_and_map_popup_cue_admission() {
         let mut route = test_route();
+        route.browser_panel = BrowserPanel::input_fixture();
         let center = |b: [f32; 4]| [(b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5];
         for id in [0, 5] {
             let p = center(route.browser_panel.control_bounds(id));
@@ -1531,6 +1618,57 @@ mod tests {
         );
     }
 
+    #[test]
+    fn browser_held_rows_latch_blank_space_and_arrows_repeat_without_release_edits() {
+        let mut r = test_route();
+        r.browser_panel = BrowserPanel::input_fixture();
+        r.catalog = setup::held_fixture().1.catalog;
+        r.browser.results = (0..2).map(|i| probe_selection(b"map", 2300 + i)).collect();
+        r.busy = true;
+        r.mouse(Some([30., 70.]), true);
+        r.busy = false;
+        r.service_held();
+        assert_eq!(r.browser.selected, Some(1), "first admitted held pass");
+        r.mouse(None, false);
+        r.mouse(Some([30., 58.]), true);
+        assert_eq!(r.browser.selected, Some(0));
+        r.pointer([30., 70.]);
+        assert_eq!(r.browser.selected, Some(0));
+        r.mouse(None, false);
+        assert_eq!(r.browser.selected, Some(0));
+        r.mouse(Some([30., 160.]), true);
+        r.pointer([30., 70.]);
+        assert_eq!(r.browser.selected, Some(0), "blank first pass latches");
+        r.pointer([-1.; 2]);
+        r.pointer([30., 70.]);
+        assert_eq!(r.browser.selected, Some(1));
+        r.mouse(None, false);
+        r.browser.results = (0..32).map(|i| probe_selection(b"map", 2300 + i)).collect();
+        for description in [false, true] {
+            let b = crate::ui::slider_arrows(r.browser_panel.slider(description).unwrap(), true)[1];
+            let p = Some([(b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5]);
+            let first = |r: &Route| {
+                if description {
+                    r.browser.scroll.description_first
+                } else {
+                    r.browser.scroll.first
+                }
+            };
+            let before = first(&r);
+            r.mouse(p, true);
+            assert_eq!(first(&r), before + 1);
+            assert!(r.click_target(p.unwrap()).is_some());
+            for _ in 1..=10 {
+                r.service_held();
+            }
+            assert_eq!(first(&r), before + 1);
+            r.service_held();
+            assert_eq!(first(&r), before + 2);
+            r.mouse(None, false);
+            assert_eq!(first(&r), before + 2);
+        }
+    }
+
     fn test_route() -> Route {
         // Only the setup options need a PE here; seven empty synthetic rows
         // keep this chat/worker integration test independent of original files.
@@ -1555,6 +1693,7 @@ mod tests {
             notice: None,
             page: Page::Browser,
             browser: Browser::default(),
+            browser_input: BrowserInput::default(),
             launch: Options::default(),
             setup: None,
             setup_input: setup::Input::default(),
