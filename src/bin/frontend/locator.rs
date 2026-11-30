@@ -536,15 +536,13 @@ impl Assets {
         let property_title_tab =
             fs::read(installer.content_join("Standard/fonts/tahoma12bldnoantip.tab"))
                 .map_err(|e| e.to_string())?;
-        let mut order = [0; 45];
-        for (v, b) in order
-            .iter_mut()
-            .zip(PeImage::parse(exe)?.at(0x53bdc4, 180)?.chunks_exact(4))
-        {
-            *v = u32::from_le_bytes(b.try_into().unwrap());
-        }
-        validate_order(&order)?;
         let image = PeImage::parse(exe)?;
+        let order = image
+            .game_data()?
+            .get(openmt2001::game_data::presentation::STRATEGIC_SELECTORS)
+            .map_err(|e| e.to_string())?
+            .business_order;
+        validate_order(&order)?;
         let category_centers = openmt2001::board::Board::from_v14(&image)?
             .category_geometry()
             .centers;
@@ -563,17 +561,20 @@ impl Assets {
                         .collect()
                 });
         }
-        let mut owner_palette = [0; 10];
-        for (i, color) in owner_palette.iter_mut().enumerate() {
-            *color = u32::from_le_bytes(image.at(0x541af0 + i as u32 * 40, 4)?.try_into().unwrap());
-        }
-        let mut commodity_order = [0; 32];
-        for (value, bytes) in commodity_order
-            .iter_mut()
-            .zip(image.at(0x53c218, 128)?.chunks_exact(4))
-        {
-            *value = u32::from_le_bytes(bytes.try_into().unwrap());
-        }
+        let character_styles = image
+            .game_data()?
+            .get(openmt2001::game_data::panels::CHARACTER_STYLES)
+            .map_err(|e| e.to_string())?;
+        let owner_palette = image
+            .game_data()?
+            .get(openmt2001::game_data::presentation::OWNER_COLORS)
+            .map_err(|e| e.to_string())?
+            .primary;
+        let commodity_order = image
+            .game_data()?
+            .get(openmt2001::game_data::presentation::STRATEGIC_SELECTORS)
+            .map_err(|e| e.to_string())?
+            .commodity_order;
         let mut commodity = openmt2001::commodity_script::State::from_v14(&image, [0; 5])?;
         let mut runtime = openmt2001::lua4::Runtime::new()?;
         let bindings = openmt2001::commodity_script::Bindings::register(&mut runtime, &image, 100)?;
@@ -640,9 +641,7 @@ impl Assets {
         });
         let mut player_buttons = Vec::new();
         for character in 0..10 {
-            let base =
-                u32::from_le_bytes(image.at(0x541b0c + character * 40, 4)?.try_into().unwrap())
-                    as usize;
+            let base = character_styles.rows[character].player_button as usize;
             player_buttons.push(std::array::from_fn(|state| {
                 Surface::from_cached_texture(&generic.textures[base + state])
             }));
@@ -732,24 +731,18 @@ impl Assets {
             people_selector,
             prestige_star: Surface::from_cached_texture(&generic.textures[109]),
             rights_icon: Surface::from_cached_texture(&generic.textures[91]),
-            text_palette: std::array::from_fn(|i| {
-                u32::from_le_bytes(
-                    image
-                        .at(0x536288 + i as u32 * 4, 4)
-                        .unwrap()
-                        .try_into()
-                        .unwrap(),
-                )
-            }),
-            people_palette: std::array::from_fn(|i| {
-                u32::from_le_bytes(
-                    image
-                        .at(0x5336b0 + i as u32 * 4, 4)
-                        .unwrap()
-                        .try_into()
-                        .unwrap(),
-                )
-            }),
+            text_palette: image
+                .game_data()?
+                .get(openmt2001::game_data::panels::TEXT_PALETTE)
+                .map_err(|e| e.to_string())?
+                .colors[..18]
+                .try_into()
+                .map_err(|_| "Locator text color count")?,
+            people_palette: image
+                .game_data()?
+                .get(openmt2001::game_data::presentation::MARKER_COLORS)
+                .map_err(|e| e.to_string())?
+                .states,
             people_dot: Surface::from_cached_texture(
                 &TextureSet::parse(payload("gamedata2/GenericTextures/textures.gtd")?)
                     .map_err(|e| e.to_string())?
@@ -760,7 +753,11 @@ impl Assets {
                     .map(|i| Surface::from_cached_texture(&generic.textures[i]))
             }),
             star_size: [generic.textures[109].width, generic.textures[109].height],
-            star_bias: f64::from_le_bytes(image.at(0x525050, 8)?.try_into().unwrap()),
+            star_bias: image
+                .game_data()?
+                .get(openmt2001::game_data::panels::REPORT_ROUNDING)
+                .map_err(|e| e.to_string())?
+                .bias,
             category_centers,
             tab_backings: std::array::from_fn(|i| {
                 Surface::from_cached_texture(&generic.textures[13 + i])

@@ -111,8 +111,11 @@ impl Assets {
         for character in 0..10 {
             // 408750 reads the owner's character palette, then 41f080 sets
             // the title's opaque-left and one-third-alpha-right colors.
-            let color =
-                u32::from_le_bytes(image.at(0x541af0 + character * 40, 4)?.try_into().unwrap());
+            let color = image
+                .game_data()?
+                .get(openmt2001::game_data::presentation::OWNER_COLORS)
+                .map_err(|e| e.to_string())?
+                .primary[character];
             let faded = (color & 0x00ff_ffff) | (((color >> 24) / 3) << 24);
             title_backgrounds.push(ui::mpp_background_title(
                 &mesh,
@@ -200,12 +203,17 @@ impl Assets {
             detail_buttons,
             information,
             layout,
-            color: u32::from_le_bytes(image.at(0x536288, 4)?.try_into().unwrap()),
+            color: image
+                .game_data()?
+                .get(openmt2001::game_data::panels::TEXT_PALETTE)
+                .map_err(|e| e.to_string())?
+                .colors[0],
             palette: image
-                .at(0x536288, 17 * 4)?
-                .chunks_exact(4)
-                .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
-                .collect(),
+                .game_data()?
+                .get(openmt2001::game_data::panels::TEXT_PALETTE)
+                .map_err(|e| e.to_string())?
+                .colors[..17]
+                .to_vec(),
             //4406a0 measures font3's W, then adds the explicit +144 gap2.
             report_line_height: i32::from_le_bytes(
                 read("tahoma10bldnoantip.tab")?[4 + 55 * 44 + 36..4 + 55 * 44 + 40]

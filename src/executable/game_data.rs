@@ -151,6 +151,7 @@ pub fn extract(
     super::model_references::extract_startup(image.raw(), &mut builder)?;
     super::render_scenes::extract(image.raw(), &mut builder)?;
     super::residents::extract(image.raw(), &mut builder)?;
+    super::panels::extract(image, &mut builder)?;
     super::process::extract_named(image, &mut builder)?;
     builder.finish()
 }
