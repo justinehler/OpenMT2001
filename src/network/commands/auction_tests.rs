@@ -1171,19 +1171,7 @@ fn hostile_client_auction_actions_do_not_change_or_end_the_host_game() {
                     .unwrap();
             }
         }
-        client
-            .submit_chat(format!("auction probe {serial}").into_bytes(), None)
-            .unwrap();
-        let until = Instant::now() + Duration::from_secs(20);
-        while !host.chat_view().is_some_and(|view| {
-            view.lines.iter().any(|line| {
-                line.text
-                    .ends_with(format!("auction probe {serial}").as_bytes())
-            })
-        }) {
-            assert!(Instant::now() < until);
-            thread::sleep(Duration::from_millis(2));
-        }
+        worker::tests::gameplay_fence(&client, cb, &host);
         adapter
             .pump(
                 &host,

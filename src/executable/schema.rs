@@ -73,6 +73,16 @@ pub struct Schema {
     pub kind: SchemaKind,
 }
 
+/// Canonical 1.4 loan-gated speculative auction retry parameter (477dcf).
+pub const AUCTION_RETRY_CUTOFF: Schema = Schema {
+    id: SchemaId(0x2000),
+    span: CanonicalSpan {
+        start: CanonicalVa(0x525cc0),
+        len: 4,
+    },
+    kind: SchemaKind::Scalar(ScalarEncoding::F32),
+};
+
 impl Schema {
     pub fn is_valid(self) -> bool {
         self.span.len != 0
