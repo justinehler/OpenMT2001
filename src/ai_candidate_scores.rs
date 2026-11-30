@@ -3,6 +3,7 @@
 use crate::{
     ai_strategy_queries::visit_chain,
     business_pool::BusinessCatalog,
+    game_data::ai::CANDIDATE_PARAMETERS,
     pe::PeImage,
     player_manager::{Player, word},
     x87::Sum,
@@ -62,16 +63,17 @@ pub fn ownership(
 ///rather than all products of the current category's business. Keep that
 ///original indexing, and count each category business type only once.
 pub fn coverage(windows: (bool, bool), world: &World<'_>) -> Result<i32, String> {
+    let parameters = world.image.item(CANDIDATE_PARAMETERS)?;
     let (mut day, mut night) = (0, 0);
     for (id, row) in world.commodities.iter().enumerate() {
         if word(row, 0) == 31 {
             continue;
         }
         if id <= 30 {
-            if world.image.at(0x4739a4 + id as u32, 1)?[0] == 0 && windows.0 && row[16] != 0 {
+            if parameters.counts_by_day[id] && windows.0 && row[16] != 0 {
                 day += 1;
             }
-            if world.image.at(0x4739cc + id as u32, 1)?[0] == 0 {
+            if !parameters.counts_by_night[id] {
                 continue;
             }
         }
@@ -120,7 +122,7 @@ pub fn coverage(windows: (bool, bool), world: &World<'_>) -> Result<i32, String>
                 -1
             };
             let active = if commodity == -1 {
-                world.image.at(0x53be8c, 1)?[0] != 0
+                parameters.unnamed_commodity_active
             } else {
                 world
                     .commodities
@@ -137,7 +139,7 @@ pub fn coverage(windows: (bool, bool), world: &World<'_>) -> Result<i32, String>
         return Ok(0);
     }
     let mut ratio = Sum::from_i32(numerator);
-    ratio.mul_f32(world.image.f32_at(0x525058)?)?;
+    ratio.mul_f32(parameters.coverage_scale)?;
     ratio.div(Sum::from_i32(denominator))?;
     Ok(ratio.ftol_low_word())
 }

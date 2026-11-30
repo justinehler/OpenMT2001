@@ -2,6 +2,8 @@
 //! Production extraction must always validate and discover complete families.
 use super::*;
 
+mod scoring;
+
 /// These tests deliberately supply selected fields rather than admissible
 /// executable catalogs/code. Transfer those supplied fields to the named seam;
 /// never turn this into an implicit production fallback.
@@ -108,6 +110,16 @@ pub fn authored_ai(bytes: &[u8]) -> Result<GameDataStore, String> {
         GROUP_MEMBERSHIP,
         Ok(GroupMembership { categories }),
     )?;
+    insert(&mut builder, VALUATION_CLASSES, scoring::classes(&image))?;
+    insert(&mut builder, VALUATION_LIMITS, scoring::limits(&image))?;
+    insert(&mut builder, VALUATION_SCORES, scoring::scores(&image))?;
+    insert(&mut builder, TARGET_PARAMETERS, scoring::targets(&image))?;
+    insert(
+        &mut builder,
+        CANDIDATE_PARAMETERS,
+        scoring::candidates(&image),
+    )?;
+    insert(&mut builder, STRATEGY_TEMPLATES, scoring::templates(&image))?;
     use economy::*;
     insert(
         &mut builder,
@@ -129,6 +141,33 @@ pub fn authored_ai(bytes: &[u8]) -> Result<GameDataStore, String> {
                 liquidation_cash_goal: image.f32_at(0x525058)?,
             })
         })(),
+    )?;
+    builder.finish()
+}
+
+/// Native observations that set their own category kinds. Every other input is
+/// still discovered from the original executable they were made with.
+pub fn original_with_category_kinds(
+    original: &[u8],
+    kinds: [u8; 52],
+) -> Result<GameDataStore, String> {
+    use world::CATEGORY_CATALOG;
+    let image = crate::pe::PeImage::parse(original)?;
+    let mut builder = StoreBuilder {
+        store: crate::executable::game_data::extract(&image, Report::default())?,
+    };
+    let sentinel = builder
+        .store
+        .get(CATEGORY_CATALOG)
+        .map_err(|e| e.to_string())?
+        .sentinel_is_utility
+        .ok_or("original sentinel classification missing")?;
+    builder.store.entries.remove(&CATEGORY_CATALOG.id());
+    builder.declare(CATEGORY_CATALOG, SourceId(0), 0, vec![], vec![])?;
+    builder.insert(
+        CATEGORY_CATALOG,
+        crate::executable::world::testing::category_kinds(kinds, sentinel),
+        false,
     )?;
     builder.finish()
 }
