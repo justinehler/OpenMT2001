@@ -119,6 +119,11 @@ fn original(name: &str, positions: [u32; 3]) {
     };
     assert_eq!(extract(&raw).unwrap(), expected);
     assert_eq!(discover(&raw, ANCHORS).unwrap(), expected);
+    // Changing an unused DOS-header byte defeats only the whole-file fast
+    // path. The normal extractor must still locate the supplied native fields.
+    let mut unknown = bytes.clone();
+    unknown[0x40] ^= 1;
+    assert_eq!(extract(&RawPe::parse(&unknown).unwrap()).unwrap(), expected);
     let store = process_store(&bytes);
     assert_eq!(store.get(FONT_SELECTOR).unwrap(), &expected);
     assert_eq!(

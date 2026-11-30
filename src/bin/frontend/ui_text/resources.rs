@@ -374,3 +374,69 @@ fn case_file(directory: &Path, name: &str) -> Result<PathBuf, String> {
     }
     Ok(path)
 }
+
+#[cfg(test)]
+mod named_selector_tests {
+    use super::*;
+    use openmt2001::game_data::{
+        Absence, Requirement, SourceId, StoreBuilder,
+        process::{FONT_SELECTOR, FontSelector},
+    };
+
+    #[test]
+    fn retained_font_birth_wins_over_an_unrelated_source_image() {
+        let mut builder = StoreBuilder::new(Default::default());
+        builder
+            .declare(FONT_SELECTOR, SourceId(0), 0, vec![], vec![])
+            .unwrap();
+        builder
+            .insert(
+                FONT_SELECTOR,
+                FontSelector {
+                    cached: 87,
+                    pending: [3, 5],
+                },
+                false,
+            )
+            .unwrap();
+        let store = builder.finish().unwrap();
+        // This authored PE has no font-selector code or populated font words.
+        // Reading the old preferred positions cannot produce the retained data.
+        let bytes = openmt2001::process_runtime::synthetic_loader();
+        let pe = PeImage::with_game_data(&bytes, &store).unwrap();
+        let mut selector = selector_birth(&pe).unwrap();
+        assert_eq!(
+            (selector.cached, selector.pending, selector.notify),
+            (87, [3, 5], 0)
+        );
+        selector.cached = 23;
+        assert_eq!(selector.cached, 23);
+        assert_eq!(store.get(FONT_SELECTOR).unwrap().cached, 87);
+    }
+
+    #[test]
+    fn unavailable_font_birth_has_one_notice_and_no_source_fallback() {
+        for reason in [Absence::Missing, Absence::Ambiguous, Absence::Malformed] {
+            let mut builder = StoreBuilder::new(Default::default());
+            builder
+                .declare(
+                    FONT_SELECTOR,
+                    SourceId(0),
+                    0,
+                    vec![Requirement::Optional("Font selector")],
+                    vec![],
+                )
+                .unwrap();
+            builder.unavailable(FONT_SELECTOR, reason).unwrap();
+            let store = builder.finish().unwrap();
+            let bytes = openmt2001::process_runtime::synthetic_loader();
+            let pe = PeImage::with_game_data(&bytes, &store).unwrap();
+            for _ in 0..3 {
+                let error = selector_birth(&pe).unwrap_err();
+                assert!(error.contains("process.font_selector@1"));
+                assert!(error.contains(&format!("{reason:?}")));
+            }
+            assert_eq!(store.capabilities().notices().len(), 1);
+        }
+    }
+}
