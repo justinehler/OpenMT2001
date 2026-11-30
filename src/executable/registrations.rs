@@ -396,9 +396,9 @@ pub fn name_at<'a>(raw: &'a RawPe<'_>, address: UserVa, bound: usize) -> Result<
     Err("unterminated registration name".into())
 }
 
-/// Reusable for the language family: use count 97 and Integers, then require
-/// the same graph returned by the block/business discovery. No decoder changes
-/// or native address equality checks are needed by that consumer.
+/// Discover a unique complete family. For families whose integer values do
+/// not distinguish them from unrelated registrations, use numeric_at() after
+/// resolving their native location through metadata or supplied-script links.
 pub fn discover_numeric<'a>(
     raw: &'a RawPe<'_>,
     spec: NumericSpec,
@@ -451,6 +451,50 @@ pub fn discover_numeric<'a>(
         inspect_run(raw, &calls, spec, &mut found, &mut work)?;
     }
     found.ok_or_else(|| "missing or malformed registration family".into())
+}
+
+/// Decode a family at a caller-resolved native location. A language client
+/// supplies count 97 and Integers, validates its script/name relationships and
+/// requires the returned graph to agree with registration_data().graph. This
+/// avoids assuming that a long run of arbitrary integer values is unique.
+pub fn numeric_at<'a>(
+    raw: &'a RawPe<'_>,
+    start: UserVa,
+    spec: NumericSpec,
+) -> Result<NumericRegistrations<'a>, String> {
+    if spec.count == 0 || spec.count > MAX_RECORDS {
+        return Err("registration count bound exceeded".into());
+    }
+    let mut address = start;
+    let mut calls = Vec::with_capacity(spec.count);
+    for _ in 0..spec.count {
+        if !section_has(raw, address, EXECUTE) {
+            return Err("registration outside executable section".into());
+        }
+        let mut bytes = [0; 20];
+        let mut length = 0;
+        for (delta, byte) in bytes.iter_mut().enumerate() {
+            let Some(at) = address.0.checked_add(delta as u32) else {
+                break;
+            };
+            let Ok(source) = raw.at(UserVa(at), 1) else {
+                break;
+            };
+            *byte = source[0];
+            length += 1;
+        }
+        let (call, len) =
+            numeric_call(&bytes[..length], address).ok_or("malformed numeric registration")?;
+        raw.at(address, len)?;
+        calls.push(call);
+        address = UserVa(
+            address
+                .0
+                .checked_add(len as u32)
+                .ok_or("registration address overflow")?,
+        );
+    }
+    validate_window(raw, &calls, spec)?.ok_or_else(|| "incorrect registration values".into())
 }
 
 fn inspect_run<'a>(

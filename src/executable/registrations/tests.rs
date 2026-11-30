@@ -303,6 +303,33 @@ fn bounded_instruction_decoder_and_name_clients() {
 }
 
 #[test]
+fn located_integer_families_reuse_decoder_and_reject_conflicting_names() {
+    let spec = NumericSpec {
+        count: 3,
+        values: NumericValues::Integers,
+    };
+    let mut f = Fixture::new();
+    let first = f.call("label_a", 700, RECEIVER, BINDER);
+    let second = f.call("label_b", 900, RECEIVER, BINDER);
+    f.call("label_c", 600, RECEIVER, BINDER);
+    f.call("unrelated_label", 800, RECEIVER, BINDER);
+    let raw = RawPe::parse(&f.bytes).unwrap();
+    assert!(discover_numeric(&raw, spec).is_err()); // no arbitrary first match
+    let located = numeric_at(&raw, UserVa(CODE), spec).unwrap();
+    assert_eq!(
+        located
+            .entries
+            .iter()
+            .map(|entry| entry.value)
+            .collect::<Vec<_>>(),
+        vec![700, 900, 600]
+    );
+    let pointer = u32::from_le_bytes(f.bytes[first + 1..first + 5].try_into().unwrap());
+    put32(&mut f.bytes, second + 1, pointer);
+    assert!(numeric_at(&RawPe::parse(&f.bytes).unwrap(), UserVa(CODE), spec).is_err());
+}
+
+#[test]
 #[ignore = "requires supplied 1.3 and 1.4 executables"]
 fn original_registrations_match_legacy_v14_and_genuine_v13() {
     let v14 = std::fs::read(crate::fixtures::path("EXE")).unwrap();
