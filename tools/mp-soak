@@ -56,6 +56,12 @@ from the client so the host has the first human turn and holds it for the drop:
       --client-actions 1:tools/mp-soak-actions/auction-drop-client.txt \\
       -- --fixtures --dialogs last --auctions pass
 
+--delay-ms N --jitter-ms J inserts a loopback userspace TCP relay on the
+initial host/client links. Each direction delays reads by N +/- J ms without
+reordering bytes. --stall-every S periodically holds delivery for durations
+from --stall-seconds 3,10. Migration's new links bypass this relay. This
+models latency and stalls, not internet routing, packet loss or bandwidth.
+
 The check fails unless the promoted client resolves that auction exactly once
 and advances its clock afterward. This mode requires two humans; --ai is allowed.
 
@@ -70,6 +76,8 @@ import subprocess
 import sys
 import tempfile
 import time
+
+from mp_soak_relay import DelayRelay
 
 
 def free_port():
@@ -268,12 +276,27 @@ def main():
     )
     parser.add_argument("--out", help="directory for the peer logs")
     parser.add_argument("--timeout", type=float, help="stop the peers after SECONDS")
+    parser.add_argument("--delay-ms", type=float, default=0, help="test relay one-way delay")
+    parser.add_argument("--jitter-ms", type=float, default=0, help="uniform +/- one-way jitter")
+    parser.add_argument("--relay-seed", type=int, default=1)
+    parser.add_argument("--stall-every", type=float, default=0,
+                        help="relay stall after this many flowing seconds, repeated")
+    parser.add_argument("--stall-seconds", default="3,10",
+                        help="comma-separated stall durations, cycled (default 3,10)")
     argv = sys.argv[1:]
     peer_options = []
     if "--" in argv:
         split = argv.index("--")
         argv, peer_options = argv[:split], argv[split + 1:]
     args = parser.parse_args(argv)
+    try:
+        stalls = tuple(float(value) for value in args.stall_seconds.split(","))
+        if (any(not 0 <= value < float("inf") for value in
+                (args.delay_ms, args.jitter_ms, args.stall_every))
+                or not stalls or any(not 0 < value < float("inf") for value in stalls)):
+            raise ValueError()
+    except ValueError:
+        parser.error("relay timings must be finite and nonnegative; stalls must be positive")
 
     if not 2 <= args.players <= 6 or args.ai < 0 or args.players + args.ai > 6:
         parser.error("need 2 to 6 humans and at most 6 human/computer rows total")
@@ -359,14 +382,17 @@ def main():
         for name, command in commands
     ]
 
+    relay = None
+    if args.delay_ms or args.jitter_ms or args.stall_every:
+        relay = DelayRelay(port, args.delay_ms, args.jitter_ms, args.relay_seed,
+                           args.stall_every, stalls)
+        for name, command in commands[1:]:
+            command[command.index("--join") + 1] = f"127.0.0.1:{relay.port}"
+        print(f"relay: one-way {args.delay_ms} +/- {args.jitter_ms} ms; "
+              f"stall every {args.stall_every} s for {stalls}; "
+              "initial host links only (migration links bypass relay)", file=sys.stderr)
     peers = []
     started = time.monotonic()
-    for name, command in commands:
-        stdout = open(os.path.join(out, f"{name}.log"), "w")
-        stderr = open(os.path.join(out, f"{name}.err"), "w")
-        process = subprocess.Popen(command, stdout=stdout, stderr=stderr)
-        peers.append((name, process, stdout, stderr))
-        print(f"started {name} (pid {process.pid}): {' '.join(command)}", file=sys.stderr)
 
     dropped = False
     lost_peers = []
@@ -379,6 +405,12 @@ def main():
 
     failed = False
     try:
+        for name, command in commands:
+            stdout = open(os.path.join(out, f"{name}.log"), "w")
+            stderr = open(os.path.join(out, f"{name}.err"), "w")
+            process = subprocess.Popen(command, stdout=stdout, stderr=stderr)
+            peers.append((name, process, stdout, stderr))
+            print(f"started {name} (pid {process.pid}): {' '.join(command)}", file=sys.stderr)
         running = list(peers)
         while running:
             observations = [list(events(os.path.join(out, f"{name}.log")))
@@ -462,6 +494,10 @@ def main():
                 process.wait()
             stdout.close()
             stderr.close()
+        if relay:
+            relay.close()
+            print(f"relay: {relay.stalls} stalls; errors: {relay.errors}", file=sys.stderr)
+            failed |= bool(relay.errors)
 
     logs = [os.path.join(out, f"{name}.log") for name, _ in commands]
     if drop and not dropped:
@@ -542,6 +578,20 @@ def main():
     print(compare.stdout, end="")
     print(compare.stderr, end="", file=sys.stderr)
     first_byte(compare.stdout, out, [name for name, _ in commands], lost_peers)
+    all_events = [list(events(path)) for path in logs]
+    samples = [event for log in all_events for event in log if "sample" in event]
+    matched = sum(event.get("result") == "match" for event in samples)
+    summary = dict(seconds=round(time.monotonic() - started, 3),
+                   matched=matched, samples=len(samples),
+                   desyncs=sum(event.get("result") == "desync" for event in samples),
+                   late_warnings=sum(event.get("body") == 0x539efc
+                                     for log in all_events for event in log),
+                   ended=[next((e["end"] for e in reversed(log) if "end" in e), None)
+                          for log in all_events])
+    print(f"soak summary: {json.dumps(summary)}")
+    if relay and matched == 0:
+        print("no state samples matched over the delayed links", file=sys.stderr)
+        failed = True
     for name in scripts:
         counts = action_counts(os.path.join(out, f"{name}.log"))
         summary = ", ".join(
