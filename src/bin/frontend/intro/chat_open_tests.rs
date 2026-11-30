@@ -8,6 +8,21 @@ use winit::{event::MouseButton, event_loop::EventLoop, window::Window};
 #[cfg(target_os = "linux")]
 #[allow(deprecated)]
 fn comparison_token_opens_chat_and_snapshot_keeps_editor() {
+    // Winit permits one event loop per process. Keep this fixture independent
+    // of the other original-backed window tests in a full fidelity run.
+    if !std::env::args_os().any(|arg| arg == "--exact") {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "intro::chat_open_tests::comparison_token_opens_chat_and_snapshot_keeps_editor",
+                "--include-ignored",
+                "--nocapture",
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success(), "isolated chat fixture failed: {status}");
+        return;
+    }
     use winit::platform::x11::EventLoopBuilderExtX11;
     std::thread::Builder::new()
         .stack_size(32 * 1024 * 1024)
