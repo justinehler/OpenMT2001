@@ -208,16 +208,6 @@ fn decode_categories(bytes: &[u8]) -> Option<CategoryCatalog> {
     if rows.iter().all(|row| row.district == rows[0].district) {
         return None;
     }
-    // Repeated descriptor names share their source-language binding. This
-    // rejects unrelated string pools without matching any original strings.
-    for (i, row) in rows.iter().enumerate() {
-        if rows[..i]
-            .iter()
-            .any(|other| (other.label == row.label) != (other.name == row.name))
-        {
-            return None;
-        }
-    }
     if rows.iter().all(|row| row.name == rows[0].name) {
         return None;
     }

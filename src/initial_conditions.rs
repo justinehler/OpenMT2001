@@ -14,7 +14,11 @@ impl Definitions {
         let mut rows: [[u8; 0x58]; 52] =
             std::array::from_fn(|i| bytes[i * 0x58..(i + 1) * 0x58].try_into().unwrap());
         for (i, row) in rows.iter_mut().enumerate() {
-            row[..4].copy_from_slice(&image.canonical_text_id(catalog.rows[i].label.0).to_le_bytes());
+            row[..4].copy_from_slice(
+                &image
+                    .canonical_text_id(catalog.rows[i].label.0)
+                    .to_le_bytes(),
+            );
         }
         Ok(Self { rows })
     }
