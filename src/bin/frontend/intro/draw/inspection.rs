@@ -515,6 +515,11 @@ impl Intro {
                                     .as_ref()
                                     .map(|l| l.financial_records())
                                     .unwrap_or(&view.scene.saved_players),
+                                self.assets
+                                    .inputs
+                                    .game_data
+                                    .get(openmt2001::game_data::interface::DESCRIPTOR_CAPTIONS)
+                                    .ok(),
                                 &self.assets.ui_text.fonts().language,
                             )
                         }

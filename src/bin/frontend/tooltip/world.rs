@@ -5,6 +5,7 @@ use crate::{
 };
 use openmt2001::{
     board::Block,
+    game_data::interface::DescriptorCaptions,
     packed_language::PackedLanguage,
     prompt_format::{self, Argument},
     render_scene::InspectionBuilding,
@@ -23,17 +24,17 @@ impl From<Hit> for Target {
 }
 
 /// These five 43e0a0 branches use literal add_format strings, not language IDs
-/// or owner/type substitutions (43e155, 43e19e, 43e1b6, 43e1ce, 43e1e6).
+/// or owner/type substitutions (43e155, 43e19e, 43e1b6, 43e1ce, 43e1e6), so
+/// they come from the player's executable; without them there is no caption.
 /// These formatter arms do not establish city pick eligibility: 4c2ba0 never
 /// walks their pools. Keep the literal formatting separate from the picker.
-pub fn descriptor_caption(kind: u16, language: &PackedLanguage) -> Result<Option<Vec<u8>>, String> {
-    let text: &[u8] = match kind {
-        3 => b"Vehicle",
-        5 => b"Subway station",
-        6 => b"Underground Parking bay",
-        9 => b"Building",
-        12 => b"Player Icon",
-        _ => return Ok(None),
+pub fn descriptor_caption(
+    kind: u16,
+    captions: Option<&DescriptorCaptions>,
+    language: &PackedLanguage,
+) -> Result<Option<Vec<u8>>, String> {
+    let Some(text) = captions.and_then(|captions| captions.get(kind)) else {
+        return Ok(None);
     };
     prompt_format::map_text(text, language.row(0)?)
         .map(Some)
@@ -48,12 +49,13 @@ pub fn caption(
     blocks: &[Block],
     buildings: &[InspectionBuilding],
     players: &[[u8; 0x1b8]],
+    captions: Option<&DescriptorCaptions>,
     language: &PackedLanguage,
 ) -> Result<Option<Vec<u8>>, String> {
     let Some(target) = hit else { return Ok(None) };
     let hit = match target {
         Target::City(hit) => hit,
-        Target::Descriptor { kind, .. } => return descriptor_caption(kind, language),
+        Target::Descriptor { kind, .. } => return descriptor_caption(kind, captions, language),
     };
     let block = blocks
         .get(hit.category)
@@ -129,12 +131,12 @@ mod tests {
         let mut rows = vec![vec![]; 2300];
         rows[0] = (0..224).map(|n| n as u8).collect();
         let packed = |s: &[u8]| s.iter().map(|b| b - 32).collect::<Vec<_>>();
-        rows[8] = packed(b"%i: %i");
-        rows[9] = packed(b"%s: %i");
-        rows[100] = packed(b"Bakery");
-        rows[101] = packed(b"School");
-        rows[1116] = packed(b"The City");
-        rows[2245] = packed(b"PARK PLACE");
+        rows[8] = packed(b"%i / %i");
+        rows[9] = packed(b"%s - %i");
+        rows[100] = packed(b"Kite stall");
+        rows[101] = packed(b"Rope yard");
+        rows[1116] = packed(b"The Guild");
+        rows[2245] = packed(b"HERON WALK");
         PackedLanguage::test_rows(rows)
     }
     fn building() -> InspectionBuilding {
@@ -209,6 +211,7 @@ mod tests {
                     &blocks,
                     std::slice::from_ref(&b),
                     &[player],
+                    None,
                     &language,
                 )
                 .unwrap()
@@ -219,11 +222,11 @@ mod tests {
     }
 
     #[test]
-    fn owned_business_city_building_block_and_road_use_original_text() {
+    fn owned_business_city_building_block_and_road_use_language_rows() {
         let language = language();
         let blocks = [Block {
             id: 0,
-            name: "Park Place".into(),
+            name: "Heron Walk".into(),
             text_id: 2245,
             kind: 0,
             center: [0.; 2],
@@ -250,12 +253,13 @@ mod tests {
                     &blocks,
                     std::slice::from_ref(&b),
                     &[player],
+                    None,
                     &language
                 )
                 .unwrap()
                 .unwrap()
             ),
-            b"ref: Bakery"
+            b"ref - Kite stall"
         );
         b.initialized_business.as_mut().unwrap().record[0xa] = 0;
         b.initialized_business.as_mut().unwrap().name_text_id = 101;
@@ -266,12 +270,13 @@ mod tests {
                     &blocks,
                     std::slice::from_ref(&b),
                     &[],
+                    None,
                     &language
                 )
                 .unwrap()
                 .unwrap()
             ),
-            b"The City: School"
+            b"The Guild / Rope yard"
         );
         assert_eq!(
             decode(
@@ -286,47 +291,59 @@ mod tests {
                     &blocks,
                     &[],
                     &[],
+                    None,
                     &language
                 )
                 .unwrap()
                 .unwrap()
             ),
-            b"PARK PLACE"
+            b"HERON WALK"
         );
-        assert_eq!(caption(None, &blocks, &[], &[], &language).unwrap(), None);
+        assert_eq!(
+            caption(None, &blocks, &[], &[], None, &language).unwrap(),
+            None
+        );
         b.initialized_business = None;
         assert_eq!(
-            caption(Some(hit.into()), &blocks, &[b], &[], &language).unwrap(),
+            caption(Some(hit.into()), &blocks, &[b], &[], None, &language).unwrap(),
             None
         );
     }
     #[test]
-    fn descriptor_kinds_use_original_literal_captions() {
+    fn descriptor_kinds_use_the_supplied_captions() {
         let language = language();
-        for (kind, expected) in [
-            (3, "Vehicle"),
-            (5, "Subway station"),
-            (6, "Underground Parking bay"),
-            (9, "Building"),
-            (12, "Player Icon"),
-        ] {
-            let glyphs = caption(
+        // Invented captions, one per captioned kind.
+        let authored = [
+            "Paper lantern",
+            "Quiet harbour",
+            "Copper kettle shed",
+            "Willow",
+            "Tin whistle",
+        ];
+        let captions = DescriptorCaptions {
+            rows: authored.map(|text| text.as_bytes().to_vec()),
+        };
+        let shown = |kind, captions: Option<&DescriptorCaptions>| {
+            caption(
                 Some(Target::Descriptor { kind, id: 7 }),
                 &[],
                 &[],
                 &[],
+                captions,
                 &language,
             )
             .unwrap()
-            .unwrap();
+        };
+        for (kind, expected) in DescriptorCaptions::KINDS.into_iter().zip(authored) {
             assert_eq!(
-                glyphs,
-                expected.bytes().map(|b| b - 32).collect::<Vec<_>>(),
+                shown(kind, Some(&captions)),
+                Some(expected.bytes().map(|b| b - 32).collect::<Vec<_>>()),
                 "kind {kind}"
             );
+            assert_eq!(shown(kind, None), None, "kind {kind}");
         }
-        assert_eq!(descriptor_caption(1, &language).unwrap(), None);
-        assert_eq!(descriptor_caption(2, &language).unwrap(), None);
+        assert_eq!(shown(1, Some(&captions)), None);
+        assert_eq!(shown(2, Some(&captions)), None);
     }
 
     #[test]

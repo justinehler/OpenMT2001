@@ -89,6 +89,13 @@ fn missing_competing_and_unusable_captions_are_refused() {
 }
 
 #[test]
+fn unlocated_captions_leave_the_item_unavailable() {
+    let mut builder = StoreBuilder::new(crate::executable::notice::Report::default());
+    register(&RawPe::parse(&Fixture::new().bytes).unwrap(), &mut builder).unwrap();
+    assert!(builder.finish().unwrap().get(DESCRIPTOR_CAPTIONS).is_err());
+}
+
+#[test]
 #[ignore = "requires supplied executable versions"]
 fn original_captions_equal_each_builds_own_strings() {
     // File offsets of the five captioned cases' string pushes.
@@ -100,7 +107,10 @@ fn original_captions_equal_each_builds_own_strings() {
     ] {
         let bytes = std::fs::read(crate::fixtures::path(key)).unwrap();
         let raw = RawPe::parse(&bytes).unwrap();
-        let captions = locate(&raw).unwrap();
+        let mut builder = StoreBuilder::new(crate::executable::notice::Report::default());
+        register(&raw, &mut builder).unwrap();
+        let store = builder.finish().unwrap();
+        let captions = store.get(DESCRIPTOR_CAPTIONS).unwrap();
         for (row, case) in captions.rows.iter().zip(cases) {
             let string = word(&bytes, case + 1).unwrap();
             let own = raw.at(UserVa(string), row.len() + 1).unwrap();
