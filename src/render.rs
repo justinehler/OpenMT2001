@@ -1031,7 +1031,10 @@ impl Renderer {
         camera: [f32; 16],
         fog: Option<EyeFog>,
     ) -> Result<(), String> {
-        if scene.draws.len() != draws.len()
+        // Replacement files are loaded on upload-cache misses and can change
+        // independently of the source RGBA. Preserve that lookup path.
+        if self.texture_overrides.is_some()
+            || scene.draws.len() != draws.len()
             || previous.len() != draws.len()
             || scene.material_revision != self.material_revision
         {

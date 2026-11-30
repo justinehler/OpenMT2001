@@ -349,6 +349,36 @@ fn material_and_layout_changes_match_fresh_preparation() {
         &r.prepare(&[draw, draw], camera, None).unwrap(),
         &retained,
     );
+    let directory = crate::texture_override::test_support::TempDirectory::new();
+    let key = crate::texture_override::key(1, 1, draw.rgba);
+    directory.png(
+        &key,
+        2,
+        2,
+        png::ColorType::Rgba,
+        &[255, 0, 0, 255].repeat(4),
+    );
+    r.set_texture_overrides(Some(crate::texture_override::OverrideIndex::new(
+        &directory.0,
+    )));
+    r.refresh_prepared_from(&mut retained, &[draw, draw], &[draw, draw], camera, None)
+        .unwrap();
+    directory.png(
+        &key,
+        2,
+        2,
+        png::ColorType::Rgba,
+        &[0, 0, 255, 255].repeat(4),
+    );
+    // Exercise the existing file-lookup seam after its upload cache is evicted.
+    *r.texture_cache.borrow_mut() = TextureCache::default();
+    r.refresh_prepared_from(&mut retained, &[draw, draw], &[draw, draw], camera, None)
+        .unwrap();
+    assert_same(
+        &r,
+        &r.prepare(&[draw, draw], camera, None).unwrap(),
+        &retained,
+    );
 }
 
 #[test]
