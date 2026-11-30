@@ -5,6 +5,7 @@ use openmt2001::executable::text_fields::TextEntry;
 pub mod activity;
 #[path = "locator/citizen_panel.rs"]
 mod citizen_panel;
+pub use citizen_panel::CitizenTarget;
 #[path = "locator/navigator_report.rs"]
 mod navigator_report;
 #[path = "locator/report_text.rs"]
@@ -7078,7 +7079,9 @@ mod main_title_tests {
         assert!(assets.update_city_header([1024, 768]));
         assert_eq!(assets.city_header[1], 55.6);
         let [l, t, r, b] = assets.offer_button_bounds;
-        assert_eq!([r - l, b - t], [93., 24.]);
+        // The mesh has a fractional origin. Check the stored endpoints;
+        // subtracting rounded f32 coordinates need not recover the exact size.
+        assert_eq!([r, b], [l + 93., t + 24.]);
         assert_eq!(assets.offer_buttons[2][0].width, 150);
         let city = assets.city_report_layout();
         assert_eq!(city.list.bounds[2], assets.bounds[2] - 15.);

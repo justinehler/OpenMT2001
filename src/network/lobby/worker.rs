@@ -142,6 +142,11 @@ impl Handle {
         let owner = Owner::new().map_err(|e| e.to_string())?;
         Self::spawn(Box::leak(Box::new(owner)), open, scripts)
     }
+    /// Keep a simulated process transport owner across successive test cities.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn open_on_owner(owner: &'static Owner, open: Open) -> Result<Self, String> {
+        Self::spawn(owner, open, None)
+    }
     fn spawn(owner: &'static Owner, open: Open, scripts: Option<PathBuf>) -> Result<Self, String> {
         Self::spawn_with_timeout(owner, open, Duration::from_secs(3), scripts)
     }
@@ -405,6 +410,20 @@ impl Handle {
         target: Option<Connection>,
         message: Message,
     ) -> Result<(), String> {
+        if self.try_send_gameplay(binding, target, message)? {
+            Ok(())
+        } else {
+            Err("Gameplay worker queue is full or closed".into())
+        }
+    }
+    /// A full outgoing queue can be retried without changing command order.
+    /// A closed worker or invalid binding remains a fatal transport error.
+    pub(crate) fn try_send_gameplay(
+        &self,
+        binding: network::SessionBinding,
+        target: Option<Connection>,
+        message: Message,
+    ) -> Result<bool, String> {
         self.validate_binding(binding)?;
         if !matches!(
             message,
@@ -417,9 +436,16 @@ impl Handle {
         ) {
             return Err(network::Error::Unsupported.to_string());
         }
-        self.gameplay_commands
+        match self
+            .gameplay_commands
             .send(Command::Gameplay(binding, target, Box::new(message)))
-            .map_err(|_| "Gameplay worker queue is full or closed".into())
+        {
+            Ok(()) => Ok(true),
+            Err(TrySendError::Full(_)) => Ok(false),
+            Err(TrySendError::Disconnected(_)) => {
+                Err("Gameplay worker queue is full or closed".into())
+            }
+        }
     }
     /// Authority only: send a player message to one admitted peer slot, on the
     /// same ordered channel as the commits (0x4e2590 directed forward).

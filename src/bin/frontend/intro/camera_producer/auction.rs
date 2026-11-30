@@ -1,0 +1,142 @@
+//! Native auction entry/return for the ordinary shared camera owner.
+use super::*;
+
+impl Producer {
+    pub(in crate::intro) fn activate_auction(
+        &mut self,
+        camera: &mut CameraSample,
+    ) -> Result<u32, String> {
+        self.core.activate_auction(camera)
+    }
+    pub(in crate::intro) fn restore_auction(
+        &mut self,
+        camera: &mut CameraSample,
+    ) -> Result<(), String> {
+        self.core.restore_auction(camera)
+    }
+}
+impl Core {
+    fn activate_auction(&mut self, camera: &mut CameraSample) -> Result<u32, String> {
+        if self.auction_return.is_some() {
+            return Err("Auction camera is already active".into());
+        }
+        // 464b22 retains the complete city record before 483610/4e06c0.
+        // This is a return cut, never a second evolving camera authority.
+        let previous = (self.capture().records()[0], self.script_driven);
+        let result = (|| {
+            self.owner.initialize_auction()?;
+            self.script_driven = true;
+            self.owner.central(script::input(
+                super::super::CameraCallbackInput {
+                    keys: [false; 4],
+                    drag: [0; 2],
+                    buttons: [false; 2],
+                },
+                false,
+                50,
+                false,
+                false,
+            ))?;
+            let pose = self.owner.sample(0.)?;
+            camera.eye = pose.eye.map(f32::from_bits);
+            camera.target = pose.target.map(f32::from_bits);
+            camera.up = pose.up.map(f32::from_bits);
+            Ok(u32::from_le_bytes(std::array::from_fn(|i| {
+                previous.0[0xa8 + i]
+            })))
+        })();
+        if result.is_err() {
+            self.restore_auction_cut(previous);
+        } else {
+            self.auction_return = Some(previous);
+        }
+        result
+    }
+    fn restore_auction(&mut self, camera: &mut CameraSample) -> Result<(), String> {
+        let previous = self
+            .auction_return
+            .take()
+            .ok_or("Auction camera has no return cut")?;
+        self.restore_auction_cut(previous);
+        // 464cca restores the retained record, without recomputing its sample.
+        let pose = self.owner.sampled();
+        camera.eye = pose.eye.map(f32::from_bits);
+        camera.target = pose.target.map(f32::from_bits);
+        camera.up = pose.up.map(f32::from_bits);
+        Ok(())
+    }
+    fn restore_auction_cut(&mut self, previous: (RawRecord, bool)) {
+        let mut rows = self.capture().into_records();
+        rows[0] = previous.0;
+        self.owner.restore(Capture::from_records(rows));
+        self.script_driven = previous.1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn auction_entry_samples_the_room_owner_and_restores_the_city_primary() -> Result<(), String> {
+        let mut owner = new_process_owner()?;
+        owner.set_kind(6);
+        let mut core = Core::new(owner);
+        let initial = super::super::tests::fresh();
+        let mut camera = initial.camera;
+        core.project(camera)?;
+        let mut rows = core.capture().into_records();
+        rows[0][0xa8..0xac].copy_from_slice(&2u32.to_le_bytes());
+        core.owner.restore(Capture::from_records(rows));
+        let previous = core.capture();
+        let city = camera;
+        assert_eq!(core.activate_auction(&mut camera)?, 2);
+        assert_eq!(core.kind(), 16);
+        let expected = crate::auction_scene::initial_camera();
+        for (actual, expected) in camera
+            .eye
+            .into_iter()
+            .chain(camera.target)
+            .zip(expected.eye.into_iter().chain(expected.target))
+        {
+            assert!(
+                (actual - expected).abs() < 0.000001,
+                "{actual} != {expected}"
+            );
+        }
+        assert_eq!(core.capture().records()[1], previous.records()[1]);
+        assert!(core.activate_auction(&mut camera).is_err());
+        // The room remains on the same owner: the script event path can
+        // replace kind 16 with a free camera and change the render pose.
+        let selection = crate::selection::Assets::descriptor_test_assets(vec![], [0; 116]);
+        let mut view = View {
+            active: Controls { camera, ..initial },
+            normal_return: None,
+            strategic: false,
+        };
+        core.event(&mut view, Event::ScriptKind(6), Resolved::Local, &selection)?;
+        core.owner
+            .script(openmt2001::camera::script_api::Request::Set(
+                openmt2001::camera::script_api::Property::X,
+                44f32.to_bits(),
+            ))?;
+        core.owner.central(script::input(
+            super::super::super::CameraCallbackInput {
+                keys: [false; 4],
+                drag: [0; 2],
+                buttons: [false; 2],
+            },
+            false,
+            50,
+            false,
+            false,
+        ))?;
+        let pose = core.owner.sample(0.)?;
+        assert_eq!(pose.eye[0], 44f32.to_bits());
+        core.restore_auction(&mut camera)?;
+        assert_eq!(core.capture(), previous);
+        assert_eq!(camera.eye, city.eye);
+        assert_eq!(camera.target, city.target);
+        assert_eq!(camera.up, city.up);
+        Ok(())
+    }
+}

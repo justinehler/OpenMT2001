@@ -1414,12 +1414,15 @@ pub fn advance(
         return Err("normal AI player leaves roster".into());
     }
     let data = image.game_data()?;
-    if data.get(crate::game_data::ai::OFFER_VALUATION).is_err()
+    if data
+        .get(crate::game_data::economy::BUSINESS_VALUATION)
+        .is_err()
+        || data.get(crate::game_data::ai::OFFER_VALUATION).is_err()
         || data.get(crate::game_data::ai::NEIGHBOR_PARAMETERS).is_err()
         || data.get(crate::game_data::world::CATEGORY_CATALOG).is_err()
         || data.get(crate::game_data::world::GROUP_MEMBERSHIP).is_err()
     {
-        // Decision making needs all four source products. Keep the city and
+        // Decision making needs these source products. Keep the city and
         // human controls available; extraction reports the missing feature once.
         return Ok(());
     }

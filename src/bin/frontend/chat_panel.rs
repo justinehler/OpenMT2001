@@ -75,6 +75,12 @@ pub struct Panel {
     pointer: Option<[i32; 2]>,
 }
 impl Panel {
+    /// The presentation's requested-open state for the original chat +345
+    /// guard. This is independent of retained history, editor text and drawing.
+    pub fn chat_guard57e794_plus345(&self) -> u8 {
+        u8::from(self.open)
+    }
+
     /// A token clicked in Player Comparison (compact manager index). The first click
     /// opens the panel with only that player selected; later clicks toggle players, and
     /// the local player's own token selects All.
@@ -485,5 +491,21 @@ mod tests {
         ] {
             assert!(bounds[0] < bounds[2] && bounds[1] < bounds[3]);
         }
+    }
+}
+
+#[cfg(test)]
+mod resident_guard_tests {
+    use super::*;
+    #[test]
+    fn resident_chat_guard_tracks_requested_open_not_editor_contents() {
+        let mut panel = Panel::default();
+        panel.input.extend_from_slice(b"retained input");
+        assert_eq!(panel.chat_guard57e794_plus345(), 0);
+        panel.open = true;
+        assert_eq!(panel.chat_guard57e794_plus345(), 1);
+        panel.close();
+        assert_eq!(panel.chat_guard57e794_plus345(), 0);
+        assert_eq!(panel.input, b"retained input");
     }
 }

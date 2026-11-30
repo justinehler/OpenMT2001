@@ -123,8 +123,13 @@ impl Intro {
                     })
                     .map(|(_, id)| id)
                     .zip(view.pointer.map(crate::tooltip::pointer_anchor))
-                    .or(navigator_tooltip)
-                    .or_else(|| visible_icon.zip(view.pointer.map(crate::tooltip::pointer_anchor)));
+                    .or_else(|| {
+                        crate::tooltip::ordinary_hover_caption(
+                            navigator_tooltip,
+                            target.is_some(),
+                            visible_icon.zip(view.pointer.map(crate::tooltip::pointer_anchor)),
+                        )
+                    });
                 if tooltip_state != view.tooltip_state {
                     view.tooltip = tooltip_state
                         .map(|(text_id, point)| {
@@ -1202,112 +1207,7 @@ impl Intro {
                     );
                 }
             }
-            if view.options_visible() {
-                if view.save_visible() {
-                    let panel = self.assets.save_dialog.prepare(
-                        &self.renderer,
-                        &view.save_dialog,
-                        view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
-                        view.secondary_fade.alpha(),
-                    )?;
-                    self.renderer.draw_overlay(
-                        &self.frame_target.color_view,
-                        &self.frame_target.depth_view,
-                        &panel,
-                    );
-                    if let Some(modal) = self.assets.save_dialog.prepare_name_modal(
-                        &self.renderer,
-                        &view.save_dialog,
-                        view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
-                    )? {
-                        self.renderer.draw_overlay(
-                            &self.frame_target.color_view,
-                            &self.frame_target.depth_view,
-                            &modal,
-                        );
-                    }
-                    if let Some((dialog, pressed_button)) = view.save_dialog.generic_prompt()
-                        && let Some(menu) = &self.menu
-                    {
-                        let panel = menu.frontend_prompt_assets().prepare_screen_confirmation(
-                            &self.renderer,
-                            dialog,
-                            view.pointer
-                                .map(|p| p.map(|v| v as f32 * 0.5))
-                                .unwrap_or([-1.; 2]),
-                            pressed_button,
-                        )?;
-                        self.renderer.draw_overlay(
-                            &self.frame_target.color_view,
-                            &self.frame_target.depth_view,
-                            &panel,
-                        );
-                    }
-                } else if view.settings_visible() {
-                    view.settings_menu.update_levels(
-                        &self.assets.settings_menu,
-                        &self.renderer,
-                        view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
-                        self.audio_levels,
-                    )?;
-                    if let Some(panel) = &view.settings_menu.prepared {
-                        self.renderer.draw_overlay(
-                            &self.frame_target.color_view,
-                            &self.frame_target.depth_view,
-                            panel,
-                        );
-                    }
-                } else {
-                    view.game_options.update(
-                        &self.assets.game_options,
-                        &self.renderer,
-                        view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
-                        view.secondary_fade.alpha(),
-                    )?;
-                    if let Some(panel) = &view.game_options.prepared {
-                        self.renderer.draw_overlay(
-                            &self.frame_target.color_view,
-                            &self.frame_target.depth_view,
-                            panel,
-                        );
-                    }
-                }
-            }
-            if view.game_options.quit_prompt.request().is_some()
-                && let Some(menu) = &self.menu
-            {
-                view.game_options.quit_prompt.cursor(
-                    view.pointer
-                        .map(|p| p.map(|v| v as f32 * 0.5))
-                        .unwrap_or([-1.; 2]),
-                );
-                let panel = menu
-                    .frontend_prompt_assets()
-                    .prepare_frontend_prompt(&self.renderer, &view.game_options.quit_prompt)?;
-                self.renderer.draw_overlay(
-                    &self.frame_target.color_view,
-                    &self.frame_target.depth_view,
-                    &panel,
-                );
-            }
-            // 4b4dae draws the pause banner after every interface group.
-            if let Some(banner) = view.pause_banner.update(
-                &self.assets.pause_banner,
-                &self.renderer,
-                view.live_status.as_ref().and_then(|s| s.pause_banner),
-            )? {
-                self.renderer.draw_overlay(
-                    &self.frame_target.color_view,
-                    &self.frame_target.depth_view,
-                    banner,
-                );
-            }
-            self.draw_engine_page()?;
-            // 0x458af0 captures the fully painted frame, interface included.
-            if self.screenshot.take_pending() {
-                screenshot::capture(presenter, &self.frame_target.binding);
-            }
-            self.present_frame(presenter)?;
+            self.present_city_frame(presenter)?;
             return Ok(true);
         }
         Ok(false)

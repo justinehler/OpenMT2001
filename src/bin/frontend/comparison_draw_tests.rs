@@ -422,6 +422,36 @@ fn chat_lines_use_sender_colour_and_stack_up_from_city_bottom() {
 }
 
 #[test]
+fn comparison_hover_respects_individual_tutorial_controls_in_both_frames() {
+    let assets = synthetic_assets();
+    let mut view = View::new(Data {
+        objective: 0,
+        rows: vec![],
+    });
+    for open in [false, true] {
+        view.state.open = open;
+        let [l, t, r, b] = assets.regions[usize::from(open)][57];
+        let point = [(l + r) as i32, (t + b) as i32];
+        assert!(view.enabled_cursor_hover(&assets, Some(point), None));
+        assert!(view.enabled_cursor_hover(&assets, Some(point), Some(&[76])));
+        assert!(!view.enabled_cursor_hover(&assets, Some(point), Some(&[])));
+        assert!(!view.enabled_cursor_hover(&assets, Some(point), Some(&[77, 78])));
+        assert_eq!(
+            view.toggle_tooltip_at(&assets, point),
+            Some(if open { 2 } else { 1 })
+        );
+        assert!(!view.enabled_cursor_hover(&assets, None, Some(&[76])));
+    }
+    view.set_city_view(true);
+    let [l, t, r, b] = assets.regions[1][57];
+    assert!(!view.enabled_cursor_hover(
+        &assets,
+        Some([(l + r) as i32, (t + b) as i32]),
+        Some(&[76])
+    ));
+}
+
+#[test]
 fn city_view_holds_the_panel_open_without_its_toggle() {
     let mut assets = synthetic_assets();
     // Tag row 8's button (88..=90) and contour (71/72) textures.

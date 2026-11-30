@@ -31,9 +31,13 @@ pub fn business_base_value(
     let mut value = Sum::from_f32(recent_income(b))?;
     value.add_f32(f32::from_bits(word(building, 0x38)))?;
     let mut profit = Sum::from_f32(f32::from_bits(word(b, 0x20)))?;
-    profit.mul(Sum::from_f64(f64::from_le_bytes(
-        image.at(0x5250e8, 8)?.try_into().unwrap(),
-    ))?);
+    profit.mul(Sum::from_f64(
+        image
+            .game_data()?
+            .get(crate::game_data::economy::BUSINESS_VALUATION)
+            .map_err(|e| e.to_string())?
+            .profit_factor,
+    )?);
     value.add(profit);
     Ok(value)
 }
@@ -44,7 +48,13 @@ pub fn business_value(
     image: &crate::pe::PeImage<'_>,
 ) -> Result<Sum, String> {
     let mut value = business_base_value(b, buildings, image)?;
-    value.mul_f32(image.f32_at(0x525c50)?)?;
+    value.mul_f32(
+        image
+            .game_data()?
+            .get(crate::game_data::economy::BUSINESS_VALUATION)
+            .map_err(|e| e.to_string())?
+            .sale_scale,
+    )?;
     Ok(value)
 }
 ///46a5f0/46a670 separately traverse the chain, preserving their different -1 guards.
@@ -88,7 +98,13 @@ fn signed_magic(value: i32, multiplier: i32, shift: u32) -> i32 {
 }
 pub fn score(player: &mut Player, id: u32, kind: u32, w: &World<'_>) -> Result<i32, String> {
     let image = w.developed.image;
-    let mut deficit = Sum::from_f32(image.f32_at(0x525058)?)?;
+    let mut deficit = Sum::from_f32(
+        image
+            .game_data()?
+            .get(crate::game_data::economy::BUSINESS_VALUATION)
+            .map_err(|e| e.to_string())?
+            .liquidation_cash_goal,
+    )?;
     deficit.add_f32(-f32::from_bits(word(&player.bytes, 4)))?;
     let deficit = deficit.ftol_low_word();
     let (value, income) = if kind == 1 {
@@ -98,7 +114,13 @@ pub fn score(player: &mut Player, id: u32, kind: u32, w: &World<'_>) -> Result<i
             .get(id as usize)
             .ok_or("liquidation category missing")?;
         let mut value = crate::ai_messages::offers::execution::category_value(c, image)?;
-        value.mul_f32(image.f32_at(0x52502c)?)?;
+        value.mul_f32(
+            image
+                .game_data()?
+                .get(crate::game_data::economy::BUSINESS_VALUATION)
+                .map_err(|e| e.to_string())?
+                .prestige_scale,
+        )?;
         (value.ftol_low_word(), all_rent(player, id, w)?)
     } else {
         let b = w

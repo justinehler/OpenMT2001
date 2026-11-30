@@ -348,8 +348,7 @@ fn live_ai_offer_actions_reach_each_peer_once_and_resume_city() {
 
 fn connected_auction(ai_action: Option<u32>) {
     let bytes = image_bytes();
-    let data = crate::game_data::testing::authored_ai(&bytes).unwrap();
-    let image = crate::pe::PeImage::with_game_data(&bytes, &data).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut left = TestSession::new(&image, &board);
     let mut right = TestSession::new(&image, &board);
@@ -573,8 +572,7 @@ fn connected_auction(ai_action: Option<u32>) {
 #[test]
 fn uncontested_host_request_is_awarded_to_the_host_on_both_peers() {
     let bytes = image_bytes();
-    let data = crate::game_data::testing::authored_ai(&bytes).unwrap();
-    let image = crate::pe::PeImage::with_game_data(&bytes, &data).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut left = TestSession::new(&image, &board);
     let mut right = TestSession::new(&image, &board);
@@ -806,8 +804,7 @@ fn only_the_authority_can_withdraw_a_departed_human_bidder() {
 #[test]
 fn offline_auction_room_keeps_local_activation_and_closure_unpaused() {
     let bytes = image_bytes();
-    let data = crate::game_data::testing::authored_ai(&bytes).unwrap();
-    let image = crate::pe::PeImage::with_game_data(&bytes, &data).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut session = TestSession::new(&image, &board);
     let mut messages = crate::player_messages::Context {
@@ -1069,8 +1066,7 @@ fn bidding_room(session: &mut TestSession) {
 #[test]
 fn offline_ai_offer_actions_still_apply_synchronously() {
     let bytes = image_bytes();
-    let data = crate::game_data::testing::authored_ai(&bytes).unwrap();
-    let image = crate::pe::PeImage::with_game_data(&bytes, &data).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     for action in 0..=2 {
         let mut session = TestSession::new(&image, &board);
@@ -1102,8 +1098,7 @@ fn offline_ai_offer_actions_still_apply_synchronously() {
 #[test]
 fn hostile_client_auction_actions_do_not_change_or_end_the_host_game() {
     let bytes = image_bytes();
-    let data = crate::game_data::testing::authored_ai(&bytes).unwrap();
-    let image = crate::pe::PeImage::with_game_data(&bytes, &data).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut session = TestSession::new(&image, &board);
     let (host, client, peer) = worker::tests::playing_pair(false);
@@ -1201,7 +1196,7 @@ fn hostile_client_auction_actions_do_not_change_or_end_the_host_game() {
 #[test]
 fn repeated_client_passes_and_withdrawals_rotate_on_every_peer() {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     for action in [1, 2] {
         let mut sessions = [
@@ -1304,7 +1299,7 @@ fn repeated_client_passes_and_withdrawals_rotate_on_every_peer() {
 #[test]
 fn pass_and_withdraw_floods_cannot_reopen_results_or_underflow_passes() {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     for host in [true, false] {
         for action in [1, 2] {
@@ -1398,8 +1393,7 @@ fn add_ai_participant(session: &mut TestSession) {
 #[test]
 fn promoted_authority_carries_live_ai_offer_actions() {
     let bytes = image_bytes();
-    let data = crate::game_data::testing::authored_ai(&bytes).unwrap();
-    let image = crate::pe::PeImage::with_game_data(&bytes, &data).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut session = TestSession::new(&image, &board);
     add_ai_participant(&mut session);
