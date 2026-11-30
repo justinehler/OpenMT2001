@@ -64,6 +64,7 @@ import argparse
 import json
 import os
 import re
+import signal
 import socket
 import subprocess
 import sys
@@ -140,6 +141,8 @@ def drop_when_reached(drop, peers, out):
     if not ticks or max(ticks) < tick:
         return False
     process = next(process for peer, process, _, _ in peers if peer == name)
+    if process.poll() is not None:
+        return False
     print(f"dropping {name} (pid {process.pid}) at tick {max(ticks)}", file=sys.stderr)
     process.kill()
     return True
@@ -432,7 +435,8 @@ def main():
                     continue
                 running.remove(peer)
                 print(f"{name} exited with status {status}", file=sys.stderr)
-                if status != 0 and peers.index(peer) not in lost_peers:
+                expected_kill = peers.index(peer) in lost_peers and status == -signal.SIGKILL
+                if status != 0 and not expected_kill:
                     failed = True
             if failed or (args.timeout and time.monotonic() - started > args.timeout):
                 if not failed:
