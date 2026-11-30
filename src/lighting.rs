@@ -138,6 +138,25 @@ impl Palette {
         Ok([color | 0xff000000, self.secondary_shade(color, 0)?])
     }
 
+    /// 0x4f2390 keeps the scaled basis in the sunlight transform. The signed,
+    /// unchecked lookup at 0x4f2580 can therefore leave the 256 written entries.
+    /// Stock static details have width <= 3 and height <= 5, so unit mesh
+    /// normals and sunlight can reach signed indices -635..=635. In that range
+    /// the adjacent storage is zero, except the palette pointer at index -128.
+    /// Preserve those observed reads without extending other lighting callers.
+    pub fn shade_static_detail(&self, normal: [f32; 3], sun: [f32; 3]) -> Result<[u32; 2], String> {
+        let index = primary_index(normal, sun)?;
+        let color = match index {
+            -127..=128 => self.primary[(index + 127) as usize],
+            // 0x944150 is immediately before the table at 0x944154 and
+            // contains its biased lookup pointer, not a palette entry.
+            -128 => 0x944154 + 127 * 4,
+            -635..=-129 | 129..=635 => 0,
+            _ => return Err("static detail exceeds recovered lighting storage".into()),
+        };
+        Ok([color | 0xff000000, self.secondary_shade(color, 0)?])
+    }
+
     /// 004f2580 with object flag 4, set by 004f1b40 while the scene's
     /// specular switch (009701e0) is on. The diffuse word matches
     /// `shade_static`; the secondary (specular) word moves up the secondary
@@ -169,18 +188,11 @@ impl Palette {
     }
 
     fn primary_shade(&self, normal: [f32; 3], sun: [f32; 3]) -> Result<u32, String> {
-        let vector = scaled_sunlight(sun);
-        let products =
-            std::array::from_fn::<_, 3, _>(|i| f64::from(normal[i]) * f64::from(vector[i]));
-        let dot = products[2] + (products[1] + products[0]);
-        if !dot.is_finite() {
-            return Err("non-finite static lighting normal".into());
-        }
-        let shade = dot.round_ties_even();
-        if !(-127. ..=128.).contains(&shade) {
+        let index = primary_index(normal, sun)?;
+        if !(-127..=128).contains(&index) {
             return Err("static normal exceeds original lighting palette".into());
         }
-        Ok(self.primary[(shade as i32 + 127) as usize])
+        Ok(self.primary[(index + 127) as usize])
     }
 
     /// The secondary palette is addressed from its middle entry (00945554)
@@ -235,6 +247,20 @@ impl Palette {
     }
 }
 
+fn primary_index(normal: [f32; 3], sun: [f32; 3]) -> Result<i32, String> {
+    let vector = scaled_sunlight(sun);
+    let products = std::array::from_fn::<_, 3, _>(|i| f64::from(normal[i]) * f64::from(vector[i]));
+    let dot = products[2] + (products[1] + products[0]);
+    if !dot.is_finite() {
+        return Err("non-finite static lighting normal".into());
+    }
+    let index = dot.round_ties_even();
+    if index < f64::from(i32::MIN) || index > f64::from(i32::MAX) {
+        return Err("static lighting index exceeds signed DWORD".into());
+    }
+    Ok(index as i32)
+}
+
 /// 004f2390 stores object-local sunlight after the local-Z flip, scaled
 /// by127.
 fn scaled_sunlight(sun: [f32; 3]) -> [f32; 3] {
@@ -280,6 +306,89 @@ mod tests {
     fn test_palette() -> Palette {
         // Grey diffuse, dark ambient, white specular at full scale.
         Palette::new(0x808080, 0x202020, 0xffffff, 0, 1.)
+    }
+
+    #[test]
+    fn scaled_static_details_match_original_out_of_table_reads() {
+        let palette = test_palette();
+        let up = [0., 1., 0.];
+        // Actual rooftop11 inputs to 0x4f2390/0x4f2580, emulated with
+        // x87 control 0x037f: midnight rounds to -238, morning to 150.
+        for (sun, index) in [
+            ([-0.743_172_17, -1.870_787_1, 0.242_535_62], -238),
+            ([0.886_269_3, 1.183_777_6, 0.242_535_64], 150),
+        ] {
+            assert_eq!(primary_index(up, sun).unwrap(), index);
+            assert_eq!(
+                palette.shade_static_detail(up, sun).unwrap(),
+                [0xff00_0000; 2]
+            );
+            assert!(palette.shade_static(up, sun).is_err());
+        }
+    }
+
+    #[test]
+    fn scaled_static_detail_lookup_preserves_pointer_alias_and_bounds() {
+        let palette = test_palette();
+        let up = [0., 1., 0.];
+        let sun = |index: i32| [0., index as f32 / 127., 0.];
+        for index in [-635, -129, 129, 635] {
+            assert_eq!(primary_index(up, sun(index)).unwrap(), index);
+            assert_eq!(
+                palette.shade_static_detail(up, sun(index)).unwrap(),
+                [0xff00_0000; 2]
+            );
+        }
+        let pointer = 0x944154 + 127 * 4;
+        assert_eq!(
+            palette.shade_static_detail(up, sun(-128)).unwrap(),
+            [0xff00_0000 | pointer, 0xff00_0000]
+        );
+        for index in [-127, 0, 128] {
+            assert_eq!(
+                palette.shade_static_detail(up, sun(index)).unwrap(),
+                palette.shade_static(up, sun(index)).unwrap()
+            );
+        }
+        for index in [-636, 636] {
+            assert!(palette.shade_static_detail(up, sun(index)).is_err());
+        }
+        assert!(palette.shade_static_detail(up, [0., f32::NAN, 0.]).is_err());
+        assert!(
+            palette
+                .shade_static_detail(up, [0., f32::INFINITY, 0.])
+                .is_err()
+        );
+    }
+
+    #[test]
+    #[ignore = "requires original v1.4 BuildFile"]
+    fn static_detail_dimensions_fit_recovered_lighting_bound() {
+        let bytes = std::fs::read(crate::fixtures::path("BUILD_FILE")).unwrap();
+        let file = crate::build_file::BuildFile::parse(&bytes).unwrap();
+        let mut count = 0;
+        for index in 0..file.models.len() / 28 {
+            let rows = crate::save::appearance::renderer_templates(
+                &file,
+                crate::build_file::ModelMatch {
+                    index,
+                    transposed: false,
+                },
+                1,
+            )
+            .unwrap();
+            for row in rows {
+                if u32::from_le_bytes(row.row[..4].try_into().unwrap()) != 0 {
+                    continue;
+                }
+                let value = |at| f32::from_le_bytes(row.row[at..at + 4].try_into().unwrap());
+                assert!(value(24).is_finite() && value(24) > 0. && value(24) <= 3.);
+                assert!(value(28).is_finite() && value(28) > 0. && value(28) <= 5.);
+                assert_eq!(value(24), value(32));
+                count += 1;
+            }
+        }
+        assert!(count > 0);
     }
 
     #[test]
