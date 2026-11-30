@@ -1,5 +1,6 @@
 //! Host-only save destination and atomic file publication.
 //! --save-dir is a read source; writes always use the selected V2 profile root.
+pub mod camera_records;
 pub mod camera_source;
 // Date labels need chrono, which only the native game links.
 #[cfg(feature = "native")]
@@ -754,6 +755,7 @@ pub fn delete_slot(profile_root: &Path, id: &str) -> Result<(), String> {
 
 /// Preserve untouched native camera bytes when available; replace only the
 /// recovered view triples 4c/58/64 with the live retained frontend pose.
+/// Without prior records, initialize a stationary camera using 0x4e0700.
 pub fn cameras(
     prior: Option<[[u8; 196]; 2]>,
     camera: crate::flyby::CameraSample,
@@ -768,7 +770,10 @@ pub fn cameras(
     {
         return Err("Cannot save an invalid camera pose".into());
     }
-    let mut rows = prior.unwrap_or([[0; 196]; 2]);
+    let mut rows = match prior {
+        Some(rows) => rows,
+        None => camera_records::stationary(camera)?,
+    };
     for row in &mut rows {
         for (at, values) in [(0x4c, camera.eye), (0x58, camera.target), (0x64, camera.up)] {
             for (i, value) in values.into_iter().enumerate() {
@@ -782,6 +787,41 @@ pub fn cameras(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn camera_without_live_owner_initializes_flight_fields() {
+        let camera = crate::flyby::CameraSample {
+            eye: [100., 120., 100.],
+            target: [0.; 3],
+            up: [0., 1., 0.],
+            vertical_fov: 0.7,
+        };
+        let rows = cameras(None, camera).unwrap();
+        for row in rows {
+            let mut primary = crate::camera::primary::Primary::decode(row).unwrap();
+            primary
+                .flight(
+                    crate::camera::primary::FlightInput {
+                        enabled: true,
+                        delta: [1, 1],
+                        ..Default::default()
+                    },
+                    &mut crate::x87::portable_trig::PortableTrig,
+                )
+                .unwrap();
+            let f = |at| f32::from_le_bytes(row[at..at + 4].try_into().unwrap());
+            assert_eq!(f(0xa0), 100.);
+            assert_eq!(f(0xa4), 200.);
+            assert_eq!(i32::from_le_bytes(row[0x9c..0xa0].try_into().unwrap()), 50);
+            assert_eq!(&row[0x70..0x73], &[1, 1, 0]);
+            assert_eq!(i32::from_le_bytes(row[0x74..0x78].try_into().unwrap()), 10);
+            assert_eq!(f(0x7c), std::f32::consts::FRAC_PI_2);
+            assert_eq!(
+                &row[0x4c..0x70],
+                &cameras(Some([[0; 196]; 2]), camera).unwrap()[0][0x4c..0x70]
+            );
+        }
+    }
+
     #[test]
     fn save_names_use_uppercase_ordinal_order_with_bytewise_ties() {
         let mut names = ["cherry", "apple", "Banana", "_x", "1a", "APPLE", "Apple"];
