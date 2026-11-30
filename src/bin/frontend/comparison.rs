@@ -957,6 +957,7 @@ mod tests {
             colors: [0; 10],
             icons: [0; 10],
             suncolors: openmt2001::lighting::SunColors::parse(&tga).unwrap(),
+            chat_portraits: vec![],
             chat_art: chat_panel::Art {
                 base: vec![],
                 body: 0,
