@@ -10,6 +10,11 @@ use std::{fs, path::PathBuf};
 fn path(key: &str) -> PathBuf {
     openmt2001::fixtures::path(key)
 }
+/// The terminated text the supplied 1.4 executable holds at `address`.
+fn ntbs(pe: &PeImage<'_>, address: u32) -> Vec<u8> {
+    let bytes = pe.at(address, 128).unwrap();
+    bytes[..bytes.iter().position(|&byte| byte == 0).unwrap()].to_vec()
+}
 struct Inputs {
     exe: Vec<u8>,
     installer: PathBuf,
@@ -152,7 +157,7 @@ fn shared_text_board_operation_preserves_base_rows_ids_and_real_scratch_tail() {
         assert_eq!(language.row(id).unwrap(), board.row(id - 2241).unwrap());
     }
     let native = expand_one(
-        &ntbs(&PeImage::parse(&input.exe).unwrap(), 0x542324, 128).unwrap(),
+        &ntbs(&PeImage::parse(&input.exe).unwrap(), 0x542324),
         b"usa",
     )
     .unwrap();
