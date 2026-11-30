@@ -1494,7 +1494,7 @@ fn assemble_with_style_internal(
         // within-phase counter and animation timeline are not persisted here.
         let sun = daylight.sun_direction(saved_phase.unwrap(), 0);
         let upper =
-            crate::sky::upper_view_angle(camera_position.to_array(), center.to_array(), fov)?;
+            crate::sky::upper_view_angle(camera_position.to_array(), center.to_array(), camera_up, fov)?;
         let strips = if request.animated {
             16
         } else {
@@ -2618,6 +2618,7 @@ impl Scene {
         let strips = crate::sky::visible_strips(crate::sky::upper_view_angle(
             camera.eye,
             camera.target,
+            camera.up,
             camera.vertical_fov,
         )?)?;
         let visible = detail == 2 && strips != 0 && color & 255 < 127;
@@ -2904,6 +2905,7 @@ impl Scene {
                     let strips = crate::sky::visible_strips(crate::sky::upper_view_angle(
                         camera.eye,
                         camera.target,
+                        camera.up,
                         camera.vertical_fov,
                     )?)?;
                     let visible = strips != 0 && light.diffuse & 255 < 127;
@@ -3055,6 +3057,7 @@ impl Scene {
         let strips = crate::sky::visible_strips(crate::sky::upper_view_angle(
             sample.eye,
             sample.target,
+            sample.up,
             sample.vertical_fov,
         )?)?;
         let quads = state.sky.map(|(sun, angle, color)| {
@@ -4162,7 +4165,7 @@ mod tests {
         };
         assert_eq!(
             crate::sky::visible_strips(
-                crate::sky::upper_view_angle(downward.eye, downward.target, downward.vertical_fov)
+                crate::sky::upper_view_angle(downward.eye, downward.target, downward.up, downward.vertical_fov)
                     .unwrap()
             )
             .unwrap(),

@@ -129,8 +129,8 @@ impl CloudMotion {
     }
 }
 
-/// Original004f1260 upper view angle with default Y-up, in degrees.
-pub fn upper_view_angle(eye: [f32; 3], target: [f32; 3], fov: f32) -> Result<f32, String> {
+/// Original004f1260 upper view angle, in degrees.
+pub fn upper_view_angle(eye: [f32; 3], target: [f32; 3], _up: [f32; 3], fov: f32) -> Result<f32, String> {
     if !eye
         .into_iter()
         .chain(target)
@@ -259,6 +259,73 @@ impl Sky {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn default_up_preserves_pinned_upper_angle_bits() {
+        // Pin the pitch-only results so the override cannot change ordinary cameras.
+        for (eye, target, fov, bits) in [
+            ([0., 0., 0.], [0., 0., 1.], 45., 0x41b40000),
+            ([10., 10., 10.], [0.; 3], 53., 0xc10c3af1),
+            ([0., 1., 0.], [0.; 3], 45., 0xc2870000),
+            ([0., -1., 0.], [0.; 3], 45., 0x42e10000),
+            ([13.25, 75.5, -91.75], [-4.5, 2.75, 17.125], 53., 0xc0dcf179),
+            ([0., 1., 1.], [0.; 3], 45., 0xc1b40000),
+        ] {
+            for up in [[0., 1., 0.], [-0., 1., -0.]] {
+                assert_eq!(upper_view_angle(eye, target, up, fov).unwrap().to_bits(), bits);
+            }
+        }
+    }
+
+    #[test]
+    fn nondefault_up_overrides_pitch_before_adding_half_fov() {
+        for up in [
+            [f32::from_bits(1), 1., 0.],
+            [0., f32::from_bits(1.0f32.to_bits() - 1), 0.],
+            [0., f32::from_bits(1.0f32.to_bits() + 1), 0.],
+            [0., 1., -f32::from_bits(1)],
+            [0., 0., 0.],
+            [0., -1., 0.],
+        ] {
+            for fov in [1., 45., 53., 179.] {
+                let upper = upper_view_angle([0., 100., 0.], [0.; 3], up, fov).unwrap();
+                assert_eq!(upper.to_bits(), (90. + fov * 0.5).to_bits(), "{up:?}");
+                assert_eq!(visible_strips(upper).unwrap(), 16);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original cut-scene camera tracks"]
+    fn original_flyby_frames_retain_sky_for_nondefault_up() {
+        let installer = crate::fixtures::path("INSTALLER");
+        let mut entries: Vec<_> = std::fs::read_dir(installer.join("Standard/Cut_scenes"))
+            .unwrap().map(Result::unwrap).collect();
+        entries.sort_by_key(|entry| entry.file_name());
+        let mut mismatches = 0;
+        let mut affected_tracks = 0;
+        for entry in entries {
+            if !entry.path().extension().is_some_and(|ext| ext.eq_ignore_ascii_case("tm")) {
+                continue;
+            }
+            let bytes = std::fs::read(entry.path()).unwrap();
+            let track = crate::flyby::Flyby::parse(&bytes).unwrap();
+            let mut tilted = 0;
+            for frame in 1..track.frame_count() {
+                let camera = track.sample(frame).unwrap();
+                if camera.up[0] != 0. || camera.up[1].to_bits() != 1.0f32.to_bits() || camera.up[2] != 0. {
+                    tilted += 1;
+                    let upper = upper_view_angle(camera.eye, camera.target, camera.up, camera.vertical_fov).unwrap();
+                    mismatches += usize::from(upper.to_bits() != 112.5f32.to_bits());
+                    mismatches += usize::from(visible_strips(upper).unwrap() != 16);
+                }
+            }
+            eprintln!("{}: {tilted}/{} nondefault-up frames", entry.file_name().display(), track.frame_count() - 1);
+            affected_tracks += usize::from(tilted != 0);
+        }
+        assert!(affected_tracks > 0);
+        assert_eq!(mismatches, 0, "authored tilted cameras must retain all sky/cloud strips");
+    }
+
     #[test]
     #[ignore = "requires original celestial quad observations"]
     fn matches_native_celestial_quads() {
@@ -391,7 +458,7 @@ mod tests {
         for case in 0..word(8) {
             let eye = std::array::from_fn(|i| f32::from_bits(word(at + i * 4)));
             let target = std::array::from_fn(|i| f32::from_bits(word(at + 12 + i * 4)));
-            let upper = upper_view_angle(eye, target, f32::from_bits(word(at + 24))).unwrap();
+            let upper = upper_view_angle(eye, target, [0., 1., 0.], f32::from_bits(word(at + 24))).unwrap();
             assert_eq!(upper.to_bits(), word(at + 28), "case{case} upper angle");
             assert_eq!(
                 visible_strips(upper).unwrap(),
