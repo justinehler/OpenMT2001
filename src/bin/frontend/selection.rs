@@ -1,4 +1,6 @@
 //! City inspection selection using original pavement bounds and box narrow phase.
+#[path = "selection_hover_colour.rs"]
+pub mod hover_colour;
 use openmt2001::{
     archive::ArchiveIndex,
     board::{Block, Board},

@@ -1416,6 +1416,7 @@ struct Inspection {
     prepared: PreparedScene,
     markers: PreparedScene,
     marker_state: Option<crate::selection::MarkerState>,
+    hover_colour: crate::selection::hover_colour::State,
     navigator: PreparedScene,
     navigator_owners: Vec<Option<crate::navigator::Owner>>,
     navigator_bounds: [f32; 4],
