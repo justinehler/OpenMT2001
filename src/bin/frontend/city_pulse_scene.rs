@@ -69,10 +69,15 @@ impl Assets {
         &self,
         draw: &mut OwnedDraw,
         state: &PulseLights,
-        _detail: u8,
+        detail: u8,
         camera: CameraSample,
     ) -> Result<(), String> {
-        particles_gpu::fill(draw, &self.points(state), camera)
+        let points = self.points(state);
+        // 004b5930 draws none of these at Low detail (00452770).
+        let shown: &[Point] = if detail == 0 { &[] } else { &points };
+        // 004ec0b0 and 004ec120 store each point's size as the square's
+        // half-width; unlike the result fireworks, nothing halves it.
+        particles_gpu::fill_with_scale(draw, shown, camera, 1.0)
     }
 }
 
