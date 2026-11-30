@@ -1004,9 +1004,35 @@ fn exercise_original_bonus_initialization() {
     ];
     let strategic_hit = (-6..=6)
         .flat_map(|row| (-6..=6).map(move |col| [anchor[0] + col * 12, anchor[1] + row * 12]))
-        .filter_map(|point| selection.pick(navigator.camera, &scene, point, None))
+        .filter_map(|point| {
+            selection.pick_tutorial(
+                navigator.camera,
+                &scene,
+                point,
+                None,
+                block_pick.tutorial_interaction,
+                true,
+            )
+        })
         .find(|hit| selection.blocks[hit.category].id == 8)
         .unwrap_or_else(|| panic!("Indiana Avenue lacks a strategic pick near {anchor:?}"));
+    assert_eq!(strategic_hit.building, None);
+    for point in (0..960)
+        .step_by(40)
+        .flat_map(|y| (0..1280).step_by(40).map(move |x| [x, y]))
+    {
+        let hit = selection.pick_tutorial(
+            navigator.camera,
+            &scene,
+            point,
+            None,
+            block_pick.tutorial_interaction,
+            true,
+        );
+        assert!(
+            hit.is_none_or(|hit| selection.blocks[hit.category].id == 8 && hit.building.is_none())
+        );
+    }
     assert_eq!(
         selection.blocks[strategic_hit.category].id, 8,
         "original Tutorial 2 arrow targets Indiana Avenue"
@@ -1107,7 +1133,14 @@ fn exercise_original_bonus_initialization() {
                         ((clip.x / clip.w + 1.) * 640.) as i32,
                         ((1. - clip.y / clip.w) * 480.) as i32,
                     ];
-                    selection.pick(camera, &scene, point, None)
+                    selection.pick_tutorial(
+                        camera,
+                        &scene,
+                        point,
+                        Some(strategic_hit),
+                        building_pick.tutorial_interaction,
+                        false,
+                    )
                 })
                 .flatten()
                 .filter(|hit| hit.category == 8 && hit.building.is_some())
@@ -3257,7 +3290,21 @@ fn tutorial_six_management_flow(hover_only: bool) {
         .flat_map(|y| (0..1280).step_by(4).map(move |x| [x, y]))
         .find_map(|point| {
             selection
-                .pick_restricted(camera, &scene, point, None, gate.building_restriction())
+                .pick_tutorial(
+                    camera,
+                    &scene,
+                    point,
+                    Some(crate::selection::Hit {
+                        category: selection
+                            .blocks
+                            .iter()
+                            .position(|b| b.id == pacific)
+                            .unwrap(),
+                        building: None,
+                    }),
+                    gate,
+                    false,
+                )
                 .and_then(|hit| hit.building)
                 .filter(|&building| scene.inspection_buildings[building].runtime_slot == Some(8))
         })
@@ -3371,7 +3418,21 @@ fn tutorial_six_management_flow(hover_only: bool) {
         .flat_map(|y| (0..1280).step_by(4).map(move |x| [x, y]))
         .find_map(|point| {
             selection
-                .pick_restricted(camera, &scene, point, None, gate.building_restriction())
+                .pick_tutorial(
+                    camera,
+                    &scene,
+                    point,
+                    Some(crate::selection::Hit {
+                        category: selection
+                            .blocks
+                            .iter()
+                            .position(|b| b.id == pacific)
+                            .unwrap(),
+                        building: None,
+                    }),
+                    gate,
+                    false,
+                )
                 .and_then(|hit| hit.building)
                 .filter(|&building| scene.inspection_buildings[building].runtime_slot == Some(7))
         })
@@ -3427,7 +3488,28 @@ fn tutorial_six_management_flow(hover_only: bool) {
         adjustment_control(&mut adjustment, 41).is_none(),
         "numeric callback waits for authoritative edit"
     );
-    let action = adjustment.edit_request.take().unwrap();
+    // Opening queues an authoritative refresh before the click. The live
+    // poller drains both requests; a refresh itself is not the numeric edit
+    // that emits tutorial7 at original 0x419d3c..0x419da7.
+    let refresh = adjustment.take_edit_request().unwrap();
+    assert_eq!(refresh, crate::business_edit::Action::Refresh);
+    adjustment.edit_inflight = Some(refresh);
+    assert!(!adjustment.receive_edit(crate::business_edit::edit(
+        &mut session,
+        &assets,
+        target,
+        refresh,
+    )));
+    assert_eq!(adjustment.take_tutorial_producer(), None);
+    assert_eq!(adjustment.take_tutorial_control(), None);
+    let action = adjustment.take_edit_request().unwrap();
+    assert_eq!(
+        action,
+        crate::business_edit::Action::Price {
+            slot: 0,
+            increase: true,
+        }
+    );
     let old = session.world.ledgers.businesses[target.business];
     adjustment.edit_inflight = Some(action);
     adjustment.receive_edit(crate::business_edit::edit(
@@ -5806,8 +5888,22 @@ fn assert_tutorial_building_hover(
                     .is_some_and(|i| scene.inspection_buildings[i].runtime_slot == Some(slot))
             })
             .expect("shipped Tutorial 6 building has an unrestricted hit");
-        let hit =
-            selection.pick_restricted(camera, scene, point, None, gate.building_restriction());
+        let selected_category = scene
+            .inspection_buildings
+            .iter()
+            .find(|b| b.runtime_slot == Some(permitted))
+            .unwrap()
+            .category;
+        let selected = crate::selection::Hit {
+            category: selection
+                .blocks
+                .iter()
+                .position(|b| b.id == selected_category)
+                .unwrap(),
+            building: None,
+        };
+        let hit = selection.pick_tutorial(camera, scene, point, Some(selected), gate, false);
+        assert!(hit.is_none_or(|hit| hit.category == selected.category && hit.building.is_some()));
         let building = hit
             .and_then(|hit| hit.building)
             .and_then(|i| scene.inspection_buildings[i].runtime_slot);

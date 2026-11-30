@@ -36,7 +36,7 @@ pub fn lobby(
     _image: &openmt2001::pe::PeImage<'_>,
     _paths: &super::Paths,
     _names: &[Vec<u8>; 10],
-) -> Result<(Request, Peer), String> {
+) -> Result<Option<(Request, Peer)>, String> {
     Err(UNAVAILABLE.into())
 }
 

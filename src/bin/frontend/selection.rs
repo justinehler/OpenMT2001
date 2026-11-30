@@ -428,6 +428,44 @@ impl Assets {
         previous: Option<Hit>,
         only_building: Option<u32>,
     ) -> Option<Hit> {
+        self.pick_mode(
+            camera,
+            scene,
+            point,
+            previous,
+            openmt2001::picking::HoverMode::Unrestricted(only_building),
+            false,
+        )
+    }
+
+    pub fn pick_tutorial(
+        &self,
+        camera: openmt2001::flyby::CameraSample,
+        scene: &openmt2001::render_scene::Scene,
+        point: [i32; 2],
+        previous: Option<Hit>,
+        picking: openmt2001::tutorial_two_interaction::State,
+        strategic: bool,
+    ) -> Option<Hit> {
+        self.pick_mode(
+            camera,
+            scene,
+            point,
+            previous,
+            picking.hover_mode(),
+            strategic,
+        )
+    }
+
+    fn pick_mode(
+        &self,
+        camera: openmt2001::flyby::CameraSample,
+        scene: &openmt2001::render_scene::Scene,
+        point: [i32; 2],
+        previous: Option<Hit>,
+        mode: openmt2001::picking::HoverMode,
+        strategic: bool,
+    ) -> Option<Hit> {
         use openmt2001::{camera as cpu, picking};
         let frustum = CategoryFrustum::with_distance_scale(
             camera,
@@ -482,9 +520,8 @@ impl Assets {
             previous.and_then(|hit| category_indices.iter().position(|i| *i == hit.category));
         // Pointer remains in the fixed 1280x960 UI until this world boundary.
         let point = world_pointer(point, scene.world_size);
-        let hit =
-            picking::hover_restricted(projection, &categories, previous, point, only_building)
-                .ok()??;
+        let hit = picking::hover_mode(projection, &categories, previous, point, mode, strategic)
+            .ok()??;
         Some(Hit {
             category: category_indices[hit.category],
             building: hit.building.map(|i| building_indices[hit.category][i]),
