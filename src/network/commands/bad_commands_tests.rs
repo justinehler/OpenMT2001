@@ -1025,7 +1025,7 @@ fn authority_drops_amounts_no_quote_gives_and_keeps_honest_ones() {
         .into_iter()
         .map(|(.., command)| match command {
             live_commands::Command::Build(command) => command.components,
-            other => panic!("unexpected command {other:?}"),
+            _ => panic!("unexpected command family"),
         })
         .collect();
     assert_eq!(committed, [honest, early.components]);
