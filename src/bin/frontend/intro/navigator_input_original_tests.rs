@@ -347,6 +347,15 @@ fn original_tutorial_ten_navigator_held_pointer_passes() {
             let mut end_steps = Vec::new();
             loop {
                 let mut state = status(&mut intro, &sender);
+                // The draw poll may also have queued a Status observation.
+                // Its reply precedes the explicit observation above; retain
+                // any terminal effects transferred to that earlier reply.
+                if let Some(answer) = intro.inspection.as_mut().unwrap().status_pending.take() {
+                    let mut earlier = answer.recv_timeout(Duration::from_secs(30)).unwrap();
+                    assert!(earlier.failure.is_none(), "{:?}", earlier.failure);
+                    earlier.end_presentation.append(&mut state.end_presentation);
+                    state.end_presentation = earlier.end_presentation;
+                }
                 end_steps.extend(
                     state
                         .end_presentation
