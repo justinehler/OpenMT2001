@@ -333,15 +333,31 @@ fn original_tutorial_ten_navigator_held_pointer_passes() {
                 repeat: false,
             });
             let until = Instant::now() + Duration::from_secs(30);
+            let mut pending = Vec::new();
+            let mut saw_end = false;
             loop {
-                let state = status(&mut intro, &sender);
-                // This CPU Inspection witness has no city renderer/audio
-                // presenter. Acknowledge its terminal presentation requests;
-                // script dispatch and completion persistence remain real.
-                for effect in &state.end_presentation {
-                    assert!(effect.apply(|_, _| Ok(true)).unwrap());
-                }
+                let mut state = status(&mut intro, &sender);
+                pending.append(&mut state.end_presentation);
+                saw_end |= !pending.is_empty();
+                // Use the actual event-thread End presenter, including the
+                // asynchronous frontend music decode and menu camera setup.
+                // Keep incomplete effects for their next real presenter poll.
+                pending = super::super::draw::session_replies::apply_end_effects(
+                    intro.inspection.as_mut().unwrap(),
+                    &mut intro.assets,
+                    &mut intro.menu_camera,
+                    &mut intro.started,
+                    &mut intro.last_sample,
+                    pending,
+                )
+                .unwrap();
                 if state.tutorial_completed {
+                    assert!(saw_end, "completion must traverse the End presenter");
+                    assert!(pending.is_empty(), "End presentation remains pending");
+                    assert!(
+                        intro.menu_camera.is_some(),
+                        "End must prepare the menu camera"
+                    );
                     break;
                 }
                 assert!(Instant::now() < until, "Tutorial 10 did not complete");

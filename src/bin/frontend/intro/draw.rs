@@ -18,7 +18,7 @@ mod planning;
 #[path = "draw/selection.rs"]
 mod selection;
 #[path = "draw/session_replies.rs"]
-mod session_replies;
+pub(super) mod session_replies;
 #[path = "draw/start_routes.rs"]
 mod start_routes;
 #[path = "draw/world_sessions.rs"]

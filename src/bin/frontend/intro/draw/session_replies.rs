@@ -451,7 +451,7 @@ impl Intro {
 
 /// Apply on the event thread; acknowledge only completed work. In particular a
 /// spawned music decoder is pending until its output is decoded and attached.
-fn apply_end_effects(
+pub(in crate::intro) fn apply_end_effects(
     view: &mut Inspection,
     assets: &mut Assets,
     menu_camera: &mut Option<MenuCamera>,
