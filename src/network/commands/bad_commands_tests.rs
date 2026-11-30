@@ -911,3 +911,122 @@ fn authority_status_and_removal_need_a_retained_roster_row() {
         }
     }
 }
+
+/// A remote peer's amounts must be ones a quote function gives (issue 1295:
+/// four f32::MAX construction components ended the game for every peer).
+#[test]
+fn authority_drops_amounts_no_quote_gives_and_keeps_honest_ones() {
+    let bytes = image_bytes();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
+    let board = crate::board::Board::from_v14(&image).unwrap();
+    let mut session = TestSession::new(&image, &board);
+    let (host, client, peer) = crate::network::lobby::worker::tests::playing_pair(false);
+    let hb = host.bind_world(1).unwrap();
+    let cb = client.bind_world(2).unwrap();
+    let mut adapter = Adapter::new(hb, true, 0, vec![Some(0), Some(peer)]).unwrap();
+    // Invented charges, so an honest quote is not all zeroes: a utility rate
+    // on the business and one priced stock line.
+    let catalog = &mut session.world.city.catalog;
+    catalog.info.row_mut(4).unwrap()[0x60..0x64].copy_from_slice(&2f32.to_le_bytes());
+    catalog.info.row_mut(4).unwrap()[0x58..0x5c].copy_from_slice(&3f32.to_le_bytes());
+    catalog.info.row_mut(4).unwrap()[0x4c] = 1;
+    catalog.products[4][0] = [0, 1f32.to_bits()];
+    session.world.city.commodities.rows[0][0x14..0x18].copy_from_slice(&5f32.to_le_bytes());
+    let mut command = crate::construction::Command {
+        category: 7,
+        rectangle: [0, 0, 1, 1],
+        height: 2,
+        kind: 0,
+        business: 4,
+        variation: 0,
+        quality: 0,
+        owner: 2,
+        components: [0.; 4],
+    };
+    crate::live_commands::quote(
+        &mut command,
+        &mut session.world.city,
+        &session.roster,
+        &image,
+        12,
+    )
+    .unwrap();
+    let honest = command.components;
+    assert!(honest[1] > 0. && honest[3] > 0., "{honest:?}");
+    // A second lot, quoted before 06:00, so both honest commands are admitted.
+    let mut early = crate::construction::Command {
+        rectangle: [5, 5, 6, 6],
+        ..command.clone()
+    };
+    crate::live_commands::quote(
+        &mut early,
+        &mut session.world.city,
+        &session.roster,
+        &image,
+        1,
+    )
+    .unwrap();
+    let with = |components| crate::construction::Command {
+        components,
+        ..command.clone()
+    };
+    let mut refused = vec![with([f32::MAX; 4]), with([-f32::MAX; 4])];
+    for index in 0..4 {
+        for amount in [f32::MAX, honest[index] * 2. + 1., -1.] {
+            let mut components = honest;
+            components[index] = amount;
+            refused.push(with(components));
+        }
+    }
+    let mut serial = 0;
+    let send = |request: Request| {
+        client
+            .send_gameplay(cb, None, Message::CommandRequest(request))
+            .unwrap();
+    };
+    for command in &refused {
+        send(Request::construction(serial, command));
+        serial += 1;
+    }
+    for command in [&command, &early] {
+        send(Request::construction(serial, command));
+        serial += 1;
+    }
+    crate::network::lobby::worker::tests::gameplay_fence(&client, cb, &host);
+    let city = &mut session.world.city;
+    let mut targets = Targets::new(&city.buildings, &city.ledgers.businesses, &city.categories);
+    targets.quotes = Some(
+        Quotes::new(
+            &image,
+            &city.building_parameters,
+            &city.catalog,
+            &city.commodities,
+            &city.categories,
+            city.definitions.reset_values(),
+        )
+        .unwrap(),
+    );
+    adapter
+        .pump(
+            &host,
+            100,
+            &mut session.queue,
+            &mut city.categories,
+            targets,
+            &mut city.pause,
+            &mut session.tasks,
+        )
+        .unwrap();
+    // Only the two honest quotes were committed, with their own amounts.
+    let committed: Vec<_> = session
+        .queue
+        .snapshot()
+        .unwrap()
+        .into_iter()
+        .map(|(.., command)| match command {
+            live_commands::Command::Build(command) => command.components,
+            _ => panic!("unexpected command family"),
+        })
+        .collect();
+    assert_eq!(committed, [honest, early.components]);
+}

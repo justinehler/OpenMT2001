@@ -290,11 +290,20 @@ impl Session<'_> {
             let Some(connection) = &mut self.connected else {
                 return Ok(());
             };
-            let targets = crate::network::commands::Targets::new(
+            let mut targets = crate::network::commands::Targets::new(
                 &self.world.city.buildings,
                 &self.world.city.ledgers.businesses,
                 &self.world.city.categories,
             );
+            // Where the authority admits remote requests and their amounts.
+            targets.quotes = Some(crate::network::commands::Quotes::new(
+                image,
+                &self.world.city.building_parameters,
+                &self.world.city.catalog,
+                &self.world.city.commodities,
+                &self.world.city.categories,
+                self.world.city.definitions.reset_values(),
+            )?);
             connection.commands.poll(
                 &connection.worker,
                 tick,
