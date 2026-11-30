@@ -42,7 +42,17 @@ fn player_allocation_roundtrip(fixture: Option<std::path::PathBuf>) {
                     .unwrap(),
             )
             .unwrap();
-            let names = std::array::from_fn(|_| Vec::new());
+            let executable_path = openmt2001::fixtures::path("EXE");
+            let names = crate::fresh_city::character_names(
+                &image,
+                &executable_path
+                    .parent()
+                    .unwrap()
+                    .parent()
+                    .unwrap()
+                    .join("US/language/usa"),
+            )
+            .unwrap();
             let inputs = || Inputs {
                 tree_locators: None,
                 image: &image,
@@ -95,7 +105,21 @@ fn player_allocation_roundtrip(fixture: Option<std::path::PathBuf>) {
                 // player. This needs original assets, but no private save fixture.
                 let mut source = Session::initialize(inputs(), policy()).unwrap();
                 assert!(source.roster.manager.players.len() > 1);
-                put(&mut source.roster.manager.players[0].bytes, 0x1b8, 1);
+                let mut startup_host = crate::live_host::Host::new(camera.eye);
+                startup_host.begin_presentation(&source).unwrap();
+                startup_host.set_running(true);
+                for _ in 0..120 {
+                    step(&mut source, &mut startup_host, &assets);
+                    if source.world.clock.timing[1] > 0 {
+                        break;
+                    }
+                }
+                assert!(
+                    source.world.clock.timing[1] > 0,
+                    "fresh startup did not reach a running clock"
+                );
+                drop(startup_host);
+                put(&mut source.roster.manager.players[0].bytes, 0x1b8, 71);
                 let bytes = source.save_v2(&image, cameras, 1).unwrap();
                 let save = SaveFile::parse(&bytes).unwrap();
                 assert!(save.auction().unwrap().is_none());
@@ -403,7 +427,11 @@ fn player_allocation_roundtrip(fixture: Option<std::path::PathBuf>) {
                 }
                 step(&mut session, &mut host, &assets);
             }
-            assert!(in_room && finished, "auction did not open and finish");
+            assert!(
+                in_room && finished,
+                "auction did not open and finish: room={in_room}, finished={finished}, clock={:?}",
+                session.world.clock.timing
+            );
             drop(host);
             presenter.join().unwrap();
         })
