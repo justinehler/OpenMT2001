@@ -431,14 +431,17 @@ impl Player {
         };
         self.road(inputs.reciprocal_sum, inputs.nearest);
         self.crowd(resident_crowd_weight(&inputs.categories, camera));
-        let groups = if matches!(self.interface_mode, 1 | 3) {
-            [[None; 2]; 4]
+        if matches!(self.interface_mode, 1 | 3) {
+            // 4afd4a calls 4af650, which clears only +2c..+40. The
+            // hammer pair (+44/+48) keeps its position, level and cursor.
+            for handle in &mut self.construction[..6] {
+                stop(handle);
+            }
         } else {
             // 4ad8b0 reads 4b0750's stored distance for admission and
             // fallback gain; listener movement only changes spatial attenuation.
-            inputs.construction
-        };
-        self.construction(groups);
+            self.construction(inputs.construction);
+        }
         self.blocks_at(
             block_audio::Snapshot::from_categories(
                 &inputs.categories,
@@ -1279,6 +1282,10 @@ pub fn test_city_inputs(tick: u32) -> CityInputs {
 #[cfg(test)]
 #[path = "transport_audio_route_crane_tests.rs"]
 mod route_crane_tests;
+
+#[cfg(test)]
+#[path = "transport_audio_strategic_tests.rs"]
+mod strategic_tests;
 
 #[cfg(test)]
 mod focus_tests {
