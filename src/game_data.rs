@@ -458,3 +458,5 @@ pub const COMMODITY_LABELS: ItemKey<CatalogLabels> =
 
 #[cfg(test)]
 mod tests;
+
+pub mod presentation;
