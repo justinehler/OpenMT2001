@@ -30,7 +30,7 @@ const KNOWN: &[(&str, [u32; 3])] = &[
     ),
 ];
 
-// Each digest covers 192 bytes with at least 64 unmasked context bytes.
+// Each digest covers 192 bytes with at least 64 unmasked, nonpadding context bytes.
 // Absolute operands and relative transfers are masked by the common decoder.
 // The same relationships locate independently moved fields in all four inputs.
 const ANCHORS: &[Anchor] = &[
@@ -86,7 +86,8 @@ pub(crate) fn extract(raw: &RawPe<'_>) -> Result<FontSelector, Absence> {
 }
 
 fn discover(raw: &RawPe<'_>, anchors: &[Anchor]) -> Result<FontSelector, Absence> {
-    let candidates = reference_candidates(raw, FIELDS, anchors).map_err(|_| Absence::Malformed)?;
+    let candidates =
+        reference_candidates(raw, FIELDS, anchors, true).map_err(|_| Absence::Malformed)?;
     // Ambiguity has precedence over absence, so no competing mapping is hidden.
     if candidates.iter().any(|fields| fields.len() > 1) {
         return Err(Absence::Ambiguous);

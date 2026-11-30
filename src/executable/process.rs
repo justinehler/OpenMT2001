@@ -234,7 +234,7 @@ fn startup_loader_with_status(
     if let Ok(Some(schema)) = known_layout(raw, layouts) {
         return schema.products(raw).map(|products| (products, false));
     }
-    let candidates = reference_candidates(raw, ROOTS, anchors).unwrap_or_default();
+    let candidates = reference_candidates(raw, ROOTS, anchors, false).unwrap_or_default();
     let mut cells = Cells::zeroed_loader(ROOTS)?;
     let mut found = Vec::new();
     for (&(canonical, len), candidates) in ROOTS.iter().zip(&candidates) {
@@ -311,6 +311,7 @@ fn reference_candidates(
     raw: &RawPe<'_>,
     fields: &[(u32, u32)],
     anchors: &[Anchor],
+    require_nonpadding: bool,
 ) -> Result<Vec<BTreeSet<u32>>, String> {
     if raw.relocations().len() > MAX_REFERENCES {
         return Err("process discovery exceeds relocation work bound".into());
@@ -320,7 +321,7 @@ fn reference_candidates(
     references.dedup();
     let mut by_digest: BTreeMap<[u8; 32], Vec<u32>> = BTreeMap::new();
     for &operand in &references {
-        if let Some(hash) = context(raw, &references, operand) {
+        if let Some(hash) = context_checked(raw, &references, operand, require_nonpadding) {
             by_digest.entry(hash).or_default().push(operand);
         }
     }
@@ -353,7 +354,7 @@ fn reference_candidates(
 }
 
 fn discover(raw: &RawPe<'_>, anchors: &[Anchor]) -> Result<ProcessSchema, String> {
-    let fields = reference_candidates(raw, ROOTS, anchors)?;
+    let fields = reference_candidates(raw, ROOTS, anchors, false)?;
     let mut bindings = Vec::with_capacity(ROOTS.len());
     for (&(canonical, len), candidates) in ROOTS.iter().zip(fields) {
         if candidates.len() != 1 {
@@ -398,7 +399,17 @@ fn overlaps(start: u32, len: u32, other: u32, other_len: u32) -> bool {
 /// extra bytes but cannot manufacture a match without the remaining context.
 /// Both the mask and at least 64 unmasked bytes must agree. The referent is
 /// subsequently checked as a typed writable field; no integer sweep rewrites it.
+#[cfg(test)]
 fn context(raw: &RawPe<'_>, references: &[u32], operand: u32) -> Option<[u8; 32]> {
+    context_checked(raw, references, operand, false)
+}
+
+fn context_checked(
+    raw: &RawPe<'_>,
+    references: &[u32],
+    operand: u32,
+    require_nonpadding: bool,
+) -> Option<[u8; 32]> {
     let start = operand.checked_sub(PREFIX)?;
     let end = start.checked_add(WINDOW as u32)?;
     if !raw.sections().iter().any(|section| {
@@ -442,6 +453,19 @@ fn context(raw: &RawPe<'_>, references: &[u32], operand: u32) -> Option<[u8; 32]
         i += 1;
     }
     if mask.iter().filter(|&&byte| byte == 0).count() < 64 {
+        return None;
+    }
+    // New font signatures require this stronger bound. Keep the reviewed
+    // startup signatures' existing qualification separate: changing it would
+    // invalidate their independently tested discovery contract.
+    if require_nonpadding
+        && mask
+            .iter()
+            .zip(&bytes)
+            .filter(|(mask, byte)| **mask == 0 && !matches!(**byte, 0 | 0x90 | 0xcc))
+            .count()
+            < 64
+    {
         return None;
     }
     let mut hash = Sha256::new();
