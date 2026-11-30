@@ -130,10 +130,16 @@ impl CloudMotion {
 }
 
 /// Original004f1260 upper view angle, in degrees.
-pub fn upper_view_angle(eye: [f32; 3], target: [f32; 3], _up: [f32; 3], fov: f32) -> Result<f32, String> {
+pub fn upper_view_angle(
+    eye: [f32; 3],
+    target: [f32; 3],
+    up: [f32; 3],
+    fov: f32,
+) -> Result<f32, String> {
     if !eye
         .into_iter()
         .chain(target)
+        .chain(up)
         .chain([fov])
         .all(f32::is_finite)
         || !(0.0..180.0).contains(&fov)
@@ -142,7 +148,13 @@ pub fn upper_view_angle(eye: [f32; 3], target: [f32; 3], _up: [f32; 3], fov: f32
         return Err("invalid sky camera".into());
     }
     let [x, y, z] = std::array::from_fn(|i| f64::from(eye[i]) - f64::from(target[i]));
-    let pitch = -y.atan2((z * z + x * x).sqrt()) * f64::from(f32::from_bits(0x42652ee1));
+    // 0x4f1260 preserves a full dome for every authored nondefault up vector.
+    // X/Z use numeric zero comparisons (including -0); Y uses its exact word.
+    let pitch = if up[0] != 0. || up[1].to_bits() != 1.0f32.to_bits() || up[2] != 0. {
+        90.
+    } else {
+        -y.atan2((z * z + x * x).sqrt()) * f64::from(f32::from_bits(0x42652ee1))
+    };
     Ok((pitch + f64::from(fov) * 0.5) as f32)
 }
 
@@ -271,7 +283,10 @@ mod tests {
             ([0., 1., 1.], [0.; 3], 45., 0xc1b40000),
         ] {
             for up in [[0., 1., 0.], [-0., 1., -0.]] {
-                assert_eq!(upper_view_angle(eye, target, up, fov).unwrap().to_bits(), bits);
+                assert_eq!(
+                    upper_view_angle(eye, target, up, fov).unwrap().to_bits(),
+                    bits
+                );
             }
         }
     }
@@ -299,12 +314,18 @@ mod tests {
     fn original_flyby_frames_retain_sky_for_nondefault_up() {
         let installer = crate::fixtures::path("INSTALLER");
         let mut entries: Vec<_> = std::fs::read_dir(installer.join("Standard/Cut_scenes"))
-            .unwrap().map(Result::unwrap).collect();
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
         entries.sort_by_key(|entry| entry.file_name());
         let mut mismatches = 0;
         let mut affected_tracks = 0;
         for entry in entries {
-            if !entry.path().extension().is_some_and(|ext| ext.eq_ignore_ascii_case("tm")) {
+            if !entry
+                .path()
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("tm"))
+            {
                 continue;
             }
             let bytes = std::fs::read(entry.path()).unwrap();
@@ -312,18 +333,30 @@ mod tests {
             let mut tilted = 0;
             for frame in 1..track.frame_count() {
                 let camera = track.sample(frame).unwrap();
-                if camera.up[0] != 0. || camera.up[1].to_bits() != 1.0f32.to_bits() || camera.up[2] != 0. {
+                if camera.up[0] != 0.
+                    || camera.up[1].to_bits() != 1.0f32.to_bits()
+                    || camera.up[2] != 0.
+                {
                     tilted += 1;
-                    let upper = upper_view_angle(camera.eye, camera.target, camera.up, camera.vertical_fov).unwrap();
+                    let upper =
+                        upper_view_angle(camera.eye, camera.target, camera.up, camera.vertical_fov)
+                            .unwrap();
                     mismatches += usize::from(upper.to_bits() != 112.5f32.to_bits());
                     mismatches += usize::from(visible_strips(upper).unwrap() != 16);
                 }
             }
-            eprintln!("{}: {tilted}/{} nondefault-up frames", entry.file_name().display(), track.frame_count() - 1);
+            eprintln!(
+                "{}: {tilted}/{} nondefault-up frames",
+                entry.file_name().display(),
+                track.frame_count() - 1
+            );
             affected_tracks += usize::from(tilted != 0);
         }
         assert!(affected_tracks > 0);
-        assert_eq!(mismatches, 0, "authored tilted cameras must retain all sky/cloud strips");
+        assert_eq!(
+            mismatches, 0,
+            "authored tilted cameras must retain all sky/cloud strips"
+        );
     }
 
     #[test]
@@ -458,7 +491,8 @@ mod tests {
         for case in 0..word(8) {
             let eye = std::array::from_fn(|i| f32::from_bits(word(at + i * 4)));
             let target = std::array::from_fn(|i| f32::from_bits(word(at + 12 + i * 4)));
-            let upper = upper_view_angle(eye, target, [0., 1., 0.], f32::from_bits(word(at + 24))).unwrap();
+            let upper =
+                upper_view_angle(eye, target, [0., 1., 0.], f32::from_bits(word(at + 24))).unwrap();
             assert_eq!(upper.to_bits(), word(at + 28), "case{case} upper angle");
             assert_eq!(
                 visible_strips(upper).unwrap(),
