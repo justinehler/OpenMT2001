@@ -2893,6 +2893,9 @@ mod input;
 #[cfg(test)]
 #[path = "intro/tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "intro/static_detail_tests.rs"]
+mod static_detail_tests;
 
 #[cfg(test)]
 #[path = "intro/focus_worker_tests.rs"]
