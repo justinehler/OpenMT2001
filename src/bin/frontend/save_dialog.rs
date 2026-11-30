@@ -249,6 +249,15 @@ impl Assets {
         )
         .map_or(0, |(offsets, _)| offsets.len().saturating_sub(1))
     }
+    /// 0x4326d0/0x432600 use the same extra step for input and paint.
+    fn scroll_maximum(&self, view: &View, index: usize) -> usize {
+        let (rows, visible) = if index == 0 {
+            (view.slots.len(), self.list_layout.visible_rows())
+        } else {
+            (self.info_rows(view), self.info_layout.visible_rows())
+        };
+        ui::list_slider_extent(rows, visible) as usize
+    }
     pub fn prepare(
         &self,
         renderer: &Renderer,
@@ -328,12 +337,15 @@ impl Assets {
             .take(self.list_layout.visible_rows())
         {
             let row = self.list_layout.text_bounds(i - view.first);
-            if view.selected == Some(i) {
-                shapes.rect(
-                    self.list_layout.highlight(i - view.first),
-                    [openmt2001::frontend_list::SELECTED_COLOR; 4],
-                );
-            }
+            // 0x497a20 enables List_paint's (0x430b50) row hover pulse.
+            ui::list_highlight(
+                &mut shapes,
+                self.list_layout,
+                i - view.first,
+                view.selected == Some(i),
+                pointer.and_then(|p| self.list_hit(p, view.first, view.slots.len())) == Some(i),
+                view.ui_tick,
+            );
             ui::text_fit(
                 &mut font2,
                 &self.tab2,
@@ -414,25 +426,15 @@ impl Assets {
                 }
             }
         }
-        // 4326d0 subtracts capacity from the actual primary/secondary row
-        // counts, not from a count padded to capacity. Short lists clamp to
-        // extent zero: 432990/432a80 paint the grey full-track idle handle.
-        for (index, bounds, value, maximum, paint_extent) in [
-            (
-                0,
-                LIST_SCROLL,
-                view.first,
-                view.slots
-                    .len()
-                    .saturating_sub(self.list_layout.visible_rows()),
-                ui::list_slider_extent(view.slots.len(), self.list_layout.visible_rows()),
-            ),
+        // 4326d0 uses actual row counts and adds one to the overflow.
+        // Short lists retain the grey full-track idle handle.
+        for (index, bounds, value, maximum) in [
+            (0, LIST_SCROLL, view.first, self.scroll_maximum(view, 0)),
             (
                 1,
                 INFO_SCROLL,
                 view.info_first,
-                info_rows.saturating_sub(self.info_layout.visible_rows()),
-                ui::list_slider_extent(info_rows, self.info_layout.visible_rows()),
+                ui::list_slider_extent(info_rows, self.info_layout.visible_rows()) as usize,
             ),
         ] {
             ui::Slider {
@@ -450,7 +452,7 @@ impl Assets {
                 &mut slider_shapes,
                 &mut controls,
                 &self.slider_textures,
-                paint_extent,
+                maximum as i32,
             );
         }
         for button in [Button::SaveAs, Button::Save, Button::Back, Button::Delete] {
@@ -743,12 +745,8 @@ impl View {
         !self.busy && (!matches!(button, Button::Save | Button::Delete) || self.selected.is_some())
     }
     pub fn scroll(&mut self, assets: &Assets, delta: i32) {
-        self.first = (self.first as i32 + delta).clamp(
-            0,
-            self.slots
-                .len()
-                .saturating_sub(assets.list_layout.visible_rows()) as i32,
-        ) as usize;
+        self.first =
+            (self.first as i32 + delta).clamp(0, assets.scroll_maximum(self, 0) as i32) as usize;
     }
     /// Typed text for the Save As name (496250): filename-safe, 155 px.
     pub fn input(&mut self, assets: &Assets, text: &str) {
@@ -833,15 +831,7 @@ impl View {
             return false;
         }
         let Some(point) = pointer else { return false };
-        let maximum = if index == 0 {
-            self.slots
-                .len()
-                .saturating_sub(assets.list_layout.visible_rows())
-        } else {
-            assets
-                .info_rows(self)
-                .saturating_sub(assets.info_layout.visible_rows())
-        };
+        let maximum = assets.scroll_maximum(self, index);
         let next = ui::slider_selection(track, point[1], maximum as i32, true) as usize;
         let first = if index == 0 {
             &mut self.first
@@ -922,15 +912,7 @@ impl View {
                 return None;
             }
             if let Some(point) = pointer.filter(|&point| inside(bounds, point)) {
-                let maximum = if index == 0 {
-                    self.slots
-                        .len()
-                        .saturating_sub(assets.list_layout.visible_rows())
-                } else {
-                    assets
-                        .info_rows(self)
-                        .saturating_sub(assets.info_layout.visible_rows())
-                };
+                let maximum = assets.scroll_maximum(self, index);
                 let current = if index == 0 {
                     self.first
                 } else {
@@ -1008,18 +990,8 @@ impl View {
                 return Some(CueTarget::Button(button));
             }
             for (index, (bounds, maximum)) in [
-                (
-                    LIST_SCROLL,
-                    self.slots
-                        .len()
-                        .saturating_sub(assets.list_layout.visible_rows()),
-                ),
-                (
-                    INFO_SCROLL,
-                    assets
-                        .info_rows(self)
-                        .saturating_sub(assets.info_layout.visible_rows()),
-                ),
+                (LIST_SCROLL, assets.scroll_maximum(self, 0)),
+                (INFO_SCROLL, assets.scroll_maximum(self, 1)),
             ]
             .into_iter()
             .enumerate()
@@ -1081,6 +1053,10 @@ impl View {
 mod save_list_order_tests;
 
 #[cfg(test)]
+#[path = "save_scroll_tests.rs"]
+mod save_scroll_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -1121,11 +1097,11 @@ mod tests {
             ..View::default()
         };
         for (index, bounds, maximum) in [
-            (0, LIST_SCROLL, 40 - assets.list_layout.visible_rows()),
+            (0, LIST_SCROLL, 41 - assets.list_layout.visible_rows()),
             (
                 1,
                 INFO_SCROLL,
-                assets.info_rows(&view) - assets.info_layout.visible_rows(),
+                assets.info_rows(&view) + 1 - assets.info_layout.visible_rows(),
             ),
         ] {
             assert!(maximum > 1);
