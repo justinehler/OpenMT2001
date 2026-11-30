@@ -133,9 +133,12 @@ pub(super) fn edit_terms(
 
 pub(super) fn validate_local(script: &super::actions::Script) -> Result<(), String> {
     for timed in &script.actions {
-        if !matches!(timed.action, Action::Price { .. } | Action::Stock { .. }) {
+        if !matches!(
+            timed.action,
+            Action::Price { .. } | Action::Stock { .. } | Action::Convert { .. }
+        ) {
             return Err(format!(
-                "--actions line {}: {} is unsupported in a local run; only price and stock are supported",
+                "--actions line {}: {} is unsupported in a local run; only price, stock and convert are supported",
                 timed.line,
                 timed.action.name()
             ));
@@ -170,7 +173,68 @@ pub(super) fn apply_local(
                 increase,
             }
         }),
+        Action::Convert { category, business } => {
+            let label = session
+                .world
+                .catalog
+                .info
+                .row(*business as usize)
+                .map(|info| word(&info[..], 8))
+                .ok_or("business type outside the catalog")?;
+            operation(
+                session,
+                assets,
+                *category,
+                openmt2001::business_controls::Action::Convert {
+                    selected_label: label,
+                },
+            )
+        }
         _ => Err(format!("{} is unsupported in a local run", action.name())),
+    }
+}
+
+/// Use the same selection guards, affordability check, pending flag and queued
+/// command producer as the building panel. Presentation calls have no window
+/// in a local headless run.
+pub(super) fn operation(
+    session: &mut Session<'_>,
+    assets: &CommandAssets<'_, '_>,
+    category: u32,
+    action: openmt2001::business_controls::Action,
+) -> Result<Outcome, String> {
+    let Some((building, business)) = owned_business(session, category, None)? else {
+        return Ok(Outcome::Refused(format!(
+            "no business of ours on block {category}"
+        )));
+    };
+    match session.business_operation(building, action, assets.image, [false; 2], |call| {
+        use openmt2001::business_controls::Call;
+        match call {
+            Call::Ui { .. } | Call::Disable(_) | Call::ClearConversionSelection => Ok(()),
+            other => Err(format!(
+                "unresolved building operation presentation {other:?}"
+            )),
+        }
+    }) {
+        Ok(true) => {
+            let mut detail = format!("business {business} (building {building})");
+            for (_, outer, admission, _, command) in session.live_commands.snapshot()? {
+                if let openmt2001::live_commands::Command::Convert(command) = command
+                    && command.building as usize == building
+                {
+                    detail.push_str(&format!(
+                        ", kind={}, queue_due_total={outer}, admission_due_total={admission}",
+                        command.kind
+                    ));
+                }
+            }
+            Ok(Outcome::Applied(detail))
+        }
+        Ok(false) => Ok(Outcome::Refused(format!(
+            "business {business} (building {building}): not submitted"
+        ))),
+        Err(error) => Ok(Outcome::Refused(error)),
     }
 }
 
@@ -184,12 +248,14 @@ mod tests {
             super::super::actions::Script::parse("10000 price 30 0 +1\n20000 rent 30 -1").unwrap();
         assert_eq!(
             validate_local(&script).unwrap_err(),
-            "--actions line 2: rent is unsupported in a local run; only price and stock are supported"
+            "--actions line 2: rent is unsupported in a local run; only price, stock and convert are supported"
         );
         assert!(
             validate_local(
-                &super::super::actions::Script::parse("10000 price 30 0 +1\n20000 stock 30 0 -1")
-                    .unwrap()
+                &super::super::actions::Script::parse(
+                    "10000 price 30 0 +1\n20000 stock 30 0 -1\n30000 convert 30 3"
+                )
+                .unwrap()
             )
             .is_ok()
         );
