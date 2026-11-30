@@ -1090,6 +1090,7 @@ impl<'data> Session<'data> {
     /// allocation and resource release; shared code owns list/occupancy stores.
     pub fn advance_pending(
         &mut self,
+        image: &crate::pe::PeImage<'_>,
         board: &crate::board::Board,
         controls: &mut crate::pending_world::Controls,
         mut effect: impl FnMut(
@@ -1114,6 +1115,7 @@ impl<'data> Session<'data> {
         }
         let tree_state = self.models.tree_state.clone();
         let result = crate::live_commands::PendingRuntime {
+            image,
             city: &mut self.world.city,
             roster: &self.roster,
             commands: &mut self.live_commands,
@@ -2024,7 +2026,12 @@ impl<'data> Session<'data> {
         };
         let mut allocation_next = 0x20000000_u32;
         let mut static_rng_tail_next = 0;
-        let mut saved_player_metadata = [[0u8; 48]; 6];
+        // Original 48ce60 leaves an unregistered setup row with character and
+        // kind -1. A save holds rows only for its players, so a load keeps
+        // this state in the others, as a new city does.
+        let mut unregistered = [0u8; 48];
+        unregistered[..8].fill(0xff);
+        let mut saved_player_metadata = [unregistered; 6];
         if !load_mode {
             let mut pending = crate::player_script::PendingRoster::default();
             if let Some(launch) = &skirmish {

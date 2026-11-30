@@ -2997,12 +2997,6 @@ impl Host {
                     Ok(0)
                 }
                 Event::Pending(
-                    openmt2001::live_commands::PendingCall::Refresh, None,
-                ) => {
-                    omitted.insert(0x41f410);
-                    Ok(0)
-                }
-                Event::Pending(
                     openmt2001::live_commands::PendingCall::World(
                         openmt2001::pending_world::Event::Progress { group, .. },
                     ),
@@ -3497,6 +3491,13 @@ impl Host {
             u32::from(self.auction.is_some())
         }
     }
+    /// Whether the auction panel receives interface updates, which run its
+    /// turn countdown (415ca0) and automatic pull-out. Mode 4 (Options,
+    /// statistics) disables its group, and 43c8e0 skips a disabled group.
+    /// The countdown itself has no pause gate.
+    fn auction_panel_updates(&self) -> bool {
+        self.interface_mode() != 4 && self.auction.as_ref().is_some_and(|a| a.visible)
+    }
     fn visit_announcement(&mut self, session: &mut Session<'_>) -> Result<(), String> {
         session.advance_interface_tick(
             1,
@@ -3613,7 +3614,7 @@ impl Host {
             }
         }
         drop(runtime);
-        if !self.auction.as_ref().is_some_and(|a| a.visible) {
+        if !self.auction_panel_updates() {
             return Ok(());
         }
         let player = local_player(session)?;
@@ -5446,3 +5447,7 @@ mod picked3d_tests;
 #[cfg(test)]
 #[path = "live_host/restored_card_tests.rs"]
 mod restored_card_tests;
+
+#[cfg(test)]
+#[path = "live_host/removal_footprint_tests.rs"]
+mod removal_footprint_tests;
