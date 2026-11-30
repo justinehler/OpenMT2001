@@ -361,7 +361,7 @@ impl CpuResources {
     }
     pub fn insert_primary(
         &mut self,
-        c: &super::process_image::Cells,
+        models: &openmt2001::game_data::interface::PanelModels,
         model: CpuModel,
     ) -> Result<(), String> {
         let id = model.source.panel;
@@ -372,7 +372,8 @@ impl CpuResources {
         let super::registration::Descriptor::Model(ordinal) = entry.descriptor else {
             return Err("Generated descriptor is not an archive model".into());
         };
-        let actual = super::registration::asset(c, super::navigation::Group::Primary, ordinal)?;
+        let actual =
+            super::registration::asset(models, super::navigation::Group::Primary, ordinal)?;
         let normalize = |s: &str| s.replace('\\', "/").to_ascii_lowercase();
         if normalize(&actual) != normalize(&model.source.path) {
             return Err("CPU model source path differs from actual descriptor asset".into());
@@ -388,7 +389,7 @@ impl CpuResources {
     /// Loader ownership only: no descriptor copy, name lookup or model bind.
     pub(super) fn insert_unbound_model(
         &mut self,
-        c: &super::process_image::Cells,
+        models: &openmt2001::game_data::interface::PanelModels,
         model: CpuModel,
     ) -> Result<(), String> {
         let id = model.source.panel;
@@ -399,7 +400,8 @@ impl CpuResources {
         let super::registration::Descriptor::Model(ordinal) = entry.descriptor else {
             return Err("Special descriptor is not an archive model".into());
         };
-        let actual = super::registration::asset(c, super::navigation::Group::Primary, ordinal)?;
+        let actual =
+            super::registration::asset(models, super::navigation::Group::Primary, ordinal)?;
         let normalize = |s: &str| s.replace('\\', "/").to_ascii_lowercase();
         if normalize(&actual) != normalize(&model.source.path)
             || self.models.contains_key(&id)

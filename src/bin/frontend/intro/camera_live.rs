@@ -1,4 +1,6 @@
 //! Retained camera authority, UI adapters and explicit source integration boundaries.
+#[path = "camera_live/construction_data.rs"]
+pub(crate) mod construction_data;
 #[path = "camera_live/native_initializers.rs"]
 pub(crate) mod native_initializers;
 #[path = "camera_live/owned_factories.rs"]

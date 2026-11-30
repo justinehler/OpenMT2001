@@ -1,5 +1,6 @@
 //! UI-owned v1.4 auction sounds. The retained worker receives the sound handle
 //! synchronously, just as original 4ad760 returns a handle to each controller.
+use openmt2001::content_path::ContentPath as _;
 use openmt2001::pe::PeImage;
 use std::{collections::BTreeMap, path::Path};
 
@@ -66,9 +67,9 @@ fn pcm16(path: &Path) -> Result<Vec<f32>, String> {
 
 impl Assets {
     pub fn load(image: &PeImage<'_>, installer: &Path) -> Result<Self, String> {
-        let directory = installer.join("Standard/sound/high");
+        let directory = installer.content_join("Standard/sound/high");
         let filename = |address| {
-            native_name(image, address).map(|name| directory.join(name.replace('\\', "/")))
+            native_name(image, address).map(|name| directory.content_join(name.replace('\\', "/")))
         };
         Ok(Self {
             announcement: pcm16(&filename(0x534c50)?)?,
