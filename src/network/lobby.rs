@@ -43,6 +43,10 @@ pub enum Request {
     },
     /// Change only readiness, preserving intervening character selections.
     ToggleReady,
+    /// Rename only the row owned by the sender's transport identity.
+    Name {
+        name: Vec<u8>,
+    },
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -55,9 +59,17 @@ pub enum Action {
 fn text(bytes: &[u8], max: usize) -> bool {
     !bytes.is_empty() && bytes.len() <= max && bytes.iter().all(|&b| b >= 32 && b != 127)
 }
+/// Name edits use the same printable Windows-1252 alphabet as the local editor.
+/// Undefined code-page bytes cannot be entered locally and are rejected on the wire.
+fn valid_name(name: &[u8]) -> bool {
+    text(name, 31)
+        && !name
+            .iter()
+            .any(|b| matches!(b, 0x81 | 0x8d | 0x8f | 0x90 | 0x9d))
+}
 impl Settings {
     pub(super) fn validate(&self) -> Result<()> {
-        if !text(&self.name, 16)
+        if !text(&self.name, 31)
             || !text(&self.map, 31)
             || self.level == 0
             || self.difficulty > 2
@@ -177,6 +189,7 @@ impl Snapshot {
             .ok_or(Error::Row)
     }
     pub fn request(&mut self, peer: u8, request: Request) -> Result<()> {
+        request.validate()?;
         self.change(|next| match request {
             Request::Join { name, token } => {
                 if peer == 0 || peer as usize >= SLOTS || next.local_row(peer).is_some() {
@@ -207,6 +220,11 @@ impl Snapshot {
                 let row = next.local_row(peer).ok_or(Error::Peer)?;
                 let token = next.unused(next.rows[row].player.token, direction)?;
                 next.rows[row].player.token = token;
+                Ok(())
+            }
+            Request::Name { name } => {
+                let row = next.local_row(peer).ok_or(Error::Peer)?;
+                next.rows[row].player.name = name;
                 Ok(())
             }
             Request::ToggleReady => {
@@ -319,6 +337,7 @@ impl Request {
     pub(super) fn validate(&self) -> Result<()> {
         match self {
             Self::Join { name, token } if text(name, 31) && (0..10).contains(token) => Ok(()),
+            Self::Name { name } if valid_name(name) => Ok(()),
             Self::Edit { token, .. } if (0..10).contains(token) => Ok(()),
             Self::Character { direction: -1 | 1 } | Self::ToggleReady => Ok(()),
             _ => Err(Error::Row),
