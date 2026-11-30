@@ -86,8 +86,8 @@ impl Construction<'_> {
             return Err("player constructor requires fresh valid storage".into());
         }
         let allocator = std::cell::RefCell::new(&mut self.allocate);
-        player.initialize_common_optional_name(
-            self.image.default_player_name()?,
+        player.initialize_common(
+            crate::engine_wording::default_player_name(self.image.default_player_name()?),
             &mut || {
                 let mut account = (allocator.borrow_mut())()?.ok_or("account allocation failed")?;
                 self.registry

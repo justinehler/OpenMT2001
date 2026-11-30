@@ -208,18 +208,6 @@ impl Player {
         make_account: &mut impl FnMut() -> Result<Auxiliary, String>,
         make_command: &mut impl FnMut() -> Result<Option<Auxiliary>, String>,
     ) -> Result<(), String> {
-        self.initialize_common_optional_name(Some(default_name), make_account, make_command)
-    }
-
-    /// Missing default display text leaves a terminated empty name. Later roster
-    /// registration still applies the selected player's explicit name normally.
-    pub(crate) fn initialize_common_optional_name(
-        &mut self,
-        default_name: Option<&[u8]>,
-        make_account: &mut impl FnMut() -> Result<Auxiliary, String>,
-        make_command: &mut impl FnMut() -> Result<Option<Auxiliary>, String>,
-    ) -> Result<(), String> {
-        let default_name = default_name.unwrap_or_default();
         if self.reference == 0 || self.bytes.len() < 0x224 {
             return Err("common player constructor requires valid storage".into());
         }

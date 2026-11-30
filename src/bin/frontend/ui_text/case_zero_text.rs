@@ -1035,7 +1035,7 @@ impl Literals {
             .get(openmt2001::game_data::interface::TEXT_LITERALS)
             .map_err(|error| error.to_string())?;
         Ok(Self {
-            version: literals.version.clone(),
+            version: openmt2001::engine_wording::version_label(&literals.version).to_vec(),
             space: literals.space.clone(),
             colors: literals.colors,
         })

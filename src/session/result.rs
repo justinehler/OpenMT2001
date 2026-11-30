@@ -1,6 +1,7 @@
 //! Original result hubs execute in the retained scenario VM and city.
 use super::{CommandAssets, Session};
 use crate::content_path::ContentPath as _;
+use crate::game_data::credits::{CREDITS, Credits};
 use crate::{business_binding, level_script, level_startup, lua4::Value, outcome_notice::Sequence};
 
 /// One original4b1b20 record: optional localized heading plus up to five
@@ -161,7 +162,7 @@ impl ResultPresentation {
                     return Err("result credits argument is missing".into());
                 };
                 self.credits = matches!(value, Value::Bytes(_));
-                self.credit_rows = if self.credits { 32 } else { 0 };
+                self.credit_rows = if self.credits { CREDIT_ROWS } else { 0 };
             }
             level_script::Command::ResultEnableBypass => self.bypass_enabled = true,
             level_script::Command::ResultDisableBypass => self.bypass_enabled = false,
@@ -400,6 +401,10 @@ impl Session<'_> {
             let already_ended = presentation.end_requested.is_some();
             for (command, args) in &self.hooks.commands[before..] {
                 presentation.apply(command, args)?;
+                if matches!(command, level_script::Command::ResultCredits) && presentation.credits {
+                    presentation.credit_rows =
+                        credit_row_count(assets.image.game_data()?.get(CREDITS).ok())?;
+                }
                 if matches!(command, level_script::Command::ResultFireworks) {
                     presentation.fireworks_seed = Some(self.particle_random_state);
                 }
@@ -430,6 +435,40 @@ fn has_cut_scene_end_handler(runtime: &mut crate::lua4::Runtime) -> Result<bool,
     Ok(true)
 }
 
+/// One title, eleven programmers and twenty fixed records.
+const CREDIT_ROWS: usize = 32;
+
+/// Rows the credit sequence will show: the supplied list, or the single note
+/// that stands in for it.
+fn credit_row_count(supplied: Option<&Credits>) -> Result<usize, String> {
+    Ok(match supplied {
+        Some(_) => CREDIT_ROWS,
+        None => credits_note()?.len(),
+    })
+}
+
+/// The engine does not carry the names, so without them it says where they are.
+fn credits_note() -> Result<Vec<CreditRow>, String> {
+    Ok(vec![CreditRow {
+        heading_id: None,
+        names: crate::engine_wording::CREDITS_NOTE
+            .iter()
+            .map(|line| credit_glyphs(line.as_bytes()))
+            .collect::<Result<_, _>>()?,
+    }])
+}
+
+fn credit_glyphs(name: &[u8]) -> Result<Vec<u8>, String> {
+    name.iter()
+        .map(|&value| {
+            value
+                .checked_sub(32)
+                .filter(|&value| value < 95)
+                .ok_or_else(|| "credit name has unsupported font glyph".to_string())
+        })
+        .collect()
+}
+
 /// Original4b1bc0 constructs one opening title, eleven shuffled programmer
 /// names, then twenty fixed credit records.
 /// The RNG at8b06e8 is separate from Lua Random.ZeroTo's93aee8 node.
@@ -437,23 +476,22 @@ pub fn credit_lines(
     image: &crate::pe::PeImage<'_>,
     random_state: &mut u32,
 ) -> Result<Vec<CreditRow>, String> {
-    let credits = image.item(crate::game_data::credits::CREDITS)?;
+    credit_rows_from(image.game_data()?.get(CREDITS).ok(), random_state)
+}
+
+fn credit_rows_from(
+    supplied: Option<&Credits>,
+    random_state: &mut u32,
+) -> Result<Vec<CreditRow>, String> {
+    let Some(credits) = supplied else {
+        return credits_note();
+    };
     let mut order: [usize; 11] = std::array::from_fn(|slot| slot);
     for i in 0..order.len() {
         *random_state = random_state.wrapping_mul(0x343fd).wrapping_add(0x269ec3);
         let pick = ((*random_state >> 16) & 0x7fff) as usize % order.len();
         order.swap(i, pick);
     }
-    let glyphs = |name: &Vec<u8>| {
-        name.iter()
-            .map(|&value| {
-                value
-                    .checked_sub(32)
-                    .filter(|&value| value < 95)
-                    .ok_or_else(|| "credit name has unsupported font glyph".to_string())
-            })
-            .collect::<Result<Vec<_>, _>>()
-    };
     let mut rows = vec![CreditRow {
         heading_id: Some(credits.opening.0),
         names: Vec::new(),
@@ -461,13 +499,17 @@ pub fn credit_lines(
     for position in order {
         rows.push(CreditRow {
             heading_id: None,
-            names: vec![glyphs(&credits.programmers[position])?],
+            names: vec![credit_glyphs(&credits.programmers[position])?],
         });
     }
     for record in &credits.records {
         rows.push(CreditRow {
             heading_id: record.heading.map(|heading| heading.0),
-            names: record.names.iter().map(glyphs).collect::<Result<_, _>>()?,
+            names: record
+                .names
+                .iter()
+                .map(|name| credit_glyphs(name))
+                .collect::<Result<_, _>>()?,
         });
     }
     Ok(rows)
@@ -488,5 +530,52 @@ mod cut_scene_tests {
         // A present handler that returns nil still suppresses the fallback.
         assert!(super::has_cut_scene_end_handler(&mut vm).unwrap());
         assert!(super::has_cut_scene_end_handler(&mut vm).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod credit_tests {
+    use super::*;
+    use crate::executable::text::TextKey;
+    use crate::game_data::credits::CreditRecord;
+
+    fn text(glyphs: &[u8]) -> Vec<u8> {
+        glyphs.iter().map(|glyph| glyph + 32).collect()
+    }
+
+    #[test]
+    fn supplied_credits_fill_the_whole_sequence_with_their_names() {
+        let credits = Credits {
+            opening: TextKey(5),
+            programmers: std::array::from_fn(|i| format!("Authored {i}").into_bytes()),
+            records: std::array::from_fn(|i| CreditRecord {
+                heading: Some(TextKey(6)),
+                names: vec![format!("Invented {i}").into_bytes()],
+            }),
+        };
+        let rows = credit_rows_from(Some(&credits), &mut 1).unwrap();
+        assert_eq!(rows.len(), CREDIT_ROWS);
+        assert_eq!(credit_row_count(Some(&credits)).unwrap(), CREDIT_ROWS);
+        assert_eq!(rows[0].heading_id, Some(5));
+        assert_eq!(text(&rows[31].names[0]), b"Invented 19");
+    }
+
+    #[test]
+    fn absent_credits_show_one_note_and_leave_the_random_state() {
+        let mut state = 17;
+        let rows = credit_rows_from(None, &mut state).unwrap();
+        assert_eq!(state, 17);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(credit_row_count(None).unwrap(), rows.len());
+        assert_eq!(rows[0].heading_id, None);
+        // The layout holds at most five lines in a row.
+        assert!(rows[0].names.len() <= 5);
+        assert!(
+            rows[0]
+                .names
+                .iter()
+                .map(|glyphs| text(glyphs))
+                .eq(crate::engine_wording::CREDITS_NOTE.map(|line| line.as_bytes().to_vec()))
+        );
     }
 }

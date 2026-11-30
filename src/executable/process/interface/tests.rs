@@ -77,6 +77,18 @@ fn a_file_without_the_references_has_no_literals() {
     assert_eq!(discover(&bytes, &anchors), Err(Absence::Missing));
 }
 
+#[test]
+fn an_unreadable_version_label_keeps_the_rest_of_the_item() {
+    let (bytes, anchors) = fixture(false);
+    let raw = RawPe::parse(&bytes).unwrap();
+    let mut fields = locate::<4>(&raw, FIELDS, &anchors, None).unwrap();
+    fields[0].clear();
+    let text = text_literals(&raw, &fields).unwrap();
+    assert!(text.version.is_empty());
+    assert_eq!(text.space, b"authored value 1");
+    assert_eq!(text.colors, COLORS);
+}
+
 /// Each supplied version resolves to its own strings at its reviewed positions,
 /// both by identity and by the code contexts alone.
 fn original(name: &str, positions: [u32; 4]) {
