@@ -35,11 +35,21 @@ fn script_modal_admission_resets_speed_and_preserves_paused_lifetime() {
             ui.advance_to(host.prompt_updates());
             assert_eq!(ui.take_dialog_replies().len(), 1, "expires on update 1001");
             assert_eq!(
-                (pause, timers),
-                before,
+                (&pause, &timers),
+                (&before.0, &before.1),
                 "admission does not alter pause owners"
             );
             assert_eq!(host.policy.scheduler.iterations, 1, "1x remains selected");
+            host.set_fast(true);
+            assert_eq!(
+                host.policy.scheduler.iterations, 4,
+                "explicit fast selection"
+            );
+            assert_eq!(
+                (&pause, &timers),
+                (&before.0, &before.1),
+                "speed selection must not dismiss a script pause"
+            );
         }
     }
 }

@@ -78,7 +78,9 @@ impl Controls {
     }
     pub(super) fn from_raw(raw: &RawRecord, strategic: bool) -> Result<Self, String> {
         let kind = u32::from_le_bytes(raw[..4].try_into().unwrap());
-        if (strategic && kind != 4) || (!strategic && !matches!(kind, 0 | 6 | 12 | 13)) {
+        // 0x483da0 saves both raw records unchanged, including follow kinds
+        // 9/10; 0x483dd0 restores the primary without a kind restriction.
+        if (strategic && kind != 4) || (!strategic && !matches!(kind, 0 | 6 | 9 | 10 | 12 | 13)) {
             return Err(format!(
                 "Raw camera kind{kind} has no supported legacy return/control projection"
             ));
@@ -389,7 +391,177 @@ impl Producer {
     }
     pub(super) fn retire(mut self) -> (camera_live::owner::Owner, Result<(), String>) {
         let result = self.publisher.retire();
+        self.core.owner.retire_resident_source();
         (self.core.into_owner(), result)
+    }
+}
+
+impl Producer {
+    pub(super) fn select_citizen(
+        &mut self,
+        snapshot: &super::citizen::Snapshot,
+        first_person: bool,
+    ) -> Result<Option<camera_live::ui_selection::SelectionState>, String> {
+        if let Some(error) = self.error() {
+            return Err(error.to_owned());
+        }
+        self.core.select_citizen(snapshot, first_person)
+    }
+    pub(super) fn restore_citizen(
+        &mut self,
+        raw: Capture,
+        selection: Option<camera_live::ui_selection::SelectionState>,
+    ) -> Result<(), String> {
+        self.core.restore_citizen(raw, selection);
+        self.publisher.publish(self.capture(), 0)
+    }
+    pub(super) fn follow_citizen(
+        &mut self,
+        snapshot: &super::citizen::Snapshot,
+        first_person: bool,
+        assets: &crate::selection::Assets,
+        amount: f32,
+    ) -> Result<CameraSample, String> {
+        snapshot.source.validate_binding(&snapshot.binding)?;
+        let owner = &mut self.core.owner;
+        let capture = owner.capture();
+        let mut rows = capture.into_records();
+        let kind = if first_person { 10 } else { 9 };
+        // 0x481a90 switches an indoor resident to the block camera.
+        if !first_person && owner.kind() == 12 {
+            // Once 0x481c00 switches to12, subsequent callbacks stay on12.
+            // The mode-5 panel continues refreshing its resident independently.
+            let mut state =
+                openmt2001::camera::primary::Primary::decode(rows[0]).map_err(str::to_owned)?;
+            state
+                .mode12(
+                    openmt2001::camera::primary::Mode12Input {
+                        build_visible: false,
+                        enable_translation: false,
+                        enable_keyboard: false,
+                        enable_rotation: false,
+                        enable_zoom: false,
+                        buttons: [false; 2],
+                        delta: [0; 2],
+                        keys: [false; 4],
+                        sensitivity: 50,
+                        legacy_yaw: false,
+                        invert_vertical: false,
+                        low_height: false,
+                    },
+                    &mut openmt2001::x87::portable_trig::PortableTrig,
+                )
+                .map_err(str::to_owned)?;
+            rows[0] = *state.raw();
+        } else if !first_person && let Some(category) = snapshot.indoor_category {
+            let input =
+                camera_live::selection::block(assets, category, 120f32.to_bits(), 80f32.to_bits())?;
+            rows[0] = openmt2001::camera::primary::Primary::initialize_block_words(
+                rows[0],
+                input,
+                &mut openmt2001::x87::portable_trig::PortableTrig,
+            )
+            .map_err(str::to_owned)?;
+            rows[0][..4].copy_from_slice(&12_u32.to_le_bytes());
+            rows[0][0x78..0x7c].copy_from_slice(&0_u32.to_le_bytes());
+        } else {
+            let mut state =
+                openmt2001::camera::primary::Primary::decode(rows[0]).map_err(str::to_owned)?;
+            if state.view().mode != kind {
+                state
+                    .initialize_resident(first_person)
+                    .map_err(str::to_owned)?;
+            }
+            state
+                .resident_follow(
+                    snapshot.follow,
+                    &mut openmt2001::x87::portable_trig::PortableTrig,
+                )
+                .map_err(str::to_owned)?;
+            rows[0] = *state.raw();
+        }
+        let mut state =
+            openmt2001::camera::primary::Primary::decode(rows[0]).map_err(str::to_owned)?;
+        state
+            .common_with_trig(&mut openmt2001::x87::portable_trig::PortableTrig)
+            .map_err(str::to_owned)?;
+        state.sample(amount).map_err(str::to_owned)?;
+        rows[0] = *state.raw();
+        owner.restore(Capture::from_records(rows));
+        self.sample_citizen(amount)
+    }
+    pub(super) fn sample_citizen(&mut self, amount: f32) -> Result<CameraSample, String> {
+        let pose = self.core.owner.sample(amount)?;
+        self.publisher.publish(self.capture(), 0)?;
+        Ok(CameraSample {
+            eye: pose.eye.map(f32::from_bits),
+            target: pose.target.map(f32::from_bits),
+            up: pose.up.map(f32::from_bits),
+            vertical_fov: NORMAL_CITY_VERTICAL_FOV,
+        })
+    }
+}
+impl Core {
+    fn restore_citizen(
+        &mut self,
+        raw: Capture,
+        selection: Option<camera_live::ui_selection::SelectionState>,
+    ) {
+        let kind = u32::from_le_bytes(raw.records()[0][..4].try_into().unwrap());
+        self.owner.set_kind(kind);
+        self.owner.restore(raw);
+        self.owner.replace_ui_selection(selection);
+    }
+    fn select_citizen(
+        &mut self,
+        snapshot: &super::citizen::Snapshot,
+        first_person: bool,
+    ) -> Result<Option<camera_live::ui_selection::SelectionState>, String> {
+        use camera_live::ui_selection::SelectionState;
+        snapshot.source.validate_binding(&snapshot.binding)?;
+        let previous = self.owner.ui_selection().ok().cloned();
+        let mut rows = self.capture().into_records();
+        // Legacy presentation transports sampled poses; seed common processing
+        // from that same pose before adopting the actual follow callback.
+        rows[0].copy_within(0x4c..0x58, 4);
+        rows[0].copy_within(0x58..0x64, 0x10);
+        let mut state =
+            openmt2001::camera::primary::Primary::decode(rows[0]).map_err(str::to_owned)?;
+        state
+            .initialize_resident(first_person)
+            .map_err(str::to_owned)?;
+        rows[0] = *state.raw();
+        if self.owner.resident_descriptors().is_err()
+            || self.owner.resident_descriptors()?.source().is_err()
+        {
+            self.owner
+                .install_resident_source(&snapshot.source, snapshot.source.epoch().serial())?;
+        }
+        if self.owner.resident_descriptors()?.source()? != &snapshot.source {
+            return Err("citizen source differs from camera Owner World".into());
+        }
+        let selected = self
+            .owner
+            .resident_descriptors_mut()?
+            .selected(
+                snapshot.binding.clone(),
+                snapshot.query.kind as i16,
+                snapshot.query.id as u32,
+            )?
+            .selected();
+        let mut selection = previous.clone().unwrap_or_else(|| {
+            SelectionState::installed(None, None, None, None, None, None, -1, -1)
+        });
+        // 0x4c3a20 publishes the picked descriptor and null related business.
+        selection.transient = Some(selected);
+        selection.current = Some(selected);
+        selection.published = Some(selected);
+        selection.related = None;
+        selection.selected_building = None;
+        self.owner.restore(Capture::from_records(rows));
+        self.owner.set_kind(if first_person { 10 } else { 9 });
+        self.owner.replace_ui_selection(Some(selection));
+        Ok(previous)
     }
 }
 
@@ -424,6 +596,8 @@ pub(super) struct Turn {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Resolved {
+    /// Live picking admission closed before this queued input reached Host.
+    Suppressed,
     Local,
     Actor(camera_live::selection::SelectedBuilding),
     UnlinkedBlock(u32),
@@ -577,6 +751,7 @@ impl TutorialStart {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum BlockOrigin {
     Selection,
+    Action,
     Navigator,
     Locator,
     StrategicDoubleClick,
@@ -585,6 +760,7 @@ pub(super) enum BlockOrigin {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ActorOrigin {
     Scene,
+    Action,
     Locator,
     Adjustment,
     Hyperlink,
@@ -785,6 +961,20 @@ impl Core {
                 raw = RawCommit::None;
             }
             Event::Block {
+                selected,
+                origin: BlockOrigin::Action,
+                ..
+            }
+            | Event::Actor {
+                selected,
+                origin: ActorOrigin::Action,
+                ..
+            } => {
+                // 4c3b80's ordinary action changes panels, not the camera.
+                view.active.selected = Some(selected);
+                raw = RawCommit::None;
+            }
+            Event::Block {
                 category,
                 selected,
                 origin,
@@ -838,7 +1028,7 @@ impl Core {
                     )?;
                     kind = Some(12);
                 }
-                Resolved::Local => {
+                Resolved::Local | Resolved::Suppressed => {
                     return Err(
                         "Actor camera turn omitted actual live selected-building input".into(),
                     );
@@ -987,12 +1177,34 @@ pub(super) fn enqueue(
     adjustment: Option<crate::business_adjustment::State>,
     open_adjustment: bool,
 ) -> Result<(), String> {
+    enqueue_with_picks(
+        queue,
+        sender,
+        turn,
+        event,
+        adjustment,
+        open_adjustment,
+        Vec::new(),
+    )
+}
+#[allow(clippy::too_many_arguments)]
+pub(super) fn enqueue_with_picks(
+    queue: &mut std::collections::VecDeque<Pending>,
+    sender: &std::sync::mpsc::Sender<super::FreshRequest>,
+    turn: Turn,
+    event: Event,
+    adjustment: Option<crate::business_adjustment::State>,
+    open_adjustment: bool,
+    picks: Vec<crate::tutorial_two_interaction::Pick>,
+) -> Result<(), String> {
     let (reply, result) = std::sync::mpsc::channel();
+    let request = if picks.is_empty() {
+        super::FreshRequest::CameraTurn { turn, reply }
+    } else {
+        super::FreshRequest::PickedCameraTurn { picks, turn, reply }
+    };
     sender
-        .stall_send(
-            super::FreshRequest::CameraTurn { turn, reply },
-            openmt2001::stall_site!("channel send"),
-        )
+        .stall_send(request, openmt2001::stall_site!("channel send"))
         .map_err(|_| "Camera selection Session closed".to_owned())?;
     queue.push_back(Pending {
         posts: Vec::new(),
@@ -1330,6 +1542,7 @@ pub(super) fn commit_refresh(previous: &mut Inspection, next: &mut Inspection) {
     next.strategic = previous.strategic;
     transfer(&mut previous.camera_producer, &mut next.camera_producer)
         .expect("preflighted empty refresh producer destination");
+    next.citizen = std::mem::take(&mut previous.citizen);
     next.camera_ready = previous.camera_ready.take();
     next.camera_epoch = previous.camera_epoch;
     next.camera_turns = std::mem::take(&mut previous.camera_turns);

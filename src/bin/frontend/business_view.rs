@@ -610,6 +610,20 @@ impl Assets {
                 surfaces.push(plot);
             }
             if state.mode == 0 && state.info == 0 && !data.report.expenses.is_empty() {
+                // 0x407380/0x409bb0 place this navy fill behind the ordinary
+                // business selector; class-2 reports have no expense rows.
+                let mut selector_band = Surface::solid();
+                let top = self.bounds[1] + 142.;
+                selector_band.rect(
+                    [
+                        self.detail_buttons[0][0] + 2.,
+                        top,
+                        self.detail_buttons[1][0] + 5.,
+                        top + self.textures[97].height as f32 - 4.,
+                    ],
+                    [0xcc183088; 4],
+                );
+                surfaces.push(selector_band);
                 for (i, rect) in self.detail_buttons.iter().enumerate() {
                     let texture = 97
                         + i * 4
@@ -714,10 +728,11 @@ impl Assets {
                             self.palette[9],
                         )?;
                     }
-                } else if state.mode != 3 {
-                    if state.mode == 4 {
-                        text(&mut font, &self.strings[84], self.layout.quote, false)?;
-                    }
+                } else if state.mode == 4 || price.is_some() {
+                    // 0x406a80 draws both Refurbish quote texts only after a
+                    // selection; 0x408430 supplies that target's amount.
+                    let caption = if state.mode == 3 { 87 } else { 84 };
+                    text(&mut font, &self.strings[caption], self.layout.quote, false)?;
                     if let Some(price) = price {
                         ui::text_fit(
                             &mut font,
@@ -867,6 +882,25 @@ impl View {
                 ..Self::default()
             };
         }
+    }
+    /// Original 0x407660 keeps selection, leaves only trade mode, and resets
+    /// the information choice/subcontrols before refreshing the selected rows.
+    pub fn trade_completed(&mut self, building: usize) {
+        if self.building != Some(building) {
+            return;
+        }
+        if self.mode == 2 {
+            self.mode = 0;
+        }
+        self.info = 0;
+        self.selected = None;
+        self.pressed = None;
+        self.hovered = None;
+        self.scroll_capture = None;
+        self.action = None;
+        // Discard a pre-completion inspection; request the applied state.
+        self.pending = None;
+        self.refresh = true;
     }
     pub fn poll(&mut self) {
         if let Some(rx) = &self.pending {

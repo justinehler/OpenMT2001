@@ -13,16 +13,22 @@ impl Ownership {
         world: &openmt2001::level_startup::World,
         players: &crate::player_info::State,
     ) -> Result<Self, String> {
+        Self::from_categories(&world.categories, &players.records)
+    }
+
+    pub fn from_categories(
+        categories: &[[u8; 380]; 52],
+        players: &[[u8; 440]],
+    ) -> Result<Self, String> {
         let mut badges = [crate::ownership_badges::Badge {
             character: None,
             remaining: 0,
         }; 52];
         for (i, badge) in badges.iter_mut().enumerate() {
-            let row = &world.categories[i];
+            let row = &categories[i];
             let owner = row[5] as i8;
             if owner != 0 {
                 let player = players
-                    .records
                     .get(usize::try_from(owner - 1).map_err(|_| "negative category owner")?)
                     .ok_or("category owner leaves live roster")?;
                 let character =
@@ -37,11 +43,10 @@ impl Ownership {
         Ok(Self {
             badges,
             groups: players
-                .records
                 .iter()
                 .map(|player| {
                     (0..52)
-                        .filter(|&i| world.categories[i][0x74] != 0 && player[0x174 + i] != 0)
+                        .filter(|&i| categories[i][0x74] != 0 && player[0x174 + i] != 0)
                         .collect()
                 })
                 .collect(),

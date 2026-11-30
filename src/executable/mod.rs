@@ -1,0 +1,74 @@
+//! The boundary between the user's executable and the engine's 1.4 data keys.
+//! All parsing is read-only; native code and addresses are never executed.
+
+pub mod known;
+pub mod raw_pe;
+pub mod registrations;
+pub mod resolver;
+pub mod schema;
+
+use raw_pe::RawPe;
+use resolver::{Resolution, ResolveError, ResolvedSpan, Resolver};
+use schema::*;
+
+/// Owns the supplied file and its resolution products. An installation
+/// can share this owner (e.g. via Arc) and issue cheap PeImage views. There is no
+/// global cache or lifetime extension; derived bytes live exactly as long as it.
+pub struct ExecutableData {
+    raw: RawPe<'static>,
+    resolution: Resolution,
+    registrations: std::sync::OnceLock<Result<registrations::Registrations, String>>,
+}
+
+impl ExecutableData {
+    pub fn resolve(bytes: Vec<u8>, resolution: Resolution) -> Result<Self, ResolveError> {
+        let raw = RawPe::parse_owned(bytes).map_err(ResolveError::Malformed)?;
+        resolution.validate_sources(&raw)?;
+        Ok(Self {
+            raw,
+            resolution,
+            registrations: std::sync::OnceLock::new(),
+        })
+    }
+
+    pub fn raw(&self) -> &RawPe<'_> {
+        &self.raw
+    }
+    pub fn resolution(&self) -> &Resolution {
+        &self.resolution
+    }
+
+    pub fn registration_data(&self) -> Result<&registrations::Registrations, ResolveError> {
+        self.registrations
+            .get_or_init(|| registrations::Registrations::discover(&self.raw))
+            .as_ref()
+            .map_err(|error| ResolveError::Malformed(error.clone()))
+    }
+
+    pub fn view(&self) -> crate::pe::PeImage<'_> {
+        crate::pe::PeImage::resolved(self)
+    }
+}
+
+impl Resolver for ExecutableData {
+    fn span(&self, key: CanonicalSpan) -> Result<ResolvedSpan<'_>, ResolveError> {
+        self.resolution.span(&self.raw, key)
+    }
+
+    fn identity(
+        &self,
+        native: UserVa,
+        role: PointerRole,
+    ) -> Result<CanonicalIdentity, ResolveError> {
+        self.resolution.identity(native, role)
+    }
+
+    fn registrations(&self, family: RegistrationFamily) -> Result<&[Registration], ResolveError> {
+        self.registration_data()?
+            .family(family)
+            .map_err(|_| ResolveError::UnresolvedRegistrations(family))
+    }
+}
+
+#[cfg(test)]
+mod tests;
