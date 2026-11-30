@@ -52,7 +52,13 @@ fn references(
             1 | 2 => 0x1e50,
             _ => return Err("invalid player constructor kind".into()),
         };
-        if saved.len() != size as usize || saved.get(4..444) != Some(native.bytes.as_slice()) {
+        let account_agrees = saved.get(4..444) == Some(native.bytes.as_slice());
+        if saved.len() != size as usize || !account_agrees {
+            // Older writers kept an eliminated human's short body after its
+            // kind changed. Say why that save is refused.
+            if account_agrees {
+                super::validate_saved_player_runtime(saved)?;
+            }
             return Err("V2/native player account or constructor size disagrees".into());
         }
         let account = reference
@@ -320,6 +326,27 @@ mod tests {
         native[0][0] = 0;
         native[0][0x150] = 1;
         assert!(check(&bytes, &native).unwrap_err().contains("size"));
+    }
+
+    #[test]
+    fn session_save_explains_an_eliminated_humans_short_body() {
+        let (mut bytes, mut native) = record(0x20003030);
+        // Elimination changes the kind in place and clears the active byte;
+        // the first player's retained body stays human-sized.
+        let body = 4 + 40 + 4 + 4 + 4;
+        put(&mut bytes, body + 0x154, 2);
+        put(&mut native[0], 0x150, 2);
+        assert_eq!(
+            check(&bytes, &native).unwrap_err(),
+            crate::session_save::ENDED_GAME_LOAD_ERROR
+        );
+        // An active player or a disagreeing account is not that file.
+        let mut disagreeing = native;
+        disagreeing[0][0] = 1;
+        assert!(check(&bytes, &disagreeing).unwrap_err().contains("account"));
+        bytes[body + 0x10] = 1;
+        native[0][0x10 - 4] = 1;
+        assert!(check(&bytes, &native).unwrap_err().contains("account"));
     }
 
     #[test]

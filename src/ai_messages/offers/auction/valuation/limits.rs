@@ -1,13 +1,11 @@
 //! Original479150 affordability and479c60 final signed budget adjustment.
 use crate::{
     ai_profiles,
+    game_data::ai::VALUATION_LIMITS,
     pe::PeImage,
     player_manager::{Player, put, word},
     x87::Sum,
 };
-fn constant(image: &PeImage<'_>, at: u32) -> Result<f32, String> {
-    Ok(f32::from_le_bytes(image.at(at, 4)?.try_into().unwrap()))
-}
 ///479150 preserves the f32 conversion of the integer resource requirement,
 ///then updates the retained valuation classification only on its state2 path.
 pub fn affordability(
@@ -32,19 +30,17 @@ pub fn affordability(
     }
     let mut deficit = Sum::from_f32(required)?;
     deficit.add(Sum::from_f32(cash)?.negated());
+    let limits = image.item(VALUATION_LIMITS)?;
     let reduction = deficit.ftol_low_word().min(1000).wrapping_mul(100) / 1000;
     let mut reduction = Sum::from_i32(reduction);
     reduction.mul_f32(base)?;
-    reduction.mul_f32(constant(image, 0x5250e0)?)?;
+    reduction.mul_f32(limits.reduction_percent)?;
     let mut result = Sum::from_f32(base)?;
     result.add(Sum::from_i32(reduction.ftol_low_word()).negated());
     put(
         &mut player.bytes,
         0x1e30,
-        if result
-            .compare(Sum::from_f32(constant(image, 0x525040)?)?)
-            .is_gt()
-        {
+        if result.compare(Sum::from_f32(limits.reduced_floor)?).is_gt() {
             3
         } else {
             u32::MAX
@@ -71,12 +67,13 @@ pub fn final_budget(
     if loan_active || state > 2 {
         return Ok(delta);
     }
+    let limits = image.item(VALUATION_LIMITS)?;
     let mut weight = Sum::from_i32(1000i32.wrapping_sub(adjustment));
-    weight.mul_f32(constant(image, 0x525c94)?)?;
+    weight.mul_f32(limits.budget_weight)?;
     if state == 1 {
-        weight.mul_f32(constant(image, 0x52502c)?)?;
+        weight.mul_f32(limits.first_state_scale)?;
     } else if state == 2 {
-        weight.mul_f32(constant(image, 0x525cdc)?)?;
+        weight.mul_f32(limits.second_state_scale)?;
     }
     let stored = Sum::from_i32(delta).to_f32();
     let mut result = Sum::from_i32(extra);
@@ -84,7 +81,7 @@ pub fn final_budget(
     result.add_f32(stored)?;
     let result = result.ftol_low_word();
     let mut cap = Sum::from_f32(stored)?;
-    cap.mul_f32(constant(image, 0x525cd8)?)?;
+    cap.mul_f32(limits.budget_cap_scale)?;
     Ok(if Sum::from_i32(result).compare(cap).is_gt() {
         cap.ftol_low_word()
     } else {
