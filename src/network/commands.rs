@@ -51,7 +51,7 @@
 //! original quote/offer policy; a wire owner is never authority.
 mod auction;
 
-/// Player messages held for the city between two drains of its inbox.
+/// Player messages one `poll` takes before the city must route them.
 const RECEIVED_MESSAGES: usize = 64;
 
 /// Literal passed to the returning native warning dialog (0x450a30).
@@ -954,6 +954,10 @@ impl Adapter {
     pub fn next_player_message(&mut self) -> Option<crate::player_messages::Packet> {
         self.received_messages.pop_front()
     }
+    /// The last poll may have left input queued behind a full message batch.
+    pub fn player_message_batch_full(&self) -> bool {
+        self.received_messages.len() >= RECEIVED_MESSAGES
+    }
     fn drop_own(&mut self, request: Request) -> std::result::Result<(), String> {
         if self.dropped.len() >= 64 {
             return Err("Dropped command queue is full".into());
@@ -1527,8 +1531,8 @@ impl Adapter {
                 worker.send_gameplay(self.binding, None, Message::CommandCommit(commit))?;
             }
         }
-        // A full inbox leaves later input queued, in order, for the next
-        // poll: a peer may send faster than the city drains its messages.
+        // A full batch of player messages leaves later input queued, in order:
+        // the Session routes the batch and polls again, paused or not.
         while self.received_messages.len() < RECEIVED_MESSAGES
             && let Some(item) = worker.poll_gameplay()
         {

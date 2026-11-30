@@ -252,20 +252,30 @@ pub enum Event<'a> {
     },
 }
 
+/// Message batches one network pass routes before it yields to the frame, so a
+/// peer that never stops sending cannot hold the pass.
+const MESSAGE_BATCHES: usize = 16;
+
 impl Session<'_> {
-    /// Poll clients and transport failures before the host's pause/timer gate.
+    /// Poll clients and transport failures before the host's pause/timer gate,
+    /// and route the player messages received. Their presentation effects go to
+    /// `boundary`.
     pub fn pump_connected_commands(
         &mut self,
         image: &crate::pe::PeImage<'_>,
         policy: &mut Policy,
+        mut boundary: impl FnMut(Event<'_>, &crate::clock::Clock) -> Result<u32, String>,
     ) -> Result<(), String> {
-        self.poll_connected_commands(image, policy, false)
+        self.poll_connected_commands(image, policy, false, &mut boundary)
     }
+    /// 0x4e2740: network maintenance empties the receive queue, routing each
+    /// player message, whether or not logic is paused.
     fn poll_connected_commands(
         &mut self,
         image: &crate::pe::PeImage<'_>,
         policy: &mut Policy,
         maintenance: bool,
+        boundary: &mut impl FnMut(Event<'_>, &crate::clock::Clock) -> Result<u32, String>,
     ) -> Result<(), String> {
         let Some(connection) = &mut self.connected else {
             return Ok(());
@@ -276,27 +286,44 @@ impl Session<'_> {
             return Ok(());
         }
         let tick = self.world.clock.timing[0];
-        let targets = crate::network::commands::Targets::new(
-            &self.world.city.buildings,
-            &self.world.city.ledgers.businesses,
-            &self.world.city.categories,
-        );
-        connection.commands.poll(
-            &connection.worker,
-            tick,
-            &mut self.live_commands,
-            &mut self.world.city.categories,
-            targets,
-            &mut self.world.city.pause,
-            &mut self.hooks.timers,
-            maintenance,
-        )?;
-        if connection.commands.take_promotion() {
-            self.promote_connected(image)?;
-            // Schedule the departures retained by Promoted in the new role,
-            // before issuing a grant. A later Lost notification is idempotent.
-            return self.poll_connected_commands(image, policy, maintenance);
+        for _ in 0..MESSAGE_BATCHES {
+            let Some(connection) = &mut self.connected else {
+                return Ok(());
+            };
+            let targets = crate::network::commands::Targets::new(
+                &self.world.city.buildings,
+                &self.world.city.ledgers.businesses,
+                &self.world.city.categories,
+            );
+            connection.commands.poll(
+                &connection.worker,
+                tick,
+                &mut self.live_commands,
+                &mut self.world.city.categories,
+                targets,
+                &mut self.world.city.pause,
+                &mut self.hooks.timers,
+                maintenance,
+            )?;
+            if connection.commands.take_promotion() {
+                self.promote_connected(image)?;
+                // Schedule the departures retained by Promoted in the new role,
+                // before issuing a grant. A later Lost notification is
+                // idempotent.
+                return self.poll_connected_commands(image, policy, maintenance, boundary);
+            }
+            let more = connection.commands.player_message_batch_full();
+            if self.scripts.runtime.session_ended() || connection.commands.publication_blocked() {
+                break;
+            }
+            self.receive_connected_messages(image, policy.player_message_prior, boundary)?;
+            if !more {
+                break;
+            }
         }
+        let Some(connection) = &mut self.connected else {
+            return Ok(());
+        };
         connection.commands.release_dropped(
             &mut self.world.city.buildings,
             &self.world.city.ledgers.businesses,
@@ -364,8 +391,9 @@ impl Session<'_> {
         &mut self,
         image: &crate::pe::PeImage<'_>,
         policy: &mut Policy,
+        mut boundary: impl FnMut(Event<'_>, &crate::clock::Clock) -> Result<u32, String>,
     ) -> Result<bool, String> {
-        self.poll_connected_commands(image, policy, true)?;
+        self.poll_connected_commands(image, policy, true, &mut boundary)?;
         let Some(connection) = self.connected.as_mut().filter(|c| !c.worker.host_lost()) else {
             return Ok(false);
         };
@@ -552,8 +580,7 @@ impl Session<'_> {
         animations: impl FnMut() -> Result<(), String>,
         mut boundary: impl FnMut(Event<'_>, &crate::clock::Clock) -> Result<u32, String>,
     ) -> Result<(), String> {
-        self.pump_connected_commands(assets.image, policy)?;
-        // The receive router runs in network maintenance, even while paused.
+        self.pump_connected_commands(assets.image, policy, &mut boundary)?;
         if self.scripts.runtime.session_ended()
             || self
                 .connected
@@ -562,7 +589,6 @@ impl Session<'_> {
         {
             return Ok(());
         }
-        self.receive_connected_messages(assets.image, policy.player_message_prior, &mut boundary)?;
         // In a connected game a player message for another peer leaves through
         // the transport (0x450490/0x4e2590) once this batch's simulation ends.
         let outbox = std::cell::RefCell::new(Vec::new());
