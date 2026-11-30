@@ -883,6 +883,9 @@ impl SceneInputs {
                                 let _ = reply
                                     .send(citizen::Snapshot::capture(&session, query).map(Some));
                             }
+                            FreshRequest::CitizenShortcutGate { reply } => {
+                                let _ = reply.send(citizen::selected_level_busy(&session.catalog));
+                            }
                             FreshRequest::NextCitizen { after, reply } => {
                                 let _ = reply.send(citizen::Snapshot::next(&session, after));
                             }
