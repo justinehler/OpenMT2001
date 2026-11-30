@@ -27,7 +27,9 @@ impl Catalogs {
     pub fn from_v14_defaults(source: &str, image: &crate::pe::PeImage<'_>) -> Result<Self, String> {
         let names = business_names(image)?;
         let commodities = crate::resident::commodity_names(image)?;
-        let scale = f64::from_le_bytes(image.at(0x5267e0, 8)?.try_into().unwrap());
+        let scale = image
+            .item(crate::game_data::economy::BUSINESS_CONVERSION)?
+            .percentage_scale;
         let mut result = Self {
             commodities: std::array::from_fn(|_| Vec::new()),
             fractions: std::array::from_fn(|_| Vec::new()),

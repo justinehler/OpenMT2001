@@ -1523,6 +1523,9 @@ fn tutorial_eight(mode: crate::compatibility::Mode) {
     let click = |planning: &mut crate::build_view::State, point: [i32; 2]| {
         planning.pointer(Some(point));
         planning.mouse(true);
+        // The game services a held button on every drawn frame; the Type and
+        // Use rows (0x42eae0/0x431c90) select there, never on release.
+        planning.service_held();
         planning.mouse(false);
         planning.take_tutorial_control()
     };
@@ -2819,8 +2822,15 @@ fn tutorial_three_to_five_body(
             assert_eq!(planning.step, step);
             assert_eq!(planning.take_tutorial_control(), None);
         }
+        // The game services a held button on every drawn frame; the Type and
+        // Use rows (0x42eae0/0x431c90) select there, never on release.
+        let held = planning.service_held();
         let released = planning.mouse(false);
-        assert!(pressed || released);
+        if id == 86 || id == 87 {
+            assert!(!pressed && held && !released, "list row acts while held");
+        } else {
+            assert!(!held && (pressed || released));
+        }
         planning
             .take_tutorial_control()
             .unwrap_or_else(|| panic!("same-target planner control{id} emits no callback"))
@@ -4695,7 +4705,8 @@ fn original_tutorial_twelve_lease_auction_flow() {
     planning.pointer(Some([200, 122]));
     assert_eq!(planning.tutorial_control_at(), Some(86));
     assert!(!planning.mouse(true));
-    assert!(planning.mouse(false));
+    assert!(planning.service_held(), "list row acts while held");
+    assert!(!planning.mouse(false));
     assert_eq!(planning.take_tutorial_control(), Some(86));
     host.tutorial_event(&mut session, &assets, 86).unwrap();
     assert_eq!(
@@ -4709,7 +4720,8 @@ fn original_tutorial_twelve_lease_auction_flow() {
     ));
     assert_eq!(planning.tutorial_control_at(), Some(87));
     assert!(!planning.mouse(true));
-    assert!(planning.mouse(false));
+    assert!(planning.service_held(), "list row acts while held");
+    assert!(!planning.mouse(false));
     assert_eq!(planning.take_tutorial_control(), Some(87));
     assert_eq!(
         planning.step, 2,

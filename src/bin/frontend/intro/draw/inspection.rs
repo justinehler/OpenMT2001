@@ -779,6 +779,7 @@ impl Intro {
                             &status.demolition_points,
                             view.camera,
                             view.scene.camera,
+                            view.scene.fog,
                         )?;
                     }
                     self.renderer.draw_world_overlay(

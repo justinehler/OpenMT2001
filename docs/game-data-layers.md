@@ -530,3 +530,10 @@ placement), the facade substitution handle, strategic-map geometry, models and
 selectors, character colours, badges and portraits, resident marker colours and
 the scripted camera's initial curves. Each is optional: a copy which does not
 name one loses that part of the picture, with one notice.
+
+Economy and session rules read named items as well. The property sale offer and
+the City release price are `economy.property_release`.
+`scripts.era_introductions` holds the event scheduled for each decade's
+introduction, and `session.credits` the credit headings and names; both are
+found by the shape of the instructions that pass them, the same way on every
+copy.

@@ -6,6 +6,7 @@
 //! data.at(0x123456, 4);
 //! # }
 //! ```
+pub mod credits;
 pub mod economy;
 pub mod interface;
 pub mod player;

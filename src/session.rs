@@ -396,15 +396,17 @@ impl<'data> Session<'data> {
                 .wrapping_sub(1),
         ];
         let property_index = u32::from_le_bytes(row[0x8c..0x90].try_into().unwrap());
-        let property_address = property_index
-            .checked_mul(88)
-            .and_then(|v| v.checked_add(0x5385a4))
-            .ok_or("Planning property metadata overflow")?;
-        // Original4c35a8..4c35c0 applies the name-table buildable byte
+        let property = assets
+            .image
+            .item(crate::game_data::world::CATEGORY_CATALOG)?
+            .rows
+            .get(property_index as usize)
+            .ok_or("Planning property outside the category catalogue")?;
+        // Original4c35a8..4c35c0 applies the name-table district byte
         // after occupancy. Utilities and nonbuilding blocks cannot admit a lot.
         let placement_allowed =
             crate::building_pool::can_place(row[0x9c..0xcd].try_into().unwrap(), rectangle)
-                && assets.image.at(property_address, 1)?[0] != 0;
+                && property.district != 0;
         let category_locked = row[0x6c] == 1;
         let player = self
             .roster
@@ -506,7 +508,10 @@ impl<'data> Session<'data> {
         } else {
             None
         };
-        let allowance = i32::from_le_bytes(assets.image.at(0x541c7c, 4)?.try_into().unwrap());
+        let allowance = assets
+            .image
+            .item(crate::game_data::economy::CONSTRUCTION_ALLOWANCE)?
+            .amount;
         let hour = self.world.clock.hour();
         let (total, affordable) = crate::construction::confirmation_quote(
             self.world.ledgers.players[player].cash,

@@ -94,9 +94,7 @@ pub fn quote(
             hour: hour as i32,
             // Read as the authority's check of this quote reads it.
             discount: image
-                .game_data()?
-                .get(crate::game_data::economy::CONSTRUCTION_ALLOWANCE)
-                .map_err(|e| e.to_string())?
+                .item(crate::game_data::economy::CONSTRUCTION_ALLOWANCE)?
                 .discount,
             owner,
             utility_owners,
@@ -2056,7 +2054,10 @@ fn bind_open(
             building: command.building as usize,
             stock_argument: u32::from(command.stock_argument),
             hour: context.clock.hour() as i32,
-            discount: context.image.f32_at(0x53be78)?,
+            discount: context
+                .image
+                .item(crate::game_data::economy::CONSTRUCTION_ALLOWANCE)?
+                .discount,
             notifications: context.notifications,
         },
         context.image,
@@ -2185,7 +2186,10 @@ impl DetachRuntime<'_> {
             world,
             residents,
             context.notifications,
-            context.image.f32_at(0x52508c)?,
+            context
+                .image
+                .item(crate::game_data::economy::PROPERTY_VOLUME)?
+                .scale,
             |call, world, residents| {
                 match call {
                     Call::NotifyBusiness { business } => self.demand.business_changed(
