@@ -477,6 +477,7 @@ impl PreparedRefresh {
         if admission_changed {
             state.cancel_press();
             state.edit_request = None;
+            state.edit_queue.clear();
             state.edit_pending = None;
             state.edit_inflight = None;
             state.closing = false;
@@ -511,6 +512,8 @@ pub struct State {
     closing: bool,
     edit_hover: Option<crate::business_edit::Action>,
     edit_pressed: Option<crate::business_edit::Action>,
+    edit_repeat: ui::ButtonRepeat,
+    edit_queue: std::collections::VecDeque<crate::business_edit::Action>,
     diagnostic: Option<String>,
     pub initialized: bool,
     pub building: usize,
@@ -581,13 +584,14 @@ impl State {
             self.row_hover = row;
             self.dirty = true;
         }
-        let edit = if self.edit_target.is_some() && self.edit_pending.is_none() {
+        let edit = if self.edit_target.is_some() {
             point.and_then(|p| {
                 assets
                     .edit_controls(self)
                     .into_iter()
                     .find(|(action, bounds)| {
-                        (*action != crate::business_edit::Action::Apply || self.dirty_terms)
+                        (*action != crate::business_edit::Action::Apply
+                            || (self.dirty_terms && self.edit_pending.is_none()))
                             && inside(p.map(|v| v as f32 * 0.5), *bounds)
                     })
                     .map(|(action, _)| action)
@@ -596,6 +600,7 @@ impl State {
             None
         };
         if self.edit_hover != edit {
+            self.edit_repeat.cancel();
             self.edit_hover = edit;
             self.dirty = true;
         }
@@ -631,6 +636,7 @@ impl State {
         }
     }
     pub fn cancel_press(&mut self) {
+        self.edit_repeat.cancel();
         self.edit_pressed = None;
         self.pressed = false;
         self.arrow_pressed = None;
@@ -640,12 +646,20 @@ impl State {
         if self.closing {
             return false;
         }
-        if !down
-            && self.edit_pressed == self.edit_hover
-            && let Some(action) = self.edit_hover
-        {
-            self.edit_request = Some(action);
-            self.diagnostic = None;
+        use crate::business_edit::Action;
+        if down {
+            if let Some(
+                action @ (Action::Price { .. } | Action::Stock { .. } | Action::Rent { .. }),
+            ) = self.edit_hover.filter(|_| self.edit_target.is_some())
+            {
+                self.queue_edit(action);
+                self.edit_repeat.press();
+            }
+        } else {
+            self.edit_repeat.cancel();
+            if self.edit_pressed == Some(Action::Apply) && self.edit_hover == Some(Action::Apply) {
+                self.queue_edit(Action::Apply);
+            }
         }
         self.edit_pressed = if down { self.edit_hover } else { None };
         if !down
@@ -684,12 +698,30 @@ impl State {
             self.tutorial_control = Some(53);
         }
     }
+    fn queue_edit(&mut self, action: crate::business_edit::Action) {
+        if self.edit_request.is_none() {
+            self.edit_request = Some(action);
+        } else {
+            self.edit_queue.push_back(action);
+        }
+        self.diagnostic = None;
+    }
+    pub fn held_update(&mut self) {
+        if !self.closing
+            && self.edit_target.is_some()
+            && self.edit_pressed == self.edit_hover
+            && self.edit_repeat.held()
+            && let Some(action) = self.edit_pressed
+        {
+            self.queue_edit(action);
+        }
+    }
     pub fn take_edit_request(&mut self) -> Option<crate::business_edit::Action> {
         // Finish any queued/in-flight arrow before submitting the player-wide
         // batch. A clean displayed business can still have dirty siblings.
-        self.edit_request
-            .take()
-            .or_else(|| self.closing.then_some(crate::business_edit::Action::Apply))
+        let action = self.edit_request.take();
+        self.edit_request = self.edit_queue.pop_front();
+        action.or_else(|| self.closing.then_some(crate::business_edit::Action::Apply))
     }
     pub fn receive_edit(&mut self, result: Result<[u8; 544], String>) -> bool {
         self.dirty = true;
@@ -929,6 +961,7 @@ impl Assets {
             if !editable {
                 state.edit_target = None;
                 state.edit_request = None;
+                state.edit_queue.clear();
             }
         }
         Ok(state)
@@ -1033,7 +1066,7 @@ impl Assets {
         }
         for (action, b) in self.edit_controls(state) {
             let disabled =
-                state.edit_pending.is_some() || (action == Action::Apply && !state.dirty_terms);
+                action == Action::Apply && (state.edit_pending.is_some() || !state.dirty_terms);
             let phase = if state.edit_hover == Some(action) && !disabled {
                 if state.edit_pressed == Some(action) {
                     2
@@ -1268,6 +1301,8 @@ impl Assets {
                 activity_target: edit_target,
                 edit_hover: None,
                 edit_pressed: None,
+                edit_repeat: Default::default(),
+                edit_queue: Default::default(),
                 diagnostic: None,
                 initialized: b.initialized_apartment.is_some(),
                 building,
@@ -1317,6 +1352,8 @@ impl Assets {
             activity_target: edit_target,
             edit_hover: None,
             edit_pressed: None,
+            edit_repeat: Default::default(),
+            edit_queue: Default::default(),
             diagnostic: None,
             initialized: b.runtime_slot.is_some(),
             building,
@@ -2341,6 +2378,8 @@ mod tests {
             }),
             edit_hover: None,
             edit_pressed: None,
+            edit_repeat: Default::default(),
+            edit_queue: Default::default(),
             diagnostic: None,
             initialized: true,
             building: 0,
@@ -2361,6 +2400,113 @@ mod tests {
             arrow_pressed: None,
             tutorial_control: None,
             tutorial_producer: None,
+        }
+    }
+
+    #[test]
+    fn numeric_arrows_press_repeat_and_release_without_an_extra_edit() {
+        use crate::business_edit::Action;
+        let actions = (0..6)
+            .flat_map(|slot| {
+                [
+                    Action::Price {
+                        slot,
+                        increase: false,
+                    },
+                    Action::Price {
+                        slot,
+                        increase: true,
+                    },
+                    Action::Stock {
+                        slot,
+                        increase: false,
+                    },
+                    Action::Stock {
+                        slot,
+                        increase: true,
+                    },
+                ]
+            })
+            .chain([
+                Action::Rent { increase: false },
+                Action::Rent { increase: true },
+            ]);
+        for action in actions {
+            let mut state = retail_state_fixture();
+            state.edit_hover = Some(action);
+            state.mouse(true);
+            assert_eq!(state.take_edit_request(), Some(action), "initial press");
+            for _ in 1..=10 {
+                state.held_update();
+                assert_eq!(state.take_edit_request(), None, "repeat delay");
+            }
+            // A worker reply may lag input; neither repeat may replace the other.
+            let (_sender, receiver) = std::sync::mpsc::channel();
+            state.edit_pending = Some(receiver);
+            state.held_update();
+            state.held_update();
+            state.mouse(false);
+            assert_eq!(state.take_edit_request(), Some(action));
+            assert_eq!(state.take_edit_request(), Some(action));
+            assert_eq!(state.take_edit_request(), None, "release is silent");
+            state.held_update();
+            assert_eq!(state.take_edit_request(), None);
+        }
+    }
+
+    #[test]
+    fn numeric_repeat_cancels_on_pointer_exit_focus_loss_and_loss_of_ownership() {
+        use crate::business_edit::Action;
+        let mut assets = refresh_assets_fixture();
+        assets.retail_numeric = vec![(
+            Action::Stock {
+                slot: 0,
+                increase: true,
+            },
+            [10., 10., 20., 20.],
+        )];
+        for cancel in 0..3 {
+            let mut state = retail_state_fixture();
+            state.pointer(&assets, Some([30, 30]));
+            state.mouse(true);
+            assert!(state.take_edit_request().is_some());
+            match cancel {
+                0 => state.pointer(&assets, None),
+                1 => state.cancel_press(),
+                _ => state.edit_target = None,
+            }
+            for _ in 0..20 {
+                state.held_update();
+            }
+            state.mouse(false);
+            assert_eq!(state.take_edit_request(), None);
+        }
+    }
+
+    #[test]
+    fn repeated_edits_remain_ordered_ahead_of_ok_submission() {
+        use crate::business_edit::Action;
+        let mut state = retail_state_fixture();
+        let plus = Action::Price {
+            slot: 0,
+            increase: true,
+        };
+        let minus = Action::Stock {
+            slot: 1,
+            increase: false,
+        };
+        state.edit_hover = Some(plus);
+        state.mouse(true);
+        for _ in 0..12 {
+            state.held_update();
+        }
+        state.mouse(false);
+        state.edit_hover = Some(minus);
+        state.mouse(true);
+        state.mouse(false);
+        state.request_close();
+        for expected in [plus, plus, plus, minus, Action::Apply] {
+            assert_eq!(state.take_edit_request(), Some(expected));
         }
     }
 
