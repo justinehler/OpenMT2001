@@ -22,6 +22,7 @@ pub mod compatibility;
 pub mod decimal_text;
 pub mod economy;
 pub mod era;
+pub mod executable;
 pub mod ffmpeg_path;
 /// Test support: locates private original files for original-backed tests.
 #[doc(hidden)]
@@ -31,6 +32,7 @@ pub mod hourly;
 pub mod housing;
 pub mod human_dialog;
 pub mod installshield;
+pub mod iso9660;
 pub mod light_halos;
 pub mod light_pools;
 pub mod lighting;
@@ -42,6 +44,7 @@ pub mod navigator_map;
 pub mod network;
 pub mod opening_sequence;
 pub mod panels;
+pub mod patch;
 pub mod pause;
 pub mod pavement_resource;
 pub mod pe;
@@ -268,3 +271,6 @@ pub mod window_texture;
 
 #[cfg(test)]
 mod account_posting_test_support;
+
+/// Feature-level notices for optional user-supplied content.
+pub mod content_notice;

@@ -4,3 +4,5 @@
 /Original Distribution/
 /Original Game Evidence/
 *.local.json
+/_dependency-licenses/
+/packaging/__pycache__/

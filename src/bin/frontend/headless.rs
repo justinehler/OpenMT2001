@@ -34,9 +34,13 @@ mod auction_actions;
 mod autosave_profile;
 #[path = "headless/business_actions.rs"]
 mod business_actions;
+#[path = "headless/card_actions.rs"]
+mod card_actions;
 #[cfg(feature = "native")]
 #[path = "headless/connected_actions.rs"]
 mod connected_actions;
+#[path = "headless/construction_actions.rs"]
+mod construction_actions;
 #[cfg(test)]
 #[path = "headless/full_day_tests.rs"]
 mod full_day_tests;
@@ -73,11 +77,12 @@ connected options (--host only):
   --hold-result FILE    keep the process alive after its result until FILE
                         exists (transport still closes at normal elimination)
   --actions FILE        timed actions for the local human (local runs support
-                        price, stock and rent, or standalone auction-leave scripts;
+                        price, stock, rent, demolish, convert, build, card, card-target and rights;
+                        auction-leave scripts run separately;
                         connected peers support all listed actions).
                         One `TICK ACTION ARGS...` per line: buy,
                         offer, build, price, stock, rent, sell, convert,
-                        demolish, card, chat, auction-leave (see headless/actions.rs). Each
+                        demolish, card, card-target, rights, chat, auction-leave (see headless/actions.rs). Each
                         goes through the windowed game's entry point for the
                         same clicks; a refused action prints a refusal line
 `game headless --compare [--lost N]... HOST_LOG CLIENT_LOG...` checks connected outputs
@@ -1989,10 +1994,23 @@ mod tests {
         std::fs::write(&file, "10000 rent 30 +1").unwrap();
         assert!(parse_file().is_ok());
         std::fs::write(&file, "10000 demolish 30").unwrap();
+        assert!(parse_file().is_ok());
+        std::fs::write(&file, "10000 convert 30 12").unwrap();
+        assert!(parse_file().is_ok());
+        for action in [
+            "10000 build 30 12 2x2 h2 q0",
+            "10000 card 2",
+            "10000 card-target 30 31",
+            "10000 rights 30",
+        ] {
+            std::fs::write(&file, action).unwrap();
+            assert!(parse_file().is_ok());
+        }
+        std::fs::write(&file, "10000 buy 30").unwrap();
         assert!(
             parse_file()
                 .unwrap_err()
-                .contains("demolish is unsupported in a local run")
+                .contains("buy is unsupported in a local run")
         );
         std::fs::remove_file(file).unwrap();
     }

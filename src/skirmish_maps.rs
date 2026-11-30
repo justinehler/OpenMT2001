@@ -37,6 +37,7 @@ pub struct Selection {
 #[derive(Debug)]
 pub struct Catalog {
     names: Vec<String>,
+    hub_owned: bool,
 }
 
 fn basename(name: &str) -> Result<(), String> {
@@ -303,8 +304,25 @@ impl Catalog {
     /// Dedicated flat class only. Portable ASCII case-folded sort + raw tie-break
     /// is a modern deterministic choice, not original FindFirstFile order.
     pub fn discover(scripts: &Path) -> Result<Self, String> {
+        metadata(scripts, true)?;
+        let root = scripts.canonicalize().map_err(|e| e.to_string())?;
+        let maps = find(&root, "MAPS")?;
+        let picker = match maps.as_ref() {
+            Some(maps) => find(maps, "Multiplayer")?,
+            None => None,
+        };
+        let Some(picker) = picker else {
+            crate::content_notice::once(
+                crate::content_notice::Feature::Maps,
+                "Map selector unavailable in this content set; older network hubs use their own maps.",
+            );
+            return Ok(Self {
+                names: vec![],
+                hub_owned: true,
+            });
+        };
+        metadata(&picker, true)?;
         let maps = maps_root(scripts)?;
-        let picker = child(&maps, "Multiplayer", true)?;
         let mut names = Vec::<String>::new();
         for entry in fs::read_dir(&picker).map_err(|e| e.to_string())? {
             let entry = entry.map_err(|e| e.to_string())?;
@@ -335,6 +353,13 @@ impl Catalog {
                 return Err("map catalog exceeds256 entries".into());
             }
             // Enumeration identity and launch input are deliberately separate.
+            if find(&maps, &name)?.is_none() {
+                crate::content_notice::once(
+                    crate::content_notice::Feature::Maps,
+                    "Map selector omits entries whose launch file is absent.",
+                );
+                continue;
+            }
             child(&maps, &name, false)?;
             names.push(name);
         }
@@ -343,7 +368,21 @@ impl Catalog {
                 .cmp(&b.to_ascii_lowercase())
                 .then(a.cmp(b))
         });
-        Ok(Self { names })
+        Ok(Self {
+            names,
+            hub_owned: false,
+        })
+    }
+    /// An empty selector admits only the historical no-overlay launch. The
+    /// selected older hub remains responsible for constructing its own map.
+    pub fn resolve_launch(&self, scripts: &Path, name: &str) -> Result<ResolvedMap, String> {
+        if self.hub_owned && name == "empty.lua" {
+            return Ok(ResolvedMap {
+                identity: MapIdentity::LegacyEmpty,
+                bytes: vec![],
+            });
+        }
+        self.resolve(scripts, name)
     }
     pub fn names(&self) -> &[String] {
         &self.names
@@ -479,9 +518,9 @@ impl Selection {
 #[cfg(test)]
 mod tests {
     use super::*;
-    struct Fixture(PathBuf);
+    pub(super) struct Fixture(pub(super) PathBuf);
     impl Fixture {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             let path = crate::fixtures::unique_scratch("SKIRMISH_MAPS");
             fs::create_dir(path.join("Maps")).unwrap();
             fs::create_dir(path.join("Maps/Multiplayer")).unwrap();
@@ -537,7 +576,10 @@ mod tests {
         ));
         fs::remove_file(f.0.join("Maps/z.lua")).unwrap();
         assert!(c.resolve(&f.0, "z.lua").is_err());
-        assert!(Catalog::discover(&f.0).is_err());
+        assert_eq!(
+            Catalog::discover(&f.0).unwrap().names(),
+            ["A.lua", "empty.lua"]
+        );
         let empty = Fixture::new();
         let c = Catalog::discover(&empty.0).unwrap();
         assert!(c.names().is_empty());
@@ -723,5 +765,27 @@ mod tests {
                 "{name}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod older_content_tests {
+    use super::*;
+    #[test]
+    fn older_content_missing_picker_and_missing_pair_are_local() {
+        let f = tests::Fixture::new();
+        fs::remove_dir(f.0.join("Maps/Multiplayer")).unwrap();
+        fs::write(f.0.join("Maps/older.lua"), b"map").unwrap();
+        let catalog = Catalog::discover(&f.0).unwrap();
+        assert!(catalog.names().is_empty());
+        assert!(
+            catalog
+                .resolve_launch(&f.0, "empty.lua")
+                .unwrap()
+                .bytes
+                .is_empty()
+        );
+        assert!(catalog.resolve_launch(&f.0, "older.lua").is_err());
+        assert!(catalog.resolve_launch(&f.0, "../older.lua").is_err());
     }
 }
