@@ -16,6 +16,7 @@ use std::{
     marker::PhantomData,
 };
 
+pub mod pack;
 pub mod residents;
 
 pub const CATALOGUE_REVISION: u16 = 2;
