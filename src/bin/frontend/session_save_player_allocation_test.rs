@@ -136,6 +136,7 @@ fn session_save_player_allocations_survive_native_import_and_auction() {
             let mut finished = false;
             let mut categories = None;
             let mut auction_category = None;
+            let mut bid = false;
             // At every cut use the real UI snapshot/Options/Save As writer.
             for frame in 0..40000 {
                 let active_room = host.auction_save_state().is_some_and(|s| s.visible);
@@ -374,6 +375,17 @@ fn session_save_player_allocations_survive_native_import_and_auction() {
                         );
                         break;
                     }
+                }
+                // One ordinary human bid gives the round a buyer even if
+                // every opponent passes. The save cut above still precedes it.
+                if in_room
+                    && !bid
+                    && host.auction_save_state().is_some_and(|state| {
+                        state.visible && state.controls.buttons_enabled & 1 != 0
+                    })
+                {
+                    host.auction_button(&mut session, &assets, 0).unwrap();
+                    bid = true;
                 }
                 step(&mut session, &mut host, &assets);
             }
