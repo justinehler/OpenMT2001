@@ -278,10 +278,9 @@ fn business_category(id: u32, w: &World<'_>) -> Result<u32, String> {
     }
 }
 fn limit(player: &Player, w: &World<'_>, selling: bool) -> Result<i32, String> {
-    let profile = w
-        .profiles
-        .get(word(&player.bytes, 0x150) as usize)
-        .ok_or("maintenance profile missing")?;
+    let profile =
+        crate::ai_profiles::from_character(w.profiles, word(&player.bytes, 0x150) as usize)
+            .ok_or("maintenance profile missing")?;
     Ok(i32::from(
         *profile
             .get(
