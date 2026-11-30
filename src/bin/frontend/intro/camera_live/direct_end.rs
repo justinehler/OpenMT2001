@@ -30,6 +30,13 @@ pub(in crate::intro) fn legacy(
         present_inner(view, assets, None, step)?;
     }
     if frontend {
+        if view
+            .music_admission
+            .as_ref()
+            .is_some_and(|gate| !gate.permits_attachment())
+        {
+            return Ok(false);
+        }
         view.era_audio_player.frontend_music_ready()
     } else {
         Ok(true)
