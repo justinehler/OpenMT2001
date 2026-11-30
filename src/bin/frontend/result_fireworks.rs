@@ -492,6 +492,100 @@ impl Fireworks {
 mod tests {
     use super::*;
 
+    fn controlled_particle() -> Particle {
+        Particle {
+            active: 1,
+            life: 127,
+            decrement: 2,
+            position: [0.; 3],
+            velocity: [0.; 3],
+            size: 1.,
+            rgb: [255; 3],
+            alpha_table: 0,
+        }
+    }
+
+    fn controlled_effect(kind: u8, rng: u32) -> Fireworks {
+        let mut emitters = vec![None; EMITTER_LIMIT];
+        emitters[0] = Some(Emitter::new(kind, 6., controlled_particle()));
+        Fireworks {
+            emitter_count: 1,
+            spawn_width: [80., 9.],
+            origin: [-170., 0., -100.],
+            rng,
+            emitters,
+            alpha: [[255; 256]; 2],
+            burst_countdown: -1,
+            tick: 0,
+            submitted_count: 0,
+            points: Vec::new(),
+            sounds: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn burst_first_update_distances_follow_original_strength_and_variation() {
+        // Source-derived 4532c0 contract, not a captured original run. These
+        // seeds give the first spark a speed fraction of 0 or 1023/1024,
+        // after the two service draws and any shared-palette draw.
+        let distances = [
+            (0, 0.15, 0.16498535),
+            (1, 0.15, 0.17247803),
+            (2, 0.12, 0.13798243),
+            (3, 0.15, 0.17247803),
+            (4, 0.15, 0.17997071),
+            (5, 0.15, 0.17247803),
+        ];
+        for (kind, base, maximum) in distances {
+            let seeds = if kind < 2 { [573, 894] } else { [566, 568] };
+            for (seed, expected) in seeds.into_iter().zip([base, maximum]) {
+                let mut effect = controlled_effect(kind, seed);
+                let points = effect.tick().unwrap();
+                let distance = points[0].position.iter().map(|v| v * v).sum::<f32>().sqrt();
+                assert!(
+                    (distance - expected).abs() < 0.00001,
+                    "burst kind {kind}, seed {seed}: first-update distance {distance}, expected {expected}"
+                );
+                assert_eq!(effect.emitters[0].as_ref().unwrap().phase, 2);
+            }
+        }
+    }
+
+    #[test]
+    fn emitter_reuse_waits_for_both_previous_gather_counts_to_clear() {
+        // Source-derived 4549e0/455080 contract. Isolate the final particle in
+        // each pool, with no other free emitter and no secondary source slot.
+        for final_in_launch in [true, false] {
+            let mut effect = controlled_effect(0, 0x12345678);
+            effect.emitters[0].as_mut().unwrap().launch[0].as_mut().unwrap().velocity[1] = 100.;
+            effect.tick().unwrap(); // Prime the prior gather through real service.
+            let emitter = effect.emitters[0].as_mut().unwrap();
+            emitter.phase = 2;
+            emitter.launch.fill(None);
+            emitter.burst.fill(None);
+            let mut last = controlled_particle();
+            last.life = 2;
+            if final_in_launch {
+                emitter.launch[0] = Some(last);
+            } else {
+                emitter.burst[0] = Some(last);
+            }
+            let rng = effect.rng_state();
+            assert_eq!(effect.tick().unwrap().len(), 1); // N: last particle expires.
+            assert_eq!(effect.rng_state(), rng);
+            assert!(effect.tick().unwrap().is_empty()); // N+1: gather becomes empty.
+            assert_eq!(effect.rng_state(), rng, "replacement launch must wait until N+2");
+            assert_eq!(effect.emitters[0].as_ref().unwrap().phase, 2);
+            assert!(effect.tick().unwrap().is_empty()); // N+2: one replacement launch.
+            assert_eq!(effect.emitters[0].as_ref().unwrap().phase, 1);
+            let mut expected_rng = rng;
+            for _ in 0..7 {
+                expected_rng = expected_rng.wrapping_mul(0x343fd).wrapping_add(0x269ec3);
+            }
+            assert_eq!(effect.rng_state(), expected_rng);
+        }
+    }
+
     #[test]
     fn collector_prefix_750_preserves_order_and_steps_rejected_tail() {
         // Controlled original field contract, not an original capture: legal
@@ -709,6 +803,9 @@ mod tests {
     #[test]
     #[ignore = "requires 200-frame v1.4 particle lifecycle fixture"]
     fn matches_native_firework_lifecycle() {
+        // This capture samples only the first three points. Its first emitter
+        // stays in launch phase, so burst positions and emitter reuse require
+        // a longer capture with samples beyond this emitter.
         compare_fixture("OPENMT2001_NATIVE_RESULT_PARTICLE_FULL", 0.02);
     }
 }
