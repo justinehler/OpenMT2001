@@ -129,6 +129,16 @@ impl Intro {
                     })
                 });
             if let (Some(locator), Some(menu)) = (&mut view.locator, &self.menu) {
+                if let Some(session) = &view._fresh_session
+                    && let Some(activity) = locator.activity_frame(
+                        view.strategic && view.adjustment.is_none() && view.ui_graph.is_none(),
+                        &view.scene.inspection_buildings,
+                    )?
+                {
+                    session
+                        .send(FreshRequest::WatchStrategic(activity))
+                        .map_err(|_| "C activity session disconnected")?;
+                }
                 // 4b7770 samples822d40 published by the session interface
                 // replies. Reapply it after scene refreshes replace this view.
                 locator.observe_flash_tick(view.environment_tick);

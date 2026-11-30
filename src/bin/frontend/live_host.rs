@@ -10,6 +10,8 @@ pub mod camera_session_service;
 mod direct_end;
 #[path = "live_host/planner_activity.rs"]
 mod planner_activity;
+#[path = "live_host/strategic_activity.rs"]
+mod strategic_activity;
 use auction_camera::AuctionCamera;
 #[path = "live_host/process_runtime.rs"]
 pub mod process_runtime;
@@ -333,6 +335,8 @@ pub struct Host {
     game_active: bool,
     stats: Option<openmt2001::stats_panel::State>,
     comparison: Option<openmt2001::comparison::Runtime>,
+    strategic_activity:
+        Option<std::sync::Weak<std::sync::Mutex<openmt2001::strategic_inputs::activity::Activity>>>,
     planner_activity: Option<std::sync::Weak<std::sync::Mutex<openmt2001::build_panel::Activity>>>,
     pub report_activity: Option<openmt2001::business_report::activity::Subscription>,
     market_share: openmt2001::market_share_panel::State,
@@ -605,6 +609,7 @@ impl Host {
             game_active: false,
             stats: None,
             comparison: None,
+            strategic_activity: None,
             planner_activity: None,
             report_activity: None,
             market_share: Default::default(),
@@ -3757,6 +3762,7 @@ impl Host {
                         .refresh_reports(session, assets)
                         .and_then(|()| self.refresh_comparison(session, assets))
                         .and_then(|()| self.refresh_planner(session, assets))
+                        .and_then(|()| self.refresh_strategic(session, assets))
                         .map_err(camera_bridge::RequestError::Failed),
                     // All successful UI early returns converge here. One tail
                     // per actual central callback, never scheduler.iterations.
