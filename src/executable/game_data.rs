@@ -43,5 +43,6 @@ pub fn extract(
     economy::extract(image, &mut builder)?;
     super::transport::extract(image.raw(), &mut builder)?;
     super::presentation::extract(image.raw(), &mut builder)?;
+    super::model_references::extract_roofs(image.raw(), &mut builder)?;
     builder.finish()
 }
