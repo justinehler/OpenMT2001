@@ -3,6 +3,7 @@
 //! selections; Draw Distance drives moving-scene visibility. Static building
 //! distance and profile persistence remain separate seams.
 use crate::ui::Surface;
+use openmt2001::content_path::ContentPath as _;
 use openmt2001::{
     archive::ArchiveIndex,
     mesh::CachedMesh,
@@ -363,14 +364,14 @@ impl Assets {
             .collect::<Result<Vec<_>, _>>()?
             .try_into()
             .map_err(|_| "Gameplay checkbox count")?;
-        let tab = fs::read(installer.join("Standard/fonts/coppgoth23p.tab"))
+        let tab = fs::read(installer.content_join("Standard/fonts/coppgoth23p.tab"))
             .map_err(|e| e.to_string())?;
-        let tab1 = fs::read(installer.join("Standard/fonts/tahoma12bldnoantip.tab"))
+        let tab1 = fs::read(installer.content_join("Standard/fonts/tahoma12bldnoantip.tab"))
             .map_err(|e| e.to_string())?;
-        let tab3 = fs::read(installer.join("Standard/fonts/tahoma10bldnoantip.tab"))
+        let tab3 = fs::read(installer.content_join("Standard/fonts/tahoma10bldnoantip.tab"))
             .map_err(|e| e.to_string())?;
-        let off = fs::read(language.join("tycoon.off")).map_err(|e| e.to_string())?;
-        let bin = fs::read(language.join("tycoon.bin")).map_err(|e| e.to_string())?;
+        let off = fs::read(language.content_join("tycoon.off")).map_err(|e| e.to_string())?;
+        let bin = fs::read(language.content_join("tycoon.bin")).map_err(|e| e.to_string())?;
         let mut cursor = 0usize;
         let mut rows = Vec::new();
         for bytes in off.as_chunks::<2>().0 {

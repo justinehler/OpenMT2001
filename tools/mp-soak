@@ -8,6 +8,7 @@ usage: tools/mp-soak GAME [--days N | --ticks N] [--players N] [--ai N]
                      [--timeout SECONDS] [--host-actions FILE]
                      [--drop-host TICK | --drop-host-in-auction |
                       --quit-host TICK | --drop-client N:TICK]
+                     [--freeze N:TICK:SECONDS | --freeze-in-auction N:SECONDS]
                      [--client-actions N:FILE]... -- PEER_OPTIONS...
 
 GAME is the `game` binary (cargo build --release -p openmt-game --features
@@ -58,6 +59,16 @@ from the client so the host has the first human turn and holds it for the drop:
 
 The check fails unless the promoted client resolves that auction exactly once
 and advances its clock afterward. This mode requires two humans; --ai is allowed.
+
+--freeze N:TICK:SECONDS stops (SIGSTOP) peer N (0 is the host) once its log
+reaches TICK and continues it (SIGCONT) SECONDS later;
+--freeze-in-auction N:SECONDS does the same once peer N and the host both
+report the same bidding window. Clients then start one at a time, so client N
+is the Nth to be admitted (client 1 is the first migration successor). The
+script prints every peer's tick at the stop and just before the continue. It
+combines with --drop-host to kill the host while its successor is stopped:
+
+  tools/mp-soak GAME --players 3 --days 3 --freeze 1:3000:15 --drop-host 3200 ...
 
 --delay-ms N --jitter-ms J inserts a loopback userspace TCP relay on the
 initial host/client links. Each direction delays reads by N +/- J ms without
@@ -154,6 +165,53 @@ def drop_when_reached(drop, peers, out):
     print(f"dropping {name} (pid {process.pid}) at tick {max(ticks)}", file=sys.stderr)
     process.kill()
     return True
+
+
+def latest_tick(log_path):
+    return max((e.get("tick", 0) for e in events(log_path)), default=0)
+
+
+class Freeze:
+    """SIGSTOP one of this script's peers, then SIGCONT it SECONDS later."""
+
+    def __init__(self, peer, seconds, tick=None):
+        self.peer, self.seconds, self.tick = peer, seconds, tick
+        self.since = None
+        self.done = False
+
+    def ready(self, out, names):
+        log = os.path.join(out, f"{names[self.peer]}.log")
+        if self.tick is not None:
+            return latest_tick(log) >= self.tick
+        states = [latest_auction(events(os.path.join(out, f"{name}.log")))
+                  for name in {names[0], names[self.peer]}]
+        return (all(state and state["auction"] == "bidding" for state in states)
+                and len({(s.get("auction_id"), s.get("category")) for s in states}) == 1)
+
+    def step(self, peers, out):
+        if self.done:
+            return
+        names = [peer[0] for peer in peers]
+        name, process = peers[self.peer][0], peers[self.peer][1]
+        if self.since is None:
+            if process.poll() is not None or not self.ready(out, names):
+                return
+            process.send_signal(signal.SIGSTOP)
+            self.since = time.monotonic()
+            self.report("stopped", name, process, peers, out)
+        elif time.monotonic() - self.since >= self.seconds:
+            self.report("continuing", name, process, peers, out)
+            process.send_signal(signal.SIGCONT)
+            self.done = True
+
+    def report(self, what, name, process, peers, out):
+        ticks = []
+        for other, running, _, _ in peers:
+            state = "" if running.poll() is None else " (exited)"
+            ticks.append(f"{other} {latest_tick(os.path.join(out, f'{other}.log'))}{state}")
+        held = time.monotonic() - self.since
+        print(f"freeze: {what} {name} (pid {process.pid}) after {held:.1f} s; "
+              f"ticks {', '.join(ticks)}", flush=True)
 
 
 def events(log_path):
@@ -269,6 +327,11 @@ def main():
         "--expect-result", action="store_true",
         help="require every remaining human to show a result, with exactly one winner",
     )
+    freeze_at = parser.add_mutually_exclusive_group()
+    freeze_at.add_argument("--freeze", metavar="N:TICK:SECONDS",
+                           help="SIGSTOP peer N (0: host) at TICK, SIGCONT after SECONDS")
+    freeze_at.add_argument("--freeze-in-auction", metavar="N:SECONDS",
+                           help="SIGSTOP peer N while it and the host report bidding")
     parser.add_argument("--host-actions", metavar="FILE", help="action script for the host's human")
     parser.add_argument(
         "--client-actions", metavar="N:FILE", action="append", default=[],
@@ -330,6 +393,21 @@ def main():
         if args.players != 2:
             parser.error("--drop-host-in-auction requires exactly two humans")
         drop = ("host", 0, None)
+
+    freeze = None
+    if args.freeze or args.freeze_in_auction:
+        try:
+            parts = (args.freeze or args.freeze_in_auction).split(":")
+            peer, seconds = int(parts[0]), float(parts[-1])
+            tick = int(parts[1]) if args.freeze else None
+            if (len(parts) != (3 if args.freeze else 2) or not 0 <= peer < args.players
+                    or not 0 < seconds < float("inf") or (tick is not None and tick < 0)
+                    or (args.freeze_in_auction and peer == 0)):
+                raise ValueError()
+        except ValueError:
+            parser.error("--freeze takes N:TICK:SECONDS; --freeze-in-auction takes "
+                         "a client N:SECONDS")
+        freeze = Freeze(peer, seconds, tick)
 
     out = args.out or tempfile.mkdtemp(prefix="mp-soak-")
     os.makedirs(out, exist_ok=True)
@@ -406,6 +484,8 @@ def main():
     failed = False
     try:
         for name, command in commands:
+            if freeze and len(peers) > 1:
+                time.sleep(1)
             stdout = open(os.path.join(out, f"{name}.log"), "w")
             stderr = open(os.path.join(out, f"{name}.err"), "w")
             try:
@@ -448,6 +528,8 @@ def main():
                     if drop_when_reached((name, authority, authority_drops[0]), peers, out):
                         lost_peers.append(authority)
                         authority_drops.pop(0)
+            if freeze:
+                freeze.step(peers, out)
             if drop and not dropped:
                 if args.drop_host_in_auction:
                     bidding = bidding_on_both(out)
@@ -480,7 +562,13 @@ def main():
                     print(f"timed out after {args.timeout} s", file=sys.stderr)
                     failed = True
                 break
-            time.sleep(0.01 if args.drop_host_in_auction and not dropped else 0.5)
+            watching_auction = (args.drop_host_in_auction and not dropped) or (
+                args.freeze_in_auction and freeze.since is None)
+            time.sleep(0.01 if watching_auction else 0.5)
+        if freeze and freeze.since is not None and not freeze.done:
+            peers[freeze.peer][1].send_signal(signal.SIGCONT)
+            print("freeze: peer continued early because the run is ending")
+            failed = True
         # A failed peer usually takes the others with it; give them a moment
         # to report, then stop only the processes this script started.
         deadline = time.monotonic() + 10
@@ -505,6 +593,14 @@ def main():
             failed |= bool(relay.errors)
 
     logs = [os.path.join(out, f"{name}.log") for name, _ in commands]
+    if freeze:
+        if not freeze.done:
+            print("the freeze never ran its full length", file=sys.stderr)
+            failed = True
+        for (name, _), log in zip(commands, logs):
+            for event in events(log):
+                if event.get("event") == "promoted" or "end" in event:
+                    print(f"freeze: {name}: {json.dumps(event)[:200]}")
     if drop and not dropped:
         reason = "both peers never reached auction bidding" if args.drop_host_in_auction else (
             f"{drop[0]} never reached tick {drop[2]}")

@@ -16,6 +16,7 @@ pub mod presentation;
 pub mod process;
 pub mod raw_pe;
 pub mod registrations;
+mod render_scenes;
 #[cfg(any(test, feature = "test-support"))]
 pub mod resident_testing;
 mod residents;

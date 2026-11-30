@@ -5,6 +5,7 @@ use crate::{
     fresh_city::BuildInspection,
     ui::{self, Surface},
 };
+use openmt2001::content_path::ContentPath as _;
 use openmt2001::{
     archive::ArchiveIndex,
     render::{PreparedScene, Renderer},
@@ -325,15 +326,16 @@ impl Assets {
             "cust640p.tab",
         ]
         .map(|name| {
-            fs::read(installer.join("Standard/fonts").join(name))
+            fs::read(installer.content_join("Standard/fonts").content_join(name))
                 .map_err(|e| format!("{name}: {e}"))
         });
         let [title, body, quality] = tabs;
         let styles = (1930..=2000)
             .step_by(10)
             .map(|year| {
-                let source = fs::read_to_string(installer.join(format!("parameters/{year}.prm")))
-                    .map_err(|e| e.to_string())?;
+                let source =
+                    fs::read_to_string(installer.content_join(format!("parameters/{year}.prm")))
+                        .map_err(|e| e.to_string())?;
                 Styles::from_parameters(&source)
             })
             .collect::<Result<Vec<_>, String>>()?;

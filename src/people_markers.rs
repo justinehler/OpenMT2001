@@ -23,15 +23,15 @@ pub fn from_save(save: &SaveFile<'_>, image: &PeImage<'_>) -> Result<Vec<Marker>
     if buildings.len() != 0xb270 {
         return Err("marker building table length".into());
     }
-    let palette: [u32; 3] = std::array::from_fn(|i| {
-        u32::from_le_bytes(
-            image
-                .at(0x5336b0 + i as u32 * 4, 4)
-                .unwrap()
-                .try_into()
-                .unwrap(),
-        )
-    });
+    let data = image.game_data()?;
+    let Ok(palette) = data.get(crate::game_data::presentation::MARKER_COLORS) else {
+        return Ok(Vec::new());
+    };
+    let palette = palette.states;
+    let owner_palette = data
+        .get(crate::game_data::presentation::OWNER_COLORS)
+        .map_err(|e| e.to_string())?
+        .primary;
     nodes
         .into_iter()
         .enumerate()
@@ -64,7 +64,7 @@ pub fn from_save(save: &SaveFile<'_>, image: &PeImage<'_>) -> Result<Vec<Marker>
                         if c >= 10 {
                             return Err("marker character outside palette".into());
                         }
-                        u32::from_le_bytes(image.at(0x541af0 + c * 40, 4)?.try_into().unwrap())
+                        owner_palette[c as usize]
                     };
                 }
             }
@@ -148,10 +148,11 @@ fn from_runtime_pools(
         .nodes
         .get(..count)
         .ok_or("People auxiliary iteration leaves resident pool")?;
-    let mut palette = [0; 3];
-    for (i, c) in palette.iter_mut().enumerate() {
-        *c = u32::from_le_bytes(image.at(0x5336b0 + i as u32 * 4, 4)?.try_into().unwrap());
-    }
+    let data = image.game_data()?;
+    let Ok(palette) = data.get(crate::game_data::presentation::MARKER_COLORS) else {
+        return Ok(Vec::new());
+    };
+    let palette = palette.states;
     nodes
         .iter()
         .zip(&auxiliaries.slots()[..count])
@@ -187,10 +188,16 @@ fn runtime_shopping_color(
     players: &crate::player_manager::Manager,
     image: &PeImage<'_>,
 ) -> Result<u32, String> {
+    let data = image.game_data()?;
+    let palette = data
+        .get(crate::game_data::presentation::OWNER_COLORS)
+        .map_err(|e| e.to_string())?;
     shopping_color(building, buildings, businesses, players, |character| {
-        Ok(u32::from_le_bytes(
-            image.at(0x541af0 + character * 40, 4)?.try_into().unwrap(),
-        ))
+        palette
+            .primary
+            .get(character as usize)
+            .copied()
+            .ok_or_else(|| "marker character outside palette".into())
     })
     .map(|color| color.unwrap_or(0xffffffff))
 }
@@ -294,8 +301,7 @@ mod tests {
                 crate::city_people::Report::from_nodes(
                     residents.nodes[..residents.active_count as usize]
                         .iter()
-                        .map(|n| n.as_bytes()),
-                    &image
+                        .map(|n| n.as_bytes())
                 )
                 .unwrap()
                 .rows[0]
