@@ -18,3 +18,17 @@ pub fn write_catalogs(bytes: &mut [u8], categories: usize, districts: usize) {
         bytes[row + 8..row + 8 + name.len()].copy_from_slice(name.as_bytes());
     }
 }
+
+/// Selected category fields supplied by a test, without pretending its sparse
+/// executable is a structurally discoverable world catalog.
+pub fn category_kinds(kinds: [u8; 52], sentinel_is_utility: bool) -> super::CategoryCatalog {
+    super::CategoryCatalog {
+        rows: std::array::from_fn(|i| super::Category {
+            label: super::NativeTextRow(0),
+            district: kinds[i],
+            name: format!("Invented category {i}"),
+        }),
+        sentinel_is_utility: Some(sentinel_is_utility),
+        encoded: Vec::new(),
+    }
+}

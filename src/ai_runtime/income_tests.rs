@@ -48,7 +48,8 @@ fn with_image_and_buildings(
     buildings: &[[u8; 916]],
     run: impl FnOnce(&mut World<'_>, &PeImage<'_>),
 ) {
-    let image = PeImage::parse(bytes).unwrap();
+    let data = crate::game_data::testing::authored_ai(bytes).unwrap();
+    let image = PeImage::with_game_data(bytes, &data).unwrap();
     let properties = economy::PropertyIncome {
         owners: [1, 0, 0, 1],
         totals: [10.125, 20.5, 30.75, 40.25],

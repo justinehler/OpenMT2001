@@ -122,8 +122,10 @@ fn original_world_catalogs_match_offset_oracle() {
     let categories = category_catalog(&raw).unwrap();
     let districts = district_catalog(&raw).unwrap();
     assert_eq!(
-        categories,
-        locate(&raw, CATEGORY_CATALOG, 52 * 88, 0, decode_categories, false).unwrap()
+        categories.rows,
+        locate(&raw, CATEGORY_CATALOG, 52 * 88, 0, decode_categories, false)
+            .unwrap()
+            .rows
     );
     assert_eq!(
         districts,

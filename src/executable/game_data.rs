@@ -40,5 +40,6 @@ pub fn extract(
         }
     }
     category::register(image, &mut builder)?;
+    super::ai::register(image, &mut builder)?;
     builder.finish()
 }
