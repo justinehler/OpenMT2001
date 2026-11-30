@@ -767,6 +767,7 @@ impl<'data> Session<'data> {
             )?;
         }
         let result = SaveProjection {
+            script_camera: self.hooks.headless_script_camera(),
             live_commands: &self.live_commands,
             city: &mut self.world.city,
             clock: &self.world.clock,
@@ -1189,6 +1190,7 @@ impl<'data> Session<'data> {
 /// moved hourly utilities/roads and the live message allocator. Models are not
 /// serialized; their registrar remains with the running geometry transaction.
 pub struct SaveProjection<'a> {
+    pub script_camera: Option<&'a crate::camera::script_api::State>,
     pub live_commands: &'a crate::live_commands::Queue,
     pub city: &'a mut crate::level_startup::City,
     pub clock: &'a crate::clock::Clock,
@@ -1280,6 +1282,11 @@ impl SaveProjection<'_> {
         interface_mode: u32,
         continuation: Option<OptionsContinuation>,
     ) -> Result<Vec<u8>, String> {
+        let cameras = self.script_camera.map_or(cameras, |state| {
+            state
+                .merge_capture(crate::camera::bank::Capture::from_records(cameras))
+                .into_records()
+        });
         if self.tutorial_state > 1 {
             return Err("Unsupported tutorial state".into());
         }
@@ -1385,7 +1392,7 @@ impl SaveProjection<'_> {
             .map_err(|_| "pending pool size mismatch")?;
         let objective = self.city.objective.to_bytes();
         let mut state = writer::State {
-            compatibility: image.at(0x545d1c, 40)?.try_into().unwrap(),
+            compatibility: &image.session_save_compatibility()?,
             level,
             difficulty: self.difficulty as u32,
             current_cash: self.city.ledgers.players[current].cash,
