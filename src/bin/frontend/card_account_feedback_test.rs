@@ -47,6 +47,7 @@ fn account_bytes(account: &PlayerAccount) -> Vec<u8> {
 fn execute(kind: u32, raw: u32, current: usize, zero_price: bool) -> Vec<Observed> {
     let rebate = (17..=20).contains(&kind);
     let mut bytes = building_image::fixture();
+    openmt2001::game_data::cards::seed_fixture(&mut bytes, 0x534208 - 0x525000 + 0x200);
     let mut image_put = |address: u32, value: &[u8]| {
         let at = 0x200 + (address - 0x525000) as usize;
         bytes[at..at + value.len()].copy_from_slice(value);

@@ -23,7 +23,6 @@ pub use openmt2001::packed_language::PackedLanguage;
 #[derive(Debug)]
 pub struct TableSource {
     pub slot: u32,
-    pub pe_stem: u32,
     pub native_stem: Vec<u8>,
     pub path: PathBuf,
     pub count: u32,
@@ -103,6 +102,7 @@ pub struct UiTextResources {
     pub language_stem: PathBuf,
     pub native_language_stem: Vec<u8>,
     pub board_stem: Option<PathBuf>,
+    board_format: Option<Vec<u8>>,
 }
 impl UiTextResources {
     pub fn fonts(&self) -> &Fonts {
@@ -134,10 +134,28 @@ impl UiTextResources {
         index: &ArchiveIndex,
         archive: &[u8],
     ) -> Result<Self, String> {
-        let pe = PeImage::parse(executable)?;
+        Self::load_from_image(
+            &PeImage::parse(executable)?,
+            installer,
+            language,
+            index,
+            archive,
+        )
+    }
+    pub fn load_from_image(
+        pe: &PeImage<'_>,
+        installer: &Path,
+        language: &Path,
+        index: &ArchiveIndex,
+        archive: &[u8],
+    ) -> Result<Self, String> {
         //640 is the admitted frontend coordinate domain; other resolution
         //selection requires the actual display-width producer, not a fallback.
-        let name = ntbs(&pe, 0x547430, 64)?;
+        let data = pe.game_data()?;
+        let paths = data
+            .get(openmt2001::game_data::process::FONT_PATHS)
+            .map_err(|error| error.to_string())?;
+        let name = paths.collections[0].clone();
         let name = String::from_utf8(name).map_err(|_| "font collection path is not ASCII")?;
         let entry = index
             .find(&name)
@@ -159,7 +177,7 @@ impl UiTextResources {
             .file_name()
             .and_then(|s| s.to_str())
             .ok_or("selected language directory absent/non-UTF8")?;
-        let native_language_stem = expand_one(&ntbs(&pe, 0x54cb20, 64)?, selected.as_bytes())?;
+        let native_language_stem = expand_one(&paths.language_format, selected.as_bytes())?;
         let language_stem = language.join("tycoon");
         let packed = PackedLanguage::load(&language_stem)?;
         let mut scratch = vec![ScratchByte::Unwritten; 1024];
@@ -167,11 +185,7 @@ impl UiTextResources {
         write_filename(&mut scratch, &native_language_stem, b".bin")?;
         let mut fonts = BTreeMap::new();
         let mut tables = Vec::new();
-        for (slot, pe_stem) in [0x54cb08, 0x54cae4, 0x54cac4, 0x54caa0, 0x54ca84, 0x54ca60]
-            .into_iter()
-            .enumerate()
-        {
-            let native_stem = ntbs(&pe, pe_stem, 128)?;
+        for (slot, native_stem) in paths.table_stems.iter().cloned().enumerate() {
             let filename = native_stem
                 .rsplit(|&b| b == b'\\')
                 .next()
@@ -187,7 +201,6 @@ impl UiTextResources {
             let count = u32::from_le_bytes(table[..4].try_into().unwrap());
             tables.push(TableSource {
                 slot: slot as u32,
-                pe_stem,
                 native_stem,
                 path,
                 count,
@@ -204,12 +217,7 @@ impl UiTextResources {
         }
         //Static selector cache/counters are actual PE process-image products.
         //They are not fields of the newly allocated unknown manager heap.
-        let image = openmt2001::process_image::Cells::process_allocation(executable)?;
-        let selector = SelectorState {
-            cached: image.word(0x6aad08)?,
-            pending: [image.word(0x6aad00)?, image.word(0x6aad0c)?],
-            notify: 0,
-        };
+        let selector = selector_birth(pe)?;
         let manager = Fonts {
             fonts,
             language: packed,
@@ -231,12 +239,25 @@ impl UiTextResources {
         Ok(Self {
             construction_identity: super::ResourceIdentity::new(),
             manager: Box::new(manager),
-            literals: Literals::from_pe(&pe)?,
+            literals: Literals::from_pe(pe)?,
             tables,
             pages,
             language_stem,
             native_language_stem,
             board_stem: None,
+            board_format: match data.get(openmt2001::game_data::process::BOARD_FONT_PATH) {
+                Ok(value) => Some(value.format.clone()),
+                Err(error)
+                    if matches!(
+                        error.reason,
+                        openmt2001::game_data::Absence::Uncatalogued
+                            | openmt2001::game_data::Absence::UnsupportedSchema
+                    ) =>
+                {
+                    return Err(error.to_string());
+                }
+                Err(_) => None,
+            },
         })
     }
     ///4922e0 replaces the selected board suffix atomically in the process owner.
@@ -249,7 +270,7 @@ impl UiTextResources {
     }
     pub fn install_board(
         &mut self,
-        executable: &[u8],
+        _executable: &[u8],
         installer: &Path,
         name: crate::board_selection::Name,
     ) -> Result<(), String> {
@@ -257,22 +278,61 @@ impl UiTextResources {
         if self.board_stem.as_ref() == Some(&path) {
             return Ok(());
         }
-        let board = PackedLanguage::load(&path)?;
-        let native = expand_one(
-            &ntbs(&PeImage::parse(executable)?, 0x542324, 128)?,
-            name.as_str().as_bytes(),
-        )?;
+        let board = PackedLanguage::load_board(&path)?;
+        let native = self
+            .board_format
+            .as_ref()
+            .map(|format| expand_one(format, name.as_str().as_bytes()))
+            .transpose()?;
         let mut language = self.manager.language.clone();
         language.overlay(2242, &board)?;
         let mut scratch = self.manager.scratch.clone();
-        write_filename(&mut scratch, &native, b".bin")?;
-        write_filename(&mut scratch, &native, b".off")?;
+        if let Some(native) = native {
+            write_filename(&mut scratch, &native, b".bin")?;
+            write_filename(&mut scratch, &native, b".off")?;
+        } else {
+            // The actual board bank still loads. Its unavailable native path
+            // preimage is unknown rather than the previous language filename.
+            scratch.fill(ScratchByte::Unwritten);
+        }
         self.manager.language = language;
         self.manager.scratch = scratch;
         self.board_stem = Some(path);
         Ok(())
     }
 }
+fn selector_birth(pe: &PeImage<'_>) -> Result<SelectorState, String> {
+    let data = pe.game_data()?;
+    match data.get(openmt2001::game_data::process::FONT_SELECTOR) {
+        Ok(birth) => Ok(SelectorState {
+            source_available: true,
+            cached: birth.cached,
+            pending: birth.pending,
+            notify: 0,
+        }),
+        Err(error) => {
+            use openmt2001::game_data::Absence;
+            match error.reason {
+                Absence::Missing
+                | Absence::Ambiguous
+                | Absence::Malformed
+                | Absence::DependencyMissing => {
+                    // Preserve the named absence and its once-per-feature notice.
+                    // Disable the cache instead of guessing source initialization;
+                    // font selection uses the registered manager directly.
+                    Ok(SelectorState {
+                        source_available: false,
+                        cached: 0,
+                        pending: [0; 2],
+                        notify: 0,
+                    })
+                }
+                _ => Err(error.to_string()),
+            }
+        }
+    }
+}
+
 pub(crate) fn empty_group() -> Group {
     Group {
         bytes: Vec::new(),
@@ -352,4 +412,85 @@ fn case_file(directory: &Path, name: &str) -> Result<PathBuf, String> {
         ));
     }
     Ok(path)
+}
+
+#[cfg(test)]
+mod named_selector_tests {
+    use super::*;
+    use openmt2001::game_data::{
+        Absence, Requirement, SourceId, StoreBuilder,
+        process::{FONT_SELECTOR, FontSelector},
+    };
+
+    #[test]
+    fn retained_font_birth_wins_over_an_unrelated_source_image() {
+        let mut builder = StoreBuilder::new(Default::default());
+        builder
+            .declare(FONT_SELECTOR, SourceId(0), 0, vec![], vec![])
+            .unwrap();
+        builder
+            .insert(
+                FONT_SELECTOR,
+                FontSelector {
+                    cached: 87,
+                    pending: [3, 5],
+                },
+                false,
+            )
+            .unwrap();
+        let store = builder.finish().unwrap();
+        // This authored PE has no font-selector code or populated font words.
+        // Reading the old preferred positions cannot produce the retained data.
+        let bytes = openmt2001::process_runtime::synthetic_loader();
+        let pe = PeImage::with_game_data(&bytes, &store).unwrap();
+        let mut selector = selector_birth(&pe).unwrap();
+        assert_eq!(
+            (selector.cached, selector.pending, selector.notify),
+            (87, [3, 5], 0)
+        );
+        assert!(selector.source_available);
+        selector.cached = 23;
+        assert_eq!(selector.cached, 23);
+        assert_eq!(store.get(FONT_SELECTOR).unwrap().cached, 87);
+    }
+
+    #[test]
+    fn unavailable_font_birth_has_one_notice_and_no_source_fallback() {
+        for reason in [Absence::Missing, Absence::Ambiguous, Absence::Malformed] {
+            let mut builder = StoreBuilder::new(Default::default());
+            builder
+                .declare(
+                    FONT_SELECTOR,
+                    SourceId(0),
+                    0,
+                    vec![Requirement::Optional("Font selector")],
+                    vec![],
+                )
+                .unwrap();
+            builder.unavailable(FONT_SELECTOR, reason).unwrap();
+            let store = builder.finish().unwrap();
+            let bytes = openmt2001::process_runtime::synthetic_loader();
+            let pe = PeImage::with_game_data(&bytes, &store).unwrap();
+            for _ in 0..3 {
+                let selector = selector_birth(&pe).unwrap();
+                assert!(!selector.source_available);
+                let mut fonts = super::super::case_zero_text::fixtures::fonts();
+                fonts.selector = selector;
+                // Poison every unavailable word. Neither the cache hit nor
+                // pending-batch guard may observe those placeholder bytes.
+                fonts.selector.cached = 93;
+                fonts.selector.pending = [13, 23];
+                fonts.current = u32::MAX;
+                fonts.select(0).unwrap();
+                assert_eq!(fonts.current, 0);
+                assert!(fonts.select(93).is_err());
+                fonts.current = u32::MAX;
+                fonts.select455420_retained(0).unwrap();
+                assert_eq!(fonts.current, 0);
+                assert_eq!(fonts.selector.cached, 93);
+                assert_eq!(store.get(FONT_SELECTOR).unwrap_err().reason, reason);
+            }
+            assert_eq!(store.capabilities().notices().len(), 1);
+        }
+    }
 }

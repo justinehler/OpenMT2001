@@ -26,8 +26,7 @@ pub fn auction(
     let Some(state) = state.filter(|s| s.active) else {
         return Ok(false);
     };
-    let profile = profiles
-        .get(word(&player.bytes, 0x150) as usize)
+    let profile = crate::ai_profiles::from_character(profiles, word(&player.bytes, 0x150) as usize)
         .ok_or("auction guard character leaves profiles")?;
     let offset = (word(&player.bytes, 0x13f4) as usize)
         .checked_mul(36)

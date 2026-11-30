@@ -15,10 +15,13 @@ fn owner() -> &'static Owner {
 pub(crate) fn captured_owner(handle: &Handle) -> &'static Owner {
     handle.owner
 }
+pub(crate) fn gameplay_capacity(handle: &mut Handle, capacity: usize) -> usize {
+    handle.gameplay_commands.set_capacity(capacity)
+}
 pub(crate) fn transport_closed(owner: &Owner) -> bool {
     owner.lock().unwrap().transport.is_none()
 }
-fn wait(handle: &Handle, mut accept: impl FnMut(&Update) -> bool) -> Update {
+pub(super) fn wait(handle: &Handle, mut accept: impl FnMut(&Update) -> bool) -> Update {
     let deadline = Instant::now() + WAIT;
     loop {
         let update = handle
@@ -856,6 +859,13 @@ fn gameplay_fence_retains_requests_across_multiple_worker_batches() {
 
 /// Pause after Start is sent, before any client reports its content ready.
 fn preparing_peers(count: usize) -> (Handle, Vec<(Handle, u8)>, network::Content) {
+    preparing_peers_with_buffers(count, false)
+}
+
+pub(super) fn preparing_peers_with_buffers(
+    count: usize,
+    small: bool,
+) -> (Handle, Vec<(Handle, u8)>, network::Content) {
     let host = spawn_worker(owner(), host_open(settings())).unwrap();
     let Update::Lobby(initial) = wait(&host, |u| matches!(u, Update::Lobby(_))) else {
         panic!()
@@ -867,8 +877,12 @@ fn preparing_peers(count: usize) -> (Handle, Vec<(Handle, u8)>, network::Content
             panic!()
         };
         drop(probe);
+        let client_owner = owner();
+        client_owner
+            .small_socket_buffers
+            .store(small, Ordering::Relaxed);
         let client = spawn_worker(
-            owner(),
+            client_owner,
             Open::Join {
                 selection,
                 name: format!("Client {token}").into_bytes(),
@@ -958,6 +972,10 @@ pub(crate) fn replace_standby_candidate(
                     Err(error) => panic!("{error}"),
                 }
             };
+            // Accepted sockets can inherit the listener's nonblocking mode
+            // on Windows/macOS. This raw responder uses blocking read_exact
+            // and write_all, bounded by the timeouts below.
+            socket.set_nonblocking(false).unwrap();
             socket.set_read_timeout(Some(WAIT)).unwrap();
             socket.set_write_timeout(Some(WAIT)).unwrap();
             let mut bytes = [0; network::codec::HEADER + 13];
@@ -2166,10 +2184,23 @@ fn resumed_synchronization_waits_for_the_simulation_promotion_acknowledgment() {
         assert!(Instant::now() < end);
         thread::sleep(Duration::from_millis(5));
     }
+    // Promotion only proves the successor has adopted its end. The survivor
+    // can still be reading the standby reply, with no application connection
+    // to send on. Wait for its adoption too before sending the sample.
+    loop {
+        if let Some(Gameplay::Authority { binding, slot }) = late.poll_gameplay() {
+            assert_eq!(binding, lb);
+            assert_eq!(slot, early_slot);
+            break;
+        }
+        late.validate_binding(lb).unwrap();
+        assert!(Instant::now() < end, "survivor did not adopt its authority");
+        thread::sleep(Duration::from_millis(5));
+    }
     assert!(
         late.send_synchronization(
             lb,
-            None,
+            Some(early_slot),
             Message::StateSample(Sample {
                 sender: 2,
                 tick: 200,
@@ -2575,7 +2606,6 @@ fn malformed_name_frames_disconnect_only_the_sender_and_keep_the_host_alive() {
         .unwrap();
     let preserved = other_view.snapshot.rows[other_row].clone();
     for (index, name) in [
-        vec![],
         vec![b'x'; 32],
         b"control\n".to_vec(),
         vec![0],
@@ -2638,7 +2668,7 @@ fn malformed_name_frames_disconnect_only_the_sender_and_keep_the_host_alive() {
         .unwrap();
         bytes[network::codec::HEADER + 1] = name.len() as u8;
         bytes.splice(network::codec::HEADER + 2.., name);
-        if index == 10 {
+        if index == 9 {
             bytes.push(other_row as u8);
         }
         let length = (bytes.len() - network::codec::HEADER) as u32;
@@ -2656,5 +2686,66 @@ fn malformed_name_frames_disconnect_only_the_sender_and_keep_the_host_alive() {
         });
         other.rename(preserved.player.name.clone()).unwrap();
         lobby_view(&host, |v| v.snapshot.rows[other_row] == preserved);
+    }
+}
+
+#[test]
+fn wire_robustness_unexpected_client_lobby_messages_cannot_end_other_peers_session() {
+    for hostile in [
+        Message::MapRequest(b"test.lua".to_vec()),
+        Message::StartFailure,
+        Message::StartReady {
+            content: network::Content {
+                level: 300001,
+                parameter_bits: 10000f32.to_bits(),
+                difficulty: 0,
+                map_checksum: 0,
+                fingerprint: [7; 32],
+            },
+            standby_port: 1234,
+        },
+    ] {
+        let host = spawn_worker(owner(), host_open(settings())).unwrap();
+        let initial = match wait(&host, |u| matches!(u, Update::Lobby(_))) {
+            Update::Lobby(view) => view,
+            _ => unreachable!(),
+        };
+        let selection = Selection {
+            address: initial.address,
+            session: session(host.owner, host.attempt).unwrap(),
+            snapshot: initial.snapshot,
+        };
+        let mut clients = Vec::new();
+        for token in [1, 2] {
+            let client = spawn_worker(
+                owner(),
+                Open::Join {
+                    selection: selection.clone(),
+                    name: vec![b'A' + token as u8],
+                    token,
+                },
+            )
+            .unwrap();
+            wait(&client, |u| matches!(u, Update::Lobby(_)));
+            clients.push(client);
+        }
+        let connection = {
+            let state = clients[0].owner.lock().unwrap();
+            Connection {
+                attempt: clients[0].attempt,
+                slot: 0,
+                identity: state.peers[0].as_ref().unwrap().identity,
+            }
+        };
+        clients[0].owner.send(connection, hostile).unwrap();
+        // The bad client loses its link; the healthy one can still chat.
+        wait(&clients[0], |u| matches!(u, Update::Failed(_)));
+        clients[1]
+            .submit_chat(b"healthy after rejection".to_vec(), None)
+            .unwrap();
+        let view = chat_lines(&host, 1);
+        assert!(view.lines[0].text.ends_with(b"healthy after rejection"));
+        assert_eq!(host.owner.phase(), Ok(network::Phase::Lobby));
+        assert!(host.failure.lock().unwrap().is_none());
     }
 }

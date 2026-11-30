@@ -126,9 +126,9 @@ pub(super) const ANCHORS: &[Anchor] = &[
     },
     Anchor {
         root: 10,
-        operand: 0x4c9cd3,
+        operand: 0x4c8530,
         adjust: 0,
-        digest: digest("0b5080682fe91d3e22cc57feeb67b23486544f15d6b874e075e43d5145e91101"),
+        digest: digest("4431582bffd15304d57dc20e2b8431941fa6354012a159f0d0357836981529a5"),
     },
     Anchor {
         root: 11,
@@ -258,7 +258,7 @@ pub(super) const ANCHORS: &[Anchor] = &[
     },
 ];
 
-const fn digest(hex: &str) -> [u8; 32] {
+pub(super) const fn digest(hex: &str) -> [u8; 32] {
     let bytes = hex.as_bytes();
     let mut out = [0; 32];
     let mut i = 0;

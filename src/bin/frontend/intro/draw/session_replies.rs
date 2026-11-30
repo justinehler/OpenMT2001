@@ -20,7 +20,7 @@ impl From<&str> for ReplyError {
 impl Intro {
     /// Returns whether the fresh city should be refreshed after the result
     /// screen has had its turn.
-    pub(super) fn poll_session_replies(&mut self) -> Result<bool, String> {
+    pub(in crate::intro) fn poll_session_replies(&mut self) -> Result<bool, String> {
         match self.poll_session_replies_inner() {
             Ok(refresh) => Ok(refresh),
             Err(ReplyError::Other(error)) => Err(error),
@@ -310,9 +310,14 @@ impl Intro {
                                 view.save_dialog.fail(format!("Save failed: {error}"));
                             }
                         }
+                        if status.result_notice {
+                            view.game_options.close();
+                            view.options_ack.cancel();
+                        }
                         view.game_options.set_save_disabled(
                             !view.options_ack.ready()
                                 || status.tutorial_session
+                                || status.result_notice
                                 || status.network_enabled
                                 || status.failure.is_some()
                                 || view
@@ -510,7 +515,7 @@ impl Intro {
 
 /// Apply on the event thread; acknowledge only completed work. In particular a
 /// spawned music decoder is pending until its output is decoded and attached.
-fn apply_end_effects(
+pub(in crate::intro) fn apply_end_effects(
     view: &mut Inspection,
     assets: &mut Assets,
     menu_camera: &mut Option<MenuCamera>,

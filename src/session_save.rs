@@ -3,6 +3,7 @@
 //! runtime allocations/RNG that the native format deliberately omits.
 use crate::session::Session;
 pub mod auction;
+mod buildings;
 mod events;
 mod player_allocations;
 pub(crate) use player_allocations::native_player_allocations;
@@ -14,6 +15,20 @@ use crate::{
     save::{SaveFile, extension, writer},
 };
 pub use auction::{AuctionContinuation, AuctionHostState, AuctionLoadMode};
+
+pub const ENDED_GAME_SAVE_ERROR: &str =
+    "Saving after the local player's game has ended is unavailable";
+pub const ENDED_GAME_LOAD_ERROR: &str =
+    "This save was written after the game ended and cannot be resumed";
+
+fn validate_saved_player_runtime(bytes: &[u8]) -> Result<(), String> {
+    // 48af20 changes the human's kind in place. Older engine writers retained
+    // its short human body, while 48c800/48c5d0 recreate kind 2 as an AI.
+    if bytes.len() == 0x224 && bytes[0x10] == 0 && word(bytes, 0x154) == 2 {
+        return Err(ENDED_GAME_LOAD_ERROR.into());
+    }
+    Ok(())
+}
 
 pub fn word(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
@@ -752,6 +767,7 @@ impl<'data> Session<'data> {
             )?;
         }
         let result = SaveProjection {
+            script_camera: self.hooks.headless_script_camera(),
             live_commands: &self.live_commands,
             city: &mut self.world.city,
             clock: &self.world.clock,
@@ -913,6 +929,7 @@ impl<'data> Session<'data> {
         for (player, native) in self.roster.manager.players.iter_mut().zip(&native_players) {
             let reference = p.word()?;
             let bytes = p.blob()?;
+            validate_saved_player_runtime(bytes)?;
             if reference != player.reference || bytes.len() != player.bytes.len() {
                 return Err("V2 player allocation differs from checked native constructor".into());
             }
@@ -969,23 +986,7 @@ impl<'data> Session<'data> {
             self.procedural_random_state = r.word()?;
         }
         r.end()?;
-        let buildings = ext.required(4)?;
-        if buildings.len() != self.world.buildings.len() * 916 {
-            return Err("V2 building pool size differs".into());
-        }
-        // Native load already rebound model geometry and category links. Restore
-        // non-pointer runtime state, retaining the new renderer's model handle.
-        for (dst, src) in self
-            .world
-            .buildings
-            .iter_mut()
-            .zip(buildings.chunks_exact(916))
-        {
-            if dst[..64] != src[..64] {
-                return Err("V2/native building prefixes disagree".into());
-            }
-            dst[0x58..0x80].copy_from_slice(&src[0x58..0x80]);
-        }
+        buildings::restore(save, &mut self.world.buildings, ext.required(4)?)?;
         let city = &mut self.world.city;
         let resident_auxiliaries = restore_resident_runtime(
             &mut city.ledgers.residents,
@@ -998,24 +999,18 @@ impl<'data> Session<'data> {
             ext.required(6)?,
             has_auction,
         )?;
+        // Player inboxes survive both load modes. Normal loads retain rebuilt
+        // ownership lists; auctions replace them with the saved record6 maps.
+        player_allocations::validate_restored_allocations(
+            &self.roster,
+            if has_auction {
+                saved_allocation_next
+            } else {
+                self.allocation_next
+            },
+        )?;
         if has_auction {
-            // Record2 replaced all native inboxes, and record6 just replaced
-            // the native ownership/target allocations. Those temporary load
-            // allocations no longer survive; continue at the saved cursor.
-            for (&reference, rows) in &self.roster.ai_ownership.lists {
-                player_allocations::validate_runtime_allocation(
-                    reference,
-                    rows.len() * 28,
-                    saved_allocation_next,
-                )?;
-            }
-            for &reference in self.roster.liquidation_targets.keys() {
-                player_allocations::validate_runtime_allocation(
-                    reference,
-                    12,
-                    saved_allocation_next,
-                )?;
-            }
+            // Temporary native lists/inboxes were replaced by records2 and6.
             self.allocation_next = saved_allocation_next;
         }
         let mut a = Input::new(ext.required(7)?);
@@ -1195,6 +1190,7 @@ impl<'data> Session<'data> {
 /// moved hourly utilities/roads and the live message allocator. Models are not
 /// serialized; their registrar remains with the running geometry transaction.
 pub struct SaveProjection<'a> {
+    pub script_camera: Option<&'a crate::camera::script_api::State>,
     pub live_commands: &'a crate::live_commands::Queue,
     pub city: &'a mut crate::level_startup::City,
     pub clock: &'a crate::clock::Clock,
@@ -1286,12 +1282,25 @@ impl SaveProjection<'_> {
         interface_mode: u32,
         continuation: Option<OptionsContinuation>,
     ) -> Result<Vec<u8>, String> {
+        let cameras = self.script_camera.map_or(cameras, |state| {
+            state
+                .merge_capture(crate::camera::bank::Capture::from_records(cameras))
+                .into_records()
+        });
         if self.tutorial_state > 1 {
             return Err("Unsupported tutorial state".into());
         }
 
-        if self.result_present {
-            return Err("Saving a result presentation is not yet supported".into());
+        // 48b560 holds the result modal; 4ba580 blocks Options while that
+        // pause is held. 48b490 then starts the ending, without a city resume.
+        if self.result_present
+            || self.city.result_notice
+            || self.roster.manager.players.iter().any(|player| {
+                player.reference == self.roster.status.current_player
+                    && word(&player.bytes, 0x154) == 2
+            })
+        {
+            return Err(ENDED_GAME_SAVE_ERROR.into());
         }
         if !matches!(interface_mode, 0 | 3) {
             return Err("Saving this interface view is unsupported".into());
@@ -1383,7 +1392,7 @@ impl SaveProjection<'_> {
             .map_err(|_| "pending pool size mismatch")?;
         let objective = self.city.objective.to_bytes();
         let mut state = writer::State {
-            compatibility: image.at(0x545d1c, 40)?.try_into().unwrap(),
+            compatibility: &image.session_save_compatibility()?,
             level,
             difficulty: self.difficulty as u32,
             current_cash: self.city.ledgers.players[current].cash,
@@ -1697,5 +1706,25 @@ impl AutosaveRequest for SaveRequest<'_, '_> {
             .take()
             .ok_or("Autosave request already consumed")?;
         projection.encode(self.image, cameras, game_mode, host, interface_mode)
+    }
+}
+
+#[cfg(test)]
+mod result_save_tests {
+    use super::*;
+
+    #[test]
+    fn old_ended_human_save_has_actionable_load_error() {
+        let mut bytes = vec![0; 0x224];
+        put(&mut bytes, 0x154, 2);
+        assert_eq!(
+            validate_saved_player_runtime(&bytes),
+            Err(ENDED_GAME_LOAD_ERROR.into())
+        );
+        bytes[0x10] = 1;
+        assert!(validate_saved_player_runtime(&bytes).is_ok());
+        bytes[0x10] = 0;
+        bytes.resize(0x1e50, 0);
+        assert!(validate_saved_player_runtime(&bytes).is_ok());
     }
 }
