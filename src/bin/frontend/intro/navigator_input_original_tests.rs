@@ -321,6 +321,9 @@ fn original_tutorial_ten_navigator_held_pointer_passes() {
             );
             // Continue past the two held events. A correct prompt count alone
             // must not hide a lesson stalled before its final dismissal/End.
+            // Sample an idle UI pass after observing the final promoted head;
+            // the first event arms a new notice before it accepts a key edge.
+            intro.dialog_ui_event1().unwrap();
             intro.dialog_physical_sample(process_frontend::PhysicalSample::Key {
                 key: winit::keyboard::PhysicalKey::Code(winit::keyboard::KeyCode::Enter),
                 down: true,
@@ -332,6 +335,10 @@ fn original_tutorial_ten_navigator_held_pointer_passes() {
                 down: false,
                 repeat: false,
             });
+            assert!(
+                intro.inspection.as_ref().unwrap().prompt_reply.is_some(),
+                "physical Return did not dispatch the final prompt dismissal"
+            );
             let until = Instant::now() + Duration::from_secs(30);
             let mut pending = Vec::new();
             let mut end_steps = Vec::new();
@@ -377,7 +384,11 @@ fn original_tutorial_ten_navigator_held_pointer_passes() {
                     );
                     break;
                 }
-                assert!(Instant::now() < until, "Tutorial 10 did not complete");
+                assert!(
+                    Instant::now() < until,
+                    "Tutorial 10 did not complete: End steps {end_steps:?}, pending {pending:?}, prompt {:?}",
+                    state.prompt_state.request()
+                );
                 std::thread::sleep(Duration::from_millis(2));
             }
             drop(intro);
