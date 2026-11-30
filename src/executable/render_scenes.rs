@@ -2,6 +2,7 @@
 use super::{instruction_shape::matches, raw_pe::RawPe, schema::UserVa};
 use crate::game_data::{Absence, Requirement, SourceId, StoreBuilder};
 use std::collections::{BTreeMap, BTreeSet};
+mod box_faces;
 mod camera;
 mod captions;
 mod colors;
@@ -9,6 +10,7 @@ mod selectors;
 mod strategic;
 
 pub(super) fn extract(raw: &RawPe<'_>, builder: &mut StoreBuilder) -> Result<(), String> {
+    use crate::game_data::presentation::PICKING_BOX_FACES;
     use crate::game_data::presentation::STRATEGIC_GEOMETRY;
     use crate::game_data::presentation::STRATEGIC_SELECTORS;
     use crate::game_data::presentation::{CAMERA_PATHS, CHARACTER_ART};
@@ -78,6 +80,17 @@ pub(super) fn extract(raw: &RawPe<'_>, builder: &mut StoreBuilder) -> Result<(),
     match colors::markers(raw) {
         Ok(value) => builder.insert(MARKER_COLORS, value, false)?,
         Err(reason) => builder.unavailable(MARKER_COLORS, reason)?,
+    }
+    builder.declare(
+        PICKING_BOX_FACES,
+        SourceId(0),
+        0,
+        vec![Requirement::Optional("Mouse picking")],
+        vec![],
+    )?;
+    match box_faces::locate(raw) {
+        Ok(value) => builder.insert(PICKING_BOX_FACES, value, false)?,
+        Err(reason) => builder.unavailable(PICKING_BOX_FACES, reason)?,
     }
     captions::register(raw, builder)?;
     Ok(())

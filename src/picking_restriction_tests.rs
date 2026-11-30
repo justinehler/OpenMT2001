@@ -34,6 +34,7 @@ fn pick(
 ) -> Option<QueryHit> {
     restricted_hover(
         &QueryProjection::new(640., 480., 45., 4., 3000.).unwrap(),
+        &PickingBoxFaces::authored(),
         categories,
         selected,
         [320, 240],
@@ -141,6 +142,7 @@ fn strategic_fixed_block_does_not_return_its_building() {
     assert_eq!(
         restricted_hover(
             &projection,
+            &PickingBoxFaces::authored(),
             &city(),
             None,
             [320, 240],

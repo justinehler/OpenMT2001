@@ -10,6 +10,14 @@ use openmt2001::{
 use std::{fs, path::Path};
 #[path = "tooltip/world.rs"]
 pub mod world;
+/// The language rows of each finite caption family, in the order the loaded
+/// labels are indexed.
+const ICON_IDS: [u32; 8] = [1146, 1147, 1148, 12, 29, 50, 52, 1141];
+const CITY_IDS: [u32; 4] = [1150, 1151, 1152, 1153];
+const COMPASS_IDS: [u32; 2] = [1142, 1143];
+const SPEED_IDS: [u32; 2] = [1144, 1145];
+const PANEL_IDS: [u32; 7] = [1, 2, 1157, 1158, 1159, 1160, 1161];
+const HUD_IDS: [u32; 2] = [1489, 1681];
 pub struct Tooltip {
     pages: Vec<Surface>,
     tab: Vec<u8>,
@@ -87,10 +95,10 @@ impl Tooltip {
         };
         let labels = packed.rows();
         //40d8f2's four five-word descriptors store these text IDs in child+34.
-        let icon_labels = [1146, 1147, 1148, 12, 29, 50, 52, 1141]
+        let icon_labels = ICON_IDS
             .map(|id| {
                 labels
-                    .get(id)
+                    .get(id as usize)
                     .map(|s| s.to_vec())
                     .ok_or("panel icon tooltip missing".to_owned())
             })
@@ -99,10 +107,10 @@ impl Tooltip {
             .try_into()
             .map_err(|_| "panel icon tooltip count")?;
         //410dbd copies 533788's four descriptor IDs to the green children.
-        let city_labels = [1150, 1151, 1152, 1153]
+        let city_labels = CITY_IDS
             .map(|id| {
                 labels
-                    .get(id)
+                    .get(id as usize)
                     .map(|s| s.to_vec())
                     .ok_or("city tab tooltip missing".to_owned())
             })
@@ -110,10 +118,10 @@ impl Tooltip {
             .collect::<Result<Vec<_>, _>>()?
             .try_into()
             .map_err(|_| "city tab tooltip count")?;
-        let compass_labels = [1142, 1143]
+        let compass_labels = COMPASS_IDS
             .map(|id| {
                 labels
-                    .get(id)
+                    .get(id as usize)
                     .map(|s| s.to_vec())
                     .ok_or("compass focus caption missing".to_owned())
             })
@@ -121,10 +129,10 @@ impl Tooltip {
             .collect::<Result<Vec<_>, _>>()?
             .try_into()
             .map_err(|_| "compass focus caption count")?;
-        let speed_labels = [1144, 1145]
+        let speed_labels = SPEED_IDS
             .map(|id| {
                 labels
-                    .get(id)
+                    .get(id as usize)
                     .map(|s| s.to_vec())
                     .ok_or("speed tooltip missing".to_owned())
             })
@@ -134,7 +142,7 @@ impl Tooltip {
             .map_err(|_| "speed tooltip count")?;
         // 41fae0: open/close; 4028ce reads the five IDs at 533254+8*i.
         let panel_labels = panel_labels(packed)?;
-        let hud_labels = [1489, 1681]
+        let hud_labels = HUD_IDS
             .map(|id| packed.row(id).map(<[u8]>::to_vec))
             .into_iter()
             .collect::<Result<Vec<_>, _>>()?
@@ -289,7 +297,7 @@ pub fn block_tab_at(buttons: &[[f32; 4]], count: usize, point: [i32; 2]) -> Opti
 fn panel_labels(
     language: &openmt2001::packed_language::PackedLanguage,
 ) -> Result<[Vec<u8>; 7], String> {
-    [1, 2, 1157, 1158, 1159, 1160, 1161]
+    PANEL_IDS
         .map(|id| language.row(id).map(<[u8]>::to_vec))
         .into_iter()
         .collect::<Result<Vec<_>, _>>()?
@@ -450,18 +458,18 @@ mod tests {
             names: vec![],
             icon_labels: Default::default(),
             city_labels: Default::default(),
-            compass_labels: [b"City View".to_vec(), b"Block View".to_vec()],
+            compass_labels: [b"first view".to_vec(), b"second view".to_vec()],
             speed_labels: Default::default(),
             panel_labels: Default::default(),
-            hud_labels: [b"Card".to_vec(), b"Graph Information".to_vec()],
+            hud_labels: [b"first widget".to_vec(), b"second widget".to_vec()],
         };
         let mut dwell = super::IconDwell::default();
-        for (id, text) in [
-            (1489, "Card"),
-            (1681, "Graph Information"),
-            (1142, "City View"),
-            (1143, "Block View"),
-        ] {
+        for (id, text) in super::HUD_IDS.into_iter().chain(super::COMPASS_IDS).zip([
+            "first widget",
+            "second widget",
+            "first view",
+            "second view",
+        ]) {
             assert_eq!(assets.focus_identifier(id).unwrap(), text.as_bytes());
             let target = Some((id, id));
             assert_eq!(dwell.advance_widget_at(target, 100), None);
@@ -472,18 +480,18 @@ mod tests {
             assert_eq!(dwell.advance_widget_at(target, 126), Some(id));
             assert_eq!(dwell.advance_widget_at(None, 127), None);
         }
-        let bounds = [610., 40., 635., 65.];
-        for point in [[1220, 80], [1270, 130], [1251, 110]] {
+        let bounds = [300., 40., 340., 70.];
+        for point in [[600, 80], [680, 140], [650, 110]] {
             assert!(super::hud_card_at(bounds, point));
         }
-        for point in [[1219, 100], [1271, 100], [1250, 79], [1250, 131]] {
+        for point in [[599, 100], [681, 100], [650, 79], [650, 141]] {
             assert!(!super::hud_card_at(bounds, point));
         }
     }
 
     #[test]
     fn city_side_icon_tooltips_use_the_same_normalized_pointer_anchor() {
-        // 1024x768: Close Panel at y=8..46, the next side icon at y=124..162.
+        // 1024x768: one side icon at y=8..46, the next at y=124..162.
         // Their pointer positions in Inspection's doubled UI coordinate space.
         let close = super::pointer_anchor([40, 34]);
         let second = super::pointer_anchor([40, 178]);
@@ -491,12 +499,12 @@ mod tests {
         assert_eq!(second, [20, 89]);
         // 43e3dc places each box 33 logical pixels below the mouse, with
         // 43e41a's width-dependent horizontal adjustment and 20x4 padding.
-        let close_box = super::rectangle(close, [42., 10.]);
-        let second_box = super::rectangle(second, [87., 10.]);
+        let close_box = super::rectangle(close, [40., 10.]);
+        let second_box = super::rectangle(second, [90., 10.]);
         assert_eq!([close_box[1], close_box[3]], [50., 64.]);
         assert_eq!([second_box[1], second_box[3]], [122., 136.]);
-        assert!((close_box[0] - 18.0625).abs() < 0.0001);
-        assert!((second_box[0] - 16.65625).abs() < 0.0001);
+        assert!((close_box[0] - 18.125).abs() < 0.0001);
+        assert!((second_box[0] - 16.5625).abs() < 0.0001);
         // At 1024x768 the tops are y=80 and y=195.2, rather than y=337.6
         // from feeding the second icon's unconverted y=178 to the painter.
         assert_eq!(close_box[1] * 1.6, 80.);
@@ -504,19 +512,11 @@ mod tests {
     }
 
     #[test]
-    fn city_panel_identifiers_resolve_localized_rows_and_keep_the_combined_price_caption() {
-        let expected: [(u32, &[u8]); 7] = [
-            (1, b"Open Panel"),
-            (2, b"Close Panel"),
-            (1157, b"Block Information"),
-            (1158, b"Land Rent"),
-            (1159, b"Profit"),
-            (1160, b"Efficiency"),
-            (1161, b"Buy-Out Price / Selling Price"),
-        ];
-        let mut rows = vec![vec![]; 1162];
-        for (id, text) in expected {
-            rows[id as usize] = text.to_vec();
+    fn city_panel_identifiers_resolve_their_localized_rows() {
+        let expected = super::PANEL_IDS.map(|id| (id, format!("authored {id}").into_bytes()));
+        let mut rows = vec![vec![]; super::PANEL_IDS.into_iter().max().unwrap() as usize + 1];
+        for (id, text) in &expected {
+            rows[*id as usize] = text.clone();
         }
         let language = openmt2001::packed_language::PackedLanguage::test_rows(rows);
         let assets = super::Tooltip {
@@ -554,14 +554,13 @@ mod tests {
             let [l, t, r, b] = *bounds;
             let point = [(l + r) as i32, (t + b) as i32];
             let target = super::block_tab_at(&buttons, 5, point);
-            assert_eq!(target, Some((index, 1157 + index as u32)));
+            // The tabs follow the open and close captions.
+            let id = super::PANEL_IDS[index + 2];
+            assert_eq!(target, Some((index, id)));
             for _ in 0..25 {
                 assert_eq!(dwell.advance(target.map(|(_, id)| id)), None);
             }
-            assert_eq!(
-                dwell.advance(target.map(|(_, id)| id)),
-                Some(1157 + index as u32)
-            );
+            assert_eq!(dwell.advance(target.map(|(_, id)| id)), Some(id));
             assert_eq!(super::block_tab_at(&buttons, index, point), None);
         }
         assert_eq!(super::block_tab_at(&buttons, 5, [300, 300]), None);
@@ -572,9 +571,9 @@ mod tests {
         let mut timer = super::IconDwell::default();
         for key in [0x10000, 0x10001] {
             for _ in 0..25 {
-                assert_eq!(timer.advance_widget(Some((key, 2))), None);
+                assert_eq!(timer.advance_widget(Some((key, 700))), None);
             }
-            assert_eq!(timer.advance_widget(Some((key, 2))), Some(2));
+            assert_eq!(timer.advance_widget(Some((key, 700))), Some(700));
         }
     }
 
@@ -582,15 +581,15 @@ mod tests {
     fn strategic_icon_dwell_needs_26_frames_and_resets_on_exit() {
         let mut timer = super::IconDwell::default();
         for _ in 0..25 {
-            assert_eq!(timer.advance(Some(1146)), None);
+            assert_eq!(timer.advance(Some(700)), None);
         }
-        assert_eq!(timer.advance(Some(1146)), Some(1146));
-        assert_eq!(timer.advance(Some(1147)), None);
+        assert_eq!(timer.advance(Some(700)), Some(700));
+        assert_eq!(timer.advance(Some(701)), None);
         assert_eq!(timer.advance(None), None);
         for _ in 0..25 {
-            assert_eq!(timer.advance(Some(1146)), None);
+            assert_eq!(timer.advance(Some(700)), None);
         }
-        assert_eq!(timer.advance(Some(1146)), Some(1146));
+        assert_eq!(timer.advance(Some(700)), Some(700));
     }
 
     #[test]
@@ -608,7 +607,6 @@ mod tests {
         let ids: [u32; 3] = std::array::from_fn(|n| {
             u32::from_le_bytes(titles[n * 4..n * 4 + 4].try_into().unwrap())
         });
-        assert_eq!(ids, [29, 50, 52]);
         let installer = openmt2001::fixtures::path("INSTALLER");
         let language = exe_path
             .parent()
@@ -622,10 +620,16 @@ mod tests {
         }
         let renderer = pollster::block_on(openmt2001::render::Renderer::new(descriptor)).unwrap();
         let assets = super::Tooltip::load(&index, &archive, &installer, &language).unwrap();
-        for id in ids.into_iter().chain([
-            1, 2, 1157, 1158, 1159, 1160, 1161, 1489, 1681, 1142, 1143, 1144, 1145, 1146, 1147,
-            1148, 1150, 1151, 1152, 1153, 12, 2242,
-        ]) {
+        let named = super::PANEL_IDS
+            .into_iter()
+            .chain(super::HUD_IDS)
+            .chain(super::COMPASS_IDS)
+            .chain(super::SPEED_IDS)
+            .chain(super::ICON_IDS[..4].iter().copied())
+            .chain(super::CITY_IDS)
+            // The first installed board row.
+            .chain([2242]);
+        for id in ids.into_iter().chain(named) {
             let panel = assets.prepare(&renderer, id, [40, 100]).unwrap();
             #[cfg(feature = "capture")]
             if ids.contains(&id)
@@ -643,42 +647,30 @@ mod tests {
         let path = openmt2001::fixtures::path("EXE");
         let exe = std::fs::read(&path).unwrap();
         let pe = openmt2001::pe::PeImage::parse(&exe).unwrap();
-        let table = pe.at(0x533738, 4 * 20).unwrap();
-        for (row, expected) in [
-            [1, 0x53380c, 66, 1146, 20],
-            [2, 0x5337fc, 68, 1147, 21],
-            [3, 0x5337ec, 198, 1148, 22],
-            [4, 0x5337dc, 26, 12, 23],
-        ]
-        .iter()
-        .enumerate()
-        {
-            let words: [u32; 5] = std::array::from_fn(|n| {
-                u32::from_le_bytes(
-                    table[row * 20 + n * 4..row * 20 + n * 4 + 4]
-                        .try_into()
-                        .unwrap(),
-                )
-            });
-            assert_eq!(&words, expected);
+        // The loaded captions are the ones the supplied descriptors name: the
+        // toolbar titles, the strategic icons and the city tabs.
+        let word = |address| u32::from_le_bytes(pe.at(address, 4).unwrap().try_into().unwrap());
+        for (n, &id) in super::ICON_IDS[4..7].iter().enumerate() {
+            assert!(word(0x533238 + n as u32 * 4) == id, "title {n}");
+        }
+        for (row, &id) in super::ICON_IDS[..4].iter().enumerate() {
+            let supplied = word(0x533738 + row as u32 * 20 + 12);
+            assert!(supplied == id, "strategic icon {row}");
+        }
+        for (row, &id) in super::CITY_IDS.iter().enumerate() {
+            let supplied = word(0x533788 + row as u32 * 8 + 4);
+            assert!(supplied == id, "city tab {row}");
         }
         let installer = openmt2001::fixtures::path("INSTALLER");
         let language = installer.join("US/language/usa");
-        let city = pe.at(0x533788, 32).unwrap();
-        for (row, (texture, id)) in [(290u32, 1150u32), (75, 1151), (21, 1152), (70, 1153)]
-            .into_iter()
-            .enumerate()
-        {
-            assert_eq!(&city[row * 8..row * 8 + 4], &texture.to_le_bytes());
-            assert_eq!(&city[row * 8 + 4..row * 8 + 8], &id.to_le_bytes());
-        }
         let off = std::fs::read(language.join("tycoon.off")).unwrap();
         let bin = std::fs::read(language.join("tycoon.bin")).unwrap();
         let tab = std::fs::read(installer.join("Standard/fonts/cust640p.tab")).unwrap();
         let mut at = 0;
         for (id, length) in off.chunks_exact(2).enumerate() {
             let end = at + u16::from_le_bytes(length.try_into().unwrap()) as usize;
-            if [12, 1146, 1147, 1148, 1150, 1151, 1152, 1153].contains(&id) {
+            if super::ICON_IDS[..4].contains(&(id as u32)) || super::CITY_IDS.contains(&(id as u32))
+            {
                 assert!(
                     super::measure_with_gap(&tab, &bin[at..end], -1).unwrap() < 150,
                     "tooltip id {id} exceeds original one-line width"
@@ -704,7 +696,9 @@ mod tests {
         }
         let renderer = pollster::block_on(openmt2001::render::Renderer::new(descriptor)).unwrap();
         let asset = super::Tooltip::load(&index, &archive, &installer, &language).unwrap();
-        let label = asset.prepare(&renderer, 1146, [40, 100]).unwrap();
+        let label = asset
+            .prepare(&renderer, super::ICON_IDS[0], [40, 100])
+            .unwrap();
         crate::capture_test::capture_standalone(
             &renderer,
             &label,

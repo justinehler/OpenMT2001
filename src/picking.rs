@@ -1,5 +1,7 @@
 //! Original CPU visibility and composed box picking. Host object eligibility
-//! stays separate. The fourth projected component is reciprocal depth.
+//! stays separate. The fourth projected component is reciprocal depth. The
+//! box face table is supplied by the player's executable.
+use crate::game_data::presentation::PickingBoxFaces;
 
 /// Original CPU screen projection set by004e34f0 from the renderer FOV.
 pub struct QueryProjection {
@@ -41,6 +43,7 @@ pub enum Restriction {
 /// Compatibility projection of the retained script restriction into the shared picker.
 pub fn restricted_hover(
     projection: &QueryProjection,
+    faces: &PickingBoxFaces,
     categories: &[QueryCategory],
     selected: Option<usize>,
     mouse: [i32; 2],
@@ -52,7 +55,9 @@ pub fn restricted_hover(
         Restriction::Block(id) => HoverMode::Blocks(id),
         Restriction::Building(id) => HoverMode::SelectedBuildings(id),
     };
-    hover_mode(projection, categories, selected, mouse, mode, strategic)
+    hover_mode(
+        projection, faces, categories, selected, mouse, mode, strategic,
+    )
 }
 
 /// The branches preceding ordinary world/person picking at 0x4c2c3c.
@@ -86,6 +91,7 @@ impl HoverMode {
 /// Apply the tutorial mode before any descriptor/building competes for hover.
 pub fn hover_mode(
     projection: &QueryProjection,
+    faces: &PickingBoxFaces,
     categories: &[QueryCategory],
     selected: Option<usize>,
     mouse: [i32; 2],
@@ -95,10 +101,10 @@ pub fn hover_mode(
     match mode {
         HoverMode::Disabled => Ok(None),
         HoverMode::Unrestricted(id) => {
-            hover_restricted(projection, categories, selected, mouse, id)
+            hover_restricted(projection, faces, categories, selected, mouse, id)
         }
         HoverMode::SelectedBuildings(id) if strategic => {
-            hover_restricted(projection, categories, selected, mouse, id)
+            hover_restricted(projection, faces, categories, selected, mouse, id)
         }
         HoverMode::SelectedBuildings(id) => {
             // 0x4c2cea queries only the committed property's building chain.
@@ -106,14 +112,17 @@ pub fn hover_mode(
             else {
                 return Ok(None);
             };
-            Ok(
-                nearest_building(projection, &categories[category].buildings, mouse, id)?.map(
-                    |building| QueryHit {
-                        category,
-                        building: Some(building),
-                    },
-                ),
-            )
+            Ok(nearest_building(
+                projection,
+                faces,
+                &categories[category].buildings,
+                mouse,
+                id,
+            )?
+            .map(|building| QueryHit {
+                category,
+                building: Some(building),
+            }))
         }
         HoverMode::Blocks(id) => {
             // 0x4c2c47 clears the related building. Wildcard ordinary picking
@@ -131,6 +140,7 @@ pub fn hover_mode(
                 };
                 if admitted
                     && projection.query(
+                        faces,
                         &item.bounds.bounds,
                         item.bounds.center,
                         item.bounds.radius,
@@ -153,15 +163,17 @@ pub fn hover_mode(
 /// the other categories' distance. Its building query runs last, even on miss.
 pub fn hover(
     projection: &QueryProjection,
+    faces: &PickingBoxFaces,
     categories: &[QueryCategory],
     selected: Option<usize>,
     mouse: [i32; 2],
 ) -> Result<Option<QueryHit>, String> {
-    hover_restricted(projection, categories, selected, mouse, None)
+    hover_restricted(projection, faces, categories, selected, mouse, None)
 }
 
 pub fn hover_restricted(
     projection: &QueryProjection,
+    faces: &PickingBoxFaces,
     categories: &[QueryCategory],
     selected: Option<usize>,
     mouse: [i32; 2],
@@ -173,7 +185,7 @@ pub fn hover_restricted(
     for (i, item) in categories.iter().enumerate().filter(|(_, c)| c.visible) {
         let old_distance = nearest;
         let b = &item.bounds;
-        if projection.query(&b.bounds, b.center, b.radius, mouse, &mut nearest)? {
+        if projection.query(faces, &b.bounds, b.center, b.radius, mouse, &mut nearest)? {
             any_hit = true;
             if Some(i) == selected {
                 nearest = old_distance;
@@ -191,7 +203,7 @@ pub fn hover_restricted(
         if !item.visible {
             continue;
         }
-        building = nearest_building(projection, &item.buildings, mouse, only_id)?;
+        building = nearest_building(projection, faces, &item.buildings, mouse, only_id)?;
         if building.is_some() {
             category = Some(index);
         }
@@ -203,6 +215,7 @@ pub fn hover_restricted(
 /// runtime ID. Unlike category drawing, it does not repeat a visibility test.
 pub fn nearest_building(
     projection: &QueryProjection,
+    faces: &PickingBoxFaces,
     buildings: &[QueryBox],
     mouse: [i32; 2],
     only_id: Option<u32>,
@@ -214,6 +227,7 @@ pub fn nearest_building(
             continue;
         }
         if projection.query(
+            faces,
             &building.bounds,
             building.center,
             building.radius,
@@ -328,6 +342,7 @@ impl QueryProjection {
     /// Original005000f0: square radius gate, box faces, strict nearest update.
     pub fn query(
         &self,
+        faces: &PickingBoxFaces,
         bounds: &[[f32; 3]; 8],
         center: [f32; 3],
         radius: f32,
@@ -360,7 +375,7 @@ impl QueryProjection {
             return Ok(false);
         }
         let vertices = bounds.map(|p| self.project(p, false));
-        if let Some(distance) = projected_box(&vertices, mouse)?
+        if let Some(distance) = projected_box(faces, &vertices, mouse)?
             && distance != 0.
             && distance < f64::from(*nearest)
         {
@@ -371,16 +386,6 @@ impl QueryProjection {
     }
 }
 
-/// Face order embedded at0055c724, shared by original bounding-box operations.
-pub const FACES: [[usize; 4]; 6] = [
-    [0, 1, 3, 2],
-    [5, 4, 6, 7],
-    [1, 5, 7, 3],
-    [4, 0, 2, 6],
-    [2, 3, 7, 6],
-    [0, 4, 5, 1],
-];
-
 fn edge_x(base: i32, value: f64) -> Result<i32, String> {
     if !value.is_finite() || value < f64::from(i32::MIN) || value >= 2_147_483_648. {
         return Err("unsupported picking edge conversion".into());
@@ -389,7 +394,11 @@ fn edge_x(base: i32, value: f64) -> Result<i32, String> {
         .ok_or_else(|| "picking edge exceeds supported range".into())
 }
 
-pub fn projected_box(vertices: &[[f32; 4]; 8], mouse: [i32; 2]) -> Result<Option<f64>, String> {
+pub fn projected_box(
+    faces: &PickingBoxFaces,
+    vertices: &[[f32; 4]; 8],
+    mouse: [i32; 2],
+) -> Result<Option<f64>, String> {
     // The original assumes screen coordinates supported by FISTP/FTOL.
     if vertices.iter().flatten().any(|x| !x.is_finite())
         || vertices
@@ -399,7 +408,7 @@ pub fn projected_box(vertices: &[[f32; 4]; 8], mouse: [i32; 2]) -> Result<Option
     {
         return Err("unsupported projected picking coordinates".into());
     }
-    for face in FACES {
+    for face in faces.rows() {
         let p = face.map(|i| vertices[i].map(f64::from));
         let a = (p[0][0] - p[1][0]) * (p[0][1] - p[2][1]);
         let b = (p[0][1] - p[1][1]) * (p[0][0] - p[2][0]);
@@ -567,9 +576,31 @@ mod restriction_tests;
 
 #[cfg(test)]
 mod tests {
+    use crate::game_data::presentation::{PICKING_BOX_FACES, PickingBoxFaces};
+
+    fn original_faces() -> PickingBoxFaces {
+        let bytes = std::fs::read(crate::fixtures::path("EXE")).unwrap();
+        let image = crate::pe::PeImage::parse(&bytes).unwrap();
+        *image.game_data().unwrap().get(PICKING_BOX_FACES).unwrap()
+    }
+
+    #[test]
+    #[ignore = "requires the supplied executable"]
+    fn supplied_faces_are_the_sides_of_an_engine_box() {
+        let bounds = super::category_bounds([]).unwrap();
+        for face in original_faces().rows() {
+            let flat = (0..3).filter(|&axis| {
+                face.iter()
+                    .all(|&i| bounds[i][axis] == bounds[face[0]][axis])
+            });
+            assert_eq!(flat.count(), 1);
+        }
+    }
+
     #[test]
     #[ignore = "requires original normal hover branch observations"]
     fn matches_native_hover_precedence() {
+        let faces = original_faces();
         let bytes = std::fs::read(crate::fixtures::path("NATIVE_HOVER")).unwrap();
         assert_eq!(&bytes[..8], b"MTHOVER1");
         let word = |o| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
@@ -599,6 +630,7 @@ mod tests {
                 .collect::<Vec<_>>();
             let actual = super::hover(
                 &projection,
+                &faces,
                 &categories,
                 (selected != u32::MAX).then_some(selected as usize),
                 [word(base + 4) as i32, word(base + 8) as i32],
@@ -622,6 +654,7 @@ mod tests {
     #[test]
     #[ignore = "requires original individual building query observations"]
     fn matches_native_building_queries() {
+        let faces = original_faces();
         let bytes = std::fs::read(crate::fixtures::path("NATIVE_BUILDING_PICK")).unwrap();
         assert_eq!(&bytes[..8], b"MTBQUERY");
         let word = |o| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
@@ -646,6 +679,7 @@ mod tests {
             }
             let actual = super::nearest_building(
                 &projection,
+                &faces,
                 &buildings,
                 mouse,
                 (filter != u32::MAX).then_some(filter),
@@ -658,6 +692,7 @@ mod tests {
     #[test]
     #[ignore = "requires original composed category query observations"]
     fn matches_native_category_queries() {
+        let faces = original_faces();
         let bytes = std::fs::read(crate::fixtures::path("NATIVE_CATEGORY_PICK")).unwrap();
         assert_eq!(&bytes[..8], b"MTCQUERY");
         let word = |o| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
@@ -676,6 +711,7 @@ mod tests {
             let hit = visible
                 && projection
                     .query(
+                        &faces,
                         &bounds,
                         center,
                         radius,
@@ -754,6 +790,7 @@ mod tests {
     #[test]
     #[ignore = "requires native projected-box observations"]
     fn matches_native_projected_pick() {
+        let faces = original_faces();
         let bytes = std::fs::read(crate::fixtures::path("NATIVE_PROJECTED_PICK")).unwrap();
         assert_eq!(&bytes[..8], b"MTPICK01");
         let word = |o| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
@@ -766,7 +803,7 @@ mod tests {
             });
             let mouse = [word(base + 128) as i32, word(base + 132) as i32];
             let expected = f64::from_le_bytes(bytes[base + 136..base + 144].try_into().unwrap());
-            let actual = super::projected_box(&vertices, mouse)
+            let actual = super::projected_box(&faces, &vertices, mouse)
                 .unwrap()
                 .unwrap_or(0.);
             assert_eq!(
