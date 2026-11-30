@@ -159,7 +159,7 @@ fn moved_bytes(value: f32) -> Vec<u8> {
     bytes
 }
 
-fn moved(value: f32) -> ExecutableData {
+pub(super) fn moved(value: f32) -> ExecutableData {
     ExecutableData::resolve(
         moved_bytes(value),
         Resolution::new(

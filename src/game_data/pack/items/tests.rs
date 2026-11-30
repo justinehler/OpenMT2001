@@ -457,6 +457,15 @@ fn unavailable_payloads_still_require_the_registered_rust_type() {
 }
 
 #[test]
+fn synthetic_extractor_declarations_all_have_pack_encodings() {
+    let source = crate::game_data::tests::moved(713.0);
+    let store = crate::executable::game_data::extract(&source.view(), Report::default()).unwrap();
+    let pack = Pack::from_store(&store, manifest(), 1).unwrap();
+    let read = pack.to_store(Report::default()).unwrap();
+    equal(&store, &read);
+}
+
+#[test]
 fn every_production_item_key_has_an_explicit_encoding() {
     // Scan source declarations as well as the runtime extraction path: even a
     // conditional subsystem cannot register a key unseen by the completeness gate.
