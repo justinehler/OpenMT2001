@@ -9,6 +9,23 @@ impl Intro {
         let mut refresh = false;
         let mut tutorial_completed = false;
         if let Some(view) = &mut self.inspection {
+            // Continue asynchronous effects even without a fresh Status reply.
+            let effects = view
+                .live_status
+                .as_mut()
+                .map(|status| std::mem::take(&mut status.end_presentation))
+                .unwrap_or_default();
+            let pending = apply_end_effects(
+                view,
+                &mut self.assets,
+                &mut self.menu_camera,
+                &mut self.started,
+                &mut self.last_sample,
+                effects,
+            )?;
+            if let Some(status) = &mut view.live_status {
+                status.end_presentation = pending;
+            }
             if let Some(receiver) = &view.save_pending {
                 let outcome = match receiver.try_recv() {
                     Ok(result) => Some(result),
@@ -115,6 +132,20 @@ impl Intro {
             if let Some(receiver) = &view.status_pending {
                 match receiver.try_recv() {
                     Ok(mut status) => {
+                        if let Some(previous) = &mut view.live_status {
+                            status
+                                .end_presentation
+                                .append(&mut previous.end_presentation);
+                        }
+                        let effects = std::mem::take(&mut status.end_presentation);
+                        status.end_presentation = apply_end_effects(
+                            view,
+                            &mut self.assets,
+                            &mut self.menu_camera,
+                            &mut self.started,
+                            &mut self.last_sample,
+                            effects,
+                        )?;
                         view.prompts = status.prompt_state.clone();
                         // Live queues are advanced on the worker inside the
                         // panel walk. Standalone presenters retain their clock
@@ -411,6 +442,49 @@ impl Intro {
         }
         Ok(refresh)
     }
+}
+
+/// Apply on the event thread; acknowledge only completed work. In particular a
+/// spawned music decoder is pending until its output is decoded and attached.
+fn apply_end_effects(
+    view: &mut Inspection,
+    assets: &mut Assets,
+    menu_camera: &mut Option<MenuCamera>,
+    started: &mut Instant,
+    last_sample: &mut Option<usize>,
+    effects: Vec<crate::live_host::camera_bridge::EndEffect>,
+) -> Result<Vec<crate::live_host::camera_bridge::EndEffect>, String> {
+    let mut pending = Vec::new();
+    for effect in effects {
+        // The receipt records an error before it leaves this draw boundary.
+        if !effect.apply(|step, first| {
+            let frontend = step == crate::live_host::camera_bridge::EndPresentation::Frontend;
+            let ready = camera_live::direct_end::legacy(view, assets, step, first)?;
+            if frontend && first {
+                // Complete4952f0/4836e0 here, inside the receipt. A queued
+                // end_menu_camera must not hide a later setup failure.
+                let camera = assets
+                    .end_menu_camera
+                    .take()
+                    .ok_or("End menu camera absent")?;
+                let mut orbit = MenuCamera::new(camera);
+                if assets
+                    .process_runtime
+                    .performance_nonzero()
+                    .map_err(|e| e.to_string())?
+                {
+                    orbit.target_height = 15.;
+                }
+                *menu_camera = Some(orbit);
+                *started = Instant::now();
+                *last_sample = None;
+            }
+            Ok(ready)
+        })? {
+            pending.push(effect);
+        }
+    }
+    Ok(pending)
 }
 
 /// Dispatch expiry in the same draw pass that consumes the delivered updates.

@@ -94,9 +94,9 @@ run:
                         (inclusive), every N ticks (default 1; local runs only).
                         Frames are not split: a skipped window tick reports
                         once at the first tick reached at or after it
-  --trace-ai T0,T1      trace AI draws, auction commands, bid budgets and floor
-                        planning to stderr from absolute Total tick T0 through
-                        T1 (inclusive; local runs only)
+  --trace-ai T0,T1      trace AI draws, controller gates, stage choices, auction
+                        guards/countdowns, commands, budgets and floor planning
+                        to stderr at Total ticks T0 through T1 (inclusive; local)
   --difficulty 0|1|2    fresh city only (default 1)
   --character N         fresh city only (default 4)
   --seed N              host RNG seed, decimal or 0x hex (default 0). A save

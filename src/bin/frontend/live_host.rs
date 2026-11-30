@@ -39,6 +39,8 @@ fn synchronization_dialog_active(session: &Session<'_>) -> bool {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Status {
+    /// Pending ordinary-UI effects. Cleanup and completion await their receipts.
+    pub end_presentation: Vec<camera_bridge::EndEffect>,
     pub autosave: Option<openmt2001::save_menu::AutosaveStatus>,
     pub time_display: openmt2001::time_panel::DisplayState,
     pub cash_arrow: openmt2001::cash_arrow::State,
@@ -1121,7 +1123,8 @@ impl Host {
             && !self.camera_retired()
             && self.failure.is_none()
             && (self.options_resume.is_none() || self.policy.scheduler.network_enabled)
-            && !self.result_completed;
+            && !self.result_completed
+            && !self.direct_end_started();
         if self.running != was_running {
             eprintln!(
                 "[simulation] {}{}",
@@ -1286,6 +1289,7 @@ impl Host {
         // A network game never holds the simulation for Options, and 49e860
         // disables its Save action, so no manual save is ever consumed there.
         !self.policy.scheduler.network_enabled
+            && !self.direct_end_started()
             && self.options_resume.is_some()
             && !self.running
             && self.failure.is_none()
@@ -1333,6 +1337,9 @@ impl Host {
     ) -> Result<openmt2001::session_save::HostSaveView, String> {
         if self.policy.scheduler.network_enabled || session.connected.is_some() {
             return Err("Save is disabled in a network game".into());
+        }
+        if self.direct_end_started() {
+            return Err("Save is disabled while Game.End retires the session".into());
         }
         Ok(openmt2001::session_save::HostSaveView {
             options: self.options_save_projection(&session.world.pause, &session.hooks.timers)?,
@@ -1661,6 +1668,7 @@ impl Host {
             }
         };
         Status {
+            end_presentation: self.direct_end.take_presentation(),
             autosave: self.autosave_status.clone(),
             time_display,
             cash_arrow: self.cash_arrow,
@@ -1824,7 +1832,7 @@ impl Host {
         self.collect_script_prompts(session);
         session.dispatch_session_event("TutorialEvent", callback as i32, assets, false)?;
         self.collect_script_prompts(session);
-        self.settle_direct_end(session);
+        self.settle_direct_end(session, assets);
         Ok(())
     }
     /// A committed 3D navigation pick is admitted by the original tutorial
@@ -1863,7 +1871,7 @@ impl Host {
             .ok_or("Tutorial pick has no active prompt")?;
         session.dispatch_session_event("Picked3D", callback, assets, false)?;
         self.collect_script_prompts(session);
-        self.settle_direct_end(session);
+        self.settle_direct_end(session, assets);
         Ok(true)
     }
     pub fn human_card(
@@ -2212,24 +2220,29 @@ impl Host {
                     }
                 }
                 level_script::Command::ResultEnd => {
-                    // All Game.End routes reach4ba1d0 and clear8b22dc at4ba291.
-                    // Player pause and result-sequence entry leave this byte set.
-                    if session.connected.is_none() {
-                        self.game_active = false;
-                        self.running = false;
-                    }
-                    //4ba1df/43c690 hides visible widgets in normal manager57e710.
-                    let hidden = self
-                        .time_runtime
-                        .lock()
-                        .map_err(|_| "Time runtime poisoned".to_owned())
-                        .and_then(|mut runtime| runtime.hide(0));
-                    if let Err(error) = hidden {
-                        self.fail(error);
-                    }
                     if session.connected.is_none() && session.result_presentation().is_none() {
+                        // Final history must precede inactive/hide. The ordered
+                        // transaction consumes this request at this callback boundary.
                         self.observe_direct_end(arguments);
-                    } else if session.tutorial_state == 1 {
+                    } else {
+                        // Connected End clears activity only after its network
+                        // termination, preserving the shared connected path.
+                        if session.connected.is_none() {
+                            self.game_active = false;
+                            self.running = false;
+                        }
+                        let hidden = self
+                            .time_runtime
+                            .lock()
+                            .map_err(|_| "Time runtime poisoned".to_owned())
+                            .and_then(|mut runtime| runtime.hide(0));
+                        if let Err(error) = hidden {
+                            self.fail(error);
+                        }
+                    }
+                    if (session.connected.is_some() || session.result_presentation().is_some())
+                        && session.tutorial_state == 1
+                    {
                         self.tutorial_end_requested = Some(matches!(arguments.first(),
                             Some(Value::Number(value)) if *value != 0.));
                     }
@@ -2279,7 +2292,7 @@ impl Host {
             return;
         }
         self.collect_script_prompts(session);
-        if self.settle_direct_end(session) || self.stop_retired_camera() {
+        if self.settle_direct_end(session, assets) || self.stop_retired_camera() {
             return;
         }
         if !self.running || self.failure.is_some() || session.world.pause.has_reason() {
@@ -2921,7 +2934,7 @@ impl Host {
             return;
         }
         self.collect_script_prompts(session);
-        if self.settle_direct_end(session) {
+        if self.settle_direct_end(session, assets) {
             return;
         }
         let result = result.and_then(|()| {
@@ -3688,7 +3701,7 @@ impl Host {
         if self.stop_retired_camera() || self.failure.is_some() || self.result_completed {
             return;
         }
-        if self.settle_direct_end(session) {
+        if self.settle_direct_end(session, assets) {
             return;
         }
         self.collect_synchronization_dialog(session);
@@ -3732,7 +3745,7 @@ impl Host {
             // Level already ran at 4ba07d / 4bcd2f. The presenter only
             // consumes its retained commands; it must not restart the script.
             self.collect_script_prompts(session);
-            if self.settle_direct_end(session) {
+            if self.settle_direct_end(session, assets) {
                 return;
             }
         }
@@ -3888,6 +3901,10 @@ impl Host {
                     return Err("Explicit camera retirement interrupted timer dispatch".into());
                 }
                 Ok(()) => {}
+            }
+            if self.result_completed {
+                cancelled = true;
+                return Err("Game.End completed timer dispatch".into());
             }
             if let Some(error) = &self.failure {
                 return Err(error.clone());

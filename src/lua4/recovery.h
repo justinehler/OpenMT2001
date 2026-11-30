@@ -59,6 +59,7 @@ static void missing_event(mt4_runtime *runtime, lua_State *L, const char *name) 
  * the saved top. Do not roll back script/host side effects. */
 static int schedule_named_event(mt4_runtime *runtime, lua_State *L, int32_t argument, int32_t *delay) {
     int top = lua_gettop(L), reference = -1;
+    if (runtime->session_ended) return -1;
     lua_pushstring(L, "EVENTINITIALISE_");
     lua_pushvalue(L, 1);
     lua_concat(L, 2);
@@ -68,6 +69,7 @@ static int schedule_named_event(mt4_runtime *runtime, lua_State *L, int32_t argu
         lua_call(L, 1, 0);
     }
     lua_settop(L, top);
+    if (runtime->session_ended) return -1;
     lua_pushstring(L, "EVENT_");
     lua_pushvalue(L, 1);
     lua_concat(L, 2);
@@ -82,6 +84,7 @@ static int schedule_named_event(mt4_runtime *runtime, lua_State *L, int32_t argu
         lua_pushvalue(L, -1);
         lua_pushnumber(L, argument);
         lua_call(L, 1, 1);
+        if (runtime->session_ended) { lua_settop(L, top); return -1; }
         *delay = openmt_lua4_ftol(lua_tonumber(L, -1));
         lua_pop(L, 1);
     }

@@ -5619,13 +5619,12 @@ mod tests {
             for category in [None, Some(8), Some(0)] {
                 state.select_poll_category(category);
                 let prepared = assets.prepare(&renderer, &state, &scene).unwrap();
-                assert!(
-                    assets
-                        .footprints(&state, &scene)
-                        .unwrap()
-                        .vertices
-                        .is_empty()
-                );
+                // 0x41109f enables footprints on Commission Poll; the
+                // category selection at 0x411d00 leaves that flag alone.
+                // Retain the owner-coloured quads checked on People above.
+                let poll_footprints = assets.footprints(&state, &scene).unwrap();
+                assert_eq!(poll_footprints.vertices, footprints.vertices);
+                assert_eq!(poll_footprints.alpha, footprints.alpha);
                 #[cfg(feature = "capture")]
                 if let Ok(prefix) = std::env::var("OPENMT2001_CONSUMER_POLLS_CAPTURE") {
                     capture(
@@ -6197,6 +6196,26 @@ mod tests {
 #[cfg(any(test, feature = "test-support"))]
 pub mod refresh_ui_tests {
     use super::*;
+    #[test]
+    fn commission_poll_categories_retain_footprints_without_locator_highlights() {
+        let mut state = fresh();
+        state.poll_info = true;
+        // City Information subtab choices survive switching to Poll.
+        state.prestige_mode = true;
+        state.ownership_mode = true;
+        for open in [true, false, true] {
+            state.open = open;
+            for category in [None, Some(8), Some(0)] {
+                state.select_poll_category(category);
+                // 0x41109f enables the flag consumed at 0x4b7876;
+                // 0x411d00 changes the selected category, not this flag.
+                let layers = state.map_layers();
+                assert_eq!(layers.footprints, open);
+                assert!(!layers.locate_highlight);
+            }
+        }
+    }
+
     #[test]
     fn city_view_map_layers_follow_each_page_and_locator_tab() {
         let mut state = fresh();
