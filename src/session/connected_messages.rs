@@ -41,6 +41,26 @@ enum Outgoing {
     Command([u8; 52]),
 }
 
+/// The transport admits six possible slots; the city may have fewer players.
+/// Check the fields read by routing/broadcast consumers before inbox mutation.
+fn valid_packet(packet: &Packet, roster_len: usize, authority: bool) -> bool {
+    use crate::player_manager::word;
+    if [packet[0x14], packet[0x15]]
+        .iter()
+        .any(|&slot| slot != 0xff && usize::from(slot) >= roster_len)
+    {
+        return false;
+    }
+    if !authority && packet[0x15] == 0xff {
+        return false;
+    }
+    match word(packet, 4) {
+        0x22 | 0x23 | 0x26 => word(packet, 0x18) < 52,
+        0x32 | 0x34 => word(packet, 0x18) < crate::event_cards::COUNT as u32,
+        _ => true,
+    }
+}
+
 impl Session<'_> {
     /// Route every player message the peers sent since the last frame. The
     /// authority runs the broadcaster (0x48c1c0) for card requests and city
@@ -73,6 +93,9 @@ impl Session<'_> {
         };
         let result = (|| {
             while let Some(packet) = connection.commands.next_player_message() {
+                if !valid_packet(&packet, players.len(), authority) {
+                    continue;
+                }
                 let broadcast = std::cell::Cell::new(None);
                 let mut deliver = |route: Route, packet: &Packet| -> Result<(), String> {
                     match route {
@@ -250,5 +273,40 @@ mod tests {
                 "kind {kind}"
             );
         }
+    }
+    #[test]
+    fn bad_connected_inbox_fields_are_discarded_before_routing_or_card_release() {
+        use crate::player_manager::put;
+        for kind in 0x21..=0x34 {
+            for authority in [true, false] {
+                let mut message = packet(kind);
+                message[0x14] = 1;
+                message[0x15] = 0;
+                put(&mut message, 0x18, 7);
+                assert!(valid_packet(&message, 2, authority), "kind {kind:x}");
+                for at in [0x14, 0x15] {
+                    let mut bad = message;
+                    bad[at] = 5;
+                    assert!(!valid_packet(&bad, 2, authority));
+                }
+                if matches!(kind, 0x22 | 0x23 | 0x26 | 0x32 | 0x34) {
+                    for argument in [u32::MAX, i32::MAX as u32, 600] {
+                        let mut bad = message;
+                        put(&mut bad, 0x18, argument);
+                        assert!(!valid_packet(&bad, 2, authority));
+                    }
+                }
+            }
+        }
+        let mut release = packet(0x34);
+        release[0x14] = 1;
+        put(&mut release, 0x18, u32::MAX);
+        let mut deck = crate::event_cards::Deck::new([17, 214013, 2531011]);
+        let before = deck.used;
+        // This error used to propagate from receive_connected_messages, ending
+        // the authority's city. Preflight now discards the packet first.
+        assert!(deck.release(u32::MAX).is_err());
+        assert!(!valid_packet(&release, 2, true));
+        assert_eq!(deck.used, before);
     }
 }

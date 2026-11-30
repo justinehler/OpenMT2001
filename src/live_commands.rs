@@ -36,6 +36,7 @@ pub enum Command {
     Terms(economy::PendingBusinessTerms),
 }
 pub type Queue = crate::local_commands::Queue<Command>;
+mod connected_validation;
 
 /// Snapshot original445720's live quote into a command. Placement/admission
 /// policy belongs to the submitting UI/AI; the original consumer does not
@@ -372,15 +373,17 @@ impl Runtime<'_> {
     pub fn auction_phase(
         &mut self,
         d: &[u8; 52],
+        image: &PeImage<'_>,
         clock: &mut crate::clock::Clock,
         network: [bool; 2],
         event: impl FnMut(Event, &crate::clock::Clock) -> Result<u32, String>,
     ) -> Result<(), String> {
-        self.auction_phase_with_tutorial(d, clock, network, None, event)
+        self.auction_phase_with_tutorial(d, image, clock, network, None, event)
     }
     pub fn auction_phase_with_tutorial(
         &mut self,
         d: &[u8; 52],
+        image: &PeImage<'_>,
         clock: &mut crate::clock::Clock,
         network: [bool; 2],
         mut tutorial: Option<(
@@ -394,6 +397,9 @@ impl Runtime<'_> {
             ai_messages::offers::auction,
             player_manager::{put, word},
         };
+        if network[0] && !self.connected_auction_phase(d, image) {
+            return Ok(());
+        }
         match word(d, 4) {
             0x1e => {
                 if self.city.auction.controller.record[0x7d] == 0 {
@@ -1038,6 +1044,9 @@ impl Runtime<'_> {
         announcement: Option<&mut dyn TutorialAnnouncement>,
         mut event: impl FnMut(Event, &crate::clock::Clock) -> Result<(), String>,
     ) -> Result<(), String> {
+        if context.network_enabled && !self.connected_command(command, context.image) {
+            return Ok(());
+        }
         let result = match command {
             Command::CategoryReady { category } => {
                 crate::category_ownership::end_wait(

@@ -359,7 +359,7 @@ impl Request {
         }
         Ok(command)
     }
-    pub(super) fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         if self.is_auction() {
             return self.auction_payload().map(|_| ());
         }
@@ -569,7 +569,7 @@ impl<'a> Targets<'a> {
     fn stale(&self, request: &Request) -> bool {
         request.kind != 0x19 && self.check(request).is_err()
     }
-    fn check(&self, request: &Request) -> Result<()> {
+    pub(crate) fn check(&self, request: &Request) -> Result<()> {
         match request.kind {
             0x10 => {
                 if self.demolition_owner(&request.demolition_payload()?)? != request.owner {

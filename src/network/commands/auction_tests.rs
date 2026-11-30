@@ -149,6 +149,7 @@ impl TestSession {
                                 if matches!(kind, 0x1e..=0x20) {
                                     return runtime.auction_phase(
                                         descriptor,
+                                        image,
                                         clock,
                                         [true, adapter.is_host()],
                                         |e, _| auction_event(e, &mut outgoing, &mut prepared),
@@ -847,6 +848,7 @@ fn offline_auction_room_keeps_local_activation_and_closure_unpaused() {
     runtime
         .auction_phase(
             &descriptor(0x1e, true, &[]),
+            &image,
             &mut session.world.clock,
             [false, false],
             |e, _| {
@@ -884,9 +886,13 @@ fn offline_auction_room_keeps_local_activation_and_closure_unpaused() {
         descriptor(0x20, true, &[]),
     ] {
         runtime
-            .auction_phase(&d, &mut session.world.clock, [false, false], |e, _| {
-                auction_event(e, &mut outgoing, &mut prepared)
-            })
+            .auction_phase(
+                &d,
+                &image,
+                &mut session.world.clock,
+                [false, false],
+                |e, _| auction_event(e, &mut outgoing, &mut prepared),
+            )
             .unwrap();
     }
     assert_eq!(runtime.city.auction.controller.active_count, 0);
@@ -1126,6 +1132,8 @@ fn hostile_client_auction_actions_do_not_change_or_end_the_host_game() {
             (0, u32::MAX, 1000),
             (0, 5, 1000),
             (0, 1, u32::MAX),
+            (0, 1, i32::MAX as u32),
+            (0, 1, 10001),
             (0, 1, 0),
             (0, 1, 500),
             (1, 0, 0),
