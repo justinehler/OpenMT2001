@@ -34,14 +34,18 @@ pub struct CaptionAdmission {
 }
 
 impl CaptionAdmission {
-    pub fn from_status(status: Option<&crate::live_host::Status>, modal: bool) -> Self {
+    pub fn from_status(
+        status: Option<&crate::live_host::Status>,
+        construction_visible: bool,
+    ) -> Self {
         Self {
             picking: status.map_or(Default::default(), |s| s.tutorial_interaction),
             disabled: status.is_some_and(|s| {
                 (s.tutorial_session || s.tutorial_controls.all_disabled)
                     && !s.tutorial_enabled_controls.contains(&103)
             }),
-            modal,
+            // 0x43dd9d reads the construction window at manager+0x58.
+            modal: construction_visible,
         }
     }
 }

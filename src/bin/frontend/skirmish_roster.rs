@@ -223,6 +223,22 @@ impl RosterPanel {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_name_fields(&mut self) {
+        for row in 0..6 {
+            self.regions.push(Region {
+                name: format!("NETWORK_CHAT_NAMESLOT_P{}", row + 1),
+                part: 0,
+                bounds: [100., 100. + row as f32 * 30., 200., 120. + row as f32 * 30.],
+            });
+        }
+        self.regions.push(Region {
+            name: "NETWORK_CHAT_CHAT_TYPEAREA".into(),
+            part: 0,
+            bounds: [300., 300., 500., 320.],
+        });
+    }
+
     pub fn new(
         index: &ArchiveIndex,
         archive: &[u8],

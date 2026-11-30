@@ -356,16 +356,6 @@ impl Bindings {
             ("FIXEDCAM", 3.),
             ("BLOCKCAM", f64::from(image.f32_at(0x4da076)?)),
             ("BUILDINGCAM", f64::from(image.f32_at(0x4da0c6)?)),
-            // Original default registrations4d9810..4d985b and string IDs.
-            ("ID_PROMPT_1_OFFSET", f64::from(image.f32_at(0x4dc7ff)?)),
-            (
-                "ID_TIP_PROMPT_5_TITLE_1",
-                f64::from(image.f32_at(0x4dce67)?),
-            ),
-            (
-                "ID_TIP_PROMPT_3_TITLE_1",
-                f64::from(image.f32_at(0x4dce3f)?),
-            ),
         ] {
             vm.set_number(name, value)?;
         }

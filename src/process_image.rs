@@ -9,71 +9,71 @@ struct Allocation {
 pub struct Cells {
     allocations: BTreeMap<u32, Allocation>,
 }
-fn le16(b: &[u8], i: usize) -> Result<u16, String> {
-    Ok(u16::from_le_bytes(
-        b.get(i..i + 2)
-            .ok_or("truncated supplied PE")?
-            .try_into()
-            .unwrap(),
-    ))
-}
-fn le32(b: &[u8], i: usize) -> Result<u32, String> {
-    Ok(u32::from_le_bytes(
-        b.get(i..i + 4)
-            .ok_or("truncated supplied PE")?
-            .try_into()
-            .unwrap(),
-    ))
-}
 impl Cells {
-    /// Allocate sections at their preferred addresses. This models only
-    /// Windows' file copy / virtual-tail zero-fill, not imports/relocations,
-    /// CRT constructors, dynamic allocation or execution of any PE code.
+    /// Raw preferred-address allocation for the remaining UI entity clients.
+    /// Typed startup uses `ProcessSchema` instead of these native addresses.
     pub fn process_allocation(pe: &[u8]) -> Result<Self, String> {
-        if pe.get(..2) != Some(b"MZ") {
-            return Err("missing DOS header".into());
-        }
-        let p = le32(pe, 0x3c)? as usize;
-        if pe.get(p..p + 4) != Some(b"PE\0\0") || le16(pe, p + 4)? != 0x14c {
-            return Err("UI process cells require supplied i386 PE".into());
-        }
-        let optional = p + 24;
-        if le16(pe, optional)? != 0x10b || le16(pe, p + 20)? < 64 {
-            return Err("UI process cells require PE32 optional header".into());
-        }
-        let base = le32(pe, optional + 28)?;
-        if base != 0x400000 {
-            return Err("UI preferred-address mapping requires400000 base".into());
+        use crate::executable::{raw_pe::RawPe, schema::UserVa};
+        let raw = RawPe::parse(pe)?;
+        let total: u64 = raw
+            .sections()
+            .iter()
+            .map(|section| section.mapped_len())
+            .sum();
+        if total > 64 * 1024 * 1024 {
+            return Err("supplied PE allocation too large".into());
         }
         let mut cells = Self {
             allocations: BTreeMap::new(),
         };
-        let table = optional + usize::from(le16(pe, p + 20)?);
-        for i in 0..usize::from(le16(pe, p + 6)?) {
-            let s = table + i * 40;
-            let virtual_size = le32(pe, s + 8)? as usize;
-            let raw_size = le32(pe, s + 16)? as usize;
-            let raw = le32(pe, s + 20)? as usize;
-            let size = virtual_size.max(raw_size);
-            if size == 0 {
+        for section in raw.sections() {
+            let len = section.mapped_len() as usize;
+            if len == 0 {
                 continue;
             }
-            // Bounded parsing, not a game resource limit. Actual image<16MiB.
-            if size > 64 * 1024 * 1024 {
-                return Err("supplied PE section too large".into());
-            }
-            let start = base
-                .checked_add(le32(pe, s + 12)?)
+            let start = raw
+                .base()
+                .0
+                .checked_add(section.rva)
                 .ok_or("PE address overflow")?;
-            let mut bytes = vec![0; size];
-            bytes[..raw_size].copy_from_slice(
-                pe.get(raw..raw.checked_add(raw_size).ok_or("PE raw range overflow")?)
-                    .ok_or("supplied PE raw section leaves file")?,
-            );
+            let bytes = loader_bytes(&raw, UserVa(start), len)?;
             cells.insert(start, bytes, true)?;
         }
         Ok(cells)
     }
+
+    pub(crate) fn from_process_schema(
+        raw: &crate::executable::raw_pe::RawPe<'_>,
+        bindings: &[crate::executable::process::ProcessBinding],
+    ) -> Result<Self, String> {
+        let mut cells = Self {
+            allocations: BTreeMap::new(),
+        };
+        let total: u64 = bindings.iter().map(|binding| u64::from(binding.len)).sum();
+        if total > 64 * 1024 * 1024 {
+            return Err("process schema allocation too large".into());
+        }
+        for binding in bindings {
+            cells.insert(
+                binding.canonical,
+                loader_bytes(raw, binding.native, binding.len as usize)?,
+                true,
+            )?;
+        }
+        Ok(cells)
+    }
+    /// Loader zero-fill for declared process fields only. Heap allocations still
+    /// require their individual constructors before any byte can be read.
+    pub(crate) fn zeroed_loader(fields: &[(u32, u32)]) -> Result<Self, String> {
+        let mut cells = Self {
+            allocations: BTreeMap::new(),
+        };
+        for &(address, len) in fields {
+            cells.insert(address, vec![0; len as usize], true)?;
+        }
+        Ok(cells)
+    }
+
     fn insert(&mut self, start: u32, bytes: Vec<u8>, known: bool) -> Result<(), String> {
         let end = u64::from(start) + bytes.len() as u64;
         if end > u64::from(u32::MAX) + 1 {
@@ -173,4 +173,33 @@ impl Cells {
         }
         Err("supplied UI NTBS exceeds bounded actual consumer".into())
     }
+}
+
+/// Windows' initialized copy followed by virtual-tail zero fill. A read can
+/// straddle that boundary, but it cannot leave its actual mapped section.
+fn loader_bytes(
+    raw: &crate::executable::raw_pe::RawPe<'_>,
+    address: crate::executable::schema::UserVa,
+    len: usize,
+) -> Result<Vec<u8>, String> {
+    let rva = address
+        .0
+        .checked_sub(raw.base().0)
+        .ok_or("loader address precedes image")?;
+    for section in raw.sections() {
+        if let Some(offset) = rva.checked_sub(section.rva)
+            && u64::from(offset) + len as u64 <= section.mapped_len()
+        {
+            let mut bytes = vec![0; len];
+            let initialized = section.raw.len.saturating_sub(offset as usize).min(len);
+            if initialized != 0 {
+                bytes[..initialized].copy_from_slice(raw.at(address, initialized)?);
+            }
+            return Ok(bytes);
+        }
+    }
+    Err(format!(
+        "loader field {:08x}/{len} leaves mapped storage",
+        address.0
+    ))
 }

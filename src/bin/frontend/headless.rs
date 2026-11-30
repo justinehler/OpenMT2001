@@ -44,6 +44,8 @@ mod construction_actions;
 #[cfg(test)]
 #[path = "headless/full_day_tests.rs"]
 mod full_day_tests;
+#[path = "headless/property_actions.rs"]
+mod property_actions;
 
 const USAGE: &str = "\
 usage: game headless (--scenario TOKEN | --save FILE) [options]
@@ -77,7 +79,8 @@ connected options (--host only):
   --hold-result FILE    keep the process alive after its result until FILE
                         exists (transport still closes at normal elimination)
   --actions FILE        timed actions for the local human (local runs support
-                        price, stock, rent, demolish, convert, build, card, card-target and rights;
+                        buy, offer, property-sell, price, stock, rent, sell, demolish, convert, build,
+                        card, card-target and rights;
                         auction-leave scripts run separately;
                         connected peers support all listed actions).
                         One `TICK ACTION ARGS...` per line: buy,
@@ -769,7 +772,7 @@ pub fn rng_report(session: &crate::fresh_city::Session<'_>, tick: u32) -> String
 /// Stand-in for the auction renderer thread (the game's `auction_bridge::View`). It keeps
 /// the scene/transition state machine so the session sees the values the live
 /// renderer returns, and drains actor events without drawing them.
-fn auction_stand_in(
+pub(crate) fn auction_stand_in(
     requests: std::sync::mpsc::Receiver<openmt2001::render_requests::auction::Request>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
@@ -892,6 +895,13 @@ impl Files {
 
 /// Run one headless city and write JSON lines to `out`.
 pub fn run(options: &Options, out: &mut dyn Write) -> Result<End, String> {
+    let capabilities = openmt2001::executable::notice::Report::default();
+    let _scope = capabilities.enter();
+    let result = run_city(options, out);
+    capabilities.write_json(out)?;
+    result
+}
+fn run_city(options: &Options, out: &mut dyn Write) -> Result<End, String> {
     let files = Files::load(&options.paths)?;
     let paths = &options.paths;
     let image = openmt2001::pe::PeImage::parse(&files.executable)?;
@@ -909,6 +919,7 @@ pub fn run(options: &Options, out: &mut dyn Write) -> Result<End, String> {
     let index =
         openmt2001::archive::ArchiveIndex::parse(&files.directory, files.archive.len() as u64)
             .map_err(|e| e.to_string())?;
+    let _ = openmt2001::city_light_locators::optional(&index, &files.archive);
     let names = crate::fresh_city::character_names(&image, &paths.language)?;
     let compatibility = crate::compatibility::Mode::default();
     let (process, mut activity) =
@@ -1035,6 +1046,14 @@ pub fn run(options: &Options, out: &mut dyn Write) -> Result<End, String> {
             )?;
             crate::process_dispatch::native_load_completed(&mut session)?;
             let metadata = session.restore_v2_extension_with_image(&save, &image)?;
+            if let Some(cameras) = &mut session.saved_cameras
+                && crate::save_menu::camera_records::prepare_engine(cameras, metadata.is_some())?
+            {
+                eprintln!(
+                    "Load Game {}: restored missing flight camera divisors from constructor defaults",
+                    path.display()
+                );
+            }
             session.repair_imported_resident_models(compatibility, metadata.is_some())?;
             saved_auction = metadata.and_then(|metadata| metadata.auction);
         }
@@ -1098,6 +1117,13 @@ pub fn run(options: &Options, out: &mut dyn Write) -> Result<End, String> {
         (Err(error), _) => Ok(End::Failure(error)),
     };
     let saved = match (&end, &options.write_save) {
+        (Ok(End::Result { .. }), _)
+            if options.write_save.is_some()
+                || options.autosave_dir.is_some()
+                || options.checkpoint_saves.is_some() =>
+        {
+            line(out, "{\"save\":\"skipped\",\"reason\":\"game ended\"}")
+        }
         (Ok(_), Some(path)) => write_save(&host, &mut session, &image, path),
         _ => Ok(()),
     };
@@ -1144,7 +1170,9 @@ fn report_checkpoint(
     if options.rng {
         line(out, &rng_report(session, tick))?;
     }
-    if let Some(dir) = &options.checkpoint_saves {
+    if let Some(dir) = &options.checkpoint_saves
+        && !session.world.city.result_notice
+    {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         write_save(
             host,
@@ -2002,15 +2030,20 @@ mod tests {
             "10000 card 2",
             "10000 card-target 30 31",
             "10000 rights 30",
+            "10000 sell 30",
+            "10000 buy 30",
+            "10000 offer 30 3000",
+            "10000 property-sell 30",
+            "10000 takeover 30",
         ] {
             std::fs::write(&file, action).unwrap();
             assert!(parse_file().is_ok());
         }
-        std::fs::write(&file, "10000 buy 30").unwrap();
+        std::fs::write(&file, "10000 chat hello").unwrap();
         assert!(
             parse_file()
                 .unwrap_err()
-                .contains("buy is unsupported in a local run")
+                .contains("chat is unsupported in a local run")
         );
         std::fs::remove_file(file).unwrap();
     }
@@ -2088,6 +2121,33 @@ mod tests {
             });
             assert_eq!(queued, offset < 25, "tick {tick}");
         }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires original assets and the in-progress original save"]
+    fn session_save_result_skips_write_without_failing_run() {
+        let root = openmt2001::fixtures::scratch("HEADLESS_RESULT_SAVE");
+        std::fs::create_dir_all(&root).unwrap();
+        let output = root.join("ended.sav");
+        let mut options = fixture_options(
+            Start::Save {
+                path: openmt2001::fixtures::path("SAVE_ONE"),
+                seed: 0,
+            },
+            5000,
+        );
+        options.auctions = AuctionPolicy::Wait;
+        options.write_save = Some(output.clone());
+        options.autosave_dir = Some(root.join("autosaves"));
+        let (end, report) = run_once(&options);
+        assert!(matches!(end, End::Result { context: 0 }), "{report}");
+        assert!(
+            report.contains("{\"save\":\"skipped\",\"reason\":\"game ended\"}"),
+            "{report}"
+        );
+        assert!(!output.exists());
+        assert!(!root.join("autosaves/autosave-1.sav").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 

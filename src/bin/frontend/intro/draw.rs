@@ -567,7 +567,7 @@ impl Intro {
             result.letterbox = Some((height, opening::prepare_overlay(&self.renderer, &[bars])?));
         }
         if let Some((_, bars)) = &result.letterbox {
-            self.renderer.draw_overlay(
+            self.renderer.draw_full_window_overlay(
                 &self.frame_target.color_view,
                 &self.frame_target.depth_view,
                 bars,
@@ -632,7 +632,35 @@ impl Intro {
     }
 
     pub fn draw(&mut self, presenter: &Presenter) -> Result<(), String> {
+        let saved_city = self.presenting_saved_city();
+        let result = {
+            let _scope = self.assets.inputs.capabilities.enter();
+            self.draw_inner(presenter)
+        };
+        if saved_city || self.presenting_saved_city() {
+            result.map_err(|error| format!("Load Game: present saved city: {error}"))
+        } else {
+            result
+        }
+    }
+
+    fn presenting_saved_city(&self) -> bool {
+        (self.loading.is_some() && !self.loading_from_setup && !self.loading_connected)
+            || self
+                .inspection
+                .as_ref()
+                .is_some_and(|view| view.saved_camera)
+    }
+
+    fn draw_inner(&mut self, presenter: &Presenter) -> Result<(), String> {
         let _stage = openmt2001::stall_stage!("Intro draw");
+        let now = Instant::now();
+        self.city_ui_clock.advance_process_counter(
+            now.saturating_duration_since(self.city_ui_updated),
+            self.inspection.is_some(),
+            &self.assets.process_runtime,
+        )?;
+        self.city_ui_updated = now;
         // Failed/cancelled loads return to the frontend without a retained city.
         // An accepted start below arms monitoring again in this same draw pass.
         if self.loading.is_none()
@@ -785,7 +813,8 @@ impl Intro {
                     .as_ref()
                     .is_some_and(|s| s.result_request.is_some() || s.result_review.is_some())
         }) {
-            self.inspection_update()?;
+            self.inspection_update()
+                .map_err(|error| format!("Update city camera: {error}"))?;
         }
         self.poll_world_sessions()?;
         self.poll_adjustment()?;
@@ -803,6 +832,7 @@ impl Intro {
             menu.observe_ui_tick(counter);
         }
         if let Some(view) = &mut self.inspection {
+            view.operations.ui_tick = counter;
             view.save_dialog.ui_tick = counter;
             view.settings_menu.observe_ui_tick(counter);
         }

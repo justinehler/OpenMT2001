@@ -31,6 +31,7 @@ impl Pending {
         let (tx, staged) = mpsc::sync_channel(1);
         let ticket = request.ticket.clone();
         request.worker.stage(move || {
+            let _scope = inputs.capabilities.enter();
             let stage = inputs.stage_connected(&ticket)?;
             let content = stage.content;
             tx.try_send(stage)
@@ -519,25 +520,32 @@ pub(crate) fn shared_state_with(
                 _ => {}
             }
             if tag == 12 {
-                let rest = record
-                    .get(dispatch..)
-                    .ok_or("V2 economy record too short")?;
-                let mut input = openmt2001::session_save::Input::new(rest);
-                openmt2001::session_save::skip_saved_dispatch(&mut input)?;
-                let end = dispatch + input.position();
-                record[dispatch..end].fill(0);
-                // The construction quote components (6175fc..617608) are
-                // scratch written by whichever peer produces a construction;
-                // the command carries its own copy. Skip the building
-                // selection pair before them.
-                record
-                    .get_mut(end + 8..end + 24)
-                    .ok_or("V2 economy record too short")?
-                    .fill(0);
+                per_peer_economy(&mut record, dispatch)?;
             }
             Ok(record)
         })
         .collect()
+}
+
+/// Normalize process dispatch and construction/AI scratch in tag 12 only.
+/// The authority alone runs the AI's 0x471d00 footprint-cache refresh; a
+/// client's older ranges are not shared gameplay state. Category occupancy
+/// and the replicated construction effects remain compared in other tags.
+fn per_peer_economy(record: &mut [u8], dispatch: usize) -> Result<(), String> {
+    let rest = record
+        .get(dispatch..)
+        .ok_or("V2 economy record too short")?;
+    let mut input = openmt2001::session_save::Input::new(rest);
+    openmt2001::session_save::skip_saved_dispatch(&mut input)?;
+    let end = dispatch + input.position();
+    record[dispatch..end].fill(0);
+    // Keep the building selection pair; the quote components and the 52
+    // [minimum, maximum] vacant-footprint cache rows following it are local.
+    record
+        .get_mut(end + 8..end + 24 + 52 * 8)
+        .ok_or("V2 economy record too short")?
+        .fill(0);
+    Ok(())
 }
 
 /// Blank, in a captured tag-2 player roster, what each peer keeps for its own
@@ -610,6 +618,7 @@ pub(crate) fn headless_inputs(
     let style = crate::block_sidewalk_labels::load_style(&image, installer)?;
     let character_names = crate::fresh_city::character_names(&image, language)?;
     Ok(Arc::new(SceneInputs {
+        capabilities: openmt2001::executable::notice::Report::current(),
         process_runtime: Some(process),
         compatibility: crate::compatibility::Mode::default(),
         style,

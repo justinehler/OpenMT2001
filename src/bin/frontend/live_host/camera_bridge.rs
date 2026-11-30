@@ -165,6 +165,13 @@ pub enum EndPresentation {
 pub struct EndEffect {
     step: EndPresentation,
     result: Arc<std::sync::Mutex<EndReceipt>>,
+    delivery: Arc<()>,
+}
+/// The worker observes completion without keeping the UI delivery alive.
+pub(super) struct EndAcknowledgement {
+    step: EndPresentation,
+    result: Arc<std::sync::Mutex<EndReceipt>>,
+    delivery: std::sync::Weak<()>,
 }
 #[derive(Debug, Default)]
 struct EndReceipt {
@@ -181,6 +188,14 @@ impl EndEffect {
         Self {
             step,
             result: Arc::new(std::sync::Mutex::new(EndReceipt::default())),
+            delivery: Arc::new(()),
+        }
+    }
+    pub(super) fn acknowledgement(&self) -> EndAcknowledgement {
+        EndAcknowledgement {
+            step: self.step.clone(),
+            result: self.result.clone(),
+            delivery: Arc::downgrade(&self.delivery),
         }
     }
     pub fn step(&self) -> &EndPresentation {
@@ -214,9 +229,20 @@ impl EndEffect {
     }
     /// The worker never waits for the draw thread, including during an effect.
     pub fn completed(&self) -> Result<bool, String> {
+        self.acknowledgement().completed()
+    }
+}
+impl EndAcknowledgement {
+    pub(super) fn step(&self) -> &EndPresentation {
+        &self.step
+    }
+    pub(super) fn completed(&self) -> Result<bool, String> {
         match self.result.try_lock() {
             Ok(receipt) => match &receipt.result {
                 Some(result) => result.clone().map(|()| true),
+                None if self.delivery.upgrade().is_none() => {
+                    Err("UI delivery dropped before acknowledgement".into())
+                }
                 None => Ok(false),
             },
             Err(std::sync::TryLockError::WouldBlock) => Ok(false),
