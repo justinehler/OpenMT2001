@@ -1,0 +1,303 @@
+use super::*;
+
+#[test]
+#[ignore = "requires original v1.4 assets and scripts; Host Save As across a held-card import and auction"]
+fn session_save_player_allocations_survive_native_import_and_auction() {
+    std::thread::Builder::new()
+        .stack_size(32 * 1024 * 1024)
+        .spawn(|| {
+            use crate::fresh_city::{CommandAssets, Inputs, Policy};
+            let read = |key| std::fs::read(openmt2001::fixtures::path(key)).unwrap();
+            let exe = read("OPENMT2001_EXE");
+            let image = openmt2001::pe::PeImage::parse(&exe).unwrap();
+            let board = openmt2001::board::Board::from_v14(&image).unwrap();
+            let build = read("OPENMT2001_BUILD_FILE");
+            let file = openmt2001::build_file::BuildFile::parse(&build).unwrap();
+            let directory = read("OPENMT2001_ARCHIVE_DIR");
+            let archive = read("OPENMT2001_ARCHIVE_BIN");
+            let index =
+                openmt2001::archive::ArchiveIndex::parse(&directory, archive.len() as u64).unwrap();
+            let parameters = read("OPENMT2001_PARAMETERS");
+            let timetable = read("OPENMT2001_TIMETABLE");
+            let default = openmt2001::fixtures::path("DEFAULT_SETTINGS");
+            let scripts = default.parent().unwrap().parent().unwrap();
+            let styles = crate::fresh_city::load_era_styles(
+                std::path::Path::new(&openmt2001::fixtures::path("PARAMETERS"))
+                    .parent()
+                    .unwrap(),
+            )
+            .unwrap();
+            let names = std::array::from_fn(|_| Vec::new());
+            let inputs = || Inputs {
+                tree_locators: None,
+                image: &image,
+                board: &board,
+                file: &file,
+                people: openmt2001::people::PeopleModels::load(&image, &index, &archive).unwrap(),
+                vehicle_models: openmt2001::traffic::road::models::Models::from_original(
+                    &image, &index, &archive,
+                )
+                .unwrap(),
+                transport_models: openmt2001::traffic::models::Models::from_original(
+                    &image, &index, &archive,
+                )
+                .unwrap(),
+                road_routes: read("OPENMT2001_ROAD_ROUTE_TABLE"),
+                scripts,
+                parameters: std::str::from_utf8(&parameters).unwrap(),
+                era_styles: styles.clone(),
+                timetable: std::str::from_utf8(&timetable).unwrap(),
+                scenario: "SCENARIO1",
+                difficulty: 0,
+                selected_character: 4,
+                profile_name: b"Save fixture",
+                character_names: &names,
+            };
+            let policy = || Policy {
+                seed: 0x12345678,
+                auxiliary_prior_bytes: [0; 284],
+            };
+
+            let assets = CommandAssets {
+                image: &image,
+                board: &board,
+                file: &file,
+            };
+            let camera = openmt2001::flyby::CameraSample {
+                eye: [100., 120., 100.],
+                target: [0., 0., 0.],
+                up: [0., 1., 0.],
+                vertical_fov: 0.7,
+            };
+            let cameras = crate::save_menu::cameras(None, camera).unwrap();
+
+            let scratch =
+                openmt2001::fixtures::ScratchDirectory::new("PLAYER_ALLOCATION_SAVE_TEST");
+            let original =
+                if let Some(path) = openmt2001::fixtures::optional("PLAYER_ALLOCATION_SAVE") {
+                    std::fs::read(path).unwrap()
+                } else {
+                    // Make a native-format input with a held card before another
+                    // player. This needs original assets, but no private save fixture.
+                    let mut source = Session::initialize(inputs(), policy()).unwrap();
+                    put(&mut source.roster.manager.players[0].bytes, 0x1b8, 1);
+                    let bytes = source.save_v2(&image, cameras, 1).unwrap();
+                    let save = SaveFile::parse(&bytes).unwrap();
+                    let end = save
+                        .sections
+                        .iter()
+                        .find(|s| s.tag == extension::TAG)
+                        .unwrap()
+                        .offset;
+                    let mut native = bytes[..end].to_vec();
+                    native.extend_from_slice(&u32::MAX.to_le_bytes());
+                    native.extend_from_slice(&save.terminator_padding);
+                    native
+                };
+            let mut session = Session::load_original(inputs(), policy(), &original).unwrap();
+            let mut host = crate::live_host::Host::new(camera.eye);
+            host.begin_presentation(&session).unwrap();
+            let (sender, requests) = std::sync::mpsc::channel();
+            let presenter = crate::headless::auction_stand_in(requests);
+            host.auction_renderer = Some(sender);
+            host.set_running(true);
+            host.apply_restored_presentation(session.take_restored_presentation())
+                .unwrap();
+            host.activate_saved_auction(&mut session).unwrap();
+            let (mut publisher, reader) =
+                crate::save_menu::camera_source::channel(session.world.topology.epoch());
+            host.install_ui_camera_source(&session, reader).unwrap();
+            let mut in_room = false;
+            let mut finished = false;
+            let mut categories = None;
+            // At every cut use the real UI snapshot/Options/Save As writer.
+            for frame in 0..30000 {
+                let active_room = host.auction_save_state().is_some_and(|s| s.visible);
+                let cut = frame == 0
+                    || (active_room && !in_room)
+                    || (in_room && !active_room && !finished);
+                if cut {
+                    let mode = session.world.clock.timing[5];
+                    publisher
+                        .publish(openmt2001::camera::bank::Capture::from_records(cameras), 0)
+                        .unwrap();
+                    host.options(&mut session.world.pause, &mut session.hooks.timers, true)
+                        .unwrap();
+                    let target = crate::save_menu::Target::NewName(format!("allocation-{frame}"));
+                    let path = host
+                        .save_selected_from_ui_snapshot(
+                            &mut session,
+                            &image,
+                            &scratch.0,
+                            &target,
+                            mode,
+                        )
+                        .unwrap();
+                    host.options(&mut session.world.pause, &mut session.hooks.timers, false)
+                        .unwrap();
+                    let bytes = std::fs::read(path).unwrap();
+                    let saved = SaveFile::parse(&bytes).unwrap();
+                    let mut cold = Session::load_original(inputs(), policy(), &bytes).unwrap();
+                    let metadata = cold
+                        .restore_v2_extension_with_image(&saved, &image)
+                        .unwrap()
+                        .unwrap();
+                    let mut loaded_host = crate::live_host::Host::new(camera.eye);
+                    loaded_host.begin_presentation(&cold).unwrap();
+                    let (sender, requests) = std::sync::mpsc::channel();
+                    let loaded_presenter = crate::headless::auction_stand_in(requests);
+                    loaded_host.auction_renderer = Some(sender);
+                    loaded_host.set_running(true);
+                    loaded_host
+                        .apply_restored_presentation(cold.take_restored_presentation())
+                        .unwrap();
+                    loaded_host.activate_saved_auction(&mut cold).unwrap();
+                    if let Some(auction) = metadata.auction {
+                        let state = auction
+                            .apply_with_mode(&mut cold, AuctionLoadMode::ExactContinuation)
+                            .unwrap();
+                        loaded_host.restore_auction_widgets(state, &cold).unwrap();
+                    }
+                    assert_eq!(
+                        session.roster.manager.players.len(),
+                        cold.roster.manager.players.len()
+                    );
+                    for (live, loaded) in session
+                        .roster
+                        .manager
+                        .players
+                        .iter()
+                        .zip(&cold.roster.manager.players)
+                    {
+                        assert_eq!(live.reference, loaded.reference);
+                        assert_eq!(&live.bytes[4..0x220], &loaded.bytes[4..0x220]);
+                        assert_eq!(
+                            live.auxiliaries
+                                .iter()
+                                .map(|a| (a.reference, a.bytes))
+                                .collect::<Vec<_>>(),
+                            loaded
+                                .auxiliaries
+                                .iter()
+                                .map(|a| (a.reference, a.bytes))
+                                .collect::<Vec<_>>()
+                        );
+                    }
+                    assert_eq!(
+                        session
+                            .world
+                            .ledgers
+                            .players
+                            .iter()
+                            .map(|p| p.cash.to_bits())
+                            .collect::<Vec<_>>(),
+                        cold.world
+                            .ledgers
+                            .players
+                            .iter()
+                            .map(|p| p.cash.to_bits())
+                            .collect::<Vec<_>>()
+                    );
+                    assert_eq!(
+                        session
+                            .world
+                            .categories
+                            .iter()
+                            .map(|c| c[5])
+                            .collect::<Vec<_>>(),
+                        cold.world
+                            .categories
+                            .iter()
+                            .map(|c| c[5])
+                            .collect::<Vec<_>>()
+                    );
+                    assert_eq!(
+                        session.world.auction.controller.reference,
+                        cold.world.auction.controller.reference
+                    );
+                    assert_eq!(
+                        session.world.auction.controller.active_count,
+                        cold.world.auction.controller.active_count
+                    );
+                    if active_room {
+                        assert_eq!(
+                            session.world.auction.controller.record,
+                            cold.world.auction.controller.record
+                        );
+                        assert_eq!(
+                            format!("{:?}", host.auction_save_state()),
+                            format!("{:?}", loaded_host.auction_save_state())
+                        );
+                    }
+                    for _ in 0..30 {
+                        step(&mut cold, &mut loaded_host, &assets);
+                    }
+                    drop(loaded_host);
+                    loaded_presenter.join().unwrap();
+                    if active_room {
+                        in_room = true;
+                        categories = Some(
+                            session
+                                .world
+                                .categories
+                                .iter()
+                                .map(|c| c[5])
+                                .collect::<Vec<_>>(),
+                        );
+                    } else if in_room {
+                        finished = true;
+                        assert_ne!(
+                            categories.as_ref().unwrap(),
+                            &session
+                                .world
+                                .categories
+                                .iter()
+                                .map(|c| c[5])
+                                .collect::<Vec<_>>(),
+                            "auction must transfer a property"
+                        );
+                        break;
+                    }
+                }
+                step(&mut session, &mut host, &assets);
+            }
+            assert!(in_room && finished, "auction did not open and finish");
+            drop(host);
+            presenter.join().unwrap();
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn step(
+    session: &mut Session<'_>,
+    host: &mut crate::live_host::Host,
+    assets: &crate::fresh_city::CommandAssets<'_, '_>,
+) {
+    host.frame(session, assets, 40);
+    assert!(host.failure.is_none(), "{:?}", host.failure);
+    for prompt in host.take_prompts(session) {
+        if let Some(dialog) = prompt.dialog {
+            host.human_dialog_reply(
+                session,
+                assets,
+                crate::human_dialog::Reply {
+                    callback: dialog.callback,
+                    context: dialog.context,
+                    button: if dialog.button_count == 2 { 1 } else { 0 },
+                },
+            )
+            .unwrap();
+        } else {
+            session
+                .dispatch_session_event(
+                    "InterfacePromptDismiss",
+                    prompt.dismissal_id as i32,
+                    assets,
+                    true,
+                )
+                .unwrap();
+        }
+    }
+}

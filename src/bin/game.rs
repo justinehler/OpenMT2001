@@ -164,6 +164,8 @@ mod session_save_host_tests {
     #[cfg(feature = "capture")]
     #[path = "session_save_auction_test.rs"]
     pub mod auction_test;
+    #[path = "session_save_player_allocation_test.rs"]
+    mod player_allocation_test;
     #[path = "session_save_terms_test.rs"]
     mod terms_test;
     #[path = "session_save_tests.rs"]

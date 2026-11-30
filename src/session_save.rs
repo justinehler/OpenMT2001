@@ -4,6 +4,8 @@
 use crate::session::Session;
 pub mod auction;
 mod events;
+mod player_allocations;
+pub(crate) use player_allocations::native_player_references;
 #[cfg(test)]
 mod queued_command_tests;
 pub mod transport;

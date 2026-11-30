@@ -732,7 +732,7 @@ pub fn rng_report(session: &crate::fresh_city::Session<'_>, tick: u32) -> String
 /// Stand-in for the auction renderer thread (the game's `auction_bridge::View`). It keeps
 /// the scene/transition state machine so the session sees the values the live
 /// renderer returns, and drains actor events without drawing them.
-fn auction_stand_in(
+pub(crate) fn auction_stand_in(
     requests: std::sync::mpsc::Receiver<openmt2001::render_requests::auction::Request>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {

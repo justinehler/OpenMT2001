@@ -1,0 +1,173 @@
+//! Recover constructor identities without replaying transient inbox allocations.
+use super::{Input, word};
+use crate::save::{SaveFile, SavedPlayer, extension};
+
+pub(crate) struct PlayerAllocations {
+    pub references: Vec<u32>,
+    pub arena_end: u32,
+}
+
+pub(crate) fn native_player_references(
+    save: &SaveFile<'_>,
+) -> Result<Option<PlayerAllocations>, String> {
+    let Some(ext) = extension::Extension::parse(save)? else {
+        return Ok(None);
+    };
+    ext.validate_runtime_section_set()?;
+    let mut runtime = Input::new(ext.required(3)?);
+    runtime.take(32)?;
+    let arena_end = runtime.word()?;
+    let references = references(ext.required(2)?, &save.players()?, arena_end)?;
+    Ok(Some(PlayerAllocations {
+        references,
+        arena_end,
+    }))
+}
+
+fn references(
+    bytes: &[u8],
+    native: &[SavedPlayer<'_>],
+    arena_end: u32,
+) -> Result<Vec<u32>, String> {
+    let mut input = Input::new(bytes);
+    let count = input.word()? as usize;
+    if count != native.len() || count > 6 {
+        return Err("V2 player roster differs from native records".into());
+    }
+    let manager = input.take(40)?;
+    let current = input.word()?;
+    let mut references = Vec::with_capacity(count);
+    let mut ranges = Vec::new();
+    let mut constructor_end = 0x20000000;
+    for (slot, native) in native.iter().enumerate() {
+        let reference = input.word()?;
+        let saved = input.blob()?;
+        let size: u32 = match word(native.bytes, 0x150) {
+            0 => 0x224,
+            1 | 2 => 0x1e50,
+            _ => return Err("invalid player constructor kind".into()),
+        };
+        if saved.len() != size as usize || saved.get(4..444) != Some(native.bytes.as_slice()) {
+            return Err("V2/native player account or constructor size disagrees".into());
+        }
+        let account = reference
+            .checked_add((size + 0xfff) & !0xfff)
+            .ok_or("V2 player allocation overflow")?;
+        let command = account
+            .checked_add(0x1000)
+            .ok_or("V2 player allocation overflow")?;
+        if reference < constructor_end
+            || word(manager, 0x10 + slot * 4) != reference
+            || word(saved, 0x21c) != account
+            || word(saved, 0x210) != command
+        {
+            return Err("V2 player constructor identities disagree".into());
+        }
+        constructor_end = command
+            .checked_add(0x1000)
+            .ok_or("V2 player allocation overflow")?;
+        ranges.push((reference, reference + size));
+        let auxiliaries = input.word()?;
+        if auxiliaries > 4096 {
+            return Err("V2 player auxiliary count exceeds retained bound".into());
+        }
+        let mut has_account = false;
+        let mut has_command = false;
+        for _ in 0..auxiliaries {
+            let auxiliary = input.word()?;
+            input.take(48)?;
+            let end = auxiliary
+                .checked_add(48)
+                .ok_or("V2 player allocation overflow")?;
+            ranges.push((auxiliary, end));
+            has_account |= auxiliary == account;
+            has_command |= auxiliary == command;
+        }
+        if !has_account || !has_command {
+            return Err("V2 player constructor auxiliary is absent".into());
+        }
+        references.push(reference);
+    }
+    input.end()?;
+    ranges.sort_unstable();
+    let mut end = 0x20000000;
+    for (start, next) in ranges {
+        if start < end || next > arena_end {
+            return Err("V2 player allocations overlap or leave the saved arena".into());
+        }
+        end = next;
+    }
+    if !references.contains(&current) {
+        return Err("V2 current player is absent from restored roster".into());
+    }
+    Ok(references)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session_save::{Output, put};
+
+    fn record(second: u32) -> (Vec<u8>, [[u8; 440]; 2]) {
+        let native = [[0; 440]; 2];
+        let mut manager = [0; 40];
+        put(&mut manager, 8, 2);
+        put(&mut manager, 16, 0x20000000);
+        put(&mut manager, 20, second);
+        let mut out = Output(Vec::new());
+        out.word(2);
+        out.0.extend_from_slice(&manager);
+        out.word(0x20000000);
+        for reference in [0x20000000, second] {
+            let mut player = vec![0; 0x224];
+            put(&mut player, 0x21c, reference + 0x1000);
+            put(&mut player, 0x210, reference + 0x2000);
+            out.word(reference);
+            out.blob(&player).unwrap();
+            out.word(2);
+            for auxiliary in [reference + 0x1000, reference + 0x2000] {
+                out.word(auxiliary);
+                out.0.extend_from_slice(&[0; 48]);
+            }
+        }
+        (out.0, native)
+    }
+
+    fn check(bytes: &[u8], rows: &[[u8; 440]; 2]) -> Result<Vec<u32>, String> {
+        let metadata = [0; 48];
+        let native: Vec<_> = rows
+            .iter()
+            .map(|bytes| SavedPlayer {
+                metadata: &metadata,
+                bytes,
+            })
+            .collect();
+        references(bytes, &native, 0x20010000)
+    }
+
+    #[test]
+    fn player_identities_survive_consumed_inbox_allocations_between_constructors() {
+        // A held-card reply allocates 48 bytes before the next player. Once
+        // consumed, that inbox node is gone; its displacement remains valid.
+        let (bytes, native) = record(0x20003030);
+        assert_eq!(check(&bytes, &native).unwrap(), [0x20000000, 0x20003030]);
+    }
+
+    #[test]
+    fn player_identities_preserve_legacy_contiguous_constructors() {
+        let (bytes, native) = record(0x20003000);
+        assert_eq!(check(&bytes, &native).unwrap(), [0x20000000, 0x20003000]);
+    }
+
+    #[test]
+    fn player_identities_reject_overlapping_constructors_and_native_disagreement() {
+        let (bytes, mut native) = record(0x20002030);
+        assert!(check(&bytes, &native).unwrap_err().contains("identities"));
+        let (bytes, _) = record(0x20003030);
+        native[0][0] = 1;
+        assert!(check(&bytes, &native).unwrap_err().contains("account"));
+        native[0][0] = 0;
+        native[0][0x150] = 1;
+        assert!(check(&bytes, &native).unwrap_err().contains("size"));
+    }
+}
