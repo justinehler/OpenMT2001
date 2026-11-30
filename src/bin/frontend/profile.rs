@@ -343,6 +343,12 @@ impl Profile {
             ui_tick: 0,
         }
     }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn selection_layout_for_test(
+        &self,
+    ) -> (Option<usize>, usize, openmt2001::frontend_list::Layout) {
+        (self.chosen, self.first, self.assets.list_layout)
+    }
     pub fn open_selection(&mut self) {
         self.visible = true;
         self.list_held = false;
