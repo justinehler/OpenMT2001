@@ -244,12 +244,12 @@ impl PickingBoxFaces {
     #[cfg(any(test, feature = "test-support"))]
     pub fn authored() -> Self {
         Self::new([
-            [0, 2, 6, 4],
-            [5, 1, 0, 4],
-            [2, 0, 1, 3],
             [5, 7, 3, 1],
-            [7, 6, 2, 3],
             [7, 5, 4, 6],
+            [2, 6, 4, 0],
+            [7, 6, 2, 3],
+            [3, 2, 0, 1],
+            [5, 1, 0, 4],
         ])
         .expect("authored faces close a box")
     }
