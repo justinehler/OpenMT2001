@@ -1141,6 +1141,7 @@ pub struct View {
     pressed: Option<Button>,
     button_down: bool,
     click_latch: Option<Button>,
+    held_control: Option<Button>,
     shown: Option<MenuState>,
     pub prepared: Option<PreparedScene>,
 }
@@ -1161,6 +1162,7 @@ impl View {
         self.pressed = None;
         self.button_down = false;
         self.click_latch = None;
+        self.held_control = None;
         self.shown = None;
     }
     pub fn open(&mut self) {
@@ -1171,6 +1173,7 @@ impl View {
         self.pressed = None;
         self.button_down = false;
         self.click_latch = None;
+        self.held_control = None;
         self.shown = None;
     }
     /// Original 496950 disables Default while a city is active.
@@ -1200,6 +1203,7 @@ impl View {
         self.pressed = None;
         self.button_down = false;
         self.click_latch = None;
+        self.held_control = None;
         self.shown = None;
         self.prepared = None;
     }
@@ -1227,10 +1231,12 @@ impl View {
             self.click_latch = None;
             return false;
         }
+        // 0x42eae0 stages Board rows without requesting the button sound.
         let hit = hit.filter(|button| {
             !matches!(
                 button,
-                Button::BoardTrack
+                Button::BoardRow(_)
+                    | Button::BoardTrack
                     | Button::MusicTrack
                     | Button::EffectsTrack
                     | Button::DistanceTrack
@@ -1259,6 +1265,7 @@ impl View {
         pointer: Option<[f32; 2]>,
         levels: &mut Levels,
     ) -> bool {
+        self.held_selection(assets, pointer);
         let Some(pointer) = pointer else {
             return false;
         };
@@ -1305,6 +1312,49 @@ impl View {
         *target = value;
         true
     }
+    /// 0x42f2b0 and 0x42c9e0 activate on the first held entry, then
+    /// latch until the pointer leaves. Release never changes these controls.
+    fn held_selection(&mut self, assets: &Assets, pointer: Option<[f32; 2]>) {
+        if !self.button_down
+            || matches!(
+                self.pressed,
+                Some(
+                    Button::BoardTrack
+                        | Button::MusicTrack
+                        | Button::EffectsTrack
+                        | Button::DistanceTrack
+                        | Button::SensitivityTrack
+                )
+            )
+        {
+            self.held_control = None;
+            return;
+        }
+        let hit = self
+            .page
+            .and_then(|page| pointer.and_then(|p| self.hit(assets, page, p)));
+        if self.held_control == hit {
+            return;
+        }
+        self.held_control = hit;
+        match hit {
+            Some(Button::DetailLow) => self.graphics.detail = 0,
+            Some(Button::DetailMedium) => self.graphics.detail = 1,
+            Some(Button::DetailHigh) => self.graphics.detail = 2,
+            Some(Button::Bilinear) => self.graphics.filtering = 0,
+            Some(Button::Trilinear) => self.graphics.filtering = 1,
+            Some(Button::AutoRotate) => self.gameplay.auto_rotate = !self.gameplay.auto_rotate,
+            Some(Button::InvertVertical) => {
+                self.gameplay.invert_vertical = !self.gameplay.invert_vertical
+            }
+            // 0x493320 commits the third checkbox and applies its mode immediately.
+            Some(Button::HardwareCursor) => {
+                self.gameplay.hardware_cursor = !self.gameplay.hardware_cursor
+            }
+            _ => return,
+        }
+        self.shown = None;
+    }
     pub fn mouse(
         &mut self,
         assets: &Assets,
@@ -1316,6 +1366,7 @@ impl View {
             return false;
         };
         self.button_down = pressed;
+        self.held_control = None;
         let hit = pointer.and_then(|p| self.hit(assets, page, p));
         if pressed {
             self.pressed = hit;
@@ -1387,24 +1438,11 @@ impl View {
                 self.page = Some(Page::Gameplay);
                 self.shown = None;
             }
-            Some(Button::DetailLow) => self.graphics.detail = 0,
-            Some(Button::DetailMedium) => self.graphics.detail = 1,
-            Some(Button::DetailHigh) => self.graphics.detail = 2,
-            Some(Button::Bilinear) => self.graphics.filtering = 0,
-            Some(Button::Trilinear) => self.graphics.filtering = 1,
             Some(Button::DistanceLeft) => {
                 self.graphics.distance = self.graphics.distance.saturating_sub(1)
             }
             Some(Button::DistanceRight) => {
                 self.graphics.distance = (self.graphics.distance + 1).min(100)
-            }
-            Some(Button::AutoRotate) => self.gameplay.auto_rotate = !self.gameplay.auto_rotate,
-            Some(Button::InvertVertical) => {
-                self.gameplay.invert_vertical = !self.gameplay.invert_vertical
-            }
-            // 0x493320 commits the third checkbox and applies its mode immediately.
-            Some(Button::HardwareCursor) => {
-                self.gameplay.hardware_cursor = !self.gameplay.hardware_cursor
             }
             Some(Button::SensitivityLeft) => {
                 self.gameplay.mouse_sensitivity = self.gameplay.mouse_sensitivity.saturating_sub(1)
@@ -1435,7 +1473,15 @@ impl View {
                 Button::MusicTrack
                 | Button::EffectsTrack
                 | Button::DistanceTrack
-                | Button::SensitivityTrack,
+                | Button::SensitivityTrack
+                | Button::DetailLow
+                | Button::DetailMedium
+                | Button::DetailHigh
+                | Button::Bilinear
+                | Button::Trilinear
+                | Button::AutoRotate
+                | Button::InvertVertical
+                | Button::HardwareCursor,
             )
             | None => {}
         }
@@ -1858,3 +1904,7 @@ mod settings_draw_tests;
 
 #[path = "settings_board.rs"]
 mod board_panel;
+
+#[cfg(test)]
+#[path = "settings_press_tests.rs"]
+mod settings_press_tests;
