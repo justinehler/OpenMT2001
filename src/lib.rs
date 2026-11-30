@@ -30,6 +30,7 @@ pub mod geometry;
 pub mod hourly;
 pub mod housing;
 pub mod human_dialog;
+pub mod installshield;
 pub mod light_halos;
 pub mod light_pools;
 pub mod lighting;
