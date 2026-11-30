@@ -449,7 +449,7 @@ impl PickerInput {
             return false;
         };
         match kind {
-            PickerControl::Row => true,
+            PickerControl::Row => service,
             PickerControl::Radio => previous != Some(key),
             PickerControl::Repeat => {
                 if let Some((_, repeat)) = self.repeats.iter_mut().find(|(id, _)| *id == key) {

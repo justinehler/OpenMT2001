@@ -239,9 +239,16 @@ mod campaign_picker_tests {
             .extend((0..40).map(|_| custom::Row::Space));
         menu.pointer([80., 117.]);
         menu.mouse_button(true);
+        assert_eq!(menu.single.custom.as_ref().unwrap().selected, None);
+        menu.mouse_button(false); // a complete click between services is inert
+        assert_eq!(menu.single.custom.as_ref().unwrap().selected, None);
+        menu.mouse_button(true);
+        tick(&mut menu);
         assert_eq!(menu.single.custom.as_ref().unwrap().selected, Some(0));
         assert!(!menu.light_click_on_held_entry());
         menu.pointer([80., 129.]);
+        assert_eq!(menu.single.custom.as_ref().unwrap().selected, Some(0));
+        tick(&mut menu);
         assert_eq!(menu.single.custom.as_ref().unwrap().selected, Some(1));
         menu.pointer([80., 105.]); // heading cannot change the choice
         assert_eq!(menu.single.custom.as_ref().unwrap().selected, Some(1));
@@ -286,8 +293,11 @@ mod campaign_picker_tests {
         menu.single.tutorial_panel.bounds[8] = [32., 97., 316., 445.];
         menu.pointer([80., 105.]);
         menu.mouse_button(true);
+        tick(&mut menu);
         assert_eq!(menu.single.tutorial_index, Some(0));
         menu.pointer([80., 117.]);
+        assert_eq!(menu.single.tutorial_index, Some(0));
+        tick(&mut menu);
         assert_eq!(menu.single.tutorial_index, Some(1));
         menu.pointer([-1.; 2]);
         menu.mouse_button(false);
@@ -296,8 +306,11 @@ mod campaign_picker_tests {
         menu.single.scenario_rows = vec![200001, 200003];
         menu.pointer([80., 105.]);
         menu.mouse_button(true);
+        tick(&mut menu);
         assert_eq!(menu.single.scenario_id, Some(200001));
         menu.pointer([80., 117.]);
+        assert_eq!(menu.single.scenario_id, Some(200001));
+        tick(&mut menu);
         assert_eq!(menu.single.scenario_id, Some(200003));
         menu.pointer([-1.; 2]);
         menu.mouse_button(false);
@@ -350,7 +363,12 @@ mod campaign_picker_tests {
         let mut panel = custom_panel(&scratch);
         let mut input = crate::menu::PickerInput::default();
         assert!(!held_sample(&mut panel, &mut input, [80., 105.], false)); // author
-        assert!(held_sample(&mut panel, &mut input, [80., 117.], false));
+        assert!(!held_sample(&mut panel, &mut input, [80., 117.], false));
+        assert_eq!(panel.custom.as_ref().unwrap().selected, None);
+        input.cancel(); // press/release without a phase-5 service selects nothing
+        assert_eq!(panel.custom.as_ref().unwrap().selected, None);
+        assert!(!held_sample(&mut panel, &mut input, [80., 117.], false));
+        assert!(held_sample(&mut panel, &mut input, [80., 117.], true));
         assert_eq!(panel.custom.as_ref().unwrap().selected, Some(0));
         assert!(held_sample(&mut panel, &mut input, [80., 129.], true));
         assert_eq!(panel.custom.as_ref().unwrap().selected, Some(1));
