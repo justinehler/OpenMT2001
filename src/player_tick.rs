@@ -27,7 +27,7 @@ pub fn advance(
     image: &crate::pe::PeImage<'_>,
     mut callback: impl FnMut(Event, &mut Manager, &mut Controls) -> Result<(), String>,
 ) -> Result<(), String> {
-    let threshold = image.f32_at(0x525040)?;
+    let threshold = image.player_notification_threshold()?;
     let mut index = 0;
     while index < manager.players.len() {
         let player = &manager.players[index];
@@ -59,8 +59,11 @@ pub fn advance(
                 let reference = player.reference;
                 let cash = f32::from_bits(word(&player.bytes, 4));
                 let previous = f32::from_bits(word(&player.bytes, 0x1c0));
-                let below = |v: f32| v < threshold || v.is_nan() || threshold.is_nan();
-                if below(cash) && !below(previous) {
+                let notify = threshold.is_some_and(|threshold| {
+                    let below = |v: f32| v < threshold || v.is_nan() || threshold.is_nan();
+                    below(cash) && !below(previous)
+                });
+                if notify {
                     for (address, arguments, count) in [
                         (0x43be20, [0, 0, 0], 0),
                         (0x429af0, [0x12e, 0, 0], 1),

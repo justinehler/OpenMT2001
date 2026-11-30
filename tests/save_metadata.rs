@@ -20,7 +20,25 @@ fn metadata_reader_accepts_intact_metadata_without_admitting_damaged_loads() {
     executable[0xc8..0xcc].copy_from_slice(&40u32.to_le_bytes());
     executable[0xcc..0xd0].copy_from_slice(&0x100u32.to_le_bytes());
     executable[0x100..].fill(0x5a);
-    let image = PeImage::parse(&executable).unwrap();
+    use openmt2001::game_data::{
+        SourceId, StoreBuilder,
+        players::{SAVE_COMPATIBILITY, SaveCompatibility},
+    };
+    let mut builder = StoreBuilder::new(Default::default());
+    builder
+        .declare(SAVE_COMPATIBILITY, SourceId(0), 0, vec![], vec![])
+        .unwrap();
+    builder
+        .insert(
+            SAVE_COMPATIBILITY,
+            SaveCompatibility {
+                words: [0x5a5a5a5a; 10],
+            },
+            false,
+        )
+        .unwrap();
+    let data = builder.finish().unwrap();
+    let image = PeImage::with_game_data(&executable, &data).unwrap();
 
     for case in fixtures::cases() {
         case.check_full_parse();

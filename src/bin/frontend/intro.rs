@@ -979,6 +979,7 @@ struct LoadedInspection {
     camera_epoch: Option<openmt2001::level_startup::SourceEpoch>,
     camera_publisher: Option<crate::save_menu::camera_source::Publisher>,
     camera_inbox: Option<crate::live_host::camera_bridge::Inbox>,
+    camera_script_inbox: Option<crate::live_host::camera_bridge::Inbox>,
     save_profile_root: Option<PathBuf>,
     logic_tick: Option<u32>,
     construction_active: bool,
@@ -1244,6 +1245,9 @@ enum FreshRequest {
         query: citizen::Query,
         reply: mpsc::Sender<Result<Option<citizen::Snapshot>, String>>,
     },
+    CitizenShortcutGate {
+        reply: mpsc::Sender<u8>,
+    },
     NextCitizen {
         after: Option<usize>,
         reply: mpsc::Sender<Result<Option<citizen::Snapshot>, String>>,
@@ -1318,6 +1322,7 @@ struct Inspection {
     camera_focus: camera_live::focus::Focus,
     navigation_click_latched: bool,
     camera_endpoint: Option<camera_live::endpoint::Endpoint>,
+    camera_script_inbox: Option<crate::live_host::camera_bridge::Inbox>,
     camera_capture_pending: Option<(
         crate::save_menu::Target,
         mpsc::Receiver<Result<openmt2001::camera::bank::Capture, String>>,
@@ -1926,6 +1931,13 @@ impl Intro {
     }
 
     fn retire_inspection(&mut self) {
+        if let Some(inbox) = self
+            .inspection
+            .as_mut()
+            .and_then(|view| view.camera_script_inbox.take())
+        {
+            inbox.retire();
+        }
         openmt2001::stall::end_session();
         self.focus.detach();
         if let Some(view) = &mut self.inspection
@@ -2501,7 +2513,7 @@ impl Intro {
             gates.text_entry |= view.chat_panel.open;
             gates.suppressed = pause_keys::suppressed(&self.assets.process_runtime)?;
         }
-        self.dispatch_camera_shortcut(sample);
+        self.dispatch_camera_shortcut(sample)?;
         self.pause_keys.dispatch(sample, gates, &mut self.focus)?;
         // 0x4ba88d: Alt+F5 has only the city and media/sequence gates.
         let capture_active = screenshot::Input::is_f5_press(sample)
@@ -2518,7 +2530,63 @@ impl Intro {
         )?;
         Ok(())
     }
-    fn dispatch_camera_shortcut(&mut self, sample: process_frontend::PhysicalSample) {
+    fn dispatch_camera_shortcut(
+        &mut self,
+        sample: process_frontend::PhysicalSample,
+    ) -> Result<(), process_frontend::PhysicalInputError> {
+        use process_frontend::{PhysicalInputError, PhysicalSample};
+        if matches!(sample, PhysicalSample::Unfocus)
+            && let Some(view) = &mut self.inspection
+        {
+            view.citizen.shortcut_input.clear();
+        }
+        if let PhysicalSample::Key {
+            key: winit::keyboard::PhysicalKey::Code(winit::keyboard::KeyCode::KeyG),
+            down,
+            repeat,
+        } = sample
+            && !self.focus_pending()
+            && let Some(view) = &mut self.inspection
+            && let Some(sender) = &view._fresh_session
+        {
+            let query = if down && !repeat {
+                let (reply, result) = mpsc::channel();
+                sender
+                    .send(FreshRequest::CitizenShortcutGate { reply })
+                    .map_err(|e| PhysicalInputError::GateRead {
+                        gate: "resident selected-level",
+                        cause: e.to_string(),
+                    })?;
+                Some(result)
+            } else {
+                None
+            };
+            view.citizen.shortcut_input.push(sample, query);
+            return self.poll_resident_shortcuts();
+        }
+        self.apply_camera_shortcut(sample, None)
+    }
+    fn poll_resident_shortcuts(&mut self) -> Result<(), process_frontend::PhysicalInputError> {
+        while let Some((sample, busy)) = self
+            .inspection
+            .as_mut()
+            .and_then(|v| v.citizen.shortcut_input.poll())
+        {
+            // This value was captured from the Session's actual selected record
+            // before polling the edge; later UI callbacks cannot replace it.
+            let busy = busy.map_err(|cause| process_frontend::PhysicalInputError::GateRead {
+                gate: "resident selected-level",
+                cause,
+            })?;
+            self.apply_camera_shortcut(sample, Some(busy))?;
+        }
+        Ok(())
+    }
+    fn apply_camera_shortcut(
+        &mut self,
+        sample: process_frontend::PhysicalSample,
+        resident_busy: Option<u8>,
+    ) -> Result<(), process_frontend::PhysicalInputError> {
         let mut gates = camera_keys::Gates::default();
         if matches!(
             sample,
@@ -2558,16 +2626,30 @@ impl Intro {
                 && view.camera_producer.is_some()
                 && !self.engine_page.visible()
                 && !view.strategic
-                && !view
-                    .live_status
-                    .as_ref()
-                    .is_some_and(|s| s.tutorial_session)
+                && resident_busy == Some(0)
                 && view
                     .camera_navigation
                     .as_ref()
                     .is_none_or(|n| n.mode() == 0)
                 && pause_keys::suppressed(&self.assets.process_runtime)
                     .is_ok_and(|blocked| !blocked);
+            if resident_busy.is_some() {
+                // The ordinary presentation owns chat's requested-open state.
+                // A supplied native graph uses its own actual installed +345;
+                // neither route substitutes key focus or the panel's body vote.
+                let chat = view
+                    .ui_graph
+                    .as_ref()
+                    .map_or_else(
+                        || Ok(view.chat_panel.chat_guard57e794_plus345()),
+                        |graph| graph.chat_guard57e794_plus345(),
+                    )
+                    .map_err(|cause| process_frontend::PhysicalInputError::GateRead {
+                        gate: "resident chat",
+                        cause,
+                    })?;
+                gates.resident_cycle &= chat == 0;
+            }
             if let Some(graph) = &view.ui_graph {
                 // The installed UI owns text focus on this route, including
                 // chat. The native continuation is not the live input route.
@@ -2605,6 +2687,7 @@ impl Intro {
                 }
             }
         }
+        Ok(())
     }
     fn refresh_inspection_projection(&mut self) -> Result<(), String> {
         if let Some(view) = &mut self.inspection {
@@ -2663,6 +2746,9 @@ impl Intro {
         Ok(())
     }
     fn inspection_update(&mut self) -> Result<(), String> {
+        if let Err(error) = self.poll_resident_shortcuts() {
+            eprintln!("Resident shortcut gate: {error:?}");
+        }
         if self
             .inspection
             .as_ref()
@@ -2708,6 +2794,7 @@ impl Intro {
                 }
                 if !view.camera_producer.as_ref().map_or(!view.strategic, |p| {
                     p.legacy_callback_enabled(view.strategic)
+                        || p.raw_camera_enabled(view.strategic)
                 }) {
                     // Passive kinds still finish the physical poll. Otherwise
                     // entering flight replays mouse motion from the old view.
@@ -2752,6 +2839,22 @@ impl Intro {
                     continue;
                 }
                 let gameplay = view.settings_menu.gameplay;
+                if let Some(producer) = &mut view.camera_producer
+                    && producer.raw_camera_enabled(view.strategic)
+                {
+                    producer.raw_central(camera_producer::script::input(
+                        input,
+                        !input_disabled,
+                        i32::from(gameplay.mouse_sensitivity),
+                        gameplay.invert_vertical,
+                        low_height,
+                    ))?;
+                    self.camera_physical.consumed();
+                    view.drag = [0; 2];
+                    view.taps = [false; 4];
+                    view.tick += 1;
+                    continue;
+                }
                 legacy_camera_callback(
                     LegacyCamera {
                         controls: &mut view.controls,
@@ -2775,15 +2878,12 @@ impl Intro {
             // Original4b9c94 samples4e0590 using the camera scheduler's remainder
             // fraction (4eb7f0). Host monotonic time supplies the50Hz interval.
             if view.camera_producer.as_ref().map_or(!view.strategic, |p| {
-                p.legacy_callback_enabled(view.strategic)
+                p.legacy_callback_enabled(view.strategic) || p.raw_camera_enabled(view.strategic)
             }) {
                 if let Some(producer) = &mut view.camera_producer
-                    && producer.kind() == 0
+                    && producer.raw_camera_enabled(view.strategic)
                 {
-                    let pose = producer.flight_sample(callback_time.fract() as f32)?;
-                    view.camera.eye = pose.eye.map(f32::from_bits);
-                    view.camera.target = pose.target.map(f32::from_bits);
-                    view.camera.up = pose.up.map(f32::from_bits);
+                    producer.sample_camera(&mut view.camera, callback_time.fract() as f32)?;
                 } else {
                     let (eye, target) = view.inertia.sample(callback_time.fract() as f32)?;
                     view.camera.eye = eye;
