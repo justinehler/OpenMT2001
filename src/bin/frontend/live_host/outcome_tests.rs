@@ -30,6 +30,7 @@ fn image_bytes() -> Vec<u8> {
         }
     }
     put(&mut bytes, 0x141afc + 0x200, 302);
+    openmt2001::executable::world::testing::write_catalogs(&mut bytes, 0x1387a0, 0x139980);
     bytes
 }
 
