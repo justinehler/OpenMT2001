@@ -7,6 +7,7 @@
 //! # }
 //! ```
 pub mod economy;
+pub mod player;
 
 use crate::executable::notice::{Report, State};
 pub mod transport;
@@ -16,9 +17,10 @@ use std::{
     marker::PhantomData,
 };
 
+pub mod pack;
 pub mod residents;
 
-pub const CATALOGUE_REVISION: u16 = 2;
+pub const CATALOGUE_REVISION: u16 = 3;
 
 /// Engine-authored catalogue identity. A major change defines a new schema.
 /// Names are static catalogue declarations; a future pack reader must match
@@ -464,6 +466,9 @@ pub const COMMODITY_LABELS: ItemKey<CatalogLabels> =
 mod tests;
 
 pub mod ai;
+pub mod cards;
+
+pub mod audio;
 pub mod world;
 
 pub mod presentation;

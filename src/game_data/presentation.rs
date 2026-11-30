@@ -2,6 +2,14 @@
 //! executable pointers and source locations never reach drawing code.
 use super::{GameItem, ItemKey};
 
+/// Startup registration order, also used by the static roof-detail selectors.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoofModels {
+    pub paths: [String; 20],
+}
+impl GameItem for RoofModels {}
+pub const ROOF_MODELS: ItemKey<RoofModels> = ItemKey::new("render", "roof_models", 1);
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Trees {
     pub colors: [u32; 9],

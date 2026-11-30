@@ -4,6 +4,10 @@ use super::*;
 use camera_producer::{Controls, Initial, Producer};
 use openmt2001::camera::bank::Capture;
 use std::{thread::JoinHandle, time::Duration};
+
+// Supplied-data startup parses and builds a real city before publishing readiness.
+// Shared build hosts may spend well over 30 seconds here under nightly load.
+const STARTUP_WAIT: Duration = Duration::from_secs(120);
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
@@ -135,7 +139,7 @@ fn worker_source_attachment_manual_save_warm_refresh_and_retirement() {
             )
         })
         .unwrap();
-    let mut loaded = rx.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
+    let mut loaded = rx.recv_timeout(STARTUP_WAIT).unwrap().unwrap();
     let sender = loaded.fresh_session.as_ref().unwrap().clone();
     let publisher = loaded
         .camera_publisher
@@ -275,7 +279,7 @@ fn worker_rejects_ready_without_completed_publication_before_any_following_reque
             )
         })
         .unwrap();
-    let loaded = rx.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
+    let loaded = rx.recv_timeout(STARTUP_WAIT).unwrap().unwrap();
     let sender = loaded.fresh_session.as_ref().unwrap().clone();
     let mut run = Worker {
         sender: Some(sender),
@@ -744,7 +748,7 @@ fn start_source_worker(
             )
         })
         .unwrap();
-    let mut loaded = rx.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
+    let mut loaded = rx.recv_timeout(STARTUP_WAIT).unwrap().unwrap();
     let initial = Initial::from_loaded(&loaded, fresh_controls()).unwrap();
     let producer =
         Producer::attach(parked, loaded.camera_publisher.take().unwrap(), &initial).unwrap();
@@ -1635,7 +1639,7 @@ fn shared_tutorial_posts_retirement_waits_for_joined_cleanup_before_actual_new_w
         failures,
         "camera-real-posts",
     ));
-    let epoch = source_ready.recv_timeout(Duration::from_secs(30)).unwrap();
+    let epoch = source_ready.recv_timeout(STARTUP_WAIT).unwrap();
     let assets = selection_assets(&inputs);
     let raw = Capture::from_records([cold_pair().records()[1]; 2]);
     let initial = Initial::prepare(Some(raw), Some(0), fresh_controls()).unwrap();
@@ -1762,7 +1766,7 @@ fn shared_tutorial_posts_retirement_waits_for_joined_cleanup_before_actual_new_w
         false,
     )
     .unwrap();
-    let loaded = rx.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
+    let loaded = rx.recv_timeout(STARTUP_WAIT).unwrap().unwrap();
     assert_ne!(loaded.camera_epoch.unwrap(), epoch);
     let after = process.picking_projection().unwrap();
     assert_eq!(
@@ -1812,7 +1816,7 @@ fn real_post_callback_error_keeps_committed_camera_and_continues_without_retry()
         let result=camera_producer::run_posts(&mut host,&mut session,&assets,posts,&errors);let count=session.scripts.runtime.number("camera_post_count").unwrap();observed.send((result,count,host.failure.is_some())).unwrap();
     }).unwrap();
     let mut terminal = camera_producer::supervise(worker, failures, "camera-post-failure");
-    let epoch = source_ready.recv_timeout(Duration::from_secs(30)).unwrap();
+    let epoch = source_ready.recv_timeout(STARTUP_WAIT).unwrap();
     let assets = selection_assets(&inputs);
     let raw = cold_pair();
     let initial = Initial::prepare(Some(raw), Some(0), fresh_controls()).unwrap();
@@ -2000,7 +2004,7 @@ fn actual_status_camera_suffix_survives_delayed_refresh_rejection_and_warm_commi
                     );
                 })
                 .unwrap();
-            let mut loaded = rx.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
+            let mut loaded = rx.recv_timeout(STARTUP_WAIT).unwrap().unwrap();
             let initial = Initial::from_loaded(&loaded, fresh_controls()).unwrap();
             let epoch = loaded.camera_epoch.unwrap();
             let mut parked = Some(camera_producer::new_process_owner().unwrap());

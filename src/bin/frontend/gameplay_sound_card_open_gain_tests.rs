@@ -9,6 +9,7 @@ fn owner(effects: u8) -> (Player, rodio::mixer::MixerSource) {
         firework_launch2: samples.clone(), firework_echo_crackle: samples.clone(),
         firework_echo_single: samples.clone(), firework_whistle: samples.clone(),
         auction_voices: vec![[samples.clone(), samples.clone(), samples.clone()]; 10],
+        auction_voice_names: synthetic_voice_names(),
         auction_applause: samples.clone(), buy: samples.clone(), sell: samples.clone(),
         ui_light_click: samples, script_directory: PathBuf::new(),
     };

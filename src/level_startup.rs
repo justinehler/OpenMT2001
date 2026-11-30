@@ -937,12 +937,11 @@ impl Roster {
         let image = construction.image;
         // Temporarily detach storage so initialize can borrow the roster. Always
         // restore it before propagating errors, preserving partial native writes.
-        let allowance = i32::from_le_bytes(
-            image
-                .at(0x541c7c, 4)?
-                .try_into()
-                .map_err(|_| "AI allowance truncated")?,
-        );
+        let allowance = image
+            .game_data()?
+            .get(crate::game_data::economy::CONSTRUCTION_ALLOWANCE)
+            .map_err(|e| e.to_string())?
+            .amount;
         let discount = image
             .game_data()?
             .get(crate::game_data::economy::CONSTRUCTION_ALLOWANCE)

@@ -107,13 +107,17 @@ pub fn price(
     tick: u32,
     image: &PeImage<'_>,
 ) -> Result<Sum, String> {
+    let data = image.game_data()?;
+    let parameters = data
+        .get(crate::game_data::economy::BUSINESS_VALUATION)
+        .map_err(|e| e.to_string())?;
     let b = w
         .buildings
         .get(building)
         .ok_or("takeover price building outside pool")?;
     let business = word(b, 0x1c);
     if business == u32::MAX {
-        return Ok(Sum::from_f32(image.f32_at(0x525040)?)?);
+        return Ok(Sum::from_f32(parameters.empty_value)?);
     }
     let record = w
         .businesses
@@ -125,13 +129,18 @@ pub fn price(
         .get(identity as usize)
         .ok_or("takeover price category identity outside pool")?;
     let mut prestige = Sum::from_f32(f32::from_bits(word(category, 0x84)))?;
-    prestige.mul_f32(image.f32_at(0x52502c)?)?;
-    prestige.add_f32(image.f32_at(0x525034)?)?;
+    prestige.mul_f32(parameters.prestige_scale)?;
+    prestige.add_f32(parameters.prestige_offset)?;
     let mut scaled =
         crate::ai_actions::liquidation_score::business_base_value(record, w.buildings, image)?;
     scaled.mul_f32(prestige.to_f32())?;
     let scaled = scaled.to_f32();
-    let group = u32::from(image.at(0x5385a4u32.wrapping_add(identity.wrapping_mul(88)), 1)?[0]);
+    let mapping = crate::ai_ownership::group_mapping(image)?;
+    let group = u32::from(
+        *mapping
+            .get(identity as usize)
+            .ok_or("takeover category outside catalog")?,
+    );
     let percent = if monopoly(business, group, w, image)? {
         0
     } else {
@@ -140,7 +149,7 @@ pub fn price(
         100i32.wrapping_sub(elapsed as i32).max(0)
     };
     let mut fraction = Sum::from_i32(percent);
-    fraction.mul_f32(image.f32_at(0x5250e0)?)?;
+    fraction.mul_f32(parameters.age_scale)?;
     let fraction = fraction.to_f32();
     let mut extra = Sum::from_f32(fraction)?;
     extra.mul_f32(fraction)?;
@@ -150,7 +159,7 @@ pub fn price(
     total.add(extra);
     let mut total = Sum::from_f32(total.to_f32())?;
     if monopoly(business, group, w, image)? {
-        total.mul_f32(image.f32_at(0x525af4)?)?;
+        total.mul_f32(parameters.monopoly_scale)?;
     }
     Ok(total)
 }

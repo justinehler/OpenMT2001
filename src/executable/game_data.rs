@@ -41,12 +41,80 @@ pub fn extract(
             builder.unavailable(OFFER_RETRY, reason)?;
         }
     }
+    use crate::game_data::cards::{AMOUNTS, CardLabels, CardTextBindings, RECORDS, TEXT};
+    builder.declare(
+        RECORDS,
+        SourceId(0),
+        0,
+        vec![Requirement::Optional("Event cards")],
+        vec![],
+    )?;
+    builder.declare(
+        AMOUNTS,
+        SourceId(0),
+        0,
+        vec![Requirement::Optional("Event cards")],
+        vec![RECORDS.id()],
+    )?;
+    builder.declare(
+        TEXT,
+        SourceId(0),
+        0,
+        vec![Requirement::Optional("Event cards")],
+        vec![RECORDS.id()],
+    )?;
+    match super::cards::records(image.raw(), true) {
+        Ok((records, position)) => {
+            let text = CardTextBindings {
+                rows: records.rows.each_ref().map(|row| {
+                    let label = |variant| {
+                        row.native_body()
+                            .0
+                            .checked_add(variant)
+                            .filter(|native| *native <= i32::MAX as u32)
+                            .map(|native| image.canonical_text_id(native))
+                            .filter(|key| *key < i32::MAX as u32)
+                            .map(crate::executable::text::TextKey)
+                    };
+                    CardLabels {
+                        body: label(0),
+                        notice: label(1),
+                        affected: label(2),
+                    }
+                }),
+            };
+            builder.insert(TEXT, text, false)?;
+            builder.insert(RECORDS, records, false)?;
+            match super::cards::amounts(image.raw(), position) {
+                Ok(amounts) => builder.insert(AMOUNTS, amounts, false)?,
+                Err(reason) => builder.unavailable(AMOUNTS, reason)?,
+            }
+        }
+        Err(reason) => {
+            builder.unavailable(RECORDS, reason)?;
+            builder.unavailable(AMOUNTS, Absence::DependencyMissing)?;
+            builder.unavailable(TEXT, Absence::DependencyMissing)?;
+        }
+    }
+    use crate::game_data::audio::AUCTION_VOICES;
+    builder.declare(
+        AUCTION_VOICES,
+        SourceId(0),
+        0,
+        vec![Requirement::Optional("Auction voices")],
+        vec![],
+    )?;
+    match super::audio::auction_voices(image.raw(), true) {
+        Ok((voices, _)) => builder.insert(AUCTION_VOICES, voices, false)?,
+        Err(reason) => builder.unavailable(AUCTION_VOICES, reason)?,
+    }
     category::register(image, &mut builder)?;
     super::text_fields::extract(image, &mut builder, &report)?;
     economy::extract(image, &mut builder)?;
     super::transport::extract(image.raw(), &mut builder)?;
     super::ai::register(image, &mut builder)?;
     super::presentation::extract(image.raw(), &mut builder)?;
+    super::model_references::extract_roofs(image.raw(), &mut builder)?;
     super::residents::extract(image.raw(), &mut builder)?;
     builder.finish()
 }

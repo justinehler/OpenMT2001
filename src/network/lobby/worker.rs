@@ -142,6 +142,11 @@ impl Handle {
         let owner = Owner::new().map_err(|e| e.to_string())?;
         Self::spawn(Box::leak(Box::new(owner)), open, scripts)
     }
+    /// Keep a simulated process transport owner across successive test cities.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn open_on_owner(owner: &'static Owner, open: Open) -> Result<Self, String> {
+        Self::spawn(owner, open, None)
+    }
     fn spawn(owner: &'static Owner, open: Open, scripts: Option<PathBuf>) -> Result<Self, String> {
         Self::spawn_with_timeout(owner, open, Duration::from_secs(3), scripts)
     }

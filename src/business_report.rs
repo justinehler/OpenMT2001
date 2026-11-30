@@ -176,6 +176,10 @@ pub fn graph(
     bounds: [f32; 4],
     image: &crate::pe::PeImage<'_>,
 ) -> Result<Graph, String> {
+    let data = image.game_data()?;
+    let parameters = data
+        .get(crate::game_data::economy::REPORT_GRAPH_PARAMETERS)
+        .map_err(|e| e.to_string())?;
     let year = calendar[0]
         .wrapping_add(calendar[1].wrapping_mul(10))
         .wrapping_add(1930);
@@ -197,12 +201,12 @@ pub fn graph(
         ]
     });
     let mut left = Sum::from_f32(bounds[0])?;
-    left.add_f32(image.f32_at(0x525020)?)?;
+    left.add_f32(parameters.left)?;
     let mut top = Sum::from_f32(bounds[1])?;
-    top.add_f32(image.f32_at(0x525088)?)?;
+    top.add_f32(parameters.top)?;
     let mut width = Sum::from_f32(bounds[2])?;
     width.add_f32(-bounds[0])?;
-    width.add_f32(-image.f32_at(0x525084)?)?;
+    width.add_f32(-parameters.width_inset)?;
     let rect = [
         left.ftol_low_word() as f32,
         top.ftol_low_word() as f32,
@@ -210,9 +214,9 @@ pub fn graph(
         102.,
     ];
     let mut plot_left = Sum::from_f32(rect[0])?;
-    plot_left.add_f32(image.f32_at(0x525080)?)?;
+    plot_left.add_f32(parameters.plot_left)?;
     let mut plot_width = Sum::from_f32(rect[2])?;
-    plot_width.add_f32(-image.f32_at(0x52507c)?)?;
+    plot_width.add_f32(-parameters.plot_inset)?;
     let plot = [plot_left.to_f32(), rect[1], plot_width.to_f32(), 92.];
     let mut min = [f32::MAX, 0f32];
     let mut max = [-f32::MAX, 0f32];
@@ -232,7 +236,7 @@ pub fn graph(
         (Sum::from_f32(1.)?, 10.)
     } else {
         let mut pad = Sum::from_f32(delta.to_f32())?;
-        pad.mul_f32(image.f32_at(0x525048)?)?;
+        pad.mul_f32(parameters.padding)?;
         (pad, pad.to_f32())
     };
     let mut upper = Sum::from_f32(upper_padding)?;
@@ -305,11 +309,14 @@ pub fn rent_age(
     }
     if owner != 0 {
         let selected = word(category(b)?, 0);
-        let color = u32::from(image.at(0x5385a4 + selected * 88, 1)?[0]);
+        let mapping = crate::ai_ownership::group_mapping(image)?;
+        let color = *mapping
+            .get(selected as usize)
+            .ok_or("rent-age category outside catalog")?;
+        let members = crate::ai_strategy_queries::group(image, u32::from(color))?;
         let mut count = 0;
         let mut owned = 0;
-        for i in 0..4 {
-            let id = word(image.at(0x5397ac + color * 60 + i * 4, 4)?, 0) as i32;
+        for id in members {
             if id == -1 {
                 continue;
             }
@@ -416,7 +423,13 @@ pub fn inspect(w: &Inputs<'_>, image: &crate::pe::PeImage<'_>) -> Result<Report,
             .wrapping_mul(i32::from(w.building[6]) - i32::from(w.building[4]) + 1)
             .wrapping_mul(i32::from(w.building[8]));
         let mut size = Sum::from_f64(f64::from(volume))?;
-        size.mul_f32(image.f32_at(0x52508c)?)?;
+        size.mul_f32(
+            image
+                .game_data()?
+                .get(crate::game_data::economy::PROPERTY_VOLUME)
+                .map_err(|e| e.to_string())?
+                .scale,
+        )?;
         summary.push(row(1409, Value::Number(size.to_f64())));
         summary.push(row(1410, Value::Number(f64::from(float(w.category, 0x84)))));
         return Ok(Report {
