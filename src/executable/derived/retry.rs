@@ -142,8 +142,9 @@ mod tests {
     }
     #[test]
     fn moved_loan_comparison_supplies_named_retry_with_authored_operands() {
+        // The first layout leaves the old fixed address readable with unrelated bytes.
         for (base, code, data, player, result, value) in [
-            (0x710000, 23, 44, 6, 0, 713.25),
+            (0x51ccc0, 23, 44, 6, 0, 713.25),
             (0x920000, 211, 180, 3, 7, -0.0),
         ] {
             let b = fixture(base, code, data, player, result, value);
@@ -162,7 +163,7 @@ mod tests {
     }
     #[test]
     fn duplicate_missing_malformed_and_nonfinite_cutoffs_degrade_explicitly() {
-        let mut b = fixture(0x710000, 23, 44, 6, 0, 713.25);
+        let mut b = fixture(0x51ccc0, 23, 44, 6, 0, 713.25);
         let other = b[0x217..0x243].to_vec();
         b[0x300..0x32c].copy_from_slice(&other);
         let image = PeImage::parse(&b).unwrap();
@@ -176,7 +177,7 @@ mod tests {
             Absence::Ambiguous
         );
         for (at, replacement) in [(0x217, 0x90), (0x217 + 33, 0x83)] {
-            let mut b = fixture(0x710000, 23, 44, 6, 0, 713.25);
+            let mut b = fixture(0x51ccc0, 23, 44, 6, 0, 713.25);
             b[at] = replacement;
             let image = PeImage::parse(&b).unwrap();
             assert!(image.game_data().unwrap().get(OFFER_RETRY).is_err());
