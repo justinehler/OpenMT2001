@@ -41,10 +41,10 @@ jobs:
           python-version: '3.12'
       - name: Build identity
         shell: bash
-        run: python3 packaging/package.py identity >> "$GITHUB_ENV"
+        run: python packaging/package.py identity >> "$GITHUB_ENV"
       - name: Check packaging scripts
         shell: bash
-        run: python3 -m unittest discover -s packaging -p 'test_*.py'
+        run: python -m unittest discover -s packaging -p 'test_*.py'
       - name: Install Rust
         run: rustup toolchain install ${{ env.RUST_VERSION }} --profile minimal
       - name: Install Linux native dependencies
@@ -73,7 +73,7 @@ jobs:
         shell: bash
         env:
           PACKAGE_TARGET: ${{ matrix.target }}
-        run: python3 packaging/package.py stage --target "$PACKAGE_TARGET"
+        run: python packaging/package.py stage --target "$PACKAGE_TARGET"
       # D3 hook: fills Info.plist/icons/launcher metadata in this staged .app.
       # All executables, including ffmpeg, are in place before signing.
       - name: Complete macOS app when available
@@ -107,8 +107,8 @@ jobs:
           PACKAGE_TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          python3 packaging/package.py archive --target "$PACKAGE_TARGET"
-          python3 packaging/package.py inspect dist/*
+          python packaging/package.py archive --target "$PACKAGE_TARGET"
+          python packaging/package.py inspect dist/*
       - uses: actions/upload-artifact@v4
         with:
           name: openmt2001-${{ matrix.target }}
@@ -131,7 +131,7 @@ jobs:
           path: dist
           merge-multiple: true
       - name: Generate SHA256SUMS
-        run: python3 packaging/package.py checksums dist
+        run: python packaging/package.py checksums dist
       - uses: actions/upload-artifact@v4
         with:
           name: SHA256SUMS
