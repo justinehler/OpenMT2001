@@ -596,6 +596,8 @@ pub(super) struct Turn {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Resolved {
+    /// Live picking admission closed before this queued input reached Host.
+    Suppressed,
     Local,
     Actor(camera_live::selection::SelectedBuilding),
     UnlinkedBlock(u32),
@@ -749,6 +751,7 @@ impl TutorialStart {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum BlockOrigin {
     Selection,
+    Action,
     Navigator,
     Locator,
     StrategicDoubleClick,
@@ -757,6 +760,7 @@ pub(super) enum BlockOrigin {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ActorOrigin {
     Scene,
+    Action,
     Locator,
     Adjustment,
     Hyperlink,
@@ -957,6 +961,20 @@ impl Core {
                 raw = RawCommit::None;
             }
             Event::Block {
+                selected,
+                origin: BlockOrigin::Action,
+                ..
+            }
+            | Event::Actor {
+                selected,
+                origin: ActorOrigin::Action,
+                ..
+            } => {
+                // 4c3b80's ordinary action changes panels, not the camera.
+                view.active.selected = Some(selected);
+                raw = RawCommit::None;
+            }
+            Event::Block {
                 category,
                 selected,
                 origin,
@@ -1010,7 +1028,7 @@ impl Core {
                     )?;
                     kind = Some(12);
                 }
-                Resolved::Local => {
+                Resolved::Local | Resolved::Suppressed => {
                     return Err(
                         "Actor camera turn omitted actual live selected-building input".into(),
                     );
@@ -1159,12 +1177,34 @@ pub(super) fn enqueue(
     adjustment: Option<crate::business_adjustment::State>,
     open_adjustment: bool,
 ) -> Result<(), String> {
+    enqueue_with_picks(
+        queue,
+        sender,
+        turn,
+        event,
+        adjustment,
+        open_adjustment,
+        Vec::new(),
+    )
+}
+#[allow(clippy::too_many_arguments)]
+pub(super) fn enqueue_with_picks(
+    queue: &mut std::collections::VecDeque<Pending>,
+    sender: &std::sync::mpsc::Sender<super::FreshRequest>,
+    turn: Turn,
+    event: Event,
+    adjustment: Option<crate::business_adjustment::State>,
+    open_adjustment: bool,
+    picks: Vec<crate::tutorial_two_interaction::Pick>,
+) -> Result<(), String> {
     let (reply, result) = std::sync::mpsc::channel();
+    let request = if picks.is_empty() {
+        super::FreshRequest::CameraTurn { turn, reply }
+    } else {
+        super::FreshRequest::PickedCameraTurn { picks, turn, reply }
+    };
     sender
-        .stall_send(
-            super::FreshRequest::CameraTurn { turn, reply },
-            openmt2001::stall_site!("channel send"),
-        )
+        .stall_send(request, openmt2001::stall_site!("channel send"))
         .map_err(|_| "Camera selection Session closed".to_owned())?;
     queue.push_back(Pending {
         posts: Vec::new(),

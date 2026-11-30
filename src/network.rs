@@ -15,6 +15,7 @@ pub mod chat_ring;
 pub mod codec;
 pub mod commands;
 pub mod directory;
+pub mod discovery;
 pub mod lobby;
 pub mod map_transfer;
 pub mod stream;
@@ -24,6 +25,9 @@ mod tests;
 pub mod transport;
 
 pub const SLOTS: usize = 6;
+pub const DEFAULT_PORT: u16 = 2310;
+/// Engine LAN discovery; independent of the TCP wire protocol.
+pub const DISCOVERY_PORT: u16 = 2311;
 /// A connected city's peer binding and the lobby worker that carries it.
 pub struct SessionLink {
     pub binding: SessionBinding,
@@ -400,6 +404,13 @@ impl Owner {
     }
     pub fn validate_binding(&self, binding: SessionBinding) -> Result<()> {
         self.lock()?.binding(binding)
+    }
+    /// Observe transport EOF without waiting for the simulation command gate.
+    /// A paused result can keep that gate closed after every remote has left.
+    pub fn connections_ended(&self, binding: SessionBinding) -> Result<bool> {
+        let state = self.lock()?;
+        state.binding(binding)?;
+        Ok(state.peers.iter().all(Option::is_none))
     }
     /// Retire only the captured attempt. The adapter must close resources for
     /// that same attempt after return, never whichever connection is current.

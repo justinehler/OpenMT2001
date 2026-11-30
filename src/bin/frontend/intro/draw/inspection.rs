@@ -48,14 +48,20 @@ impl Intro {
                 )?;
             }
             if view.ui_graph.is_none() {
+                let navigator_point = view.pointer.filter(|_| view.over_navigator());
+                let admission = crate::navigator::CaptionAdmission::from_status(
+                    view.live_status.as_ref(),
+                    view.prompts.blocks_controls(),
+                );
                 let navigator_tooltip = view
-                    .pointer
-                    .filter(|_| view.over_navigator())
-                    .and_then(|point| {
-                        self.assets
-                            .navigator
-                            .pick_inspection(&self.assets.selection.blocks, point)
-                    })
+                    .navigator_hover
+                    .update(
+                        self.assets.navigator.bounds,
+                        &self.assets.selection.blocks,
+                        navigator_point,
+                        admission,
+                    )
+                    .filter(|_| view.city_layers().hud_visible() && !view.strategic)
                     .map(|(category, point)| {
                         (self.assets.selection.blocks[category].text_id, point)
                     });
@@ -82,8 +88,8 @@ impl Intro {
                     .and_then(|menu| view.toolbar_target(menu, &self.assets.selection.blocks))
                     .map(|a| a.tooltip());
                 let time_icon = view.time_tooltip(&self.assets.time_panel);
-                let speed_icon = time_icon
-                    .filter(|(button, _)| *button == crate::time_panel::Button::Speed)
+                let hud_icon = view
+                    .hud_tooltip(&self.assets.time_panel, self.menu.as_ref())
                     .map(|(_, id)| id);
                 let panel_target = self
                     .menu
@@ -100,8 +106,14 @@ impl Intro {
                         };
                         (identity, id)
                     })
-                    .or_else(|| speed_icon.or(side_icon).or(icon).map(|id| (id, id)));
-                let visible_icon = view.icon_tooltip_dwell.advance_widget(target);
+                    .or_else(|| hud_icon.or(side_icon).or(icon).map(|id| (id, id)));
+                let visible_icon = if target.is_some_and(|(_, id)| Some(id) == hud_icon)
+                    && let Some(tick) = view.time_panel.interface_ticks()
+                {
+                    view.icon_tooltip_dwell.advance_widget_at(target, tick)
+                } else {
+                    view.icon_tooltip_dwell.advance_widget(target)
+                };
                 let tooltip_state = time_icon
                     .filter(|(button, _)| {
                         *button == crate::time_panel::Button::ScenarioReminder
@@ -378,9 +390,15 @@ impl Intro {
                 .scene_pointer()
                 .filter(|_| !person_pool)
                 .and_then(|point| {
-                    self.assets
-                        .selection
-                        .pick(view.camera, &view.scene, point, view.selected)
+                    self.assets.selection.pick_restricted(
+                        view.camera,
+                        &view.scene,
+                        point,
+                        view.selected,
+                        view.live_status
+                            .as_ref()
+                            .and_then(|status| status.tutorial_interaction.building_restriction()),
+                    )
                 });
             // 4c2ba0 walks property pool 688740 or the left-Shift person
             // pool 6899a0, never road vehicles or entrance descriptors.
@@ -546,7 +564,7 @@ impl Intro {
                         })
                         .unwrap_or_else(|| "none".to_owned())
                 };
-                presenter.window.set_title(&format!(
+                presenter.set_title(&format!(
                     "OpenMT2001 - {} {} / selected: {} / hover: {} / {}",
                     view.live_status
                         .as_ref()

@@ -879,8 +879,8 @@ mod tutorial_progress_tests {
     fn none_done_selects_first_without_ticks() {
         let catalog = catalog();
         assert_eq!(tutorial_preselection(&catalog), Some(0));
-        assert_eq!(tutorial_tick_rows(Some(&catalog)).collect::<Vec<_>>(), []);
-        assert_eq!(tutorial_tick_rows(None).collect::<Vec<_>>(), []);
+        assert!(tutorial_tick_rows(Some(&catalog)).next().is_none());
+        assert!(tutorial_tick_rows(None).next().is_none());
     }
 
     #[test]
@@ -939,7 +939,7 @@ mod tutorial_progress_tests {
         );
         crate::campaign_store::load_progress(&mut restarted, &bob).unwrap();
         assert_eq!(tutorial_preselection(&restarted), Some(0));
-        assert_eq!(tutorial_tick_rows(Some(&restarted)).collect::<Vec<_>>(), []);
+        assert!(tutorial_tick_rows(Some(&restarted)).next().is_none());
         crate::campaign_store::load_progress(&mut restarted, &alice).unwrap();
         assert_eq!(tutorial_preselection(&restarted), Some(2));
         assert_eq!(
