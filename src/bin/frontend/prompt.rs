@@ -802,9 +802,9 @@ fn load_warning_strings(
     Field::ALL
         .into_iter()
         .map(Field::message_id)
-        .chain([WARNING_TITLE])
+        .chain([WARNING_TITLE, openmt2001::network::commands::LATE_MESSAGE])
         .map(|id| {
-            let raw = crate::ui_text::resources::ntbs(image, id, 64)?;
+            let raw = crate::ui_text::resources::ntbs(image, id, 256)?;
             Ok((id, literal_glyphs(&raw, alphabet)?))
         })
         .collect()
@@ -817,8 +817,8 @@ mod synchronization_warning_tests {
 
     #[test]
     fn warning_text_is_loaded_by_executable_id_and_mapped_through_language_row_zero() {
-        const START: u32 = 0x541900;
-        const SIZE: usize = 0x18800;
+        const START: u32 = 0x539e00;
+        const SIZE: usize = 0x20300;
         let mut bytes = vec![0; 0x200 + SIZE];
         bytes[..2].copy_from_slice(b"MZ");
         bytes[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
@@ -834,7 +834,7 @@ mod synchronization_warning_tests {
         let ids: Vec<_> = Field::ALL
             .into_iter()
             .map(Field::message_id)
-            .chain([WARNING_TITLE])
+            .chain([WARNING_TITLE, openmt2001::network::commands::LATE_MESSAGE])
             .collect();
         let alphabet: Vec<_> = (0..224u8).map(|c| c.wrapping_add(7)).collect();
         for (index, id) in ids.iter().enumerate() {
@@ -844,7 +844,7 @@ mod synchronization_warning_tests {
         }
         let image = openmt2001::pe::PeImage::parse(&bytes).unwrap();
         let strings = load_warning_strings(&image, &[&alphabet]).unwrap();
-        assert_eq!(strings.len(), 8);
+        assert_eq!(strings.len(), 9);
         for (index, id) in ids.iter().enumerate() {
             assert_eq!(
                 strings[id],

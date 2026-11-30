@@ -1767,7 +1767,7 @@ fn business_family_applies_once_at_125(kind: u8) {
     }
     let expired = Commit {
         order: 3,
-        due: 125,
+        due: u32::MAX,
         request: family.clone(),
     };
     assert_eq!(
@@ -2602,4 +2602,194 @@ fn saved_due_terms_with_tenants(rent: f32) {
         restored.world.creation.initialization_rng.objective,
         live.world.creation.initialization_rng.objective
     );
+}
+
+#[test]
+fn late_commit_warns_then_applies_once_before_due_now_commands_at_the_retained_tick() {
+    let bytes = image_bytes();
+    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let board = crate::board::Board::from_v14(&image).unwrap();
+    let (_, binding, _) = owner();
+    for host in [true, false] {
+        let mut session = TestSession::new(&image, &board);
+        let mut adapter = Adapter::new(
+            binding,
+            host,
+            if host { 0 } else { 4 },
+            vec![Some(0), Some(4)],
+        )
+        .unwrap();
+        let make = |order, due, category, amount| Commit {
+            order,
+            due,
+            request: Request::transfer(
+                order,
+                Transfer {
+                    category,
+                    owner: 2,
+                    amount,
+                    due: 0,
+                },
+            ),
+        };
+        // This earlier commit is already queued for the current Total. The
+        // receive-time late consumer must precede it, without draining it.
+        adapter
+            .enqueue(
+                &make(0, 100, 8, 200),
+                &mut session.queue,
+                &mut session.world.city.categories,
+                99,
+            )
+            .unwrap();
+        session.world.clock.timing[0] = 100;
+        let late = make(1, 99, 7, 500);
+        adapter
+            .enqueue(
+                &late,
+                &mut session.queue,
+                &mut session.world.city.categories,
+                100,
+            )
+            .unwrap();
+        assert_eq!(session.queue.snapshot().unwrap().len(), 1);
+        assert!(adapter.take_late_ready().is_none());
+        assert_eq!(session.world.ledgers.players[1].cash, 10000.);
+        let notice = adapter.late_notice.next_request().unwrap();
+        let dialog = notice.dialog.unwrap();
+        assert_eq!(
+            (notice.body, dialog.title, dialog.button_count),
+            (
+                LATE_MESSAGE,
+                crate::network::synchronization::sample::WARNING_TITLE,
+                1
+            )
+        );
+        assert!(adapter.late_notice.next_request().is_none());
+        assert!(adapter.take_late_ready().is_none());
+        assert_eq!(
+            adapter.enqueue(
+                &late,
+                &mut session.queue,
+                &mut session.world.city.categories,
+                100
+            ),
+            Err(Error::Sequence)
+        );
+        assert!(adapter.late_notice.dismiss(crate::human_dialog::Reply {
+            callback: 0,
+            context: LATE_MESSAGE,
+            button: 0
+        }));
+        let command = adapter.take_late_ready().unwrap();
+        let mut messages = crate::player_messages::Context {
+            arena: crate::player_messages::Arena { next: 0x10000 },
+            current_player: session.roster.status.current_player,
+            network: [true, host],
+            prior: [0; 48],
+        };
+        let mut utilities = economy::Utilities::new([0; 4]);
+        let mut runtime = live_commands::Runtime {
+            city: &mut session.world.city,
+            roster: &mut session.roster,
+            population: &mut session.population,
+            utilities: &mut utilities,
+            board: &board,
+            event_cards: &mut session.deck,
+            message_context: &mut messages,
+        };
+        let mut context = live_commands::CommandContext {
+            image: &image,
+            clock: &mut session.world.clock,
+            accounting_enabled: true,
+            notifications: false,
+            tutorial_state: 0,
+            network_enabled: true,
+            network_override: host,
+            utility_factor: 1.,
+        };
+        let mut postings = Vec::new();
+        session
+            .queue
+            .apply_immediate(&command, &[100, 0], |command, _| {
+                runtime.apply(command, &mut context, &mut TestGeometry, |event| {
+                    if let live_commands::Event::AccountPosted(posting) = event {
+                        postings.push(posting);
+                    }
+                    Ok(())
+                })
+            })
+            .unwrap();
+        assert_eq!(context.clock.timing[0], 100);
+        assert_eq!(runtime.city.ledgers.players[1].cash, 9500.);
+        assert_eq!(runtime.city.categories[7][5], 2);
+        assert_eq!(runtime.city.categories[8][5], 0);
+        assert_eq!(postings.len(), 1);
+        assert!(adapter.take_late_ready().is_none());
+        assert!(!adapter.late_notice.is_waiting());
+        session
+            .queue
+            .drain(&mut [100, 0], |command| {
+                runtime.apply(command, &mut context, &mut TestGeometry, |_| Ok(()))
+            })
+            .unwrap();
+        assert_eq!(runtime.city.ledgers.players[1].cash, 9300.);
+        assert_eq!(runtime.city.categories[8][5], 2);
+        session
+            .queue
+            .drain(&mut [101, 0], |_| panic!("late or on-time commit replayed"))
+            .unwrap();
+    }
+}
+
+#[test]
+fn zero_due_keeps_immediate_auction_sentinel_and_rejects_ordinary_payloads() {
+    let (_, binding, _) = owner();
+    for host in [true, false] {
+        let mut adapter = Adapter::new(
+            binding,
+            host,
+            if host { 0 } else { 4 },
+            vec![Some(0), Some(4)],
+        )
+        .unwrap();
+        let mut queue = live_commands::Queue::default();
+        let mut categories = [[0; 0x17c]; 52];
+        let mut commit = Commit {
+            order: 0,
+            due: 0,
+            request: Request::transfer(
+                0,
+                Transfer {
+                    owner: 2,
+                    ..transfer()
+                },
+            ),
+        };
+        assert_eq!(
+            adapter.enqueue(&commit, &mut queue, &mut categories, 100),
+            Err(Error::Sequence)
+        );
+        let mut descriptor = [0; 52];
+        put(&mut descriptor, 4, 0x1f);
+        put(&mut descriptor, 20, 3);
+        commit.request = Request::auction(0, 0, descriptor, 0);
+        adapter
+            .enqueue(&commit, &mut queue, &mut categories, 100)
+            .unwrap();
+        assert!(!adapter.late_notice.is_waiting());
+        assert!(adapter.take_late_ready().is_none());
+        assert_eq!(queue.snapshot().unwrap()[0].1, 0);
+        let mut applied = 0;
+        queue
+            .drain(&mut [100, 0], |_| {
+                applied += 1;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(applied, 1);
+        queue
+            .drain(&mut [101, 0], |_| panic!("zero-due command replayed"))
+            .unwrap();
+    }
 }

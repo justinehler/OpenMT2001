@@ -31,10 +31,9 @@ fn property_refresh_broadcast(packet: &openmt2001::player_messages::Packet) -> b
 }
 
 fn synchronization_dialog_active(session: &Session<'_>) -> bool {
-    session
-        .connected
-        .as_ref()
-        .is_some_and(|c| c.synchronization.samples.dialogs.is_active())
+    session.connected.as_ref().is_some_and(|c| {
+        c.synchronization.samples.dialogs.is_active() || c.commands.late_notice.is_waiting()
+    })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2295,7 +2294,15 @@ impl Host {
         if self.settle_direct_end(session, assets) || self.stop_retired_camera() {
             return;
         }
-        if !self.running || self.failure.is_some() || session.world.pause.has_reason() {
+        self.collect_synchronization_dialog(session);
+        let late_ready = session
+            .connected
+            .as_ref()
+            .is_some_and(|c| c.commands.late_ready());
+        if synchronization_dialog_active(session)
+            || self.failure.is_some()
+            || ((!self.running || session.world.pause.has_reason()) && !late_ready)
+        {
             return;
         }
         if let Err(error) = self.request_camera(camera_bridge::Operation::CurrentPose) {
@@ -2971,6 +2978,18 @@ impl Host {
         assets: &CommandAssets<'_, '_>,
         reply: openmt2001::human_dialog::Reply,
     ) -> Result<(), String> {
+        if let Some(connection) = &mut session.connected
+            && connection.commands.late_notice.dismiss(reply)
+        {
+            self.finish_prompt_callback(session);
+            // Return into the suspended command consumer without advancing
+            // Total or waiting for an enabled logic timer.
+            let iterations = self.policy.scheduler.iterations;
+            self.policy.scheduler.iterations = 0;
+            self.tick(session, assets);
+            self.policy.scheduler.iterations = iterations;
+            return self.failure.clone().map_or(Ok(()), Err);
+        }
         if let Some(connection) = &mut session.connected
             && connection.synchronization.samples.dialogs.dismiss(reply)
         {
@@ -3716,6 +3735,10 @@ impl Host {
             self.fail(error);
             return;
         }
+        self.collect_synchronization_dialog(session);
+        if synchronization_dialog_active(session) {
+            return;
+        }
         if self.end_lost_connected_city(session) {
             return;
         }
@@ -3947,6 +3970,17 @@ impl Host {
         }
     }
     fn collect_synchronization_dialog(&mut self, session: &mut Session<'_>) {
+        if let Some(connection) = &mut session.connected {
+            if connection.commands.late_ready() {
+                return;
+            }
+            if let Some(request) = connection.commands.late_notice.next_request() {
+                self.pending_prompts.push(request);
+            }
+            if connection.commands.late_notice.is_waiting() {
+                return;
+            }
+        }
         if let Some(connection) = &mut session.connected
             && let Some(request) = connection.synchronization.samples.dialogs.next_request()
         {
