@@ -581,6 +581,21 @@ mod tests {
         assert!(RenderSettings::load(&scratch.0).fog);
     }
     #[test]
+    fn fog_cli_override_does_not_change_the_saved_page() {
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("fog-cli");
+        let saved = RenderSettings::original();
+        let mut effective = saved.clone();
+        effective.apply_cli(None, &["fog=false".into()]);
+        assert!(!effective.fog);
+        let mut page = EnginePage::new(RenderSettings::load(&scratch.0));
+        page.open();
+        page.close(&scratch.0).unwrap();
+        assert!(page.settings.fog);
+        assert!(!scratch.0.join("engine.ini").exists());
+        effective.apply_cli(Some("enhanced"), &[]);
+        assert!(effective.fog);
+    }
+    #[test]
     fn engine_page_keeps_edits_when_save_fails_and_can_retry() {
         let scratch = openmt2001::fixtures::ScratchDirectory::new("engine-page-error");
         let root = scratch.0.join("settings");

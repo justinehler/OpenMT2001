@@ -67,8 +67,8 @@ impl Intro {
                         scene.set_draw_distance_scale(distance_scale)?;
                         environment_changed.extend(scene.reframe(inspection_camera)?);
                     }
-                    if scene.fog_enabled() != self.engine_page.settings.fog {
-                        scene.set_fog_enabled(self.engine_page.settings.fog)?;
+                    if scene.fog_enabled() != self.fog_enabled {
+                        scene.set_fog_enabled(self.fog_enabled)?;
                     }
                     environment_changed.extend(loaded.updated_city_draws);
                     let environment_changed = normal_city_scene_updates(

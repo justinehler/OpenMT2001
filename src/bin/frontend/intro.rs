@@ -1560,6 +1560,7 @@ pub struct Intro {
     frame_target: FrameTarget,
     render_scale: crate::render_settings::RenderScale,
     frame_layout: crate::render_settings::FrameLayout,
+    fog_enabled: bool,
     world_size: [f32; 2],
     engine_page: crate::render_settings::EnginePage,
     engine_page_prepared: Option<(
@@ -2028,6 +2029,7 @@ impl Intro {
             frame_target,
             render_scale: settings.render_scale,
             frame_layout: settings.frame_layout,
+            fog_enabled: settings.fog,
             world_size: crate::frame_target::world_logical_size(
                 [window.width, window.height],
                 settings.frame_layout,
