@@ -370,7 +370,7 @@ impl Producer {
         self.core.kind()
     }
     pub(super) fn raw_camera_enabled(&self, strategic: bool) -> bool {
-        !strategic && (matches!(self.kind(), 0 | 3) || self.core.script_driven)
+        !strategic && (matches!(self.kind(), 0 | 3 | 11) || self.core.script_driven)
     }
     pub(super) fn raw_central(&mut self, input: camera_live::owner::Input) -> Result<(), String> {
         self.core.owner.central(input).map(|_| ())
