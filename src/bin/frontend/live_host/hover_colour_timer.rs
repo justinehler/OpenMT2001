@@ -94,11 +94,7 @@ mod tests {
                 host.hover_colour.tick(false, true).unwrap();
                 let before = host.hover_colour.output().unwrap();
                 tick(&host.hover_colour, |b| {
-                    if b == failed {
-                        Err(error.clone())
-                    } else {
-                        Ok(0)
-                    }
+                    if b == failed { Err(error) } else { Ok(0) }
                 });
                 assert_eq!(host.hover_colour.output().unwrap(), before);
                 assert!(host.failure.is_none());
