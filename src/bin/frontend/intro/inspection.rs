@@ -525,6 +525,7 @@ impl Inspection {
         // Status carries drained, exactly-once prompt events. Retain its
         // receiver across menu transitions, then request current state again.
         self.last_status_query = Instant::now() - std::time::Duration::from_secs(1);
+        self.chat_panel.cancel_press();
         self.keys = [false; 4];
         self.taps = [false; 4];
         self.drag = [0; 2];
