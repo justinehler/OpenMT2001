@@ -741,6 +741,7 @@ mod failure_tests {
             setup_panel: setup::SetupPanel::inert(options),
             roster_panel: panel,
             setup: None,
+            setup_input: setup::Input::default(),
             roster: Some(state),
             executable: exe,
             scripts: PathBuf::new(),
