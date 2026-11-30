@@ -988,7 +988,6 @@ impl App {
                         }
                         if let Some(profile) = &self.presenter.as_ref().unwrap().frame_profile {
                             profile.end_frame(intro.inspecting());
-                            openmt2001::render::encode_probe::frame(intro.inspecting());
                         }
                         if let (Some(profile), Some(started)) =
                             (&mut self.frame_profile, draw_started)

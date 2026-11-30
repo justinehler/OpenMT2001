@@ -82,25 +82,33 @@ fn ui_pixel_centers_preserve_a_one_texel_glyph_outline_at_multiple_scales() {
             SurfaceMode::UiDepth,
             SurfaceMode::ResultParticles,
         ] {
-            let scene = renderer
-                .prepare(
-                    &[TexturedDraw {
-                        view_projection: None,
-                        vertices: &vertices,
-                        specular: None,
-                        diffuse_alpha: None,
-                        mode,
-                        width: 3,
-                        height: 3,
-                        rgba: &rgba,
-                        mipmaps: false,
-                        secondary: None,
-                    }],
-                    camera,
-                    None,
-                )
-                .unwrap();
+            let draw = TexturedDraw {
+                view_projection: None,
+                vertices: &vertices,
+                specular: None,
+                diffuse_alpha: None,
+                mode,
+                width: 3,
+                height: 3,
+                rgba: &rgba,
+                mipmaps: false,
+                secondary: None,
+            };
+            let mut scene = renderer.prepare(&[draw], camera, None).unwrap();
             let pixels = capture(&renderer, &scene);
+            assert_eq!(capture(&renderer, &scene), pixels, "retained frame");
+            renderer.update_camera(&scene, 0, camera, None).unwrap();
+            assert_eq!(capture(&renderer, &scene), pixels, "camera overwrite");
+            renderer.update_cameras(&scene, &[camera], None).unwrap();
+            assert_eq!(
+                capture(&renderer, &scene),
+                pixels,
+                "shared camera overwrite"
+            );
+            renderer
+                .update_surface(&mut scene, 0, &draw, camera, None)
+                .unwrap();
+            assert_eq!(capture(&renderer, &scene), pixels, "surface overwrite");
             let pixel = |x: usize, y: usize| &pixels[(y * 8 + x) * 4..(y * 8 + x) * 4 + 3];
             let center = scale as usize;
             let edge = 0;

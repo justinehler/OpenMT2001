@@ -7,8 +7,6 @@ use std::{
     sync::Arc,
 };
 use wgpu::util::DeviceExt;
-#[path = "render/encode_probe.rs"]
-pub mod encode_probe;
 
 // A bounded content cache also serves transient GUI scenes: their geometry can
 // change each frame while original texture pages remain identical. Keep owned
@@ -211,6 +209,7 @@ struct WindowTextureGpu {
 struct GpuDraw {
     camera: wgpu::Buffer,
     camera_offset: u64,
+    // Full camera uploads restore these two uniform floats to zero.
     pixel_center: Cell<[f32; 2]>,
     mode: SurfaceMode,
     vertices: wgpu::Buffer,
@@ -317,19 +316,6 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    fn probe_write_buffer(&self, buffer: &wgpu::Buffer, offset: u64, bytes: &[u8]) {
-        encode_probe::add(0, 1.);
-        encode_probe::add(1, bytes.len() as f64);
-        self.queue.write_buffer(buffer, offset, bytes);
-    }
-    fn probe_create_buffer_init(
-        &self,
-        desc: &wgpu::util::BufferInitDescriptor<'_>,
-    ) -> wgpu::Buffer {
-        encode_probe::add(2, 1.);
-        encode_probe::add(3, desc.contents.len() as f64);
-        self.device.create_buffer_init(desc)
-    }
     /// Set before preparing scenes. Previously prepared scenes retain their GPU
     /// bindings; new uploads use this startup index. `None` skips lookup entirely.
     pub fn set_texture_overrides(&mut self, index: Option<crate::texture_override::OverrideIndex>) {
@@ -776,7 +762,8 @@ impl Renderer {
     pub fn set_star_logical_size(&self, logical_size: [f32; 2]) {
         if let Some(buffer) = &self.star_size {
             let half_extents = logical_size.map(|v| (1. / f64::from(v.max(1.))) as f32);
-            self.probe_write_buffer(buffer, 0, bytemuck::cast_slice(&half_extents));
+            self.queue
+                .write_buffer(buffer, 0, bytemuck::cast_slice(&half_extents));
         }
     }
 
@@ -896,11 +883,13 @@ impl Renderer {
             uniforms[index * stride..index * stride + 96]
                 .copy_from_slice(bytemuck::cast_slice(&values));
         }
-        let uniform = self.probe_create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("retained camera and fog slots"),
-            contents: &uniforms,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
+        let uniform = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("retained camera and fog slots"),
+                contents: &uniforms,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            });
         let mut prepared = Vec::with_capacity(draws.len());
         for (index, draw) in draws.iter().enumerate() {
             prepared.push(self.upload_draw(draw, uniform.clone(), (index * stride) as u64)?);
@@ -967,11 +956,13 @@ impl Renderer {
                 updates.push((index, *draw));
             } else {
                 let values = camera_uniform(draw.view_projection.unwrap_or(camera), fog)?;
-                let uniform = self.probe_create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("retained camera and fog"),
-                    contents: bytemuck::cast_slice(&values),
-                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                });
+                let uniform = self
+                    .device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("retained camera and fog"),
+                        contents: bytemuck::cast_slice(&values),
+                        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    });
                 scene.draws[index] = self.upload_draw(draw, uniform, 0)?;
             }
         }
@@ -1029,14 +1020,15 @@ impl Renderer {
         if let Some(secondary) = self.retained_facade_image(draw)? {
             self.bind_retained_facade(surface, secondary);
         }
-        self.probe_write_buffer(
+        self.queue.write_buffer(
             &surface.camera,
             surface.camera_offset,
             bytemuck::cast_slice(&values),
         );
         surface.pixel_center.set([0.; 2]);
         if !expanded.is_empty() {
-            self.probe_write_buffer(&surface.vertices, 0, bytemuck::cast_slice(&expanded));
+            self.queue
+                .write_buffer(&surface.vertices, 0, bytemuck::cast_slice(&expanded));
         }
         surface.count = draw.vertices.len() as u32;
         Ok(())
@@ -1101,7 +1093,8 @@ impl Renderer {
             });
         }
         if !expanded.is_empty() {
-            self.probe_write_buffer(&surface.vertices, 0, bytemuck::cast_slice(&expanded));
+            self.queue
+                .write_buffer(&surface.vertices, 0, bytemuck::cast_slice(&expanded));
         }
         surface.count = draw.vertices.len() as u32;
         Ok(())
@@ -1180,11 +1173,13 @@ impl Renderer {
         if expanded.is_empty() {
             return Ok(());
         }
-        let upload = self.probe_create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("batched dynamic vertex upload"),
-            contents: bytemuck::cast_slice(&expanded),
-            usage: wgpu::BufferUsages::COPY_SRC,
-        });
+        let upload = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("batched dynamic vertex upload"),
+                contents: bytemuck::cast_slice(&expanded),
+                usage: wgpu::BufferUsages::COPY_SRC,
+            });
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -1236,7 +1231,7 @@ impl Renderer {
             bytes[offset..offset + 96].copy_from_slice(bytemuck::cast_slice(&values));
             draw.pixel_center.set([0.; 2]);
         }
-        self.probe_write_buffer(&first.camera, 0, &bytes);
+        self.queue.write_buffer(&first.camera, 0, &bytes);
         Ok(())
     }
 
@@ -1249,7 +1244,7 @@ impl Renderer {
     ) -> Result<(), String> {
         let surface = scene.draws.get(index).ok_or("missing retained surface")?;
         let values = camera_uniform(camera, fog)?;
-        self.probe_write_buffer(
+        self.queue.write_buffer(
             &surface.camera,
             surface.camera_offset,
             bytemuck::cast_slice(&values),
@@ -1343,11 +1338,13 @@ impl Renderer {
         camera_offset: u64,
     ) -> Result<GpuDraw, String> {
         let expanded = expand_vertices(draw)?;
-        let vertices = self.probe_create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("textured scene vertices"),
-            contents: bytemuck::cast_slice(&expanded),
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-        });
+        let vertices = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("textured scene vertices"),
+                contents: bytemuck::cast_slice(&expanded),
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            });
         let (texture, texture_view) = self.upload_primary(draw)?;
         let secondary = draw
             .secondary
@@ -1743,13 +1740,14 @@ impl Renderer {
             target.texture().width(),
             target.texture().height(),
         );
-        let probe_upload = std::time::Instant::now();
         for draw in draws.clone() {
             if target.texture().sample_count() == 1
                 && matches!(draw.mode, SurfaceMode::Overlay | SurfaceMode::UiDepth)
-                && (!encode_probe::cache_enabled() || draw.pixel_center.get() != pixel_center)
+                // Retained UI uniforms need another write only after a camera
+                // upload or a change to the target/viewport dimensions.
+                && draw.pixel_center.get() != pixel_center
             {
-                self.probe_write_buffer(
+                self.queue.write_buffer(
                     &draw.camera,
                     draw.camera_offset + 88,
                     bytemuck::cast_slice(&pixel_center),
@@ -1757,8 +1755,6 @@ impl Renderer {
                 draw.pixel_center.set(pixel_center);
             }
         }
-        encode_probe::add(4, probe_upload.elapsed().as_secs_f64() * 1000.);
-        let probe_record = std::time::Instant::now();
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
@@ -1804,8 +1800,6 @@ impl Renderer {
                 pass.set_viewport(x as f32, y as f32, w as f32, h as f32, 0., 1.);
                 pass.set_scissor_rect(x, y, w, h);
             }
-            let mut previous_pipeline = None;
-            let mut previous_binding = None;
             for draw in draws {
                 if draw.count == 0 {
                     continue;
@@ -1819,11 +1813,6 @@ impl Renderer {
                     (Some([_, ui_depth]), 1, SurfaceMode::UiDepth) => ui_depth,
                     _ => self.pipeline_for(draw.mode),
                 };
-                encode_probe::add(8, 1.);
-                encode_probe::add(9, f64::from(previous_pipeline != Some(pipeline)));
-                previous_pipeline = Some(pipeline);
-                encode_probe::add(10, f64::from(previous_binding != Some(&draw.bind_group)));
-                previous_binding = Some(&draw.bind_group);
                 pass.set_pipeline(pipeline);
                 // Keep texture, view, and sampler owned until submission; the
                 // bind group references each resource for this pass.
@@ -1833,7 +1822,6 @@ impl Renderer {
                     &draw.sampler,
                     &draw.secondary,
                 );
-                encode_probe::add(7, 1.);
                 pass.set_bind_group(0, &draw.bind_group, &[]);
                 pass.set_vertex_buffer(0, draw.vertices.slice(..));
                 if draw.mode == SurfaceMode::Stars && self.star_size.is_some() {
@@ -1843,10 +1831,7 @@ impl Renderer {
                 }
             }
         }
-        encode_probe::add(5, probe_record.elapsed().as_secs_f64() * 1000.);
-        let probe_finish = std::time::Instant::now();
         let commands = encoder.finish();
-        encode_probe::add(6, probe_finish.elapsed().as_secs_f64() * 1000.);
         let submit_started = encode_started.map(|_| std::time::Instant::now());
         {
             let _stage = crate::stall_stage!("queue submit");
