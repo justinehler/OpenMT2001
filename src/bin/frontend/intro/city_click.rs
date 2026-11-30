@@ -2,7 +2,7 @@
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Target {
+pub(super) enum Target {
     Business(usize, usize),
     Property(usize, usize),
     Locator(crate::locator::Action),
@@ -19,11 +19,14 @@ enum Target {
 
 #[derive(Default)]
 pub(super) struct Input {
-    held: bool,
+    pub(super) held: bool,
     entry: Option<Target>,
 }
 impl Input {
-    fn sample(&mut self, target: Option<Target>) -> Option<crate::gameplay_sound::Operation> {
+    pub(super) fn sample(
+        &mut self,
+        target: Option<Target>,
+    ) -> Option<crate::gameplay_sound::Operation> {
         let target = target.filter(|_| self.held);
         let cue = target.is_some() && target != self.entry;
         self.entry = target;

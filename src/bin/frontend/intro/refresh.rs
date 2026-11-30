@@ -141,6 +141,7 @@ pub(super) struct Owners<'a> {
     pub(super) tooltip_state: &'a mut Option<(u32, [i32; 2])>,
     pub(super) icon_tooltip_dwell: &'a mut crate::tooltip::IconDwell,
     pub(super) navigation_click_latched: &'a mut bool,
+    pub(super) city_click: &'a mut super::city_click::Input,
 }
 impl<'a> Owners<'a> {
     pub(super) fn of(view: &'a mut Inspection) -> Self {
@@ -156,6 +157,7 @@ impl<'a> Owners<'a> {
             tooltip: &mut view.tooltip,
             tooltip_state: &mut view.tooltip_state,
             icon_tooltip_dwell: &mut view.icon_tooltip_dwell,
+            city_click: &mut view.city_click,
         }
     }
 }
@@ -266,6 +268,8 @@ pub(super) fn commit(
     *next.icon_tooltip_dwell = std::mem::take(previous.icon_tooltip_dwell);
     *next.tooltip = previous.tooltip.take();
     *next.tooltip_state = previous.tooltip_state.take();
+    // The button may still be down: keep the press-click latch and its entry.
+    *next.city_click = std::mem::take(previous.city_click);
     *next.endpoint = previous.endpoint.take();
     if let Some(prepared) = prepared.adjustment {
         let mut adjustment = previous

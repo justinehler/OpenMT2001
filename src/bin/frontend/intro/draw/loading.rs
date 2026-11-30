@@ -453,6 +453,7 @@ impl Intro {
                             tooltip: &mut previous.tooltip,
                             tooltip_state: &mut previous.tooltip_state,
                             icon_tooltip_dwell: &mut previous.icon_tooltip_dwell,
+                            city_click: &mut previous.city_click,
                         };
                         let mut next = refresh::Owners {
                             locator: &mut view.locator, adjustment: &mut view.adjustment,
@@ -463,6 +464,7 @@ impl Intro {
                             tooltip: &mut view.tooltip,
                             tooltip_state: &mut view.tooltip_state,
                             icon_tooltip_dwell: &mut view.icon_tooltip_dwell,
+                            city_click: &mut view.city_click,
                         };
                         Some(refresh::prepare(&mut old, &mut next, inputs,
                             menu.adjustment_assets(), &mut self.refresh_retry)?)
