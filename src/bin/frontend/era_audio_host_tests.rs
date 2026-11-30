@@ -31,6 +31,7 @@ fn board_image() -> Vec<u8> {
         }
     }
     openmt2001::executable::world::testing::write_catalogs(&mut bytes, 0x1385a0, 0x139780);
+    openmt2001::executable::world::testing::write_city_inputs(&mut bytes, 0x1366b8);
     bytes
 }
 
