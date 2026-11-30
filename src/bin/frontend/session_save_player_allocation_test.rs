@@ -96,15 +96,37 @@ fn session_save_player_allocations_survive_native_import_and_auction() {
                     native.extend_from_slice(&save.terminator_padding);
                     native
                 };
-            let mut session = Session::load_original(inputs(), policy(), &original).unwrap();
+            let saved = SaveFile::parse(&original).unwrap();
+            let [id, _, _, difficulty] = saved.level_metadata().unwrap();
+            let catalog = crate::campaign_store::load_catalog(&image, scripts).unwrap();
+            let level = &catalog.levels[catalog.find(id).unwrap()];
+            let scenario_path = crate::campaign_store::original_path(
+                scripts,
+                std::str::from_utf8(level.directory()).unwrap(),
+            )
+            .unwrap()
+            .unwrap();
+            let scenario = scenario_path
+                .strip_prefix(scripts)
+                .unwrap()
+                .to_str()
+                .unwrap();
+            let load_inputs = || {
+                let mut input = inputs();
+                input.scenario = scenario;
+                input.difficulty = i32::try_from(difficulty).unwrap();
+                input
+            };
+            let (mut session, presentation) =
+                Session::load_original_with_presentation(load_inputs(), policy(), &original)
+                    .unwrap();
             let mut host = crate::live_host::Host::new(camera.eye);
             host.begin_presentation(&session).unwrap();
             let (sender, requests) = std::sync::mpsc::channel();
             let presenter = crate::headless::auction_stand_in(requests);
             host.auction_renderer = Some(sender);
             host.set_running(true);
-            host.apply_restored_presentation(session.take_restored_presentation())
-                .unwrap();
+            host.apply_restored_presentation(presentation).unwrap();
             host.activate_saved_auction(&mut session).unwrap();
             let (mut publisher, reader) =
                 crate::save_menu::camera_source::channel(session.world.topology.epoch());
@@ -139,7 +161,9 @@ fn session_save_player_allocations_survive_native_import_and_auction() {
                         .unwrap();
                     let bytes = std::fs::read(path).unwrap();
                     let saved = SaveFile::parse(&bytes).unwrap();
-                    let mut cold = Session::load_original(inputs(), policy(), &bytes).unwrap();
+                    let (mut cold, presentation) =
+                        Session::load_original_with_presentation(load_inputs(), policy(), &bytes)
+                            .unwrap();
                     let metadata = cold
                         .restore_v2_extension_with_image(&saved, &image)
                         .unwrap()
@@ -151,7 +175,7 @@ fn session_save_player_allocations_survive_native_import_and_auction() {
                     loaded_host.auction_renderer = Some(sender);
                     loaded_host.set_running(true);
                     loaded_host
-                        .apply_restored_presentation(cold.take_restored_presentation())
+                        .apply_restored_presentation(presentation)
                         .unwrap();
                     loaded_host.activate_saved_auction(&mut cold).unwrap();
                     if let Some(auction) = metadata.auction {
