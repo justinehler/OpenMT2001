@@ -460,11 +460,11 @@ mod route_contract_tests {
         exe[0x46..0x48].copy_from_slice(&1u16.to_le_bytes());
         exe[0x54..0x56].copy_from_slice(&32u16.to_le_bytes());
         exe[0x58..0x5a].copy_from_slice(&0x10bu16.to_le_bytes());
-        exe[0x74..0x78].copy_from_slice(&openmt2001::skirmish::OPTION_BASE.to_le_bytes());
+        exe[0x74..0x78].copy_from_slice(&0x0040_0000u32.to_le_bytes());
         exe[0x88..0x8c].copy_from_slice(&(7u32 * 24).to_le_bytes());
         exe[0x8c..0x90].copy_from_slice(&0x200u32.to_le_bytes());
         let options =
-            openmt2001::skirmish::Options::from_pe(&PeImage::parse(&exe).unwrap()).unwrap();
+            openmt2001::skirmish::Options::from_rules(vec![Default::default(); 7]).unwrap();
         let scratch_scripts = openmt2001::fixtures::ScratchDirectory::new("SKIRMISH_ROUTE");
         let scripts = scratch_scripts.0.clone();
         fs::create_dir_all(scripts.join("MAPS/Multiplayer")).unwrap();
@@ -674,11 +674,11 @@ mod failure_tests {
         exe[0x46..0x48].copy_from_slice(&1u16.to_le_bytes());
         exe[0x54..0x56].copy_from_slice(&32u16.to_le_bytes());
         exe[0x58..0x5a].copy_from_slice(&0x10bu16.to_le_bytes());
-        exe[0x74..0x78].copy_from_slice(&openmt2001::skirmish::OPTION_BASE.to_le_bytes());
+        exe[0x74..0x78].copy_from_slice(&0x0040_0000u32.to_le_bytes());
         exe[0x88..0x8c].copy_from_slice(&(7u32 * 24).to_le_bytes());
         exe[0x8c..0x90].copy_from_slice(&0x200u32.to_le_bytes());
         let options =
-            openmt2001::skirmish::Options::from_pe(&PeImage::parse(&exe).unwrap()).unwrap();
+            openmt2001::skirmish::Options::from_rules(vec![Default::default(); 7]).unwrap();
         let mut panel = roster::RosterPanel::inert(vec![]);
         panel.test_name_fields();
         let state = roster::State::open(

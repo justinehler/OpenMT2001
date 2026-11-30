@@ -6,26 +6,13 @@ use std::{collections::BTreeMap, path::Path};
 
 pub use openmt2001::audio_requests::auction::{Kind, Operation, Request, enqueue, request};
 
+const ANNOUNCEMENT: &str = "ambi_any_build_hospitalbeep.wav";
+const TURN_TIMER: &str = "auction\\dynam_auctioncounter.wav";
+
 #[derive(Clone)]
-#[cfg_attr(any(test, feature = "test-support"), derive(Default))]
 pub struct Assets {
     announcement: Vec<f32>,
     turn_timer: Vec<f32>,
-}
-
-fn native_name(image: &PeImage<'_>, address: u32) -> Result<&'static str, String> {
-    let expected = match address {
-        0x534c50 => "ambi_any_build_hospitalbeep.wav",
-        0x533a88 => "auction\\dynam_auctioncounter.wav",
-        _ => return Err(format!("unsupported auction sound string {address:08x}")),
-    };
-    let bytes = image.at(address, expected.len() + 1)?;
-    if bytes != [expected.as_bytes(), &[0]].concat() {
-        return Err(format!(
-            "v1.4 auction sound string changed at {address:08x}"
-        ));
-    }
-    Ok(expected)
 }
 
 fn pcm16(path: &Path) -> Result<Vec<f32>, String> {
@@ -69,12 +56,18 @@ fn pcm16(path: &Path) -> Result<Vec<f32>, String> {
 impl Assets {
     pub fn load(image: &PeImage<'_>, installer: &Path) -> Result<Self, String> {
         let directory = installer.content_join("Standard/sound/high");
-        let filename = |address| {
-            native_name(image, address).map(|name| directory.content_join(name.replace('\\', "/")))
+        let names = image
+            .game_data()?
+            .get(openmt2001::game_data::front_end::AUCTION_EFFECT_NAMES)
+            .map_err(|error| error.to_string())?;
+        let filename = |name| {
+            names
+                .require(name)
+                .map(|name| directory.content_join(name.replace('\\', "/")))
         };
         Ok(Self {
-            announcement: pcm16(&filename(0x534c50)?)?,
-            turn_timer: pcm16(&filename(0x533a88)?)?,
+            announcement: pcm16(&filename(ANNOUNCEMENT)?)?,
+            turn_timer: pcm16(&filename(TURN_TIMER)?)?,
         })
     }
     fn samples(&self, kind: Kind) -> &[f32] {
@@ -287,5 +280,11 @@ mod tests {
         let assets = Assets::load(&image, installer).unwrap();
         assert_eq!(assets.announcement.len(), 4099);
         assert_eq!(assets.turn_timer.len(), 19456);
+        let names = image
+            .game_data()
+            .unwrap()
+            .get(openmt2001::game_data::front_end::AUCTION_EFFECT_NAMES)
+            .unwrap();
+        assert_eq!(names.0, [ANNOUNCEMENT, TURN_TIMER]);
     }
 }

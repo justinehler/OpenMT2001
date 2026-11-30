@@ -36,18 +36,22 @@ impl CharacterNameBindings {
         Ok(names)
     }
     pub fn extract(raw: &RawPe<'_>) -> Result<Self, String> {
-        let digest = format!("{:x}", Sha256::digest(raw.file_bytes()));
-        if let Some((_, offset)) = KNOWN.iter().find(|(hash, _)| *hash == digest)
-            && let Ok(bytes) = raw.file_at(SourceSpan {
-                offset: FileOffset(*offset),
-                len: 400,
-            })
-            && let Some(bindings) = decode(bytes)
-        {
-            return Ok(bindings);
-        }
-        discover(raw)
+        decode(table(raw)?).ok_or_else(|| format!("{}: malformed descriptor table", Self::NAME))
     }
+}
+/// The ten 40-byte character descriptors, whose name rows identify them.
+pub(crate) fn table<'a>(raw: &'a RawPe<'_>) -> Result<&'a [u8], String> {
+    let digest = format!("{:x}", Sha256::digest(raw.file_bytes()));
+    if let Some((_, offset)) = KNOWN.iter().find(|(hash, _)| *hash == digest)
+        && let Ok(bytes) = raw.file_at(SourceSpan {
+            offset: FileOffset(*offset),
+            len: 400,
+        })
+        && decode(bytes).is_some()
+    {
+        return Ok(bytes);
+    }
+    discover(raw)
 }
 impl crate::pe::PeImage<'_> {
     pub fn character_name_bindings(&self) -> Result<&CharacterNameBindings, String> {
@@ -97,7 +101,7 @@ fn decode(bytes: &[u8]) -> Option<CharacterNameBindings> {
     Some(CharacterNameBindings { rows })
 }
 
-fn discover(raw: &RawPe<'_>) -> Result<CharacterNameBindings, String> {
+fn discover<'a>(raw: &'a RawPe<'_>) -> Result<&'a [u8], String> {
     let name = CharacterNameBindings::NAME;
     if raw
         .sections()
@@ -147,8 +151,7 @@ fn discover(raw: &RawPe<'_>) -> Result<CharacterNameBindings, String> {
     let address = candidates
         .first()
         .ok_or_else(|| format!("{name}: missing or malformed descriptor table"))?;
-    decode(raw.at(UserVa(*address), 400)?)
-        .ok_or_else(|| format!("{name}: malformed descriptor table"))
+    raw.at(UserVa(*address), 400)
 }
 
 #[cfg(test)]

@@ -342,7 +342,11 @@ impl Assets {
         let main = layout.main;
         // Original5254c0+10 ->42a150 draws this PE-backed body before
         // the model border;43c3a0 then draws429e30's title and children.
-        let body_color = u32::from_le_bytes(image.at(0x5362c0, 4)?.try_into().unwrap());
+        let body_color = image
+            .game_data()?
+            .get(openmt2001::game_data::panels::TEXT_PALETTE)
+            .map_err(|e| e.to_string())?
+            .colors[14];
         let mut backing = Surface::solid();
         backing.rect(main, [body_color; 4]);
         base.insert(0, backing);

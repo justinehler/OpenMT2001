@@ -1208,11 +1208,17 @@ impl Assets {
         let tab = fs::read(installer.content_join("Standard/fonts/tahoma10bldnoantip.tab"))
             .map_err(|e| e.to_string())?;
         let image = openmt2001::pe::PeImage::parse(exe)?;
-        let body_color = u32::from_le_bytes(image.at(0x5362c0, 4)?.try_into().unwrap());
-        let mut owner_colors = [0; 10];
-        for (i, color) in owner_colors.iter_mut().enumerate() {
-            *color = u32::from_le_bytes(image.at(0x541af0 + i as u32 * 40, 4)?.try_into().unwrap());
-        }
+        let body_color = image
+            .game_data()?
+            .get(openmt2001::game_data::front_end::PANEL_COLORS)
+            .map_err(|error| error.to_string())?
+            .body();
+        let owner_colors = image
+            .game_data()?
+            .get(openmt2001::game_data::front_end::CHARACTER_RECORDS)
+            .map_err(|error| error.to_string())?
+            .rows
+            .map(|row| row.color);
         let block_names = openmt2001::board::Board::from_v14(&image)?
             .blocks
             .iter()

@@ -13,25 +13,17 @@ use std::{
 
 pub use openmt2001::audio_requests::era::{Operation, Request, request};
 
-const SONGS: [(u32, &str); 7] = [
-    (0x542c90, "music_30s.wma"),
-    (0x542c80, "music_40s.wma"),
-    (0x542c70, "music_50s.wma"),
-    (0x542c60, "music_60s.wma"),
-    (0x542c50, "music_70s.wma"),
-    (0x542c40, "music_80s.wma"),
-    (0x542c30, "music_90s.wma"),
+const SONGS: [&str; 7] = [
+    "music_30s.wma",
+    "music_40s.wma",
+    "music_50s.wma",
+    "music_60s.wma",
+    "music_70s.wma",
+    "music_80s.wma",
+    "music_90s.wma",
 ];
 
-fn checked_name(image: &PeImage<'_>, address: u32, expected: &str) -> Result<(), String> {
-    if image.at(address, expected.len() + 1)? != [expected.as_bytes(), &[0]].concat() {
-        return Err(format!("v1.4 era sound string changed at {address:08x}"));
-    }
-    Ok(())
-}
-
 #[derive(Clone)]
-#[cfg_attr(any(test, feature = "test-support"), derive(Default))]
 pub struct Assets {
     songs: [PathBuf; 7],
     before_six: Vec<f32>,
@@ -104,8 +96,12 @@ impl Assets {
     pub fn load(image: &PeImage<'_>, installer: &Path, ffmpeg: &Path) -> Result<Self, String> {
         let directory = installer.content_join("Standard/sound/music");
         let mut found = Vec::with_capacity(SONGS.len());
-        for (address, name) in SONGS {
-            checked_name(image, address, name)?;
+        let names = image
+            .game_data()?
+            .get(openmt2001::game_data::front_end::ERA_MUSIC_NAMES)
+            .map_err(|error| error.to_string())?;
+        for name in SONGS {
+            let name = names.require(name)?;
             let path = crate::transport_audio::original_case_path(&directory.content_join(name))?;
             if !path.is_file() {
                 return Err(format!("{}: original era song missing", path.display()));
@@ -113,8 +109,8 @@ impl Assets {
             found.push(path);
         }
         let songs: [PathBuf; 7] = found.try_into().map_err(|_| "era song catalog length")?;
-        checked_name(image, 0x542c20, "music_intro.wma")?;
-        checked_name(image, 0x5419bc, "presixoclock.wav")?;
+        names.require("music_intro.wma")?;
+        names.require("presixoclock.wav")?;
         let before_six = pcm16(&installer.content_join("Standard/sound/high/presixoclock.wav"))?;
         Ok(Self {
             songs,

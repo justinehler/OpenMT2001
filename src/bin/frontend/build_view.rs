@@ -339,7 +339,11 @@ impl Assets {
                 Styles::from_parameters(&source)
             })
             .collect::<Result<Vec<_>, String>>()?;
-        let order = std::array::from_fn(|i| word(image.at(0x53bdc4, 180).unwrap(), i * 4));
+        let order = image
+            .game_data()?
+            .get(openmt2001::game_data::presentation::STRATEGIC_SELECTORS)
+            .map_err(|e| e.to_string())?
+            .business_order;
         let mut block_titles = [None; 52];
         for block in openmt2001::board::Board::from_v14(&image)?.blocks {
             *block_titles
@@ -362,10 +366,13 @@ impl Assets {
             block_titles,
             title_bounds,
             special_residential_groups,
-            text_colors: {
-                let colors = image.at(0x536288, 17 * 4)?;
-                std::array::from_fn(|i| word(colors, i * 4))
-            },
+            text_colors: image
+                .game_data()?
+                .get(openmt2001::game_data::panels::TEXT_PALETTE)
+                .map_err(|e| e.to_string())?
+                .colors[..17]
+                .try_into()
+                .map_err(|_| "Panel text color count")?,
             entry_bounds: regions[16],
             input_bounds: openmt2001::ui_mesh::parent_bounds(&mesh, 9)?,
         })
@@ -3695,10 +3702,6 @@ mod mesh_facing_tests {
             (
                 "1New_Maya_grey_border.tt",
                 "31a3aafc028c5b3798eb8fb8eca314c1f2cf4e88b0fd3af3204d9c004396cd9f",
-            ),
-            (
-                "1New_Maya_alphablack50.tt",
-                "7b53dfc9bd46c56b5ce2082645586fa328c46590a86e9a79be676393bded0f92",
             ),
             (
                 "gamedata2/GenericTextures640/textures.gtd",

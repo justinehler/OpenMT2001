@@ -2,7 +2,12 @@
 use super::*;
 use openmt2001::{
     board::Board,
-    economy, level_runtime, level_startup, live_commands,
+    economy,
+    game_data::{
+        presentation::{CHARACTER_ART, CharacterArt},
+        test_support,
+    },
+    level_runtime, level_startup, live_commands,
     outcome_notice::{Argument, Call, Field},
     pe::PeImage,
 };
@@ -12,7 +17,7 @@ fn put(bytes: &mut [u8], at: usize, value: u32) {
 }
 
 fn image_bytes() -> Vec<u8> {
-    // Inert authored data covering the constructors' tables and portrait word.
+    // Inert authored data covering the constructors' tables.
     let mut bytes = vec![0; 0x200200];
     bytes[..2].copy_from_slice(b"MZ");
     put(&mut bytes, 0x3c, 0x80);
@@ -29,7 +34,6 @@ fn image_bytes() -> Vec<u8> {
             bytes[0x1368b8 + y * 113 + x] = b'+';
         }
     }
-    put(&mut bytes, 0x141afc + 0x200, 302);
     synthetic_economy::complete_defaults(&mut bytes);
     openmt2001::executable::world::testing::write_catalogs(&mut bytes, 0x1387a0, 0x139980);
     openmt2001::executable::world::testing::write_city_inputs(&mut bytes, 0x1368b8);
@@ -134,7 +138,19 @@ fn city(
 
 fn exercise(player: i32) {
     let bytes = image_bytes();
-    let image = openmt2001::game_data::test_support::session_image(&bytes).unwrap();
+    // The portrait comes from named data: authored here, first character 302.
+    let source = PeImage::parse(&bytes).unwrap();
+    let mut data = test_support::session_defaults_for_image(&source);
+    test_support::author(
+        &mut data,
+        CHARACTER_ART,
+        CharacterArt {
+            badges: [0; 10],
+            portraits: [0; 10],
+            outcome_portraits: std::array::from_fn(|character| 302 + character as u32),
+        },
+    );
+    let image = PeImage::with_test_game_data(&bytes, data).unwrap();
     let board = Board::from_v14(&image).unwrap();
     let (mut world, mut roster, mut population) = city(&image, &board);
     let mut host = Host::new([0.; 3]);

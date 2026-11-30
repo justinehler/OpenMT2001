@@ -376,16 +376,18 @@ impl RosterPanel {
             .map(Surface::from_cached_texture)
             .collect();
         let pe = PeImage::parse(executable)?;
-        let mut characters = vec![];
-        for i in 0..10 {
-            let raw = pe.at(0x541ae8 + i * 40, 24)?;
-            let w = |at| u32::from_le_bytes(raw[at..at + 4].try_into().unwrap());
-            characters.push(Character {
-                color: w(8),
-                token: w(16) as usize,
-                portrait: w(20) as usize,
-            });
-        }
+        let characters = pe
+            .game_data()?
+            .get(openmt2001::game_data::front_end::CHARACTER_RECORDS)
+            .map_err(|error| error.to_string())?
+            .rows
+            .iter()
+            .map(|row| Character {
+                color: row.color,
+                token: row.token as usize,
+                portrait: row.portrait as usize,
+            })
+            .collect();
         let panel = Self {
             base,
             regions,

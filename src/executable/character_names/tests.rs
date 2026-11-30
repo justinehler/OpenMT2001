@@ -158,7 +158,7 @@ fn original_character_bindings_match_own_offset_oracle() {
     let (_, at) = KNOWN.iter().find(|(hash, _)| *hash == digest).unwrap();
     let raw = RawPe::parse(&b).unwrap();
     let bindings = CharacterNameBindings::extract(&raw).unwrap();
-    assert_eq!(bindings, discover(&raw).unwrap());
+    assert_eq!(bindings, decode(discover(&raw).unwrap()).unwrap());
     for (i, row) in bindings.rows.iter().enumerate() {
         assert_eq!(row.0, word(&b[at + i * 40..]));
     }

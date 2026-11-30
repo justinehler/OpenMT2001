@@ -194,7 +194,13 @@ impl Report {
                         let active_accent =
                             accent(b, info, &w.products[kind], w.clock.calendar[0], today);
                         let amount = if today {
-                            let mut amount = Sum::from_f32(image.f32_at(0x525040)?)?;
+                            let mut amount = Sum::from_f32(
+                                image
+                                    .game_data()?
+                                    .get(openmt2001::game_data::panels::PROPERTY_REPORT)
+                                    .map_err(|e| e.to_string())?
+                                    .initial,
+                            )?;
                             for field in 0..13 {
                                 amount.add_f32(float(b, 0x24 + field * 4))
                                     .map_err(|e| format!("property profit category{category_id} building{slot} field{:x}: {e}", 0x24 + field * 4))?;
