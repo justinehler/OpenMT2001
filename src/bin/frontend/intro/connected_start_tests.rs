@@ -1845,6 +1845,15 @@ fn consecutive_offline_network_offline_games() {
                                     },
                                 )
                                 .unwrap();
+                        } else if prompt.dismissal_id != 0 {
+                            session
+                                .dispatch_session_event(
+                                    "InterfacePromptDismiss",
+                                    prompt.dismissal_id as i32,
+                                    &assets,
+                                    false,
+                                )
+                                .unwrap();
                         }
                     }
                 }
