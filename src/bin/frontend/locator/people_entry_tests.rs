@@ -268,3 +268,35 @@ fn people_entry_original_assets_pointer_routes_and_report_reset() {
             .all(|m| m.colors[state.people_mode] == m.colors[0])
     );
 }
+
+#[test]
+fn city_tab_icon_painter_replaces_loaded_geometry_at_each_resolution() {
+    let mut assets = synthetic_assets();
+    for display in [[1280, 960], [3840, 2160]] {
+        let size = ui::city_tab_dimensions([[25, 25], [31, 31], [39, 39]], display);
+        assets.city_modes = ui::mpp_modes([30., 29.6, 190., 300.], size).unwrap();
+        for index in 0..4 {
+            assets.city_tabs[index].vertices.clear();
+            assets.city_tabs[index].alpha.clear();
+            assets.city_tabs[index].quad(
+                [[30., 30.], [30., 55.], [55., 55.], [55., 30.]],
+                [[0., 0.], [0., 1.], [1., 1.], [1., 0.]],
+                [0xffffffff; 4],
+            );
+            let icon = assets.city_tab_icon(index);
+            assert_eq!(icon.vertices.len(), 6, "only the resized quad is painted");
+            assert_eq!(icon.alpha.len(), 6);
+            let [l, t, r, b] = assets.city_modes.icons[index];
+            assert!(
+                icon.vertices
+                    .iter()
+                    .all(|v| v[0] >= l && v[0] <= r && v[1] >= t && v[1] <= b)
+            );
+            assert_eq!(
+                assets.city_tabs[index].vertices.len(),
+                6,
+                "source remains reusable"
+            );
+        }
+    }
+}

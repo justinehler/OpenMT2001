@@ -1493,6 +1493,20 @@ impl Assets {
     /// The grey tab strip behind a tab row. The city panel's pages draw it
     /// with 0x412660; the block and building panels with 0x41f990, which also
     /// lays the translucent band under it.
+    fn city_tab_icon(&self, index: usize) -> Surface {
+        let mut icon = self.city_tabs[index].clone();
+        // Loaded icons already contain the original 640-bank quad. Replace
+        // its geometry when placing the icon in the current resolution bank.
+        icon.vertices.clear();
+        icon.alpha.clear();
+        let [l, t, r, b] = self.city_modes.icons[index];
+        icon.quad(
+            [[l, t], [l, b], [r, b], [r, t]],
+            [[0., 0.], [0., 1.], [1., 1.], [1., 0.]],
+            [0xffffffff; 4],
+        );
+        icon
+    }
     fn city_tab_strip(&self, count: usize, selected: Option<usize>, band: bool) -> Vec<Surface> {
         ui::tab_strip_surfaces_sized(
             &self.strip_tabs,
@@ -2840,14 +2854,7 @@ impl Assets {
                             [0xffffffff; 4],
                         );
                         surfaces.push(background);
-                        let mut icon = self.city_tabs[i].clone();
-                        let [l, t, r, b] = self.city_modes.icons[i];
-                        icon.quad(
-                            [[l, t], [l, b], [r, b], [r, t]],
-                            [[0., 0.], [0., 1.], [1., 1.], [1., 0.]],
-                            [0xffffffff; 4],
-                        );
-                        surfaces.push(icon);
+                        surfaces.push(self.city_tab_icon(i));
                     }
                 }
             } else if state.body_open() && state.player_info {
