@@ -12,6 +12,7 @@ pub mod schema;
 pub mod text;
 mod text_banks;
 pub mod text_fields;
+pub mod world;
 
 use raw_pe::RawPe;
 use resolver::{Resolution, ResolveError, ResolvedSpan, Resolver};
