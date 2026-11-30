@@ -221,16 +221,14 @@ fn session_save_player_allocations_survive_native_import_and_auction() {
                         session.world.auction.controller.active_count,
                         cold.world.auction.controller.active_count
                     );
-                    if active_room {
-                        assert_eq!(
-                            session.world.auction.controller.record,
-                            cold.world.auction.controller.record
-                        );
-                        assert_eq!(
-                            format!("{:?}", host.auction_save_state()),
-                            format!("{:?}", loaded_host.auction_save_state())
-                        );
-                    }
+                    assert_eq!(
+                        session.world.auction.controller.record,
+                        cold.world.auction.controller.record
+                    );
+                    assert_eq!(
+                        format!("{:?}", host.auction_save_state()),
+                        format!("{:?}", loaded_host.auction_save_state())
+                    );
                     for _ in 0..30 {
                         step(&mut cold, &mut loaded_host, &assets);
                     }
