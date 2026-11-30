@@ -562,7 +562,9 @@ def main():
                     print(f"timed out after {args.timeout} s", file=sys.stderr)
                     failed = True
                 break
-            time.sleep(0.01 if args.drop_host_in_auction and not dropped else 0.5)
+            watching_auction = (args.drop_host_in_auction and not dropped) or (
+                args.freeze_in_auction and freeze.since is None)
+            time.sleep(0.01 if watching_auction else 0.5)
         if freeze and freeze.since is not None and not freeze.done:
             peers[freeze.peer][1].send_signal(signal.SIGCONT)
             print("freeze: peer continued early because the run is ending")
