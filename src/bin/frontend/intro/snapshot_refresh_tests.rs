@@ -26,6 +26,8 @@ fn run() {
     let map = openmt2001::fixtures::path("MAP");
     let parameter = openmt2001::fixtures::path("PARAMETERS");
     let inputs = SceneInputs {
+        game_data: test_game_data(&executable),
+        capabilities: openmt2001::executable::notice::Report::current(),
         process_runtime: None,
         compatibility: crate::compatibility::Mode::StrictV14,
         style: super::tests::test_board_style(&executable),
