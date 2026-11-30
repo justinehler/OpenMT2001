@@ -477,6 +477,7 @@ pub mod audio;
 pub mod cards;
 pub mod panels;
 
+pub mod front_end;
 pub mod notices;
 pub mod presentation;
 #[cfg(any(test, feature = "test-support"))]

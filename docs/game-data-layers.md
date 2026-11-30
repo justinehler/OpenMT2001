@@ -282,6 +282,17 @@ separator, row colours) and `interface.image_collection@1` (640x480 interface
 image archive name) are located in the supported builds. The rest of the window
 start path still reads fixed positions (#1286).
 
+Front-end items: `interface.panel_colors@1`, `interface.strategic_camera@1`,
+`interface.incompatible_save_notice@1`, `interface.missing_level_notice@1`,
+`players.character_records@1` and `setup.objective_options@1` are located by the
+code that refers to them (the character table by its descriptor reference). 1.0
+and 1.2 have no missing-level notice and no objective row for the kind without a
+modifier. `audio.auction_effects@1`, `audio.era_music@1`,
+`audio.result_music@1`, `audio.transport_effects@1` and
+`audio.gameplay_effects@1` hold resource names confirmed in the player's file by
+their spelling, since several are referred to only from code that differs
+between versions.
+
 N10 migration status: `process.startup@1` retains the #1157 loader-root
 projection; frontend and headless process birth use the installation's shared
 store. `process.font_selector@1` retains the cached font and two pending batch

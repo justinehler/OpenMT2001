@@ -5,10 +5,7 @@ use crate::{level_catalog::Catalog, pe::PeImage};
 pub mod launch;
 pub mod roster;
 
-pub const OPTION_BASE: u32 = 0x544340;
-pub const OPTION_COUNT: usize = 7;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rule {
     pub kind: i32,
     pub label: u32,
@@ -19,40 +16,28 @@ pub struct Rule {
 }
 
 pub struct Options {
-    rules: [Rule; OPTION_COUNT],
+    rules: Vec<Rule>,
 }
 
 impl Options {
-    /// Seven original 24-byte rows, retained in their table order. In
-    /// particular, kind5's initial3000 is clamped later, not corrected here.
+    /// The original option rows, retained in their table order. In particular,
+    /// kind5's initial3000 is clamped later, not corrected here.
     pub fn from_pe(image: &PeImage<'_>) -> Result<Self, String> {
-        let mut rules = [Rule {
-            kind: 0,
-            label: 0,
-            minimum: 0,
-            maximum: 0,
-            step: 0,
-            initial: 0,
-        }; OPTION_COUNT];
-        for (i, rule) in rules.iter_mut().enumerate() {
-            let bytes = image.at(OPTION_BASE + i as u32 * 24, 24)?;
-            let word = |at| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
-            *rule = Rule {
-                kind: word(0) as i32,
-                label: word(4),
-                minimum: word(8),
-                maximum: word(12),
-                step: word(16),
-                initial: word(20),
-            };
-            if rule.minimum > rule.maximum {
-                return Err("Skirmish objective bounds are reversed".into());
-            }
+        let options = image
+            .game_data()?
+            .get(crate::game_data::front_end::OBJECTIVE_OPTIONS)
+            .map_err(|error| error.to_string())?;
+        Self::from_rules(options.rows.clone())
+    }
+
+    pub fn from_rules(rules: Vec<Rule>) -> Result<Self, String> {
+        if rules.iter().any(|rule| rule.minimum > rule.maximum) {
+            return Err("Skirmish objective bounds are reversed".into());
         }
         Ok(Self { rules })
     }
 
-    pub fn rules(&self) -> &[Rule; OPTION_COUNT] {
+    pub fn rules(&self) -> &[Rule] {
         &self.rules
     }
 }
@@ -77,8 +62,12 @@ pub struct Modifier {
 impl Modifier {
     pub fn select(&mut self, options: &Options, kind: i32) {
         self.kind = kind;
-        if let Some(row) = options.rules.iter().position(|r| r.kind == kind) {
-            self.row = Some(row);
+        match options.rules.iter().position(|r| r.kind == kind) {
+            Some(row) => self.row = Some(row),
+            // A version without a row for the kind that has no modifier must
+            // not keep showing the previous objective's label.
+            None if kind == 0 => self.row = None,
+            None => {}
         }
         if let Some(row) = self.row {
             self.value = options.rules[row].initial;
@@ -162,14 +151,16 @@ mod tests {
             [0, 2238, 0, 0, 0, 0],
         ];
         Options {
-            rules: rows.map(|r| Rule {
-                kind: r[0] as i32,
-                label: r[1],
-                minimum: r[2],
-                maximum: r[3],
-                step: r[4],
-                initial: r[5],
-            }),
+            rules: rows
+                .map(|r| Rule {
+                    kind: r[0] as i32,
+                    label: r[1],
+                    minimum: r[2],
+                    maximum: r[3],
+                    step: r[4],
+                    initial: r[5],
+                })
+                .to_vec(),
         }
     }
 
@@ -258,6 +249,20 @@ mod tests {
         assert!(catalog.select(300001, true));
         assert!(!catalog.select(300001, false));
         assert_eq!(catalog.levels, before);
+    }
+
+    #[test]
+    fn a_table_without_the_unmodified_kind_row_shows_no_stale_label() {
+        let mut rows = options().rules;
+        rows.pop();
+        let options = Options::from_rules(rows).unwrap();
+        let mut m = Modifier::default();
+        m.select(&options, 3);
+        assert!(m.label(&options).is_some());
+        m.select(&options, 0);
+        assert_eq!(m.label(&options), None);
+        assert!(!m.controls_visible());
+        assert_eq!(m.display(&options), Display::Hidden);
     }
 
     #[test]
