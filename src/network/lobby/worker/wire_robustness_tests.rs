@@ -20,15 +20,18 @@ fn wire_robustness_long_stalled_gameplay_consumer_resumes_without_loss() {
         host.send_gameplay(binding, None, Message::CommandDeadline { after: 0, tick })
             .unwrap();
     }
-    host.send_synchronization(
-        binding,
-        None,
-        Message::Barrier {
-            sender: 0,
-            complete: 1,
-        },
-    )
-    .unwrap();
+    // Put the marker on the same producer FIFO. The public synchronization
+    // API sends straight to the transport and can overtake queued commands.
+    host.gameplay_commands
+        .send(Command::Gameplay(
+            binding,
+            None,
+            Box::new(Message::Barrier {
+                sender: 0,
+                complete: 1,
+            }),
+        ))
+        .unwrap();
     until(|| client.gameplay.len() >= GAMEPLAY_CAPACITY - GAMEPLAY_RESERVE);
     assert!(client.gameplay.len() <= GAMEPLAY_CAPACITY);
     assert_eq!(client.owner.phase(), Ok(network::Phase::Playing));
