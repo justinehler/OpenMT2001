@@ -13,6 +13,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub mod disc;
 mod discovery;
 pub use discovery::{VersionNotice, discover, languages, loading_image, version_notice};
 #[cfg(feature = "native")]
