@@ -75,7 +75,7 @@ openmt2001 --source /path/to/game-or-disc.iso --non-interactive --setup
 
 `--setup` saves the prepared source, effective paths, language and report in the
 existing config. Without it, source options prepare files for this run and leave
-config unchanged. Explicit path flags still override the effective paths. Progress
+config unchanged. Explicit path flags still override the effective paths. With `--non-interactive`, preparation finishes without opening the game. Progress
 goes to stderr and one JSON setup result goes to stdout. The report covers file
 validation; named-data pack construction and item-level validation are a separate
 integration step. No patch or installer is executed.

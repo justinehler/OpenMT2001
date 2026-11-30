@@ -85,7 +85,8 @@ pub fn resolve_with_options(
     launch: &mut Launch,
 ) -> Result<Option<GamePaths>, SetupFailure> {
     let structured = options.supplied() || (options.non_interactive && setup);
-    resolve_options(overrides, setup, options, launch).map_err(|message| {
+    let preparation_only = options.non_interactive;
+    resolve_options(overrides, setup, options, launch).map(|paths| if preparation_only { None } else { paths }).map_err(|message| {
         let exit_code = if message.starts_with("No game source supplied.") {
             2
         } else {
