@@ -839,7 +839,7 @@ impl<'a, 'data> Tables<'a, 'data> {
     ) -> Result<crate::fresh_city::Inputs<'a, 'data>, String> {
         let (image, index, archive) = (self.image, self.index, &self.files.archive[..]);
         Ok(crate::fresh_city::Inputs {
-            tree_locators: Some(openmt2001::trees::Assets::load(image, index, archive)?.locators),
+            tree_locators: Some(openmt2001::trees::ambient_locators(image, index, archive)?),
             image,
             board: self.board,
             file: self.file,

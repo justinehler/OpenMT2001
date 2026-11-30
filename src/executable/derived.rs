@@ -7,8 +7,9 @@ use super::{
     schema::*,
 };
 
-/// Decode a signed nonnegative EAX cap: CMP EAX,imm32; JLE past MOV;
-/// MOV EAX,imm32. The two instruction operands must independently agree.
+/// Decode a signed nonnegative cap from compare/branch/assignment forms.
+/// The two immediate operands must independently agree; the branch displacement
+/// and assignment register are wildcarded, never public locator material.
 /// This grammar describes instructions, never a copied instruction window.
 pub fn integer_cap_f32(raw: &RawPe<'_>, address: UserVa) -> Result<Binding, ResolveError> {
     let malformed = |reason: &str| ResolveError::Malformed(format!("integer cap: {reason}"));
@@ -24,10 +25,13 @@ pub fn integer_cap_f32(raw: &RawPe<'_>, address: UserVa) -> Result<Binding, Reso
     if !executable {
         return Err(malformed("operands are outside read-only executable code"));
     }
-    // Generic x86 opcodes and branch displacement, with no value signature.
-    if code[0] != 0x3d || code[5] != 0x7e || code[6] != 5 || code[7] != 0xb8 {
+    use super::instruction_shape::matches;
+    if !matches(&code[..5], [0x3d, 0, 0, 0, 0], [0xff, 0, 0, 0, 0])
+        || !matches(&code[5..7], [0x7e, 0], [0xff, 0])
+        || !matches(&code[7..12], [0xb8, 0, 0, 0, 0], [0xf8, 0, 0, 0, 0])
+    {
         return Err(malformed(
-            "expected compare, conditional skip and assignment",
+            "expected compare, conditional branch and assignment",
         ));
     }
     let source = SourceSpan {

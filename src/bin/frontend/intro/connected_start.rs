@@ -369,9 +369,11 @@ impl SceneInputs {
             .ok_or("Connected startup requires the process seed boundary")?;
         let session = crate::fresh_city::Session::initialize_connected_joined(
             crate::fresh_city::Inputs {
-                tree_locators: Some(
-                    openmt2001::trees::Assets::load(&image, &index, &self.archive)?.locators,
-                ),
+                tree_locators: Some(openmt2001::trees::ambient_locators(
+                    &image,
+                    &index,
+                    &self.archive,
+                )?),
                 image: &image,
                 board: &board,
                 file: &file,

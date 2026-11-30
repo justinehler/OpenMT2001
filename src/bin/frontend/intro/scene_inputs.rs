@@ -1274,9 +1274,11 @@ impl SceneInputs {
             .as_secs() as u32;
         let mut session = crate::fresh_city::Session::initialize_joined(
             crate::fresh_city::Inputs {
-                tree_locators: Some(
-                    openmt2001::trees::Assets::load(&image, &index, &self.archive)?.locators,
-                ),
+                tree_locators: Some(openmt2001::trees::ambient_locators(
+                    &image,
+                    &index,
+                    &self.archive,
+                )?),
                 image: &image,
                 board: &board,
                 file: &file,
@@ -1395,9 +1397,11 @@ impl SceneInputs {
         // Reproducible preview policy. These unspecified prior bytes are not
         // original captured stack data, nor is seed0 the original host seed.
         let input = crate::fresh_city::Inputs {
-            tree_locators: Some(
-                openmt2001::trees::Assets::load(&image, &index, &self.archive)?.locators,
-            ),
+            tree_locators: Some(openmt2001::trees::ambient_locators(
+                &image,
+                &index,
+                &self.archive,
+            )?),
             image: &image,
             board: &board,
             file: &file,
@@ -1555,9 +1559,11 @@ impl SceneInputs {
         let mut restored_presentation = Vec::new();
         let mut session = crate::fresh_city::Session::load_original_joined(
             crate::fresh_city::Inputs {
-                tree_locators: Some(
-                    openmt2001::trees::Assets::load(&image, &index, &self.archive)?.locators,
-                ),
+                tree_locators: Some(openmt2001::trees::ambient_locators(
+                    &image,
+                    &index,
+                    &self.archive,
+                )?),
                 image: &image,
                 board: &board,
                 file: &file,
@@ -2360,36 +2366,45 @@ impl SceneInputs {
         let landlord_medallion_draws = medallions_start..scene.draws.len();
         let scaffold_elapsed = scaffold_started.elapsed();
         let city_elapsed = started.elapsed();
-        if cache.trees.is_none() {
-            cache.trees = Some(std::sync::Arc::new(crate::tree_scene::Resources::load(
-                &image,
-                &index,
-                &self.archive,
-                &self.suncols,
-            )?));
-        }
-        let resources = cache.trees.as_ref().unwrap().clone();
-        let mut trees = if let Some(state) = &session.models.tree_state {
-            let pool = state.borrow();
-            if !cache
-                .tree_instances
-                .as_ref()
-                .is_some_and(|(revision, instances)| {
-                    *revision == pool.revision() && instances.matches(pool.pool())
-                })
-            {
-                cache.tree_instances =
-                    Some((pool.revision(), resources.instances(pool.pool().clone())?));
+        let trees = if image
+            .game_data()?
+            .get(openmt2001::game_data::presentation::TREES)
+            .is_ok()
+        {
+            if cache.trees.is_none() {
+                cache.trees = Some(std::sync::Arc::new(crate::tree_scene::Resources::load(
+                    &image,
+                    &index,
+                    &self.archive,
+                    &self.suncols,
+                )?));
             }
-            crate::tree_scene::Layer::with_instances(
-                resources,
-                cache.tree_instances.as_ref().unwrap().1.clone(),
-                self.compatibility,
-            )
+            let resources = cache.trees.as_ref().unwrap().clone();
+            let mut trees = if let Some(state) = &session.models.tree_state {
+                let pool = state.borrow();
+                if !cache
+                    .tree_instances
+                    .as_ref()
+                    .is_some_and(|(revision, instances)| {
+                        *revision == pool.revision() && instances.matches(pool.pool())
+                    })
+                {
+                    cache.tree_instances =
+                        Some((pool.revision(), resources.instances(pool.pool().clone())?));
+                }
+                crate::tree_scene::Layer::with_instances(
+                    resources,
+                    cache.tree_instances.as_ref().unwrap().1.clone(),
+                    self.compatibility,
+                )
+            } else {
+                crate::tree_scene::Layer::new(resources, self.compatibility)
+            };
+            trees.attach(&mut scene);
+            Some(trees)
         } else {
-            crate::tree_scene::Layer::new(resources, self.compatibility)
+            None
         };
-        trees.attach(&mut scene);
         if cache.people.is_none() {
             cache.people = Some(crate::people_scene::Resources::new(
                 session,
@@ -2547,7 +2562,7 @@ impl SceneInputs {
             detail_visibility,
             status: None,
             fresh_session: None,
-            trees: Some(trees),
+            trees,
             people: Some(people),
             vehicles: Some(vehicles),
             transport: Some(transport),
