@@ -487,10 +487,10 @@ impl Player {
                 Ok(0)
             }
             Operation::AuctionActor(cue) => {
-                if self.assets.auction_voices.is_empty() {
+                use crate::auction_scene::ActorCue;
+                if self.assets.auction_voices.is_empty() && !matches!(cue, ActorCue::Applause) {
                     return Ok(0);
                 }
-                use crate::auction_scene::ActorCue;
                 match cue {
                     ActorCue::Bid {
                         participant,
@@ -696,6 +696,22 @@ fn synthetic_voice_names() -> Vec<[String; 3]> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn unavailable_actor_voices_preserve_available_applause() {
+        let assets = Assets {
+            auction_applause: vec![0.5; 8192],
+            ..Assets::default()
+        };
+        let (mixer, _output) = rodio::mixer::mixer(1, 22_050);
+        let mut player = Player::new(assets);
+        player.bus.connect_test_output(&mixer, 1, 22_050);
+        player
+            .apply(Operation::AuctionActor(
+                crate::auction_scene::ActorCue::Applause,
+            ))
+            .unwrap();
+        assert_eq!(player.one_shots.len(), 1);
+    }
     #[test]
     fn unavailable_actor_voices_skip_only_the_voice_request() {
         let mut player = Player::new(Assets::default());
