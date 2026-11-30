@@ -171,7 +171,7 @@ pub fn lobby(
     image: &openmt2001::pe::PeImage<'_>,
     paths: &super::Paths,
     names: &[Vec<u8>; 10],
-) -> Result<(crate::intro::connected_start::Request, Peer), String> {
+) -> Result<Option<(crate::intro::connected_start::Request, Peer)>, String> {
     let (worker, ticket) = match start {
         Start::Host {
             port,
@@ -194,7 +194,9 @@ pub fn lobby(
                 },
                 Some(&paths.scripts),
             )?;
-            let ticket = host_lobby(&worker, *players, *ai)?;
+            let Some(ticket) = host_lobby(&worker, *players, *ai)? else {
+                return Ok(None);
+            };
             (worker, ticket)
         }
         Start::Join { address, character } => {
@@ -207,7 +209,9 @@ pub fn lobby(
                 },
                 Some(&paths.scripts),
             )?;
-            let ticket = client_lobby(&worker)?;
+            let Some(ticket) = client_lobby(&worker)? else {
+                return Ok(None);
+            };
             (worker, ticket)
         }
         Start::Scenario { .. } | Start::Save { .. } => {
@@ -227,13 +231,13 @@ pub fn lobby(
             .count(),
         peer.seed
     );
-    Ok((
+    Ok(Some((
         crate::intro::connected_start::Request { ticket, worker },
         peer,
-    ))
+    )))
 }
 
-fn host_lobby(worker: &Handle, players: usize, ai: usize) -> Result<Ticket, String> {
+fn host_lobby(worker: &Handle, players: usize, ai: usize) -> Result<Option<Ticket>, String> {
     let deadline = Instant::now() + LOBBY_TIMEOUT;
     let (mut computers_added, mut started) = (false, false);
     let mut shown = None;
@@ -270,7 +274,8 @@ fn host_lobby(worker: &Handle, players: usize, ai: usize) -> Result<Ticket, Stri
                         started = true;
                     }
                 }
-                Update::Prepare(ticket) => return Ok(ticket),
+                Update::Prepare(ticket) => return Ok(Some(ticket)),
+                Update::Removed => return Ok(None),
                 Update::Notice(notice) => eprintln!("lobby: {notice}"),
                 Update::Map(status) => eprintln!("lobby: map {status:?}"),
                 Update::Failed(error) => return Err(error),
@@ -309,7 +314,7 @@ fn probe(address: SocketAddr) -> Result<openmt2001::network::lobby::worker::Sele
     }
 }
 
-fn client_lobby(worker: &Handle) -> Result<Ticket, String> {
+fn client_lobby(worker: &Handle) -> Result<Option<Ticket>, String> {
     let deadline = Instant::now() + LOBBY_TIMEOUT;
     let mut readied = false;
     loop {
@@ -322,7 +327,8 @@ fn client_lobby(worker: &Handle) -> Result<Ticket, String> {
                         readied = true;
                     }
                 }
-                Update::Prepare(ticket) => return Ok(ticket),
+                Update::Prepare(ticket) => return Ok(Some(ticket)),
+                Update::Removed => return Ok(None),
                 Update::Notice(notice) => eprintln!("lobby: {notice}"),
                 // With no one to ask, a headless player accepts the overwrite.
                 Update::Map(MapStatus::Overwrite) => {
@@ -1148,6 +1154,70 @@ pub fn compare_main(arguments: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removed_headless_guest_leaves_the_lobby_successfully() {
+        let host = Handle::open_isolated(
+            Open::Host {
+                address: "127.0.0.1:0".parse().unwrap(),
+                snapshot: Snapshot::host(
+                    Settings {
+                        name: b"Synthetic".to_vec(),
+                        level: 300001,
+                        parameter_bits: 2000f32.to_bits(),
+                        difficulty: 0,
+                        map: b"default".to_vec(),
+                        map_checksum: 0,
+                    },
+                    b"Host".to_vec(),
+                    0,
+                )
+                .unwrap(),
+                token_names: std::array::from_fn(|i| vec![b'A' + i as u8]),
+            },
+            None,
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let address = loop {
+            if let Some(Update::Lobby(view)) = host.poll() {
+                break view.address;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let (session, snapshot) =
+            openmt2001::network::transport::probe(address, Duration::from_secs(30)).unwrap();
+        let client = Handle::open_isolated(
+            Open::Join {
+                selection: openmt2001::network::lobby::worker::Selection {
+                    address,
+                    session,
+                    snapshot,
+                },
+                name: b"Guest".to_vec(),
+                token: 1,
+            },
+            None,
+        )
+        .unwrap();
+        let remove = std::thread::spawn(move || {
+            loop {
+                if let Some(Update::Lobby(view)) = host.poll()
+                    && view.snapshot.rows[1].player.ready
+                {
+                    host.action(Action::Kind(1)).unwrap();
+                    // Keep the host alive until the client completes cleanup.
+                    return host;
+                }
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        assert!(client_lobby(&client).unwrap().is_none());
+        let _host = remove.join().unwrap();
+        assert!(client.validate().is_err());
+    }
     use openmt2001::network::synchronization::{Field, Mismatch};
 
     #[test]

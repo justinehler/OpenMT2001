@@ -614,7 +614,7 @@ pub enum End {
     Stalled {
         frames: u32,
     },
-    /// A connected peer quit through Options (`--quit-at`).
+    /// A connected peer left through Options (`--quit-at`) or lobby removal.
     Quit,
     /// A connected client played its granted ticks after losing its host,
     /// then the live Host stopped its city and returned to the main menu.
@@ -889,7 +889,10 @@ pub fn run(options: &Options, out: &mut dyn Write) -> Result<End, String> {
     };
     let (mut connected_start, mut peer) = (None, None);
     if let Some(inputs) = &connected_inputs {
-        let (request, local) = connected::lobby(&options.start, &image, paths, &names)?;
+        let Some((request, local)) = connected::lobby(&options.start, &image, paths, &names)?
+        else {
+            return Ok(End::Quit);
+        };
         connected_start = Some(connected::stage(inputs, request)?);
         peer = Some(local);
     }
