@@ -21,7 +21,7 @@ pub mod train_motion;
 pub struct Signals {
     pub counter: u32,
     pub phase: u32,
-    patterns: [[u8; 32]; 2],
+    patterns: Option<[[u8; 32]; 2]>,
 }
 
 /// Original44c0e0 road-vehicle admission state. The entry divisor is6858e0;
@@ -413,7 +413,7 @@ pub struct HourlyEffects {
     pub auxiliaries: [[u8; 300]; 2],
     /// The original scans eight slots, then tests the ninth sentinel record.
     pub effects: [[u8; 20]; 9],
-    pub models: [u32; 4],
+    pub models: Option<[u32; 4]>,
 }
 
 impl HourlyEffects {
@@ -501,9 +501,11 @@ impl HourlyEffects {
             } else if (3..=7).contains(&inputs.era) && self.model_choice == 0 {
                 self.model_choice = 2;
             }
-            if let Some(row) = self.effects.iter_mut().find(|row| word(*row, 0) == 0) {
+            if let Some(models) = self.models
+                && let Some(row) = self.effects.iter_mut().find(|row| word(*row, 0) == 0)
+            {
                 put(row, 0, 1);
-                put(row, 4, self.models[self.model_choice as usize]);
+                put(row, 4, models[self.model_choice as usize]);
                 put(
                     row,
                     8,
@@ -572,13 +574,15 @@ impl Signals {
     /// Read the original two signal strings. A fresh process starts counter0;
     /// reload callers must supply their retained counter instead.
     pub fn from_v14(image: &crate::pe::PeImage<'_>, counter: u32) -> Result<Self, String> {
+        let patterns = image
+            .game_data()?
+            .get(crate::game_data::transport::ROAD_SIGNALS)
+            .ok()
+            .map(|v| v.patterns);
         Ok(Self {
             counter,
             phase: 0,
-            patterns: [
-                image.at(0x539b80, 32)?.try_into().unwrap(),
-                image.at(0x539ba4, 32)?.try_into().unwrap(),
-            ],
+            patterns,
         })
     }
 
@@ -587,8 +591,11 @@ impl Signals {
     pub fn advance(&mut self, lanes: &mut [[u8; 32]]) {
         self.counter = self.counter.wrapping_add(1);
         self.phase = ((self.counter as i32 / 25).wrapping_mul(2) as u32) & 31;
-        let a = self.patterns[0][self.phase as usize];
-        let b = self.patterns[1][self.phase as usize];
+        let Some(patterns) = &self.patterns else {
+            return;
+        };
+        let a = patterns[0][self.phase as usize];
+        let b = patterns[1][self.phase as usize];
         let green = if a == b'G' {
             5_u32
         } else if b == b'G' {
@@ -1143,7 +1150,7 @@ mod tests {
                 effects: std::array::from_fn(|i| {
                     arrays[3][i * 20..(i + 1) * 20].try_into().unwrap()
                 }),
-                models,
+                models: Some(models),
             };
             let mut inputs = HourlyInputs {
                 hour: before[0],

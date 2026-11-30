@@ -129,8 +129,7 @@ pub fn budget(player: &Player, profiles: &[[u8; 0x650]]) -> Result<f32, String> 
     if income <= 0.0 || income.is_nan() {
         return Ok(0.0);
     }
-    let profile = profiles
-        .get(word(&player.bytes, 0x150) as usize)
+    let profile = crate::ai_profiles::from_character(profiles, word(&player.bytes, 0x150) as usize)
         .ok_or("AI budget character leaves profiles")?;
     let at = (word(&player.bytes, 0x13f4) as usize)
         .checked_mul(36)
@@ -138,7 +137,7 @@ pub fn budget(player: &Player, profiles: &[[u8; 0x650]]) -> Result<f32, String> 
         .ok_or("AI budget row overflow")?;
     let row = profile
         .get(at..at + 6)
-        .ok_or("AI budget row leaves profile")?;
+        .ok_or("AI budget row leaves character table")?;
     let multiplier = f32::from_le_bytes(row[..4].try_into().unwrap());
     let cap = Sum::from_i32(i32::from(u16::from_le_bytes(row[4..6].try_into().unwrap())));
     let mut product = Sum::from_f32(income)?;
@@ -285,6 +284,40 @@ pub fn update_selected(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn budget_after_unbid_auction_reads_adjacent_character() {
+        let mut player = Player {
+            reference: 0x10010000,
+            bytes: vec![0; 0x1e50],
+            auxiliaries: vec![],
+        };
+        put(&mut player.bytes, 0x150, 4);
+        put(&mut player.bytes, 0x228, 214013);
+        put(&mut player.bytes, 0x22c, 2531011);
+        put(&mut player.bytes, 0xca4, 700f32.to_bits());
+        let mut profiles = [[0; 0x650]; 10];
+        profiles[4][0x5bb] = 10;
+
+        // 469850 permits bidder -1. Category 43's history age then aliases
+        // player+13f4, the row used by 47d790. Both stores occur natively.
+        crate::ai_messages::offers::negotiation::remember(
+            &mut player,
+            43,
+            550f32.to_bits(),
+            -1,
+            &profiles,
+        )
+        .unwrap();
+        assert_eq!(word(&player.bytes, 0x13f4), 25);
+        assert_eq!(budget(&player, &profiles).unwrap(), 0.0);
+
+        // The lookup is backed by live neighboring profile bytes, rather
+        // than a zero fallback or a clamped difficulty row.
+        put(&mut profiles[5], 0x2e8, 0.25f32.to_bits());
+        profiles[5][0x2ec..0x2ee].copy_from_slice(&17u16.to_le_bytes());
+        assert_eq!(budget(&player, &profiles).unwrap(), 17.0);
+    }
+
     #[test]
     #[ignore = "requires original471320 observations"]
     fn matches_native_projected_income() {

@@ -8,7 +8,7 @@ pub fn extract(
     image: &crate::pe::PeImage<'_>,
     report: super::notice::Report,
 ) -> Result<GameDataStore, String> {
-    let mut builder = StoreBuilder::new(report);
+    let mut builder = StoreBuilder::new(report.clone());
     // The retry gate is evaluated only when requested by AI; it is not an
     // executable-admission or whole-city startup requirement.
     builder.declare(
@@ -104,5 +104,7 @@ pub fn extract(
         Ok((voices, _)) => builder.insert(AUCTION_VOICES, voices, false)?,
         Err(reason) => builder.unavailable(AUCTION_VOICES, reason)?,
     }
+    super::text_fields::extract(image, &mut builder, &report)?;
+    super::transport::extract(image.raw(), &mut builder)?;
     builder.finish()
 }

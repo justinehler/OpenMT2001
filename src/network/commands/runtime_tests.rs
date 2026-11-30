@@ -32,6 +32,7 @@ fn image_bytes() -> Vec<u8> {
     }
     crate::executable::world::testing::write_catalogs(&mut bytes, 0x1387a0, 0x139980);
     crate::game_data::cards::seed_fixture(&mut bytes, 0x134408);
+    crate::executable::world::testing::write_city_inputs(&mut bytes, 0x1368b8);
     bytes
 }
 /// A fresh road traffic pool with no vehicles, for the sample's traffic sum.
