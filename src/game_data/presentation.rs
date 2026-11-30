@@ -108,6 +108,20 @@ pub struct LandingLights {
 impl GameItem for LandingLights {}
 pub const LANDING_LIGHTS: ItemKey<LandingLights> = ItemKey::new("render", "landing_lights", 1);
 
+/// What the game itself supplies for the city's four flashing lights; the other
+/// two positions come from the flashing-light locator model.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlashingLights {
+    /// Size of each camera-facing square, before the last light's own scale.
+    pub size: f32,
+    /// Added to the height of the two lights the locator model places.
+    pub y_offset: f32,
+    /// Positions of the third and fourth lights.
+    pub placed: [[f32; 3]; 2],
+}
+impl GameItem for FlashingLights {}
+pub const FLASHING_LIGHTS: ItemKey<FlashingLights> = ItemKey::new("render", "flashing_lights", 1);
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Materials {
     pub available: [bool; 45],
