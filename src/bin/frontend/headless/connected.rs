@@ -571,6 +571,18 @@ pub fn advance(
     peer: &Peer,
     out: &mut dyn Write,
 ) -> Result<End, String> {
+    for &(slot, cash) in &options.starting_cash {
+        session
+            .world
+            .ledgers
+            .players
+            .get_mut(slot)
+            .ok_or("starting cash slot absent from roster")?
+            .cash = cash;
+    }
+    if !options.starting_cash.is_empty() {
+        session.roster.publish_accounts(&session.world.city)?;
+    }
     let start = session.world.clock.timing[0];
     let target = start.saturating_add(options.ticks);
     line(
@@ -690,6 +702,13 @@ pub fn advance(
     }
     line(out, &samples.summary(&end, session.world.clock.timing[0]))?;
     super::end_line(out, &end, session.world.clock.timing[0] - start)?;
+    if matches!(end, End::Result { .. })
+        && let Some(path) = &options.hold_result
+    {
+        while !path.exists() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
     Ok(end)
 }
 
@@ -1056,17 +1075,30 @@ pub fn compare_logs_with(host: &str, clients: &[&str], lost: &[usize]) -> Result
         }
     }
     if host_cut {
-        let survivors: Vec<_> = clients
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| !lost.contains(&(i + 1)))
-            .map(|(_, log)| *log)
-            .collect();
-        if let Some((reference, others)) = survivors.split_first()
+        let mut remaining: Vec<_> = clients.iter().enumerate().collect();
+        remaining.sort_by_key(|(i, log)| {
+            if lost.contains(&(i + 1)) {
+                hours(log).last().map_or(0, |h| h.tick)
+            } else {
+                u32::MAX
+            }
+        });
+        if let Some(((reference_index, reference), others)) = remaining.split_first()
             && !others.is_empty()
         {
-            compare_logs(reference, others)
-                .map_err(|error| format!("survivors after host loss: {error}"))?;
+            let other_logs: Vec<_> = others.iter().map(|(_, log)| **log).collect();
+            let remaining_lost: Vec<_> = remaining
+                .iter()
+                .enumerate()
+                .filter(|(_, (i, _))| lost.contains(&(i + 1)))
+                .map(|(i, _)| i)
+                .collect();
+            compare_logs_with(reference, &other_logs, &remaining_lost).map_err(|error| {
+                format!(
+                    "survivors after host loss (reference client {}): {error}",
+                    reference_index + 1
+                )
+            })?;
         }
     }
     let samples: Vec<_> = host
@@ -1465,11 +1497,33 @@ mod tests {
         let different = log(&day(Some((8750, 3))), "ticks");
         let error = compare_logs_with(&host, &[&left, &different], &[0]).unwrap_err();
         assert!(
-            error.starts_with("survivors after host loss: first divergent hour"),
+            error.starts_with(
+                "survivors after host loss (reference client 1): first divergent hour"
+            ),
             "{error}"
         );
-        // A deliberately lost client isn't a comparison survivor.
-        assert!(compare_logs_with(&host, &[&left, &different], &[0, 2]).is_ok());
+        // A lost successor still must agree through its own final hour.
+        assert!(compare_logs_with(&host, &[&left, &different], &[0, 2]).is_err());
+    }
+
+    #[test]
+    fn successive_authority_losses_compare_the_interval_between_losses() {
+        let host = day(None)[..8].join("\n") + "\n";
+        let successor = day(None)[..17].join("\n") + "\n";
+        let survivor = log(&day(None), "ticks");
+        assert!(compare_logs_with(&host, &[&successor, &survivor], &[0, 1]).is_ok());
+        let divergent = day(Some((7500, 3)))[..17].join("\n") + "\n";
+        assert!(
+            compare_logs_with(&host, &[&divergent, &survivor], &[0, 1])
+                .unwrap_err()
+                .contains("shared tag 3")
+        );
+        let other = log(&day(Some((12500, 3))), "ticks");
+        assert!(
+            compare_logs_with(&host, &[&successor, &survivor, &other], &[0, 1])
+                .unwrap_err()
+                .contains("shared tag 3")
+        );
     }
 
     #[test]
@@ -1512,6 +1566,8 @@ mod tests {
             shared_dir: None,
             pace_ms: 0,
             quit_at: None,
+            starting_cash: Vec::new(),
+            hold_result: None,
             actions: None,
         };
         let host = options(Start::Host {
