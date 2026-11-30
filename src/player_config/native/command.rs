@@ -188,6 +188,28 @@ fn resolve_source_at(
 mod tests {
     use super::*;
     #[test]
+    fn incomplete_locale_can_be_selected_before_optional_patch_repair() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut paths = crate::player_config::discovery::tests::tree(&temp.path().join("source"));
+        let language = paths.assets.join("language/ger");
+        std::fs::create_dir_all(&language).unwrap();
+        std::fs::write(language.join("tycoon.off"), b"invented offsets").unwrap();
+        let mut ui = ConsoleDialogs {
+            source: None,
+            patch: None,
+            error: None,
+            save: false,
+            locale: Some("ger".into()),
+        };
+        assert!(ui.choose_language(&mut paths).unwrap());
+        assert_eq!(paths.language, language);
+        assert!(!paths.language.join("tycoon.bin").exists());
+        assert!(
+            paths.validate().is_err(),
+            "final validation still requires the repaired files"
+        );
+    }
+    #[test]
     fn saved_source_keeps_the_selected_locale_on_unattended_setup() {
         let temp = tempfile::tempdir().unwrap();
         let source = crate::player_config::discovery::tests::tree(&temp.path().join("source"));

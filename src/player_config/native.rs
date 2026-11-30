@@ -362,7 +362,9 @@ fn language_choices(paths: &GamePaths) -> Vec<PathBuf> {
                 paths.assets.join("EURO2/language").join(code),
             ]
         })
-        .filter(|p| p.join("tycoon.off").is_file() && p.join("tycoon.bin").is_file())
+        // A selected patch may repair missing language files. Final validation
+        // happens after that step; selecting a locale must not preempt it.
+        .filter(|p| p.is_dir())
         .collect()
 }
 
