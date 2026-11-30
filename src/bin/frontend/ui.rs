@@ -9,6 +9,29 @@ use openmt2001::{
 };
 pub use text_entry::{text_entry, text_entry_style0};
 
+/// Original 443360 mode 4: pulse on press, skip held counts 1..=10,
+/// then pulse on every input service. Release and cancellation are silent.
+#[derive(Default)]
+pub struct ButtonRepeat {
+    count: u8,
+}
+impl ButtonRepeat {
+    pub fn press(&mut self) {
+        self.count = 1;
+    }
+    pub fn cancel(&mut self) {
+        self.count = 0;
+    }
+    pub fn held(&mut self) -> bool {
+        if self.count == 0 {
+            return false;
+        }
+        let pulse = self.count > 10;
+        self.count = self.count.saturating_add(1);
+        pulse
+    }
+}
+
 pub use openmt2001::human_dialog::integer_money;
 
 #[test]
@@ -989,6 +1012,22 @@ pub fn text_width(tab: &[u8], encoded: &[u8], scale: f32) -> Result<i32, String>
             .ok_or_else(|| "text width overflow".into())
     })
 }
+
+/// Bound externally supplied text to the selected font before measuring or
+/// drawing it. Missing glyphs are omitted; malformed local font assets still fail.
+pub fn supported_text(tab: &[u8], encoded: &[u8]) -> Result<Vec<u8>, String> {
+    let font = openmt2001::font::Font::parse(tab)?;
+    Ok(encoded
+        .iter()
+        .copied()
+        .filter(|&glyph| font.contains_glyph(glyph))
+        .collect())
+}
+
+/// The common language mapping, with unsupported peer characters omitted.
+pub fn literal_text(tab: &[u8], map: &[u8], text: &[u8]) -> Result<Vec<u8>, String> {
+    supported_text(tab, &openmt2001::prompt_format::map_text_lossy(text, map))
+}
 fn text_scaled(
     pages: &mut [Surface],
     tab: &[u8],
@@ -1934,3 +1973,7 @@ mod text_widget_style4_tests {
         assert_eq!(extent(&pages)[0], 108.5);
     }
 }
+
+#[cfg(any(test, feature = "test-support"))]
+#[path = "ui/peer_text_test.rs"]
+pub mod peer_text_test;

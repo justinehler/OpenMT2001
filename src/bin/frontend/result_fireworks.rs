@@ -10,6 +10,9 @@ const PARTICLES_PER_KIND: usize = 90;
 // Shared with the dedicated result GPU owner; generic particles keep512.
 pub(super) const POINT_CAPACITY: usize = 750;
 const ANGLE_STEP: f64 = 0.017_453_292_5; // Original double at 525bb8.
+// A stock launch can stay active after its lifetime becomes negative.
+// 453210 indexes the original alpha data with that signed lifetime.
+const ALPHA_PREFIX: usize = 256;
 const DT: f32 = f32::from_bits(0x3dcccccd); // 52508c.
 const GRAVITY: f32 = f32::from_bits(0x3ca3d70b); // 525bc4.
 
@@ -39,6 +42,7 @@ struct Emitter {
     kind: u8,
     size: f32,
     phase: u8,
+    gathered_counts: [usize; 2],
     launch: Vec<Option<Particle>>,
     burst: Vec<Option<Particle>>,
 }
@@ -51,6 +55,7 @@ impl Emitter {
             kind,
             size,
             phase: 1,
+            gathered_counts: [0; 2],
             launch: particles,
             burst: vec![None; PARTICLES_PER_KIND],
         }
@@ -83,7 +88,7 @@ pub struct Fireworks {
     origin: [f32; 3],
     rng: u32,
     emitters: Vec<Option<Emitter>>,
-    alpha: [[u8; 256]; 2],
+    alpha: [[u8; ALPHA_PREFIX + 256]; 2],
     burst_countdown: i32,
     tick: usize,
     submitted_count: usize,
@@ -99,9 +104,10 @@ impl Fireworks {
             1 => (30, [-172., 0., 201.], [310., 9.]),
             _ => return Err("unsupported original result fireworks setting".into()),
         };
-        let mut alpha = [[0; 256]; 2];
+        let mut alpha = [[0; ALPHA_PREFIX + 256]; 2];
         for (table, address) in alpha.iter_mut().zip([0x53a004, 0x53a104]) {
-            table.copy_from_slice(image.at(address, 256)?);
+            let bytes = image.at(address - ALPHA_PREFIX as u32, ALPHA_PREFIX + 256)?;
+            table.copy_from_slice(bytes);
         }
         Ok(Self {
             emitter_count,
@@ -295,9 +301,10 @@ impl Fireworks {
         };
         for _ in 0..count {
             let speed_random = self.next() & 0x3ff;
-            let speed_scale = if kind == 2 { 0.2 } else { 50. };
-            let speed =
-                ((speed_random as f32 * (1. / 1024.)) * 0.15 + 1.) * emitter.size * speed_scale;
+            let speed_scale = if kind == 2 { 0.2 } else { 0.25 };
+            let variation = if kind == 0 { 0.1 } else { 0.15 };
+            let speed = ((speed_random as f32 * (1. / 1024.)) * variation + 1.)
+                * (emitter.size * speed_scale);
             let velocity = self.random_velocity(speed);
             let color_kind = if let Some(palette) = palette {
                 palette
@@ -406,16 +413,14 @@ impl Fireworks {
                     }
                 }
                 self.secondary(&mut emitter);
-                if !emitter
-                    .launch
-                    .iter()
-                    .chain(emitter.burst.iter())
-                    .flatten()
-                    .any(|particle| particle.active != 0)
-                {
+                // 4549e0 checks the previous gather before gathering again.
+                // A particle expiring in the step still holds its emitter for
+                // the following update, until both old counts become zero.
+                if emitter.gathered_counts == [0; 2] {
                     emitter.phase = 0;
                 }
             }
+            emitter.gathered_counts = [0; 2];
             for (slot, particle) in emitter
                 .launch
                 .iter()
@@ -423,13 +428,17 @@ impl Fireworks {
                 .enumerate()
             {
                 if let Some(particle) = particle.filter(|particle| particle.active != 0) {
+                    emitter.gathered_counts[usize::from(slot >= PARTICLES_PER_KIND)] += 1;
                     let table = &self.alpha[particle.alpha_table as usize];
-                    let life = particle.life.clamp(0, 255) as usize;
-                    let alpha = table[life];
+                    let life = usize::try_from(i64::from(particle.life) + ALPHA_PREFIX as i64)
+                        .map_err(|_| "result particle alpha lifetime out of range")?;
+                    let alpha = *table
+                        .get(life)
+                        .ok_or("result particle alpha lifetime out of range")?;
                     draw.push((index, slot, particle.rgb, alpha, particle.size));
                 }
             }
-            self.emitters[index] = (emitter.phase != 0).then_some(emitter);
+            self.emitters[index] = Some(emitter);
         }
         self.submitted_count = draw.len();
         // 4530c0 advances only particles gathered before a fresh emitter is
@@ -459,6 +468,12 @@ impl Fireworks {
                         | u32::from(rgb[2]),
                     size,
                 });
+            }
+        }
+        // Retired emitters remain available to the gathered-particle step.
+        for emitter in &mut self.emitters[..self.emitter_count] {
+            if emitter.as_ref().is_some_and(|emitter| emitter.phase == 0) {
+                *emitter = None;
             }
         }
         if let Some(index) = self.emitters[..self.emitter_count]
@@ -492,6 +507,120 @@ impl Fireworks {
 mod tests {
     use super::*;
 
+    fn controlled_particle() -> Particle {
+        Particle {
+            active: 1,
+            life: 127,
+            decrement: 2,
+            position: [0.; 3],
+            velocity: [0.; 3],
+            size: 1.,
+            rgb: [255; 3],
+            alpha_table: 0,
+        }
+    }
+
+    fn controlled_effect(kind: u8, rng: u32) -> Fireworks {
+        let mut emitters = vec![None; EMITTER_LIMIT];
+        emitters[0] = Some(Emitter::new(kind, 6., controlled_particle()));
+        Fireworks {
+            emitter_count: 1,
+            spawn_width: [80., 9.],
+            origin: [-170., 0., -100.],
+            rng,
+            emitters,
+            alpha: [[255; ALPHA_PREFIX + 256]; 2],
+            burst_countdown: -1,
+            tick: 0,
+            submitted_count: 0,
+            points: Vec::new(),
+            sounds: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn gathered_particle_uses_signed_alpha_lifetime() {
+        let mut effect = controlled_effect(0, 13289);
+        let emitter = effect.emitters[0].as_mut().unwrap();
+        emitter.phase = 2;
+        emitter.gathered_counts = [1, 0];
+        emitter.launch[0].as_mut().unwrap().life = -1;
+        effect.alpha[0][ALPHA_PREFIX - 1] = 123;
+        effect.alpha[0][ALPHA_PREFIX] = 0;
+        let point = effect.tick().unwrap()[0];
+        assert_eq!(point.argb >> 24, 123);
+    }
+
+    #[test]
+    fn burst_first_update_distances_follow_original_strength_and_variation() {
+        // Source-derived 4532c0 contract, not a captured original run. These
+        // seeds give the first spark a speed fraction of 0 or 1023/1024,
+        // after the two service draws and any shared-palette draw.
+        let distances = [
+            (0, 0.15, 0.16498535),
+            (1, 0.15, 0.17247803),
+            (2, 0.12, 0.13798243),
+            (3, 0.15, 0.17247803),
+            (4, 0.15, 0.17997071),
+            (5, 0.15, 0.17247803),
+        ];
+        for (kind, base, maximum) in distances {
+            let seeds = if kind < 2 { [573, 894] } else { [566, 568] };
+            for (seed, expected) in seeds.into_iter().zip([base, maximum]) {
+                let mut effect = controlled_effect(kind, seed);
+                let points = effect.tick().unwrap();
+                let distance = points[0].position.iter().map(|v| v * v).sum::<f32>().sqrt();
+                assert!(
+                    (distance - expected).abs() < 0.00001,
+                    "burst kind {kind}, seed {seed}: first-update distance {distance}, expected {expected}"
+                );
+                assert_eq!(effect.emitters[0].as_ref().unwrap().phase, 2);
+            }
+        }
+    }
+
+    #[test]
+    fn emitter_reuse_waits_for_both_previous_gather_counts_to_clear() {
+        // Source-derived 4549e0/455080 contract. Isolate the final particle in
+        // each pool, with no other free emitter and no secondary source slot.
+        for final_in_launch in [true, false] {
+            let mut effect = controlled_effect(0, 0x12345678);
+            effect.emitters[0].as_mut().unwrap().launch[0]
+                .as_mut()
+                .unwrap()
+                .velocity[1] = 100.;
+            effect.tick().unwrap(); // Prime the prior gather through real service.
+            let emitter = effect.emitters[0].as_mut().unwrap();
+            emitter.phase = 2;
+            emitter.launch.fill(None);
+            emitter.burst.fill(None);
+            let mut last = controlled_particle();
+            last.life = 2;
+            if final_in_launch {
+                emitter.launch[0] = Some(last);
+            } else {
+                emitter.burst[0] = Some(last);
+            }
+            let rng = effect.rng_state();
+            assert_eq!(effect.tick().unwrap().len(), 1); // N: last particle expires.
+            assert_eq!(effect.rng_state(), rng);
+            assert!(effect.tick().unwrap().is_empty()); // N+1: gather becomes empty.
+            assert_eq!(
+                effect.rng_state(),
+                rng,
+                "replacement launch must wait until N+2"
+            );
+            assert_eq!(effect.emitters[0].as_ref().unwrap().phase, 2);
+            assert!(effect.tick().unwrap().is_empty()); // N+2: one replacement launch.
+            assert_eq!(effect.emitters[0].as_ref().unwrap().phase, 1);
+            let mut expected_rng = rng;
+            for _ in 0..7 {
+                expected_rng = expected_rng.wrapping_mul(0x343fd).wrapping_add(0x269ec3);
+            }
+            assert_eq!(effect.rng_state(), expected_rng);
+        }
+    }
+
     #[test]
     fn collector_prefix_750_preserves_order_and_steps_rejected_tail() {
         // Controlled original field contract, not an original capture: legal
@@ -522,6 +651,7 @@ mod tests {
                     next_id += 1;
                 }
                 remaining -= take;
+                emitter.gathered_counts = [1, take];
                 *target = Some(emitter);
             }
             assert_eq!((next_id, remaining), (count, 0));
@@ -709,6 +839,164 @@ mod tests {
     #[test]
     #[ignore = "requires 200-frame v1.4 particle lifecycle fixture"]
     fn matches_native_firework_lifecycle() {
+        // This capture samples only the first three points. Its first emitter
+        // stays in launch phase, so burst positions and emitter reuse require
+        // a longer capture with samples beyond this emitter.
         compare_fixture("OPENMT2001_NATIVE_RESULT_PARTICLE_FULL", 0.02);
+    }
+
+    fn compare_native_bursts_and_reuse(compare_positions: bool) {
+        let executable = std::fs::read(openmt2001::fixtures::path("EXE")).unwrap();
+        let image = PeImage::parse(&executable).unwrap();
+        let fixture =
+            std::fs::read(openmt2001::fixtures::path("NATIVE_RESULT_PARTICLE_BURSTS")).unwrap();
+        assert_eq!(&fixture[..8], b"MTRSFB01");
+        let mut at = 8;
+        let mut word = || {
+            let value = u32::from_le_bytes(fixture[at..at + 4].try_into().unwrap());
+            at += 4;
+            value
+        };
+        for setting in 0..=1 {
+            assert_eq!(word(), setting);
+            let seed = word();
+            let frames = word();
+            let emitter_count = word() as usize;
+            assert!(frames > 200);
+            assert_eq!(emitter_count, if setting == 0 { 20 } else { 30 });
+            let mut effect = Fireworks::new(&image, setting, seed).unwrap();
+            let mut previous = vec![[0; 6]; emitter_count];
+            let mut penultimate = previous.clone();
+            let mut bursts = [false; 6];
+            let mut reuse_frames = Vec::new();
+            for frame in 1..=frames {
+                let rng = word();
+                let submitted = word();
+                let sampled = word() as usize;
+                let expected: Vec<[u32; 6]> = (0..emitter_count)
+                    .map(|_| std::array::from_fn(|_| word()))
+                    .collect();
+                let points = effect.tick().unwrap().to_vec();
+                assert_eq!(
+                    effect.rng_state(),
+                    rng,
+                    "setting {setting} frame {frame} RNG"
+                );
+                assert_eq!(
+                    effect.submitted_count() as u32,
+                    submitted,
+                    "setting {setting} frame {frame} submitted count"
+                );
+                assert_eq!(sampled, submitted.min(POINT_CAPACITY as u32) as usize);
+                assert_eq!(points.len(), sampled);
+                for (index, state) in expected.iter().enumerate() {
+                    let [kind, phase, _, _, launch_active, trail_active] = *state;
+                    if previous[index][1] == 1 && phase == 2 {
+                        bursts[kind as usize] = true;
+                    }
+                    if frame > emitter_count as u32 && phase == 1 && previous[index][1] != 1 {
+                        // N is the final live-particle step. N+1 clears the
+                        // previous gather; 4549e0 permits reuse only in N+2.
+                        if reuse_frames.is_empty() {
+                            assert_eq!(penultimate[index][1], 2);
+                            assert!(penultimate[index][2] + penultimate[index][3] > 0);
+                            assert_eq!(&penultimate[index][4..6], &[0; 2]);
+                            assert_eq!(previous[index][1], 2);
+                            assert_eq!(&previous[index][2..6], &[0; 4]);
+                        }
+                        reuse_frames.push(frame);
+                    }
+                    let actual = effect.emitters[index].as_ref();
+                    assert_eq!(
+                        actual.map_or(0, |e| u32::from(e.phase)),
+                        phase,
+                        "setting {setting} frame {frame} emitter {index} phase"
+                    );
+                    if phase != 0 {
+                        let actual = actual.unwrap();
+                        assert_eq!(
+                            u32::from(actual.kind),
+                            kind,
+                            "setting {setting} frame {frame} emitter {index} kind"
+                        );
+                        for (pool, active) in [
+                            (&actual.launch, launch_active),
+                            (&actual.burst, trail_active),
+                        ] {
+                            assert_eq!(
+                                pool.iter().flatten().filter(|p| p.active != 0).count() as u32,
+                                active,
+                                "setting {setting} frame {frame} emitter {index} active count"
+                            );
+                        }
+                    }
+                }
+                for (point_index, point) in points.iter().enumerate() {
+                    let emitter = word() as usize;
+                    let slot = word() as usize;
+                    assert!(emitter < emitter_count && slot < 2 * PARTICLES_PER_KIND);
+                    let position = [word(), word(), word()];
+                    let argb = word();
+                    let size = word();
+                    if compare_positions {
+                        let owner = effect.emitters[emitter].as_ref().unwrap();
+                        let particle = if slot < PARTICLES_PER_KIND {
+                            owner.launch[slot]
+                        } else {
+                            owner.burst[slot - PARTICLES_PER_KIND]
+                        }
+                        .unwrap();
+                        for (axis, bits) in position.into_iter().enumerate() {
+                            let expected = f32::from_bits(bits);
+                            assert!(
+                                (point.position[axis] - expected).abs() < 0.02,
+                                "setting {setting} frame {frame} emitter {emitter} slot {slot} point {point_index} axis {axis}: {} vs {expected}",
+                                point.position[axis]
+                            );
+                            assert_eq!(
+                                particle.position[axis], point.position[axis],
+                                "setting {setting} frame {frame} particle identity/order"
+                            );
+                        }
+                        assert_eq!(point.argb, argb, "setting {setting} frame {frame} color");
+                        assert_eq!(
+                            point.size.to_bits(),
+                            size,
+                            "setting {setting} frame {frame} size"
+                        );
+                    }
+                }
+                penultimate = previous;
+                previous = expected;
+            }
+            assert!(
+                bursts.into_iter().all(|seen| seen),
+                "recording must reach all six burst kinds"
+            );
+            assert!(
+                !reuse_frames.is_empty(),
+                "recording must reach emitter reuse"
+            );
+            assert!(
+                reuse_frames[0] + 2 <= frames,
+                "recording must continue beyond reuse"
+            );
+            eprintln!(
+                "setting {setting}: {frames} updates, all six burst kinds, reuse at {reuse_frames:?}"
+            );
+        }
+        assert_eq!(at, fixture.len());
+    }
+
+    #[test]
+    #[ignore = "requires extended v1.4 burst and emitter reuse recording"]
+    fn matches_native_burst_particles() {
+        compare_native_bursts_and_reuse(true);
+    }
+
+    #[test]
+    #[ignore = "requires extended v1.4 burst and emitter reuse recording"]
+    fn matches_native_emitter_reuse() {
+        compare_native_bursts_and_reuse(false);
     }
 }

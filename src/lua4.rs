@@ -1663,3 +1663,6 @@ mod function_alias_tests;
 #[cfg(test)]
 #[path = "lua4/timed_event_load_tests.rs"]
 mod timed_event_load_tests;
+
+#[cfg(test)]
+mod older_content_tests;
