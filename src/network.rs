@@ -600,3 +600,6 @@ pub struct Frame {
     pub sequence: u64,
     pub message: Message,
 }
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod peer_text_test;

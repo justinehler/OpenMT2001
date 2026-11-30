@@ -216,14 +216,7 @@ impl Dialog {
                     // 4e7fe0/4e7690 draw each byte as row0[byte - 32] and end
                     // the substitution at the first byte below 32.
                     let row = strings.first().ok_or("Human dialog glyph row missing")?;
-                    name.iter()
-                        .take_while(|&&b| b >= 32)
-                        .map(|&b| {
-                            row.get(usize::from(b - 32))
-                                .copied()
-                                .ok_or("Human dialog name glyph missing")
-                        })
-                        .collect::<Result<Vec<_>, _>>()?
+                    crate::prompt_format::map_text_lossy(name, row)
                 }
                 Argument::Language(id) => strings
                     .get(*id as usize)

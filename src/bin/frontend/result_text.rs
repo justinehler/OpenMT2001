@@ -208,24 +208,7 @@ impl Assets {
             .strings
             .first()
             .ok_or("result title alphabet missing")?;
-        let mut glyphs = Vec::new();
-        for &byte in text {
-            let indices: &[usize] = if byte == 10 {
-                &[60, 78]
-            } else if byte < 32 {
-                break;
-            } else {
-                &[usize::from(byte) - 32]
-            };
-            for &index in indices {
-                glyphs.push(
-                    *alphabet
-                        .get(index)
-                        .ok_or("result title byte outside alphabet")?,
-                );
-            }
-        }
-        Ok(glyphs)
+        ui::literal_text(&self.tab, alphabet, text)
     }
 
     fn credit_surfaces(
@@ -301,6 +284,26 @@ fn centered_line(
 mod tests {
     use super::*;
     use openmt2001::outcome_notice::Sequence;
+
+    #[test]
+    fn literal_result_text_all_bytes_and_lengths_draw_without_font_errors() {
+        use crate::ui::peer_text_test as peer;
+        let mut assets = Assets {
+            pages: vec![Surface::solid(); 2],
+            tab: ui::synthetic_text_font(5, 8),
+            credit_heading_pages: vec![],
+            credit_heading_tab: vec![],
+            strings: vec![peer::alphabet()],
+        };
+        for map in [peer::alphabet(), (0..95).collect()] {
+            assets.strings[0] = map;
+            for name in peer::cases() {
+                let mut result = ResultPresentation::new(Sequence::Win, (0, 1));
+                result.cut_scene_string = Some(name);
+                assets.surfaces(&result, 255).unwrap();
+            }
+        }
+    }
 
     #[test]
     fn literal_title_reaches_font4_centered_draw_model_through_the_language_alphabet() {
