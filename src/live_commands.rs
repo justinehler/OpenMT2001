@@ -1398,7 +1398,7 @@ pub fn expire_leases(
         refresh_counter: city.ownership_refresh_counter,
         accounting_enabled: context.accounting_enabled,
         current_player: Some(current),
-        notification_threshold: context.image.f32_at(0x525040)?,
+        notification_threshold: context.image.player_notification_threshold()?,
     };
     let broadcast = word(&roster.manager.bytes, 12);
     let result =
@@ -1525,7 +1525,7 @@ pub fn property_transfer(
         refresh_counter: city.ownership_refresh_counter,
         accounting_enabled: context.accounting_enabled,
         current_player: current,
-        notification_threshold: context.image.f32_at(0x525040)?,
+        notification_threshold: context.image.player_notification_threshold()?,
     };
     let mut seam = |world: &mut World<'_>, call| match call {
         Seam::AiOwnershipLists { player } => crate::ai_ownership::maintain_player(

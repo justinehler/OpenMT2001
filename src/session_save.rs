@@ -1400,7 +1400,7 @@ impl SaveProjection<'_> {
             .map_err(|_| "pending pool size mismatch")?;
         let objective = self.city.objective.to_bytes();
         let mut state = writer::State {
-            compatibility: image.at(0x545d1c, 40)?.try_into().unwrap(),
+            compatibility: &image.session_save_compatibility()?,
             level,
             difficulty: self.difficulty as u32,
             current_cash: self.city.ledgers.players[current].cash,

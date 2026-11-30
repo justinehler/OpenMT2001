@@ -179,7 +179,7 @@ fn property_posts_precede_owner_stores_and_keep_each_payment_separate() {
             refresh_counter: 0,
             accounting_enabled: false,
             current_player: None,
-            notification_threshold: 0.,
+            notification_threshold: Some(0.),
         };
         let mut postings = Vec::new();
         let result = world.apply(0, 0, value, &mut |world, call| {

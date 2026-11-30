@@ -122,7 +122,7 @@ pub struct Session<'data> {
     pub connected: Option<crate::network::SessionLink>,
     pub building_styles: crate::building_styles::Styles,
     pub era_styles: [crate::building_styles::Styles; 8],
-    pub player_style_indices: [i32; 6],
+    pub player_style_indices: Option<[i32; 6]>,
     pub difficulty: usize,
     /// Original level object+85c.48d439 leaves this zero for mode2 normal
     /// scenarios; tutorial modes1/7 set it to one. Retain the byte because
@@ -2346,16 +2346,7 @@ impl<'data> Session<'data> {
                 .ok_or("fresh era leaves original style banks")?
                 .clone(),
             era_styles: input.era_styles,
-            player_style_indices: std::array::from_fn(|i| {
-                i32::from_le_bytes(
-                    input
-                        .image
-                        .at(0x53c9dc + i as u32 * 4, 4)
-                        .unwrap()
-                        .try_into()
-                        .unwrap(),
-                )
-            }),
+            player_style_indices: input.image.player_appearance()?,
             difficulty: input.difficulty as usize,
             // The original sixteen campaign registrations use mode2.
             tutorial_state: u8::from(matches!(id, 100000..=100012)),

@@ -1,0 +1,93 @@
+//! Invented zero-valued inputs for tests whose subject is session behavior,
+//! rather than executable discovery. No source file or native offset is used.
+use super::*;
+use super::{players::*, scripts::*};
+pub fn session_defaults() -> GameDataStore {
+    defaults(None)
+}
+pub fn session_defaults_for_image(image: &crate::pe::PeImage<'_>) -> GameDataStore {
+    // Compose explicitly authored session and AI inputs with the other
+    // families provided by this synthetic PE. This is a test-only substitute.
+    let mut data = crate::executable::game_data::extract(image, Report::default()).unwrap();
+    let mut session = defaults(Some(image));
+    data.entries.append(&mut session.entries);
+    if let Ok(mut ai) = super::testing::authored_ai(image.raw().file_bytes()) {
+        data.entries.append(&mut ai.entries);
+    }
+    data
+}
+fn defaults(image: Option<&crate::pe::PeImage<'_>>) -> GameDataStore {
+    fn insert<T: GameItem>(builder: &mut StoreBuilder, key: ItemKey<T>, value: T) {
+        builder
+            .declare(key, SourceId(0), 0, vec![], vec![])
+            .unwrap();
+        builder.insert(key, value, false).unwrap();
+    }
+    let mut builder = StoreBuilder::new(crate::executable::notice::Report::current());
+    insert(&mut builder, INITIAL_CASH, InitialCash { amount: 0. });
+    insert(&mut builder, DEFAULT_NAME, DefaultName { bytes: vec![] });
+    insert(&mut builder, NOTIFICATION, Notification { threshold: 0. });
+    insert(&mut builder, APPEARANCE, Appearance { selectors: [0; 6] });
+    insert(
+        &mut builder,
+        SAVE_COMPATIBILITY,
+        SaveCompatibility { words: [0; 10] },
+    );
+    insert(
+        &mut builder,
+        OFFER_RETRY,
+        OfferRetry {
+            loan_cash_cutoff: 0.,
+        },
+    );
+    for (key, symbols) in [
+        (CAMERA, CAMERA_SYMBOLS),
+        (TUTORIAL, TUTORIAL_SYMBOLS),
+        (OBJECTIVES, OBJECTIVE_SYMBOLS),
+    ] {
+        insert(
+            &mut builder,
+            key,
+            NumericBindings {
+                values: vec![0.; symbols.len()],
+            },
+        );
+    }
+    insert(
+        &mut builder,
+        COMMODITY_DEFAULTS,
+        CommodityDefaults {
+            rows: std::array::from_fn(|i| CommodityDefinition {
+                ordinal: i as u32,
+                label: crate::executable::text::NativeTextRow(0),
+                short_label: crate::executable::text::NativeTextRow(0),
+                metadata: 0,
+                activity: [0; 4],
+                value: 0.,
+                markup: 0.,
+            }),
+        },
+    );
+    builder
+        .declare(world::CATEGORY_CATALOG, SourceId(0), 0, vec![], vec![])
+        .unwrap();
+    match image
+        .map(|image| image.world_category_catalog())
+        .transpose()
+    {
+        Ok(Some(catalog)) => builder
+            .insert(world::CATEGORY_CATALOG, catalog, false)
+            .unwrap(),
+        _ => builder
+            .unavailable(world::CATEGORY_CATALOG, Absence::Missing)
+            .unwrap(),
+    }
+    builder.finish().unwrap()
+}
+
+/// Parse a synthetic session fixture and retain its explicit invented inputs.
+pub fn session_image(bytes: &[u8]) -> Result<crate::pe::PeImage<'_>, String> {
+    let image = crate::pe::PeImage::parse(bytes)?;
+    let data = session_defaults_for_image(&image);
+    crate::pe::PeImage::with_test_game_data(bytes, data)
+}

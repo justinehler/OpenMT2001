@@ -78,7 +78,7 @@ fn kind(packet: &Packet) -> u32 {
 #[test]
 fn client_card_request_reaches_the_authority_deck_and_only_the_client_inbox_takes_the_reply() {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let (host, client, peer) = crate::network::lobby::worker::tests::playing_pair(false);
     let owners = vec![Some(0), Some(peer)];
     let hb = host.bind_world(1).unwrap();

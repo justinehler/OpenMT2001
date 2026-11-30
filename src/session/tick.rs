@@ -1395,9 +1395,9 @@ impl Session<'_> {
                                             ownership_refresh_counter:&mut city.ownership_refresh_counter,
                                             utility_enabled:context.utilities.enabled,
                                             liquidation_targets:&mut self.roster.liquidation_targets,
-                                            colors:Some(crate::ai_messages::offers::execution::Colors{
+                                            colors:self.player_style_indices.as_ref().map(|players| crate::ai_messages::offers::execution::Colors{
                                                 banks:[&self.building_styles.qualities[0],&self.building_styles.qualities[1],&self.building_styles.qualities[2]],
-                                                players:&self.player_style_indices,
+                                                players,
                                             }),
                                             category_counts:&mut self.roster.category_counts,
                                             ai_demand_rows:&city.ai_demand.rows,
