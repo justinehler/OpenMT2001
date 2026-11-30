@@ -396,11 +396,9 @@ pub(crate) fn board_strings(installer: &Path) -> Result<Vec<Vec<u8>>, String> {
 /// currency and property labels. The current frontend selects supplied USA.
 pub fn localized_strings(installer: &Path, base: &[&[u8]]) -> Result<Vec<Vec<u8>>, String> {
     let mut strings: Vec<_> = base.iter().map(|s| s.to_vec()).collect();
-    for (i, text) in board_strings(installer)?.into_iter().skip(1).enumerate() {
-        *strings
-            .get_mut(2242 + i)
-            .ok_or("board language destination range")? = text;
-    }
+    let path = installer.join("Standard/fonts/board/usa/tycoon");
+    let board = openmt2001::packed_language::PackedLanguage::load(&path)?;
+    crate::board_selection::overlay(&mut strings, &board)?;
     Ok(strings)
 }
 

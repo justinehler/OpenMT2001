@@ -9,6 +9,7 @@ pub struct State {
     /// Original93af08 structure, including untouched padding.
     pub tweaks: [u8; 36],
     selected_income: crate::economy::OwnerIncomeSettings,
+    income_written: [bool; 6],
 }
 impl State {
     /// Fresh-process zero-filled globals; original4dd1d0 also clears Tweaks.
@@ -19,11 +20,29 @@ impl State {
             itchy_counter: 0,
             subway_threshold: 0,
             tweaks: [0; 36],
+            income_written: [false; 6],
             selected_income: crate::economy::OwnerIncomeSettings {
                 multiplier: 0.,
                 daily_freight: 0.,
             },
         }
+    }
+    /// Supply the common engine rules when an older default script omits the
+    /// later income properties. Explicit authored values, including zero, win.
+    pub fn fill_omitted_income(&mut self) -> Result<(), String> {
+        for difficulty in 0..3 {
+            let defaults = crate::economy::OwnerIncomeSettings::original_hub(difficulty as u32)?;
+            for (index, value) in [
+                (difficulty, defaults.multiplier),
+                (difficulty + 3, defaults.daily_freight),
+            ] {
+                if !self.income_written[index] {
+                    let at = 12 + index * 4;
+                    self.tweaks[at..at + 4].copy_from_slice(&value.to_le_bytes());
+                }
+            }
+        }
+        Ok(())
     }
     /// 0048d130 publishes both selected globals. Later Tweaks writes only
     /// change the configuration; unsupported selectors leave the globals alone.
@@ -156,6 +175,9 @@ impl Bindings {
                     return Ok(Some(f64::from(state.tweaks[at])));
                 }
                 if let Some(value) = write {
+                    if kind == 2 {
+                        state.income_written[(at - 12) / 4] = true;
+                    }
                     let bits = if kind == 1 {
                         (crate::economy::ftol_low_word(value) as u32).to_le_bytes()
                     } else {
@@ -313,5 +335,35 @@ mod tests {
             }
         }
         assert_eq!(at, data.len());
+    }
+}
+
+#[cfg(test)]
+mod older_content_tests {
+    use super::*;
+    #[test]
+    fn older_content_omitted_income_uses_common_rules_but_explicit_zero_is_retained() {
+        let mut vm = Runtime::new().unwrap();
+        let bindings = Bindings::register(&mut vm, 20).unwrap();
+        let mut state = State::fresh();
+        vm.execute(
+            "synthetic defaults",
+            b"Tweaks.railutilincomeEASY=0",
+            &mut |id, args| bindings.handle(id, args, &mut state),
+        )
+        .unwrap();
+        state.fill_omitted_income().unwrap();
+        state.apply_difficulty(0);
+        assert_eq!(state.selected_income().multiplier, 0.);
+        for difficulty in 1..3 {
+            state.apply_difficulty(difficulty);
+            let defaults =
+                crate::economy::OwnerIncomeSettings::original_hub(difficulty as u32).unwrap();
+            assert_eq!(state.selected_income().multiplier, defaults.multiplier);
+            assert_eq!(
+                state.selected_income().daily_freight,
+                defaults.daily_freight
+            );
+        }
     }
 }
