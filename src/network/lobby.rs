@@ -62,7 +62,8 @@ fn text(bytes: &[u8], max: usize) -> bool {
 /// Name edits use the same printable Windows-1252 alphabet as the local editor.
 /// Undefined code-page bytes cannot be entered locally and are rejected on the wire.
 fn valid_name(name: &[u8]) -> bool {
-    text(name, 31)
+    name.len() <= 31
+        && name.iter().all(|&b| b >= 32 && b != 127)
         && !name
             .iter()
             .any(|b| matches!(b, 0x81 | 0x8d | 0x8f | 0x90 | 0x9d))
@@ -121,7 +122,7 @@ impl Snapshot {
                 return Err(Error::Row);
             }
             if matches!(slot.player.kind, RowKind::Human | RowKind::Ai) {
-                if !text(&slot.player.name, 31) {
+                if !slot.player.name.is_empty() && !text(&slot.player.name, 31) {
                     return Err(Error::Row);
                 }
                 let token = slot.player.token as usize;
