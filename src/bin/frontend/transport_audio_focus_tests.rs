@@ -530,10 +530,11 @@ fn train_route_dwell_departure_and_end_reach_player_with_retained_cursor() {
             variant: 0,
             auxiliaries: [[0; 300]; 2],
             effects: [[0; 20]; 9],
-            models: [0; 4],
+            models: Some([0; 4]),
         },
         aircraft: [[0; 304]; 8],
         trains: [[0; 60]; 10],
+        train_motion: None,
         environment: scene::Environment::default(),
         first_frame: false,
     };
