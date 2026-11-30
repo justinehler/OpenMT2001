@@ -302,6 +302,13 @@ impl SceneInputs {
                 } else {
                     None
                 };
+                let navigator_worker = if produce_camera && !review_camera {
+                    let (worker, ui) = crate::live_host::navigator_input::channel();
+                    loaded.navigator_input = Some(ui);
+                    Some(worker)
+                } else {
+                    None
+                };
                 let ui_camera_reader = if produce_camera && !review_camera {
                     let (publisher, reader) =
                         crate::save_menu::camera_source::channel(session.world.topology.epoch());
@@ -326,6 +333,7 @@ impl SceneInputs {
                     if produce_camera {
                         host.enable_direct_end_presentation();
                     }
+                    host.navigator_input = navigator_worker;
                     macro_rules! cancelled_session {
                         () => {{
                             host.retire_direct_end_presentation();
@@ -2499,6 +2507,7 @@ impl SceneInputs {
             );
         }
         Ok(LoadedInspection {
+            navigator_input: None,
             tutorial_session: session.tutorial_state == 1,
             camera_epoch: None,
             camera_publisher: None,
@@ -2603,6 +2612,7 @@ impl SceneInputs {
             Some(&self.style),
         )
         .map(|scene| LoadedInspection {
+            navigator_input: None,
             tutorial_session: false,
             camera_epoch: None,
             camera_publisher: None,

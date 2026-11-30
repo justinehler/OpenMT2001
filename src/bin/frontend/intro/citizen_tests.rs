@@ -23,6 +23,7 @@ fn epoch() -> openmt2001::level_startup::SourceEpoch {
         }
     }
     openmt2001::executable::world::testing::write_catalogs(&mut bytes, 0x1387a0, 0x139980);
+    openmt2001::executable::world::testing::write_city_inputs(&mut bytes, 0x1368b8);
     let image = openmt2001::game_data::test_support::session_image(&bytes).unwrap();
     let board = Board::from_v14(&image).unwrap();
     let timetable = [
