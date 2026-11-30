@@ -1,5 +1,6 @@
 //! Original result hubs execute in the retained scenario VM and city.
 use super::{CommandAssets, Session};
+use crate::content_path::ContentPath as _;
 use crate::{business_binding, level_script, level_startup, lua4::Value, outcome_notice::Sequence};
 
 /// One original4b1b20 record: optional localized heading plus up to five
@@ -196,13 +197,17 @@ impl Session<'_> {
             Sequence::Lose => "LOSE_SEQUENCE",
             Sequence::Complete => "COMPLETE_SEQUENCE",
         };
-        let path = self.script_directory.join(folder).join("hub.lua");
+        let path = self
+            .script_directory
+            .content_join(folder)
+            .content_join("hub.lua");
         let source = crate::stall::read(&path, crate::stall_site!("scenario script file read"))
             .map_err(|e| format!("{}: {e}", path.display()))?;
         let medallions = self.landlord_medallion_characters()?;
         let mut presentation = ResultPresentation::new(sequence, characters);
         presentation.medallion_characters = medallions;
         self.result_presentation = Some(presentation);
+        self.hooks.script_camera_result = true;
         let result = self.run_result(
             &format!("{folder}/hub.lua"),
             Some(&source),
@@ -211,6 +216,7 @@ impl Session<'_> {
         );
         if result.is_err() {
             self.result_presentation = None;
+            self.hooks.script_camera_result = false;
         }
         result?;
         Ok(())

@@ -107,7 +107,6 @@ impl AwaitingChild5 {
     ///the same failed candidate in its slot and cannot replay construction.
     pub fn continue_child1(
         slot: &mut Option<AwaitingOtherMainChildren>,
-        executable: &[u8],
         text: &mut UiTextResources,
         p: &mut Primitives,
         images: &mut Images,
@@ -127,42 +126,7 @@ impl AwaitingChild5 {
                     .into(),
             );
         }
-        let pe = PeImage::parse(executable)?;
-        //Use this prefix's actual source image, not a new static/default world.
-        //Validate the reached code and constant/table bytes against that image.
-        for (at, n) in [
-            (0x401000, 0x53f0),
-            (0x41f120, 0x60),
-            (0x41f510, 0x240),
-            (0x42ebe0, 0x560),
-            (0x430790, 0x250),
-            (0x430b10, 0x20),
-            (0x431290, 0xa0),
-            (0x431e80, 0x30),
-            (0x43ec30, 0xf0),
-            (0x43f800, 0x200),
-            (0x442960, 0xc0),
-            (0x52501c, 0xf8),
-            (0x525290, 52),
-            (0x525308, 52),
-            (0x534d70, 20),
-            (0x53322c, 12),
-        ] {
-            if pe.at(at, n)? != p.cells().read(at, n)? {
-                return Err(format!(
-                    "4055f0 source{at:x} differs from retained prefix PE"
-                ));
-            }
-        }
-        for (at, target) in [
-            (0x525308 + 4, 0x431290),
-            (0x525290 + 4, 0x42f140),
-            (0x525908 + 0x2c, 0x43b370),
-        ] {
-            if word(&pe, at)? != target {
-                return Err("4055f0 required concrete subtype dispatch differs".into());
-            }
-        }
+        let d = p.data();
         if images.ui_dimensions != [640, 480] {
             return Err("4055f0 retained640 image domain changed".into());
         }
@@ -181,7 +145,7 @@ impl AwaitingChild5 {
             .as_mut()
             .unwrap()
             .inner
-            .property_layout(&pe, p, text.fonts_mut(), images)
+            .property_layout(&d, p, text.fonts_mut(), images)
             .map_err(|e| format!("401000/4055f0 actual child1: {e}"));
         match result {
             Ok(()) => {
@@ -359,7 +323,7 @@ impl Product {
         list_offset: u32,
         selector_offset: u32,
         y: i32,
-        pe: &PeImage<'_>,
+        d: &ConstructionData,
         p: &mut Primitives,
         fonts: &mut Fonts,
         images: &mut Images,
@@ -367,7 +331,7 @@ impl Product {
     ) -> Result<(), String> {
         let top = unsigned(y as u32)?;
         let right = minus(self.main_window[2], self.scrollbar_width)?;
-        let bottom = minus(self.main_window[3], float(pe, 0x525028)?)?;
+        let bottom = minus(self.main_window[3], d.layout.metrics.bottom_margin)?;
         let e = [self.main_window[0], top, right, bottom, 0.5];
         let list = self.make_columns(list_offset, e, true, fonts, 0x41f64c)?;
         self.node_mut(list)?.shown = 0;
@@ -381,7 +345,7 @@ impl Product {
             y,
             h,
             self.counter,
-            pe,
+            d,
             images,
             0x41f707,
         )?;
@@ -400,7 +364,7 @@ impl Product {
             s.last_list = Some(list);
         }
         self.record(0x431ea0, selector, Event::Attach(list));
-        self.show_selector(selector, 0, float(pe, 0x525040)?, 0x41f737)?;
+        self.show_selector(selector, 0, d.layout.metrics.zero, 0x41f737)?;
         //430b10(1) occurs AFTER attachment/show, unlike the standalone6c.
         let Subtype::SpecialList3Texts(l) = &mut self.node_mut(list)?.subtype else {
             unreachable!()
@@ -539,7 +503,7 @@ impl Product {
     }
     fn centered_button(
         &self,
-        pe: &PeImage<'_>,
+        d: &ConstructionData,
         images: &mut Images,
         top: f32,
     ) -> Result<[f32; 5], String> {
@@ -547,7 +511,8 @@ impl Product {
         let h = images.dimension(0x68af58, 1)? as i32;
         let half = w.wrapping_sub(w >> 31) >> 1; //CDQ/SUB/SAR, native truncation toward0
         let mut x = sub(self.main_window[2], self.main_window[0])?;
-        x.mul_f32(float(pe, 0x52502c)?).map_err(str::to_owned)?;
+        x.mul_f32(d.layout.metrics.center_factor)
+            .map_err(str::to_owned)?;
         x.add(Sum::from_i32(half).negated());
         let x = ftol(x)?;
         let mut x = Sum::from_i32(x);
@@ -559,7 +524,7 @@ impl Product {
     }
     fn property_layout(
         &mut self,
-        pe: &PeImage<'_>,
+        d: &ConstructionData,
         p: &mut Primitives,
         fonts: &mut Fonts,
         images: &mut Images,
@@ -586,14 +551,14 @@ impl Product {
         }
         let mut baseline = sum(descriptor.position[1])?;
         baseline
-            .add_f32(float(pe, 0x525078)?)
+            .add_f32(d.layout.metrics.row_advance)
             .map_err(str::to_owned)?;
         let baseline = ftol(baseline)?;
         let m = self.main_window;
         let e = [
             m[0],
-            add(m[1], float(pe, 0x525074)?)?,
-            minus(m[2], float(pe, 0x525028)?)?,
+            add(m[1], d.layout.metrics.columns_top)?,
+            minus(m[2], d.layout.metrics.bottom_margin)?,
             m[3],
             m[4],
         ];
@@ -607,15 +572,15 @@ impl Product {
         self.increment(p, 0x4056f6)?;
         let e = [
             m[0],
-            add(m[1], float(pe, 0x525078)?)?,
-            minus(m[2], float(pe, 0x525034)?)?,
+            add(m[1], d.layout.metrics.row_advance)?,
+            minus(m[2], d.layout.metrics.edge_margin)?,
             m[3],
             m[4],
         ];
         self.make_columns(0x38, e, false, fonts, 0x40573f)?;
         self.increment(p, 0x4057c4)?;
-        let y = ftol_added(m[1], float(pe, 0x525078)?)?;
-        self.property_pair(0x64, 0x68, y, pe, p, fonts, images, 0x4057e8)?;
+        let y = ftol_added(m[1], d.layout.metrics.row_advance)?;
+        self.property_pair(0x64, 0x68, y, d, p, fonts, images, 0x4057e8)?;
         self.publish_global(0x86d3c0, self.child_field(0x64)?, 0x4057f5)?;
         let wi = images.dimension(0x68afac, 0)? as i32;
         let hi = images.dimension(0x68afac, 1)? as i32;
@@ -626,7 +591,7 @@ impl Product {
         let mut left = Sum::from_i32(wi);
         left.add_f32(m[0]).map_err(str::to_owned)?;
         let left = store(left)?;
-        let top = add(m[1], float(pe, 0x525070)?)?;
+        let top = add(m[1], d.layout.metrics.page_button_top)?;
         let mut bottom = Sum::from_i32(hi);
         bottom.add_f32(top).map_err(str::to_owned)?;
         let prev = self.property_visual(
@@ -663,11 +628,11 @@ impl Product {
         self.publish_global(0x86d3c8, next, 0x4059cc)?;
         self.caption_mode(next, 3)?;
         self.increment(p, 0x4059ea)?;
-        let y60 = ftol_added(m[1], float(pe, 0x52506c)?)?;
-        self.property_pair(0x74, 0x78, y60, pe, p, fonts, images, 0x405a0f)?;
+        let y60 = ftol_added(m[1], d.layout.metrics.second_pair_top)?;
+        self.property_pair(0x74, 0x78, y60, d, p, fonts, images, 0x405a0f)?;
         let mut right = sub(m[2], w)?;
         right.add(sum(w)?.negated());
-        let title_top = add(m[1], float(pe, 0x525068)?)?;
+        let title_top = add(m[1], d.layout.metrics.title_top)?;
         let title = self.property_text(
             0x34,
             [
@@ -685,32 +650,32 @@ impl Product {
             return Err("405a83 constructor category leaves actual title table".into());
         }
         self.text_mut(title)?
-            .identifier(fonts, word(pe, 0x534d70 + category * 4)?)?;
+            .identifier(fonts, d.property.category_titles[category as usize])?;
         self.text_mut(title)?.style440650(4, -999, -999);
         self.increment(p, 0x405aaf)?;
-        self.property_pair(0x80, 0x84, y60, pe, p, fonts, images, 0x405ada)?;
-        let space = ntbs(pe, 0x533278)?;
+        self.property_pair(0x80, 0x84, y60, d, p, fonts, images, 0x405ada)?;
+        let space = &d.space;
         for index in [0u32, 2, 4] {
             let row = baseline.wrapping_add((index as i32).wrapping_mul(6));
             //Literal bottom20 and zero-high QWORD top are intentional native
             //stores, including negative-height extents. Do not normalize them.
             let e = [
-                add(m[0], float(pe, 0x52501c)?)?,
+                add(m[0], d.layout.metrics.text_inset)?,
                 unsigned(row as u32)?,
-                minus(m[2], float(pe, 0x52501c)?)?,
+                minus(m[2], d.layout.metrics.text_inset)?,
                 20.,
                 0.5,
             ];
             let first = self.property_text(0x94 + index * 4, e, 0x405b55)?;
             self.text_mut(first)?.set_font(fonts, 3)?;
             self.text_mut(first)?
-                .identifier(fonts, word(pe, 0x53322c + index * 2)?)?;
+                .identifier(fonts, d.property.row_labels[(index / 2) as usize])?;
             self.text_mut(first)?
                 .style440650(if index == 4 { 1 } else { 0 }, -999, -999);
             if index == 4 {
                 let n = self.node_mut(first)?;
-                n.bounds[1] = add(n.bounds[1], float(pe, 0x525064)?)?;
-                n.bounds[3] = add(n.bounds[3], float(pe, 0x525064)?)?;
+                n.bounds[1] = add(n.bounds[1], d.layout.metrics.amount_inset)?;
+                n.bounds[3] = add(n.bounds[3], d.layout.metrics.amount_inset)?;
                 let Subtype::Text(t) = &mut n.subtype else {
                     unreachable!()
                 };
@@ -723,10 +688,10 @@ impl Product {
             self.text_mut(second)?.literal(fonts, &space, &[])?;
             self.increment(p, 0x405c55)?;
         }
-        let left = add(m[0], float(pe, 0x525064)?)?;
-        let right = minus(m[2], float(pe, 0x525064)?)?;
+        let left = add(m[0], d.layout.metrics.amount_inset)?;
+        let right = minus(m[2], d.layout.metrics.amount_inset)?;
         let amount_y = unsigned(baseline.wrapping_add(0x3c) as u32)?;
-        let amount_bottom = add(amount_y, float(pe, 0x525064)?)?;
+        let amount_bottom = add(amount_y, d.layout.metrics.amount_inset)?;
         let amount = self.make_amount(left, amount_y, minus(right, left)?, images, 0x405cca)?;
         {
             let Subtype::Amount2Visuals(a) = &mut self.node_mut(amount)?.subtype else {
@@ -743,7 +708,11 @@ impl Product {
         self.text_mut(t)?.style440650(1, -999, -999);
         self.text_mut(t)?.literal(fonts, &space, &[])?;
         self.increment(p, 0x405d6c)?;
-        let e = self.centered_button(pe, images, add(amount_y, float(pe, 0x525060)?)?)?;
+        let e = self.centered_button(
+            d,
+            images,
+            add(amount_y, d.layout.metrics.rights_button_top)?,
+        )?;
         let rights = self.property_visual(0xac, e, 0x405e44)?;
         self.images(
             rights,
@@ -760,12 +729,12 @@ impl Product {
         self.publish_global(0x86d3cc, rights, 0x405ed8)?;
         p.construction_cells()?.set_word(CHILD, self.counter)?;
         self.increment(p, 0x405eed)?;
-        let explanatory_top = add(m[1], float(pe, 0x52505c)?)?;
+        let explanatory_top = add(m[1], d.layout.metrics.explanation_top)?;
         let e = [
-            add(m[0], float(pe, 0x525020)?)?,
+            add(m[0], d.layout.metrics.content_inset)?,
             explanatory_top,
-            minus(m[2], float(pe, 0x525020)?)?,
-            add(explanatory_top, float(pe, 0x525058)?)?,
+            minus(m[2], d.layout.metrics.content_inset)?,
+            add(explanatory_top, d.layout.metrics.explanation_height)?,
             0.5,
         ];
         for (offset, source, increment) in [(0xc4, 0x405f7d, 0x405fc8), (0xb8, 0x405fe2, 0x406025)]
@@ -776,7 +745,7 @@ impl Product {
             self.text_mut(t)?.literal(fonts, &space, &[])?;
             self.increment(p, increment)?;
         }
-        let e = self.centered_button(pe, images, add(m[1], float(pe, 0x525064)?)?)?;
+        let e = self.centered_button(d, images, add(m[1], d.layout.metrics.amount_inset)?)?;
         let aux = self.property_visual(0xbc, e, 0x406104)?;
         self.images(
             aux,
@@ -793,7 +762,7 @@ impl Product {
         self.publish_global(0x86d4ac, aux, 0x40619a)?;
         p.construction_cells()?.set_word(CHILD + 4, self.counter)?;
         self.increment(p, 0x4061b0)?;
-        self.property_pair(0x8c, 0x90, y, pe, p, fonts, images, 0x4061db)?;
+        self.property_pair(0x8c, 0x90, y, d, p, fonts, images, 0x4061db)?;
         {
             let c = p.construction_cells()?;
             c.set_word(CHILD + 0x88, 1)?;
@@ -820,7 +789,7 @@ impl Product {
             product: self,
             primitives: p,
             fonts,
-            zero: float(pe, 0x525040)?,
+            zero: d.layout.metrics.zero,
         })?;
         self.record(0x41e725, self.root, Event::Stop);
         Ok(())
@@ -992,7 +961,7 @@ pub use five::{AwaitingChild2, AwaitingParentTail, ChildFive, ChildTwo, Complete
 impl Product {
     fn parent_property_exit(
         &mut self,
-        pe: &PeImage<'_>,
+        d: &ConstructionData,
         p: &mut Primitives,
         fonts: &mut Fonts,
     ) -> Result<(), String> {
@@ -1000,7 +969,7 @@ impl Product {
             product: self,
             primitives: p,
             fonts,
-            zero: float(pe, 0x525040)?,
+            zero: d.layout.metrics.zero,
         })
     }
     fn parent_property_activate(
@@ -1020,12 +989,12 @@ impl Product {
     }
     fn parent_property_enter(
         &mut self,
-        pe: &PeImage<'_>,
+        d: &ConstructionData,
         p: &mut Primitives,
         fonts: &mut Fonts,
         images: &Images,
     ) -> Result<(), String> {
-        let zero = float(pe, 0x525040)?;
+        let zero = d.layout.metrics.zero;
         for i in 0..3u32 {
             let id = *self
                 .aliases
@@ -1033,14 +1002,14 @@ impl Product {
                 .ok_or("4024b0 mode owner absent")?;
             let b = self.node(id)?.bounds;
             let image = images.id(0x68ae28
-                + word(pe, 0x533244 + i * 4)?
+                + d.property.mode_images[i as usize]
                     .checked_mul(4)
                     .ok_or("4024b0 image label overflow")?)?;
             self.node_mut(id)?.shown = 1;
             let visual = self.visual_mut(id)?;
             visual.icon_bounds = [b[0], b[1], b[2], b[3], 0.5];
             visual.icon = Some(image);
-            let animation = word(pe, 0x533238 + i * 4)?;
+            let animation = d.property.mode_captions[i as usize];
             let node = self.node_mut(id)?;
             node.completion38 = 0;
             node.animation34 = animation;
@@ -1074,7 +1043,7 @@ impl Product {
                 .ok_or("402761 info owner absent")?;
             self.node_mut(id)?.shown = 1;
             let b = self.node(id)?.bounds;
-            let factor = Sum::from_f64(double(pe, 0x525038)?).map_err(str::to_owned)?;
+            let factor = Sum::from_f64(d.layout.metrics.info_icon_inset).map_err(str::to_owned)?;
             let mut extent = [0.; 5];
             extent[4] = 0.5;
             for j in 0..4 {
@@ -1085,13 +1054,14 @@ impl Product {
                 extent[j] = store(v)?;
             }
             let image = images.id(0x68ae28
-                + word(pe, 0x533250 + i * 8)?
+                + d.property.info[i as usize]
+                    .image
                     .checked_mul(4)
                     .ok_or("4028a6 image label overflow")?)?;
             let v = self.visual_mut(id)?;
             v.icon_bounds = extent;
             v.icon = Some(image);
-            let animation = word(pe, 0x533254 + i * 8)?;
+            let animation = d.property.info[i as usize].caption;
             let n = self.node_mut(id)?;
             n.completion38 = 0;
             n.animation34 = animation;

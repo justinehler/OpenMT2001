@@ -3,6 +3,19 @@ use super::*;
 use openmt2001::stall::SenderExt;
 
 impl Inspection {
+    pub(super) fn pick_policy(&self) -> crate::selection::PickPolicy {
+        let Some(status) = &self.live_status else {
+            return Default::default();
+        };
+        status
+            .source_picking
+            .map(crate::selection::PickPolicy::from_projection)
+            .unwrap_or(crate::selection::PickPolicy {
+                disabled: status.tutorial_controls.picking_disabled,
+                restriction: status.tutorial_interaction.restriction(),
+            })
+    }
+
     pub(super) fn city_layers(&self) -> city_ui::Layers {
         city_ui::Layers::new(
             self.options_visible(),
@@ -675,6 +688,35 @@ impl Inspection {
         use crate::live_host::TutorialCameraAction;
         if self.camera_producer.is_some() {
             match action {
+                TutorialCameraAction::Mode {
+                    mode: mode @ (3 | 6),
+                    ..
+                } => {
+                    self.queue_camera_event(
+                        camera_producer::Event::ScriptKind(mode),
+                        None,
+                        None,
+                        false,
+                    )?;
+                }
+                TutorialCameraAction::Mode {
+                    mode: mode @ (11 | 15),
+                    target,
+                } => {
+                    let event = if mode == 11 {
+                        camera_producer::Event::ScriptDistrict {
+                            center: selection.camera_district_center(target)?,
+                            district: target,
+                        }
+                    } else {
+                        camera_producer::Event::ScriptOrbit {
+                            center: selection
+                                .camera_block_initialization(target, 0, 0)?
+                                .actor_translation,
+                        }
+                    };
+                    self.queue_camera_event(event, None, None, false)?;
+                }
                 TutorialCameraAction::Mode { mode: 12, target } => {
                     self.queue_camera_event(
                         camera_producer::Event::script_block(target, selection)?,

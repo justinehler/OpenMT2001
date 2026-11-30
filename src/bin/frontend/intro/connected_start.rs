@@ -143,6 +143,9 @@ impl SceneInputs {
                 None => return Err(format!("Missing connected content: {relative}")),
             }
         }
+        // Nested map helpers must agree between peers and remain available
+        // after validation, even when the source tree changes or disappears.
+        openmt2001::session::scenarios::stage_maps(scripts_root, &mut scripts)?;
         let objective = openmt2001::level_script::objective_selection::evaluate_setup(
             &image,
             level,
@@ -204,9 +207,9 @@ impl SceneInputs {
                 .collect(),
         };
         launch.validate_roster(true)?;
-        let parameters_root = self.installer.join("parameters");
+        let parameters_root = self.installer.content_join("parameters");
         let read_text = |name: &str| {
-            fs::read_to_string(parameters_root.join(name))
+            fs::read_to_string(parameters_root.content_join(name))
                 .map_err(|e| format!("Missing connected content {name}: {e}"))
         };
         let parameters = read_text("parameter.prm")?;
@@ -221,13 +224,13 @@ impl SceneInputs {
             .collect::<Result<Vec<_>, _>>()?
             .try_into()
             .map_err(|_| "Connected era bank size")?;
-        let road_routes = fs::read(self.installer.join("Standard/route_smalltable.bin"))
+        let road_routes = fs::read(self.installer.content_join("Standard/route_smalltable.bin"))
             .map_err(|e| format!("Missing connected road routes: {e}"))?;
         let mut hash = Sha256::new();
         hash_part(
             &mut hash,
             "startup-version",
-            concat!(env!("CARGO_PKG_VERSION"), "/connected-city-5").as_bytes(),
+            concat!(env!("CARGO_PKG_VERSION"), "/connected-city-6").as_bytes(),
         );
         for (name, bytes) in [
             ("original-executable", self.executable.as_slice()),
@@ -643,11 +646,11 @@ pub(crate) fn headless_inputs(
         character_names,
         installer: installer.to_path_buf(),
         language: language.to_path_buf(),
-        maps: scripts.join("MAPS"),
-        build_file: read(scene.join("BuildEditorModels/BuildFile.dat"))?,
-        directory: read(scene.join("archive.DIR"))?,
-        archive: read(scene.join("archive.bin"))?,
-        suncols: read(installer.join("Standard/SUNCOLS.tga"))?,
+        maps: scripts.content_join("MAPS"),
+        build_file: read(scene.content_join("BuildEditorModels/BuildFile.dat"))?,
+        directory: read(scene.content_join("archive.DIR"))?,
+        archive: read(scene.content_join("archive.bin"))?,
+        suncols: read(installer.content_join("Standard/SUNCOLS.tga"))?,
         executable,
     }))
 }

@@ -2,6 +2,7 @@
 //! white RGB with the 4b1eb0 controller's alpha byte. The shared title buffer
 //! comes from localized IDs (4dad30) or literal script strings (4dad10).
 use crate::ui::{self, Surface};
+use openmt2001::content_path::ContentPath as _;
 use openmt2001::session::result::ResultPresentation;
 use openmt2001::{
     archive::ArchiveIndex,
@@ -69,7 +70,7 @@ impl Assets {
                 .iter()
                 .map(Surface::from_cached_texture)
                 .collect();
-            let tab = fs::read(installer.join("Standard/fonts/coppgoth23p.tab"))
+            let tab = fs::read(installer.content_join("Standard/fonts/coppgoth23p.tab"))
                 .map_err(|e| e.to_string())?;
             openmt2001::font::Font::parse(&tab)?;
             // Native4b26ef selects font3 for the row heading;4b270a selects
@@ -82,7 +83,7 @@ impl Assets {
                 .map(Surface::from_cached_texture)
                 .collect();
             let credit_heading_tab =
-                fs::read(installer.join("Standard/fonts/tahoma10bldnoantip.tab"))
+                fs::read(installer.content_join("Standard/fonts/tahoma10bldnoantip.tab"))
                     .map_err(|e| e.to_string())?;
             openmt2001::font::Font::parse(&credit_heading_tab)?;
             (pages, tab, credit_heading_pages, credit_heading_tab)
@@ -91,8 +92,9 @@ impl Assets {
         let packed = match shared {
             Some(text) => &text.fonts().language,
             None => {
-                loaded =
-                    openmt2001::packed_language::PackedLanguage::load(&language.join("tycoon"))?;
+                loaded = openmt2001::packed_language::PackedLanguage::load(
+                    &language.content_join("tycoon"),
+                )?;
                 &loaded
             }
         };

@@ -175,11 +175,31 @@ pub fn append(bytes: &mut Vec<u8>, construction: bool, business: bool) {
     }
     let pe = u32::from_le_bytes(bytes[0x3c..0x40].try_into().unwrap()) as usize;
     let optional = u16::from_le_bytes(bytes[pe + 20..pe + 22].try_into().unwrap()) as usize;
-    let table = pe + 24 + optional + 40;
+    let count = u16::from_le_bytes(bytes[pe + 6..pe + 8].try_into().unwrap());
+    let sections = pe + 24 + optional;
+    // Preserve fixtures that already separate code from writable VM data.
+    let word = |at| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    let rva = (0..usize::from(count))
+        .map(|i| {
+            let row = sections + i * 40;
+            word(row + 12) + word(row + 8).max(word(row + 16))
+        })
+        .max()
+        .unwrap()
+        // Legacy fixtures enlarge their data section after this writer runs.
+        // Retain their reserved code RVA while supporting additional sections.
+        .max(0x200000)
+        .next_multiple_of(0x1000);
+    let table = sections + usize::from(count) * 40;
+    let first_raw = (0..usize::from(count))
+        .map(|i| word(sections + i * 40 + 20) as usize)
+        .min()
+        .unwrap();
+    assert!(table + 40 <= first_raw);
     let raw = bytes.len();
-    bytes[pe + 6..pe + 8].copy_from_slice(&2u16.to_le_bytes());
+    bytes[pe + 6..pe + 8].copy_from_slice(&(count + 1).to_le_bytes());
     put(bytes, table + 8, code.len() as u32);
-    put(bytes, table + 12, 0x200000);
+    put(bytes, table + 12, rva);
     put(bytes, table + 16, code.len() as u32);
     put(bytes, table + 20, raw as u32);
     put(bytes, table + 36, 0x60000020);

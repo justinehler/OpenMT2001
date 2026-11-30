@@ -265,6 +265,7 @@ impl Intro {
                         camera_producer: None,
                         camera_ready: None,
                         camera_endpoint: None,
+                        camera_script_inbox: loaded.camera_script_inbox,
                         camera_capture_pending: None,
                         camera_ui: None,
                         ui_graph:None,
@@ -403,6 +404,7 @@ impl Intro {
                         selected: None,
                         title_state: None,
                         marker_state: None,
+                        hover_colour: Default::default(),
                         started: Instant::now(),
                         tick: 0,
                     };

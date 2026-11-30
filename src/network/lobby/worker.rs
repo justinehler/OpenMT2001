@@ -410,6 +410,20 @@ impl Handle {
         target: Option<Connection>,
         message: Message,
     ) -> Result<(), String> {
+        if self.try_send_gameplay(binding, target, message)? {
+            Ok(())
+        } else {
+            Err("Gameplay worker queue is full or closed".into())
+        }
+    }
+    /// A full outgoing queue can be retried without changing command order.
+    /// A closed worker or invalid binding remains a fatal transport error.
+    pub(crate) fn try_send_gameplay(
+        &self,
+        binding: network::SessionBinding,
+        target: Option<Connection>,
+        message: Message,
+    ) -> Result<bool, String> {
         self.validate_binding(binding)?;
         if !matches!(
             message,
@@ -422,9 +436,16 @@ impl Handle {
         ) {
             return Err(network::Error::Unsupported.to_string());
         }
-        self.gameplay_commands
+        match self
+            .gameplay_commands
             .send(Command::Gameplay(binding, target, Box::new(message)))
-            .map_err(|_| "Gameplay worker queue is full or closed".into())
+        {
+            Ok(()) => Ok(true),
+            Err(TrySendError::Full(_)) => Ok(false),
+            Err(TrySendError::Disconnected(_)) => {
+                Err("Gameplay worker queue is full or closed".into())
+            }
+        }
     }
     /// Authority only: send a player message to one admitted peer slot, on the
     /// same ordered channel as the commits (0x4e2590 directed forward).
@@ -868,10 +889,7 @@ fn run(
                             }
                             changed = true;
                         } else {
-                            match owner.send(connection, Message::LobbyDenied) {
-                                Ok(()) | Err(network::transport::Error::QueueFull) => (),
-                                Err(error) => return Err(error.to_string()),
-                            }
+                            reply(owner, connection, Message::LobbyDenied)?;
                         }
                     }
                     Message::Lobby(next) if !host => {
@@ -1771,12 +1789,20 @@ fn send_chat(
         let Some(connection) = peers[usize::from(peer)].filter(|_| packet.reaches(row)) else {
             continue;
         };
-        match owner.send(connection, Message::Chat(packet.clone())) {
-            Ok(()) | Err(network::transport::Error::QueueFull) => (),
-            Err(error) => return Err(error.to_string()),
-        }
+        reply(owner, connection, Message::Chat(packet.clone()))?;
     }
     Ok(())
+}
+
+/// Send an optional answer or relay to one peer. A full queue drops it. A link
+/// that the current receive pass already ended has no one left to hear it; its
+/// own failure event handles the departure.
+fn reply(owner: &Owner, connection: Connection, message: Message) -> Result<(), String> {
+    use network::transport::Error;
+    match owner.send(connection, message) {
+        Ok(()) | Err(Error::QueueFull | Error::Protocol(network::Error::Peer)) => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 #[cfg(test)]

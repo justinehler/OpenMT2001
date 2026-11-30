@@ -1,6 +1,7 @@
 //! The game Session (moved from the binary's `fresh_city`, #99).
 //! Retained fresh-city host adapter for level startup, roster, local commands
 //! and session dispatch. Unbound gameplay and presentation work stays explicit.
+use crate::content_path::ContentPath as _;
 use crate::{
     business_binding, business_pool, economy, level_script, level_startup, lua4::Value, map_script,
 };
@@ -23,12 +24,12 @@ pub fn character_names(
     language: &Path,
 ) -> Result<[Vec<u8>; 10], String> {
     let offsets = crate::stall::read(
-        language.join("tycoon.off"),
+        language.content_join("tycoon.off"),
         crate::stall_site!("scenario/audio file read"),
     )
     .map_err(|e| e.to_string())?;
     let text = crate::stall::read(
-        language.join("tycoon.bin"),
+        language.content_join("tycoon.bin"),
         crate::stall_site!("scenario/audio file read"),
     )
     .map_err(|e| e.to_string())?;
@@ -45,30 +46,16 @@ pub fn character_names(
     if at != text.len() {
         return Err("language lengths do not cover text".into());
     }
-    let mut names: [Vec<u8>; 10] = std::array::from_fn(|_| Vec::new());
-    for (index, name) in names.iter_mut().enumerate() {
-        let id = u32::from_le_bytes(
-            image
-                .at(0x541ae8 + index as u32 * 40, 4)?
-                .try_into()
-                .unwrap(),
-        ) as usize;
-        let glyphs = strings.get(id).ok_or("character name outside language")?;
-        // Original4e78e0 reverse-searches the first language entry, then adds
-        //32 to its first matching index. Glyph0 is a space, not a terminator.
-        let dictionary = strings.first().ok_or("language dictionary missing")?;
-        *name = glyphs
-            .iter()
-            .map(|glyph| {
-                dictionary
-                    .iter()
-                    .position(|candidate| candidate == glyph)
-                    .map(|index| (index as u8).wrapping_add(32))
-                    .ok_or_else(|| "character name contains an unmapped language glyph".to_string())
-            })
-            .collect::<Result<_, _>>()?;
+    match image
+        .character_name_bindings()
+        .and_then(|bindings| bindings.decode(&strings))
+    {
+        Ok(names) => Ok(names),
+        Err(error) => {
+            crate::content_notice::once(crate::content_notice::Feature::CharacterNames, &error);
+            Ok(std::array::from_fn(|_| Vec::new()))
+        }
     }
-    Ok(names)
 }
 
 /// Host policy is explicit because unspecified original stack bytes and seed
@@ -103,7 +90,7 @@ pub fn load_era_styles(directory: &Path) -> Result<[crate::building_styles::Styl
     (1930..=2000)
         .step_by(10)
         .map(|year| {
-            let path = directory.join(format!("{year}.prm"));
+            let path = directory.content_join(format!("{year}.prm"));
             let text =
                 crate::stall::read_to_string(&path, crate::stall_site!("scenario/audio file read"))
                     .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -136,7 +123,7 @@ pub struct Session<'data> {
     pub connected: Option<crate::network::SessionLink>,
     pub building_styles: crate::building_styles::Styles,
     pub era_styles: [crate::building_styles::Styles; 8],
-    pub player_style_indices: [i32; 6],
+    pub player_style_indices: Option<[i32; 6]>,
     pub difficulty: usize,
     /// Original level object+85c.48d439 leaves this zero for mode2 normal
     /// scenarios; tutorial modes1/7 set it to one. Retain the byte because
@@ -642,7 +629,10 @@ impl<'data> Session<'data> {
         assets: &CommandAssets<'_, '_>,
         event: impl FnMut(crate::live_commands::Event) -> Result<(), String>,
     ) -> Result<(), String> {
-        self.command_batch(None, assets, event)
+        let result = self.command_batch(None, assets, event);
+        // The original keeps one player record that commands update directly;
+        // copy the accounts into it, as after a tick batch.
+        result.and_then(|()| self.roster.publish_accounts(&self.world.city))
     }
 
     ///48b350/48b480 callbacks use the retained current-player scratch packet.
@@ -1101,6 +1091,7 @@ impl<'data> Session<'data> {
     /// allocation and resource release; shared code owns list/occupancy stores.
     pub fn advance_pending(
         &mut self,
+        image: &crate::pe::PeImage<'_>,
         board: &crate::board::Board,
         controls: &mut crate::pending_world::Controls,
         mut effect: impl FnMut(
@@ -1125,6 +1116,7 @@ impl<'data> Session<'data> {
         }
         let tree_state = self.models.tree_state.clone();
         let result = crate::live_commands::PendingRuntime {
+            image,
             city: &mut self.world.city,
             roster: &self.roster,
             commands: &mut self.live_commands,
@@ -1850,7 +1842,7 @@ impl<'data> Session<'data> {
                 custom::read(input.scripts, relative)
             } else {
                 crate::stall::read(
-                    input.scripts.join(relative),
+                    input.scripts.content_join(relative),
                     crate::stall_site!("scenario/audio file read"),
                 )
                 .map_err(|e| format!("{relative}: {e}"))
@@ -1874,7 +1866,11 @@ impl<'data> Session<'data> {
             )?;
         }
         if skirmish.is_some() || saved_net {
-            scenarios::register_maps(&mut scripts.runtime, input.scripts)?;
+            if let Some(stage) = connected {
+                scenarios::register_staged_maps(&mut scripts.runtime, &stage.scripts)?;
+            } else {
+                scenarios::register_maps(&mut scripts.runtime, input.scripts)?;
+            }
             let relative = format!("{}/initialpref.lua", input.scenario);
             scripts
                 .runtime
@@ -1909,6 +1905,7 @@ impl<'data> Session<'data> {
         } else {
             Hooks::new()
         };
+        hooks.load_script_camera_paths(input.image)?;
         hooks.process = process; // Before top-level, initialize and Level dispatch.
         // Session launches (campaign, Sandbox, Skirmish, network, tutorial
         // and restore) originate after 4b9c3c. The pre-reset boot/flyby
@@ -2030,7 +2027,12 @@ impl<'data> Session<'data> {
         };
         let mut allocation_next = 0x20000000_u32;
         let mut static_rng_tail_next = 0;
-        let mut saved_player_metadata = [[0u8; 48]; 6];
+        // Original 48ce60 leaves an unregistered setup row with character and
+        // kind -1. A save holds rows only for its players, so a load keeps
+        // this state in the others, as a new city does.
+        let mut unregistered = [0u8; 48];
+        unregistered[..8].fill(0xff);
+        let mut saved_player_metadata = [unregistered; 6];
         if !load_mode {
             let mut pending = crate::player_script::PendingRoster::default();
             if let Some(launch) = &skirmish {
@@ -2053,7 +2055,7 @@ impl<'data> Session<'data> {
                 match crate::stall::read(
                     input
                         .scripts
-                        .join(format!("{}/players.lua", input.scenario)),
+                        .content_join(format!("{}/players.lua", input.scenario)),
                     crate::stall_site!("scenario/audio file read"),
                 ) {
                     Ok(source) => {
@@ -2154,7 +2156,9 @@ impl<'data> Session<'data> {
                 custom::read_optional(input.scripts, &format!("{}/ai.lua", input.scenario))?
             } else {
                 match crate::stall::read(
-                    input.scripts.join(format!("{}/ai.lua", input.scenario)),
+                    input
+                        .scripts
+                        .content_join(format!("{}/ai.lua", input.scenario)),
                     crate::stall_site!("scenario/audio file read"),
                 ) {
                     Ok(bytes) => Some(bytes),
@@ -2360,16 +2364,7 @@ impl<'data> Session<'data> {
                 .ok_or("fresh era leaves original style banks")?
                 .clone(),
             era_styles: input.era_styles,
-            player_style_indices: std::array::from_fn(|i| {
-                i32::from_le_bytes(
-                    input
-                        .image
-                        .at(0x53c9dc + i as u32 * 4, 4)
-                        .unwrap()
-                        .try_into()
-                        .unwrap(),
-                )
-            }),
+            player_style_indices: input.image.player_appearance()?,
             difficulty: input.difficulty as usize,
             // The original sixteen campaign registrations use mode2.
             tutorial_state: u8::from(matches!(id, 100000..=100012)),
@@ -2440,6 +2435,9 @@ impl<'data> Session<'data> {
 /// Recorded UI work is retained for a later presenter, never treated as applied.
 /// Non-city ownership, new-resident events and cash charges fail explicitly.
 pub struct Hooks {
+    pub script_camera: Option<Box<crate::camera::script_api::Handler>>,
+    pub script_camera_result: bool,
+    script_camera_state: Option<crate::camera::script_api::State>,
     process: Option<crate::process_runtime::Handle>,
     /// Only an audited original terminal forced-auction EVENT invocation.
     forced_auction_allowed: bool,
@@ -2486,6 +2484,38 @@ impl Hooks {
             self.script_prompt_closes.push(self.commands.len());
         }
     }
+    pub fn load_script_camera_paths(
+        &mut self,
+        image: &crate::pe::PeImage<'_>,
+    ) -> Result<(), String> {
+        self.script_camera_state
+            .as_mut()
+            .ok_or("script camera already installed")?
+            .load_paths(image)
+    }
+    pub(crate) fn headless_script_camera(&self) -> Option<&crate::camera::script_api::State> {
+        if self.script_camera.is_some() {
+            None
+        } else {
+            self.script_camera_state.as_ref()
+        }
+    }
+    pub fn take_script_camera_state(&mut self) -> Result<crate::camera::script_api::State, String> {
+        self.script_camera_state
+            .take()
+            .ok_or_else(|| "script camera already installed".into())
+    }
+    /// Move, never mirror, the initializer camera values and executable paths.
+    /// A failed transfer stops installation; it cannot resume a stale fallback.
+    pub fn install_script_camera(
+        &mut self,
+        mut handler: Box<crate::camera::script_api::Handler>,
+    ) -> Result<(), String> {
+        let state = self.take_script_camera_state()?;
+        let result = handler(state.into_request());
+        self.script_camera = Some(handler);
+        result.map(|_| ())
+    }
     pub fn new() -> Self {
         Self::with_dispatch(
             crate::timers::startup_tasks([0; 20]),
@@ -2502,6 +2532,9 @@ impl Hooks {
     ) -> Self {
         Self {
             process: None,
+            script_camera: None,
+            script_camera_state: Some(Default::default()),
+            script_camera_result: false,
             forced_auction_allowed: false,
             forced_auction_handlers: Default::default(),
             notifications: vec![],
@@ -2605,6 +2638,76 @@ impl level_script::Hooks for Hooks {
         &mut [crate::timers::Task],
     ) {
         (&mut self.frequency, &mut self.timers)
+    }
+    fn camera_mode(&mut self, arguments: &[Value]) -> Result<(), String> {
+        if !self.script_camera_result
+            && let Some(camera) = &mut self.script_camera
+        {
+            let [Value::Number(mode), Value::Number(target)] = arguments else {
+                return Err("Camera.SetMode arguments changed".into());
+            };
+            camera(crate::camera::script_api::Request::Mode {
+                mode: crate::economy::ftol_low_word(*mode) as u32,
+                target: crate::economy::ftol_low_word(*target) as u32,
+            })?;
+            return Ok(());
+        }
+        let (command, args) = level_script::camera::command(arguments)?;
+        self.command(command, args)
+    }
+    fn camera_mode_with_state(
+        &mut self,
+        arguments: &[Value],
+        state: &level_script::State<'_>,
+    ) -> Result<(), String> {
+        if !self.script_camera_result
+            && self.script_camera.is_some()
+            && let [Value::Number(mode), Value::Number(target)] = arguments
+            && crate::economy::ftol_low_word(*mode) == 13
+        {
+            let selected = crate::camera::script_api::selected_business(
+                state.businesses,
+                state.buildings,
+                state.categories,
+                crate::economy::ftol_low_word(*target) as u32,
+            )?;
+            return self
+                .camera(crate::camera::script_api::Request::Building(selected))
+                .map(|_| ());
+        }
+        self.camera_mode(arguments)
+    }
+    fn camera_view(&mut self, plan: bool) -> Result<(), String> {
+        if let Some(camera) = &mut self.script_camera {
+            camera(crate::camera::script_api::Request::View(if plan {
+                3
+            } else {
+                0
+            }))?;
+            Ok(())
+        } else {
+            self.command(
+                if plan {
+                    level_script::Command::TutorialPlanView
+                } else {
+                    level_script::Command::TutorialCityView
+                },
+                &[],
+            )
+        }
+    }
+    fn camera(
+        &mut self,
+        request: crate::camera::script_api::Request,
+    ) -> Result<Option<f64>, String> {
+        if let Some(camera) = &mut self.script_camera {
+            camera(request)
+        } else {
+            self.script_camera_state
+                .as_mut()
+                .ok_or("script camera authority already transferred")?
+                .apply(request)
+        }
     }
     fn command(
         &mut self,

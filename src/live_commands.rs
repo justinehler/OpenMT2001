@@ -1414,7 +1414,7 @@ pub fn expire_leases(
         refresh_counter: city.ownership_refresh_counter,
         accounting_enabled: context.accounting_enabled,
         current_player: Some(current),
-        notification_threshold: context.image.f32_at(0x525040)?,
+        notification_threshold: context.image.player_notification_threshold()?,
     };
     let broadcast = word(&roster.manager.bytes, 12);
     let result =
@@ -1541,7 +1541,7 @@ pub fn property_transfer(
         refresh_counter: city.ownership_refresh_counter,
         accounting_enabled: context.accounting_enabled,
         current_player: current,
-        notification_threshold: context.image.f32_at(0x525040)?,
+        notification_threshold: context.image.player_notification_threshold()?,
     };
     let mut seam = |world: &mut World<'_>, call| match call {
         Seam::AiOwnershipLists { player } => crate::ai_ownership::maintain_player(
@@ -2330,9 +2330,9 @@ pub enum PendingCall {
     World(crate::pending_world::Event),
     ReleaseBuilding { building: usize, reference: u32 },
     ReleaseEffect { building: usize, index: u32 },
-    Refresh,
 }
 pub struct PendingRuntime<'a> {
+    pub image: &'a crate::pe::PeImage<'a>,
     pub city: &'a mut City,
     pub roster: &'a Roster,
     pub commands: &'a mut Queue,
@@ -2406,7 +2406,7 @@ impl PendingRuntime<'_> {
                         .categories
                         .get_mut(category as usize)
                         .ok_or("pending removal category leaves city")?;
-                    building_pool::remove_category_building(
+                    let removed = building_pool::remove_category_building(
                         category,
                         buildings,
                         building_id,
@@ -2434,11 +2434,18 @@ impl PendingRuntime<'_> {
                                 )
                                 .map(|_| ())
                             },
-                            refresh: &mut || {
-                                effects.borrow_mut()(PendingCall::Refresh, None).map(|_| ())
-                            },
+                            refresh: &mut || Ok(()),
                         },
                     )?;
+                    if removed.is_some() {
+                        // 445d10 ends by calling 471d00: every category's vacancy
+                        // pair is recomputed once the occupancy has been cleared.
+                        crate::ai_space::refresh_all(
+                            &mut self.city.category_footprints,
+                            &self.city.categories,
+                            self.image,
+                        )?;
+                    }
                     Ok(0)
                 }
                 other => {

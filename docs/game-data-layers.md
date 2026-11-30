@@ -109,6 +109,18 @@ and item. Repeated reads do not multiply notices. An unexpected runtime read
 outside the catalogue is a migration defect with a named call-site diagnostic,
 not a request to read arbitrary executable bytes.
 
+### Keeping new reads inside the boundary
+
+`python3 tools/check_exe_reads.py` runs in CI and fails a change that adds a
+read of the executable by address or file offset outside `src/executable/`,
+`src/game_data*` and `src/pe*`. `.github/exe-read-baseline` records the reads
+that have not moved behind the layer yet, as a count per file; it only shrinks.
+After removing reads, run the check with `--update`. An entry left too high is
+reported as a warning rather than a failure, so that two changes which pass
+separately cannot break the main branch together. It reads source text, so it
+is a guard against ordinary new code rather than proof of closure: N12 still
+needs its own audit.
+
 ## Catalogue and count basis
 
 The N0 implementation starts in `game_data`: declare an owned `GameItem` and
@@ -254,6 +266,53 @@ engine-owned, with unknown-byte masks and warm-session lifetime preserved.
 Native vtables become checked method-role/entity references, never code payload.
 Use the same mutable owner for preimage checks and later mutation. Then remove
 all whole-section imports; do not hide one inside an item called “process data.”
+
+N11 migration status: `interface.text_literals@1` (version label format,
+separator, row colours) and `interface.image_collection@1` (640x480 interface
+image archive name) are located in the supported builds. The rest of the window
+start path still reads fixed positions (#1286).
+
+N10 migration status: `process.startup@1` retains the #1157 loader-root
+projection; frontend and headless process birth use the installation's shared
+store. `process.font_selector@1` retains the cached font and two pending batch
+counts for the common text owner. Its extractor checks known-file positions or
+relocation-masked code relationships; missing, ambiguous and malformed results
+remain explicit availability. An unavailable selector disables its cache/batch
+state; registered fonts remain selectable directly with one capability notice.
+The text loader no longer imports whole sections for those three words. A
+missing startup reference retains #1157's existing loader-zero derivation and
+notice; this does not resolve the missing reference.
+
+`process.font_paths@1` supplies the three font collection paths, six font-table
+stems and selected-language format from the supplied executable. The text owner
+and panel atlas share those collections. `process.board_font_path@1` is separate:
+an unresolved optional board-format preimage does not disable core fonts or the
+actual board bank, and leaves native filename scratch unknown. The four known
+copies retain their own core paths; moved-layout discovery uses long code
+relationships, with whole-file/code-section metadata as fast paths. Both products
+are located on the supplied 1.0, 1.2, 1.3 and 1.4 copies.
+
+The navigator and main panel construction (navigator birth, 41dcf0 with its
+property, child-five, business and parent-tail continuations) reads named items
+only: `interface.panel_models` (primary, frontend and auction model names),
+`interface.panel_layout` (distances, region and mode rows, model region names,
+title colour, currency formats) and `interface.property_panel` (labels, images,
+category tables; text fields are canonical identities), with
+`interface.text_literals`. The primitive owner keeps them for the process
+lifetime. Its cells are `Cells::interface_birth`: zero storage at the engine's
+1.4 keys plus two method roles, with no section of the supplied file. The four
+supplied versions give the same items and the same constructed panel. The
+retired comparisons of code windows and dispatch words described the 1.4 file;
+they have no counterpart on other builds.
+
+Still open in N10: the other primary, frontend and seven auction entity births,
+native method-role normalization, the generic PE/Cells helpers and the
+remaining presentation reads of `intro/camera_live` outside construction
+(property descriptor reset transform, live capture inputs, the main model
+toggle name and the case-zero currency formats). Startup's separate
+bulk-allocation compatibility branch is compiled only for authored tests. These
+partial migrations do not establish older-version menu/setup/city rendering or
+N10/N12 closure.
 
 **Common gate for every Layer 1 subsystem PR:** behavior-neutral on actual 1.4
 files; existing original-backed tests still pass on the final head, including
@@ -440,3 +499,10 @@ Completion means every consumed executable input has a named owner, every
 runtime path uses the validated pack, and setup presents one honest outcome.
 
 Transport extraction uses the supplied file's semantic operands: disc 1.0 selects a different lane-spacing fraction slot, while the engine keeps the same algorithms for every copy.
+
+World-scene inputs are named items too: street, roof and auction models and the
+startup registration order (which decides texture cache hits and atlas
+placement), the facade substitution handle, strategic-map geometry, models and
+selectors, character colours, badges and portraits, resident marker colours and
+the scripted camera's initial curves. Each is optional: a copy which does not
+name one loses that part of the picture, with one notice.

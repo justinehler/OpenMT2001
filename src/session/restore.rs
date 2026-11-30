@@ -1,6 +1,7 @@
 //! Headless original-save restoration into the retained Session. The host
 //! supplies bytes; this module never opens the original profile or save path.
 use super::{CommandAssets, Inputs, Policy, Session};
+use crate::content_path::ContentPath as _;
 
 mod business_actions;
 mod construction;
@@ -379,6 +380,9 @@ impl<'data> Session<'data> {
                 )?,
                 _ => {}
             }
+        }
+        if let Some(state) = &mut self.hooks.script_camera_state {
+            state.restore_values(crate::camera::bank::Capture::from_records(cameras));
         }
         self.saved_cameras = Some(cameras);
         Ok(())
@@ -1959,7 +1963,7 @@ impl<'data> Session<'data> {
         if self.roster.status.has_ai {
             self.reactivate_computer_players(assets.image, true)?;
             let default_ai = crate::stall::read(
-                self.script_directory.join("DEFAULT/ai.lua"),
+                self.script_directory.content_join("DEFAULT/ai.lua"),
                 crate::stall_site!("scenario script file read"),
             )
             .map_err(|error| format!("DEFAULT/ai.lua: {error}"))?;
@@ -1970,7 +1974,9 @@ impl<'data> Session<'data> {
             let directory = std::str::from_utf8(selected.directory())
                 .map_err(|_| "loaded catalog directory is not UTF-8")?;
             let scenario_ai = match crate::stall::read(
-                self.script_directory.join(directory).join("ai.lua"),
+                self.script_directory
+                    .content_join(directory)
+                    .content_join("ai.lua"),
                 crate::stall_site!("scenario script file read"),
             ) {
                 Ok(bytes) => Some(bytes),

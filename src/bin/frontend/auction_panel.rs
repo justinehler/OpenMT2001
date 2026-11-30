@@ -1,5 +1,6 @@
 //! Original413de0/4141a0 bid controls and415aa0/415bd0 turn timer geometry.
 use crate::ui::{self, Surface};
+use openmt2001::content_path::ContentPath as _;
 use openmt2001::executable::text_fields::TextEntry;
 use openmt2001::{
     archive::ArchiveIndex,
@@ -339,6 +340,12 @@ pub struct View {
     projection: Projection,
 }
 impl View {
+    pub fn set_camera(&mut self, camera: [f32; 16]) {
+        if self.projection.camera != Some(camera) {
+            self.projection.camera = Some(camera);
+            self.key = None;
+        }
+    }
     pub fn set_projection(&mut self, projection: Projection) {
         if self.projection != projection {
             self.projection = projection;
@@ -602,7 +609,8 @@ impl Assets {
         let font = TextureSet::parse(payload("gamedata2/font640/textures.gtd")?)
             .map_err(|e| e.to_string())?;
         let tabs = ["tahoma12bldnoantip.tab", "tahoma10bldnoantip.tab"].map(|name| {
-            fs::read(installer.join("Standard/fonts").join(name)).map_err(|e| e.to_string())
+            fs::read(installer.content_join("Standard/fonts").content_join(name))
+                .map_err(|e| e.to_string())
         });
         let [title, body] = tabs;
         let timer_labels = [0x533a5c, 0x533a74].map(|address| {
@@ -656,7 +664,7 @@ impl Assets {
                 .iter()
                 .map(Surface::from_cached_texture)
                 .collect(),
-            label_tab: fs::read(installer.join("Standard/fonts/cust640p.tab"))
+            label_tab: fs::read(installer.content_join("Standard/fonts/cust640p.tab"))
                 .map_err(|e| e.to_string())?,
             text_colors: (0..18)
                 .map(|i| {
@@ -774,9 +782,10 @@ impl Assets {
         }
         let characters = participants.iter().map(|p| p.character).collect::<Vec<_>>();
         let poses = crate::auction_scene::initial_layout(&characters)?;
-        let camera = glam::Mat4::from_cols_array(
-            &crate::auction_scene::Assets::camera_matrix_for_size(projection.world_size)?,
-        );
+        let camera = glam::Mat4::from_cols_array(&match projection.camera {
+            Some(camera) => camera,
+            None => crate::auction_scene::Assets::camera_matrix_for_size(projection.world_size)?,
+        });
         let rect = |[x, y, w, h]: [f32; 4]| [x, y, x + w, y + h];
         for (participant, pose) in participants.iter().zip(&poses[7..]) {
             // 414c40 projects the participant anchor one world unit below
