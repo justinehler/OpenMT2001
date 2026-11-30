@@ -33,6 +33,7 @@
 //! | 27..2a auction notifications | Addressed 48-byte inbox descriptor padded to an auction envelope, immediate, no additional delay | Authority only, request owner 0 | 0x451720 / 0x450a30 |
 //! | Player messages (signed kind >= 21) | `player_messages::Packet` (48 bytes), sender/recipient/kind/args | Any admitted peer, but a client's sender must be its bound human row; clients send to authority, which routes locally, broadcasts, or forwards only to the recipient's peer | 0x48cab0 / 0x451720 / 0x4e2590 / 0x450a30 |
 //! | Category-ready | Internal runtime event, no remote request decoder | Allowed in the connected queue; generated locally by the property/auction lifecycle | 0x450a30 |
+//! | Qualified command request kinds (complete) | Ordinary: 09, 0a, 0f..13, 15, 16, 18, 1a; auction envelope: 16, 19, 1d..20, 27..2a | Schema and acting-row checks below apply before admission | 0x451720 / 0x450a30 |
 //! | Other command kinds / schemas | No qualified decoder | Unsupported as command requests; other live command variants are refused by the connected queue drain | 0x450a30 |
 //!
 //! The kind-08 tick ceiling is separate authority-only connection control
@@ -49,6 +50,9 @@
 //! coverage for every inbox kind. The submitting gameplay caller still owns its
 //! original quote/offer policy; a wire owner is never authority.
 mod auction;
+
+/// Literal passed to the returning native warning dialog (0x450a30).
+pub const LATE_MESSAGE: u32 = 0x539efc;
 
 use super::{Connection, Error, Message, Owner, Result, SLOTS, SessionBinding, Transfer};
 
@@ -629,6 +633,10 @@ impl<'a> Targets<'a> {
 /// Simulation-thread command adapter. All simulation storage is borrowed from
 /// the actual Session; this object owns neither a shadow queue nor a clock.
 pub struct Adapter {
+    #[cfg(feature = "lua4")]
+    late: Option<crate::live_commands::Command>,
+    /// The native dispatcher blocks receipt until this warning is acknowledged.
+    pub late_notice: super::synchronization::sample::Dialogs,
     binding: SessionBinding,
     host: bool,
     promotion: bool,
@@ -689,6 +697,9 @@ impl Adapter {
             return Err(Error::Peer);
         }
         Ok(Self {
+            #[cfg(feature = "lua4")]
+            late: None,
+            late_notice: Default::default(),
             binding,
             host,
             promotion: false,
@@ -1047,6 +1058,9 @@ impl Adapter {
         mut publish: impl FnMut(Message) -> std::result::Result<(), String>,
     ) -> std::result::Result<(), String> {
         while let Some(&peer) = self.departures.front() {
+            if self.late.is_some() {
+                return Ok(());
+            }
             if self.pending_departure.is_some() {
                 self.publish_departure(queue, categories, tick, &mut publish)?;
                 continue;
@@ -1115,6 +1129,11 @@ impl Adapter {
         while let Some(pending) = &self.pending_departure {
             let commit = pending.commits[pending.published].clone();
             if !pending.enqueued {
+                // A retained commit can become late across a retry. Finish its
+                // warning dispatch before admitting the pair's next command.
+                if self.late.is_some() {
+                    return Ok(());
+                }
                 self.enqueue(&commit, queue, categories, tick)
                     .map_err(|e| e.to_string())?;
                 if let Some(pending) = &mut self.pending_departure {
@@ -1429,6 +1448,9 @@ impl Adapter {
         self.publish_departure(queue, categories, tick, |message| {
             worker.send_gameplay(binding, None, message)
         })?;
+        if self.late.is_some() {
+            return Ok(());
+        }
         // A promoted client may inherit a ceiling farther ahead than its own
         // +25. Normal grants permit stamping on the grant tick itself.
         if self.host && (!maintenance || self.commit_deferred(tick)) {
@@ -1460,6 +1482,9 @@ impl Adapter {
                         return Err(Error::World.to_string());
                     }
                     self.enqueue_received(&commit, queue, categories, tick)?;
+                    if self.late.is_some() {
+                        return Ok(());
+                    }
                     continue;
                 }
                 Gameplay::Authority { binding, slot } => {
@@ -1541,6 +1566,9 @@ impl Adapter {
                     self.enqueue_received(&commit, queue, categories, tick)?;
                     if self.is_host() {
                         worker.send_gameplay(self.binding, None, Message::CommandCommit(commit))?;
+                    }
+                    if self.late.is_some() {
+                        return Ok(());
                     }
                 }
                 Message::CommandDeadline {
@@ -1672,6 +1700,20 @@ impl Adapter {
         self.enqueue(commit, queue, categories, tick)
             .map_err(|e| e.to_string())
     }
+    /// Resume the suspended receive-time dispatch after the native warning.
+    /// This command bypasses the timed queue and keeps the current Total.
+    #[cfg(feature = "lua4")]
+    pub fn take_late_ready(&mut self) -> Option<crate::live_commands::Command> {
+        if self.late_notice.is_waiting() {
+            None
+        } else {
+            self.late.take()
+        }
+    }
+    #[cfg(feature = "lua4")]
+    pub fn late_ready(&self) -> bool {
+        self.late.is_some() && !self.late_notice.is_waiting()
+    }
     #[cfg(feature = "lua4")]
     pub fn enqueue(
         &mut self,
@@ -1684,10 +1726,13 @@ impl Adapter {
         // advance only after admitting it into the actual live queue.
         let expected = self.next_enqueued;
         if commit.order != expected
-            || (commit.due != 0 && commit.due <= tick)
+            || (commit.due != 0 && commit.due == tick)
             || commit.due == u32::MAX
         {
             return Err(Error::Sequence);
+        }
+        if self.late.is_some() {
+            return Err(Error::Phase);
         }
         let request = &commit.request;
         request.validate()?;
@@ -1755,13 +1800,24 @@ impl Adapter {
                 _ => return Err(Error::Unsupported),
             }
         };
-        queue.restore_queued(
-            command,
-            crate::scheduler::ClockDomain::Total,
-            commit.due,
-            commit.due,
-            false,
-        );
+        if commit.due != 0 && commit.due < tick {
+            // 450a30 warns, then applies on return from the dialog, ahead of
+            // the next 480ec0 drain. Never restamp or hide a sync difference.
+            eprintln!(
+                "[multiplayer] received a message after its due tick (due {}, Total {tick})",
+                commit.due
+            );
+            self.late_notice.push(LATE_MESSAGE);
+            self.late = Some(command);
+        } else {
+            queue.restore_queued(
+                command,
+                crate::scheduler::ClockDomain::Total,
+                commit.due,
+                commit.due,
+                false,
+            );
+        }
         self.next_enqueued = next;
         if !self.host {
             self.next_commit = self.next_enqueued;

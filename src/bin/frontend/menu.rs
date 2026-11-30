@@ -27,6 +27,9 @@ use winit::keyboard::{Key, NamedKey};
 #[cfg(test)]
 #[path = "menu_attract_tests.rs"]
 mod attract_tests;
+#[cfg(test)]
+#[path = "menu_profile_original_tests.rs"]
+mod profile_original_tests;
 
 pub struct Assets {
     skirmish: Option<skirmish_route::Route>,
