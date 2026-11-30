@@ -1,6 +1,7 @@
 //! Original load panel for original imports and V2 retained-session saves.
 //! 493f90 supplies buttons; 494100 supplies labels; 494760 reads tag2000 metadata.
 use crate::ui::{self, Surface};
+use openmt2001::content_path::ContentPath as _;
 use openmt2001::{
     archive::ArchiveIndex,
     render::{PreparedScene, Renderer},
@@ -150,7 +151,7 @@ impl Load {
             }
         }
         // 493f90 selects font3 with a two-unit gap and three-unit inset.
-        let list_tab = fs::read(installer.join("Standard/fonts/tahoma10bldnoantip.tab"))
+        let list_tab = fs::read(installer.content_join("Standard/fonts/tahoma10bldnoantip.tab"))
             .map_err(|e| e.to_string())?;
         let mut list_bounds = bounds[8];
         list_bounds[3] -= 25.;
@@ -161,8 +162,9 @@ impl Load {
             &list_tab,
             [0., 3.],
         )?;
-        let description_tab = fs::read(installer.join("Standard/fonts/tahoma11noantip.tab"))
-            .map_err(|e| e.to_string())?;
+        let description_tab =
+            fs::read(installer.content_join("Standard/fonts/tahoma11noantip.tab"))
+                .map_err(|e| e.to_string())?;
         let mut info_bounds = bounds[21];
         info_bounds[2] -= 16.;
         let info_layout = openmt2001::frontend_list::Layout::from_font_with_insets(
@@ -184,7 +186,7 @@ impl Load {
                 .iter()
                 .map(Surface::from_cached_texture)
                 .collect(),
-            tab: fs::read(installer.join("Standard/fonts/tahoma12bldnoantip.tab"))
+            tab: fs::read(installer.content_join("Standard/fonts/tahoma12bldnoantip.tab"))
                 .map_err(|e| e.to_string())?,
             description_fonts: textures.textures[4..6]
                 .iter()
@@ -196,7 +198,7 @@ impl Load {
                 .iter()
                 .map(Surface::from_cached_texture)
                 .collect(),
-            title_tab: fs::read(installer.join("Standard/fonts/coppgoth23p.tab"))
+            title_tab: fs::read(installer.content_join("Standard/fonts/coppgoth23p.tab"))
                 .map_err(|e| e.to_string())?,
             strings: strings.iter().map(|s| s.to_vec()).collect(),
             level_text: LevelTextCatalog::default(),

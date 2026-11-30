@@ -2,7 +2,7 @@
 //!
 //! The launch particle at emitter+1c shares storage with the emitter's
 //! activity flag, random counter, and vertical-velocity burst threshold.
-use openmt2001::pe::PeImage;
+use openmt2001::{game_data::presentation::FIREWORK_FADES, pe::PeImage};
 
 const EMITTER_LIMIT: usize = 30;
 const PARTICLES_PER_KIND: usize = 90;
@@ -104,11 +104,11 @@ impl Fireworks {
             1 => (30, [-172., 0., 201.], [310., 9.]),
             _ => return Err("unsupported original result fireworks setting".into()),
         };
-        let mut alpha = [[0; ALPHA_PREFIX + 256]; 2];
-        for (table, address) in alpha.iter_mut().zip([0x53a004, 0x53a104]) {
-            let bytes = image.at(address - ALPHA_PREFIX as u32, ALPHA_PREFIX + 256)?;
-            table.copy_from_slice(bytes);
-        }
+        let alpha = image
+            .game_data()?
+            .get(FIREWORK_FADES)
+            .map_err(|error| error.to_string())?
+            .tables;
         Ok(Self {
             emitter_count,
             spawn_width,

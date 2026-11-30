@@ -3,6 +3,7 @@ use super::{Call, Reply, base, limits};
 use crate::{
     ai_profiles as profile, ai_strategy_queries as q, ai_valuation_queries as v,
     economy::ResidentAccounts,
+    game_data::ai::VALUATION_SCORES,
     pe::PeImage,
     player_manager::{Player, word},
     player_messages::Players,
@@ -169,20 +170,22 @@ impl World<'_> {
         let small = v::owned_area(p, self.row(category)?, self.buildings, self.businesses)? < 24;
         let any = v::any_development(self.image, self.categories, self.buildings, self.businesses)?;
         let mut amount = self.investment(p, category)?;
+        let scores = self.image.item(VALUATION_SCORES)?;
         let mut stored = 0.0;
         if (2..=4).contains(&size) {
             if !small && !any {
                 let mut minimum = self.factor(p, 0x47cf00)?;
-                minimum.mul_f32(self.image.f32_at(match size {
-                    2 => 0x525ca8,
-                    3 => 0x525178,
-                    _ => 0x525cc8,
-                })?)?;
+                let [two, three, four] = scores.investment_minimum;
+                minimum.mul_f32(match size {
+                    2 => two,
+                    3 => three,
+                    _ => four,
+                })?;
                 amount = amount.max(minimum.ftol_low_word());
             }
             let mut value = Sum::from_i32(amount);
-            for at in [0x525058, 0x525cc4, 0x525078, 0x5250e0] {
-                value.mul_f32(self.image.f32_at(at)?)?;
+            for scale in scores.investment_scales {
+                value.mul_f32(scale)?;
             }
             stored = value.to_f32();
         }
@@ -200,18 +203,19 @@ impl World<'_> {
         )?)
         .to_f32();
         let value = self.value(category)?.to_f32();
-        if amount < self.image.f32_at(0x525040)? {
+        let scores = self.image.item(VALUATION_SCORES)?;
+        if amount < scores.history_floor {
             amount = 0.0;
         }
         if amount > value {
             amount = value;
         }
         let mut ratio = Sum::from_f32(amount)?;
-        ratio.mul_f32(self.image.f32_at(0x525058)?)?;
+        ratio.mul_f32(scores.history_ratio_scale)?;
         ratio.div_f32(value).map_err(|e| {
             format!("auction valuation category{category} amount{amount} value{value}: {e}")
         })?;
-        ratio.mul_f32(self.image.f32_at(0x52524c)?)?;
+        ratio.mul_f32(scores.history_score_scale)?;
         ratio.mul(self.factor(p, 0x47cf90)?);
         ratio.add_f32(input)?;
         Ok(ratio)
@@ -227,9 +231,10 @@ impl World<'_> {
         let size = v::group_size(self.image, category)?;
         let area = q::occupied_area(self.row(category)?, self.buildings)?;
         let mut area_score = Sum::from_i32(area);
+        let scores = self.image.item(VALUATION_SCORES)?;
         let stored = if matches!(size, 2 | 3) {
-            for at in [0x525058, 0x525cd0, 0x525094, 0x5250e0] {
-                area_score.mul_f32(self.image.f32_at(at)?)?;
+            for scale in scores.ownership_area_scales {
+                area_score.mul_f32(scale)?;
             }
             area_score.to_f32()
         } else {
@@ -258,16 +263,14 @@ impl World<'_> {
         let score = if owned > 0 {
             let mut ratio = Sum::from_i32(owned);
             let mut denominator = Sum::from_i32(rank);
-            denominator.add_f32(self.image.f32_at(0x525034)?)?;
+            denominator.add_f32(scores.ownership_rank_offset)?;
             ratio.div(denominator)?;
-            ratio.add(Sum::from_f64(f64::from_le_bytes(
-                self.image.at(0x5251b8, 8)?.try_into().unwrap(),
-            ))?);
+            ratio.add(Sum::from_f64(scores.ownership_rank_rounding)?);
             let initial = ratio.ftol_low_word();
             if !auction && reserve.wrapping_sub(reduction).wrapping_add(cash) < richest {
                 let mut cost = Sum::from_i32(reduction.wrapping_sub(cash).wrapping_add(richest));
-                cost.mul_f32(self.image.f32_at(0x525ccc)?)?;
-                cost.add_f32(self.image.f32_at(0x525034)?)?;
+                cost.mul_f32(scores.ownership_cost_scale)?;
+                cost.add_f32(scores.ownership_cost_offset)?;
                 owned = owned.wrapping_sub(cost.ftol_low_word());
                 if owned <= 0 {
                     owned.wrapping_mul(10).max(-60)
@@ -338,17 +341,18 @@ impl World<'_> {
     ) -> Result<Sum, String> {
         let cash = self.cash(p)?.wrapping_sub(self.loan_penalty(p)?);
         let required = self.resource(p, category)?;
+        let scores = self.image.item(VALUATION_SCORES)?;
         let result = if cash > required {
             let mut amount = Sum::from_i32(cash.wrapping_sub(required));
-            let cap = Sum::from_f32(self.image.f32_at(0x525cb4)?)?;
+            let cap = Sum::from_f32(scores.liquidity_cap)?;
             if amount.compare(cap).is_gt() {
                 amount = cap;
             }
-            amount.mul_f32(self.image.f32_at(0x525058)?)?;
-            amount.mul_f32(self.image.f32_at(0x525cd4)?)?;
+            amount.mul_f32(scores.liquidity_ratio_scale)?;
+            amount.mul_f32(scores.liquidity_cash_scale)?;
             let mut gain = Sum::from_i32(amount.ftol_low_word());
             gain.mul_f32(input)?;
-            gain.mul_f32(self.image.f32_at(0x5250e0)?)?;
+            gain.mul_f32(scores.liquidity_gain_percent)?;
             let mut result = Sum::from_i32(gain.ftol_low_word());
             result.add_f32(base)?;
             result.ftol_low_word()
@@ -356,7 +360,7 @@ impl World<'_> {
             let ratio = required.wrapping_sub(cash).min(4000).wrapping_mul(100) / 6000;
             let mut reduction = Sum::from_i32(ratio);
             reduction.mul_f32(input)?;
-            reduction.mul_f32(self.image.f32_at(0x5250e0)?)?;
+            reduction.mul_f32(scores.liquidity_shortage_percent)?;
             let mut result = Sum::from_f32(base)?;
             result.add(Sum::from_i32(reduction.ftol_low_word()).negated());
             result.ftol_low_word()
@@ -393,17 +397,19 @@ impl World<'_> {
         let state = word(&p.bytes, 0x1e30);
         let mut deduction = 0;
         if size <= 3 && shortest < 5 && matches!(state, 0 | 2) {
-            let at = match shortest {
-                1 => Some(0x52506c),
-                2 => Some(0x525078),
-                3 if cash < resource => Some(0x525064),
-                4 if cash < resource => Some(0x5250a0),
+            let scores = self.image.item(VALUATION_SCORES)?;
+            let [one, two, three, four] = scores.lease_urgency;
+            let urgency = match shortest {
+                1 => Some(one),
+                2 => Some(two),
+                3 if cash < resource => Some(three),
+                4 if cash < resource => Some(four),
                 _ => None,
             };
-            if let Some(at) = at {
+            if let Some(urgency) = urgency {
                 let mut amount = Sum::from_f32(input)?;
-                amount.mul_f32(self.image.f32_at(at)?)?;
-                amount.mul_f32(self.image.f32_at(0x5250e0)?)?;
+                amount.mul_f32(urgency)?;
+                amount.mul_f32(scores.lease_percent)?;
                 deduction = amount.ftol_low_word();
             }
         }
@@ -430,7 +436,7 @@ impl World<'_> {
         let count = u16::from_le_bytes(p.bytes[0x20a..0x20c].try_into().unwrap());
         crate::consumer_poll::clear(p);
         let mut scaled = Sum::from_i32(i32::from(count));
-        scaled.mul_f32(self.image.f32_at(0x525b3c)?)?;
+        scaled.mul_f32(self.image.item(VALUATION_SCORES)?.poll_scale)?;
         let mut value = self.factor(p, 0x47d1d0)?;
         value.mul(Sum::from_i32(scaled.ftol_low_word()));
         let mut value = Sum::from_i32(value.ftol_low_word());

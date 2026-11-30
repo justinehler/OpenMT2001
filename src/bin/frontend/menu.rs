@@ -5,6 +5,7 @@
 //! bitmap metrics are native-checked, but line rasterization is a GPU approximation.
 //! Unimplemented pending screens remain development UI; desktop Quit uses the shared modal.
 use crate::ui::Surface;
+use openmt2001::content_path::ContentPath as _;
 // The shared modal and the preferred-profile token sit below the menu (#99).
 pub(crate) use crate::{desktop_quit, modal_frame, preferred_token};
 #[path = "front_main.rs"]
@@ -176,7 +177,7 @@ impl Assets {
                 .iter()
                 .map(Surface::from_cached_texture)
                 .collect();
-            let tab = fs::read(installer.join("Standard/fonts/coppgoth23p.tab"))
+            let tab = fs::read(installer.content_join("Standard/fonts/coppgoth23p.tab"))
                 .map_err(|e| e.to_string())?;
             (fonts, tab)
         };
@@ -184,8 +185,9 @@ impl Assets {
         let packed = match shared {
             Some(text) => &text.fonts().language,
             None => {
-                loaded =
-                    openmt2001::packed_language::PackedLanguage::load(&language.join("tycoon"))?;
+                loaded = openmt2001::packed_language::PackedLanguage::load(
+                    &language.content_join("tycoon"),
+                )?;
                 &loaded
             }
         };
@@ -305,7 +307,7 @@ impl Assets {
             profile,
             catalog,
             scripts_root: scripts.to_path_buf(),
-            original_profiles: installer.join("profiles"),
+            original_profiles: installer.content_join("profiles"),
             profile_root,
             load,
             base,

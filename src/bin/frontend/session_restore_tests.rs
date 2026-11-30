@@ -505,6 +505,7 @@ fn loads_supplied_original_saves_into_sessions_inner_mode(targeted_only: bool, r
                 pending_session.world.clock.timing[0] = original_clock.timing[0] + step;
                 pending_session
                     .advance_pending(
+                        &image,
                         &board,
                         &mut openmt2001::pending_world::Controls {
                             network_enabled: false,

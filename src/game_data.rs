@@ -7,6 +7,7 @@
 //! # }
 //! ```
 pub mod economy;
+pub mod interface;
 pub mod player;
 
 use crate::executable::notice::{Report, State};
@@ -476,6 +477,7 @@ pub mod cards;
 pub mod audio;
 pub mod world;
 
+pub mod notices;
 pub mod presentation;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;

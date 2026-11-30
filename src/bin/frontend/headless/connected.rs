@@ -32,6 +32,8 @@ thread_local! {
     static ISOLATED_OWNER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Let a client reach the grant before the test authority clicks at 1000.
     static CEILING_TEST: std::cell::RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicU32>>> = const { std::cell::RefCell::new(None) };
+    /// Player messages the test authority sends once its client has paused.
+    static CEILING_BURST: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
 }
 /// `scripts` is this peer's own scripts folder, which serves or receives the
 /// selected map when a joining peer lacks it.
@@ -674,6 +676,24 @@ pub fn advance(
                         assert!(Instant::now() < deadline, "client never reached its granted ceiling");
                         std::thread::sleep(Duration::from_millis(1));
                     }
+                    // Sent behind the last grant, so the paused client must
+                    // take them all before it reads the next one. They name
+                    // the host's row, which a client discards.
+                    let link = session.connected.as_ref().unwrap();
+                    for index in 0..CEILING_BURST.replace(0) {
+                        let packet = openmt2001::player_messages::descriptor(
+                            [-1, 0, 0x31, index, 0, 0, 0, 0],
+                            0,
+                            [0; 48],
+                        );
+                        link.commands
+                            .send_player_message(
+                                &link.worker,
+                                openmt2001::player_messages::Route::NetworkRecipient { slot: 1 },
+                                &packet,
+                            )
+                            .unwrap();
+                    }
                 } else if !is_host(session) {
                     progress.store(tick, Ordering::SeqCst);
                     if tick < 950 { std::thread::sleep(Duration::from_millis(2)); }
@@ -742,7 +762,6 @@ pub fn advance(
         line(out, &script.summary_line())?;
     }
     line(out, &samples.summary(&end, session.world.clock.timing[0]))?;
-    super::end_line(out, &end, session.world.clock.timing[0] - start)?;
     if matches!(end, End::Result { .. })
         && let Some(path) = &options.hold_result
     {
@@ -809,7 +828,7 @@ fn play_result(
         {
             break;
         }
-        if let Err(error) = session.pump_connected_synchronization(assets.image, &mut host.policy) {
+        if let Err(error) = host.pump_connected_synchronization(session, assets) {
             return Ok(End::Failure(error));
         }
         samples.report(session, tick, out)?;
@@ -862,7 +881,7 @@ fn finish(
     let deadline = Instant::now() + STALL;
     let was_host = is_host(session);
     loop {
-        let pumped = session.pump_connected_synchronization(assets.image, &mut host.policy);
+        let pumped = host.pump_connected_synchronization(session, assets);
         // This peer already completed its budget. If the original authority
         // now closes, promotion needs no further ticks or final samples.
         if !was_host && is_host(session) {
@@ -1738,6 +1757,18 @@ mod tests {
     #[test]
     #[ignore = "requires original assets; two connected cities over loopback TCP"]
     fn due_now_at_a_paused_ceiling_dispatches_through_the_live_frame() {
+        run_to_a_paused_ceiling(0);
+    }
+
+    /// The client is paused at its granted ceiling when more player messages
+    /// than one batch arrive ahead of the grant that releases it.
+    #[test]
+    #[ignore = "requires original assets; two connected cities over loopback TCP"]
+    fn a_paused_city_takes_a_message_burst_and_the_release_behind_it() {
+        run_to_a_paused_ceiling(300);
+    }
+
+    fn run_to_a_paused_ceiling(burst: i32) {
         let port = std::net::TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
@@ -1797,6 +1828,7 @@ mod tests {
                 .spawn(move || {
                     ISOLATED_OWNER.set(true);
                     CEILING_TEST.set(Some(progress));
+                    CEILING_BURST.set(burst);
                     let mut out = Vec::new();
                     let end = super::super::run(&options, &mut out);
                     (end, String::from_utf8(out).unwrap())

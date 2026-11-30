@@ -93,47 +93,52 @@ impl Intro {
                 );
             }
             self.frame_target.finish_world(&self.renderer);
-            if let Some(status) = &view.live_status {
-                if view.prompts.request().is_some()
-                    || view.stats_requested
-                    || status.stats.is_some()
-                {
-                    view.time_panel.cancel_input();
-                    view.time_pressed = None;
+            // 465490 runs the room in interface mode 1 (the tertiary group).
+            // Options switches to mode 4 (49e860/4b5370), which keeps the room
+            // drawn and disables that group.
+            if !view.options_visible() {
+                if let Some(status) = &view.live_status {
+                    if view.prompts.request().is_some()
+                        || view.stats_requested
+                        || status.stats.is_some()
+                    {
+                        view.time_panel.cancel_input();
+                        view.time_pressed = None;
+                    }
+                    view.time_panel
+                        .update(&self.assets.time_panel, &self.renderer, status)?;
+                    if let Some(panel) = &view.time_panel.prepared {
+                        self.renderer.draw_overlay(
+                            &self.frame_target.color_view,
+                            &self.frame_target.depth_view,
+                            panel,
+                        );
+                    }
                 }
-                view.time_panel
-                    .update(&self.assets.time_panel, &self.renderer, status)?;
-                if let Some(panel) = &view.time_panel.prepared {
-                    self.renderer.draw_overlay(
-                        &self.frame_target.color_view,
-                        &self.frame_target.depth_view,
-                        panel,
-                    );
+                if let Some(menu) = &self.menu {
+                    view.auction_panel.prepare(
+                        menu.auction_panel_assets(),
+                        &self.renderer,
+                        view.live_status.as_ref().and_then(|s| s.auction.as_ref()),
+                        view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
+                    )?;
+                    if let Some(panel) = &view.auction_panel.prepared {
+                        self.renderer.draw_overlay(
+                            &self.frame_target.color_view,
+                            &self.frame_target.depth_view,
+                            panel,
+                        );
+                    }
                 }
-            }
-            if let Some(menu) = &self.menu {
-                view.auction_panel.prepare(
-                    menu.auction_panel_assets(),
+                Self::draw_tutorial_visual(
+                    &self.assets,
+                    &self.menu,
                     &self.renderer,
-                    view.live_status.as_ref().and_then(|s| s.auction.as_ref()),
-                    view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
+                    &self.frame_target.color_view,
+                    &self.frame_target.depth_view,
+                    view,
                 )?;
-                if let Some(panel) = &view.auction_panel.prepared {
-                    self.renderer.draw_overlay(
-                        &self.frame_target.color_view,
-                        &self.frame_target.depth_view,
-                        panel,
-                    );
-                }
             }
-            Self::draw_tutorial_visual(
-                &self.assets,
-                &self.menu,
-                &self.renderer,
-                &self.frame_target.color_view,
-                &self.frame_target.depth_view,
-                view,
-            )?;
             if let Some(menu) = &self.menu {
                 view.stats_panel.update(
                     menu.stats_assets(),
@@ -196,7 +201,7 @@ impl Intro {
                         .map_or(String::new(), |e| format!(" - stopped: {e}"))
                 ));
             }
-            self.present_frame(presenter)?;
+            self.present_city_frame(presenter)?;
             return Ok(true);
         }
         Ok(false)

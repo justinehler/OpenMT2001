@@ -9,6 +9,8 @@ mod auction;
 mod camera_requests;
 #[path = "draw/camera_worker.rs"]
 mod camera_worker;
+#[path = "draw/city_overlays.rs"]
+mod city_overlays;
 #[path = "draw/inspection.rs"]
 mod inspection;
 #[path = "draw/loading.rs"]
@@ -135,8 +137,8 @@ impl Intro {
                         .assets
                         .inputs
                         .installer
-                        .join("Standard/Cut_scenes")
-                        .join(name);
+                        .content_join("Standard/Cut_scenes")
+                        .content_join(name);
                     let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
                     let track = Flyby::parse(&bytes)?;
                     let mut flyby = Playback::new(&track)?;
@@ -150,8 +152,7 @@ impl Intro {
                         .draws(&self.assets.selection.blocks, &state.medallion_characters)?;
                     let fireworks = match (state.fireworks, state.fireworks_seed) {
                         (Some(setting), Some(seed)) => {
-                            let image =
-                                openmt2001::pe::PeImage::parse(&self.assets.inputs.executable)?;
+                            let image = self.assets.inputs.image()?;
                             Some(crate::result_presentation::fireworks::Fireworks::new(
                                 &image, setting, seed,
                             )?)

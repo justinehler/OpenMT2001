@@ -3,22 +3,22 @@ use super::*;
 mod oracle;
 
 const BASE: u32 = 0x710000;
-const CODE: u32 = BASE + 0x1000;
+pub(in crate::executable) const CODE: u32 = BASE + 0x1000;
 const DATA: u32 = BASE + 0x11000;
-const HANDLES: u32 = BASE + 0x18000;
+pub(in crate::executable) const HANDLES: u32 = BASE + 0x18000;
 fn put32(b: &mut [u8], at: usize, value: u32) {
     b[at..at + 4].copy_from_slice(&value.to_le_bytes());
 }
 fn put16(b: &mut [u8], at: usize, value: u16) {
     b[at..at + 2].copy_from_slice(&value.to_le_bytes());
 }
-pub(super) struct Fixture {
-    pub(super) bytes: Vec<u8>,
-    cursor: usize,
-    text: usize,
+pub(in crate::executable) struct Fixture {
+    pub(in crate::executable) bytes: Vec<u8>,
+    pub(in crate::executable) cursor: usize,
+    pub(in crate::executable) text: usize,
 }
 impl Fixture {
-    pub(super) fn new() -> Self {
+    pub(in crate::executable) fn new() -> Self {
         let mut bytes = vec![0; 0x18200];
         bytes[..2].copy_from_slice(b"MZ");
         put32(&mut bytes, 60, 0x80);
@@ -48,7 +48,7 @@ impl Fixture {
             text: 0x10200,
         }
     }
-    fn emit(&mut self, b: &[u8]) {
+    pub(in crate::executable) fn emit(&mut self, b: &[u8]) {
         self.bytes[self.cursor..self.cursor + b.len()].copy_from_slice(b);
         self.cursor += b.len();
     }
@@ -56,26 +56,26 @@ impl Fixture {
         self.emit(&[0x68]);
         self.emit(&v.to_le_bytes());
     }
-    fn call(&mut self, target: u32) {
+    pub(in crate::executable) fn call(&mut self, target: u32) {
         let va = CODE + (self.cursor - 0x200) as u32;
         self.emit(&[0xe8]);
         self.emit(&target.wrapping_sub(va + 5).to_le_bytes());
     }
-    fn name(&mut self, n: usize) -> u32 {
+    pub(in crate::executable) fn name(&mut self, n: usize) -> u32 {
         let va = DATA + (self.text - 0x10200) as u32;
         let s = format!("invented\\object_{n}.mesh\0");
         self.bytes[self.text..self.text + s.len()].copy_from_slice(s.as_bytes());
         self.text += s.len();
         va
     }
-    fn args(&mut self, flag: u32, handle: u32, source: u32, target: u32) {
+    pub(in crate::executable) fn args(&mut self, flag: u32, handle: u32, source: u32, target: u32) {
         self.emit(&[0x6a, flag as u8]);
         self.push(handle);
         self.push(source);
         self.call(target);
         self.emit(&[0x83, 0xc4, 12]);
     }
-    pub(super) fn family(&mut self, f: Family) -> u32 {
+    pub(in crate::executable) fn family(&mut self, f: Family) -> u32 {
         let start = CODE + (self.cursor - 0x200) as u32;
         self.emit(&[0x8b, 0x0d]);
         self.emit(&HANDLES.to_le_bytes());
@@ -102,7 +102,9 @@ impl Fixture {
                     HANDLES + (i / 58 * 29 + i % 29) as u32 * 16,
                 ),
                 Family::Actors if i == 17 => (1, HANDLES + 16 * 16),
-                Family::Actors | Family::Transport | Family::Roofs => (0, HANDLES + i as u32 * 16),
+                Family::Actors | Family::Transport | Family::Roofs | Family::Players => {
+                    (0, HANDLES + i as u32 * 16)
+                }
             };
             let path = if matches!(f, Family::People) && i == 68 {
                 bag

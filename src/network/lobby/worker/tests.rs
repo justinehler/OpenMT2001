@@ -12,6 +12,14 @@ fn spawn_worker(owner: &'static Owner, open: Open) -> Result<Handle, String> {
 fn owner() -> &'static Owner {
     Box::leak(Box::new(Owner::new().unwrap()))
 }
+/// A listening host with only its own row seated, and its address.
+pub(super) fn open_lobby() -> (Handle, std::net::SocketAddr) {
+    let host = spawn_worker(owner(), host_open(settings())).unwrap();
+    let Update::Lobby(view) = wait(&host, |u| matches!(u, Update::Lobby(_))) else {
+        panic!()
+    };
+    (host, view.address)
+}
 pub(crate) fn captured_owner(handle: &Handle) -> &'static Owner {
     handle.owner
 }
@@ -339,6 +347,41 @@ fn rapid_two_client_steps_resolve_competing_tokens_in_order() {
         lobby_revision(&second, expected.revision).snapshot,
         expected
     );
+}
+// A request and the chat line behind it can reach the host in separate worker
+// passes, so the host may publish the new roster while a test still waits for chat.
+#[test]
+fn waiting_for_chat_leaves_lobby_updates_for_the_caller() {
+    let host = spawn_worker(owner(), host_open(settings())).unwrap();
+    let (relay, client, initial) = delayed_client(&host, 1);
+    let revision = initial.snapshot.revision;
+    // Consume the join, leaving only the update caused by the step below.
+    lobby_revision(&host, revision);
+    let row = initial.snapshot.local_row(initial.local_peer).unwrap();
+    client
+        .action(Action::Character { row, direction: 1 })
+        .unwrap();
+    let deadline = Instant::now() + WAIT;
+    while host.chat_view().unwrap().snapshot.revision == revision {
+        assert!(Instant::now() < deadline, "host did not apply the step");
+        thread::sleep(Duration::from_millis(1));
+    }
+    // Hold the line back long enough that the chat wait runs while only the
+    // roster update is ready.
+    relay.requests_held.store(true, Ordering::Relaxed);
+    assert!(client.submit_chat(b"after".to_vec(), None).unwrap());
+    let requests_held = relay.requests_held.clone();
+    let release = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(200));
+        requests_held.store(false, Ordering::Relaxed);
+    });
+    chat_lines(&host, 1);
+    release.join().unwrap();
+    // Check before waiting: a consumed update would otherwise only time out.
+    let Some(Update::Lobby(view)) = host.poll() else {
+        panic!("the chat wait consumed the roster update");
+    };
+    assert_eq!(view.snapshot.revision, revision + 1);
 }
 #[test]
 fn in_flight_client_step_uses_host_changes_and_preserves_row_ownership() {
@@ -866,6 +909,15 @@ pub(super) fn preparing_peers_with_buffers(
     count: usize,
     small: bool,
 ) -> (Handle, Vec<(Handle, u8)>, network::Content) {
+    preparing_peers_with(count, small, WAIT)
+}
+
+/// `client_timeout` also bounds how long a survivor waits for a successor.
+fn preparing_peers_with(
+    count: usize,
+    small: bool,
+    client_timeout: Duration,
+) -> (Handle, Vec<(Handle, u8)>, network::Content) {
     let host = spawn_worker(owner(), host_open(settings())).unwrap();
     let Update::Lobby(initial) = wait(&host, |u| matches!(u, Update::Lobby(_))) else {
         panic!()
@@ -881,15 +933,12 @@ pub(super) fn preparing_peers_with_buffers(
         client_owner
             .small_socket_buffers
             .store(small, Ordering::Relaxed);
-        let client = spawn_worker(
-            client_owner,
-            Open::Join {
-                selection,
-                name: format!("Client {token}").into_bytes(),
-                token,
-            },
-        )
-        .unwrap();
+        let open = Open::Join {
+            selection,
+            name: format!("Client {token}").into_bytes(),
+            token,
+        };
+        let client = Handle::spawn_with_timeout(client_owner, open, client_timeout, None).unwrap();
         let Update::Lobby(view) = wait(&client, |u| matches!(u, Update::Lobby(_))) else {
             panic!()
         };
@@ -915,7 +964,12 @@ pub(super) fn preparing_peers_with_buffers(
 }
 
 fn starting_peers(count: usize) -> (Handle, Vec<(Handle, u8)>, network::Content) {
-    let (host, clients, content) = preparing_peers(count);
+    start_peers(preparing_peers(count))
+}
+
+fn start_peers(
+    (host, clients, content): (Handle, Vec<(Handle, u8)>, network::Content),
+) -> (Handle, Vec<(Handle, u8)>, network::Content) {
     host.prepared(Ok(content)).unwrap();
     for (client, _) in &clients {
         wait(client, |u| matches!(u, Update::Prepare(_)));
@@ -925,7 +979,12 @@ fn starting_peers(count: usize) -> (Handle, Vec<(Handle, u8)>, network::Content)
 
 /// A started host with `count` joined human clients, each with its peer slot.
 pub(crate) fn playing_peers(count: usize) -> (Handle, Vec<(Handle, u8)>) {
-    let (host, clients, content) = starting_peers(count);
+    validate_peers(starting_peers(count))
+}
+
+fn validate_peers(
+    (host, clients, content): (Handle, Vec<(Handle, u8)>, network::Content),
+) -> (Handle, Vec<(Handle, u8)>) {
     for (client, _) in &clients {
         client.prepared(Ok(content)).unwrap();
     }
@@ -1703,7 +1762,10 @@ fn chat_lines(handle: &Handle, count: usize) -> network::chat::View {
         {
             return view;
         }
-        if let Some(Update::Failed(error)) = handle.poll() {
+        // Never poll here: a lobby update published alongside the awaited
+        // line (or before it) is the caller's, and is not published again.
+        let failure = handle.failure.lock().unwrap().clone();
+        if let Some(error) = failure {
             panic!("{error}");
         }
         assert!(
@@ -2748,4 +2810,121 @@ fn wire_robustness_unexpected_client_lobby_messages_cannot_end_other_peers_sessi
         assert_eq!(host.owner.phase(), Ok(network::Phase::Lobby));
         assert!(host.failure.lock().unwrap().is_none());
     }
+}
+
+/// A worker that does not run, as a stopped or suspended process does not.
+fn stall(worker: &Handle) -> mpsc::Sender<()> {
+    let (entered, waiting) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let pause = Box::new(move || {
+        entered.send(()).unwrap();
+        let _ = held.recv_timeout(WAIT);
+    });
+    assert!(worker.commands.try_send(Command::Pause(pause)).is_ok());
+    waiting.recv_timeout(WAIT).unwrap();
+    release
+}
+
+/// Wait for the worker to publish either an authority role or a lost session.
+fn migration_outcome(worker: &Handle) -> Option<network::commands::Gameplay> {
+    use network::commands::Gameplay;
+    let deadline = Instant::now() + WAIT;
+    loop {
+        match worker.poll_gameplay() {
+            Some(role @ (Gameplay::Promoted { .. } | Gameplay::Authority { .. })) => {
+                return Some(role);
+            }
+            _ if worker.host_lost() => return None,
+            _ => (),
+        }
+        assert!(Instant::now() < deadline, "migration did not settle");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Three humans: one survivor stops while the host is lost, long enough for the
+/// other to give it up and carry on alone. Only the other may be authority.
+fn given_up_survivor_loses_its_session(stalled_successor: bool) {
+    // Long enough for admission on a busy machine, short enough that the
+    // stalled peer is given up on well within the test's own bounds.
+    let peers = preparing_peers_with(2, false, Duration::from_secs(10));
+    let (host, mut clients) = validate_peers(start_peers(peers));
+    let (second, _) = clients.pop().unwrap();
+    let (first, _) = clients.pop().unwrap();
+    host.bind_world(1).unwrap();
+    let first_binding = first.bind_world(2).unwrap();
+    let second_binding = second.bind_world(3).unwrap();
+    let (stalled, binding, other) = if stalled_successor {
+        (first, first_binding, second)
+    } else {
+        (second, second_binding, first)
+    };
+    let release = stall(&stalled);
+    drop(host);
+    assert!(matches!(
+        migration_outcome(&other),
+        Some(network::commands::Gameplay::Promoted { .. })
+    ));
+    release.send(()).unwrap();
+    assert!(
+        migration_outcome(&stalled).is_none(),
+        "a given-up survivor became a second authority"
+    );
+    assert!(!other.host_lost());
+    // Its city still has granted ticks to play, and their samples to send.
+    thread::sleep(Duration::from_millis(100));
+    stalled.validate_binding(binding).unwrap();
+}
+
+#[test]
+fn a_stalled_successor_that_was_given_up_on_loses_its_session() {
+    given_up_survivor_loses_its_session(true);
+}
+
+#[test]
+fn a_stalled_survivor_dropped_by_the_successor_loses_its_session() {
+    given_up_survivor_loses_its_session(false);
+}
+
+/// A survivor claiming to have given up cannot end a successor that was
+/// answering: it is removed like any other survivor that does not resume.
+#[test]
+fn a_false_give_up_does_not_end_a_responsive_successor() {
+    use std::io::Write;
+    let (host, mut clients) = playing_peers(2);
+    let (liar, liar_slot) = clients.pop().unwrap();
+    let (successor, successor_slot) = clients.pop().unwrap();
+    host.bind_world(1).unwrap();
+    successor.bind_world(2).unwrap();
+    let (session, address) = {
+        let state = successor.owner.lock().unwrap();
+        let entry = state.directory.iter().find(|e| e.0 == successor_slot);
+        (state.session.unwrap(), entry.unwrap().2)
+    };
+    drop(liar);
+    let mut socket = std::net::TcpStream::connect(address).unwrap();
+    for message in [
+        Message::Resume {
+            slot: liar_slot,
+            next_enqueued: 0,
+            deadline: 25,
+        },
+        Message::ResumeVerdict { follow: false },
+    ] {
+        let frame = network::Frame {
+            session,
+            sequence: 0,
+            message,
+        };
+        socket
+            .write_all(&network::codec::encode(&frame).unwrap())
+            .unwrap();
+    }
+    drop(host);
+    let Some(network::commands::Gameplay::Promoted { departed, .. }) =
+        migration_outcome(&successor)
+    else {
+        panic!("the successor did not take over");
+    };
+    assert!(departed[usize::from(liar_slot)]);
 }

@@ -3,6 +3,7 @@
 use super::skirmish_route::{decode, encode, objective};
 use crate::{skirmish_roster as roster, skirmish_setup as setup};
 use openmt2001::{
+    game_data::interface::{MAP_TRANSFER_NOTICES, MapTransferNotices},
     level_catalog::{Catalog, Labels},
     network::{
         RowKind, discovery,
@@ -182,6 +183,8 @@ pub struct Route {
     catalog: Catalog,
     scripts: PathBuf,
     executable: Vec<u8>,
+    /// The game's own map transfer lines, or why this copy has none.
+    map_notices: Result<MapTransferNotices, String>,
     strings: Vec<Vec<u8>>,
     map: Vec<u8>,
     token_names: [Vec<u8>; 10],
@@ -201,28 +204,16 @@ pub struct Route {
     join_modal: crate::desktop_quit::Modal,
     join_button: [f32; 4],
 }
-/// Executable literals of the map popup and its notices; the popup title and
-/// buttons are language text IDs.
-const MAP_DOWNLOADING_TEXT: u32 = 0x543af0;
-const MAP_OVERWRITE_TEXT: u32 = 0x543b10;
-const MAP_MISSING_TEXT: u32 = 0x539e00;
-const MAP_WRITE_FAILED_TEXT: u32 = 0x539ed4;
+/// The map popup title and buttons are language text IDs.
 const MAP_POPUP_TITLE: usize = 0x8bb;
 const MAP_CANCEL: usize = 0x59c;
 const MAP_OVERWRITE_YES: usize = 0x664;
 const MAP_OVERWRITE_NO: usize = 0x665;
-/// One NUL-terminated executable literal, with line breaks as spaces.
-fn original_text(executable: &[u8], address: u32) -> Result<Vec<u8>, String> {
-    let image = openmt2001::pe::PeImage::parse(executable)?;
-    let mut text = Vec::new();
-    for offset in 0..512 {
-        match image.at(address + offset, 1)?[0] {
-            0 => return Ok(text),
-            byte if byte < 32 => text.push(b' '),
-            byte => text.push(byte),
-        }
-    }
-    Err("map notice text is not terminated".into())
+/// A notice line as drawn, with line breaks as spaces.
+fn notice_line(text: &[u8]) -> Vec<u8> {
+    text.iter()
+        .map(|&byte| if byte < 32 { b' ' } else { byte })
+        .collect()
 }
 fn session_row(name: &[u8]) -> Vec<u8> {
     let mut text = name.to_vec();
@@ -270,7 +261,13 @@ impl Route {
         let mut setup_panel =
             setup::SetupPanel::new(index, archive, installer, strings, executable, 0xbb000a28)?;
         setup_panel.network_mode();
+        let map_notices = openmt2001::pe::PeImage::parse(executable)?
+            .game_data()?
+            .get(MAP_TRANSFER_NOTICES)
+            .cloned()
+            .map_err(|error| error.to_string());
         Ok(Self {
+            map_notices,
             request: None,
             busy: false,
             cancellation: None,
@@ -472,17 +469,20 @@ impl Route {
     /// Show a map download step. The downloading status and overwrite question
     /// hold the waiting page; the two error notices are modal (0x450870, 0x450a30).
     pub fn map_notice(&mut self, status: MapStatus) {
-        let text = match status {
-            MapStatus::Downloading | MapStatus::Overwrite => {
-                self.map_prompt = Some(status);
-                self.page = Page::Waiting;
-                return;
+        if matches!(status, MapStatus::Downloading | MapStatus::Overwrite) {
+            self.map_prompt = Some(status);
+            self.page = Page::Waiting;
+            return;
+        }
+        match &self.map_notices {
+            Ok(notices) => {
+                let text = if status == MapStatus::AuthorityMissing {
+                    &notices.missing
+                } else {
+                    &notices.write_failed
+                };
+                self.notice = Some(notice_line(text).iter().map(|&b| char::from(b)).collect());
             }
-            MapStatus::AuthorityMissing => MAP_MISSING_TEXT,
-            MapStatus::WriteFailed => MAP_WRITE_FAILED_TEXT,
-        };
-        match original_text(&self.executable, text) {
-            Ok(text) => self.notice = Some(text.iter().map(|&b| char::from(b)).collect()),
             Err(error) => fail(error),
         }
     }
@@ -634,7 +634,10 @@ impl Route {
                     // arrives, rather than flashing the previous name.
                     self.name_input = None;
                 }
-                self.clear_join_prompt();
+                // Ordinary roster refreshes must not cancel a held lobby button.
+                if self.join_prompt.is_some() {
+                    self.clear_join_prompt();
+                }
                 self.view = Some(view);
                 self.page = Page::Lobby;
             }
@@ -1353,12 +1356,14 @@ impl Route {
         let mut lines = Vec::new();
         let mut heading = Text::Title.get(&self.strings).to_vec();
         if let Some(status) = self.map_prompt {
-            let text = if status == MapStatus::Overwrite {
-                MAP_OVERWRITE_TEXT
-            } else {
-                MAP_DOWNLOADING_TEXT
-            };
-            lines.push(original_text(&self.executable, text)?);
+            // A copy without the line still shows the title and buttons.
+            if let Ok(notices) = &self.map_notices {
+                lines.push(notice_line(if status == MapStatus::Overwrite {
+                    &notices.overwrite
+                } else {
+                    &notices.downloading
+                }));
+            }
             heading = self.map_label(MAP_POPUP_TITLE);
         }
         let selected = match p.and_then(|p| self.target(p)) {
@@ -1820,6 +1825,22 @@ mod tests {
         }
     }
     #[test]
+    fn map_notices_show_the_copys_own_line_and_nothing_when_it_has_none() {
+        let mut route = test_route();
+        route.map_notice(MapStatus::AuthorityMissing);
+        assert!(route.notice.is_none());
+        route.map_notices = Ok(MapTransferNotices {
+            downloading: b"fetching".to_vec(),
+            overwrite: b"replace?".to_vec(),
+            missing: b"no such\nmap".to_vec(),
+            write_failed: b"not written".to_vec(),
+        });
+        route.map_notice(MapStatus::AuthorityMissing);
+        assert_eq!(route.notice.as_deref(), Some("no such map"));
+        route.map_notice(MapStatus::WriteFailed);
+        assert_eq!(route.notice.as_deref(), Some("not written"));
+    }
+    #[test]
     fn engine_failures_return_to_browser_without_drawing_an_english_notice() {
         let mut route = test_route();
         route.visible = false;
@@ -1949,6 +1970,7 @@ mod tests {
             catalog: Catalog::default(),
             scripts: PathBuf::new(),
             executable: exe.clone(),
+            map_notices: Err("no map notices in this fixture".into()),
             strings: vec![vec![]; 2300],
             map: (0..95).collect(),
             token_names: std::array::from_fn(|i| vec![b'A' + i as u8]),
@@ -2222,6 +2244,89 @@ mod tests {
         client.back();
         host.back();
     }
+    #[test]
+    fn roster_refresh_preserves_held_character_and_ready_clicks() {
+        let mut host = host_route();
+        host.roster_panel.test_lobby_controls();
+        let probe =
+            Handle::open_isolated(Open::Probe(host.view.as_ref().unwrap().address), None).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let selection = loop {
+            match probe.poll() {
+                Some(Update::Probed(selection)) => break selection,
+                Some(Update::Failed(error)) => panic!("{error}"),
+                _ => (),
+            }
+            assert!(std::time::Instant::now() < deadline, "probe did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        drop(probe);
+        let mut client = test_route();
+        client.roster_panel.test_lobby_controls();
+        client.worker = Some(
+            Handle::open_isolated(
+                Open::Join {
+                    selection,
+                    name: b"Guest".to_vec(),
+                    token: 2,
+                },
+                None,
+            )
+            .unwrap(),
+        );
+        poll_lobby_until(&mut client, |_| true);
+        poll_lobby_until(&mut host, |v| v.snapshot.rows[1].peer.is_some());
+        let point = |route: &Route, id| {
+            let [l, t, r, b] = route.roster_panel.action_bounds(id).unwrap();
+            [(l + r) / 2., (t + b) / 2.]
+        };
+
+        // A peer's Ready publication can arrive between mouse down and up.
+        let arrow = point(&host, 1);
+        host.mouse(Some(arrow), true);
+        client
+            .activate_inner(Some(Target::Lobby(19)), None)
+            .unwrap();
+        poll_lobby_until(&mut host, |v| v.snapshot.rows[1].player.ready);
+        assert!(matches!(host.press, Some(Target::Lobby(1))));
+        host.mouse(Some(arrow), false);
+        poll_lobby_until(&mut host, |v| v.snapshot.rows[0].player.token == 3);
+        poll_lobby_until(&mut client, |v| v.snapshot.rows[0].player.token == 3);
+
+        client
+            .activate_inner(Some(Target::Lobby(19)), None)
+            .unwrap();
+        poll_lobby_until(&mut host, |v| !v.snapshot.rows[1].player.ready);
+        let revision = host.view.as_ref().unwrap().snapshot.revision;
+        poll_lobby_until(&mut client, |v| v.snapshot.revision >= revision);
+        let arrow = point(&client, 3);
+        client.mouse(Some(arrow), true);
+        host.activate_inner(Some(Target::Lobby(18)), None).unwrap();
+        poll_lobby_until(&mut client, |v| v.snapshot.revision > revision);
+        assert!(matches!(client.press, Some(Target::Lobby(3))));
+        client.mouse(Some(arrow), false);
+        poll_lobby_until(&mut host, |v| v.snapshot.rows[1].player.token == 4);
+        poll_lobby_until(&mut client, |v| v.snapshot.rows[1].player.token == 4);
+
+        // Ready is another release-activated control on the same route.
+        let ready = point(&client, 19);
+        client.mouse(Some(ready), true);
+        host.activate_inner(Some(Target::Lobby(1)), None).unwrap();
+        poll_lobby_until(&mut client, |v| v.snapshot.rows[0].player.token == 5);
+        assert!(matches!(client.press, Some(Target::Lobby(19))));
+        client.mouse(Some(ready), false);
+        poll_lobby_until(&mut host, |v| v.snapshot.rows[1].player.ready);
+        assert!(client.view.as_ref().unwrap().snapshot.rows[1].player.ready);
+
+        // Explicit focus cancellation must still retire a pending click.
+        client.mouse(Some(ready), true);
+        client.cancel_input();
+        client.mouse(Some(ready), false);
+        assert!(client.view.as_ref().unwrap().snapshot.rows[1].player.ready);
+        client.back();
+        host.back();
+    }
+
     #[test]
     fn rapid_ready_clicks_update_arrow_gating_before_acknowledgement() {
         let mut host = host_route();

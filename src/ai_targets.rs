@@ -59,11 +59,8 @@ pub fn landscape(
 
 ///4768f0: types0,10 and11 cannot be developed through this scan.
 pub fn undevelopable(image: &PeImage<'_>, category: u32) -> Result<bool, String> {
-    let at = category
-        .checked_mul(88)
-        .and_then(|v| v.checked_add(0x5385a4))
-        .ok_or("target category overflow")?;
-    Ok(matches!(image.at(at, 1)?[0], 0 | 10 | 11))
+    let district = crate::ai_strategy_queries::category_district(image, category)?;
+    Ok(matches!(district, 0 | 10 | 11))
 }
 
 ///477860: kind2 linked buildings occupy at least20 ground squares.
@@ -236,7 +233,11 @@ pub fn initial(
     sort_candidates(&mut rows);
     for i in 0..n {
         let mut cutoff = Sum::from_i32(rows[0].score);
-        cutoff.mul_f32(image.f32_at(0x525044)?)?;
+        cutoff.mul_f32(
+            image
+                .item(crate::game_data::ai::TARGET_PARAMETERS)?
+                .cutoff_scale,
+        )?;
         if rows[i].score < cutoff.ftol_low_word() {
             rows[i].score = 0;
             count = count.wrapping_sub(1);
@@ -392,12 +393,13 @@ mod tests {
                 .map(|b| b.try_into().unwrap())
                 .collect();
             let _groups = r.blob();
-            let mut exe = original.clone();
-            let image = PeImage::parse(&exe).unwrap();
-            let offset =
-                image.at(0x5385a4, types.len()).unwrap().as_ptr() as usize - exe.as_ptr() as usize;
-            exe[offset..offset + types.len()].copy_from_slice(types);
-            let image = PeImage::parse(&exe).unwrap();
+            // The observation's category records begin at their kind byte.
+            let data = crate::game_data::testing::original_with_category_kinds(
+                &original,
+                std::array::from_fn(|i| types[i * 88]),
+            )
+            .unwrap();
+            let image = PeImage::with_game_data(&original, &data).unwrap();
             let mut cursor = 0;
             let mut replay = |call: Call, player: &mut Player| {
                 let (header, args, pb, pa) = &trace[cursor];

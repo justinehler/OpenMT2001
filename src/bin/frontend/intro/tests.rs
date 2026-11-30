@@ -72,9 +72,12 @@ fn retired_camera_host_keeps_world_clock_and_committed_timers() {
                     inputs.archive.len() as u64,
                 )
                 .unwrap();
-                let selection =
-                    crate::selection::Assets::load(&inputs.executable, &index, &inputs.archive)
-                        .unwrap();
+                let selection = crate::selection::Assets::load(
+                    &openmt2001::pe::PeImage::parse(&inputs.executable).unwrap(),
+                    &index,
+                    &inputs.archive,
+                )
+                .unwrap();
                 let pavement = selection.pavement_resource().binding().unwrap().handle();
                 let mut host = crate::live_host::Host::new(camera.eye);
                 let (worker, inbox) = crate::live_host::camera_bridge::channel(
@@ -2775,8 +2778,8 @@ fn load_menu_uses_retained_original_session() {
                         &openmt2001::pe::PeImage::parse(&inputs.executable).unwrap(),
                         labels.banner.unwrap()).unwrap())
                 };
-                assert_eq!(payload(&original_record), (3, (48, 3, Some(5))));
-                assert_eq!(payload(&absent_business), (3, (48, 3, None)));
+                assert_eq!(payload(&original_record), (3, (48, Some(3), Some(5))));
+                assert_eq!(payload(&absent_business), (3, (48, Some(3), None)));
                 session.world.buildings[12][0x2d] = 0;
                 let city = inputs.inspect_fresh(&mut session, loaded.saved_viewpoint.unwrap().0,
                     &mut cache).unwrap();
@@ -2786,7 +2789,7 @@ fn load_menu_uses_retained_original_session() {
                 assert_eq!(class, 10);
                 assert_eq!(crate::save_appearance::banner_material_indices(
                     &openmt2001::pe::PeImage::parse(&inputs.executable).unwrap(),
-                    labels.banner.unwrap()).unwrap(), (55, 286, Some(5)));
+                    labels.banner.unwrap()).unwrap(), (55, Some(286), Some(5)));
                 assert_ne!(cache.city.as_ref().unwrap().draws.iter()
                     .map(|draw| (draw.width, draw.height, draw.rgba.clone())).collect::<Vec<_>>(),
                     original_materials, "owner change must reach actual scene materials");

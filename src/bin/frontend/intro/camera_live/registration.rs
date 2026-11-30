@@ -1,5 +1,6 @@
 //! 43cc60 /4918c0 /434120 actual bind-and-register order, not head order.
 use super::{navigation::Group, process_image::Cells, ui_graph::PanelId};
+use openmt2001::game_data::interface::PanelModels;
 #[derive(Clone, Copy, Debug)]
 pub enum Descriptor {
     Model(u8),
@@ -180,34 +181,16 @@ pub fn promote(c: &mut Cells, group: Group, p: u32) -> Result<(), String> {
     }
     Ok(())
 }
-pub const PRIMARY_ASSET_VAS: [u32; 16] = [
-    0x5473b8, 0x547398, 0x54736c, 0x547340, 0x547314, 0x5472e0, 0x5472b0, 0x547280, 0x547244,
-    0x547210, 0x5471e8, 0x5471b8, 0x547314, 0x54718c, 0x54715c, 0x547130,
-];
-/// Exact supplied literal for each Primary descriptor; G/A share an asset
-/// name but native calls create separate bound descriptors and model copies.
-pub fn primary_asset(cells: &Cells, index: u8) -> Result<String, String> {
-    let va = *PRIMARY_ASSET_VAS
-        .get(index as usize)
-        .ok_or("Primary model index outside16")?;
-    String::from_utf8(cells.ntbs(va, 256)?).map_err(|_| "actual asset literal is not UTF8".into())
-}
-pub const FRONTEND_ASSET_VAS: [u32; 23] = [
-    0x547108, 0x5470d0, 0x54709c, 0x54706c, 0x547108, 0x547040, 0x547014, 0x546fe4, 0x546fb4,
-    0x546f84, 0x546f58, 0x546f2c, 0x546f00, 0x546ed4, 0x546ea8, 0x546ed4, 0x546e7c, 0x546e50,
-    0x546e20, 0x546df4, 0x546ed4, 0x547108, 0x546f84,
-];
-pub const AUCTION_ASSET_VAS: [u32; 7] = [
-    0x546dc4, 0x546d94, 0x546d60, 0x546d30, 0x546cfc, 0x546ccc, 0x546e50,
-];
-pub fn asset(c: &Cells, group: Group, index: u8) -> Result<String, String> {
-    let vas: &[u32] = match group {
-        Group::Primary => &PRIMARY_ASSET_VAS,
-        Group::Secondary => &FRONTEND_ASSET_VAS,
-        Group::Tertiary => &AUCTION_ASSET_VAS,
+/// Exact supplied model name for a descriptor; G/A share an asset name but
+/// native calls create separate bound descriptors and model copies.
+pub fn asset(models: &PanelModels, group: Group, index: u8) -> Result<String, String> {
+    let names: &[Vec<u8>] = match group {
+        Group::Primary => &models.primary,
+        Group::Secondary => &models.frontend,
+        Group::Tertiary => &models.auction,
     };
-    let va = *vas
-        .get(index as usize)
+    let name = names
+        .get(usize::from(index))
         .ok_or("actual group descriptor index outside bound pool")?;
-    String::from_utf8(c.ntbs(va, 256)?).map_err(|_| "supplied asset literal is not UTF8".into())
+    String::from_utf8(name.clone()).map_err(|_| "supplied asset literal is not UTF8".into())
 }

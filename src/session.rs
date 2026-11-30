@@ -1,6 +1,7 @@
 //! The game Session (moved from the binary's `fresh_city`, #99).
 //! Retained fresh-city host adapter for level startup, roster, local commands
 //! and session dispatch. Unbound gameplay and presentation work stays explicit.
+use crate::content_path::ContentPath as _;
 use crate::{
     business_binding, business_pool, economy, level_script, level_startup, lua4::Value, map_script,
 };
@@ -23,12 +24,12 @@ pub fn character_names(
     language: &Path,
 ) -> Result<[Vec<u8>; 10], String> {
     let offsets = crate::stall::read(
-        language.join("tycoon.off"),
+        language.content_join("tycoon.off"),
         crate::stall_site!("scenario/audio file read"),
     )
     .map_err(|e| e.to_string())?;
     let text = crate::stall::read(
-        language.join("tycoon.bin"),
+        language.content_join("tycoon.bin"),
         crate::stall_site!("scenario/audio file read"),
     )
     .map_err(|e| e.to_string())?;
@@ -89,7 +90,7 @@ pub fn load_era_styles(directory: &Path) -> Result<[crate::building_styles::Styl
     (1930..=2000)
         .step_by(10)
         .map(|year| {
-            let path = directory.join(format!("{year}.prm"));
+            let path = directory.content_join(format!("{year}.prm"));
             let text =
                 crate::stall::read_to_string(&path, crate::stall_site!("scenario/audio file read"))
                     .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -628,7 +629,10 @@ impl<'data> Session<'data> {
         assets: &CommandAssets<'_, '_>,
         event: impl FnMut(crate::live_commands::Event) -> Result<(), String>,
     ) -> Result<(), String> {
-        self.command_batch(None, assets, event)
+        let result = self.command_batch(None, assets, event);
+        // The original keeps one player record that commands update directly;
+        // copy the accounts into it, as after a tick batch.
+        result.and_then(|()| self.roster.publish_accounts(&self.world.city))
     }
 
     ///48b350/48b480 callbacks use the retained current-player scratch packet.
@@ -1087,6 +1091,7 @@ impl<'data> Session<'data> {
     /// allocation and resource release; shared code owns list/occupancy stores.
     pub fn advance_pending(
         &mut self,
+        image: &crate::pe::PeImage<'_>,
         board: &crate::board::Board,
         controls: &mut crate::pending_world::Controls,
         mut effect: impl FnMut(
@@ -1111,6 +1116,7 @@ impl<'data> Session<'data> {
         }
         let tree_state = self.models.tree_state.clone();
         let result = crate::live_commands::PendingRuntime {
+            image,
             city: &mut self.world.city,
             roster: &self.roster,
             commands: &mut self.live_commands,
@@ -1836,7 +1842,7 @@ impl<'data> Session<'data> {
                 custom::read(input.scripts, relative)
             } else {
                 crate::stall::read(
-                    input.scripts.join(relative),
+                    input.scripts.content_join(relative),
                     crate::stall_site!("scenario/audio file read"),
                 )
                 .map_err(|e| format!("{relative}: {e}"))
@@ -1860,7 +1866,11 @@ impl<'data> Session<'data> {
             )?;
         }
         if skirmish.is_some() || saved_net {
-            scenarios::register_maps(&mut scripts.runtime, input.scripts)?;
+            if let Some(stage) = connected {
+                scenarios::register_staged_maps(&mut scripts.runtime, &stage.scripts)?;
+            } else {
+                scenarios::register_maps(&mut scripts.runtime, input.scripts)?;
+            }
             let relative = format!("{}/initialpref.lua", input.scenario);
             scripts
                 .runtime
@@ -2017,7 +2027,12 @@ impl<'data> Session<'data> {
         };
         let mut allocation_next = 0x20000000_u32;
         let mut static_rng_tail_next = 0;
-        let mut saved_player_metadata = [[0u8; 48]; 6];
+        // Original 48ce60 leaves an unregistered setup row with character and
+        // kind -1. A save holds rows only for its players, so a load keeps
+        // this state in the others, as a new city does.
+        let mut unregistered = [0u8; 48];
+        unregistered[..8].fill(0xff);
+        let mut saved_player_metadata = [unregistered; 6];
         if !load_mode {
             let mut pending = crate::player_script::PendingRoster::default();
             if let Some(launch) = &skirmish {
@@ -2040,7 +2055,7 @@ impl<'data> Session<'data> {
                 match crate::stall::read(
                     input
                         .scripts
-                        .join(format!("{}/players.lua", input.scenario)),
+                        .content_join(format!("{}/players.lua", input.scenario)),
                     crate::stall_site!("scenario/audio file read"),
                 ) {
                     Ok(source) => {
@@ -2141,7 +2156,9 @@ impl<'data> Session<'data> {
                 custom::read_optional(input.scripts, &format!("{}/ai.lua", input.scenario))?
             } else {
                 match crate::stall::read(
-                    input.scripts.join(format!("{}/ai.lua", input.scenario)),
+                    input
+                        .scripts
+                        .content_join(format!("{}/ai.lua", input.scenario)),
                     crate::stall_site!("scenario/audio file read"),
                 ) {
                     Ok(bytes) => Some(bytes),

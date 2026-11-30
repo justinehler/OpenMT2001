@@ -2,6 +2,7 @@
 use crate::{
     ai_messages::offers::{auction::valuation, execution},
     ai_strategy_queries as q, ai_valuation_queries as v,
+    game_data::ai::{CANDIDATE_PARAMETERS, VALUATION_LIMITS},
     player_manager::{Player, put, word},
     x87::Sum,
 };
@@ -26,6 +27,7 @@ pub fn seek_auction(
     {
         return Ok(());
     }
+    let final_percent = w.image.item(VALUATION_LIMITS)?.final_percent;
     let original = word(&player.bytes, 0xb68);
     put(&mut player.bytes, 0xb68, u32::MAX);
     let mut best = None;
@@ -50,7 +52,7 @@ pub fn seek_auction(
             player,
             0,
             auction.map(|(id, _)| id),
-            w.image.f32_at(0x5250e0)?,
+            final_percent,
             &mut budget,
             |call, player| w.dispatch(call, player),
         )?
@@ -100,7 +102,7 @@ pub fn substantial_presence(
     w: &valuation::scoring::World<'_>,
 ) -> Result<bool, String> {
     for (id, category) in w.categories.iter().enumerate() {
-        let group = w.image.at(0x5385a4 + id as u32 * 88, 1)?[0];
+        let group = q::category_district(w.image, id as u32)?;
         if matches!(group, 0 | 10 | 11) || player.bytes[0x178 + id] != 0 {
             continue;
         }
@@ -153,9 +155,10 @@ pub fn select(
     let mut pending_owner = u32::MAX;
     let mut pending_amount = 0;
     let mut factor = Sum::from_i32(crate::ai_profiles::adjustment(word(&player.bytes, 0x150)));
-    factor.add_f32(w.image.f32_at(0x525ca0)?)?;
-    factor.mul_f32(w.image.f32_at(0x5250e0)?)?;
-    factor.add_f32(w.image.f32_at(0x525058)?)?;
+    let parameters = w.image.item(CANDIDATE_PARAMETERS)?;
+    factor.add_f32(parameters.acquisition_bias)?;
+    factor.mul_f32(parameters.acquisition_percent)?;
+    factor.add_f32(parameters.acquisition_whole)?;
     let mut factor = factor.ftol_low_word();
     if *w
         .loan_status
@@ -186,13 +189,13 @@ pub fn select(
             player,
             2,
             auction.map(|(id, _)| id),
-            w.image.f32_at(0x5250e0)?,
+            w.image.item(VALUATION_LIMITS)?.final_percent,
             &mut score,
             |call, p| w.dispatch(call, p),
         )?;
         let threshold = Sum::from_i32(score).to_f32();
         let mut value = execution::category_value(category, w.image)?;
-        value.add_f32(w.image.f32_at(0x525178)?)?;
+        value.add_f32(parameters.acquisition_margin)?;
         if !value.compare(Sum::from_f32(threshold)?).is_gt() {
             rows[count] = [score, id as i32];
             count += 1;
@@ -221,7 +224,7 @@ pub fn select(
         word(&player.bytes, 0x150),
     )?)?;
     threshold.mul_f32(maximum)?;
-    threshold.mul_f32(w.image.f32_at(0x5250e0)?)?;
+    threshold.mul_f32(parameters.acquisition_threshold_percent)?;
     let mut choices = count;
     for row in &mut rows[..count] {
         if Sum::from_i32(row[0]).compare(threshold).is_lt() {

@@ -6,7 +6,7 @@ fn live_record(profiles: &[[u8; 0x650]], reference: u32) -> Result<Record, Strin
     let offset = reference
         .checked_sub(PROFILE_BASE)
         .ok_or("AI event reference precedes profiles")? as usize;
-    let profile = profiles
+    let profile = crate::ai_profiles::characters(profiles)
         .get(offset / 0x650)
         .ok_or("AI event reference leaves profiles")?;
     let bytes = profile
@@ -27,7 +27,7 @@ fn live_queue(
 ) -> Result<u32, String> {
     use crate::player_manager::{put, word};
     let character = word(&player.bytes, 0x150) as usize;
-    let profile = profiles
+    let profile = crate::ai_profiles::characters_mut(profiles)
         .get_mut(character)
         .ok_or("AI timetable character leaves profiles")?;
     let enable = if secondary { 0x23a } else { 0x239 };

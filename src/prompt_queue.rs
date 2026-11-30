@@ -243,6 +243,16 @@ pub struct CardText {
     pub amount: Option<u32>,
 }
 
+/// 0x41bdf0 passes the player's name to 0x441150, which reads it as a string.
+/// Other player fields follow in the same bytes, so stop at the first NUL.
+fn card_actor_name(field: &[u8; 96]) -> [u8; 96] {
+    let mut name = [0; 96];
+    for (out, byte) in name.iter_mut().zip(field.iter().take_while(|b| **b != 0)) {
+        *out = *byte;
+    }
+    name
+}
+
 pub fn card_request(
     image: &crate::pe::PeImage<'_>,
     actor: &[u8],
@@ -273,11 +283,13 @@ pub fn card_request(
             portrait: u32::from_le_bytes(
                 image.at(0x541afc + character * 40, 4)?.try_into().unwrap(),
             ),
-            actor: actor
-                .get(0x158..0x1b8)
-                .ok_or("card notice name truncated")?
-                .try_into()
-                .unwrap(),
+            actor: card_actor_name(
+                actor
+                    .get(0x158..0x1b8)
+                    .ok_or("card notice name truncated")?
+                    .try_into()
+                    .unwrap(),
+            ),
             amount: notice.affected.then_some(notice.amount.abs().to_bits()),
         }),
     })
@@ -859,6 +871,19 @@ mod modal_update_tests {
             state.finish_dismiss(vec![]);
             assert!(state.request().is_none());
         }
+    }
+}
+
+#[cfg(test)]
+mod card_name_tests {
+    #[test]
+    fn card_notice_keeps_only_the_name_before_its_nul() {
+        let mut field = [7u8; 96];
+        field[..4].copy_from_slice(b"Ann\0");
+        let mut expected = [0u8; 96];
+        expected[..3].copy_from_slice(b"Ann");
+        assert_eq!(super::card_actor_name(&field), expected);
+        assert_eq!(super::card_actor_name(&[7; 96]), [7; 96]);
     }
 }
 
