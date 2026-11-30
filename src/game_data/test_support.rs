@@ -98,6 +98,16 @@ fn defaults(image: Option<&crate::pe::PeImage<'_>>) -> GameDataStore {
     builder.finish().unwrap()
 }
 
+/// Replace one item of a fixture store with an authored value.
+pub fn author<T: GameItem>(data: &mut GameDataStore, key: ItemKey<T>, value: T) {
+    let mut builder = StoreBuilder::new(Report::default());
+    builder
+        .declare(key, SourceId(0), 0, vec![], vec![])
+        .unwrap();
+    builder.insert(key, value, false).unwrap();
+    data.entries.append(&mut builder.finish().unwrap().entries);
+}
+
 /// Parse a synthetic session fixture and retain its explicit invented inputs.
 pub fn session_image(bytes: &[u8]) -> Result<crate::pe::PeImage<'_>, String> {
     let image = crate::pe::PeImage::parse(bytes)?;
