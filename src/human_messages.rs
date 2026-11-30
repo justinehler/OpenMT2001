@@ -255,6 +255,7 @@ fn older_versions_matches_native_messages() {
         replay_native(executable);
     }
 }
+#[cfg(test)]
 fn replay_native(executable: &str) {
     let data = std::fs::read(crate::fixtures::path("NATIVE_HUMAN_MESSAGES")).unwrap();
     let exe = std::fs::read(crate::fixtures::path(executable)).unwrap();
