@@ -138,9 +138,9 @@ pub(super) const ANCHORS: &[Anchor] = &[
     },
     Anchor {
         root: 11,
-        operand: 0x4db329,
+        operand: 0x4c684c,
         adjust: 0,
-        digest: digest("3e2fbb456a0e3a9acd8923b902618d8f8f1b26f017eca005ea0ee68d84c254ac"),
+        digest: digest("b8be0e42f1b569ee78cf5df90452b58fe54523a82a7c958c1781eb87861bd029"),
     },
     Anchor {
         root: 12,
