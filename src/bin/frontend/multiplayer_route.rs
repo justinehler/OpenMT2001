@@ -502,7 +502,7 @@ impl Route {
             self.visible = false;
         }
     }
-    /// Pre-start host loss returns silently to the session list (0x450160).
+    /// Lobby removal returns silently to the session list (0x450160).
     fn return_to_browser(&mut self) {
         self.worker = None;
         self.view = None;
@@ -513,6 +513,7 @@ impl Route {
         self.clear_join_prompt();
         self.notice = None;
         self.press = None;
+        self.chat_input.clear();
     }
     pub fn advance_highlight(&mut self) {
         if self.visible && self.page == Page::Lobby {
@@ -593,6 +594,7 @@ impl Route {
                 self.page = Page::Lobby;
             }
             Update::Notice(message) => fail(message),
+            Update::Removed => self.return_to_browser(),
             Update::Failed(message) => {
                 let joining = self.join_prompt == Some(JoinPrompt::Connecting);
                 let pointer = self.join_modal.pointer();
@@ -698,7 +700,7 @@ impl Route {
                 local == Some(id / 2) && (view.host || !player.ready)
                     || view.host && player.kind == RowKind::Ai
             }
-            12..=17 => view.host && view.snapshot.rows[id - 12].peer.is_none(),
+            12..=17 => view.host && local != Some(id - 12),
             18..=23 => local == Some(id - 18),
             24 => true,
             25 => view.host && view.snapshot.start_enabled(),
@@ -2100,6 +2102,79 @@ mod tests {
         client.back();
         host.back();
     }
+    #[test]
+    fn host_row_switch_returns_a_ready_or_unready_guest_silently_to_the_browser() {
+        for ready in [false, true] {
+            let mut host = host_route();
+            let address = host.view.as_ref().unwrap().address;
+            let probe = Handle::open_isolated(Open::Probe(address), None).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            let selection = loop {
+                match probe.poll() {
+                    Some(Update::Probed(selection)) => break selection,
+                    Some(Update::Failed(error)) => panic!("{error}"),
+                    _ => (),
+                }
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            };
+            let mut client = test_route();
+            client.worker = Some(
+                Handle::open_isolated(
+                    Open::Join {
+                        selection,
+                        name: b"Guest".to_vec(),
+                        token: 2,
+                    },
+                    None,
+                )
+                .unwrap(),
+            );
+            poll_lobby_until(&mut client, |_| true);
+            let view = client.view.as_ref().unwrap();
+            let row = view.snapshot.local_row(view.local_peer).unwrap();
+            if ready {
+                client
+                    .activate_inner(Some(Target::Lobby(18 + row)), None)
+                    .unwrap();
+                poll_lobby_until(&mut client, |v| v.snapshot.rows[row].player.ready);
+            }
+            poll_lobby_until(&mut host, |v| {
+                v.snapshot.rows[row].peer.is_some() && v.snapshot.rows[row].player.ready == ready
+            });
+            assert!(!host.enabled(12));
+            assert!(host.enabled(12 + row));
+            assert!((12..=17).all(|id| !client.enabled(id)));
+            client.chat_input = b"unsent".to_vec();
+            host.activate_inner(Some(Target::Lobby(12 + row)), None)
+                .unwrap();
+            while client.page != Page::Browser {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "removed guest stayed in lobby"
+                );
+                client.poll();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(client.visible);
+            assert!(client.worker.is_none());
+            assert!(client.view.is_none());
+            assert!(client.notice.is_none());
+            assert!(client.join_prompt.is_none());
+            assert!(client.request.is_none());
+            assert!(client.cancellation.is_none());
+            assert!(!client.busy);
+            assert!(client.chat_input.is_empty());
+            poll_lobby_until(&mut host, |v| {
+                v.snapshot.rows[row].player.kind == RowKind::Ai
+            });
+            assert!(host.page == Page::Lobby);
+            assert!(host.notice.is_none());
+            client.back();
+            host.back();
+        }
+    }
+
     #[test]
     fn lobby_chat_input_holds_typed_text_and_enter_sends_one_echo() {
         let mut route = host_route();

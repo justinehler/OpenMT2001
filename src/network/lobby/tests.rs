@@ -47,7 +47,6 @@ fn rows_permissions_revisions_and_readiness() {
             )
             .is_err()
     );
-    assert!(lobby.action(Action::Kind(2), &names()).is_err());
     assert!(lobby.action(Action::Difficulty(2), &names()).is_err());
     assert!(
         lobby
@@ -145,6 +144,7 @@ fn lobby_wire_round_trips_and_rejects_bad_rows() {
         Message::LobbyRequest(Request::Character { direction: 1 }),
         Message::LobbyRequest(Request::ToggleReady),
         Message::LobbyDenied,
+        Message::LobbyRemoved,
     ] {
         let frame = Frame {
             session: [2; 16],
@@ -204,5 +204,62 @@ fn directional_requests_validate_atomically_and_legacy_edit_bytes_stay_unchanged
     for request in [Request::Character { direction: 1 }, Request::ToggleReady] {
         assert!(lobby.request(5, request).is_err());
         assert_eq!(lobby, before);
+    }
+}
+
+#[test]
+fn authority_replaces_remote_humans_even_when_ready_and_releases_their_token() {
+    for ready in [false, true] {
+        let mut lobby = host();
+        lobby
+            .request(
+                5,
+                Request::Join {
+                    name: b"Guest".to_vec(),
+                    token: 0,
+                },
+            )
+            .unwrap();
+        lobby.request(5, Request::Edit { token: 0, ready }).unwrap();
+        let before = lobby.clone();
+        assert!(lobby.action(Action::Kind(0), &names()).is_err());
+        assert!(lobby.client_edit(5, Action::Kind(1)).is_err());
+        assert_eq!(lobby, before);
+        lobby.action(Action::Kind(1), &names()).unwrap();
+        assert_eq!(lobby.revision, before.revision + 1);
+        assert_eq!(lobby.rows[1].peer, None);
+        assert_eq!(
+            lobby.rows[1].player,
+            Row {
+                kind: RowKind::Ai,
+                token: 0,
+                ready: true,
+                name: names()[0].clone()
+            }
+        );
+        assert!(lobby.start_enabled());
+        assert!(
+            lobby
+                .request(
+                    5,
+                    Request::Edit {
+                        token: 2,
+                        ready: false
+                    }
+                )
+                .is_err()
+        );
+        lobby
+            .request(
+                5,
+                Request::Join {
+                    name: b"Guest again".to_vec(),
+                    token: 0,
+                },
+            )
+            .unwrap();
+        assert_eq!(lobby.local_row(5), Some(2));
+        assert_eq!(lobby.rows[1].player.kind, RowKind::Ai);
+        assert_eq!(lobby.rows[2].player.token, 1);
     }
 }
