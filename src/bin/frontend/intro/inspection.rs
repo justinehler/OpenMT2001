@@ -3,6 +3,19 @@ use super::*;
 use openmt2001::stall::SenderExt;
 
 impl Inspection {
+    pub(super) fn pick_policy(&self) -> crate::selection::PickPolicy {
+        let Some(status) = &self.live_status else {
+            return Default::default();
+        };
+        status
+            .source_picking
+            .map(crate::selection::PickPolicy::from_projection)
+            .unwrap_or(crate::selection::PickPolicy {
+                disabled: status.tutorial_controls.picking_disabled,
+                restriction: status.tutorial_interaction.restriction(),
+            })
+    }
+
     pub(super) fn city_layers(&self) -> city_ui::Layers {
         city_ui::Layers::new(
             self.options_visible(),

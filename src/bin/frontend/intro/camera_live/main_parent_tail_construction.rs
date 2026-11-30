@@ -29,7 +29,6 @@ impl CompletedMainLayout {
     ///Reached failures retain SAME partial owners in slot, faulted, no replay.
     pub fn continue_parent_tail(
         slot: &mut Option<AwaitingParentTail>,
-        executable: &[u8],
         text: &mut UiTextResources,
         p: &mut Primitives,
         images: &mut Images,
@@ -52,66 +51,7 @@ impl CompletedMainLayout {
         if images.ui_dimensions != [640, 480] {
             return Err("41e759 requires actual retained640 image domain".into());
         }
-        let pe = PeImage::parse(executable)?;
-        for (at, n) in [
-            (0x41dcf0, 0xe04),
-            (0x40a910, 0x37),
-            (0x4021a0, 0x9ec),
-            (0x402ba0, 0x130),
-            (0x4048a0, 0x270),
-            (0x407890, 0xd3),
-            (0x409e90, 0x2b),
-            (0x41f080, 0x2a),
-            (0x41f120, 0x60),
-            (0x41fc60, 0x20),
-            (0x43bed0, 0x92),
-            (0x41ed90, 1),
-            (0x43b370, 1),
-            (0x43b040, 0xb0),
-            (0x43e9a0, 0xa0),
-            (0x440160, 0x100),
-            (0x440650, 0x570),
-            (0x441770, 0x60),
-            (0x441940, 0xb0),
-            (0x442af0, 0x20),
-            (0x4326b0, 0x1c0),
-            (0x52501c, 0xa8),
-            (0x525668, 0x48),
-            (0x525908, 0x34),
-            (0x533238, 0x44),
-            (0x533278, 8),
-            (0x533848, 0x30),
-            (0x534ce8, 16),
-        ] {
-            if pe.at(at, n)? != p.cells().read(at, n)? {
-                return Err(format!("41e759 source{at:x} differs from SAME retained PE"));
-            }
-        }
-        for (table, expected) in [
-            (
-                0x41eaac,
-                [0x41e95d, 0x41e96a, 0x41e977, 0x41e98f, 0x41e98f, 0x41e984],
-            ),
-            (
-                0x41eac4,
-                [0x41e9d0, 0x41e9dd, 0x41e9ea, 0x41ea02, 0x41ea02, 0x41e9f7],
-            ),
-            (
-                0x41eadc,
-                [0x41ea37, 0x41ea54, 0x41ea71, 0x41ea99, 0x41ea99, 0x41ea8e],
-            ),
-        ] {
-            for (i, v) in expected.into_iter().enumerate() {
-                if word(&pe, table + i as u32 * 4)? != v {
-                    return Err(format!("41dcf0 dispatch table{table:x} mode{i} differs"));
-                }
-            }
-        }
-        if word(&pe, 0x525908 + 0x2c)? != 0x43b370 || word(&pe, 0x525668 + 0x38)? != 0x41ed90 {
-            return Err(
-                "41e759 concrete Text default RET or A specialized hide RET differs".into(),
-            );
-        }
+        let d = p.data();
         if p.cells().byte(A + 0x184)? != 0 || p.cells().word(A + 0x388)? != product.counter {
             return Err("41e759 binding/counter phase differs from retained constructor".into());
         }
@@ -185,7 +125,7 @@ impl CompletedMainLayout {
             .prefix
             .prefix
             .inner
-            .parent_tail(&pe, p, text.fonts_mut(), images)
+            .parent_tail(&d, p, text.fonts_mut(), images)
             .map_err(|e| format!("41dcf0 parent tail: {e}"));
         match result {
             Ok(()) => {
@@ -259,13 +199,13 @@ impl Product {
     }
     fn parent_colors(
         &mut self,
-        pe: &PeImage<'_>,
+        d: &ConstructionData,
         p: &mut Primitives,
         source: u32,
     ) -> Result<(), String> {
         let mut colors = [0; 4];
         for (i, color) in colors.iter_mut().enumerate() {
-            *color = word(pe, 0x534ce8 + i as u32 * 4)?;
+            *color = d.text_colors[i];
             self.parent_word(p, 0x40c + i as u32 * 4, *color, source)?;
         }
         self.regions
@@ -289,13 +229,13 @@ impl Product {
     }
     fn parent_tail(
         &mut self,
-        pe: &PeImage<'_>,
+        d: &ConstructionData,
         p: &mut Primitives,
         fonts: &mut Fonts,
         images: &mut Images,
     ) -> Result<(), String> {
         let selector = self.parent_alias(0x4cc)?;
-        self.show_selector(selector, 0, float(pe, 0x525040)?, 0x41e761)?;
+        self.show_selector(selector, 0, d.layout.metrics.zero, 0x41e761)?;
         for (o, source) in [(0x4c4, 0x41e76c), (0x4c8, 0x41e77e)] {
             let id = self.parent_alias(o)?;
             self.node_mut(id)?.shown = 0;
@@ -306,24 +246,24 @@ impl Product {
         self.parent_byte(p, 0x508, 1, 0x41e7a4)?;
         self.parent_byte(p, 0x509, 0, 0x41e7ab)?;
         self.parent_word(p, 0x4f4, u32::MAX, 0x41e7b2)?;
-        let title = self.temporary(pe, p, 0x53385c, 0x41e7bc)?;
+        let title = self.temporary(p, &d.layout.names.title_first, 0x41e7bc)?;
         //Second real43b040 executes and destroys its Text but its extent is
         //not copied. Do not replace the first title extent with its result.
-        let _discarded = self.temporary(pe, p, 0x533848, 0x41e801)?;
-        let left = add(title[0], float(pe, 0x5250a0)?)?;
-        let right = add(title[2], float(pe, 0x5250a0)?)?;
+        let _discarded = self.temporary(p, &d.layout.names.title_second, 0x41e801)?;
+        let left = add(title[0], d.layout.metrics.notice_offset)?;
+        let right = add(title[2], d.layout.metrics.notice_offset)?;
         let first = [
             left,
             title[1],
             right,
-            add(title[1], float(pe, 0x525030)?)?,
+            add(title[1], d.layout.metrics.status_line_height)?,
             0.5,
         ];
         let id = self.make_text(Label::Additional(0x4bc), first, self.counter, 0x41e86b)?;
         self.alias(0x4bc, id, 0x41e87d)?;
         self.increment(p, 0x41e883)?;
         self.text_mut(id)?
-            .literal(fonts, &ntbs(pe, 0x533278)?, &[])
+            .literal(fonts, &d.space, &[])
             .map_err(|e| format!("41e889 parent+4bc Text/441770: {e}"))?;
         self.record(0x41e889, id, Event::TextCall(0x441770));
         self.text_mut(id)?.style440650(4, -999, -999);
@@ -332,15 +272,17 @@ impl Product {
         self.record(0x41e8b0, id, Event::TextCall(0x440b70));
         //41e8d5 FST retains unrounded ST0 for the following ADD/41e8e7 FSTP.
         let mut top = sum(title[1])?;
-        top.add_f32(float(pe, 0x5250a0)?).map_err(str::to_owned)?;
+        top.add_f32(d.layout.metrics.notice_offset)
+            .map_err(str::to_owned)?;
         let second_top = store(top)?;
-        top.add_f32(float(pe, 0x525030)?).map_err(str::to_owned)?;
+        top.add_f32(d.layout.metrics.status_line_height)
+            .map_err(str::to_owned)?;
         let second = [left, second_top, right, store(top)?, 0.5];
         let id = self.make_text(Label::Additional(0x4c0), second, self.counter, 0x41e8f6)?;
         self.alias(0x4c0, id, 0x41e908)?;
         self.increment(p, 0x41e90e)?;
         self.text_mut(id)?
-            .literal(fonts, &ntbs(pe, 0x533278)?, &[])
+            .literal(fonts, &d.space, &[])
             .map_err(|e| format!("41e914 parent+4c0 Text/441770: {e}"))?;
         self.record(0x41e914, id, Event::TextCall(0x441770));
         self.text_mut(id)?.style440650(4, -999, -999);
@@ -356,21 +298,21 @@ impl Product {
                     product: self,
                     p,
                     fonts,
-                    pe,
+                    data: d,
                 })?;
             }
             1 => {
                 self.record(0x41e970, self.root, Event::Callback(0x402d10));
-                self.parent_property_exit(pe, p, fonts)?;
+                self.parent_property_exit(d, p, fonts)?;
             }
             2 => {
                 self.record(0x41e97d, self.root, Event::Callback(0x407890));
-                self.parent_business_exit(pe, p, fonts)?;
+                self.parent_business_exit(d, p, fonts)?;
             }
             5 => {
                 self.record(0x41e98a, self.root, Event::Callback(0x409e90));
                 self.parent_clear_notice(fonts, 0x409e9c)?;
-                self.parent_colors(pe, p, 0x409ea9)?;
+                self.parent_colors(d, p, 0x409ea9)?;
                 let id = self
                     .child5
                     .as_ref()
@@ -390,14 +332,14 @@ impl Product {
         //The actual enter table now selects child1; its null entry has real
         //mode/info image/animation, reset/exit/title/caption/font effects.
         self.record(0x41e9e3, self.root, Event::Callback(0x4024b0));
-        self.parent_property_enter(pe, p, fonts, images)?;
+        self.parent_property_enter(d, p, fonts, images)?;
         if p.cells().byte(A + 0x508)? == 0 {
             return Err("41ea0e collapsed41fae0 model/child consumer unavailable outside source-born expanded branch".into());
         }
         self.record(0x41ea5a, self.root, Event::Callback(0x4021a0));
-        self.parent_property_activate(p, fonts, float(pe, 0x525040)?)?;
+        self.parent_property_activate(p, fonts, d.layout.metrics.zero)?;
         self.record(0x41ea61, self.root, Event::Callback(0x43bed0));
-        self.parent_hide_birth(pe, p)?;
+        self.parent_hide_birth(p)?;
         self.record(0x41ea70, self.root, Event::Returned(0x41dcf0));
         Ok(())
     }
@@ -405,7 +347,7 @@ impl Product {
     ///skip motion/slot38/group14 cleanup, then apply independent-byte guard.
     ///A non-birth requested branch retains reached common/motion effects and
     ///requires a real group owner at43bf29; raw zero cells are not that owner.
-    fn parent_hide_birth(&mut self, pe: &PeImage<'_>, p: &mut Primitives) -> Result<(), String> {
+    fn parent_hide_birth(&mut self, p: &mut Primitives) -> Result<(), String> {
         if p.cells().byte(A + 0x345)? != 0 {
             let count = p.cells().word(A + 0x180)? as i32;
             self.parent_byte(p, 0x344, 1, 0x43bee4)?;
@@ -437,9 +379,6 @@ impl Product {
                     )?;
                 }
             }
-            if word(pe, 0x525668 + 0x38)? != 0x41ed90 {
-                return Err("43bf26 A specialized hide target unavailable".into());
-            }
             self.record(0x43bf26, self.root, Event::Callback(0x41ed90)); //actual RET, no child exits
             let group = p.cells().word(A + 0x138)?;
             if group != 0 {
@@ -454,18 +393,18 @@ impl Product {
         Ok(())
     }
 }
-struct BirthZeroExit<'a, 'p> {
+struct BirthZeroExit<'a> {
     product: &'a mut Product,
     p: &'a mut Primitives,
     fonts: &'a mut Fonts,
-    pe: &'a PeImage<'p>,
+    data: &'a ConstructionData,
 }
-impl case_zero::ExitView for BirthZeroExit<'_, '_> {
+impl case_zero::ExitView for BirthZeroExit<'_> {
     fn clear_notice(&mut self) -> Result<(), String> {
         self.product.parent_clear_notice(self.fonts, 0x40a91b)
     }
     fn restore_colors(&mut self) -> Result<(), String> {
-        self.product.parent_colors(self.pe, self.p, 0x40a927)
+        self.product.parent_colors(self.data, self.p, 0x40a927)
     }
     fn hide_list(&mut self) -> Result<(), String> {
         let id = self
@@ -486,7 +425,7 @@ impl case_zero::ExitView for BirthZeroExit<'_, '_> {
             .ok_or("40a910 actual child0 absent")?
             .selector;
         self.product
-            .show_selector(id, 0, float(self.pe, 0x525040)?, 0x40a941)
+            .show_selector(id, 0, self.data.layout.metrics.zero, 0x40a941)
     }
 }
 #[cfg(test)]

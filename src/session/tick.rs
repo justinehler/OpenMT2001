@@ -1294,6 +1294,7 @@ impl Session<'_> {
                             let tree_state = geometry.registrar().tree_state.clone();
                             let mut completions = Vec::new();
                             live_commands::PendingRuntime {
+                                image,
                                 city,
                                 roster: &self.roster,
                                 commands: &mut self.live_commands,

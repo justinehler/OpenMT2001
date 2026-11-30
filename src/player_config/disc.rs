@@ -1,6 +1,7 @@
 //! Read-only disc setup. Planning writes nothing; extraction uses a fresh private
 //! staging directory on every attempt. Only verified data can enter config.
 use super::{Config, GamePaths};
+use crate::content_path::ContentPath as _;
 use crate::installshield::{Cabinet, Selection, Source};
 use sha2::{Digest, Sha256};
 use std::{
@@ -268,7 +269,7 @@ impl DiscPlan {
             fs::write(directory.path().join(".incomplete"), b"")?;
             let mut completed = 0;
             for item in &self.items {
-                let output = directory.path().join(&item.path);
+                let output = directory.path().content_join(&item.path);
                 fs::create_dir_all(
                     output
                         .parent()
@@ -334,10 +335,11 @@ impl DiscPlan {
     fn paths(&self, root: &Path) -> io::Result<GamePaths> {
         Ok(GamePaths {
             assets: root.into(),
-            scene_root: root.join("max"),
-            executable: root.join("mc.exe"),
-            intro_map: root.join("scripts/MAPS/intromap.lua"),
-            language: root.join(language_path(&self.items).ok_or_else(|| invalid("No language"))?),
+            scene_root: root.content_join("max"),
+            executable: root.content_join("mc.exe"),
+            intro_map: root.content_join("scripts/MAPS/intromap.lua"),
+            language: root
+                .content_join(language_path(&self.items).ok_or_else(|| invalid("No language"))?),
         })
     }
 }
@@ -411,7 +413,10 @@ fn language_path(items: &[Item]) -> Option<PathBuf> {
             ["US", "EURO1", "EURO2"]
                 .map(move |group| PathBuf::from(group).join("language").join(locale))
         })
-        .find(|dir| items.iter().any(|i| i.path == dir.join("tycoon.bin")))
+        .find(|dir| {
+            let bank = path_key(&dir.join("tycoon.bin"));
+            items.iter().any(|i| path_key(&i.path) == bank)
+        })
 }
 fn path_key(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/").to_lowercase()

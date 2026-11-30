@@ -1,6 +1,7 @@
 //! Packed language tables (an `.off` file of u16 row lengths and a `.bin` file
 //! of row bytes), as the original's text resources (native 4c1380) hold them.
 //! The `test_*` functions are fixtures for the binary's tests.
+use crate::content_path::ContentPath as _;
 use crate::executable::text::{NativeTextRow, TextKey, TextNamespace};
 use std::{fs, ops::Range, path::Path};
 
@@ -86,7 +87,11 @@ impl PackedLanguage {
         parse: fn(&[u8], Vec<u8>) -> Result<Self, String>,
     ) -> Result<Self, String> {
         let read = |extension| {
-            let p = path.with_extension(extension);
+            let named = path.with_extension(extension);
+            let p = match (named.parent(), named.file_name()) {
+                (Some(folder), Some(name)) => folder.content_join(name),
+                _ => named,
+            };
             fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))
         };
         parse(&read("off")?, read("bin")?).map_err(|e| format!("{}: {e}", path.display()))
