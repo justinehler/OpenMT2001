@@ -80,9 +80,16 @@ class PackagingTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 package.identity(root)
 
+    @unittest.skipUnless(os.name == "posix", "macOS signing uses a POSIX shell")
     def test_signing_without_secrets_does_not_invoke_apple_tools(self):
         script = Path(__file__).with_name("sign-macos.sh")
-        result = subprocess.run(["bash", script.as_posix(), "/does/not/exist.app"], env={key: value for key, value in os.environ.items() if not key.startswith("MACOS_")}, capture_output=True, text=True, check=True)
+        result = subprocess.run(
+            ["bash", script.as_posix(), "/does/not/exist.app"],
+            env={key: value for key, value in os.environ.items() if not key.startswith("MACOS_")},
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("shipping unsigned", result.stdout)
 
     @unittest.skipUnless(os.name == "posix", "POSIX command stubs")
