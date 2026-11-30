@@ -678,6 +678,9 @@ impl Profile {
                 if self.first_registration {
                     self.visible = false;
                     self.first_registration = false;
+                } else {
+                    // 495f3c re-enters 498a00 after New, including its active-row reveal.
+                    self.open_selection();
                 }
                 return Ok(());
             }
@@ -1211,6 +1214,30 @@ mod tests {
                 .unwrap(),
             "52656ee965204142.lua"
         );
+    }
+
+    #[test]
+    fn new_registration_reveals_the_active_profile_when_returning_to_selection() {
+        let scratch = Scratch::new();
+        for count in [1, 7, 8, 12] {
+            Profiles {
+                names: (1..=count).map(|i| format!("Player{i}")).collect(),
+                current: Some(0),
+                path: scratch.0.join("profiles.txt"),
+            }
+            .save()
+            .unwrap();
+            let mut profile = scratch.load();
+            profile.open_selection();
+            profile.activate(0);
+            profile.input("New player");
+            profile.activate(0);
+            assert!(profile.error.is_none());
+            assert!(profile.visible && profile.name.is_none());
+            assert_eq!(profile.chosen, Some(count));
+            assert_eq!(profile.first, (count + 1).saturating_sub(7));
+            assert_eq!(scratch.load().store.current, Some(count));
+        }
     }
 
     #[test]
