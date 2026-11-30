@@ -384,3 +384,29 @@ fn original_modified_v14_context_still_starts() {
     assert_eq!(startup_loader(&stripped).unwrap(), expected);
     assert!(process_runtime::startup(&bytes, "").is_ok());
 }
+
+#[test]
+fn new_font_signatures_reject_padding_without_requalifying_startup_metadata() {
+    let (mut bytes, mut anchors, bindings) = fixture(false, false);
+    for anchor in anchors.iter().filter(|anchor| anchor.root == 0) {
+        let raw = RawPe::parse(&bytes).unwrap();
+        let offset = raw
+            .file_offset(UserVa(anchor.operand - PREFIX), WINDOW)
+            .unwrap()
+            .0;
+        // Authored padding fixture: no source code or source fingerprint.
+        bytes[offset..offset + WINDOW].fill(0x90);
+        put(&mut bytes, offset + PREFIX as usize, bindings[0].native.0);
+    }
+    let raw = RawPe::parse(&bytes).unwrap();
+    let mut references: Vec<_> = raw.relocations().iter().map(|r| r.address.0).collect();
+    references.sort_unstable();
+    for anchor in anchors.iter_mut().filter(|anchor| anchor.root == 0) {
+        anchor.digest = context(&raw, &references, anchor.operand).unwrap();
+        assert!(context_checked(&raw, &references, anchor.operand, true).is_none());
+    }
+    // Existing startup metadata keeps its qualification. Applying the new
+    // font-only bound to it must not silently remove an established binding.
+    assert_eq!(discover(&raw, &anchors).unwrap().bindings(), bindings);
+    assert!(reference_candidates(&raw, ROOTS, &anchors, true).unwrap()[0].is_empty());
+}
