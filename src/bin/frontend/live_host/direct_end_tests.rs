@@ -637,12 +637,25 @@ fn lost_public_end_delivery_fails_without_awarding_or_replaying() {
 fn slow_or_unserviced_end_keeps_its_owner_and_completed_receipts_survive_drop() {
     use camera_bridge::EndPresentation as Ui;
     let mut host = Host::new([0.; 3]);
+    let mut pause = openmt2001::pause::State::default();
+    let mut timers = openmt2001::timers::startup_tasks([0; 20]);
     host.enable_direct_end_presentation();
+    command(&mut host, "Game.End(1,1)");
+    host.focus(&mut pause, &mut timers, false, |_| {
+        Ok(openmt2001::native_input::focus::Prefix::Complete(None))
+    })
+    .unwrap();
+    assert!(host.direct_end_pending());
     assert!(!host.poll_end_presentation(Ui::Frontend).unwrap());
     // Worker polls (including while unfocused/minimised) are not UI service.
     for _ in 0..10_000 {
         assert!(!host.poll_end_presentation(Ui::Frontend).unwrap());
+        assert!(host.direct_end_pending() && host.failure.is_none());
     }
+    host.focus(&mut pause, &mut timers, true, |_| {
+        Ok(openmt2001::native_input::focus::Prefix::Complete(None))
+    })
+    .unwrap();
     let effects = host.direct_end.take_presentation();
     for _ in 0..1_000 {
         // Even serviced UI passes cannot prove that an async decoder is lost.
