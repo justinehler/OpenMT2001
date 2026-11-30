@@ -126,8 +126,7 @@ fn random(player: &mut Player) -> u32 {
 }
 ///47d730 reads the retained character's difficulty byte before advancing RNG.
 pub fn history_age(player: &mut Player, profiles: &[[u8; 0x650]]) -> Result<u32, String> {
-    let profile = profiles
-        .get(word(&player.bytes, 0x150) as usize)
+    let profile = crate::ai_profiles::from_character(profiles, word(&player.bytes, 0x150) as usize)
         .ok_or("auction history character unresolved")?;
     let at = (word(&player.bytes, 0x13f4) as usize)
         .checked_mul(36)
