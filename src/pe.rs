@@ -9,6 +9,8 @@ use crate::executable::{
 
 pub struct PeImage<'a> {
     view: View<'a>,
+    registrations:
+        std::sync::OnceLock<Result<crate::executable::registrations::Registrations, String>>,
 }
 
 enum View<'a> {
@@ -25,6 +27,7 @@ impl<'a> PeImage<'a> {
     /// This assumes the current 1.4 layout; it does not detect or adapt a build.
     pub fn parse(bytes: &'a [u8]) -> Result<Self, String> {
         Ok(Self {
+            registrations: std::sync::OnceLock::new(),
             view: View::Identity {
                 raw: RawPe::parse(bytes)?,
                 bytes,
@@ -36,6 +39,7 @@ impl<'a> PeImage<'a> {
     pub fn resolved(data: &'a ExecutableData) -> Self {
         Self {
             view: View::Resolved(data),
+            registrations: std::sync::OnceLock::new(),
         }
     }
 
@@ -57,6 +61,25 @@ impl<'a> PeImage<'a> {
                     .map_err(|error| error.to_string())?
                     .bytes)
             }
+        }
+    }
+
+    /// Typed registration products are discovered in the native image even
+    /// when ordinary reads use a resolved canonical data view.
+    pub fn registrations(
+        &self,
+        family: crate::executable::schema::RegistrationFamily,
+    ) -> Result<&[crate::executable::schema::Registration], String> {
+        match &self.view {
+            View::Identity { raw, .. } => self
+                .registrations
+                .get_or_init(|| crate::executable::registrations::Registrations::discover(raw))
+                .as_ref()
+                .map_err(Clone::clone)?
+                .family(family),
+            View::Resolved(data) => data
+                .registrations(family)
+                .map_err(|error| error.to_string()),
         }
     }
 
