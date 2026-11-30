@@ -1,5 +1,8 @@
 //! Missing native process products. The shared handle shares identity, never a
 //! flag snapshot. Every method releases its mutex before returning/callbacks.
+use crate::executable::process::{FrontendLoader, LoaderProducts, startup_loader};
+use crate::executable::raw_pe::RawPe;
+#[cfg(test)]
 use crate::process_image::Cells;
 use std::sync::{Arc, Mutex};
 
@@ -293,30 +296,28 @@ impl Activity {
 /// source defaults/options and native offline/profile/sequence constructors.
 /// No code from the PE is loaded or executed. No caller-filled flag builder.
 pub fn startup(pe: &[u8], command: &str) -> std::result::Result<(Handle, Activity), String> {
-    let cells = Cells::process_allocation(pe)?;
-    startup_from_loader(&cells, command)
+    // Authored test-only loader images have no native code references. Keep
+    // their explicit compatibility constructor out of normal builds.
+    #[cfg(any(test, feature = "test-support"))]
+    if pe == synthetic_loader() {
+        let cells = crate::process_image::Cells::process_allocation(pe)?;
+        return startup_products(LoaderProducts::read(&cells)?, command);
+    }
+    let raw = RawPe::parse(pe)?;
+    startup_products(startup_loader(&raw)?, command)
 }
+#[cfg(test)]
 fn startup_from_loader(
     cells: &Cells,
     command: &str,
 ) -> std::result::Result<(Handle, Activity), String> {
-    // Each loader preimage is verified, including opaque96 and both activity
-    // words. This reads actual supplied virtual-tail zero-fill, not constants
-    // returned by getters. Constructor/default stores supersede loader bytes.
-    for address in [
-        0x8b23b9, 0x8b23c5, 0x8b23bc, 0x8fca96, 0x8fca98, 0x93bbb9, 0x920888, 0x920889, 0x92088a,
-        0x920890, 0x93442c,
-    ] {
-        if cells.byte(address)? != 0 {
-            return Err(format!("unexpected process loader preimage {address:08x}"));
-        }
-    }
-    for address in [0x8b26cc, 0x822d38, 0x8fcaa4, 0x8fcaa8] {
-        if cells.word(address)? != 0 {
-            return Err(format!("unexpected process loader word {address:08x}"));
-        }
-    }
-    let frontend = FrontendStartup::ordinary(cells)?;
+    startup_products(LoaderProducts::read(cells)?, command)
+}
+pub(crate) fn startup_products(
+    loader: LoaderProducts,
+    command: &str,
+) -> std::result::Result<(Handle, Activity), String> {
+    let frontend = FrontendStartup::ordinary(loader.frontend);
     let mut options = Options::defaults4b9140();
     options.parse4c7500(command).map_err(|e| e.to_string())?;
     let mut runtime = ProcessRuntime {
@@ -325,9 +326,9 @@ fn startup_from_loader(
         performance: Performance::constructor4b9140(),
         options,
         network: Network::constructor4e1290(),
-        alternative: cells.byte(0x8fca96)?,
+        alternative: loader.alternative,
         media: Media {
-            byte: cells.byte(0x8fca98)?,
+            byte: loader.media,
             producer: MediaProducer::Loader,
         },
         sequence: Some(Sequence::constructor4b1790()),
@@ -341,9 +342,9 @@ fn startup_from_loader(
             building: 0,
             building_id: -1,
         },
-        count: cells.word(0x822d38)?,
+        count: loader.count,
         quit: Quit {
-            requested: cells.byte(0x93442c)?,
+            requested: loader.quit,
             active: None,
             next_serial: 0,
             obligation: None,
@@ -365,8 +366,8 @@ fn startup_from_loader(
     Ok((
         Handle(Arc::new(Mutex::new(runtime))),
         Activity {
-            a4: cells.word(0x8fcaa4)?,
-            a8: cells.word(0x8fcaa8)?,
+            a4: loader.activity[0],
+            a8: loader.activity[1],
             frontend: Some(frontend),
         },
     ))
@@ -697,26 +698,11 @@ pub fn synthetic_loader() -> Vec<u8> {
 mod tests;
 
 impl FrontendStartup {
-    fn ordinary(cells: &Cells) -> std::result::Result<Self, String> {
+    fn ordinary(loader: FrontendLoader) -> Self {
         use crate::native_input::{LogicalPointer, MousePacket, RetainedCells};
-        for (address, length) in [
-            (0x8af23a, 2),
-            (0x8b23ba, 2),
-            (0x8b22d0, 9),
-            (0x8af401, 1),
-            (0x8b2374, 1),
-            (0x8b22dd, 1),
-            (0x93c5c0, 594),
-        ] {
-            if cells.read(address, length)?.iter().any(|&b| b != 0) {
-                return Err(format!(
-                    "Unexpected ordinary frontend loader preimage {address:08x}"
-                ));
-            }
-        }
         //4ad020 writes3a only;4b9140 writes sound/music1;4bab70 enabled1/transition0.
         //Heap CHAR slots/event count/recording use explicit modern zero priors.
-        Ok(Self {
+        Self {
             input: RetainedCells {
                 mouse_current: MousePacket([0; 16]),
                 mouse_prior: MousePacket([0; 16]),
@@ -734,13 +720,13 @@ impl FrontendStartup {
                 space_recorded: 0,
             },
             pause: crate::pause::State {
-                bytes: cells.read(0x8b22d0, 9)?.try_into().unwrap(),
+                bytes: loader.pause,
             },
-            suspended: 0,
+            suspended: loader.suspended,
             disable_sound: 0,
-            disable_music: cells.byte(0x8af23b)?,
+            disable_music: loader.disable_music,
             sound: 1,
-        })
+        }
     }
 }
 

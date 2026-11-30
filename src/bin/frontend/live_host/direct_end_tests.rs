@@ -493,7 +493,7 @@ fn public_effect_receipts_precede_cleanup_profile_and_completion() {
                 assert_eq!(result, Err("frontend failed".into()));
                 assert_eq!(
                     host.run_end_steps(&mut transaction),
-                    Err("frontend failed".into())
+                    Err("Direct End Frontend: frontend failed".into())
                 );
                 assert!(!host.result_completed && !cleaned.get() && !profile.exists());
                 break;
@@ -599,4 +599,130 @@ fn pending_direct_end_cannot_resume_or_save_through_a_stale_options_hold() {
     host.set_running(true);
     assert!(!host.running);
     assert!(!host.result_completed);
+}
+
+#[test]
+fn lost_public_end_delivery_fails_without_awarding_or_replaying() {
+    use camera_bridge::EndPresentation as Ui;
+    for step in [
+        Ui::StopFireworks,
+        Ui::HideScenes,
+        Ui::ResetTransport,
+        Ui::Mode0,
+        Ui::Mode4,
+        Ui::Frontend,
+    ] {
+        let mut host = Host::new([0.; 3]);
+        let catalog = catalog(200001);
+        host.direct_end.bind(&catalog, 2, None, 0);
+        host.enable_direct_end_presentation();
+        command(&mut host, "Game.End(1,1)");
+        assert!(!host.poll_end_presentation(step.clone()).unwrap());
+        let effects = host.direct_end.take_presentation();
+        let last_ui_copy = effects[0].clone();
+        drop(effects); // A copied Status must not prematurely cancel End.
+        assert!(!host.poll_end_presentation(step.clone()).unwrap());
+        drop(last_ui_copy); // UI torn down or a Status reply receiver was dropped.
+        let error = host.poll_end_presentation(step).unwrap_err();
+        assert!(host.direct_end_presentation_failed());
+        assert!(error.contains("UI delivery dropped before acknowledgement"));
+        host.fail(error);
+        assert!(!host.running && host.failure.is_some());
+        assert!(!host.result_completed && !host.direct_end.applied);
+        assert_eq!(catalog.levels[0].attempts(), 0);
+        assert!(host.direct_end.take_presentation().is_empty());
+    }
+}
+
+#[test]
+fn slow_or_unserviced_end_keeps_its_owner_and_completed_receipts_survive_drop() {
+    use camera_bridge::EndPresentation as Ui;
+    let mut host = Host::new([0.; 3]);
+    let mut pause = openmt2001::pause::State::default();
+    let mut timers = openmt2001::timers::startup_tasks([0; 20]);
+    host.enable_direct_end_presentation();
+    command(&mut host, "Game.End(1,1)");
+    host.focus(&mut pause, &mut timers, false, |_| {
+        Ok(openmt2001::native_input::focus::Prefix::Complete(None))
+    })
+    .unwrap();
+    assert!(host.direct_end_pending());
+    assert!(!host.poll_end_presentation(Ui::Frontend).unwrap());
+    // Worker polls (including while unfocused/minimised) are not UI service.
+    for _ in 0..10_000 {
+        assert!(!host.poll_end_presentation(Ui::Frontend).unwrap());
+        assert!(host.direct_end_pending() && host.failure.is_none());
+    }
+    host.focus(&mut pause, &mut timers, true, |_| {
+        Ok(openmt2001::native_input::focus::Prefix::Complete(None))
+    })
+    .unwrap();
+    let effects = host.direct_end.take_presentation();
+    for _ in 0..1_000 {
+        // Even serviced UI passes cannot prove that an async decoder is lost.
+        assert!(!effects[0].apply(|_, _| Ok(false)).unwrap());
+        assert!(!host.poll_end_presentation(Ui::Frontend).unwrap());
+    }
+    assert!(
+        effects[0]
+            .apply(|_, first| {
+                assert!(!first);
+                Ok(true)
+            })
+            .unwrap()
+    );
+    drop(effects);
+    assert!(host.poll_end_presentation(Ui::Frontend).unwrap());
+    assert!(host.failure.is_none());
+    assert!(!host.direct_end_presentation_failed());
+}
+
+#[test]
+fn retiring_end_owner_cancels_even_an_unpublished_status() {
+    use camera_bridge::EndPresentation as Ui;
+    for published in [false, true] {
+        let mut host = Host::new([0.; 3]);
+        host.enable_direct_end_presentation();
+        command(&mut host, "Game.End(1,1)");
+        assert!(!host.poll_end_presentation(Ui::StopFireworks).unwrap());
+        let delivery = published.then(|| host.direct_end.take_presentation());
+        host.retire_direct_end_presentation();
+        assert!(host.direct_end_presentation_failed());
+        assert!(
+            host.failure
+                .as_ref()
+                .unwrap()
+                .contains("retired before completion")
+        );
+        assert!(!host.result_completed && !host.direct_end.applied);
+        drop(delivery);
+    }
+    // A clean completed End, and ordinary non-End retirement, stay clean.
+    let mut host = Host::new([0.; 3]);
+    host.enable_direct_end_presentation();
+    host.retire_direct_end_presentation();
+    assert!(host.failure.is_none());
+    command(&mut host, "Game.End(1,1)");
+    host.result_completed = true;
+    host.retire_direct_end_presentation();
+    assert!(host.failure.is_none());
+}
+
+#[test]
+fn dropping_failed_delivery_preserves_the_presenter_error() {
+    use camera_bridge::EndPresentation as Ui;
+    let mut host = Host::new([0.; 3]);
+    host.enable_direct_end_presentation();
+    assert!(!host.poll_end_presentation(Ui::HideScenes).unwrap());
+    let effects = host.direct_end.take_presentation();
+    assert!(
+        effects[0]
+            .apply(|_, _| Err("presenter error".into()))
+            .is_err()
+    );
+    drop(effects);
+    assert_eq!(
+        host.poll_end_presentation(Ui::HideScenes),
+        Err("Direct End HideScenes: presenter error".into())
+    );
 }

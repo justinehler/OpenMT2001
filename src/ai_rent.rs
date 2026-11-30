@@ -20,7 +20,7 @@ impl<'a, 'b> Inputs<'a, 'b> {
     pub fn from_profile(
         business: &'a BusinessDayInputs<'b>,
         enabled: [bool; 4],
-        profile: &[u8; 0x650],
+        profile: &[u8],
         difficulty: i32,
     ) -> Result<Self, String> {
         let mut utilities = Utilities::new(UTILITY_CATEGORIES.map(|i| business.category_owners[i]));

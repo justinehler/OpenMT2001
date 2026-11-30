@@ -394,8 +394,14 @@ impl Resources {
                     session.people.source(row, lod)
                 } else {
                     session.people.bag_source(row - 32)
-                }
-                .ok_or("missing people material source")?;
+                };
+                let Some(source) = source else {
+                    models.push(Model {
+                        parts: Vec::new(),
+                        uvs: Vec::new(),
+                    });
+                    continue;
+                };
                 let material_regions = source
                     .texture_names
                     .iter()
@@ -595,6 +601,12 @@ impl Layer {
                 } else {
                     64 + row - 32
                 }];
+                if model.parts.is_empty() {
+                    for &frame in &frames {
+                        models.insert((row, lod, frame), Vec::new());
+                    }
+                    continue;
+                }
                 let source = if row < 32 {
                     session.people.geometry_source(row, lod)
                 } else {

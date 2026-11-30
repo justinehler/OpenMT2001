@@ -160,6 +160,9 @@ impl View {
             self.presentation_mode = self.state.mode;
         }
         self.cancel_press();
+        // Replacing the scene does not release a held portrait. chat_mouse
+        // still requires the release to resolve to the same player.
+        self.chat_pressed = old.chat_pressed;
         self.prepared = None;
     }
     pub fn apply_live(&mut self, snapshot: &Snapshot) {

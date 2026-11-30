@@ -33,6 +33,38 @@ fn wait(handle: &Handle, mut accept: impl FnMut(&Update) -> bool) -> Update {
         }
     }
 }
+/// Leave gameplay unconsumed at the receiver, but prove every prior queued
+/// send arrived. Chat uses a separate worker queue and can overtake gameplay.
+pub(crate) fn gameplay_fence(sender: &Handle, binding: network::SessionBinding, receiver: &Handle) {
+    let (done, flushed) = mpsc::channel();
+    sender
+        .gameplay_commands
+        .send(Command::FlushGameplay(done))
+        .unwrap();
+    flushed.recv_timeout(WAIT).expect("gameplay sends stalled");
+    // Synchronization sends enter the reliable transport directly. Only send
+    // the marker once the worker has queued the entire gameplay prefix there.
+    let marker = Message::Barrier {
+        sender: 0,
+        complete: 0,
+    };
+    let peer = receiver.chat_view().unwrap().local_peer;
+    assert!(
+        sender
+            .send_synchronization(binding, Some(peer), marker.clone())
+            .unwrap()
+    );
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if let Some(ingress) = receiver.poll_synchronization() {
+            assert_eq!(ingress.message, marker);
+            return;
+        }
+        receiver.validate().unwrap();
+        assert!(Instant::now() < deadline, "gameplay prefix did not arrive");
+        thread::sleep(Duration::from_millis(2));
+    }
+}
 fn host_open(settings: Settings) -> Open {
     Open::Host {
         address: "127.0.0.1:0".parse().unwrap(),
@@ -369,6 +401,7 @@ fn in_flight_ready_edit_cannot_change_frozen_start_or_hide_prepare() {
     assert!(ready.snapshot.start_enabled());
     relay.held.store(true, Ordering::Relaxed);
     relay.requests_held.store(true, Ordering::Relaxed);
+    client.rename(b"name in flight".to_vec()).unwrap();
     client.action(Action::Ready).unwrap();
     assert!(
         client
@@ -779,6 +812,48 @@ pub(crate) fn playing_pair(with_ai: bool) -> (Handle, Handle, u8) {
     (host, client, view.local_peer)
 }
 
+#[cfg(feature = "lua4")]
+#[test]
+fn gameplay_fence_retains_requests_across_multiple_worker_batches() {
+    use network::{
+        Transfer,
+        commands::{Gameplay, Request},
+    };
+    let (host, client, _) = playing_pair(false);
+    host.bind_world(1).unwrap();
+    let binding = client.bind_world(2).unwrap();
+    // The worker takes at most 32 queued commands per pass. The marker must
+    // follow all passes, while leaving the receiver's gameplay FIFO intact.
+    for serial in 0..96 {
+        client
+            .send_gameplay(
+                binding,
+                None,
+                Message::CommandRequest(Request::transfer(
+                    serial,
+                    Transfer {
+                        category: 7,
+                        owner: 2,
+                        amount: 500,
+                        due: 0,
+                    },
+                )),
+            )
+            .unwrap();
+    }
+    gameplay_fence(&client, binding, &host);
+    for serial in 0..96 {
+        let Some(Gameplay::Frame(ingress)) = host.poll_gameplay() else {
+            panic!("request {serial} did not precede the fence");
+        };
+        let Message::CommandRequest(request) = ingress.message else {
+            panic!("expected request {serial}");
+        };
+        assert_eq!(request.serial, serial);
+    }
+    assert!(host.poll_gameplay().is_none());
+}
+
 /// Pause after Start is sent, before any client reports its content ready.
 fn preparing_peers(count: usize) -> (Handle, Vec<(Handle, u8)>, network::Content) {
     let host = spawn_worker(owner(), host_open(settings())).unwrap();
@@ -883,6 +958,10 @@ pub(crate) fn replace_standby_candidate(
                     Err(error) => panic!("{error}"),
                 }
             };
+            // Accepted sockets can inherit the listener's nonblocking mode
+            // on Windows/macOS. This raw responder uses blocking read_exact
+            // and write_all, bounded by the timeouts below.
+            socket.set_nonblocking(false).unwrap();
             socket.set_read_timeout(Some(WAIT)).unwrap();
             socket.set_write_timeout(Some(WAIT)).unwrap();
             let mut bytes = [0; network::codec::HEADER + 13];
@@ -2091,10 +2170,23 @@ fn resumed_synchronization_waits_for_the_simulation_promotion_acknowledgment() {
         assert!(Instant::now() < end);
         thread::sleep(Duration::from_millis(5));
     }
+    // Promotion only proves the successor has adopted its end. The survivor
+    // can still be reading the standby reply, with no application connection
+    // to send on. Wait for its adoption too before sending the sample.
+    loop {
+        if let Some(Gameplay::Authority { binding, slot }) = late.poll_gameplay() {
+            assert_eq!(binding, lb);
+            assert_eq!(slot, early_slot);
+            break;
+        }
+        late.validate_binding(lb).unwrap();
+        assert!(Instant::now() < end, "survivor did not adopt its authority");
+        thread::sleep(Duration::from_millis(5));
+    }
     assert!(
         late.send_synchronization(
             lb,
-            None,
+            Some(early_slot),
             Message::StateSample(Sample {
                 sender: 2,
                 tick: 200,
@@ -2341,6 +2433,9 @@ fn removed_peers_late_edits_rejoins_chat_failure_and_eof_cannot_affect_the_lobby
         v.snapshot.rows[1].player.kind == network::RowKind::Ai
     });
     for message in [
+        Message::LobbyRequest(Request::Name {
+            name: b"Removed late name".to_vec(),
+        }),
         Message::LobbyRequest(Request::Edit {
             token: 9,
             ready: true,
@@ -2471,5 +2566,111 @@ fn peer_chat_all_admitted_bytes_and_maximum_length_keep_city_workers_bound() {
         }
         assert!(host.validate_binding(binding).is_ok());
         assert!(client.validate_binding(other).is_ok());
+    }
+}
+
+#[test]
+fn malformed_name_frames_disconnect_only_the_sender_and_keep_the_host_alive() {
+    use std::io::{Read, Write};
+    fn read_frame(socket: &mut std::net::TcpStream) -> network::Frame {
+        let mut bytes = vec![0; network::codec::HEADER];
+        socket.read_exact(&mut bytes).unwrap();
+        let length = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+        assert!(length <= network::codec::MAX_FRAME);
+        bytes.resize(network::codec::HEADER + length, 0);
+        socket
+            .read_exact(&mut bytes[network::codec::HEADER..])
+            .unwrap();
+        network::codec::decode(&bytes).unwrap()
+    }
+    let host = spawn_worker(owner(), host_open(settings())).unwrap();
+    let initial = lobby_view(&host, |_| true);
+    let (other, other_view) = join_lobby(owner(), initial.address, 2);
+    let other_row = other_view
+        .snapshot
+        .local_row(other_view.local_peer)
+        .unwrap();
+    let preserved = other_view.snapshot.rows[other_row].clone();
+    for (index, name) in [
+        vec![b'x'; 32],
+        b"control\n".to_vec(),
+        vec![0],
+        vec![127],
+        vec![0x81],
+        vec![0x8d],
+        vec![0x8f],
+        vec![0x90],
+        vec![0x9d],
+        b"extra row".to_vec(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut socket = std::net::TcpStream::connect_timeout(&initial.address, WAIT).unwrap();
+        socket.set_read_timeout(Some(WAIT)).unwrap();
+        socket.set_write_timeout(Some(WAIT)).unwrap();
+        socket
+            .write_all(
+                &network::codec::encode(&network::Frame {
+                    session: [0; 16],
+                    sequence: 0,
+                    message: Message::Hello,
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        let welcome = read_frame(&mut socket);
+        let Message::Welcome { slot } = welcome.message else {
+            panic!("expected Welcome")
+        };
+        socket
+            .write_all(
+                &network::codec::encode(&network::Frame {
+                    session: welcome.session,
+                    sequence: 0,
+                    message: Message::LobbyRequest(Request::Join {
+                        name: b"Untrusted".to_vec(),
+                        token: 3,
+                    }),
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        loop {
+            if let Message::Lobby(snapshot) = read_frame(&mut socket).message
+                && snapshot.local_row(slot).is_some()
+            {
+                break;
+            }
+        }
+        lobby_view(&host, |v| v.snapshot.local_row(slot).is_some());
+        let mut bytes = network::codec::encode(&network::Frame {
+            session: welcome.session,
+            sequence: 1,
+            message: Message::LobbyRequest(Request::Name {
+                name: b"A".to_vec(),
+            }),
+        })
+        .unwrap();
+        bytes[network::codec::HEADER + 1] = name.len() as u8;
+        bytes.splice(network::codec::HEADER + 2.., name);
+        if index == 9 {
+            bytes.push(other_row as u8);
+        }
+        let length = (bytes.len() - network::codec::HEADER) as u32;
+        bytes[8..12].copy_from_slice(&length.to_le_bytes());
+        socket.write_all(&bytes).unwrap();
+        let removed = lobby_view(&host, |v| v.snapshot.local_row(slot).is_none());
+        assert_eq!(removed.snapshot.rows[other_row], preserved);
+        assert_eq!(removed.snapshot.rows[0].player.name, b"Host");
+        assert!(host.failure.lock().unwrap().is_none());
+        assert_eq!(host.owner.phase(), Ok(network::Phase::Lobby));
+        // A subsequent owned edit reaches the authority, proving it still processes input.
+        other.rename(format!("Other {index}").into_bytes()).unwrap();
+        lobby_view(&host, |v| {
+            v.snapshot.rows[other_row].player.name == format!("Other {index}").as_bytes()
+        });
+        other.rename(preserved.player.name.clone()).unwrap();
+        lobby_view(&host, |v| v.snapshot.rows[other_row] == preserved);
     }
 }
