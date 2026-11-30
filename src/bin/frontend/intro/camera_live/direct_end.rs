@@ -130,9 +130,8 @@ fn present_inner(
                     if step == EndPresentation::Mode0 { 0 } else { 4 },
                 )?;
             }
-            // The legacy presenter has no installed native group owner. Its
-            // remaining interface dispatch is retired by the Host; do not
-            // invent group registrations just to replay native callbacks.
+            // Public process graph/input consumers remain uninstalled (#982).
+            // Keep that gap explicit rather than inventing group registrations.
         }
         EndPresentation::Frontend => {
             view.era_audio_player.start_frontend_music()?;

@@ -742,7 +742,7 @@ static int perform(mt4_operation *op) {
     status = luaD_runprotected(runtime->state, protected_operation, op);
     lua_settop(runtime->state, 0);
     runtime->end_boundary = NULL;
-    if (runtime->session_ended) return 0;
+    if (status && runtime->session_ended && !runtime->error[0]) return 0;
     return status ? status : op->status;
 }
 

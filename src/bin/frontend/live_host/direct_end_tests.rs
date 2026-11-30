@@ -350,6 +350,7 @@ fn direct_end_retires_nested_scheduled_and_catch_events_despite_later_lua_error(
             "End stops the remaining three logic ticks"
         );
         assert!(vm.session_ended());
+        assert_eq!(vm.warnings().count, 0, "retirement is not a Lua warning");
         assert_eq!(vm.number("after").unwrap(), None);
         assert_eq!(vm.number("calls").unwrap(), Some(0.));
         vm.tick_events(&mut events, &mut callback).unwrap();
@@ -492,7 +493,6 @@ fn public_effect_receipts_precede_cleanup_profile_and_completion() {
             host.run_end_steps(&mut transaction).unwrap();
             assert!(host.result_completed && cleaned.get() && profile.exists());
         }
-        drop(transaction);
         assert_eq!(catalog.levels[0].attempts(), u32::from(!fail_frontend));
     }
 }
@@ -524,6 +524,7 @@ fn terminal_end_unwinds_nested_initializers_and_script_loader_without_resuming_l
         );
         assert_eq!(calls, 1);
         assert!(vm.session_ended());
+        assert_eq!(vm.warnings().count, 0, "retirement is not a Lua warning");
         assert_eq!(vm.number("after").unwrap(), None);
         assert_eq!(vm.number("inner_after").unwrap(), None);
     }
