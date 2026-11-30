@@ -25,11 +25,6 @@ impl GeometryBinding for Geometry<'_> {
     }
 }
 
-/// The worker and presenter use the same four-record queue order.
-fn active_dismissal(hooks: &super::Hooks) -> Option<i32> {
-    hooks.script_prompt().map(|r| r.dismissal_id as i32)
-}
-
 impl Bridge<'_, '_, '_, '_> {
     fn dispatch_control(
         &mut self,
@@ -57,48 +52,24 @@ impl PartsBridge<'_, '_, '_, '_> {
         utilities: &mut crate::economy::Utilities,
     ) -> Result<(), String> {
         let mut hooks = self.hooks.borrow_mut();
-        let active = active_dismissal(&hooks);
-        let first = hooks.commands.len();
         self.context.update_clock(state.clock);
         let mut geometry = Geometry(geometry);
         std::mem::swap(utilities, &mut hooks.utilities);
-        let result = (|| {
-            level_startup::Scripts::dispatch_catch_event_parts(
-                self.runtime,
-                self.bindings,
-                self.events,
-                ("TutorialEvent", control as i32),
-                state,
-                self.context,
-                &mut geometry,
-                &mut **hooks,
-            )?;
-            if hooks.commands[first..]
-                .iter()
-                .any(|(command, _)| matches!(command, level_script::Command::TutorialDismissPrompt))
-            {
-                // Original Interface.DismissPrompt binding4db6b0 calls43bed0.
-                // Its +345 active-byte check branches directly to the tail
-                // when no prompt is shown. Tutorial12 does this after prompt4
-                // closes, so no InterfacePromptDismiss callback is emitted.
-                if let Some(dismissal) = active {
-                    if dismissal != 0 {
-                        level_startup::Scripts::dispatch_catch_event_parts(
-                            self.runtime,
-                            self.bindings,
-                            self.events,
-                            ("InterfacePromptDismiss", dismissal),
-                            state,
-                            self.context,
-                            &mut geometry,
-                            &mut **hooks,
-                        )?;
-                    }
-                    hooks.close_script_prompt(true);
-                }
-            }
-            Ok(())
-        })();
+        // The VM follows 0x4db6b0 -> 0x429d50 synchronously: dismissing a
+        // prompt already invokes its continuation and unlinks the old head.
+        // Replaying that continuation here would increment Game.Pause twice
+        // during announcement61, leaving one reason after Continue unpauses.
+        let result = level_startup::Scripts::dispatch_catch_event_parts(
+            self.runtime,
+            self.bindings,
+            self.events,
+            ("TutorialEvent", control as i32),
+            state,
+            self.context,
+            &mut geometry,
+            &mut **hooks,
+        )
+        .map(|_| ());
         self.context.update_clock(state.clock);
         std::mem::swap(utilities, &mut hooks.utilities);
         result

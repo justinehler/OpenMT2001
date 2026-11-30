@@ -137,6 +137,12 @@ struct Model {
 pub struct Assets {
     models: Vec<Model>,
     surfaces: Vec<OwnedDraw>,
+    marker: Option<MarkerTexture>,
+}
+
+struct MarkerTexture {
+    surface: OwnedDraw,
+    uv: [f32; 4],
 }
 
 pub use openmt2001::audio_requests::gameplay::AuctionActorCue as ActorCue;
@@ -293,7 +299,7 @@ impl Assets {
         renderer: &openmt2001::render::Renderer,
         characters: &[u32],
     ) -> Result<openmt2001::render::PreparedScene, String> {
-        let draws = self.draws(&initial_layout(characters)?)?;
+        let draws = self.auction_draws(&initial_layout(characters)?, None)?;
         renderer.prepare(
             &draws.iter().map(OwnedDraw::borrowed).collect::<Vec<_>>(),
             Self::camera_matrix()?,
@@ -307,8 +313,9 @@ impl Assets {
         poses: &[Pose],
         scene: &mut openmt2001::render::PreparedScene,
         world_size: [f32; 2],
+        podium_x: Option<u32>,
     ) -> Result<(), String> {
-        let draws = self.draws(poses)?;
+        let draws = self.auction_draws(poses, podium_x)?;
         renderer.refresh_prepared(
             scene,
             &draws.iter().map(OwnedDraw::borrowed).collect::<Vec<_>>(),
@@ -360,7 +367,7 @@ impl Assets {
             scene_assets::auction_textures(image, index, archive, 1280)?
         };
         let (pages, regions) = scene_assets::scenery_pages(&textures)?;
-        let surfaces = pages
+        let surfaces: Vec<_> = pages
             .into_iter()
             .map(|page| {
                 OwnedDraw::texture_page(
@@ -375,6 +382,21 @@ impl Assets {
                 )
             })
             .collect();
+        let marker = if result {
+            None
+        } else {
+            let panels = openmt2001::panels::FontPanels::from_v14(image, index, archive, 1280)?;
+            // 0x4bd6f0 registers the first billboard at 0x6858e8.
+            let region = regions
+                .get(panels.billboards.start)
+                .ok_or("Auction marker texture")?;
+            let mut surface = surfaces[region.page].clone();
+            surface.mode = SurfaceMode::Celestial;
+            Some(MarkerTexture {
+                surface,
+                uv: region.uv,
+            })
+        };
         let mut models = Vec::new();
         for &address in paths {
             let name = image.at(address, 260)?;
@@ -437,7 +459,30 @@ impl Assets {
                 .collect::<Result<_, _>>()?;
             models.push(Model { frames, parts, uvs });
         }
-        Ok(Self { models, surfaces })
+        Ok(Self {
+            models,
+            surfaces,
+            marker,
+        })
+    }
+
+    /// 0x4b4580 paints the room, then 0x466160, then the actor descriptors.
+    fn auction_draws(
+        &self,
+        poses: &[Pose],
+        podium_x: Option<u32>,
+    ) -> Result<Vec<OwnedDraw>, String> {
+        if poses.len() < 9 || !(poses.len() - 7).is_multiple_of(2) {
+            return Err("Auction marker layout missing roster seats".into());
+        }
+        let mut draws = self.draws(&poses[..6])?;
+        let marker = self
+            .marker
+            .as_ref()
+            .ok_or("Auction marker resource missing")?;
+        draws.push(marker.draw(poses, podium_x));
+        draws.extend(self.draws(&poses[6..])?);
+        Ok(draws)
     }
 
     pub fn draws(&self, poses: &[Pose]) -> Result<Vec<OwnedDraw>, String> {
@@ -552,6 +597,44 @@ impl Assets {
     }
 }
 
+impl MarkerTexture {
+    /// 0x466050/0x466160: floor quads use the same texture and state as the sun,
+    /// with depth disabled only for this pass. Actors subsequently cover them.
+    fn draw(&self, poses: &[Pose], podium_x: Option<u32>) -> OwnedDraw {
+        let mut draw = self.surface.clone();
+        draw.specular = None;
+        let mut alpha = Vec::new();
+        let mut quad = |x: f32, z: f32, extent: f32, shade: u8| {
+            let corners = [
+                [x - extent, z - extent],
+                [x + extent, z - extent],
+                [x + extent, z + extent],
+                [x - extent, z + extent],
+            ];
+            let uv: [[f32; 2]; 4] = [[0.98, 0.98], [0.02, 0.98], [0.02, 0.02], [0.98, 0.02]];
+            for i in [0, 1, 2, 0, 2, 3] {
+                let [x, z] = corners[i];
+                let rgb = f32::from(shade) / 255.;
+                let [u, v] = std::array::from_fn(|axis| {
+                    (f64::from(uv[i][axis]) * f64::from(self.uv[axis])
+                        + f64::from(self.uv[axis + 2])) as f32
+                });
+                draw.vertices.push([x, 0., z, rgb, rgb, rgb, u, v]);
+                alpha.push(63);
+            }
+        };
+        if let Some(x) = podium_x {
+            quad(f32::from_bits(x), 20., 1.6, 127);
+        }
+        let count = (poses.len() - 7) / 2;
+        for seat in &poses[7..7 + count] {
+            quad(seat.position[0], seat.position[2], 1., 0);
+        }
+        draw.diffuse_alpha = Some(alpha);
+        draw
+    }
+}
+
 pub fn initial_camera() -> openmt2001::flyby::CameraSample {
     let angle = f64::from(std::f32::consts::FRAC_PI_2);
     openmt2001::flyby::CameraSample {
@@ -645,6 +728,117 @@ mod tests {
     use super::*;
 
     #[test]
+    fn auction_floor_markers_cover_every_slot_and_follow_the_smoothed_podium() {
+        let marker = MarkerTexture {
+            surface: OwnedDraw::texture_page(SurfaceMode::Celestial, 2, 2, vec![123; 16].into()),
+            uv: [0.5, 0.25, 0.125, 0.375],
+        };
+        let mut poses = initial_layout(&[0, 1, 2, 3, 4, 5]).unwrap();
+        // A hidden actor retains its seat patch, independently of participation.
+        poses[8].visible = false;
+        // Read both X and Z from the descriptor rather than reconstructing a row.
+        poses[9].position = [-3.25, 0.2, 22.];
+        let corners = [0, 1, 2, 0, 2, 3];
+        let expected_uv = [[0.615, 0.62], [0.135, 0.62], [0.135, 0.38], [0.615, 0.38]];
+        for podium in [Some((-1.25_f32).to_bits()), None] {
+            let draw = marker.draw(&poses, podium);
+            assert_eq!(draw.mode, SurfaceMode::Celestial);
+            assert_eq!([draw.width, draw.height], [2, 2]);
+            assert!(std::sync::Arc::ptr_eq(&draw.rgba, &marker.surface.rgba));
+            assert!(draw.mipmaps);
+            assert!(draw.secondary.is_none());
+            assert!(draw.specular.is_none());
+            let alpha = draw.diffuse_alpha.as_ref().unwrap();
+            assert_eq!(alpha.len(), draw.vertices.len());
+            assert!(alpha.iter().all(|&value| value == 63));
+            let expected = podium
+                .into_iter()
+                .map(|_| (-1.25, 20., 1.6, 127u8))
+                .chain(
+                    poses[7..13]
+                        .iter()
+                        .map(|p| (p.position[0], p.position[2], 1., 0u8)),
+                )
+                .collect::<Vec<_>>();
+            assert_eq!(expected.len(), if podium.is_some() { 7 } else { 6 });
+            assert_eq!(draw.vertices.len(), expected.len() * 6);
+            assert_eq!(draw.borrowed().vertices.len(), draw.vertices.len());
+            for (quad, &(x, z, extent, shade)) in
+                draw.vertices.as_chunks::<6>().0.iter().zip(&expected)
+            {
+                let positions = [
+                    [x - extent, 0., z - extent],
+                    [x + extent, 0., z - extent],
+                    [x + extent, 0., z + extent],
+                    [x - extent, 0., z + extent],
+                ];
+                for (vertex, corner) in quad.iter().zip(corners) {
+                    assert_eq!(&vertex[..3], &positions[corner]);
+                    assert_eq!(&vertex[3..6], &[f32::from(shade) / 255.; 3]);
+                    for axis in 0..2 {
+                        assert!((vertex[6 + axis] - expected_uv[corner][axis]).abs() < 1e-7);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn auction_draw_list_places_markers_between_room_and_actors() {
+        let surface = || OwnedDraw::texture_page(SurfaceMode::StaticLit, 1, 1, vec![255; 4].into());
+        let assets = Assets {
+            surfaces: vec![surface()],
+            marker: Some(MarkerTexture {
+                surface: OwnedDraw::texture_page(SurfaceMode::Celestial, 1, 1, vec![255; 4].into()),
+                uv: [1., 1., 0., 0.],
+            }),
+            models: (0..10)
+                .map(|_| Model {
+                    frames: vec![vec![[0.; 3]]; 2],
+                    uvs: vec![[0.; 2]],
+                    parts: vec![(
+                        openmt2001::people::PreparedPart {
+                            source_vertices: vec![0],
+                            triangles: vec![[0; 3]],
+                            normals: vec![[0., 1., 0.]],
+                            uvs: vec![[0.; 2]],
+                            material_header: [0; 20],
+                        },
+                        0,
+                    )],
+                })
+                .collect(),
+        };
+        let draws = assets
+            .auction_draws(&initial_layout(&[0, 1, 2, 3, 4, 5]).unwrap(), Some(0))
+            .unwrap();
+        assert_eq!(
+            draws.iter().map(|d| d.mode).collect::<Vec<_>>(),
+            [
+                SurfaceMode::StaticLit,
+                SurfaceMode::Celestial,
+                SurfaceMode::StaticLit
+            ]
+        );
+        assert_eq!(draws[0].vertices.len(), 6 * 3);
+        assert_eq!(draws[1].vertices.len(), 7 * 6);
+        assert_eq!(draws[2].vertices.len(), 13 * 3);
+        for draw in draws {
+            for count in [
+                draw.specular.as_ref().map(Vec::len),
+                draw.diffuse_alpha.as_ref().map(Vec::len),
+                draw.secondary.as_ref().map(|s| s.uv.len()),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                assert_eq!(count, draw.vertices.len());
+            }
+            assert_eq!(draw.borrowed().vertices.len(), draw.vertices.len());
+        }
+    }
+
+    #[test]
     fn auction_seats_follow_live_player_activity_and_keep_all_labels() {
         use openmt2001::auction_labels::{Participant, Text};
         let mut record = [0; 344];
@@ -695,6 +889,7 @@ mod tests {
         // Exercise the actual draw submission with tiny synthetic geometry:
         // one triangle per character, no original files or GPU required.
         let assets = Assets {
+            marker: None,
             surfaces: vec![OwnedDraw::texture_page(
                 SurfaceMode::StaticLit,
                 1,

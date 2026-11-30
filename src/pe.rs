@@ -1,109 +1,102 @@
-//! Read-only PE32 image access. This never loads or executes the image.
+//! Game-facing executable reads at canonical 1.4 keys. This never executes code.
+
+use crate::executable::{
+    ExecutableData,
+    raw_pe::RawPe,
+    resolver::Resolver,
+    schema::{CanonicalSpan, CanonicalVa, UserVa},
+};
 
 pub struct PeImage<'a> {
-    bytes: &'a [u8],
-    base: u32,
-    sections: Vec<Section>,
+    view: View<'a>,
+    registrations:
+        std::sync::OnceLock<Result<crate::executable::registrations::Registrations, String>>,
 }
 
-struct Section {
-    rva: u32,
-    raw_offset: usize,
-    raw_size: usize,
+enum View<'a> {
+    /// Existing call sites and authored fixtures retain their direct 1.4 view.
+    Identity {
+        raw: RawPe<'a>,
+        bytes: &'a [u8],
+    },
+    Resolved(&'a ExecutableData),
 }
 
 impl<'a> PeImage<'a> {
+    /// Compatibility constructor: preferred image addresses are canonical keys.
+    /// This assumes the current 1.4 layout; it does not detect or adapt a build.
     pub fn parse(bytes: &'a [u8]) -> Result<Self, String> {
-        let u16_at = |at| -> Result<u16, String> {
-            Ok(u16::from_le_bytes(
-                bytes
-                    .get(at..at + 2)
-                    .ok_or("truncated PE")?
-                    .try_into()
-                    .unwrap(),
-            ))
-        };
-        let u32_at = |at| -> Result<u32, String> {
-            Ok(u32::from_le_bytes(
-                bytes
-                    .get(at..at + 4)
-                    .ok_or("truncated PE")?
-                    .try_into()
-                    .unwrap(),
-            ))
-        };
-        if bytes.get(..2) != Some(b"MZ") {
-            return Err("missing DOS signature".into());
-        }
-        let pe = u32_at(0x3c)? as usize;
-        // Bound the header before doing arithmetic on untrusted offsets (including wasm32).
-        if pe > bytes.len().saturating_sub(24) {
-            return Err("PE header outside file".into());
-        }
-        if bytes.get(pe..pe + 4) != Some(b"PE\0\0") || u16_at(pe + 4)? != 0x14c {
-            return Err("expected x86 PE image".into());
-        }
-        let count = usize::from(u16_at(pe + 6)?);
-        let optional_size = usize::from(u16_at(pe + 20)?);
-        let optional = pe + 24;
-        if optional_size < 32 || u16_at(optional)? != 0x10b {
-            return Err("expected PE32 optional header".into());
-        }
-        let base = u32_at(optional + 28)?;
-        let table = optional
-            .checked_add(optional_size)
-            .ok_or("PE table overflow")?;
-        let end = table.checked_add(count * 40).ok_or("PE table overflow")?;
-        if end > bytes.len() {
-            return Err("truncated section table".into());
-        }
-        let mut sections = Vec::with_capacity(count);
-        for n in 0..count {
-            let at = table + n * 40;
-            let raw_size = u32_at(at + 16)? as usize;
-            let raw_offset = u32_at(at + 20)? as usize;
-            if raw_offset
-                .checked_add(raw_size)
-                .is_none_or(|end| end > bytes.len())
-            {
-                return Err("section outside file".into());
-            }
-            sections.push(Section {
-                rva: u32_at(at + 12)?,
-                raw_offset,
-                raw_size,
-            });
-        }
         Ok(Self {
-            bytes,
-            base,
-            sections,
+            registrations: std::sync::OnceLock::new(),
+            view: View::Identity {
+                raw: RawPe::parse(bytes)?,
+                bytes,
+            },
         })
     }
 
-    /// Return initialized bytes at a preferred virtual address, without relocations.
+    /// Borrow validated raw/normalized/derived data from its shared owner.
+    pub fn resolved(data: &'a ExecutableData) -> Self {
+        Self {
+            view: View::Resolved(data),
+            registrations: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// Read within one canonical region. The returned slice borrows the user
+    /// file or the resolved owner, so callers keep the existing read API.
     pub fn at(&self, address: u32, length: usize) -> Result<&'a [u8], String> {
-        let rva = address
-            .checked_sub(self.base)
-            .ok_or("address precedes image")?;
-        for section in &self.sections {
-            if let Some(delta) = rva.checked_sub(section.rva) {
-                let delta = delta as usize;
-                if delta
-                    .checked_add(length)
-                    .is_some_and(|end| end <= section.raw_size)
-                {
-                    return Ok(&self.bytes
-                        [section.raw_offset + delta..section.raw_offset + delta + length]);
-                }
+        match &self.view {
+            View::Identity { raw, bytes } => {
+                let offset = raw.file_offset(UserVa(address), length)?.0;
+                Ok(&bytes[offset..offset + length])
+            }
+            View::Resolved(data) => {
+                let len = u32::try_from(length).map_err(|_| "canonical read length overflow")?;
+                Ok(data
+                    .span(CanonicalSpan {
+                        start: CanonicalVa(address),
+                        len,
+                    })
+                    .map_err(|error| error.to_string())?
+                    .bytes)
             }
         }
-        Err(format!(
-            "address {address:08x} length {length} is not backed by image bytes"
-        ))
+    }
+
+    /// Native input for typed extractors. Ordinary game payload reads retain
+    /// the canonical at() boundary; native addresses never enter dispatch.
+    pub fn raw(&self) -> &RawPe<'_> {
+        match &self.view {
+            View::Identity { raw, .. } => raw,
+            View::Resolved(data) => data.raw(),
+        }
+    }
+
+    /// Cached typed products, including the native binding graph that other
+    /// registration families must agree with.
+    pub fn registration_data(
+        &self,
+    ) -> Result<&crate::executable::registrations::Registrations, String> {
+        match &self.view {
+            View::Identity { raw, .. } => self
+                .registrations
+                .get_or_init(|| crate::executable::registrations::Registrations::discover(raw))
+                .as_ref()
+                .map_err(Clone::clone),
+            View::Resolved(data) => data.registration_data().map_err(|error| error.to_string()),
+        }
+    }
+
+    pub fn registrations(
+        &self,
+        family: crate::executable::schema::RegistrationFamily,
+    ) -> Result<&[crate::executable::schema::Registration], String> {
+        self.registration_data()?.family(family)
     }
 
     pub fn f32_at(&self, address: u32) -> Result<f32, String> {
-        Ok(f32::from_le_bytes(self.at(address, 4)?.try_into().unwrap()))
+        let bytes = self.at(address, 4)?;
+        Ok(f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
     }
 }

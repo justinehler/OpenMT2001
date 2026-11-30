@@ -77,6 +77,7 @@ pub fn caption(
         return Ok(None);
     };
     let owner = record[0xa];
+    let mapped_name;
     let (template, arguments) = if owner == 0 {
         // 43e231: packed row8 with The City (1116) and the business-name ID.
         (8, [Argument::Word(1116), Argument::Word(name_id)])
@@ -87,12 +88,10 @@ pub fn caption(
         // These financial/save prefixes start at runtime+4. Original43e255
         // reads runtime player+158, hence prefix+154 (not prefix+158).
         let name = &player[0x154..];
-        let end = name
-            .iter()
-            .position(|&b| b == 0)
-            .ok_or("hover proprietor name unterminated")?;
+        let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
         // 43e255: row9 maps a literal player name, then copies the type row.
-        (9, [Argument::Text(&name[..end]), Argument::Word(name_id)])
+        mapped_name = prompt_format::map_text_lossy(&name[..end], language.row(0)?);
+        (9, [Argument::Glyphs(&mapped_name), Argument::Word(name_id)])
     };
     let rows = language
         .rows()
@@ -113,7 +112,8 @@ pub(super) fn layout(fonts: &Fonts, glyphs: &[u8]) -> Result<(Vec<Vec<u8>>, [f32
     let mut text = Text::normal_fields();
     text.bounds = [0., 0., 150., 480.];
     text.gap = 2;
-    text.append_glyphs(&mut fonts, glyphs)?;
+    let glyphs = fonts.supported_text(glyphs)?;
+    text.append_glyphs(&mut fonts, &glyphs)?;
     text.measure(&mut fonts)?;
     let rows = (0..text.group.count)
         .map(|i| text.group.row(i).map(<[u8]>::to_vec))
@@ -167,6 +167,57 @@ mod tests {
             translation: [0.; 3],
         }
     }
+    #[test]
+    fn peer_names_all_bytes_lengths_and_tokens_do_not_fail_proprietor_captions() {
+        use crate::ui::peer_text_test as peer;
+        let blocks = [Block {
+            id: 0,
+            name: "Block".into(),
+            text_id: 2245,
+            kind: 0,
+            center: [0.; 2],
+            size: [1.; 2],
+            pavement_color: 0,
+            flags: 0,
+            street_sides: 0,
+        }];
+        let mut b = building();
+        b.initialized_business.as_mut().unwrap().record[0xa] = 1;
+        let mut fonts = crate::ui_text::case_zero_text::fixtures::fonts();
+        fonts.fonts.get_mut(&fonts.current).unwrap().table = crate::ui::synthetic_text_font(5, 8);
+        for map in [peer::alphabet(), (0..95).collect()] {
+            let mut rows = language()
+                .rows()
+                .iter()
+                .map(|r| r.to_vec())
+                .collect::<Vec<_>>();
+            rows[0] = map;
+            let language = PackedLanguage::test_rows(rows);
+            for name in peer::cases() {
+                let _ = peer::received_snapshot(&name, 2);
+                let mut player = [0; 0x1b8];
+                let count = name.len().min(player.len() - 0x154);
+                player[0x154..0x154 + count].copy_from_slice(&name[..count]);
+                let glyphs = caption(
+                    Some(
+                        Hit {
+                            category: 0,
+                            building: Some(0),
+                        }
+                        .into(),
+                    ),
+                    &blocks,
+                    std::slice::from_ref(&b),
+                    &[player],
+                    &language,
+                )
+                .unwrap()
+                .unwrap();
+                layout(&fonts, &glyphs).unwrap();
+            }
+        }
+    }
+
     #[test]
     fn owned_business_city_building_block_and_road_use_original_text() {
         let language = language();
