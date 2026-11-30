@@ -25,7 +25,7 @@ impl From<Hit> for Target {
 
 /// The descriptor kind whose caption the language bank also holds, and its row.
 const BANKED_KIND: u16 = 9;
-const BANKED_ROW: usize = 2084;
+const BANKED_ROW: u32 = 2084;
 
 /// These five 43e0a0 branches use literal add_format strings, not language IDs
 /// or owner/type substitutions (43e155, 43e19e, 43e1b6, 43e1ce, 43e1e6), so
@@ -324,7 +324,7 @@ mod tests {
     #[test]
     fn descriptor_kinds_without_captions_use_engine_words_or_the_banked_row() {
         let mut rows = vec![(0..224).map(|i| i as u8).collect::<Vec<_>>(); 2];
-        rows.resize(super::BANKED_ROW, Vec::new());
+        rows.resize(super::BANKED_ROW as usize, Vec::new());
         rows.push(b"banked row".to_vec());
         let language = PackedLanguage::test_rows(rows);
         let shown = |kind| {
