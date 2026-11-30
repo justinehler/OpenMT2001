@@ -1,20 +1,11 @@
 use super::*;
 use crate::save_menu::{Target, delete_slot, write_target};
-use std::{
-    fs,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::fs;
 
 #[test]
 fn mixed_case_save_rows_target_the_displayed_file_after_refresh() {
-    let root = std::env::temp_dir().join(format!(
-        "omt-save-order-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let scratch_root = openmt2001::fixtures::ScratchDirectory::new("SAVE_ORDER");
+    let root = scratch_root.0.clone();
     let bytes = [255, 255, 255, 255, 0, 0, 0, 0];
     for name in ["cherry", "apple", "_x", "Banana", "1a"] {
         write_target(&root, &Target::NewName(name.into()), &bytes).unwrap();
@@ -127,14 +118,8 @@ fn mixed_case_save_rows_target_the_displayed_file_after_refresh() {
 /// (0x4965c0/0x497660, 0x498110, 0x498030).
 #[test]
 fn save_screen_returns_unselected_after_each_write() {
-    let root = openmt2001::fixtures::scratch("save_screen_after_write").join(format!(
-        "{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let scratch_root = openmt2001::fixtures::ScratchDirectory::new("save_screen_after_write");
+    let root = scratch_root.0.clone();
     let bytes = [255, 255, 255, 255, 0, 0, 0, 0];
     for name in ["beta", "delta"] {
         write_target(&root, &Target::NewName(name.into()), &bytes).unwrap();

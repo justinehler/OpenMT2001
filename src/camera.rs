@@ -148,6 +148,38 @@ pub fn scale_draw_distance(distance: f32, scale: f32) -> f32 {
     }
 }
 
+/// 0x452470's distance factor, a pass's cutoff, then 0x4e0b20's integer store.
+/// The optional extension scales the quantized original cutoff.
+#[cfg(any(feature = "graphics", test))]
+pub(crate) fn object_far_distance(
+    detail: u8,
+    multiplier: f64,
+    offset: f64,
+    draw_distance_scale: f32,
+) -> Result<f32, String> {
+    if detail > 100 {
+        return Err("unsupported drawing-distance percentage".into());
+    }
+    let initial = f64::from(detail) * f64::from(0.01_f32);
+    let mut factor = initial as f32;
+    if initial > 0.5 {
+        factor = ((f64::from(factor) - 0.5) * 2. + 0.5) as f32;
+    }
+    let far = (f64::from(factor) * multiplier + offset) as f32;
+    Ok(scale_draw_distance(far.trunc(), draw_distance_scale))
+}
+
+/// Model flag 8's origin-depth gate in 0x4e0b50, before model bounds.
+/// Preserve addition order, binary32 stores and the sign-bit tests, including
+/// rejection of negative zero and equality at the far boundary.
+#[cfg(feature = "graphics")]
+pub(crate) fn object_within_distance(position: [f32; 3], view: &[f32; 12], far: f32) -> bool {
+    let [x, y, z] = position.map(f64::from);
+    let depth = (((z * f64::from(view[8]) + y * f64::from(view[5])) + f64::from(view[2]) * x)
+        + f64::from(view[11])) as f32;
+    !depth.is_sign_negative() && (depth - far).is_sign_negative()
+}
+
 /// City clipping with an extended far plane; the near plane stays original.
 pub fn city_clip_scaled(eye_height: f32, scale: f32) -> Result<[f32; 2], String> {
     let [near, far] = city_clip(eye_height)?;

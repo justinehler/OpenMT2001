@@ -120,12 +120,13 @@ pub fn perimeter_preference(
     category: &[u8; 380],
     buildings: &[[u8; 916]],
     businesses: &[[u8; 544]],
+    removed_owner: i8,
     mut fallback: impl FnMut(u32, &mut Player) -> Result<i32, String>,
 ) -> Result<i32, String> {
     let mut edge = false;
     visit_chain(category, buildings, |row| {
         let id = word(row, 0x1c) as i32;
-        let owner = crate::business_pool::owner(id, businesses)
+        let owner = crate::business_pool::owner(id, businesses, removed_owner)
             .ok_or("target perimeter business reference unresolved")?;
         if owner == i32::from(player.bytes[0x1bc])
             && (row[7] == 6 || row[6] == 6 || row[5] == 0 || row[4] == 0)
@@ -288,6 +289,7 @@ mod tests {
                     &category,
                     &buildings,
                     &businesses,
+                    0, // Isolated native captures use zeroed timetable storage.
                     |_, _| Ok(-1)
                 )
                 .unwrap(),
@@ -295,6 +297,46 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn cleared_business_link_perimeter_reads_live_timetable_owner() {
+        let mut category = [0; 380];
+        crate::player_manager::put(&mut category, 0x15c, 0x591318);
+        let mut building = [0; 916];
+        crate::player_manager::put(&mut building, 0x1c, u32::MAX);
+        building[7] = 6;
+        let mut player = Player {
+            reference: 0,
+            bytes: vec![0; 0x1e50],
+            auxiliaries: vec![],
+        };
+        for (source, expected) in [
+            ("", 0),
+            ("Timetable 94 HOUR16 MAIN_SHOPPING", 4),
+            ("Timetable 94 HOUR15 SLEEP", 0),
+        ] {
+            let timetable = crate::resident::Timetables::from_timetable(source).unwrap();
+            let removed = crate::business_pool::RemovedBusiness::from_live(&timetable, 0);
+            let mut fallback_calls = 0;
+            assert_eq!(
+                perimeter_preference(
+                    &mut player,
+                    0,
+                    &category,
+                    &[building],
+                    &[],
+                    removed.owner,
+                    |_, _| {
+                        fallback_calls += 1;
+                        Ok(-1)
+                    },
+                )
+                .unwrap(),
+                expected,
+            );
+            assert_eq!(fallback_calls, i32::from(expected == 0));
+        }
+    }
+
     struct Reader<'a>(&'a [u8]);
     impl<'a> Reader<'a> {
         fn take(&mut self, n: usize) -> &'a [u8] {
@@ -416,6 +458,7 @@ mod tests {
                     &categories[h[1] as usize],
                     &buildings,
                     &businesses,
+                    0, // Isolated native captures use zeroed timetable storage.
                     |id, p| replay(Call::Fallback(id), p).map(|v| v as i32),
                 )
                 .unwrap() as u32,

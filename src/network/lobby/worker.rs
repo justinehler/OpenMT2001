@@ -970,9 +970,18 @@ fn run(
                         let lost_authority = connection.is_some_and(|c| {
                             c.slot() == authority && peers[usize::from(authority)] == Some(c)
                         });
-                        // A removed local player has already left networking;
-                        // retain its queued result commits without migrating.
-                        if !lost_authority || departed[usize::from(local_peer)] {
+                        if departed[usize::from(local_peer)] {
+                            // The removal is committed, not necessarily applied.
+                            // Keep Playing and the admitted ingress valid until
+                            // NetworkFinalize drops the Handle at its due tick.
+                            // Returning now would retire the owner before the
+                            // simulation can consume the removal and its grant.
+                            while !cancel.load(Ordering::Relaxed) {
+                                thread::sleep(Duration::from_millis(10));
+                            }
+                            return Ok(());
+                        }
+                        if !lost_authority {
                             host_lost.store(true, Ordering::Relaxed);
                             return Ok(());
                         }

@@ -967,14 +967,7 @@ mod tests {
     struct Maps(PathBuf);
     impl Maps {
         fn new() -> Self {
-            let root = openmt2001::fixtures::scratch("multiplayer-launch").join(format!(
-                "{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
+            let root = openmt2001::fixtures::unique_scratch("multiplayer-launch");
             std::fs::create_dir_all(root.join("MAPS/Multiplayer")).unwrap();
             Self(root)
         }

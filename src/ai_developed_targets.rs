@@ -14,8 +14,8 @@ pub struct World<'a> {
     pub businesses: &'a [[u8; 544]],
     pub catalog: &'a BusinessCatalog,
     pub ownership: &'a crate::ai_ownership::Storage,
-    /// Native business[-1]+4, read for a cleared ownership-list entry.
-    pub removed_business_kind: u32,
+    /// Native business[-1] fields read by unchecked AI scans.
+    pub removed_business: crate::business_pool::RemovedBusiness,
     pub residents: &'a crate::economy::ResidentAccounts,
     pub commodity_active: &'a [bool; 32],
 }
@@ -60,13 +60,6 @@ pub fn probe(
     put(&mut player.bytes, 0xb68, old);
     Ok(result)
 }
-/// 474210 reads business[-1]+4 at 7a3f8c for a cleared list entry. That
-/// address belongs to resident timetable row 94, hour 15. Startup resets it
-/// to -1; parameter bindings can replace it, just like any other timetable cell.
-pub fn removed_business_kind(timetables: &crate::resident::Timetables) -> u32 {
-    timetables.action(94, 15).unwrap_or(-1) as u32
-}
-
 ///474210 scans active-count rows, without inspecting each row's active byte.
 pub fn owned_kind(player: &Player, kind: u32, w: &World<'_>) -> Result<i32, String> {
     let mut n = 0i32;
@@ -76,7 +69,7 @@ pub fn owned_kind(player: &Player, kind: u32, w: &World<'_>) -> Result<i32, Stri
         // Cleared rows still read the adjacent timetable word, rather than
         // contributing an invented bakery (catalog 0) to the count.
         let row_kind = if id == u32::MAX {
-            w.removed_business_kind
+            w.removed_business.kind
         } else {
             let business = w
                 .businesses
@@ -464,7 +457,7 @@ fn matches_native_developed_targets() {
             catalog: &catalog,
             ownership: &ownership,
             // This isolated native capture starts with zeroed timetable storage.
-            removed_business_kind: 0,
+            removed_business: Default::default(),
             residents: &residents,
             commodity_active: &[false; 32],
         };
@@ -558,7 +551,7 @@ fn cleared_ownership_rows_use_the_adjacent_timetable_kind() {
         businesses: &businesses,
         catalog: &catalog,
         ownership: &ownership,
-        removed_business_kind: removed_business_kind(&timetables),
+        removed_business: crate::business_pool::RemovedBusiness::from_live(&timetables, 0),
         residents: &residents,
         commodity_active: &[false; 32],
     };
@@ -574,7 +567,7 @@ fn cleared_ownership_rows_use_the_adjacent_timetable_kind() {
         "Timetable 94 HOUR15 SLEEP\nTimetable 94 HOUR16 MAIN_SHOPPING",
     )
     .unwrap();
-    world.removed_business_kind = removed_business_kind(&timetables);
+    world.removed_business = crate::business_pool::RemovedBusiness::from_live(&timetables, 0);
     assert_eq!(owned_kind(&player, 0, &world).unwrap(), 2);
     assert_eq!(owned_kind(&player, 3, &world).unwrap(), 1);
 }

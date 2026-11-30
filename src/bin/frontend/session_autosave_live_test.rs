@@ -10,18 +10,7 @@ use std::{
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
-        let parent = openmt2001::fixtures::scratch("TEST_SCRATCH");
-        std::fs::create_dir_all(&parent).unwrap();
-        let root = parent.join(format!(
-            "autosave-live-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir(&root).unwrap();
-        Self(root)
+        Self(openmt2001::fixtures::unique_scratch("TEST_SCRATCH"))
     }
 }
 impl Drop for Scratch {
@@ -321,6 +310,9 @@ fn tutorial_midnight_publishes_overwrites_and_restarts_original_scripts() {
         let assets=CommandAssets{image:&image,board:&board,file:&file};
         let mut source = Session::initialize(inputs(), policy()).unwrap();
         assert_eq!(source.tutorial_state, 1);
+        assert_eq!(source.scripts.runtime.number("g_currentprompt").unwrap(), Some(1.));
+        assert!(source.hooks.script_prompt().is_some());
+        assert!(!source.scripts.events.pending().is_empty());
         let camera = openmt2001::flyby::CameraSample {
             eye: [100., 120., 100.], target: [0.; 3], up: [0., 1., 0.], vertical_fov: 0.7,
         };
@@ -365,11 +357,13 @@ fn tutorial_midnight_publishes_overwrites_and_restarts_original_scripts() {
         assert_eq!(metadata.profile_filename, source.campaign_profile.as_ref().map(|p|p.file_name().unwrap().to_str().unwrap().to_owned()));
         assert_eq!(loaded.tutorial_state, 1);
         assert_eq!(loaded.world.clock.calendar, [0, 0, 0, 23, 1]);
-        assert!(loaded.scripts.events.pending().is_empty());
+        let entry_events = loaded.scripts.events.pending();
+        assert!(!entry_events.is_empty());
+        assert!(loaded.hooks.script_prompt().is_some());
         loaded.scripts.runtime.execute("read tutorial progress",
             b"function ReadPrompt() return g_currentprompt end; function ReadCounter() return g_counter end",
             &mut |_, _| Err("unexpected binding".into())).unwrap();
-        assert_eq!(loaded.scripts.runtime.call_number("ReadPrompt", &[], &mut |_, _| Err("unexpected binding".into())).unwrap(), 0.);
+        assert_eq!(loaded.scripts.runtime.call_number("ReadPrompt", &[], &mut |_, _| Err("unexpected binding".into())).unwrap(), 1.);
         assert_eq!(loaded.scripts.runtime.call_number("ReadCounter", &[], &mut |_, _| Err("unexpected binding".into())).unwrap(), 0.);
         let mut resumed = crate::live_host::Host::new(camera.eye);
         resumed.running = true;
@@ -379,7 +373,7 @@ fn tutorial_midnight_publishes_overwrites_and_restarts_original_scripts() {
         assert!(status.tutorial_session && status.tutorial_controls.all_disabled);
         assert!(!status.prompts.is_empty());
         assert_eq!(loaded.scripts.runtime.call_number("ReadPrompt", &[], &mut |_, _| Err("unexpected binding".into())).unwrap(), 1.);
-        assert!(!loaded.scripts.events.pending().is_empty(), "fresh Level must schedule its camera callback");
+        assert_eq!(loaded.scripts.events.pending(), entry_events, "presenting the initial prompt must not run Level again");
         // A later midnight overwrites the same slot, including zero-year days.
         source.world.clock.calendar = [23, 0, 0, 23, 1];
         source.world.clock.timing = [2000, 1249, 624, 14999, 0, 1];

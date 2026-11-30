@@ -73,16 +73,15 @@ impl State {
     pub fn focus_name(&mut self) {
         self.name_focused = self.visible;
     }
-    pub fn text_bytes(&mut self, bytes: &[u8]) -> Result<(), String> {
+    pub fn text(
+        &mut self,
+        text: &str,
+        measure: impl FnMut(&[u8]) -> Result<i32, String>,
+    ) -> Result<(), String> {
         if self.visible && self.name_focused {
             let mut name = self.roster.slots()[0].name.clone();
-            name.extend(
-                bytes
-                    .iter()
-                    .copied()
-                    .filter(|&b| b >= 32 && b != 127)
-                    .take(31 - name.len()),
-            );
+            // 49f8c0 configures font 3, 31 bytes and an inclusive 80-pixel limit.
+            crate::chat_panel::append_text(&mut name, text, 31, 80, measure);
             self.roster.rename(0, &name)?;
         }
         Ok(())
@@ -176,6 +175,17 @@ fn inside(b: [f32; 4], p: [f32; 2]) -> bool {
     p[0] > b[0] && p[0] < b[2] && p[1] >= b[1] && p[1] <= b[3]
 }
 impl RosterPanel {
+    pub fn name_text_width(&self, encoded: &[u8]) -> Result<i32, String> {
+        ui::text_width(
+            &self
+                .fonts
+                .get(1)
+                .ok_or("Missing participant name font")?
+                .tab,
+            encoded,
+            1.,
+        )
+    }
     pub fn chat_text_width(&self, encoded: &[u8]) -> Result<i32, String> {
         ui::text_width(
             &self.fonts.first().ok_or("Missing lobby chat font")?.tab,
@@ -199,10 +209,12 @@ impl RosterPanel {
             base: vec![],
             regions: vec![],
             generic: vec![],
-            fonts: vec![Font {
-                pages: vec![],
-                tab: ui::synthetic_text_font(11, 12),
-            }],
+            fonts: (0..2)
+                .map(|id| Font {
+                    pages: vec![],
+                    tab: ui::synthetic_text_font(if id == 0 { 11 } else { 5 }, 12),
+                })
+                .collect(),
             strings,
             characters: vec![],
             backing: 0,
@@ -817,6 +829,60 @@ impl RosterPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn name_entry_keeps_code_page_bytes_and_uses_font_three_limits() {
+        let mut panel = synthetic_panel();
+        let mut tab = ui::synthetic_text_font(8, 11);
+        for (byte, width) in [(b'W', 13i32), (b'i', 4)] {
+            let at = 4 + usize::from(byte - 32) * 44 + 32;
+            tab[at..at + 4].copy_from_slice(&width.to_le_bytes());
+        }
+        panel.fonts[1].tab = tab;
+        let mut map: Vec<u8> = (0..224).collect();
+        map[0xe9 - 32] = b'e' - 32;
+        map[0xfc - 32] = b'u' - 32;
+        let measure = |text: &[u8]| {
+            panel.name_text_width(
+                &openmt2001::prompt_format::map_text(text, &map).ok_or("missing mapping")?,
+            )
+        };
+        let setup = skirmish_setup::Handoff {
+            level_id: 300001,
+            directory: b"net1".to_vec(),
+            map: b"Map".to_vec(),
+            objective_kind: 6,
+            objective_target: 2000.,
+            difficulty: 0,
+            session_name: b"Game".to_vec(),
+        };
+        let roster = Roster::new(
+            b"Jos",
+            0,
+            std::array::from_fn(|_| b"Token".to_vec()),
+            [0; 6],
+        )
+        .unwrap();
+        let mut state = State::open(setup, roster).unwrap();
+        state.text("ignored", measure).unwrap();
+        assert_eq!(state.roster.slots()[0].name, b"Jos");
+        state.focus_name();
+        state.text("é東京ü\n", measure).unwrap();
+        assert_eq!(state.roster.slots()[0].name, b"Jos\xe9\xfc");
+        state.roster.rename(0, b"").unwrap();
+        state.text(&"W".repeat(40), measure).unwrap();
+        assert_eq!(state.roster.slots()[0].name, b"WWWWWW");
+        // W advances 12, i advances 3: refuse W, then accept two i at 78.
+        state.text("WiiW", measure).unwrap();
+        assert_eq!(state.roster.slots()[0].name, b"WWWWWWii");
+        state.roster.rename(0, b"").unwrap();
+        state.text(&"é".repeat(40), |_| Ok(80)).unwrap();
+        assert_eq!(state.roster.slots()[0].name, [0xe9; 31]);
+        state.backspace().unwrap();
+        state.text("ü", |_| Ok(81)).unwrap();
+        assert_eq!(state.roster.slots()[0].name, [0xe9; 30]);
+        state.text("ü", |_| Ok(80)).unwrap();
+        assert_eq!(state.roster.slots()[0].name.last(), Some(&0xfc));
+    }
     fn synthetic_panel() -> RosterPanel {
         let mut panel = RosterPanel::inert(vec![vec![]; 1900]);
         panel.backing = 0xbb000a28;

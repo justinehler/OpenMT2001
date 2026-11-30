@@ -1,5 +1,10 @@
 //! Buffer-only Lua 4.0 embedding. Game callbacks return before C raises errors.
 mod recovery;
+pub use recovery::Warnings;
+#[cfg(any(test, feature = "test-support"))]
+mod warning_checks;
+#[cfg(any(test, feature = "test-support"))]
+pub use warning_checks::deny_warnings;
 
 use std::{
     ffi::{CStr, CString, c_char, c_int, c_void},
@@ -66,6 +71,8 @@ unsafe extern "C" {
     fn mt4_new() -> *mut c_void;
     fn mt4_free(runtime: *mut c_void);
     fn mt4_error(runtime: *mut c_void) -> *const c_char;
+    fn mt4_warning_count(runtime: *mut c_void) -> u64;
+    fn mt4_warning_message(runtime: *mut c_void, index: usize) -> *const c_char;
     fn mt4_set_number(runtime: *mut c_void, name: *const c_char, value: f64) -> c_int;
     fn mt4_function_alias(
         runtime: *mut c_void,
@@ -210,6 +217,8 @@ unsafe extern "C" fn dispatch(
 /// and return an optional number; unsupported value types produce Lua errors.
 pub struct Runtime {
     raw: NonNull<c_void>,
+    #[cfg(any(test, feature = "test-support"))]
+    deny_warnings: bool,
     _single_thread: PhantomData<Rc<()>>,
 }
 impl Runtime {
@@ -334,18 +343,30 @@ impl Runtime {
     /// The admission handler must append to its live script_events::Events.
     pub fn register_event_triggers(&mut self, id: u32) -> Result<(), String> {
         id.checked_add(1).ok_or("event callback ID overflow")?;
-        for (name, absolute) in [("C_TriggerEvent", 0), ("C_TriggerEventAbsolute", 1)] {
-            let name = CString::new(name).unwrap();
-            self.check(unsafe {
-                mt4_event_binding(self.raw.as_ptr(), name.as_ptr(), id, absolute)
-            })?;
-        }
-        Ok(())
+        self.register_relative_event_trigger(id)?;
+        self.register_event_trigger("C_TriggerEventAbsolute", id, 1)
+    }
+    /// Common registrar 0x4d5770, using the same protected trigger adapter as
+    /// the level VM. Relative triggers need only the admission callback id+1.
+    pub fn register_relative_event_trigger(&mut self, id: u32) -> Result<(), String> {
+        self.register_event_trigger("C_TriggerEvent", id, 0)
+    }
+    fn register_event_trigger(
+        &mut self,
+        name: &str,
+        id: u32,
+        absolute: c_int,
+    ) -> Result<(), String> {
+        id.checked_add(1).ok_or("event callback ID overflow")?;
+        let name = CString::new(name).map_err(|_| "NUL in event binding name")?;
+        self.check(unsafe { mt4_event_binding(self.raw.as_ptr(), name.as_ptr(), id, absolute) })
     }
     pub fn new() -> Result<Self, String> {
         let raw = NonNull::new(unsafe { mt4_new() }).ok_or("cannot allocate Lua 4.0 state")?;
         Ok(Self {
             raw,
+            #[cfg(any(test, feature = "test-support"))]
+            deny_warnings: warning_checks::enabled(),
             _single_thread: PhantomData,
         })
     }
@@ -741,8 +762,15 @@ impl Runtime {
 }
 impl Drop for Runtime {
     fn drop(&mut self) {
+        // Read before freeing, assert afterwards so a failed test releases its VM.
+        #[cfg(any(test, feature = "test-support"))]
+        let warnings = (self.deny_warnings && !std::thread::panicking()).then(|| self.warnings());
         unsafe {
             mt4_free(self.raw.as_ptr());
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(warnings) = warnings {
+            warning_checks::assert_empty(&warnings);
         }
     }
 }
@@ -1391,6 +1419,7 @@ mod tests {
     #[test]
     #[ignore = "requires supplied DEFAULT/ai.lua"]
     fn executes_supplied_housekeeping_function_through_native_checked_bindings() {
+        let _warnings = crate::lua4::deny_warnings();
         let source = std::fs::read_to_string(crate::fixtures::path("AI_SCRIPT")).unwrap();
         // Isolate this complete supplied function for the VM/binding boundary
         // check. This is not a production script loader or scenario bootstrap.

@@ -8,13 +8,38 @@ unsafe extern "C" fn openmt_lua4_warning(bytes: *const u8, length: usize) {
     // never calls Lua, and a closed diagnostic stream must not abort the game.
     let message = String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(bytes, length) });
     let _ = writeln!(std::io::stderr().lock(), "[Lua warning] {message}");
-    #[cfg(test)]
-    WARNINGS.with_borrow_mut(|warnings| warnings.push(message.into_owned()));
 }
 
-#[cfg(test)]
-thread_local! {
-    static WARNINGS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+/// Bounded diagnostic snapshot for one script VM. The count saturates at u64::MAX;
+/// messages retain the first eight warnings, each limited to 1023 bytes in C.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Warnings {
+    pub count: u64,
+    pub messages: Vec<String>,
+}
+
+impl Runtime {
+    /// Read warnings without clearing them, so startup diagnostics remain visible
+    /// to the session after event dispatch. Logging/continuation is unchanged
+    /// from the original boundaries at 0x4d5230/0x4d5400/0x4d5d00.
+    pub fn warnings(&self) -> Warnings {
+        let count = unsafe { mt4_warning_count(self.raw.as_ptr()) };
+        let messages = (0..count.min(8) as usize)
+            .map(|index| unsafe {
+                CStr::from_ptr(mt4_warning_message(self.raw.as_ptr(), index))
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        Warnings { count, messages }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    #[track_caller]
+    pub fn assert_no_warnings(&self) {
+        let warnings = self.warnings();
+        super::warning_checks::assert_empty(&warnings);
+    }
 }
 
 impl Runtime {
@@ -28,7 +53,7 @@ impl Runtime {
     ) -> Result<Option<crate::script_events::Event>, String> {
         let name = CString::new(name).map_err(|_| "Lua event name contains NUL")?;
         let (reference, remaining, present) =
-            self.reference_operation(25, Some(&name), 0, f64::from(argument), handler)?;
+            self.reference_operation(27, Some(&name), 0, f64::from(argument), handler)?;
         Ok(present.then_some(crate::script_events::Event {
             reference,
             remaining: remaining as u32,
@@ -46,7 +71,7 @@ impl Runtime {
     ) -> Result<bool, String> {
         let name = CString::new(name).map_err(|_| "Lua catch name contains NUL")?;
         let (_, _, present) =
-            self.reference_operation(26, Some(&name), 0, f64::from(argument), handler)?;
+            self.reference_operation(28, Some(&name), 0, f64::from(argument), handler)?;
         Ok(present)
     }
 }
@@ -55,13 +80,8 @@ impl Runtime {
 mod tests {
     use super::*;
 
-    fn warnings() -> Vec<String> {
-        WARNINGS.with_borrow_mut(std::mem::take)
-    }
-
     #[test]
     fn alert_conversion_error_forwarding_and_replacement() {
-        warnings();
         let mut vm = Runtime::new().unwrap();
         vm.execute(
             "alert",
@@ -69,7 +89,7 @@ mod tests {
             &mut |_, _| Ok(None),
         )
         .unwrap();
-        let messages = warnings();
+        let messages = vm.warnings().messages;
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0], "17");
         assert!(messages[1].starts_with("error: direct"));
@@ -97,19 +117,18 @@ mod tests {
             Ok(None)
         })
         .unwrap();
-        assert!(warnings().is_empty());
+        assert_eq!(vm.warnings().count, 2);
         vm.execute(
             "disable",
             b"_ALERT=nil; _ERRORMESSAGE('silent')",
             &mut |_, _| Ok(None),
         )
         .unwrap();
-        assert!(warnings().is_empty());
+        assert_eq!(vm.warnings().count, 2);
     }
 
     #[test]
     fn includes_warn_and_resume_after_missing_parse_and_runtime_failures() {
-        warnings();
         let mut vm = Runtime::new().unwrap();
         vm.register_script_loader("C_RunScript").unwrap();
         vm.script_buffer("parse.lua", b"not valid Lua").unwrap();
@@ -128,7 +147,7 @@ mod tests {
             assert_eq!(vm.number(key).unwrap(), Some(value));
         }
         assert_eq!(vm.number("unreachable").unwrap(), None);
-        let messages = warnings();
+        let messages = vm.warnings().messages;
         for path in ["missing.lua", "parse.lua", "runtime.lua"] {
             assert!(
                 messages
@@ -141,7 +160,6 @@ mod tests {
 
     #[test]
     fn trigger_restores_stack_runs_body_after_failed_initializer_and_warns_missing_body() {
-        warnings();
         let mut vm = Runtime::new().unwrap();
         vm.register_event_triggers(10).unwrap();
         vm.register("Fail", 1).unwrap();
@@ -171,7 +189,7 @@ mod tests {
         assert_eq!(queued.len(), 1);
         assert_eq!((queued[0].1, queued[0].2), (2., 20.));
         vm.release_reference(queued[0].0).unwrap();
-        let messages = warnings();
+        let messages = vm.warnings().messages;
         assert!(messages.iter().any(|m| m.contains("native handler failed")));
         assert!(
             messages
@@ -182,7 +200,6 @@ mod tests {
 
     #[test]
     fn queue_continues_after_lua_and_native_failures_and_releases_failed_references() {
-        warnings();
         let mut vm = Runtime::new().unwrap();
         vm.register("Fail", 1).unwrap();
         vm.execute("queue", b"trace=0; function EVENT_Lua(a) trace=trace+a; missing_function() end; function EVENT_Native(a) trace=trace+a; Fail() end; function EVENT_Good(a) trace=trace+a end", &mut |_,_|Ok(None)).unwrap();
@@ -207,7 +224,8 @@ mod tests {
             assert!(vm.release_reference(reference).is_err());
         }
         assert!(
-            warnings()
+            vm.warnings()
+                .messages
                 .iter()
                 .any(|m| m.contains("native queue failure"))
         );
@@ -215,7 +233,6 @@ mod tests {
 
     #[test]
     fn catch_presence_survives_errors_and_discards_results() {
-        warnings();
         let mut vm = Runtime::new().unwrap();
         vm.register("Fail", 1).unwrap();
         vm.execute("catch", b"function CATCHEVENT_Lua(a) before=a; missing_function(); after=1 end; function CATCHEVENT_Native(a) Fail() end; function CATCHEVENT_Good(a) good=a; return 17 end", &mut |_,_|Ok(None)).unwrap();
@@ -235,7 +252,8 @@ mod tests {
         assert_eq!(vm.number("after").unwrap(), None);
         assert_eq!(vm.number("good").unwrap(), Some(7.));
         assert!(
-            warnings()
+            vm.warnings()
+                .messages
                 .iter()
                 .any(|m| m.contains("native catch failure"))
         );
@@ -243,7 +261,6 @@ mod tests {
 
     #[test]
     fn invalid_native_write_warns_without_skipping_following_statements() {
-        warnings();
         let mut vm = Runtime::new().unwrap();
         vm.register_number_properties("Native", 1).unwrap();
         let mut writes = vec![];
@@ -263,6 +280,6 @@ mod tests {
         assert_eq!(writes, [Value::Number(7.5)]);
         assert_eq!(vm.number("continued").unwrap(), Some(1.));
         assert_eq!(vm.number("after").unwrap(), Some(2.));
-        assert_eq!(warnings(), ["Invalid member : missing"]);
+        assert_eq!(vm.warnings().messages, ["Invalid member : missing"]);
     }
 }
