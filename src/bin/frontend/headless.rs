@@ -77,7 +77,7 @@ connected options (--host only):
   --hold-result FILE    keep the process alive after its result until FILE
                         exists (transport still closes at normal elimination)
   --actions FILE        timed actions for the local human (local runs support
-                        price, stock, rent, demolish, convert, build, card, card-target and rights;
+                        price, stock, rent, sell, demolish, convert, build, card, card-target and rights;
                         auction-leave scripts run separately;
                         connected peers support all listed actions).
                         One `TICK ACTION ARGS...` per line: buy,
@@ -648,7 +648,7 @@ pub enum End {
     Stalled {
         frames: u32,
     },
-    /// A connected peer quit through Options (`--quit-at`).
+    /// A connected peer left through Options (`--quit-at`) or lobby removal.
     Quit,
     /// A connected client played its granted ticks after losing its host,
     /// then the live Host stopped its city and returned to the main menu.
@@ -923,7 +923,10 @@ pub fn run(options: &Options, out: &mut dyn Write) -> Result<End, String> {
     };
     let (mut connected_start, mut peer) = (None, None);
     if let Some(inputs) = &connected_inputs {
-        let (request, local) = connected::lobby(&options.start, &image, paths, &names)?;
+        let Some((request, local)) = connected::lobby(&options.start, &image, paths, &names)?
+        else {
+            return Ok(End::Quit);
+        };
         connected_start = Some(connected::stage(inputs, request)?);
         peer = Some(local);
     }
@@ -1999,6 +2002,7 @@ mod tests {
             "10000 card 2",
             "10000 card-target 30 31",
             "10000 rights 30",
+            "10000 sell 30",
         ] {
             std::fs::write(&file, action).unwrap();
             assert!(parse_file().is_ok());

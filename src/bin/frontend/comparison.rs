@@ -549,18 +549,19 @@ impl Assets {
         let mut shapes = Surface::solid();
         let mut surfaces = Vec::new();
         use crate::chat_panel::glyphs;
-        let mut bottom = 478.;
-        for line in chat.lines.iter().rev() {
+        // 452250/452370 draws oldest first, at the normal font size. The
+        // newest origin is always (200, 460); long lines reach the screen edge.
+        let first_y = 470. - 10. * chat.lines.len() as f32;
+        for (row, line) in chat.lines.iter().enumerate() {
             let color = line.color(&self.colors);
-            ui::text_fit(
+            ui::text(
                 &mut fonts,
                 &self.tab,
                 &self.chat_glyphs(&line.text)?,
-                [194., bottom - 14., 636., bottom],
+                [200., first_y + 10. * row as f32, 640., 480.],
                 false,
                 color,
             )?;
-            bottom -= 14.;
         }
         if panel.open {
             let layout = &self.chat_art.layout;

@@ -556,3 +556,23 @@ fn migration_messages_round_trip_and_reject_invalid_slots() {
         assert_eq!(codec::encode(&frame), Err(Error::Peer));
     }
 }
+
+#[test]
+fn lobby_removal_is_authority_only_lobby_only_and_an_additive_v1_tag() {
+    let message = Message::LobbyRemoved;
+    let encoded = bytes(message.clone(), 0);
+    assert_eq!(&encoded[4..8], &[1, 0, 29, 0]);
+    assert_eq!(encoded.len(), codec::HEADER);
+    assert_eq!(codec::decode(&encoded), Ok(frame(message.clone(), 0)));
+    let owner = Owner::new().unwrap();
+    let attempt = lobby(&owner);
+    let host = owner.adopt(attempt, 0, true).unwrap();
+    let guest = owner.adopt(attempt, 1, false).unwrap();
+    assert_eq!(owner.receive(guest, None, &encoded), Err(Error::Peer));
+    assert_eq!(owner.receive(host, None, &encoded), Ok(message));
+    let binding = playing(&owner, attempt, 10);
+    assert_eq!(
+        owner.receive(host, Some(binding), &bytes(Message::LobbyRemoved, 1)),
+        Err(Error::Phase)
+    );
+}
