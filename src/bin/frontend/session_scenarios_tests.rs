@@ -3427,7 +3427,28 @@ fn tutorial_six_management_flow(hover_only: bool) {
         adjustment_control(&mut adjustment, 41).is_none(),
         "numeric callback waits for authoritative edit"
     );
-    let action = adjustment.edit_request.take().unwrap();
+    // Opening queues an authoritative refresh before the click. The live
+    // poller drains both requests; a refresh itself is not the numeric edit
+    // that emits tutorial7 at original 0x419d3c..0x419da7.
+    let refresh = adjustment.take_edit_request().unwrap();
+    assert_eq!(refresh, crate::business_edit::Action::Refresh);
+    adjustment.edit_inflight = Some(refresh);
+    assert!(!adjustment.receive_edit(crate::business_edit::edit(
+        &mut session,
+        &assets,
+        target,
+        refresh,
+    )));
+    assert_eq!(adjustment.take_tutorial_producer(), None);
+    assert_eq!(adjustment.take_tutorial_control(), None);
+    let action = adjustment.take_edit_request().unwrap();
+    assert_eq!(
+        action,
+        crate::business_edit::Action::Price {
+            slot: 0,
+            increase: true,
+        }
+    );
     let old = session.world.ledgers.businesses[target.business];
     adjustment.edit_inflight = Some(action);
     adjustment.receive_edit(crate::business_edit::edit(
