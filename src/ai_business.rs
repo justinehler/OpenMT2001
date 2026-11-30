@@ -389,6 +389,8 @@ mod tests {
         // 1 * 9 * 63 * density truncates to capacity 738,197,499.
         buildings[0][6] = 8;
         buildings[0][8] = 63;
+        // Keep the exact binary32 witness visible rather than shortening its decimal spelling.
+        #[allow(clippy::excessive_precision)]
         let density = 1_301_935.625_f32;
         let capacity = stock_capacity(9, 63, density);
         assert_eq!(capacity, 738_197_499);
