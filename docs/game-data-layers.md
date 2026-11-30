@@ -305,11 +305,16 @@ supplied versions give the same items and the same constructed panel. The
 retired comparisons of code windows and dispatch words described the 1.4 file;
 they have no counterpart on other builds.
 
+The rest of `intro/camera_live` reads named items too. The live graph capture
+takes owned building colours from `render.owner_colors`, the property
+descriptor reset transform is `interface.property_reset`, located on the four
+supplied versions, and the property panel capture, main model toggle name and
+case-zero currency formats use `interface.property_panel`,
+`interface.panel_layout` and `world.category_catalog`. No file in that directory
+reads the executable by position outside test code.
+
 Still open in N10: the other primary, frontend and seven auction entity births,
-native method-role normalization, the generic PE/Cells helpers and the
-remaining presentation reads of `intro/camera_live` outside construction
-(property descriptor reset transform, live capture inputs, the main model
-toggle name and the case-zero currency formats). Startup's separate
+native method-role normalization and the generic PE/Cells helpers. Startup's separate
 bulk-allocation compatibility branch is compiled only for authored tests. These
 partial migrations do not establish older-version menu/setup/city rendering or
 N10/N12 closure.

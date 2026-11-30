@@ -3,6 +3,7 @@
 //! This does not query/wait for Host and does not infer a mode from a camera.
 use super::ui_graph::{Building, Property, ReportInputs};
 use openmt2001::executable::text_fields::TextEntry;
+use openmt2001::game_data::presentation::OWNER_COLORS;
 use openmt2001::{level_startup::World, pe::PeImage, player_manager::Manager};
 pub struct Inputs {
     pub reports: ReportInputs,
@@ -33,6 +34,10 @@ pub fn capture(
     if !openmt2001::building_pool::valid_storage(&world.buildings) {
         return Err("D producer requires actual600-slot building arena".into());
     }
+    let owners = image
+        .game_data()?
+        .get(OWNER_COLORS)
+        .map_err(|e| e.to_string())?;
     let mut buildings = [Building {
         active: 0,
         owner_color: None,
@@ -57,12 +62,11 @@ pub fn capture(
             .get(encoded as usize - 1)
             .ok_or("D owner leaves actual player roster")?;
         let character = word(&player.bytes, 0x150)?;
-        if character >= 10 {
-            return Err("D owner palette leaves original10 rows".into());
-        }
-        buildings[slot].owner_color = Some(u32::from_le_bytes(
-            image.at(0x541af0 + character * 40, 4)?.try_into().unwrap(),
-        ));
+        let color = owners
+            .primary
+            .get(character as usize)
+            .ok_or("D owner palette leaves original10 rows")?;
+        buildings[slot].owner_color = Some(*color);
     }
     let properties = std::array::from_fn(|i| {
         let record = &world.categories[i];
