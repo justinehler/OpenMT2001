@@ -749,7 +749,7 @@ fn loopback_client_and_host_ai_construction_apply_once_at_125_with_original_quot
                     event,
                     crate::player_tick::Event::Controller {
                         player: 0x3000,
-                        target: 0x466ca0
+                        controller: crate::executable::identity::Controller::Ai
                     }
                 ) {
                     decisions += 1;
