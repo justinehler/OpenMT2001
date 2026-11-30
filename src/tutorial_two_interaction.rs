@@ -93,6 +93,22 @@ impl State {
         !matches!(self.gate, Gate::Unrestricted | Gate::Disabled)
     }
 
+    /// 4c3074 excludes other runtime building IDs before the depth query.
+    pub fn building_restriction(&self) -> Option<u32> {
+        match self.gate {
+            Gate::Building(Some(slot)) => Some(slot as u32),
+            _ => None,
+        }
+    }
+
+    /// 43dee0: an enabled block gate without a target admits no category.
+    pub fn permits_navigator_hover(&self, category_id: u32) -> bool {
+        match self.gate {
+            Gate::Block(expected) => expected == Some(category_id),
+            _ => true,
+        }
+    }
+
     pub fn positioned_point(&self, point: [f32; 2]) -> [f32; 2] {
         [point[0] + self.offset[0], point[1] + self.offset[1]]
     }

@@ -23,6 +23,9 @@ typedef struct {
     int business_tag;
     int retire_on_end;
     int session_ended;
+    int silent_era;
+    int has_prompt_callback, has_sound_callback;
+    uint32_t prompt_callback, sound_callback;
     struct lua_longjmp *end_boundary;
     char error[512];
     uint64_t warning_count;
@@ -80,6 +83,12 @@ static int host_call_mode(lua_State *L, int warn) {
     double result = 0;
     int i, status;
     if (runtime->session_ended) return 0;
+    if (runtime->silent_era &&
+        ((runtime->has_prompt_callback && id == runtime->prompt_callback) ||
+         (runtime->has_sound_callback && id == runtime->sound_callback))) {
+        openmt_lua4_older_era_notice();
+        return 0;
+    }
     if (!runtime->handler) lua_error(L, "host callback outside active operation");
     if (count < 0 || count > 256) lua_error(L, "host callback argument limit");
     for (i = 0; i < count; ++i) {
@@ -511,13 +520,13 @@ static void protected_operation(lua_State *L, void *data) {
         if (op->count > 256) lua_error(L, "event argument limit");
         lua_getglobal(L, op->name);
         for (i = 0; i < op->count; ++i) lua_pushnumber(L, op->arguments[i]);
-        op->status = lua_call(L, (int)op->count, 0);
+        op->status = compatible_event_call(op->runtime, L, (int)op->count, 0);
         break;
     case 12:
         if (op->count > 256) lua_error(L, "event argument limit");
         lua_getglobal(L, op->name);
         for (i = 0; i < op->count; ++i) lua_pushnumber(L, op->arguments[i]);
-        op->status = lua_call(L, (int)op->count, 1);
+        op->status = compatible_event_call(op->runtime, L, (int)op->count, 1);
         if (!op->status) op->number = lua_tonumber(L, -1);
         break;
     case 13:
@@ -533,7 +542,7 @@ static void protected_operation(lua_State *L, void *data) {
         /* 4d5b40 retains the reference under the call, including on error. */
         lua_pushvalue(L, -1);
         lua_pushnumber(L, op->number);
-        lua_call(L, 1, 1);
+        compatible_event_call(op->runtime, L, 1, 1);
         op->number = lua_tonumber(L, -1);
         break;
     case 27: {
@@ -800,6 +809,8 @@ int mt4_register_number_first(mt4_runtime *runtime, const char *name, uint32_t i
     op.name = name; op.id = id; return perform(&op);
 }
 int mt4_register_coerced(mt4_runtime *runtime, const char *name, uint32_t id, const char *shape) {
+    if (!strcmp(name, "CreatePrompt")) { runtime->has_prompt_callback = 1; runtime->prompt_callback = id; }
+    if (!strcmp(name, "C_PlaySound")) { runtime->has_sound_callback = 1; runtime->sound_callback = id; }
     mt4_operation op;
     memset(&op, 0, sizeof(op)); op.runtime = runtime; op.action = 11;
     op.name = name; op.id = id; op.source = shape; return perform(&op);

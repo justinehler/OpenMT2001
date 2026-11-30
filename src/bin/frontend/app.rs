@@ -1,3 +1,4 @@
+use crate::chat_panel::{InspectionKey, inspection_key_route};
 use crate::present::Presenter;
 use openmt2001::stall::SenderExt;
 use std::{
@@ -15,6 +16,9 @@ use winit::{
 };
 type Error = Box<dyn std::error::Error>;
 const FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 60);
+#[cfg(test)]
+#[path = "app/ffmpeg_decode_tests.rs"]
+mod ffmpeg_decode_tests;
 #[path = "app/physical_input.rs"]
 pub(crate) mod physical_input;
 
@@ -174,7 +178,7 @@ fn image(path: PathBuf) -> Result<Pixels, Error> {
     })
 }
 impl Assets {
-    fn load(root: &Path, ffmpeg: &Path, skip_splash: bool) -> Result<Self, Error> {
+    fn load(root: &Path, language: &Path, ffmpeg: &Path, skip_splash: bool) -> Result<Self, Error> {
         let (movie, audio) = if skip_splash {
             (Vec::new(), Vec::new())
         } else {
@@ -213,8 +217,16 @@ impl Assets {
                 &root.join("Standard/sound/high/spot_any_ui_lightclick.wav"),
             )?,
             deepred: image(root.join("Standard/Screens/DeepRed.tga"))?,
-            warning: image(root.join("US/language/usa/Warning.tga"))?,
-            loading: image(root.join("US/language/usa/loading.tga"))?,
+            warning: image(openmt2001::player_config::loading_image(
+                root,
+                language,
+                "Warning.tga",
+            ))?,
+            loading: image(openmt2001::player_config::loading_image(
+                root,
+                language,
+                "loading.tga",
+            ))?,
         })
     }
 }
@@ -229,6 +241,7 @@ struct App {
     assets: Assets,
     presenter: Option<Presenter>,
     render_settings: crate::render_settings::RenderSettings,
+    engine_store: crate::render_settings::storage::Store,
     /// `<profile root>/texture-overrides` when the player enabled overrides.
     texture_override_directory: Option<PathBuf>,
     stage: usize,
@@ -498,6 +511,12 @@ impl ApplicationHandler for App {
             }
             None => attributes.with_inner_size(winit::dpi::LogicalSize::new(960., 720.)),
         };
+        let attributes =
+            if self.render_settings.window_mode == crate::render_settings::WindowMode::Borderless {
+                attributes.with_fullscreen(Some(winit::window::Fullscreen::Borderless(None)))
+            } else {
+                attributes
+            };
         let result = (|| -> Result<Presenter, Error> {
             let window = Arc::new(event_loop.create_window(attributes)?);
             pollster::block_on(Presenter::with_settings(window, &self.render_settings))
@@ -708,23 +727,30 @@ impl App {
             && intro.inspecting()
         {
             match &event {
-                WindowEvent::KeyboardInput { event, .. } => {
-                    if let Key::Named(key) = event.logical_key
-                        && let Err(e) = intro.inspection_keyboard(
-                            key,
-                            event.state == ElementState::Pressed,
-                            city_key_admitted,
-                        )
-                    {
-                        self.failure = Some(e);
-                        event_loop.exit();
-                    }
-                    if event.state == ElementState::Pressed
-                        && let Key::Character(text) = &event.logical_key
-                        && !self.modifiers.control_key()
-                        && !self.modifiers.super_key()
-                    {
-                        intro.inspection_text(text);
+                WindowEvent::KeyboardInput {
+                    event,
+                    is_synthetic,
+                    ..
+                } => {
+                    match inspection_key_route(
+                        &event.logical_key,
+                        event.state,
+                        self.modifiers,
+                        intro.chat_text_focused(),
+                        *is_synthetic,
+                    ) {
+                        Some(InspectionKey::Named(key)) => {
+                            if let Err(e) = intro.inspection_keyboard(
+                                key,
+                                event.state == ElementState::Pressed,
+                                city_key_admitted,
+                            ) {
+                                self.failure = Some(e);
+                                event_loop.exit();
+                            }
+                        }
+                        Some(InspectionKey::Text(text)) => intro.inspection_text(text),
+                        None => (),
                     }
                     return;
                 }
@@ -888,11 +914,12 @@ impl App {
                                         crate::render_settings::UiFilter::Original,
                                     )
                                 });
-                                let result = crate::intro::Intro::new(
+                                let result = crate::intro::Intro::new_with_engine_store(
                                     self.presenter.as_ref().unwrap(),
                                     assets,
                                     self.texture_override_directory.clone(),
                                     &self.render_settings,
+                                    &self.engine_store,
                                 );
                                 match result {
                                     Ok(mut intro) => {
@@ -1162,26 +1189,23 @@ impl App {
         }
     }
 }
-pub fn run() -> Result<(), Error> {
+pub fn run(launch: &mut openmt2001::player_config::native::Launch) -> Result<(), Error> {
     let _watchdog = openmt2001::stall::start()?;
     let _diagnostic = openmt2001::stall::register("main/winit-render");
     let _stage = openmt2001::stall_stage!("winit event loop");
-    let mut root = PathBuf::from("assets");
-    let mut ffmpeg = std::env::var_os("OPENMT2001_FFMPEG")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("ffmpeg"));
-    let mut scene_root = PathBuf::from("max");
-    let mut executable = PathBuf::from("mc.exe");
-    let mut intro_map = PathBuf::from("scripts/MAPS/intromap.lua");
+    let mut path_overrides = Vec::new();
+    let mut setup = false;
+    let mut ffmpeg = None;
     let mut quality = None;
     let mut save_root = None;
     let mut profile_root = crate::profile::default_directory();
-    let mut language = PathBuf::from("language/usa");
+    let mut explicit_profile = false;
     let mut compatibility = crate::compatibility::Mode::default();
     let mut skip_splash = false;
     let mut menu_onload = false;
     let mut exit_after = None;
     let mut window_size = None;
+    let mut window_mode = None;
     let mut source_options = String::new();
     let mut preset = None;
     let mut render_overrides = Vec::new();
@@ -1193,24 +1217,13 @@ pub fn run() -> Result<(), Error> {
             continue;
         }
         match arg.as_str() {
-            "--scene-root" => {
-                scene_root = args
+            "--assets" | "--scene-root" | "--executable" | "--intro-map" | "--language" => {
+                let value = args
                     .next()
-                    .ok_or("--scene-root requires original max directory")?
-                    .into()
+                    .ok_or_else(|| format!("{arg} requires a path"))?;
+                path_overrides.push((arg, PathBuf::from(value)));
             }
-            "--executable" => {
-                executable = args
-                    .next()
-                    .ok_or("--executable requires original v1.4 mc.exe")?
-                    .into()
-            }
-            "--intro-map" => {
-                intro_map = args
-                    .next()
-                    .ok_or("--intro-map requires original intromap.lua")?
-                    .into()
-            }
+            "--setup" => setup = true,
             "--intro-quality" => {
                 quality = Some(
                     args.next()
@@ -1223,17 +1236,13 @@ pub fn run() -> Result<(), Error> {
                 ));
             }
             "--profile-dir" => {
+                explicit_profile = true;
                 profile_root = args
                     .next()
                     .ok_or("--profile-dir requires V2 user data directory")?
                     .into()
             }
-            "--language" => {
-                language = args
-                    .next()
-                    .ok_or("--language requires patched language directory")?
-                    .into()
-            }
+
             "--preset" => {
                 preset = Some(
                     args.next()
@@ -1255,17 +1264,11 @@ pub fn run() -> Result<(), Error> {
                     .next()
                     .ok_or("--source-options requires the native option string")?;
             }
-            "--assets" => {
-                root = args
-                    .next()
-                    .ok_or("--assets requires extracted installer directory")?
-                    .into()
-            }
+
             "--ffmpeg" => {
-                ffmpeg = args
-                    .next()
-                    .ok_or("--ffmpeg requires executable path")?
-                    .into()
+                ffmpeg = Some(PathBuf::from(
+                    args.next().ok_or("--ffmpeg requires executable path")?,
+                ))
             }
             "--exit-after" => {
                 exit_after = Some(Duration::try_from_secs_f64(
@@ -1273,6 +1276,12 @@ pub fn run() -> Result<(), Error> {
                         .ok_or("--exit-after requires seconds")?
                         .parse()?,
                 )?)
+            }
+            "--window-mode" => {
+                let value = args
+                    .next()
+                    .ok_or("--window-mode requires windowed or borderless")?;
+                window_mode = Some(value);
             }
             "--window-size" => {
                 let value = args.next().ok_or("--window-size requires WIDTHxHEIGHT")?;
@@ -1286,7 +1295,7 @@ pub fn run() -> Result<(), Error> {
             }
             "--help" => {
                 println!(
-                    "OpenMT2001 native frontend milestone\n--preset <original|enhanced> (override engine.ini preset)\n--render <key=value> (repeatable; includes frame_layout=stretch|pillarbox|aspect; applied after preset, in order)\n--no-3d (original NO3D fallback sound presentation)\n--strict-v14 (disable documented blocker fixes; default uses modern compatibility)\n--source-options <native options> (DEBUGSTUFF / TESTMODE source parser)\n--assets <extracted-installer-directory>\n--ffmpeg <decoder-executable> (or OPENMT2001_FFMPEG)\n--exit-after <seconds> (smoke check)\n--window-size <WIDTHxHEIGHT> (initial physical window size; captures under Xvfb should start at their target size instead of resizing the window)\nEscape/Space/Enter skips the publisher movie. Escape closes during loading; Escape/Space/Enter opens the menu during the intro.\n--scene-root <original-max-directory>\n--executable <v1.4-mc.exe>\n--intro-map <intromap.lua>\n--intro-quality <low|medium|high> (default: live process performance, no cap; explicit low=0, medium=1, high=2 cap)\n--skip-splash (intro smoke check)\n-host [-sessionname <name>] (open New Network Session)\n-join <IP> (probe and open Network Game with Host disabled)\n-port <1..65535> (GUI network port; default 2310)\n--menu (direct menu smoke check)\n--language <patched-language-directory>\n--save-dir <directory-containing-original-saves> (default V2-profile-directory/saves)\n--profile-dir <V2-profile-directory> (default per-user application data)\nNAME: creates/selects V2 player profiles; names take Windows-1252 characters up to the width of the name box, except \" * / : < > ? \\ |. Backspace edits; Return commits.\nMenu: mouse only, like the original. Quit: physical main Return confirms Yes; Backspace selects No. LOAD GAME restores original saves into a live retained city and its saved view; arrows pan, PgUp/PgDn change height, Escape returns. Scroll over scenario information to read more. SINGLE PLAYER launches supported unlocked campaign scenarios, Bonus, and Sandbox with difficulty/character setup; campaign results update V2 progression. Win/Lose/Complete result hubs use the retained city and original end callback; credits text uses original records. Winner/loser music uses original source assets. Water and clouds advance with the live logic clock."
+                    "OpenMT2001 native frontend milestone\n--preset <original|enhanced> (temporary render preset override)\n--render <key=value> (repeatable; includes frame_layout=stretch|pillarbox|aspect; applied after preset, in order)\n--no-3d (original NO3D fallback sound presentation)\n--strict-v14 (disable documented blocker fixes; default uses modern compatibility)\n--source-options <native options> (DEBUGSTUFF / TESTMODE source parser)\n--setup (choose the installed game folder again)\n--assets <extracted-installer-directory>\n--ffmpeg <decoder-executable> (or OPENMT2001_FFMPEG)\n--exit-after <seconds> (smoke check)\n--window-mode <windowed|borderless> (temporary window mode)\nSettings/Options: F10 opens engine settings; changes apply after restarting.\n--window-size <WIDTHxHEIGHT> (initial physical window size; captures under Xvfb should start at their target size instead of resizing the window)\nEscape/Space/Enter skips the publisher movie. Escape closes during loading; Escape/Space/Enter opens the menu during the intro.\n--scene-root <original-max-directory>\n--executable <v1.4-mc.exe>\n--intro-map <intromap.lua>\n--intro-quality <low|medium|high> (default: live process performance, no cap; explicit low=0, medium=1, high=2 cap)\n--skip-splash (intro smoke check)\n-host [-sessionname <name>] (open New Network Session)\n-join <IP> (probe and open Network Game with Host disabled)\n-port <1..65535> (GUI network port; default 2310)\n--menu (direct menu smoke check)\n--language <patched-language-directory>\n--save-dir <directory-containing-original-saves> (default V2-profile-directory/saves)\n--profile-dir <V2-profile-directory> (default per-user application data)\nNAME: creates/selects V2 player profiles; names take Windows-1252 characters up to the width of the name box, except \" * / : < > ? \\ |. Backspace edits; Return commits.\nMenu: mouse only, like the original. Quit: physical main Return confirms Yes; Backspace selects No. LOAD GAME restores original saves into a live retained city and its saved view; arrows pan, PgUp/PgDn change height, Escape returns. Scroll over scenario information to read more. SINGLE PLAYER launches supported unlocked campaign scenarios, Bonus, and Sandbox with difficulty/character setup; campaign results update V2 progression. Win/Lose/Complete result hubs use the retained city and original end callback; credits text uses original records. Winner/loser music uses original source assets. Water and clouds advance with the live logic clock."
                 );
                 return Ok(());
             }
@@ -1302,17 +1311,41 @@ pub fn run() -> Result<(), Error> {
     {
         return Err("intro quality must be low, medium or high".into());
     }
-    let mut render_settings = crate::render_settings::RenderSettings::load(&profile_root);
+    let engine_store = crate::render_settings::storage::Store::for_launch(
+        &profile_root,
+        explicit_profile,
+        &path_overrides,
+        openmt2001::player_config::config_path,
+    );
+    let mut render_settings = engine_store.load();
     render_settings.apply_cli(preset.as_deref(), &render_overrides);
+    if let Some(mode) = window_mode {
+        match mode.as_str() {
+            "windowed" => {
+                render_settings.window_mode = crate::render_settings::WindowMode::Windowed
+            }
+            "borderless" => {
+                render_settings.window_mode = crate::render_settings::WindowMode::Borderless
+            }
+            _ => return Err("--window-mode requires windowed or borderless".into()),
+        }
+    }
+    window_size = window_size.or(render_settings.window_size);
     eprintln!("{}", render_settings.startup_line());
+    eprintln!("F10: engine settings (saved preferences apply after restarting)");
     let texture_override_directory = render_settings
         .texture_overrides
         .then(|| profile_root.join("texture-overrides"));
-    let root = std::path::absolute(root)?;
-    let scene_root = std::path::absolute(scene_root)?;
-    let executable = std::path::absolute(executable)?;
-    let intro_map = std::path::absolute(intro_map)?;
-    let language = std::path::absolute(language)?;
+    let Some(openmt2001::player_config::GamePaths {
+        assets: root,
+        scene_root,
+        executable,
+        intro_map,
+        language,
+    }) = openmt2001::player_config::native::resolve(&path_overrides, setup, launch)?
+    else {
+        return Ok(());
+    };
     openmt2001::player_startup::validate_paths(
         &root,
         &scene_root,
@@ -1320,8 +1353,9 @@ pub fn run() -> Result<(), Error> {
         &intro_map,
         &language,
     )?;
+    let ffmpeg = openmt2001::ffmpeg_path::resolve(ffmpeg);
     openmt2001::player_startup::check_ffmpeg(&ffmpeg)?;
-    let assets = Assets::load(&root, &ffmpeg, skip_splash)?;
+    let assets = Assets::load(&root, &language, &ffmpeg, skip_splash)?;
     let music_path = root.join("Standard/sound/music/music_intro.wma");
     let music_decoder = ffmpeg.clone();
     let (intro_sender, intro_loading) = std::sync::mpsc::channel();
@@ -1360,6 +1394,7 @@ pub fn run() -> Result<(), Error> {
         assets,
         presenter: None,
         render_settings,
+        engine_store,
         texture_override_directory,
         stage: if skip_splash { 3 } else { 0 },
         since: now,

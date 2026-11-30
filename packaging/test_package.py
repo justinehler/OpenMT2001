@@ -24,11 +24,19 @@ class PackagingTests(unittest.TestCase):
             (root / name).write_text("synthetic documentation\n")
         (root / "third_party/lua4").mkdir(parents=True)
         (root / "third_party/lua4/COPYRIGHT").write_text("synthetic license\n")
+        (root / "Cargo.lock").write_text("synthetic lockfile\n")
+        (root / "_dependency-licenses").mkdir()
+        (root / "_dependency-licenses/Rust-runtime.html").write_text("synthetic Rust runtime notices\n")
+        digest = hashlib.sha256((root / "Cargo.lock").read_bytes()).hexdigest()
+        for target, triple in package.TARGET_TRIPLES.items():
+            (root / "_dependency-licenses" / f"dependencies-{target}.txt").write_text(
+                f"Target: {triple}\nCargo.lock SHA256: {digest}\nsynthetic dependency copyright\n")
         (root / "do-not-ship.dat").write_text("unrelated local file\n")
         if ffmpeg:
             (root / "_ffmpeg/licenses").mkdir(parents=True)
             (root / f"_ffmpeg/ffmpeg{suffix}").write_bytes(b"synthetic ffmpeg\n")
-            (root / "_ffmpeg/licenses/LGPL.txt").write_text("synthetic notice\n")
+            for name in (*package.FFMPEG_LICENSES, "ffmpeg-synthetic.tar.xz"):
+                (root / "_ffmpeg/licenses" / name).write_text("synthetic notice\n")
 
     def test_platform_archives_contain_only_staged_files(self):
         for target in package.TARGETS:
@@ -47,9 +55,35 @@ class PackagingTests(unittest.TestCase):
                 self.assertFalse(any("do-not-ship" in name or "target/" in name for name in names))
                 suffix = ".exe" if target.startswith("windows-") else ""
                 self.assertTrue(any(name.endswith(f"/ffmpeg{suffix}") for name in names))
-                self.assertTrue(any(name.endswith("/licenses/ffmpeg/LGPL.txt") for name in names))
+                self.assertTrue(any(name.endswith("/licenses/ffmpeg/COPYING.LGPLv2.1") for name in names))
+                self.assertTrue(any(name.endswith(f"/licenses/dependencies-{target}.txt") for name in names))
                 resources = staged / "Contents/Resources" if target.startswith("macos-") else staged
                 self.assertEqual((resources / "COMMIT").read_text(), "a" * 40 + "\n")
+
+    def test_staging_rejects_missing_stale_or_wrong_target_notices(self):
+        for contents in (None, "", "Target: wrong\n", "Cargo.lock SHA256: old\n"):
+            with self.subTest(contents=contents), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                self.fixture(root)
+                notice = root / "_dependency-licenses/dependencies-linux-x86_64.txt"
+                if contents is None:
+                    notice.unlink()
+                else:
+                    notice.write_text(contents)
+                with self.assertRaises((ValueError, FileNotFoundError)):
+                    package.stage(root, "linux-x86_64")
+                self.assertFalse((root / "_package").exists())
+
+    def test_inspection_requires_dependency_notices(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.fixture(root)
+            with patch.dict(os.environ, OPENMT_COMMIT="a" * 40):
+                staged = package.stage(root, "linux-x86_64")
+            notice = staged / "licenses/dependencies-linux-x86_64.txt"
+            notice.unlink()
+            with self.assertRaisesRegex(ValueError, "dependencies-linux-x86_64.txt"):
+                package.inspect(package.archive(root, "linux-x86_64"))
 
     def test_macos_inspection_requires_app_metadata_and_icon(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -67,14 +101,37 @@ class PackagingTests(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 package.inspect(package.archive(root, "macos-arm64"))
 
-    def test_hook_absent_keeps_unsigned_engine_package_buildable(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            self.fixture(root, ffmpeg=False)
-            with patch.dict(os.environ, OPENMT_COMMIT="b" * 40):
-                package.stage(root, "linux-x86_64")
-            with contextlib.redirect_stdout(io.StringIO()):
-                package.inspect(package.archive(root, "linux-x86_64"))
+    def test_every_archive_requires_ffmpeg_licenses_and_source(self):
+        for target in package.TARGETS:
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                self.fixture(root, windows=target.startswith("windows-"))
+                with patch.dict(os.environ, OPENMT_COMMIT="b" * 40):
+                    staged = package.stage(root, target)
+                macos = target.startswith("macos-")
+                resources = staged / "Contents/Resources" if macos else staged
+                binaries = staged / "Contents/MacOS" if macos else staged
+                if macos:
+                    (staged / "Contents/Info.plist").write_bytes(b"synthetic metadata\n")
+                    (resources / "OpenMT2001.icns").write_bytes(b"synthetic icon\n")
+                suffix = ".exe" if target.startswith("windows-") else ""
+                required = [binaries / f"ffmpeg{suffix}"]
+                required.extend(resources / "licenses/ffmpeg" / name
+                                for name in (*package.FFMPEG_LICENSES, "ffmpeg-synthetic.tar.xz"))
+                for missing in required:
+                    with self.subTest(missing=missing.name):
+                        original = missing.read_bytes()
+                        missing.unlink()
+                        with self.assertRaisesRegex(ValueError, "Missing"):
+                            package.inspect(package.archive(root, target))
+                        # A directory with the expected filename cannot stand in for a file.
+                        missing.mkdir()
+                        with self.assertRaisesRegex(ValueError, "Missing"):
+                            package.inspect(package.archive(root, target))
+                        missing.rmdir()
+                        missing.write_bytes(original)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    package.inspect(package.archive(root, target))
 
     def test_checksums_cover_all_archives_and_reject_missing_platform(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -310,10 +310,10 @@ impl Assets {
             .actor
             .iter()
             .position(|b| *b == 0)
-            .ok_or("Unterminated auction bidder")?;
+            .unwrap_or(notice.actor.len());
         // 41d700 substitutes the stored bytes through 4e7fe0 -> 4e7690.
-        let actor = openmt2001::prompt_format::map_text(&notice.actor[..end], self.language(0)?)
-            .ok_or("Auction language map truncated")?;
+        let actor =
+            openmt2001::prompt_format::map_text_lossy(&notice.actor[..end], self.language(0)?);
         let value = notice.amount as i32;
         let amount = ui::integer_money(
             value,
@@ -349,9 +349,10 @@ impl Assets {
         center: bool,
         height: f32,
     ) -> Result<(), String> {
+        let text = ui::supported_text(&self.tabs[font], text)?;
         let (offsets, copy) = openmt2001::prompt_queue::wrap_with_language(
             &self.tabs[font],
-            text,
+            &text,
             (bounds[2] - bounds[0]).trunc() as i32,
             0,
             self.language(0)?,
@@ -509,4 +510,51 @@ fn announcement_names_follow_selected_language() {
         seconds: None,
     };
     assert_eq!(assets.bid_text(&notice).unwrap()[4], 149);
+}
+
+#[test]
+fn peer_names_all_bytes_lengths_and_format_tokens_stay_literal_in_auction_notices() {
+    use crate::ui::peer_text_test as peer;
+    let mut strings = vec![vec![]; 2245];
+    strings[0] = peer::alphabet();
+    strings[1567] = ascii("%s bid %s.").unwrap();
+    strings[2243] = ascii("$").unwrap();
+    strings[2244] = vec![b'L'];
+    let mut assets = Assets {
+        layouts: vec![],
+        portraits: vec![],
+        buttons: [Surface::solid(), Surface::solid()],
+        fonts: [vec![Surface::solid(); 2], vec![Surface::solid(); 2]],
+        tabs: [ui::synthetic_text_font(5, 8), ui::synthetic_text_font(5, 8)],
+        strings,
+        category_titles: [0; 52],
+    };
+    for map in [peer::alphabet(), (0..95).collect()] {
+        assets.strings[0] = map;
+        for name in peer::cases() {
+            let _ = peer::received_snapshot(&name, 2);
+            let mut actor = [0; 96];
+            let count = name.len().min(actor.len());
+            actor[..count].copy_from_slice(&name[..count]);
+            let notice = Notice {
+                category: 0,
+                character: 0,
+                actor,
+                amount: 12500,
+                seconds: None,
+            };
+            let text = assets.bid_text(&notice).unwrap();
+            assert_eq!(
+                text,
+                [
+                    openmt2001::prompt_format::map_text_lossy(&actor, &assets.strings[0]),
+                    ascii(" bid $12500.").unwrap()
+                ]
+                .concat()
+            );
+            assets
+                .text(&mut vec![], 0, &text, [0., 0., 300., 80.], false, 8.)
+                .unwrap();
+        }
+    }
 }

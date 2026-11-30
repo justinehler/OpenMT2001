@@ -71,15 +71,14 @@ impl Assets {
             .actor
             .iter()
             .position(|b| *b == 0)
-            .ok_or("Notification actor terminator")?;
+            .unwrap_or(notice.actor.len());
         // 420670 inserts the stored name through 4e7fe0 -> 4e7690.
-        let actor = openmt2001::prompt_format::map_text(
+        let actor = openmt2001::prompt_format::map_text_lossy(
             &notice.actor[..end],
             self.strings
                 .first()
                 .ok_or("Notification language map missing")?,
-        )
-        .ok_or("Notification language map truncated")?;
+        );
         let category = *self
             .categories
             .get(notice.category_kind as usize)
@@ -148,7 +147,7 @@ impl Assets {
             ui::text(
                 &mut fonts,
                 &self.tab,
-                &self.text(notice)?,
+                &ui::supported_text(&self.tab, &self.text(notice)?)?,
                 [191., y, 492., y + 11.],
                 false,
                 u32::MAX,
@@ -372,4 +371,54 @@ fn announcement_names_follow_selected_language() {
         business_kind: None,
     };
     assert_eq!(assets.text(&notice).unwrap()[4], 149);
+}
+
+#[test]
+fn peer_names_all_bytes_lengths_and_format_tokens_stay_literal_in_rival_notices() {
+    use crate::ui::peer_text_test as peer;
+    let encoded = |raw: &[u8]| raw.iter().map(|b| b - 32).collect::<Vec<_>>();
+    let mut strings = vec![vec![]; 1508];
+    strings[0] = peer::alphabet();
+    strings[1] = encoded(b"Category");
+    strings[2] = encoded(b"Business");
+    strings[1507] = encoded(b"%s opened %i in %i.");
+    let mut assets = Assets {
+        fonts: vec![Surface::solid(); 2],
+        tab: ui::synthetic_text_font(5, 8),
+        strings,
+        categories: vec![0],
+        businesses: vec![2],
+        colors: vec![0],
+    };
+    for map in [peer::alphabet(), (0..95).collect()] {
+        assets.strings[0] = map;
+        for actor in peer::cases() {
+            let _ = peer::received_snapshot(&actor, 2);
+            let notice = Notice {
+                category: 0,
+                category_kind: 0,
+                character: 0,
+                actor: actor.clone(),
+                business_kind: Some(0),
+            };
+            let text = assets.text(&notice).unwrap();
+            assert_eq!(
+                text,
+                [
+                    openmt2001::prompt_format::map_text_lossy(&actor, &assets.strings[0]),
+                    encoded(b" opened Business in Category.")
+                ]
+                .concat()
+            );
+            ui::text(
+                &mut assets.fonts.clone(),
+                &assets.tab,
+                &ui::supported_text(&assets.tab, &text).unwrap(),
+                [0., 0., 300., 40.],
+                false,
+                u32::MAX,
+            )
+            .unwrap();
+        }
+    }
 }

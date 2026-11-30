@@ -273,7 +273,7 @@ fn property_reports_and_offer_input() {
     let mut view = crate::utility_report::View::default();
     view.select(Some(category));
     let center = |b: [f32; 4]| [(b[0] + b[2]) as i32, (b[1] + b[3]) as i32];
-    let click = |view: &mut crate::utility_report::View, b: [f32; 4], id| {
+    let click = |view: &mut crate::utility_report::View, b: [f32; 4], id, tutorial_event| {
         assets.property_pointer(view, Some(center(b)), &report, category);
         assert_eq!(
             assets.property_tutorial_control_at(view, Some(center(b)), &report, category),
@@ -281,10 +281,15 @@ fn property_reports_and_offer_input() {
         );
         assert!(view.mouse(true));
         assert!(view.mouse(false));
-        assert_eq!(view.take_tutorial_control(), Some(id));
+        assert_eq!(view.take_tutorial_control(), tutorial_event);
     };
     for tab in 0..5 {
-        click(&mut view, assets.city_layout.buttons[tab], 15 + tab as u32);
+        click(
+            &mut view,
+            assets.city_layout.buttons[tab],
+            15 + tab as u32,
+            Some(15 + tab as u32),
+        );
         assert_eq!(view.property_tab, tab);
         let (_panel, _) = assets
             .property_panel(&renderer, &report, category, &view)
@@ -298,7 +303,12 @@ fn property_reports_and_offer_input() {
         );
         if matches!(tab, 2 | 3) {
             for i in 0..2 {
-                click(&mut view, assets.period_bounds[i], 33 + i as u32);
+                click(
+                    &mut view,
+                    assets.period_bounds[i],
+                    33 + i as u32,
+                    Some(33 + i as u32),
+                );
                 assert_eq!(
                     if tab == 2 {
                         view.previous_profit
@@ -310,7 +320,7 @@ fn property_reports_and_offer_input() {
             }
         }
     }
-    click(&mut view, assets.property_side_bounds[1], 10);
+    click(&mut view, assets.property_side_bounds[1], 10, Some(10));
     let request = view.take_property_request().unwrap();
     assert!(!request.submit);
     assert!(request.initialize_amount);
@@ -373,7 +383,9 @@ fn property_reports_and_offer_input() {
     view.mouse(false);
     assert!(view.take_property_request().is_none());
     assert!(view.take_tutorial_control().is_none());
-    click(&mut view, assets.offer_button_bounds, 35);
+    // 0x41ffdf confirms through 0x405120 and returns without a tutorial event.
+    // Control35 is admitted here; the later announcement emits61 at 0x41d794.
+    click(&mut view, assets.offer_button_bounds, 35, None);
     view.refresh_property_offer();
     let submit = view.take_property_request().unwrap();
     assert!(submit.submit);
@@ -410,9 +422,9 @@ fn property_reports_and_offer_input() {
     );
     assert!(view.property_control_hover.is_none());
 
-    click(&mut view, assets.property_side_bounds[0], 9);
+    click(&mut view, assets.property_side_bounds[0], 9, Some(9));
     assert!(!view.property_offer_open());
-    click(&mut view, assets.property_side_bounds[2], 11);
+    click(&mut view, assets.property_side_bounds[2], 11, Some(11));
     let request = view.take_rights_request().unwrap();
     assert!(!request.activate);
     assert_eq!(request.panel_mode, 0);

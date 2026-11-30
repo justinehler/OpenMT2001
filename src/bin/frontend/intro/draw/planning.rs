@@ -5,6 +5,13 @@ use openmt2001::stall::SenderExt;
 impl Intro {
     pub(super) fn poll_planning(&mut self) -> Result<(), String> {
         let mut build_request = None;
+        let input_blocked = self.inspection.as_ref().is_some_and(|view| {
+            view.options_visible()
+                || view.settings_visible()
+                || view.save_visible()
+                || view.prompts.blocks_controls()
+                || view.stats_requested
+        });
         if let Some(view) = &mut self.inspection {
             if let Some(receiver) = &view.planning_pending {
                 match receiver.try_recv() {
@@ -92,6 +99,11 @@ impl Intro {
                         })
                     });
                 planning.pointer(view.pointer.filter(|_| !occupied));
+                if admitted && !input_blocked {
+                    planning.held_update();
+                } else {
+                    planning.cancel_press();
+                }
                 let block = self
                     .assets
                     .selection
