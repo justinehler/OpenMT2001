@@ -145,9 +145,11 @@ pub(super) fn validate_local(script: &super::actions::Script) -> Result<(), Stri
                 | Action::Stock { .. }
                 | Action::Rent { .. }
                 | Action::AuctionLeave
+                | Action::Demolish { .. }
+                | Action::Convert { .. }
         ) {
             return Err(format!(
-                "--actions line {}: {} is unsupported in a local run; only price, stock, rent and auction-leave are supported",
+                "--actions line {}: {} is unsupported in a local run; only price, stock, rent, demolish, convert and auction-leave are supported",
                 timed.line,
                 timed.action.name()
             ));
@@ -157,17 +159,12 @@ pub(super) fn validate_local(script: &super::actions::Script) -> Result<(), Stri
         .actions
         .iter()
         .any(|t| matches!(t.action, Action::AuctionLeave));
-    let terms = script.actions.iter().any(|t| {
-        matches!(
-            t.action,
-            Action::Price { .. } | Action::Stock { .. } | Action::Rent { .. }
-        )
-    });
-    if auction && terms {
-        return Err(
-            "local auction-leave actions cannot share a script with price, stock or rent actions"
-                .into(),
-        );
+    let ordinary = script
+        .actions
+        .iter()
+        .any(|t| !matches!(t.action, Action::AuctionLeave));
+    if auction && ordinary {
+        return Err("local auction-leave actions cannot share a script with other actions".into());
     }
     Ok(())
 }
@@ -203,7 +200,78 @@ pub(super) fn apply_local(
                 edit::Action::Rent { increase }
             })
         }
+        Action::Demolish { category } => operation(
+            session,
+            assets,
+            *category,
+            openmt2001::business_controls::Action::Demolish,
+        ),
+        Action::Convert { category, business } => {
+            let label = session
+                .world
+                .catalog
+                .info
+                .row(*business as usize)
+                .map(|info| word(&info[..], 8))
+                .ok_or("business type outside the catalog")?;
+            operation(
+                session,
+                assets,
+                *category,
+                openmt2001::business_controls::Action::Convert {
+                    selected_label: label,
+                },
+            )
+        }
         _ => Err(format!("{} is unsupported in a local run", action.name())),
+    }
+}
+
+/// Use the same selection guards, affordability check, pending flag and queued
+/// command producer as the building panel. Presentation calls have no window
+/// in a local headless run.
+pub(super) fn operation(
+    session: &mut Session<'_>,
+    assets: &CommandAssets<'_, '_>,
+    category: u32,
+    action: openmt2001::business_controls::Action,
+) -> Result<Outcome, String> {
+    let Some((building, business)) = owned_business(session, category, None)? else {
+        return Ok(Outcome::Refused(format!(
+            "no business of ours on block {category}"
+        )));
+    };
+    match session.business_operation(building, action, assets.image, [false; 2], |call| {
+        use openmt2001::business_controls::Call;
+        match call {
+            Call::Ui { .. } | Call::Disable(_) | Call::ClearConversionSelection => Ok(()),
+            other => Err(format!(
+                "unresolved building operation presentation {other:?}"
+            )),
+        }
+    }) {
+        Ok(true) => {
+            let mut detail = format!("business {business} (building {building})");
+            for (_, outer, admission, _, command) in session.live_commands.snapshot()? {
+                if let openmt2001::live_commands::Command::Demolish(command) = command
+                    && usize::from(command.building) == building
+                {
+                    detail.push_str(&format!(", amount_bits={:#010x}, queue_due_total={outer}, admission_due_total={admission}", command.amount.to_bits()));
+                } else if let openmt2001::live_commands::Command::Convert(command) = command
+                    && command.building as usize == building
+                {
+                    detail.push_str(&format!(
+                        ", kind={}, queue_due_total={outer}, admission_due_total={admission}",
+                        command.kind
+                    ));
+                }
+            }
+            Ok(Outcome::Applied(detail))
+        }
+        Ok(false) => Ok(Outcome::Refused(format!(
+            "business {business} (building {building}): not submitted"
+        ))),
+        Err(error) => Ok(Outcome::Refused(error)),
     }
 }
 
@@ -215,6 +283,7 @@ mod tests {
     fn local_auction_leave_scripts_have_one_frame_boundary() {
         let parse = super::super::actions::Script::parse;
         assert!(validate_local(&parse("10000 auction-leave").unwrap()).is_ok());
+        assert!(validate_local(&parse("10000 auction-leave\n10000 demolish 30").unwrap()).is_err());
         assert!(
             validate_local(&parse("10000 auction-leave\n10000 rent 30 -1").unwrap())
                 .unwrap_err()
@@ -230,15 +299,15 @@ mod tests {
     #[test]
     fn local_actions_reject_unsupported_commands_before_running() {
         let script =
-            super::super::actions::Script::parse("10000 rent 30 +1\n20000 demolish 30").unwrap();
+            super::super::actions::Script::parse("10000 rent 30 +1\n20000 buy 30").unwrap();
         assert_eq!(
             validate_local(&script).unwrap_err(),
-            "--actions line 2: demolish is unsupported in a local run; only price, stock, rent and auction-leave are supported"
+            "--actions line 2: buy is unsupported in a local run; only price, stock, rent, demolish, convert and auction-leave are supported"
         );
         assert!(
             validate_local(
                 &super::super::actions::Script::parse(
-                    "10000 price 30 0 +1\n20000 stock 30 0 -1\n30000 rent 30 +1"
+                    "10000 price 30 0 +1\n20000 stock 30 0 -1\n30000 rent 30 +1\n40000 demolish 30\n50000 convert 30 12"
                 )
                 .unwrap()
             )
