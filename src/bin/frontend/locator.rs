@@ -3694,18 +3694,12 @@ impl Locator {
         owned_visible: usize,
     ) -> Result<(), String> {
         self.flash_tick = old.flash_tick;
-        // Resolve the financial roster slot, never the old roster position.
-        let selected = old
-            .player
-            .players
-            .get(old.player.selected)
-            .and_then(|slot| self.player.players.iter().position(|p| p == slot))
-            .or_else(|| {
-                self.player
-                    .players
-                    .iter()
-                    .position(|p| Some(*p) == self.player.current)
-            })
+        let (slot, retained) = old.player.roster_selection(
+            &self.player.records,
+            self.player.current.or(old.player.current),
+        );
+        let selected = slot
+            .and_then(|slot| self.player.players.iter().position(|&p| p == slot))
             .unwrap_or(0);
         self.player.rows = self
             .player
@@ -3716,11 +3710,15 @@ impl Locator {
             .unwrap_or_default();
         self.player.selected = selected;
         self.player.today = old.player.today;
-        self.player.scroll = old.player.scroll.min(
-            self.player
-                .line_count()
-                .saturating_sub(self.player.visible_rows),
-        );
+        self.player.scroll = if retained {
+            old.player.scroll.min(
+                self.player
+                    .line_count()
+                    .saturating_sub(self.player.visible_rows),
+            )
+        } else {
+            0
+        };
 
         self.open = old.open;
         self.city_info = old.city_info && self.city_people.is_some();
@@ -3860,6 +3858,25 @@ impl Locator {
     pub fn icon_tooltip_at(&self, assets: &Assets, point: [i32; 2]) -> Option<u32> {
         icon_tooltip(assets.hit(self, point))
     }
+    pub fn player_hint_at(&self, assets: &Assets, point: [i32; 2]) -> Option<(usize, &[u8])> {
+        self.player_hint(assets.hit(self, point))
+    }
+    fn player_hint(&self, action: Action) -> Option<(usize, &[u8])> {
+        let Action::PlayerSelect { position, .. } = action else {
+            return None;
+        };
+        // 0x410823..41083a assigns names to consecutive actual buttons in
+        // active roster order, independently of 0x40f1d0's current-first portraits.
+        let record = self
+            .player
+            .records
+            .iter()
+            .filter(|p| p[0xc] != 0)
+            .nth(position)?;
+        let name = &record[0x154..];
+        let end = name.iter().position(|&b| b == 0)?;
+        (end != 0).then_some((position, &name[..end]))
+    }
     pub fn tutorial_control_at(&self, assets: &Assets, p: Option<[i32; 2]>) -> Option<u32> {
         p.and_then(|point| tutorial_control(assets.hit(self, point)))
     }
@@ -3872,14 +3889,20 @@ impl Locator {
         if self.strategic_state.is_some() {
             return;
         } //owned rows update in the synchronous native callback
+        self.refresh_owned_buildings(&scene.inspection_buildings);
+    }
+    fn refresh_owned_buildings(&mut self, buildings: &[InspectionBuilding]) {
         let mut rows = Vec::new();
+        // 0x4138b0 follows building+44, even after a lower pool slot is reused.
+        let mut ordered: Vec<_> = buildings.iter().enumerate().collect();
+        ordered.sort_by_key(|(_, building)| building.category_position);
         if let Some(current) = self.player.current {
             for category in 0..52 {
                 if !self.owned_eligible[category] {
                     continue;
                 }
                 let mut group = Vec::new();
-                for (index, building) in scene.inspection_buildings.iter().enumerate() {
+                for &(index, building) in &ordered {
                     if building.category != category {
                         continue;
                     }
@@ -4711,6 +4734,7 @@ mod tests {
         });
         InspectionBuilding {
             category: 0,
+            category_position: 0,
             saved_slot: None,
             runtime_slot: Some(slot),
             lot,
@@ -5968,6 +5992,8 @@ mod tests {
                 for (i, player) in synthetic.iter_mut().enumerate() {
                     player[0xc] = 1;
                     player[0x14c..0x150].copy_from_slice(&(i as u32).to_le_bytes());
+                    player[0x154..].fill(0);
+                    player[0x154] = b'A' + i as u8;
                 }
                 let old_player = std::mem::replace(
                     &mut state.player,
@@ -5980,6 +6006,10 @@ mod tests {
                 for (position, slot) in [2, 0, 1].into_iter().enumerate() {
                     let b = assets.city_layout.buttons[position];
                     let point = [(b[0] + b[2]) as i32, (b[1] + b[3]) as i32];
+                    assert_eq!(
+                        state.player_hint_at(&assets, point),
+                        Some((position, &[b'A' + position as u8][..]))
+                    );
                     state.mouse(&assets, &scene, Some(point), true);
                     state.mouse(&assets, &scene, Some(point), false);
                     assert_eq!(state.player.players[state.player.selected], slot);
@@ -6563,6 +6593,30 @@ pub mod refresh_ui_tests {
         empty.retain_ui_choices(&missing, 19, 19).unwrap();
         assert!(!empty.player_info && empty.player.rows.is_empty());
         assert_eq!((empty.player.selected, empty.player.scroll), (0, 0));
+    }
+    #[test]
+    fn scene_refresh_resets_displaced_financial_page_before_next_status() {
+        let mut records = [[0; 440]; 3];
+        for record in &mut records {
+            record[0xc] = 1;
+        }
+        let mut old = fresh();
+        old.player = crate::player_info::State::new(&records).unwrap();
+        old.player.current = Some(0);
+        old.player.selected = 2;
+        old.player.today = false;
+        old.player_info = true;
+        records[1][0xc] = 0;
+        let mut new = fresh();
+        new.player = crate::player_info::State::new(&records).unwrap();
+        new.retain_ui_choices(&old, 19, 19).unwrap();
+        assert_eq!(new.player.players[new.player.selected], 0);
+        assert!(!new.player.today);
+        assert_eq!(
+            new.player.rows,
+            crate::player_info::report(&records[0], false).unwrap()
+        );
+        assert_eq!(new.player.scroll, 0);
     }
     #[test]
     fn missing_categories_reset_scroll_and_page_capabilities() {

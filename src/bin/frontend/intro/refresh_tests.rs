@@ -73,6 +73,7 @@ fn apartment(slot: usize, rent: f32) -> InspectionBuilding {
     record[0x204..0x208].copy_from_slice(&rent.to_le_bytes());
     InspectionBuilding {
         category: 3,
+        category_position: 0,
         saved_slot: None,
         runtime_slot: Some(slot),
         lot: [0; 4],
