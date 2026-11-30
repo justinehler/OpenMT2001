@@ -531,8 +531,12 @@ pub(crate) fn shared_state_with(
 
 /// Normalize process dispatch and construction/AI scratch in tag 12 only.
 /// The authority alone runs the AI's 0x471d00 footprint-cache refresh; a
-/// client's older ranges are not shared gameplay state. Category occupancy
-/// and the replicated construction effects remain compared in other tags.
+/// client's older ranges are not shared gameplay state. Replicated building
+/// records remain compared.
+/// Promotion resets the successor's AI controllers (`promote_connected`);
+/// only that authority subsequently reads these ranges for AI decisions.
+/// Other peers apply its commands, without consulting their own cache.
+/// Neither the native-style 0x481340 samples nor the original compare it.
 fn per_peer_economy(record: &mut [u8], dispatch: usize) -> Result<(), String> {
     let rest = record
         .get(dispatch..)
