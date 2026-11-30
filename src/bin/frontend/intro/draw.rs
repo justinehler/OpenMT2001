@@ -9,6 +9,8 @@ mod auction;
 mod camera_requests;
 #[path = "draw/camera_worker.rs"]
 mod camera_worker;
+#[path = "draw/city_overlays.rs"]
+mod city_overlays;
 #[path = "draw/inspection.rs"]
 mod inspection;
 #[path = "draw/loading.rs"]
