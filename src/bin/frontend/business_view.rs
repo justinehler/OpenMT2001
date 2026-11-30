@@ -728,10 +728,11 @@ impl Assets {
                             self.palette[9],
                         )?;
                     }
-                } else if state.mode != 3 {
-                    if state.mode == 4 {
-                        text(&mut font, &self.strings[84], self.layout.quote, false)?;
-                    }
+                } else if state.mode == 4 || price.is_some() {
+                    // 0x406a80 draws both Refurbish quote texts only after a
+                    // selection; 0x408430 supplies that target's amount.
+                    let caption = if state.mode == 3 { 87 } else { 84 };
+                    text(&mut font, &self.strings[caption], self.layout.quote, false)?;
                     if let Some(price) = price {
                         ui::text_fit(
                             &mut font,
