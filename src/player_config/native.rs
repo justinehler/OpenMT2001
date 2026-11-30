@@ -588,6 +588,7 @@ fn resolve_workflow(
         };
         let result = match detected {
             super::disc::Detected::Installed(mut paths) => {
+                let mut source = SourceSpec::inspect(&folder, &paths, true)?;
                 for (flag, value) in overrides {
                     paths.set_path(flag, value.clone());
                 }
@@ -597,7 +598,12 @@ fn resolve_workflow(
                 let mut updated = config.clone();
                 updated.extensions.remove("patch_overlay");
                 updated.extensions.remove("disc_import");
-                let source = SourceSpec::inspect(&folder, &paths, true)?;
+                source.locale = paths
+                    .language
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into();
                 let result =
                     optional_patch(paths, &mut updated, path, dialogs, &data_directory, source);
                 if result.as_ref().is_ok_and(|paths| paths.is_some()) {
@@ -619,13 +625,20 @@ fn resolve_workflow(
                         return Ok(None);
                     }
                     let mut staged = dialogs.extract_disc(&plan, &data)?;
+                    let mut source = SourceSpec::inspect(&folder, &staged.paths, false)?;
                     for (flag, value) in overrides {
                         staged.paths.set_path(flag, value.clone());
                     }
                     if !dialogs.choose_language(&mut staged.paths)? {
                         return Ok(None);
                     }
-                    let source = SourceSpec::inspect(&folder, &staged.paths, false)?;
+                    source.locale = staged
+                        .paths
+                        .language
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into();
                     let mut updated = config.clone();
                     updated.extensions.insert(
                         "disc_import".into(),

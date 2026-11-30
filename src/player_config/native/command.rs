@@ -215,6 +215,38 @@ mod tests {
         );
     }
     #[test]
+    fn executable_override_retains_base_and_effective_identities() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = crate::player_config::discovery::tests::tree(&temp.path().join("source"));
+        let replacement = temp.path().join("another.exe");
+        std::fs::write(&replacement, b"a different invented executable").unwrap();
+        let original_hash = crate::player_config::discovery::digest(&source.executable).unwrap();
+        let replacement_hash = crate::player_config::discovery::digest(&replacement).unwrap();
+        let file = temp.path().join("config/config.json");
+        let paths = resolve_source_at(
+            &[("--executable".into(), replacement.clone())],
+            true,
+            Options {
+                source: Some(source.assets),
+                ..Options::default()
+            },
+            &file,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(paths.executable, replacement);
+        let config = Config::load(&file).unwrap();
+        assert_eq!(
+            config.extensions["setup_report"]["source"]["executable_sha256"],
+            original_hash
+        );
+        assert_eq!(
+            config.extensions["setup_report"]["effective_executable_sha256"],
+            replacement_hash
+        );
+        assert_ne!(original_hash, replacement_hash);
+    }
+    #[test]
     fn unattended_source_uses_the_same_report_and_only_saves_on_request() {
         let temp = tempfile::tempdir().unwrap();
         let source = crate::player_config::discovery::tests::tree(&temp.path().join("source"));
