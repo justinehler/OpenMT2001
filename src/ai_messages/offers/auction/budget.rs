@@ -9,8 +9,9 @@ pub fn budget(player: &mut crate::player_manager::Player, auction: &[u8; 128]) -
     let result = budget_inner(player, auction);
     let bytes = &player.bytes;
     eprintln!(
-        "BUDGET t={tick} slot={} a68={} a6c={} cd0={} cc4={} cc8={} b64={} lcg0={lcg0:#x} lcg1={:#x} limit={} -> {result}",
+        "BUDGET t={tick} slot={} wait={} a68={} a6c={} cd0={} cc4={} cc8={} b64={} lcg0={lcg0:#x} lcg1={:#x} limit={} -> {result}",
         bytes[0x1bc],
+        word(bytes, 8),
         word(auction, 0x68) as i32,
         word(auction, 0x6c) as i32,
         bytes[0xcd0],

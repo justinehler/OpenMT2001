@@ -780,7 +780,7 @@ type ViewKey = (u32, u32, u32, u32, String, Option<u32>, Option<usize>, i32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClockSample {
     pub interface_ticks: u64,
-    /// Delivered normal modal-group updates, after pause and suppression gates.
+    /// Delivered normal-modal panel visits, after pause and suppression gates.
     pub prompt_updates: u64,
     pub ticks: u32,
     pub year: u32,

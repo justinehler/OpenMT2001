@@ -7,6 +7,7 @@ use crate::player_manager::put;
 const DEVELOP: u32 = 1;
 const ACQUIRE: u32 = 2;
 
+#[cfg(feature = "lua4")]
 #[test]
 fn auction_stage_choices_stop_35_ticks_before_room_without_an_extra_draw() {
     let (choices, draws, _) = auction_stage_choices(552, false);
@@ -22,6 +23,7 @@ fn auction_stage_choices_stop_35_ticks_before_room_without_an_extra_draw() {
     assert_eq!(draws, 54);
 }
 
+#[cfg(feature = "lua4")]
 #[test]
 fn announcement_save_load_keeps_stage_cutoff_and_lcg_draws() {
     let uninterrupted = auction_stage_choices(553, false);
@@ -31,6 +33,7 @@ fn announcement_save_load_keeps_stage_cutoff_and_lcg_draws() {
     assert_eq!(resumed, uninterrupted);
 }
 
+#[cfg(feature = "lua4")]
 fn auction_stage_choices(initial_countdown: u32, reload: bool) -> (Vec<u32>, usize, u32) {
     use crate::ai_messages::offers::auction::{admission::Presentation, announcement};
 
