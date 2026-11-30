@@ -3197,7 +3197,11 @@ impl Assets {
             );
             surfaces.push(icon);
         }
-        let name = state.player.name()?;
+        let name = finance_player_name(
+            &state.player,
+            &self.tab,
+            self.strings.first().ok_or("finance language map missing")?,
+        )?;
         let token = [b'%' - 32, b's' - 32];
         let format = &self.strings[1446];
         let at = format
@@ -7066,3 +7070,38 @@ mod fidelity_tests;
 #[cfg(test)]
 #[path = "locator/people_entry_tests.rs"]
 mod people_entry_tests;
+
+fn finance_player_name(
+    state: &crate::player_info::State,
+    tab: &[u8],
+    alphabet: &[u8],
+) -> Result<Vec<u8>, String> {
+    ui::supported_text(tab, &state.name(alphabet)?)
+}
+
+#[test]
+fn peer_names_all_bytes_lengths_and_tokens_draw_in_finance_titles() {
+    use crate::ui::peer_text_test as peer;
+    let tab = ui::synthetic_text_font(5, 8);
+    let mut record = [0; 440];
+    record[0xc] = 1;
+    let mut state = crate::player_info::State::new(&[record]).unwrap();
+    for alphabet in [peer::alphabet(), (0..95).collect()] {
+        for name in peer::cases() {
+            let _ = peer::received_snapshot(&name, 2);
+            let field = &mut state.records[0][0x154..];
+            field.fill(0);
+            let count = name.len().min(field.len());
+            field[..count].copy_from_slice(&name[..count]);
+            let name = finance_player_name(&state, &tab, &alphabet).unwrap();
+            ui::text_widget_style4(
+                &mut [Surface::solid(), Surface::solid()],
+                &tab,
+                &name,
+                [0., 0., 200., 40.],
+                u32::MAX,
+            )
+            .unwrap();
+        }
+    }
+}
