@@ -2,6 +2,19 @@ use super::*;
 use crate::present::{Blit, frame_rect};
 use winit::keyboard::{KeyCode, PhysicalKey};
 
+#[test]
+fn screenshot_output_is_writable_when_launched_from_finder() {
+    if cfg!(target_os = "macos") {
+        assert_eq!(
+            output_directory(),
+            crate::profile::default_directory().join("screenshots")
+        );
+        assert!(output_directory().is_absolute());
+    } else {
+        assert!(output_directory().as_os_str().is_empty());
+    }
+}
+
 fn key(code: KeyCode, down: bool, repeat: bool) -> PhysicalSample {
     PhysicalSample::Key {
         key: PhysicalKey::Code(code),
