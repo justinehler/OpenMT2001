@@ -18,13 +18,14 @@ pub(in crate::session::restore) fn image_bytes() -> Vec<u8> {
     put(&mut bytes, 0xb8 + 16, 0x200000);
     put(&mut bytes, 0xb8 + 20, 0x200);
     // A synthetic intersection permits the normal World constructor. No
-    // executable instructions, original map data or price tables are retained.
+    // original instructions, map data or price tables are retained.
     for y in 1..4 {
         for x in 1..3 {
             bytes[0x1368b8 + y * 113 + x] = b'+';
         }
     }
     crate::executable::world::testing::write_catalogs(&mut bytes, 0x1387a0, 0x139980);
+    crate::executable::resident_testing::add_inputs(&mut bytes);
     bytes
 }
 

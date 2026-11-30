@@ -44,6 +44,11 @@ fn fixture() -> Vec<u8> {
         for i in 0..count {
             let row = (base - 0x530000) as usize + 0x200 + i * stride;
             bytes[row..row + stride].fill(3);
+            if base == 0x53be98 {
+                // Commodity discovery checks the complete ordinal domain;
+                // unrelated mechanics deliberately keep the colliding value.
+                put(&mut bytes, row, i as u32);
+            }
             for &offset in labels {
                 put(&mut bytes, row + offset, 3);
             }
