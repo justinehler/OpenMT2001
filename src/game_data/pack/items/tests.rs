@@ -301,7 +301,10 @@ fn typed_generation_reopens_before_publication_and_rejects_invalid_values() {
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     files.sort();
-    assert_eq!(files, ["pack-build.lock", "pack-valid.omtdp"]);
+    assert_eq!(
+        files,
+        ["pack-build.lock", "pack-build.owner", "pack-valid.omtdp"]
+    );
 }
 
 #[test]
