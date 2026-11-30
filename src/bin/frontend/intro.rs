@@ -410,7 +410,11 @@ impl Assets {
             &style,
         )?;
         let tutorial_visual = crate::tutorial_visual::Overlay::at_city_start();
-        let city_pulse = crate::city_pulse_scene::Assets::load_optional(&index, &archive);
+        let city_pulse = crate::city_pulse_scene::Assets::load_optional(
+            &openmt2001::pe::PeImage::parse(&executable)?,
+            &index,
+            &archive,
+        )?;
         let result_firework_texture =
             crate::result_presentation::particles_gpu::FireworkTexture::load(&index, &archive)?;
         let strategic_scene = crate::strategic_scene::Assets::load_optional(

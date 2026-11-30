@@ -1,10 +1,14 @@
 //! The city's light-point pass (004b5930) passes the airport landing lights'
-//! colour, size and offsets to 004b56c0 as call arguments. Find that call by
-//! the shape of its instructions and take the arguments from the user's file.
-use super::word;
+//! colour, size and offsets to 004b56c0 as call arguments, then calls 004b5760
+//! for the four flashing lights. Find the pass by the shape of its
+//! instructions and take those inputs from the user's file.
+use super::{flashing, word};
 use crate::{
     executable::{instruction_shape::matches as shape, raw_pe::RawPe},
-    game_data::{Absence, presentation::LandingLights},
+    game_data::{
+        Absence,
+        presentation::{FlashingLights, LandingLights},
+    },
 };
 
 /// Bytes allowed between the pass's gate and each submission's arguments.
@@ -16,6 +20,14 @@ struct Submission {
     arguments: [u32; 4],
     target: i64,
     end: usize,
+}
+
+/// What one match of the pass yields. The flashing lights are decoded from the
+/// second call, so damage there leaves the landing lights available.
+#[derive(Debug)]
+pub(super) struct Pass {
+    pub(super) landing: LandingLights,
+    pub(super) flashing: Option<FlashingLights>,
 }
 
 /// A constant argument, in either of the encodings the compiler chooses by value.
@@ -72,8 +84,9 @@ fn next_submission(code: &[u8], from: usize) -> Option<Submission> {
 }
 
 /// The pass opens by testing its gate's result, draws the landing lights first,
-/// then submits a second light model with the same texture to another routine.
-fn pass(code: &[u8], at: usize) -> Option<LandingLights> {
+/// then submits the flashing-light model with the same texture to another
+/// routine.
+pub(super) fn pass(code: &[u8], at: usize) -> Option<Pass> {
     let gate = shape(code, at, 0xe8, 0xff, None, 5)
         && shape(code, at + 5, 0x84, 0xff, Some((0xc0, 0xc0)), 2)
         && (code[at + 6] >> 3) & 7 == code[at + 6] & 7
@@ -97,10 +110,16 @@ fn pass(code: &[u8], at: usize) -> Option<LandingLights> {
         && lights.size > 0.
         && lights.y_offset.is_finite()
         && lights.depth_offset.is_finite())
-    .then_some(lights)
+    .then(|| Pass {
+        landing: lights,
+        flashing: usize::try_from(second.target).ok().and_then(|routine| {
+            let [_, size, y, _] = second.arguments;
+            flashing::decode(code, routine, f32::from_bits(size), f32::from_bits(y))
+        }),
+    })
 }
 
-pub(super) fn discover(raw: &RawPe<'_>) -> Result<LandingLights, Absence> {
+pub(super) fn discover(raw: &RawPe<'_>) -> Result<Pass, Absence> {
     let mut found = None;
     if raw.file_bytes().len() <= 64 * 1024 * 1024 {
         for section in raw
@@ -111,8 +130,8 @@ pub(super) fn discover(raw: &RawPe<'_>) -> Result<LandingLights, Absence> {
             let Ok(code) = raw.file_at(section.raw) else {
                 continue;
             };
-            for lights in (0..code.len()).filter_map(|at| pass(code, at)) {
-                if found.replace(lights).is_some() {
+            for matched in (0..code.len()).filter_map(|at| pass(code, at)) {
+                if found.replace(matched).is_some() {
                     return Err(Absence::Ambiguous);
                 }
             }
@@ -122,7 +141,7 @@ pub(super) fn discover(raw: &RawPe<'_>) -> Result<LandingLights, Absence> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     // Invented registers, addresses and arguments.
@@ -149,8 +168,9 @@ mod tests {
         code.extend(relative.to_le_bytes());
     }
 
-    fn pass_code(
+    pub(in super::super) fn pass_code(
         arguments: [u32; 4],
+        second: [u32; 4],
         short: bool,
         textures: [u32; 2],
         targets: [u32; 2],
@@ -160,20 +180,25 @@ mod tests {
         code.extend([0x90; 5]);
         call(&mut code, textures[0], arguments, short, targets[0]);
         code.extend([0x90; 7]);
-        call(&mut code, textures[1], [5, 6, 7, 8], short, targets[1]);
+        call(&mut code, textures[1], second, short, targets[1]);
         code.extend([0xcc; 3]);
         code
     }
 
     fn find(code: &[u8]) -> Vec<LandingLights> {
-        (0..code.len()).filter_map(|at| pass(code, at)).collect()
+        (0..code.len())
+            .filter_map(|at| pass(code, at))
+            .map(|matched| matched.landing)
+            .collect()
     }
+
+    const SECOND: [u32; 4] = [5, 6, 7, 8];
 
     #[test]
     fn synthetic_pass_yields_the_first_calls_own_arguments() {
         let arguments = [0xffff_fff3, 3.25_f32.to_bits(), 1.75_f32.to_bits(), 0];
         for short in [false, true] {
-            let code = pass_code(arguments, short, [0x1234_5678; 2], [0x400, 0x500]);
+            let code = pass_code(arguments, SECOND, short, [0x1234_5678; 2], [0x400, 0x500]);
             assert_eq!(
                 find(&code),
                 [LandingLights {
@@ -193,12 +218,19 @@ mod tests {
     fn synthetic_unrelated_calls_and_unusable_sizes_are_rejected() {
         let good = [7, 3.25_f32.to_bits(), 0, 0];
         for code in [
-            pass_code(good, false, [1, 2], [0x400, 0x500]),
-            pass_code(good, false, [1, 1], [0x400, 0x400]),
-            pass_code([7, 0, 0, 0], false, [1, 1], [0x400, 0x500]),
-            pass_code([7, f32::NAN.to_bits(), 0, 0], false, [1, 1], [0x400, 0x500]),
+            pass_code(good, SECOND, false, [1, 2], [0x400, 0x500]),
+            pass_code(good, SECOND, false, [1, 1], [0x400, 0x400]),
+            pass_code([7, 0, 0, 0], SECOND, false, [1, 1], [0x400, 0x500]),
+            pass_code(
+                [7, f32::NAN.to_bits(), 0, 0],
+                SECOND,
+                false,
+                [1, 1],
+                [0x400, 0x500],
+            ),
             pass_code(
                 [7, 1_f32.to_bits(), f32::INFINITY.to_bits(), 0],
+                SECOND,
                 false,
                 [1, 1],
                 [0x400, 0x500],

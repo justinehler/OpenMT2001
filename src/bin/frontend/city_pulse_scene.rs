@@ -1,6 +1,11 @@
 //! Live-city 004b5760 light points from original flashing-light locators.
 use openmt2001::{
-    archive::ArchiveIndex, flyby::CameraSample, pulse_lights::PulseLights, render_scene::OwnedDraw,
+    archive::ArchiveIndex,
+    flyby::CameraSample,
+    game_data::presentation::{FLASHING_LIGHTS, FlashingLights},
+    pe::PeImage,
+    pulse_lights::PulseLights,
+    render_scene::OwnedDraw,
 };
 
 use crate::result_presentation::{
@@ -10,49 +15,46 @@ use crate::result_presentation::{
 
 pub struct Assets {
     positions: [[f32; 3]; 4],
+    size: f32,
 }
 
 impl Assets {
-    pub fn load(index: &ArchiveIndex, archive: &[u8]) -> Result<Self, String> {
-        Ok(Self::from_positions(openmt2001::city_light_locators::read(
-            index, archive,
-        )?))
+    /// Absent locator art or an absent executable item disables the lights.
+    pub fn load_optional(
+        image: &PeImage<'_>,
+        index: &ArchiveIndex,
+        archive: &[u8],
+    ) -> Result<Option<Self>, String> {
+        let Some(locators) = openmt2001::city_light_locators::optional(index, archive) else {
+            return Ok(None);
+        };
+        Ok(image
+            .game_data()?
+            .get(FLASHING_LIGHTS)
+            .ok()
+            .map(|lights| Self::from_positions(locators, lights)))
     }
-    pub fn load_optional(index: &ArchiveIndex, archive: &[u8]) -> Option<Self> {
-        openmt2001::city_light_locators::optional(index, archive).map(Self::from_positions)
-    }
-    fn from_positions([mut first, mut second]: [[f32; 3]; 2]) -> Self {
-        // 004b57a1 adds the caller's literal 0.5 to these two heights.
-        first[1] = (f64::from(first[1]) + f64::from(0.5f32)) as f32;
-        second[1] = (f64::from(second[1]) + f64::from(0.5f32)) as f32;
+    fn from_positions([mut first, mut second]: [[f32; 3]; 2], lights: &FlashingLights) -> Self {
+        // 004b57a1 raises the two model-placed lights.
+        first[1] += lights.y_offset;
+        second[1] += lights.y_offset;
+        let [third, fourth] = lights.placed;
         Self {
-            positions: [
-                first,
-                second,
-                [
-                    f32::from_bits(0xc35b199a),
-                    f32::from_bits(0x42d36666),
-                    f32::from_bits(0xc3c54000),
-                ],
-                [
-                    f32::from_bits(0xc4d670f6),
-                    f32::from_bits(0x4308999a),
-                    f32::from_bits(0x448ac429),
-                ],
-            ],
+            positions: [first, second, third, fourth],
+            size: lights.size,
         }
     }
 
-    /// The first three 004ec0b0 points use the emitter's size=5. The last
-    /// 004ec120 point scales that size by row3's original integer 7.
+    /// The first three 004ec0b0 points use the emitter's size. The last
+    /// 004ec120 point scales that size by its own row.
     pub fn points(&self, state: &PulseLights) -> [Point; 4] {
         std::array::from_fn(|i| Point {
             position: self.positions[i],
             argb: state.rows()[i].color(),
             size: if i == 3 {
-                5. * state.rows()[i].size() as f32
+                self.size * state.rows()[i].size() as f32
             } else {
-                5.
+                self.size
             },
         })
     }
@@ -78,32 +80,49 @@ impl Assets {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use openmt2001::{pe::PeImage, render::SurfaceMode};
+    use openmt2001::render::SurfaceMode;
+
+    /// The lights as the game loads them from the supplied files.
+    fn original(exe: &[u8]) -> (Assets, ArchiveIndex, Vec<u8>) {
+        let read = |key| std::fs::read(openmt2001::fixtures::path(key)).unwrap();
+        let archive = read("OPENMT2001_ARCHIVE_BIN");
+        let directory = read("OPENMT2001_ARCHIVE_DIR");
+        let index = ArchiveIndex::parse(&directory, archive.len() as u64).unwrap();
+        let image = PeImage::parse(exe).unwrap();
+        let assets = Assets::load_optional(&image, &index, &archive)
+            .unwrap()
+            .unwrap();
+        (assets, index, archive)
+    }
 
     #[test]
     fn pulse_lights_draw_as_textured_flares_not_flat_squares() {
         let flare: std::sync::Arc<[u8]> = (0..16u8).flat_map(|i| [i, 0, 0, 255]).collect();
         let flare = FireworkTexture::synthetic(4, 4, flare);
-        let assets = Assets {
-            positions: [
-                [0., 0., 10.],
-                [5., 0., 10.],
-                [-219., 105.7, -394.5],
-                [0., 5., 10.],
-            ],
-        };
+        // Invented positions, size, offsets and colours.
+        let assets = Assets::from_positions(
+            [[0., -1., 10.], [5., -1., 10.]],
+            &FlashingLights {
+                size: 2.,
+                y_offset: 1.,
+                placed: [[-5., 0., 10.], [0., 5., 10.]],
+            },
+        );
+        assert_eq!(assets.positions[0], [0., 0., 10.]);
+        assert_eq!(assets.positions[1], [5., 0., 10.]);
         let mut rows = [0u8; 96];
-        for (i, color) in [0xff0000u32, 0xff0000, 0x0000ff, 0xffffff]
+        for (i, color) in [0x00ff00u32, 0xff00ff, 0xffff00, 0x00ffff]
             .into_iter()
             .enumerate()
         {
             let row = &mut rows[i * 24..i * 24 + 24];
-            row[4..8].copy_from_slice(&5u32.to_le_bytes());
+            row[4..8].copy_from_slice(&9u32.to_le_bytes());
             row[8..12].copy_from_slice(&(200i32).to_le_bytes());
             row[16..20].copy_from_slice(&(0xc8 << 24 | color).to_le_bytes());
-            row[20..24].copy_from_slice(&7u32.to_le_bytes());
+            row[20..24].copy_from_slice(&3u32.to_le_bytes());
         }
         let state = PulseLights::from_bytes(&rows).unwrap();
+        assert_eq!(assets.points(&state).map(|p| p.size), [2., 2., 2., 6.]);
         let mut draw = assets.empty_draw(&flare);
         assert_eq!(draw.mode, SurfaceMode::ResultFireworks);
         assert_eq!((draw.width, draw.height), (4, 4));
@@ -123,8 +142,8 @@ mod tests {
                 assert!(uv.contains(&corner));
             }
         }
-        let blue = &draw.vertices[12..18];
-        assert!(blue.iter().all(|v| v[3..6] == [0., 0., 1.]));
+        let third = &draw.vertices[12..18];
+        assert!(third.iter().all(|v| v[3..6] == [1., 1., 0.]));
         assert!(
             draw.rgba.chunks(4).any(|t| t[0] != t[1]),
             "flare texels kept"
@@ -132,38 +151,36 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires original v1.4 archive and executable"]
-    fn native_four_light_submissions() {
+    #[ignore = "requires original archive and executables of 1.0, 1.2, 1.3 and 1.4"]
+    fn native_four_light_submissions_match_in_every_version() {
         let read = |key| std::fs::read(openmt2001::fixtures::path(key)).unwrap();
-        let archive = read("OPENMT2001_ARCHIVE_BIN");
-        let directory = read("OPENMT2001_ARCHIVE_DIR");
-        let index = ArchiveIndex::parse(&directory, archive.len() as u64).unwrap();
-        let assets = Assets::load(&index, &archive).unwrap();
-        let exe = read("OPENMT2001_EXE");
-        let image = PeImage::parse(&exe).unwrap();
-        let mut state = PulseLights::from_original(&image).unwrap();
-        for _ in 0..50 {
-            state.tick();
-        }
-        let points = assets.points(&state);
-        let positions = [
-            [0x439800a2, 0x42da5b7e, 0xc47b02de],
-            [0x438df838, 0x432f6b21, 0xc47fb79d],
-            [0xc35b199a, 0x42d36666, 0xc3c54000],
-            [0xc4d670f6, 0x4308999a, 0x448ac429],
-        ];
-        let colors = [0x0fff0000, 0xf0ff0000, 0x0f0000ff, 0xc3ffffff];
-        for (i, point) in points.iter().enumerate() {
-            for (axis, expected) in positions[i].into_iter().enumerate() {
-                assert_eq!(
-                    point.position[axis].to_bits(),
-                    expected,
-                    "point {i} axis {axis}"
-                );
+        let submissions = ["EXE", "EXE_10", "EXE_12", "EXE_13"].map(|key| {
+            let exe = read(key);
+            let (assets, index, archive) = original(&exe);
+            let image = PeImage::parse(&exe).unwrap();
+            let lights = image.game_data().unwrap().get(FLASHING_LIGHTS).unwrap();
+            let locators = openmt2001::city_light_locators::read(&index, &archive).unwrap();
+            let mut state = PulseLights::from_original(&image).unwrap();
+            for _ in 0..50 {
+                state.tick();
             }
-            assert_eq!(point.argb, colors[i], "point {i} color");
-            assert_eq!(point.size, if i == 3 { 35. } else { 5. });
-        }
+            let points = assets.points(&state);
+            for (point, locator) in points.iter().zip(locators) {
+                let raised = [locator[0], locator[1] + lights.y_offset, locator[2]];
+                assert_eq!(point.position.map(f32::to_bits), raised.map(f32::to_bits));
+            }
+            for (point, placed) in points[2..].iter().zip(lights.placed) {
+                assert_eq!(point.position.map(f32::to_bits), placed.map(f32::to_bits));
+            }
+            let last = state.rows()[3].size() as f32;
+            assert_eq!(
+                points.map(|p| p.size),
+                [1., 1., 1., last].map(|n| n * lights.size),
+                "{key}"
+            );
+            points.map(|p| (p.position.map(f32::to_bits), p.argb, p.size.to_bits()))
+        });
+        assert!(submissions.iter().all(|s| *s == submissions[0]));
     }
 
     #[cfg(feature = "capture")]
@@ -173,12 +190,9 @@ mod tests {
         use glam::Mat4;
         use openmt2001::{camera, render::Renderer};
         let read = |key| std::fs::read(openmt2001::fixtures::path(key)).unwrap();
-        let archive = read("OPENMT2001_ARCHIVE_BIN");
-        let directory = read("OPENMT2001_ARCHIVE_DIR");
-        let index = ArchiveIndex::parse(&directory, archive.len() as u64).unwrap();
-        let assets = Assets::load(&index, &archive).unwrap();
-        let flare = FireworkTexture::load(&index, &archive).unwrap();
         let exe = read("OPENMT2001_EXE");
+        let (assets, index, archive) = original(&exe);
+        let flare = FireworkTexture::load(&index, &archive).unwrap();
         let image = PeImage::parse(&exe).unwrap();
         let mut state = PulseLights::from_original(&image).unwrap();
         for _ in 0..40 {
@@ -192,11 +206,11 @@ mod tests {
         let folder =
             std::path::PathBuf::from(std::env::var("OPENMT2001_CITY_PULSE_CAPTURE").unwrap());
         std::fs::create_dir_all(&folder).unwrap();
-        for (name, eye, target) in [
-            ("two-red", [294., 162., 850.], [294., 142., 1013.]),
-            ("blue", [-219., 130., 250.], [-219., 106., 394.5]),
-            ("white", [-1715., 155., -950.], [-1715., 137., -1110.]),
-        ] {
+        for (name, light) in [("pair", 0), ("third", 2), ("fourth", 3)] {
+            // Particle submission mirrors z; look at the light from nearby.
+            let [x, y, z] = assets.positions[light];
+            let target = [x, y, -z];
+            let eye = [x, y + 20., -z - 160.];
             let camera = CameraSample {
                 eye,
                 target,
