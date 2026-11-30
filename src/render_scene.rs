@@ -1999,6 +1999,7 @@ fn assemble_with_style_internal(
         Some(Animation {
             draw_distance_scale: 1.,
             original_fog: fog,
+            fog_enabled: true,
             width,
             height: height_pixels,
             facades,
@@ -2349,6 +2350,7 @@ fn relight_facades(
 struct Animation {
     draw_distance_scale: f32,
     original_fog: Option<crate::render::EyeFog>,
+    fog_enabled: bool,
     width: u32,
     height: u32,
     facades: Vec<(usize, FacadeInputs)>,
@@ -2744,7 +2746,32 @@ impl Scene {
         if let Some(layer) = &mut self.halos {
             layer.draw_distance_scale = scale;
         }
-        self.fog = state.original_fog.map(|fog| fog.with_distance_scale(scale));
+        self.fog = state
+            .fog_enabled
+            .then_some(state.original_fog)
+            .flatten()
+            .map(|fog| fog.with_distance_scale(scale));
+        Ok(())
+    }
+
+    pub fn fog_enabled(&self) -> bool {
+        self.animation
+            .as_ref()
+            .is_none_or(|state| state.fog_enabled)
+    }
+
+    /// The switch at 0x4f09a0 gates fog blending, leaving projection and clear
+    /// state alone. Keep the daylight sample so enabling it again is immediate.
+    pub fn set_fog_enabled(&mut self, enabled: bool) -> Result<(), String> {
+        let state = self
+            .animation
+            .as_mut()
+            .ok_or("scene was not prepared for animation")?;
+        state.fog_enabled = enabled;
+        self.fog = enabled
+            .then_some(state.original_fog)
+            .flatten()
+            .map(|fog| fog.with_distance_scale(state.draw_distance_scale));
         Ok(())
     }
 
@@ -2818,7 +2845,9 @@ impl Scene {
             end,
         });
         self.fog = state
-            .original_fog
+            .fog_enabled
+            .then_some(state.original_fog)
+            .flatten()
             .map(|fog| fog.with_distance_scale(state.draw_distance_scale));
         let sky = crate::sky::Sky::original();
         let sky_colors = sky.colors(sun);
