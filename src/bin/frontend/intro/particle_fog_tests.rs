@@ -47,9 +47,11 @@ fn pixels(renderer: &Renderer, prepared: &PreparedScene, name: &str) -> Vec<u8> 
 fn assert_fog_tints_the_particles(clear: &[u8], unfogged: &[u8], fogged: &[u8]) {
     let mut covered = 0;
     for ((clear, unfogged), fogged) in clear
-        .chunks_exact(4)
-        .zip(unfogged.chunks_exact(4))
-        .zip(fogged.chunks_exact(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(unfogged.as_chunks::<4>().0)
+        .zip(fogged.as_chunks::<4>().0)
     {
         if clear == unfogged {
             assert!(fogged == clear, "fog must not touch uncovered pixels");
