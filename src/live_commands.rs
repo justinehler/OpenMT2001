@@ -435,7 +435,8 @@ impl Runtime<'_> {
                     // Authorization binds the sender to a row; the live consumer
                     // must also reject stale or hostile actions for a missing,
                     // closed or different turn. Discard them without ending the city.
-                    if controller.reference == 0 || controller.active_count == 0
+                    if controller.reference == 0
+                        || controller.active_count == 0
                         || word(&controller.record, 0x74) != 2
                         || participant >= count as usize
                         || word(&controller.record, 0x58) as usize != participant
