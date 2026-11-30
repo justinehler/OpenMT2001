@@ -1,8 +1,8 @@
 //! The boundary between the user's executable and the engine's 1.4 data keys.
 //! All parsing is read-only; native code and addresses are never executed.
 
-pub mod character_names;
 pub mod ai;
+pub mod character_names;
 pub mod derived;
 pub mod game_data;
 pub mod identity;
