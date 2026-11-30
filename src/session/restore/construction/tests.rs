@@ -27,7 +27,9 @@ pub(in crate::session::restore) fn image_bytes() -> Vec<u8> {
     }
     synthetic_economy::complete_defaults(&mut bytes);
     crate::executable::world::testing::write_catalogs(&mut bytes, 0x1387a0, 0x139980);
+    crate::game_data::cards::seed_fixture(&mut bytes, 0x134408);
     crate::executable::world::testing::write_city_inputs(&mut bytes, 0x1368b8);
+    crate::executable::resident_testing::add_inputs(&mut bytes);
     bytes
 }
 
@@ -283,7 +285,10 @@ fn convert(kind: u32) -> Command {
 #[test]
 fn native_load_converts_once_in_saved_order_around_construction() {
     let bytes = business_image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let named = crate::game_data::test_support::session_defaults_for_image(
+        &crate::pe::PeImage::parse(&bytes).unwrap(),
+    );
+    let image = crate::pe::PeImage::with_game_data(&bytes, &named).unwrap();
     for (reverse, domain, outer) in [
         (false, ClockDomain::Total, 100),
         (true, ClockDomain::Total, 100),
@@ -344,7 +349,10 @@ fn native_load_converts_once_in_saved_order_around_construction() {
 #[test]
 fn native_load_takes_over_once_in_saved_order_around_construction() {
     let bytes = business_image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let named = crate::game_data::test_support::session_defaults_for_image(
+        &crate::pe::PeImage::parse(&bytes).unwrap(),
+    );
+    let image = crate::pe::PeImage::with_game_data(&bytes, &named).unwrap();
     for (reverse, domain, outer) in [
         (false, ClockDomain::Total, 100),
         (true, ClockDomain::Total, 100),
@@ -424,7 +432,10 @@ fn native_load_takes_over_once_in_saved_order_around_construction() {
 #[test]
 fn native_load_applies_construction_and_demolition_once_in_saved_order() {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let named = crate::game_data::test_support::session_defaults_for_image(
+        &crate::pe::PeImage::parse(&bytes).unwrap(),
+    );
+    let image = crate::pe::PeImage::with_game_data(&bytes, &named).unwrap();
     for reverse in [false, true] {
         let (mut world, mut roster) = world(&image);
         let mut entries = vec![
@@ -482,7 +493,10 @@ fn native_load_applies_construction_and_demolition_once_in_saved_order() {
 #[test]
 fn native_load_handles_overdue_normal_and_outer_immediate_sentinel() {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let named = crate::game_data::test_support::session_defaults_for_image(
+        &crate::pe::PeImage::parse(&bytes).unwrap(),
+    );
+    let image = crate::pe::PeImage::with_game_data(&bytes, &named).unwrap();
     let (mut world, mut roster) = world(&image);
     let bytes = save(
         &mut world,
@@ -500,7 +514,10 @@ fn native_load_handles_overdue_normal_and_outer_immediate_sentinel() {
 #[test]
 fn native_load_keeps_future_actions_and_readmits_future_inner_deadlines() {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let named = crate::game_data::test_support::session_defaults_for_image(
+        &crate::pe::PeImage::parse(&bytes).unwrap(),
+    );
+    let image = crate::pe::PeImage::with_game_data(&bytes, &named).unwrap();
     for command in [
         build(),
         convert(42),
@@ -544,7 +561,10 @@ fn native_load_keeps_future_actions_and_readmits_future_inner_deadlines() {
 #[test]
 fn native_load_rejects_invalid_targets_and_recursive_inner_sentinel() {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let named = crate::game_data::test_support::session_defaults_for_image(
+        &crate::pe::PeImage::parse(&bytes).unwrap(),
+    );
+    let image = crate::pe::PeImage::with_game_data(&bytes, &named).unwrap();
     for (command, inner) in [
         (
             Command::Demolish(crate::demolition::Command {
@@ -586,7 +606,10 @@ fn native_load_rejects_invalid_targets_and_recursive_inner_sentinel() {
 #[test]
 fn native_load_rejects_queue_after_saved_catalog_tail() {
     let image_bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&image_bytes).unwrap();
+    let named = crate::game_data::test_support::session_defaults_for_image(
+        &crate::pe::PeImage::parse(&image_bytes).unwrap(),
+    );
+    let image = crate::pe::PeImage::with_game_data(&image_bytes, &named).unwrap();
     let (mut world, mut roster) = world(&image);
     let bytes = save(
         &mut world,

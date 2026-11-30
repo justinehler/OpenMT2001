@@ -8,26 +8,17 @@ fn address(task: &Task) -> u32 {
 }
 
 pub(super) fn indices(tasks: &[Task], connected: bool) -> Result<Vec<usize>, String> {
+    let mut indices = super::city_task_indices(tasks, connected)?;
     // Shipped starts use startup_tasks exactly once. Retained/custom dispatch
     // seeds need not contain this optional presentation row. Never dispatch a
     // duplicate either: that would double the pulse frequency.
-    let hover = tasks.iter().filter(|task| address(task) == HOVER).count() == 1;
-    let indices: Vec<_> = tasks
+    let mut hover = tasks
         .iter()
         .enumerate()
-        .filter_map(|(i, task)| {
-            let a = address(task);
-            (matches!(a, 0x4baa10 | 0x4ba580 | 0x481680 | 0x450410) || hover && a == HOVER)
-                .then_some(i)
-        })
-        .collect();
-    // Preserve the pre-existing activity/interface/logic/network contract.
-    if indices.len() != 3 + usize::from(connected) + usize::from(hover)
-        || [0x4baa10, 0x4ba580, 0x481680]
-            .into_iter()
-            .any(|a| indices.iter().filter(|&&i| address(&tasks[i]) == a).count() != 1)
-    {
-        return Err("Missing unique original activity/interface/logic timer registration".into());
+        .filter(|(_, task)| address(task) == HOVER);
+    if let (Some((index, _)), None) = (hover.next(), hover.next()) {
+        indices.push(index);
+        indices.sort_unstable();
     }
     Ok(indices)
 }
@@ -59,6 +50,9 @@ mod tests {
         openmt2001::timers::configure(&mut network, 5., 0x450410);
         tasks.push(network);
         assert_eq!(indices(&tasks, true).unwrap().len(), 5);
+        // A later local city keeps the disabled network registration.
+        tasks.last_mut().unwrap()[0] = 0;
+        assert_eq!(indices(&tasks, false).unwrap(), vec![0, 1, 2, 3, 4]);
     }
 
     #[test]

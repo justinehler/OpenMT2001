@@ -15,6 +15,7 @@ pub(in crate::session::restore) fn card(card: u32) -> Command {
 
 pub(in crate::session::restore) fn card_image() -> Vec<u8> {
     let mut bytes = image_bytes();
+    crate::game_data::cards::seed_fixture(&mut bytes, 0x134208 + 0x200);
     let offset = |address: usize| address - 0x400000 + 0x200;
     put(&mut bytes, offset(0x534200), 1f32.to_bits());
     for (card, amount, kind) in [(0, 11, 0), (1, 3, 7)] {
@@ -31,7 +32,7 @@ pub(in crate::session::restore) fn card_image() -> Vec<u8> {
 #[test]
 fn native_cards_dispatch_in_order_with_construction_and_do_not_replay() {
     let bytes = card_image();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     for (domain, outer, inner) in [
         (ClockDomain::Total, 100, 100),
         (ClockDomain::Normal, 79, 90),
@@ -82,7 +83,7 @@ fn native_cards_dispatch_in_order_with_construction_and_do_not_replay() {
 #[test]
 fn native_card_rejections_preserve_deck_and_accounts() {
     let bytes = card_image();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let (mut world, mut roster) = world(&image);
     let mut cards = event_cards::Deck::new([1, 2, 3]);
     cards.used[0] = 1;
@@ -170,7 +171,7 @@ fn native_rival_modal_cards_keep_saved_order_and_do_not_replay() {
     put(&mut bytes, row + 20 + 12, 8); // pay each active rival
     put(&mut bytes, row + 40 + 12, 3); // no housing: suppress notice after effect
     bytes[row + 40 + 16] = 1;
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     for (domain, outer, inner) in [
         (ClockDomain::Total, 100, 100),
         (ClockDomain::Normal, 79, 90),

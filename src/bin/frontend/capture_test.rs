@@ -279,6 +279,7 @@ fn relative_capture_paths_land_in_scratch_not_the_current_directory() {
 
 #[test]
 fn unaligned_capture_rows_are_tightly_packed_in_png() {
+    let _gpu = crate::gpu_test::guard();
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     if cfg!(windows) {
         descriptor.backends = wgpu::Backends::DX12;

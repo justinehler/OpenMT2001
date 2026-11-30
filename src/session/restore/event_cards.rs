@@ -27,11 +27,11 @@ pub(super) fn apply(
     if command.player as usize >= roster.manager.players.len() || command.card >= 83 {
         return Err("saved event card player or card leaves pool".into());
     }
-    let row = event_cards::lifecycle::card_row(image, command.card)?;
-    if row[0x10] != 0 && command.player as usize != current && presentation.is_none() {
+    let row = event_cards::lifecycle::card(image, command.card)?;
+    if row.notice() && command.player as usize != current && presentation.is_none() {
         return Err("saved rival event card lacks retained presentation owner".into());
     }
-    if crate::player_manager::word(row, 12) == 6 && presentation.is_none() {
+    if row.effect() == 6 && presentation.is_none() {
         return Err("saved targeted event card lacks retained presentation owner".into());
     }
     let active: Vec<_> = roster
