@@ -28,11 +28,9 @@ fn original_descriptor_matches_every_field() {
 
 #[test]
 fn original_diffuse_sampling_keeps_point_mips_and_material_biases() {
-    for mode in [
-        SurfaceMode::Overlay,
-        SurfaceMode::UiDepth,
-        SurfaceMode::LightHalos,
-    ] {
+    // Halos have the same -0.5 bias, built into their unfogged shader; the
+    // capture test below checks the mip level they select.
+    for mode in [SurfaceMode::Overlay, SurfaceMode::UiDepth] {
         assert_eq!(surface_sampler_descriptor(1), original_literal());
         assert_eq!(
             diffuse_fragment_constants(mode),
@@ -40,7 +38,7 @@ fn original_diffuse_sampling_keeps_point_mips_and_material_biases() {
             "{mode:?}"
         );
     }
-    // Fireworks have an explicit zero bias, unlike the UI/halo state. The
+    // Fireworks have an explicit zero bias, unlike the UI state. The
     // untextured star/dust paths also keep the shader's zero default.
     for mode in [
         SurfaceMode::Stars,
