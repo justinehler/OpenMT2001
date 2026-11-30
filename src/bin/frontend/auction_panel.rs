@@ -1,5 +1,6 @@
 //! Original413de0/4141a0 bid controls and415aa0/415bd0 turn timer geometry.
 use crate::ui::{self, Surface};
+use openmt2001::content_path::ContentPath as _;
 use openmt2001::executable::text_fields::TextEntry;
 use openmt2001::{
     archive::ArchiveIndex,
@@ -608,7 +609,8 @@ impl Assets {
         let font = TextureSet::parse(payload("gamedata2/font640/textures.gtd")?)
             .map_err(|e| e.to_string())?;
         let tabs = ["tahoma12bldnoantip.tab", "tahoma10bldnoantip.tab"].map(|name| {
-            fs::read(installer.join("Standard/fonts").join(name)).map_err(|e| e.to_string())
+            fs::read(installer.content_join("Standard/fonts").content_join(name))
+                .map_err(|e| e.to_string())
         });
         let [title, body] = tabs;
         let timer_labels = [0x533a5c, 0x533a74].map(|address| {
@@ -662,7 +664,7 @@ impl Assets {
                 .iter()
                 .map(Surface::from_cached_texture)
                 .collect(),
-            label_tab: fs::read(installer.join("Standard/fonts/cust640p.tab"))
+            label_tab: fs::read(installer.content_join("Standard/fonts/cust640p.tab"))
                 .map_err(|e| e.to_string())?,
             text_colors: (0..18)
                 .map(|i| {

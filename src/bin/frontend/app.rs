@@ -1,5 +1,6 @@
 use crate::chat_panel::{InspectionKey, inspection_key_route};
 use crate::present::Presenter;
+use openmt2001::content_path::ContentPath as _;
 use openmt2001::stall::SenderExt;
 use std::{
     path::{Path, PathBuf},
@@ -182,7 +183,7 @@ impl Assets {
         let (movie, audio) = if skip_splash {
             (Vec::new(), Vec::new())
         } else {
-            let movie_path = root.join("Standard/infogrames.mpg");
+            let movie_path = root.content_join("Standard/infogrames.mpg");
             let movie = command(
                 ffmpeg,
                 &movie_path,
@@ -214,9 +215,9 @@ impl Assets {
             movie,
             audio,
             ui_light_click: crate::gameplay_sound::pcm16(
-                &root.join("Standard/sound/high/spot_any_ui_lightclick.wav"),
+                &root.content_join("Standard/sound/high/spot_any_ui_lightclick.wav"),
             )?,
-            deepred: image(root.join("Standard/Screens/DeepRed.tga"))?,
+            deepred: image(root.content_join("Standard/Screens/DeepRed.tga"))?,
             warning: image(openmt2001::player_config::loading_image(
                 root,
                 language,
@@ -1129,6 +1130,13 @@ impl App {
             event_loop.exit();
             return;
         }
+        if let Some(intro) = &mut self.intro
+            && let Err(error) = intro.service_script_camera()
+        {
+            self.failure = Some(error);
+            event_loop.exit();
+            return;
+        }
         if self
             .exit_after
             .is_some_and(|limit| self.launched.elapsed() >= limit)
@@ -1360,7 +1368,7 @@ pub fn run(launch: &mut openmt2001::player_config::native::Launch) -> Result<(),
     let ffmpeg = openmt2001::ffmpeg_path::resolve(ffmpeg);
     openmt2001::player_startup::check_ffmpeg(&ffmpeg)?;
     let assets = Assets::load(&root, &language, &ffmpeg, skip_splash)?;
-    let music_path = root.join("Standard/sound/music/music_intro.wma");
+    let music_path = root.content_join("Standard/sound/music/music_intro.wma");
     let music_decoder = ffmpeg.clone();
     let (intro_sender, intro_loading) = std::sync::mpsc::channel();
     let paths = crate::intro::Paths {

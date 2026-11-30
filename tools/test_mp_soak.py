@@ -17,6 +17,32 @@ soak = importlib.util.module_from_spec(spec)
 loader.exec_module(soak)
 
 
+class FreezeTests(unittest.TestCase):
+    def test_stops_at_the_tick_and_continues_after_the_duration(self):
+        signals = []
+        running = SimpleNamespace(pid=1, poll=lambda: None, send_signal=signals.append)
+        with tempfile.TemporaryDirectory() as out:
+            log = Path(out, "host.log")
+            log.write_text('{"tick":100}\n')
+            peers = [("host", running, None, None)]
+            freeze = soak.Freeze(0, 5.0, 200)
+            clock = [10.0]
+            with patch.object(soak.time, "monotonic", lambda: clock[0]), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                freeze.step(peers, out)
+                self.assertEqual(signals, [])
+                log.write_text('{"tick":200}\n')
+                freeze.step(peers, out)
+                clock[0] = 14.9
+                freeze.step(peers, out)
+                self.assertEqual(signals, [soak.signal.SIGSTOP])
+                clock[0] = 15.0
+                freeze.step(peers, out)
+                freeze.step(peers, out)
+        self.assertEqual(signals, [soak.signal.SIGSTOP, soak.signal.SIGCONT])
+        self.assertTrue(freeze.done)
+
+
 class HostLossTests(unittest.TestCase):
     def run_soak(self, comparison_status):
         class Peer:

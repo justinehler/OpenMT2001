@@ -54,7 +54,6 @@ impl AwaitingParentTail {
     }
     pub fn continue_child2(
         slot: &mut Option<AwaitingChild2>,
-        executable: &[u8],
         text: &mut UiTextResources,
         p: &mut Primitives,
         images: &mut Images,
@@ -75,45 +74,7 @@ impl AwaitingParentTail {
         if images.ui_dimensions != [640, 480] {
             return Err("408da0 requires actual retained640 image domain".into());
         }
-        let pe = PeImage::parse(executable)?;
-        for (at, n) in [
-            (0x406690, 0x35),
-            (0x407010, 0x20),
-            (0x407890, 0xd3),
-            (0x408880, 0x520),
-            (0x408da0, 0xe03),
-            (0x409d20, 0xa5),
-            (0x41e73f, 0x1a),
-            (0x41f150, 0x40),
-            (0x41f510, 0x240),
-            (0x43a8c0, 0x8c),
-            (0x43ac10, 0x50),
-            (0x442960, 0xc0),
-            (0x440b10, 0x35),
-            (0x43eb40, 0xf0),
-            (0x43ec30, 0xf0),
-            (0x43ed20, 0x110),
-            (0x43f510, 0x2f0),
-            (0x42f3d0, 0x140),
-            (0x42fdf0, 0x96),
-            (0x430790, 0x250),
-            (0x431e80, 0x30),
-            (0x440160, 0x100),
-            (0x440650, 0x570),
-            (0x441940, 0xb0),
-            (0x52501c, 0x98),
-            (0x525908, 52),
-            (0x534d78, 4),
-            (0x536400, 0x20),
-            (0x533278, 8),
-        ] {
-            if pe.at(at, n)? != p.cells().read(at, n)? {
-                return Err(format!("408da0 source{at:x} differs from SAME retained PE"));
-            }
-        }
-        if word(&pe, 0x525908 + 0x2c)? != 0x43b370 {
-            return Err("408da0 requires default Text reset RET43b370".into());
-        }
+        let d = p.data();
         if p.cells().word(A + 0x398)? != BUSINESS {
             return Err("408da0 actual parent+398 static child identity differs".into());
         }
@@ -125,7 +86,11 @@ impl AwaitingParentTail {
                 return Err("408da0 SAME parent geometry differs".into());
             }
         }
-        if pe.at(BUSINESS, 0xd0)? != p.cells().read(BUSINESS, 0xd0)? {
+        if p.cells()
+            .read(BUSINESS, 0xd0)?
+            .iter()
+            .any(|&byte| byte != 0)
+        {
             return Err("406690 static birth preimage differs".into());
         }
         //Two independent authoritative cells. Do not force either to NULL.
@@ -154,7 +119,7 @@ impl AwaitingParentTail {
             .prefix
             .prefix
             .inner
-            .business_layout(&pe, p, text.fonts_mut(), images)
+            .business_layout(&d, p, text.fonts_mut(), images)
             .map_err(|e| format!("406690/408da0 actual child2: {e}"));
         match result {
             Ok(()) => {
@@ -336,7 +301,7 @@ impl Product {
     }
     fn business_currency(
         &mut self,
-        pe: &PeImage<'_>,
+        d: &ConstructionData,
         p: &mut Primitives,
         fonts: &mut Fonts,
         reset: bool,
@@ -354,8 +319,8 @@ impl Product {
             raw_symbol: c.ntbs(0x57e6ec, 1024)?,
             suffix: c.word(0x59050c)?,
             buffer,
-            prefix_format: ntbs(pe, 0x536410)?,
-            suffix_format: ntbs(pe, 0x536400)?,
+            prefix_format: d.layout.currency_prefix_format.clone(),
+            suffix_format: d.layout.currency_suffix_format.clone(),
         };
         let raw = currency.zero()?;
         //Keep43a8c0's shared native buffer authoritative; this is a retained
@@ -370,7 +335,7 @@ impl Product {
     fn business_pair(
         &mut self,
         y: i32,
-        pe: &PeImage<'_>,
+        d: &ConstructionData,
         p: &mut Primitives,
         fonts: &mut Fonts,
         images: &mut Images,
@@ -380,7 +345,7 @@ impl Product {
             self.main_window[0],
             top,
             store(sub(self.main_window[2], self.scrollbar_width)?)?,
-            store(sub(self.main_window[3], float(pe, 0x525028)?)?)?,
+            store(sub(self.main_window[3], d.layout.metrics.bottom_margin)?)?,
             0.5,
         ];
         let list = self.make_column_node(Label::Business(0x98), e, true, fonts, 0x41f64c)?;
@@ -397,7 +362,7 @@ impl Product {
             y,
             h,
             self.counter,
-            pe,
+            d,
             images,
             0x41f707,
         )?;
@@ -412,7 +377,7 @@ impl Product {
         };
         s.last_list = Some(list);
         self.record(0x431ea0, selector, Event::Attach(list));
-        self.show_selector(selector, 0, float(pe, 0x525040)?, 0x41f737)?;
+        self.show_selector(selector, 0, d.layout.metrics.zero, 0x41f737)?;
         let Subtype::SpecialList3Texts(l) = &mut self.node_mut(list)?.subtype else {
             unreachable!()
         };
@@ -421,7 +386,7 @@ impl Product {
     }
     fn business_layout(
         &mut self,
-        pe: &PeImage<'_>,
+        d: &ConstructionData,
         p: &mut Primitives,
         fonts: &mut Fonts,
         images: &mut Images,
@@ -457,16 +422,16 @@ impl Product {
         self.business_word(p, 0x44, A, 0x408dbc)?;
         self.business_word(p, 0x28, 0, 0x408dc1)?;
         let m = self.main_window;
-        let f = |at| float(pe, at);
+        let k = d.layout.metrics;
         let button_w = images.dimension(0x68af58, 0)? as i32;
         let button_h = images.dimension(0x68af58, 1)? as i32;
         let mut e = m;
-        e[0] = add(e[0], f(0x52501c)?)?;
-        e[2] = store(sub(e[2], f(0x52501c)?)?)?;
+        e[0] = add(e[0], k.text_inset)?;
+        e[2] = store(sub(e[2], k.text_inset)?)?;
         //408e5e FST rounds top, while bottom adds to the retained PC64 ST0.
-        let top = plus_sum(sum(e[1])?, f(0x5250a4)?)?;
+        let top = plus_sum(sum(e[1])?, k.row_height)?;
         e[1] = store(top)?;
-        e[3] = store(plus_sum(top, f(0x5250a0)?)?)?;
+        e[3] = store(plus_sum(top, k.notice_offset)?)?;
         let id = self.business_text(0x50, e, 0x408e77)?;
         self.business_style(id, 4, fonts, 0x408e83)?;
         self.increment(p, 0x408ea7)?;
@@ -483,7 +448,7 @@ impl Product {
         self.text_mut(id)?.style440650(0, -999, -999);
         let id = self.business_field(0x58)?;
         self.text_mut(id)?.style440650(2, -999, -999);
-        e[1] = add(e[1], f(0x5250a4)?)?;
+        e[1] = add(e[1], k.row_height)?;
         let nav_w = images.dimension(0x68afac, 0)? as i32;
         let nav_h = images.dimension(0x68afac, 1)? as i32;
         let half = nav_w.wrapping_sub(nav_w >> 31) >> 1;
@@ -491,7 +456,7 @@ impl Product {
         let nw = int_store(nav_w)?;
         let nh = int_store(nav_h)?;
         let left = store(plus_sum(plus_sum(Sum::from_i32(nav_w), m[0])?, half)?)?;
-        let top = add(m[1], f(0x52509c)?)?;
+        let top = add(m[1], k.business_navigation_top)?;
         //409011 FST rounds nh for later consumers but retains the signed
         //FILD integer in ST0 for this first navigation bottom's FADD.
         let first_bottom = store(plus_sum(Sum::from_i32(nav_h), top)?)?;
@@ -522,12 +487,16 @@ impl Product {
         //409165 FLD stored nav width, FADD ST0,ST0, then parent x.
         let mut left = sum(nw)?;
         left.add(sum(nw)?);
-        let left = store(less_sum(plus_sum(left, m[0])?, f(0x525020)?)?)?;
-        let right = store(less_sum(less_sum(sub(m[2], nw)?, half)?, f(0x525020)?)?)?;
-        let top = store(less_sum(plus_sum(sum(m[1])?, f(0x52509c)?)?, f(0x525028)?)?)?;
+        let left = store(less_sum(plus_sum(left, m[0])?, k.content_inset)?)?;
+        let right = store(less_sum(less_sum(sub(m[2], nw)?, half)?, k.content_inset)?)?;
+        let top = store(less_sum(
+            plus_sum(sum(m[1])?, k.business_navigation_top)?,
+            k.bottom_margin,
+        )?)?;
         let id = self.business_text(0x24, [left, top, right, add(nh, top)?, 0.5], 0x4091da)?;
         self.text_mut(id)?.set_font(fonts, 3)?;
-        self.text_mut(id)?.identifier(fonts, word(pe, 0x534d78)?)?;
+        self.text_mut(id)?
+            .identifier(fonts, d.property.category_titles[2])?;
         self.text_mut(id)?.style440650(4, -999, -999);
         self.increment(p, 0x409222)?;
         let mut list_e = e;
@@ -539,17 +508,17 @@ impl Product {
         self.columns_mut(id)?.disabled = 1;
         self.increment(p, 0x409334)?;
         e = m;
-        e[0] = add(e[0], f(0x52501c)?)?;
-        e[1] = add(e[1], f(0x525020)?)?;
-        e[2] = store(sub(e[2], f(0x52501c)?)?)?;
+        e[0] = add(e[0], k.text_inset)?;
+        e[1] = add(e[1], k.content_inset)?;
+        e[2] = store(sub(e[2], k.text_inset)?)?;
         //The preceding push makes40933f/40961f read stored TOP at S+28h.
-        e[3] = add(e[1], f(0x525078)?)?;
+        e[3] = add(e[1], k.row_advance)?;
         let id = self.business_text(0xc4, e, 0x409352)?;
         self.increment(p, 0x409369)?;
         self.business_style(id, 4, fonts, 0x409375)?;
-        let top = plus_sum(sum(e[1])?, f(0x525098)?)?;
+        let top = plus_sum(sum(e[1])?, k.business_row_gap)?;
         e[1] = store(top)?;
-        e[3] = store(plus_sum(top, f(0x5250a4)?)?)?;
+        e[3] = store(plus_sum(top, k.row_height)?)?;
         let id = self.business_text(0xbc, e, 0x4093c3)?;
         self.increment(p, 0x4093da)?;
         self.business_style(id, 0, fonts, 0x4093e6)?;
@@ -557,34 +526,33 @@ impl Product {
         let id = self.business_text(0xc0, e, 0x409429)?;
         self.increment(p, 0x40943e)?;
         self.business_style(id, 2, fonts, 0x40944c)?;
-        self.text_mut(id)?
-            .literal(fonts, &ntbs(pe, 0x533278)?, &[])?;
+        self.text_mut(id)?.literal(fonts, &d.space, &[])?;
         self.business_color9(id, 0x40948a)?;
         let half_button = int_store(button_w.wrapping_sub(button_w >> 31) >> 1)?;
         let centered = |top: f32| -> Result<[f32; 5], String> {
             let mut x = sub(m[2], m[0])?;
-            x.mul_f32(f(0x52502c)?).map_err(str::to_owned)?;
+            x.mul_f32(k.center_factor).map_err(str::to_owned)?;
             x = less_sum(x, half_button)?;
             let x = store(plus_sum(Sum::from_i32(ftol(x)?), m[0])?)?;
             extent_xywh(x, top, int_store(button_w)?, int_store(button_h)?)
         };
-        let button_top = add(e[1], f(0x525094)?)?;
+        let button_top = add(e[1], k.business_button_top)?;
         let id =
             self.business_button(0xc8, centered(button_top)?, 0x58, fonts, images, 0x40951c)?;
         self.business_global(0x86d3dc, id, 0x4095bc)?;
         self.business_word(p, 8, self.counter, 0x4095c8)?;
         self.increment(p, 0x4095d6)?;
         e = m;
-        e[0] = add(e[0], f(0x52501c)?)?;
-        e[1] = add(e[1], f(0x525020)?)?;
-        e[2] = store(sub(e[2], f(0x52501c)?)?)?;
-        e[3] = add(e[1], f(0x525078)?)?;
+        e[0] = add(e[0], k.text_inset)?;
+        e[1] = add(e[1], k.content_inset)?;
+        e[2] = store(sub(e[2], k.text_inset)?)?;
+        e[3] = add(e[1], k.row_advance)?;
         let id = self.business_text(0x9c, e, 0x409632)?;
         self.increment(p, 0x409649)?;
         self.business_style(id, 4, fonts, 0x409655)?;
-        let top = plus_sum(sum(e[1])?, f(0x525098)?)?;
+        let top = plus_sum(sum(e[1])?, k.business_row_gap)?;
         e[1] = store(top)?;
-        e[3] = store(plus_sum(top, f(0x5250a4)?)?)?;
+        e[3] = store(plus_sum(top, k.row_height)?)?;
         let id = self.business_text(0xa0, e, 0x4096a3)?;
         self.increment(p, 0x4096ba)?;
         self.business_style(id, 0, fonts, 0x4096c6)?;
@@ -592,7 +560,7 @@ impl Product {
         let id = self.business_text(0xa4, e, 0x409709)?;
         self.increment(p, 0x409720)?;
         self.business_style(id, 2, fonts, 0x40972c)?;
-        self.business_currency(pe, p, fonts, false, 0x40974a)?;
+        self.business_currency(d, p, fonts, false, 0x40974a)?;
         self.business_color9(id, 0x409770)?;
         let id =
             self.business_button(0xac, centered(button_top)?, 0x55, fonts, images, 0x4097cf)?;
@@ -601,20 +569,20 @@ impl Product {
         self.increment(p, 0x40988b)?;
         self.business_word(p, 0xc, self.counter, 0x40989c)?;
         //After push0,409880 loads stored row TOP at S+28h, then parent TOP.
-        let y = ftol(plus_sum(plus_sum(sum(e[1])?, m[1])?, f(0x525078)?)?)?;
-        self.business_pair(y, pe, p, fonts, images)?;
+        let y = ftol(plus_sum(plus_sum(sum(e[1])?, m[1])?, k.row_advance)?)?;
+        self.business_pair(y, d, p, fonts, images)?;
         let id = self.business_field(0x98)?;
         self.business_global(0x86d3e0, id, 0x4098c6)?;
         let mut le = m;
-        le[3] = add(le[1], f(0x525058)?)?;
+        le[3] = add(le[1], k.explanation_height)?;
         self.business_columns(0x88, le, fonts, 0x409903)?;
         self.increment(p, 0x4099a1)?;
-        let top = plus_sum(sum(le[1])?, f(0x525078)?)?;
+        let top = plus_sum(sum(le[1])?, k.row_advance)?;
         le[1] = store(top)?;
-        le[3] = store(plus_sum(top, f(0x525058)?)?)?;
+        le[3] = store(plus_sum(top, k.explanation_height)?)?;
         self.business_columns(0x8c, le, fonts, 0x4099e3)?;
         self.increment(p, 0x409a8a)?;
-        let top = add(m[1], f(0x525090)?)?;
+        let top = add(m[1], k.business_final_top)?;
         self.business_button(0x90, centered(top)?, 0x587, fonts, images, 0x409ae3)?;
         self.business_word(p, 4, self.counter, 0x409b83)?;
         self.increment(p, 0x409b8d)?;
@@ -624,8 +592,8 @@ impl Product {
             product: self,
             primitives: p,
             fonts,
-            pe,
-            zero: f(0x525040)?,
+            data: d,
+            zero: k.zero,
         })?;
         self.record(0x409b93, self.root, Event::Geometry(0x409d20));
         self.child2.as_mut().unwrap().native_return = Field::Known(-1);
@@ -636,14 +604,14 @@ impl Product {
         Ok(())
     }
 }
-struct BirthReset<'a, 'p> {
+struct BirthReset<'a> {
     product: &'a mut Product,
     primitives: &'a mut Primitives,
     fonts: &'a mut Fonts,
-    pe: &'a PeImage<'p>,
+    data: &'a ConstructionData,
     zero: f32,
 }
-impl BirthReset<'_, '_> {
+impl BirthReset<'_> {
     fn parent(&self, o: u32) -> Result<NodeId, String> {
         self.product
             .aliases
@@ -666,7 +634,7 @@ impl BirthReset<'_, '_> {
         Ok(())
     }
 }
-impl NullReset for BirthReset<'_, '_> {
+impl NullReset for BirthReset<'_> {
     fn scalar(&mut self, o: u32, v: u32, byte: bool) -> Result<(), String> {
         if byte {
             self.primitives
@@ -722,7 +690,7 @@ impl NullReset for BirthReset<'_, '_> {
     }
     fn zero_notice(&mut self) -> Result<(), String> {
         self.product
-            .business_currency(self.pe, self.primitives, self.fonts, true, 0x408ae7)
+            .business_currency(self.data, self.primitives, self.fonts, true, 0x408ae7)
     }
     fn mode_zero(&mut self) -> Result<(), String> {
         let id = self.parent(0x4b8)?;
@@ -772,7 +740,7 @@ pub use parent_tail::CompletedMainLayout;
 impl Product {
     fn parent_business_exit(
         &mut self,
-        pe: &PeImage<'_>,
+        d: &ConstructionData,
         p: &mut Primitives,
         fonts: &mut Fonts,
     ) -> Result<(), String> {
@@ -783,8 +751,8 @@ impl Product {
             product: self,
             primitives: p,
             fonts,
-            pe,
-            zero: float(pe, 0x525040)?,
+            data: d,
+            zero: d.layout.metrics.zero,
         })
     }
 }

@@ -10,8 +10,9 @@ pub struct Cells {
     allocations: BTreeMap<u32, Allocation>,
 }
 impl Cells {
-    /// Raw preferred-address allocation for the remaining UI entity clients.
-    /// Typed startup uses `ProcessSchema` instead of these native addresses.
+    /// Raw preferred-address allocation of a whole image, only right for 1.4.
+    /// Tests use it as an oracle; the game builds the interface entities from
+    /// `interface_birth` and named data, and startup uses `ProcessSchema`.
     pub fn process_allocation(pe: &[u8]) -> Result<Self, String> {
         use crate::executable::{raw_pe::RawPe, schema::UserVa};
         let raw = RawPe::parse(pe)?;
@@ -40,6 +41,35 @@ impl Cells {
             cells.insert(start, bytes, true)?;
         }
         Ok(cells)
+    }
+
+    /// Birth storage of the interface entities, keyed by the engine's own
+    /// 1.4 positions on every game version. Static child objects and the
+    /// zero-filled tail start as zero; the only other entries are the two
+    /// method roles the primitive constructors check. Nothing is copied from
+    /// the supplied file: names, tables and constants are named game data.
+    pub fn interface_birth() -> Self {
+        let mut cells = Self {
+            allocations: BTreeMap::new(),
+        };
+        for (start, bytes) in [
+            // Child statics and the first auction object, then the tail.
+            (0x560820, vec![0; 0x561000 - 0x560820]),
+            (0x561000, vec![0; 0x9aaf18 - 0x561000]),
+            // Navigator slot04 and the default Text reset slot.
+            (0x52557c, 0x43d010u32.to_le_bytes().to_vec()),
+            (0x525934, 0x43b370u32.to_le_bytes().to_vec()),
+        ] {
+            let known = vec![true; bytes.len()];
+            cells.allocations.insert(
+                start,
+                Allocation {
+                    bytes,
+                    initialized: known,
+                },
+            );
+        }
+        cells
     }
 
     pub(crate) fn from_process_schema(

@@ -1,5 +1,6 @@
 //! Bounded discovery within one selected folder; original files are read-only.
 use super::GamePaths;
+use crate::content_path::ContentPath as _;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -129,7 +130,7 @@ pub fn version_notice(paths: &GamePaths) -> Result<Option<VersionNotice>, String
         .ok_or("Missing script root")?;
     let mut changed_scripts = 0;
     for (name, expected) in PATCHED_SCRIPTS {
-        let path = scripts.join(name);
+        let path = scripts.content_join(name);
         let actual = match fs::metadata(&path) {
             Ok(_) => digest(&path)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => "missing".into(),
@@ -146,11 +147,11 @@ pub fn version_notice(paths: &GamePaths) -> Result<Option<VersionNotice>, String
     for (path, expected) in [
         (paths.intro_map.clone(), Some(MAP_HASH)),
         (
-            paths.language.join("tycoon.off"),
+            paths.language.content_join("tycoon.off"),
             language_hash(&paths.language, true),
         ),
         (
-            paths.language.join("tycoon.bin"),
+            paths.language.content_join("tycoon.bin"),
             language_hash(&paths.language, false),
         ),
     ] {
@@ -185,23 +186,25 @@ fn language_hash(path: &Path, offsets: bool) -> Option<&'static str> {
 pub(super) fn validate(paths: &GamePaths) -> Result<(), String> {
     for path in [
         asset_directory(&paths.assets),
-        paths.assets.join("parameters"),
+        paths.assets.content_join("parameters"),
         paths
             .intro_map
             .parent()
             .and_then(Path::parent)
             .ok_or("Intro map must be in scripts/MAPS")?
-            .join("DEFAULT"),
+            .content_join("DEFAULT"),
     ] {
         require(&path, true)?;
     }
     for path in [
-        paths.scene_root.join("archive.DIR"),
-        paths.scene_root.join("archive.bin"),
-        paths.scene_root.join("BuildEditorModels/BuildFile.dat"),
-        asset_directory(&paths.assets).join("Screens/DeepRed.tga"),
-        asset_directory(&paths.assets).join("infogrames.mpg"),
-        asset_directory(&paths.assets).join("sound/high/spot_any_ui_lightclick.wav"),
+        paths.scene_root.content_join("archive.DIR"),
+        paths.scene_root.content_join("archive.bin"),
+        paths
+            .scene_root
+            .content_join("BuildEditorModels/BuildFile.dat"),
+        asset_directory(&paths.assets).content_join("Screens/DeepRed.tga"),
+        asset_directory(&paths.assets).content_join("infogrames.mpg"),
+        asset_directory(&paths.assets).content_join("sound/high/spot_any_ui_lightclick.wav"),
         loading_image(&paths.assets, &paths.language, "Warning.tga"),
         loading_image(&paths.assets, &paths.language, "loading.tga"),
     ] {
@@ -210,8 +213,8 @@ pub(super) fn validate(paths: &GamePaths) -> Result<(), String> {
     for path in [
         &paths.executable,
         &paths.intro_map,
-        &paths.language.join("tycoon.off"),
-        &paths.language.join("tycoon.bin"),
+        &paths.language.content_join("tycoon.off"),
+        &paths.language.content_join("tycoon.bin"),
     ] {
         require(path, false)?;
     }
@@ -222,16 +225,16 @@ pub(super) fn validate(paths: &GamePaths) -> Result<(), String> {
 /// assets retain US/language/usa while patched banks live in a separate payload.
 pub fn loading_image(assets: &Path, language: &Path, name: &str) -> PathBuf {
     [
-        language.join(name),
+        language.content_join(name),
         assets
-            .join("language")
-            .join(language.file_name().unwrap_or_default())
-            .join(name),
-        assets.join("US/language/usa").join(name),
+            .content_join("language")
+            .content_join(language.file_name().unwrap_or_default())
+            .content_join(name),
+        assets.content_join("US/language/usa").content_join(name),
     ]
     .into_iter()
     .find(|p| p.is_file())
-    .unwrap_or_else(|| language.join(name))
+    .unwrap_or_else(|| language.content_join(name))
 }
 
 /// Accepts an installed game root (or its single Monopoly Tycoon child).
@@ -246,43 +249,45 @@ pub fn discover(folder: &Path, locale: Option<&str>) -> Result<GamePaths, String
     }
     require(folder, true)?;
     let folder = fs::canonicalize(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    let installed = [folder.clone(), folder.join("Monopoly Tycoon")]
+    let installed = [folder.clone(), folder.content_join("Monopoly Tycoon")]
         .into_iter()
-        .find(|p| p.join("gamedata").is_dir());
+        .find(|p| p.content_join("gamedata").is_dir());
     if let Some(root) = installed {
-        let language_root = root.join("language");
+        let language_root = root.content_join("language");
         let mut codes = languages().collect::<Vec<_>>();
         codes.sort_by_key(|code| (*code != locale.unwrap_or("usa"), *code));
         let candidates = codes
             .into_iter()
-            .map(|code| language_root.join(code))
+            .map(|code| language_root.content_join(code))
             .collect::<Vec<_>>();
         let language = candidates
             .iter()
-            .find(|p| p.join("tycoon.off").is_file() && p.join("tycoon.bin").is_file())
+            .find(|p| {
+                p.content_join("tycoon.off").is_file() && p.content_join("tycoon.bin").is_file()
+            })
             .or_else(|| candidates.iter().find(|p| p.is_dir()))
             .cloned()
-            .unwrap_or_else(|| language_root.join(locale.unwrap_or("usa")));
+            .unwrap_or_else(|| language_root.content_join(locale.unwrap_or("usa")));
         return Ok(GamePaths {
             assets: root.clone(),
-            scene_root: root.join("max"),
-            executable: root.join("mc.exe"),
-            intro_map: root.join("scripts/MAPS/intromap.lua"),
+            scene_root: root.content_join("max"),
+            executable: root.content_join("mc.exe"),
+            intro_map: root.content_join("scripts/MAPS/intromap.lua"),
             language,
         });
     }
-    if [folder.clone(), folder.join("Monopoly Tycoon")]
+    if [folder.clone(), folder.content_join("Monopoly Tycoon")]
         .iter()
-        .any(|p| p.join("data1.cab").is_file())
+        .any(|p| p.content_join("data1.cab").is_file())
     {
         return Err(format!(
             "'{}' is a disc/installer folder, not an installed game. Its InstallShield cabinets must be installed and the separate 1.4 patch applied. Then select the installed Monopoly Tycoon folder. Automatic extraction is not available yet.",
             folder.display()
         ));
     }
-    if folder.join("Standard").is_dir()
-        || folder.join("Essential").is_dir()
-        || folder.join("payload/Essential").is_dir()
+    if folder.content_join("Standard").is_dir()
+        || folder.content_join("Essential").is_dir()
+        || folder.content_join("payload/Essential").is_dir()
     {
         return Err(format!(
             "'{}' contains extracted installer or patch components. Setup currently needs an installed and patched v1.4 game folder. Existing extracted files can still be used with the five explicit path flags described in the README; automatic assembly is not available yet.",
@@ -300,10 +305,10 @@ pub fn discover(folder: &Path, locale: Option<&str>) -> Result<GamePaths, String
 pub(super) mod tests;
 
 fn asset_directory(assets: &Path) -> PathBuf {
-    if assets.join("gamedata").is_dir() {
-        assets.join("gamedata")
+    if assets.content_join("gamedata").is_dir() {
+        assets.content_join("gamedata")
     } else {
-        assets.join("Standard")
+        assets.content_join("Standard")
     }
 }
 

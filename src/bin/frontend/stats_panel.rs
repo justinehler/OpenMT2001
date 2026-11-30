@@ -1,6 +1,7 @@
 //! Manager graph dialog: native49dcb0 show,49cd40 metric and49e630 actions.
 //! Distinct from the small426ba0 Comparison panel. The dialog uses graph_panel.tm.
 
+use openmt2001::content_path::ContentPath as _;
 pub const PANEL: &str = "gamedata2/brand_new_panels/graph_panel.tm";
 //49ce08's six-way jump table determines order, rather than adjacent case bodies.
 pub const LABELS: [u32; 6] = [0x56a, 0x566, 0x565, 0x567, 0x56b, 0x602];
@@ -216,7 +217,8 @@ impl Assets {
             .collect();
         let tabs = ["cust640p.tab", "tahoma12bldnoantip.tab", "coppgoth23p.tab"]
             .map(|name| {
-                fs::read(installer.join("Standard/fonts").join(name)).map_err(|e| e.to_string())
+                fs::read(installer.content_join("Standard/fonts").content_join(name))
+                    .map_err(|e| e.to_string())
             })
             .into_iter()
             .collect::<Result<Vec<_>, _>>()?

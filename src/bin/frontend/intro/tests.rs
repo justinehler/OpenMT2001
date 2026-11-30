@@ -72,9 +72,12 @@ fn retired_camera_host_keeps_world_clock_and_committed_timers() {
                     inputs.archive.len() as u64,
                 )
                 .unwrap();
-                let selection =
-                    crate::selection::Assets::load(&inputs.executable, &index, &inputs.archive)
-                        .unwrap();
+                let selection = crate::selection::Assets::load(
+                    &openmt2001::pe::PeImage::parse(&inputs.executable).unwrap(),
+                    &index,
+                    &inputs.archive,
+                )
+                .unwrap();
                 let pavement = selection.pavement_resource().binding().unwrap().handle();
                 let mut host = crate::live_host::Host::new(camera.eye);
                 let (worker, inbox) = crate::live_host::camera_bridge::channel(

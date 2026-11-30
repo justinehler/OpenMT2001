@@ -1,6 +1,7 @@
 //! Native profile store and original login/registration panel presentation.
 //! Original profiles stay private immutable inputs; this host writes only V2 data.
 use crate::ui::{self, Surface};
+use openmt2001::content_path::ContentPath as _;
 use openmt2001::{
     archive::ArchiveIndex,
     mesh::CachedMesh,
@@ -289,9 +290,9 @@ impl Profile {
             .iter()
             .map(Surface::from_cached_texture)
             .collect();
-        let tab = fs::read(installer.join("Standard/fonts/tahoma12bldnoantip.tab"))
+        let tab = fs::read(installer.content_join("Standard/fonts/tahoma12bldnoantip.tab"))
             .map_err(|e| e.to_string())?;
-        let list_tab = fs::read(installer.join("Standard/fonts/tahoma10bldnoantip.tab"))
+        let list_tab = fs::read(installer.content_join("Standard/fonts/tahoma10bldnoantip.tab"))
             .map_err(|e| e.to_string())?;
         let list_fonts = TextureSet::parse(payload("gamedata2\\font640\\textures.gtd")?)
             .map_err(|e| e.to_string())?
