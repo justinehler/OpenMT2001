@@ -65,6 +65,7 @@ fn main() -> std::process::ExitCode {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");
+            openmt2001::player_config::native::show_error(&error.to_string());
             std::process::ExitCode::FAILURE
         }
     }

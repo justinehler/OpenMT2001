@@ -45,6 +45,7 @@ pub mod pavement_resource;
 pub mod pe;
 pub mod people;
 pub mod picking;
+pub mod player_config;
 pub mod player_startup;
 pub mod polygon;
 pub mod profile;

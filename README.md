@@ -40,15 +40,26 @@ They contain only the engine; you still need your own game files.
    choose "More info", then "Run anyway" if SmartScreen warns. On Linux,
    install the ALSA and xkbcommon runtime libraries (`libasound2`,
    `libxkbcommon0`) if they are missing.
-3. Run `openmt2001` (or `openmt2001.exe`) from a terminal with the same
-   arguments as `game` below, pointing at your extracted v1.4 files, for
-   example `./openmt2001 --menu --assets /path/to/installer --scene-root /path/to/max
-   --executable /path/to/v1.4/mc.exe --intro-map /path/to/v1.4/scripts/MAPS/intromap.lua
-   --language /path/to/v1.4/language/usa` (on one line).
-   Install FFmpeg on PATH, or pass `--ffmpeg /path/to/ffmpeg`; it is required
-   for movies and compressed audio, including when using `--menu`.
-   Without flags, paths are relative to the current directory: `assets/`,
-   `max/`, `mc.exe`, `scripts/MAPS/intromap.lua` and `language/usa/`.
+3. Open `openmt2001` (or `openmt2001.exe`) and choose your installed Monopoly
+   Tycoon folder once. The folder should contain `mc.exe`, `gamedata/`, `max/`,
+   `scripts/` and `language/`. The official v1.4 patch is recommended. Older,
+   modified or unrecognized files show a notice and are attempted best effort;
+   older executable layouts may fail to load. Disc/ISO and extracted installer
+   sources are detected with next steps; automatic extraction and patching are
+   planned separately. On Linux, the picker uses XDG Desktop Portal (GTK/GNOME/KDE
+   backend), with `zenity` required for message dialogs and fallback picking.
+4. Setup stores the five paths in `OpenMT2001/config.json` under the user config
+   directory: `$XDG_CONFIG_HOME` or `~/.config` on Linux,
+   `~/Library/Application Support` on macOS, `%APPDATA%` on Windows. It creates
+   small directory aliases there for the installed asset layout; original files
+   stay untouched. Run with `--setup` to choose again. Moving/removing the saved
+   game files brings setup back automatically on the next double-click launch.
+   Existing path flags override saved paths for that run. Without saved paths,
+   complete relative defaults still work: `assets/`, `max/`, `mc.exe`,
+   `scripts/MAPS/intromap.lua` and `language/usa/`; otherwise setup opens.
+
+Install FFmpeg on PATH, or pass `--ffmpeg /path/to/ffmpeg`; it is required for
+movies and compressed audio, including when using `--menu`.
 
 ## Running a source build
 
