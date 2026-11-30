@@ -698,7 +698,7 @@ fn with_linked_peers_after_lobby<const PEERS: usize>(
 }
 
 fn transport_owners<const PEERS: usize>() -> [&'static network::Owner; PEERS] {
-    std::array::from_fn(|_| &*Box::leak(Box::new(network::Owner::new().unwrap())))
+    std::array::from_fn(|_| network::Owner::isolated_for_test().unwrap())
 }
 
 /// Retain each process's inputs and dispatch custody across city lifetimes.
