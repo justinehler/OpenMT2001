@@ -378,6 +378,7 @@ fn retail_items_equal_the_positions_they_replace() {
 #[ignore = "requires VERSION_SETS"]
 fn genuine_releases_hold_the_same_behaviour_items() {
     let Some(root) = crate::fixtures::optional("VERSION_SETS") else {
+        eprintln!("skipped: private release sets not configured");
         return;
     };
     let read = |version: &str| std::fs::read(root.join(version).join("mc.exe")).unwrap();
