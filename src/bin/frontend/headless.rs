@@ -1145,7 +1145,7 @@ fn advance(
     let mut still = 0;
     let mut autosaves = 0;
     let mut responder = Responder::default();
-    let frame_actions = options.actions.as_ref().is_some_and(|script| {
+    let auction_script = options.actions.as_ref().is_some_and(|script| {
         script
             .actions
             .iter()
@@ -1157,31 +1157,38 @@ fn advance(
         if tick >= target {
             break End::Ticks;
         }
-        host.frame_with_logic_boundary(session, assets, options.frame_ms, |_, session| {
-            if !frame_actions && let Some(runner) = &mut actions {
-                runner.run_due(
-                    session.world.clock.timing[0],
-                    |action| business_actions::apply_local(session, assets, action),
-                    |text| line(out, text),
-                )?;
-            }
-            Ok(())
-        });
+        host.frame_with_input_boundary(
+            session,
+            assets,
+            options.frame_ms,
+            |host, session, phase| {
+                let wanted = if auction_script {
+                    crate::live_host::InputPhase::Interface
+                } else {
+                    crate::live_host::InputPhase::Logic
+                };
+                if phase == wanted
+                    && let Some(runner) = &mut actions
+                {
+                    runner.run_due(
+                        session.world.clock.timing[0],
+                        |action| {
+                            if auction_script {
+                                auction_actions::leave(host, session, assets)
+                            } else {
+                                business_actions::apply_local(session, assets, action)
+                            }
+                        },
+                        |text| line(out, text),
+                    )?;
+                }
+                Ok(())
+            },
+        );
         if let Some(error) = &host.failure {
             break End::Failure(error.clone());
         }
         let tick = session.world.clock.timing[0];
-        // Auction controls become enabled during the interface callbacks.
-        // A no-bid click belongs after that completed frame, like respond().
-        if frame_actions && let Some(runner) = &mut actions {
-            if let Err(error) = runner.run_due(
-                tick,
-                |_| auction_actions::leave(host, session, assets),
-                |text| line(out, text),
-            ) {
-                break End::Failure(error);
-            }
-        }
         if let Some(status) = host.autosave_status.take()
             && let Some(end) = collect_autosave(status, options, &mut autosaves, session, out)?
         {

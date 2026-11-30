@@ -8,12 +8,7 @@ pub(super) fn leave(
     session: &mut Session<'_>,
     assets: &CommandAssets<'_, '_>,
 ) -> Result<Outcome, String> {
-    let status = host.status(session);
-    if status
-        .auction
-        .as_ref()
-        .is_none_or(|auction| !auction.visible || auction.controls.buttons_enabled & 8 == 0)
-    {
+    if !host.auction_button_enabled(3) {
         return Ok(Outcome::Refused(
             "the auction no-bid button is not enabled".into(),
         ));
