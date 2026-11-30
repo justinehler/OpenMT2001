@@ -324,6 +324,7 @@ impl SceneInputs {
                     }
                     macro_rules! cancelled_session {
                         () => {{
+                            host.retire_direct_end_presentation();
                             if let Some(error) = &host.failure {
                                 camera_producer::record_exit(&exit_failures, error.clone());
                             }
