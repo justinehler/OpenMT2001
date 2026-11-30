@@ -393,6 +393,9 @@ impl Scripts {
         geometry: &mut impl crate::building_pool::GeometryBinding,
         hooks: &mut impl level_script::Hooks,
     ) -> Result<Option<f64>, String> {
+        if runtime.session_ended() {
+            return Ok(None);
+        }
         let name = format!("CATCHEVENT_{}", event.0);
         let present = runtime.dispatch_catch(&name, event.1, &mut |id, args| {
             bindings.handle(id, args, state, events, context, geometry, hooks)

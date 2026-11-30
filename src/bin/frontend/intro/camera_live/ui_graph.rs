@@ -487,9 +487,14 @@ impl UiGraphState {
     }
     pub(super) fn media_dispatch_blocked(&self) -> Result<u8, String> {
         if let Some(process) = &self.process_runtime {
-            return process
-                .byte(crate::live_host::process_runtime::Byte::Media8fca98)
-                .map_err(|e| e.to_string());
+            use crate::live_host::process_runtime::{Byte, Error};
+            // 0x43c0c1 shares the central media gate at 0x4ba5eb. The modern
+            // host never probes media, so no result must not block UI dispatch.
+            return match process.byte(Byte::Media8fca98) {
+                Ok(byte) => Ok(byte),
+                Err(Error::MediaProbeUnavailable) => Ok(0),
+                Err(error) => Err(error.to_string()),
+            };
         }
         //Legacy graph fixtures remain explicitly outside joined source route.
         //No production source installation uses the copied byte.

@@ -103,7 +103,7 @@ fn install_snapshot(intro: &mut Intro, presenter: &Presenter, save: &Path, refre
         view.details_visible = false;
         view.mouse_buttons = [false; 2];
         view.live_status = Some(status);
-        view.prompts = crate::prompt::State::default();
+        view.prompts = crate::prompt::SharedState::default();
         let dialog = crate::human_dialog::Dialog {
             title: 1934,
             body: 1935,
@@ -359,7 +359,7 @@ fn modal_arrow_releases_retire_held_state_and_preserve_admitted_taps() {
             // Establish ordinary admitted input, rather than seed held bits.
             {
                 let view = intro.inspection.as_mut().unwrap();
-                view.prompts = crate::prompt::State::default();
+                view.prompts = crate::prompt::SharedState::default();
                 view.stats_requested = false;
                 view.result = None;
                 view.result_pending = None;
@@ -774,7 +774,7 @@ fn escape_and_options_button_open_options_over_a_prompt_and_continue_returns_to_
             assert_eq!(view.prompts.take_dialog_replies().len(), 1);
 
             // A held pause reason (0x8b22d8) stops Escape over the prompt.
-            view.prompts = crate::prompt::State::default();
+            view.prompts = crate::prompt::SharedState::default();
             view.prompts.submit(prompt.clone());
             view.live_status.as_mut().unwrap().script_paused = true;
             escape(&mut intro, true);

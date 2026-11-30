@@ -547,6 +547,9 @@ impl super::endpoint::Context for UiContext<'_> {
     }
     fn tutorial(&mut self, operation: NativeOperation, owner: &mut Owner) -> Result<(), String> {
         match operation {
+            NativeOperation::EndPresentation(step) => {
+                super::direct_end::present(self.view, self.assets, owner, step)
+            }
             NativeOperation::TutorialMode { mode: 6, .. } => {
                 owner.set_kind(6);
                 Ok(())

@@ -82,8 +82,8 @@ impl Intro {
                     .and_then(|menu| view.toolbar_target(menu, &self.assets.selection.blocks))
                     .map(|a| a.tooltip());
                 let time_icon = view.time_tooltip(&self.assets.time_panel);
-                let speed_icon = time_icon
-                    .filter(|(button, _)| *button == crate::time_panel::Button::Speed)
+                let hud_icon = view
+                    .hud_tooltip(&self.assets.time_panel, self.menu.as_ref())
                     .map(|(_, id)| id);
                 let panel_target = self
                     .menu
@@ -100,8 +100,14 @@ impl Intro {
                         };
                         (identity, id)
                     })
-                    .or_else(|| speed_icon.or(side_icon).or(icon).map(|id| (id, id)));
-                let visible_icon = view.icon_tooltip_dwell.advance_widget(target);
+                    .or_else(|| hud_icon.or(side_icon).or(icon).map(|id| (id, id)));
+                let visible_icon = if target.is_some_and(|(_, id)| Some(id) == hud_icon)
+                    && let Some(tick) = view.time_panel.interface_ticks()
+                {
+                    view.icon_tooltip_dwell.advance_widget_at(target, tick)
+                } else {
+                    view.icon_tooltip_dwell.advance_widget(target)
+                };
                 let tooltip_state = time_icon
                     .filter(|(button, _)| {
                         *button == crate::time_panel::Button::ScenarioReminder
@@ -1063,17 +1069,16 @@ impl Intro {
                         );
                     }
                 }
-                if view.prompts.visible()
-                    && let Some(menu) = &self.menu
-                {
-                    view.prompts.cursor(
+                if let Some(menu) = &self.menu
+                    && let Some(snapshot) = view.prompts.snapshot(
                         view.pointer
                             .map(|p| p.map(|v| v as f32 * 0.5))
                             .unwrap_or([-1.; 2]),
-                    );
-                    let panel = menu.prompt_assets().prepare_positioned(
+                    )
+                {
+                    let panel = menu.prompt_assets().prepare_snapshot(
                         &self.renderer,
-                        &view.prompts,
+                        &snapshot,
                         view.live_status.as_ref().map_or([0.; 2], |status| {
                             status.tutorial_interaction.prompt_offset()
                         }),

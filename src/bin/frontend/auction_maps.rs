@@ -324,8 +324,11 @@ mod tests {
                 None,
                 &[],
                 None,
-                [1024., 768.],
-                None,
+                Projection::new(
+                    [1024., 768.],
+                    crate::render_settings::FrameLayout::Stretch,
+                    [1280, 960],
+                ),
             )
             .unwrap();
         for (i, &[l, t, r, b]) in assets.buttons.iter().enumerate() {
@@ -604,8 +607,7 @@ mod tests {
                 Some(&maps),
                 &[],
                 None,
-                [1280., 960.],
-                None,
+                Projection::default(),
             )
             .unwrap();
         let title = hud

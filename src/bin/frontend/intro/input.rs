@@ -1195,41 +1195,43 @@ impl Intro {
                 && !tutorial_business_hit
                 && !tutorial_auction_hit
             {
-                if let Some(menu) = &self.menu {
-                    view.prompts.cursor(
+                if let Some(menu) = &self.menu
+                    && let Some(snapshot) = view.prompts.snapshot(
                         view.pointer
                             .map(|p| p.map(|v| v as f32 * 0.5))
                             .unwrap_or([-1.; 2]),
-                    );
-                    if button == winit::event::MouseButton::Left {
-                        if let Some(dialog) = view.prompts.request().and_then(|r| r.dialog) {
-                            let offset = view.live_status.as_ref().map_or([0.; 2], |status| {
+                    )
+                    && button == winit::event::MouseButton::Left
+                {
+                    if let Some(dialog) = snapshot.state().request().and_then(|r| r.dialog) {
+                        let offset = view.live_status.as_ref().map_or([0.; 2], |status| {
+                            status.tutorial_interaction.prompt_offset()
+                        });
+                        let buttons = menu
+                            .prompt_assets()
+                            .dialog_buttons(dialog.button_count)
+                            .into_iter()
+                            .map(|b| {
+                                [
+                                    b[0] + offset[0],
+                                    b[1] + offset[1],
+                                    b[2] + offset[0],
+                                    b[3] + offset[1],
+                                ]
+                            })
+                            .collect::<Vec<_>>();
+                        view.prompts
+                            .dialog_mouse(snapshot.generation(), pressed, &buttons);
+                    } else if let Some(id) = view.prompts.request_left_button(
+                        snapshot.generation(),
+                        pressed,
+                        menu.prompt_assets().button_at(
+                            view.live_status.as_ref().map_or([0.; 2], |status| {
                                 status.tutorial_interaction.prompt_offset()
-                            });
-                            let buttons = menu
-                                .prompt_assets()
-                                .dialog_buttons(dialog.button_count)
-                                .into_iter()
-                                .map(|b| {
-                                    [
-                                        b[0] + offset[0],
-                                        b[1] + offset[1],
-                                        b[2] + offset[0],
-                                        b[3] + offset[1],
-                                    ]
-                                })
-                                .collect::<Vec<_>>();
-                            view.prompts.dialog_mouse(pressed, &buttons);
-                        } else if let Some(id) = view.prompts.request_left_button(
-                            pressed,
-                            menu.prompt_assets().button_at(
-                                view.live_status.as_ref().map_or([0.; 2], |status| {
-                                    status.tutorial_interaction.prompt_offset()
-                                }),
-                            ),
-                        ) {
-                            let _ = view.dismiss_prompt(id);
-                        }
+                            }),
+                        ),
+                    ) {
+                        let _ = view.dismiss_prompt(id);
                     }
                 }
                 return;

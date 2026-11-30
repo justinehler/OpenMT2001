@@ -86,6 +86,26 @@ fn actual_chat_identity_guard_rereads_requested_not_voting_g_body_or_moving() {
             .is_err()
     );
 }
+#[test]
+fn graph_media_read_allows_unprobed_host_and_preserves_known_results() {
+    use crate::live_host::process_runtime::{MediaOutcome, MediaSite};
+    let process = crate::live_host::process_runtime::test_fixture();
+    let mut graph = ui_graph::refresh_fixture([0; 600]);
+    let mut cells = loader_cells();
+    cells.heap_allocation(0x57e710, 0x88).unwrap();
+    cells.set_word(0x57e710 + 0x84, 0x57ef28).unwrap();
+    graph.bind_process_source(process.clone(), &cells).unwrap();
+    // The source handle, rather than the legacy copied byte, owns this gate.
+    graph.dispatch_blocked = 1;
+    assert_eq!(graph.media_dispatch_blocked().unwrap(), 0);
+    for (outcome, expected) in [(MediaOutcome::OriginalBypass, 1), (MediaOutcome::Valid, 0)] {
+        process
+            .validate_media(MediaSite::Startup4b94eb, || Ok(outcome))
+            .unwrap();
+        assert_eq!(graph.media_dispatch_blocked().unwrap(), expected);
+    }
+}
+
 fn loader_cells() -> process_image::Cells {
     let mut pe = vec![0; 0x200];
     pe[..2].copy_from_slice(b"MZ");

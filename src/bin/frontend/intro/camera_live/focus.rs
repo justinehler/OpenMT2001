@@ -21,6 +21,7 @@ pub enum ChildKey {
     ComparisonToggle,
     Locator(u32),
     Compass,
+    Card,
     Time(crate::time_panel::Button),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -246,18 +247,12 @@ pub fn present(
     let panel = menu.and_then(|menu| view.panel_tooltip(menu, &assets.selection.blocks));
     let child = if let Some(panel) = panel {
         Some(panel)
-    } else if let Some((button, id)) = view.time_tooltip(&assets.time_panel) {
-        Some((ChildKey::Time(button), id))
+    } else if let Some(hud) = view.hud_tooltip(&assets.time_panel, menu) {
+        Some(hud)
     } else if let Some(action) = toolbar {
         Some((ChildKey::Toolbar(action.index()), action.tooltip()))
     } else if let Some(id) = locator {
         Some((ChildKey::Locator(id), id))
-    } else if view.over_navigation() {
-        // Only an explicitly installed UI mode state supplies this label.
-        // Raw camera kind and a guessed/default mode are never consulted.
-        view.camera_navigation
-            .as_ref()
-            .map(|state| (ChildKey::Compass, state.compass_identifier()))
     } else {
         None
     };
@@ -286,6 +281,31 @@ pub fn present(
 #[cfg(test)]
 mod panel_tests {
     use super::{ChildKey, Focus};
+
+    #[test]
+    fn hud_children_restart_dwell_on_entry_and_compass_mode_change() {
+        assert_eq!(crate::time_panel::Button::Manager.tooltip(1), Some(1681));
+        assert_eq!(crate::time_panel::Button::Options.tooltip(1), None);
+        let mut focus = Focus::default();
+        for (key, id) in [
+            (ChildKey::Card, 1489),
+            (ChildKey::Time(crate::time_panel::Button::Manager), 1681),
+            (ChildKey::Compass, 1142),
+            (ChildKey::Compass, 1143),
+        ] {
+            focus.show_child(key, id, false).unwrap();
+            assert_eq!(focus.caption(), None);
+            for _ in 0..25 {
+                focus.advance();
+                focus.show_child(key, id, false).unwrap();
+                assert_eq!(focus.caption(), None);
+            }
+            focus.advance();
+            assert_eq!(focus.caption(), Some(id));
+        }
+        focus.clear_child();
+        assert_eq!(focus.caption(), None);
+    }
 
     #[test]
     fn saved_city_world_dwell_counts_interface_updates_between_renders() {
