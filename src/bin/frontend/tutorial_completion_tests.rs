@@ -52,9 +52,11 @@ fn short_tutorial_body(id: u32) {
     let text = fs::read(language.join("tycoon.bin")).unwrap();
     let mut at = 0;
     let strings = offsets
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|length| {
-            let end = at + usize::from(u16::from_le_bytes(length.try_into().unwrap()));
+            let end = at + usize::from(u16::from_le_bytes(*length));
             let value = &text[at..end];
             at = end;
             value
