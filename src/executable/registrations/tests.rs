@@ -224,6 +224,57 @@ fn adjacent_unrelated_values_do_not_hide_a_complete_family() {
 }
 
 #[test]
+fn trailing_constant_families_do_not_rotate_business_bindings() {
+    let mut f = Fixture::new();
+    f.family("slot_", 52, false);
+    for id in 0..45 {
+        f.call(&format!("shop_{id}"), id, RECEIVER, BINDER);
+    }
+    for id in 0..3 {
+        f.call(&format!("class_{id}"), id, RECEIVER, BINDER);
+    }
+    let raw = RawPe::parse(&f.bytes).unwrap();
+    let products = Registrations::discover(&raw).unwrap();
+    assert_eq!(products.businesses.len(), 45);
+    for (id, entry) in products.businesses.iter().enumerate() {
+        assert_eq!(entry.name, format!("shop_{id}").as_bytes());
+        assert_eq!(entry.ordinal, id as u32);
+    }
+}
+
+#[test]
+fn general_ordinal_decoder_retains_arbitrary_ordering() {
+    let mut f = Fixture::new();
+    for id in [4, 0, 7, 2, 6, 1, 5, 3] {
+        f.call(&format!("entry_{id}"), id, RECEIVER, BINDER);
+    }
+    let raw = RawPe::parse(&f.bytes).unwrap();
+    let spec = NumericSpec {
+        count: 8,
+        values: NumericValues::Ordinals,
+    };
+    let products = discover_numeric(&raw, spec).unwrap();
+    assert_eq!(
+        products
+            .entries
+            .iter()
+            .map(|entry| entry.value)
+            .collect::<Vec<_>>(),
+        vec![4, 0, 7, 2, 6, 1, 5, 3]
+    );
+    assert!(
+        discover_numeric(
+            &raw,
+            NumericSpec {
+                values: NumericValues::ConsecutiveOrdinals,
+                ..spec
+            }
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn rejects_duplicate_incorrect_ordinals_names_and_targets() {
     for mutation in 0..10 {
         let mut f = Fixture::new();

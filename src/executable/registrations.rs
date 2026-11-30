@@ -175,6 +175,9 @@ pub struct BindingGraph {
 pub enum NumericValues {
     /// Exactly one occurrence of every ordinal in 0..count; order may vary.
     Ordinals,
+    /// A complete ordinal family emitted consecutively in either direction.
+    /// This separates a table from following constants that restart at zero.
+    ConsecutiveOrdinals,
     /// Nonnegative, exactly represented integer values (e.g. language IDs).
     Integers,
 }
@@ -519,7 +522,7 @@ fn inspect_run<'a>(
         // A complete ordinal family cannot be an interior slice of a larger
         // complete family. Adjacent unrelated high values are distractors,
         // not evidence that the smaller family is incomplete.
-        if spec.values == NumericValues::Ordinals && is_subfamily(calls, start, spec.count) {
+        if spec.values != NumericValues::Integers && is_subfamily(calls, start, spec.count) {
             continue;
         }
         if let Some(candidate) = validate_window(raw, window, spec)? {
@@ -574,11 +577,21 @@ fn validate_window<'a>(
     else {
         return Ok(None);
     };
-    if spec.values == NumericValues::Ordinals {
+    if spec.values != NumericValues::Integers {
         let ordinals: BTreeSet<_> = values.iter().copied().collect();
         if ordinals.len() != spec.count || ordinals.iter().copied().ne(0..spec.count as u32) {
             return Ok(None);
         }
+    }
+    if spec.values == NumericValues::ConsecutiveOrdinals
+        && !values
+            .windows(2)
+            .all(|pair| pair[0].checked_add(1) == Some(pair[1]))
+        && !values
+            .windows(2)
+            .all(|pair| pair[1].checked_add(1) == Some(pair[0]))
+    {
+        return Ok(None);
     }
     let graph = calls[0].graph;
     if calls.iter().any(|call| call.graph != graph) {
@@ -645,14 +658,14 @@ impl Registrations {
             raw,
             NumericSpec {
                 count: 52,
-                values: NumericValues::Ordinals,
+                values: NumericValues::ConsecutiveOrdinals,
             },
         )?;
         let businesses = discover_numeric(
             raw,
             NumericSpec {
                 count: 45,
-                values: NumericValues::Ordinals,
+                values: NumericValues::ConsecutiveOrdinals,
             },
         )?;
         if blocks.graph != businesses.graph {
