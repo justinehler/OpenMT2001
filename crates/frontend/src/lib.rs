@@ -2,6 +2,7 @@
 //! not depend on the intro/Host top of the binary (#99). The sources stay in
 //! src/bin/frontend for now; the binary names these modules as `crate::<module>`.
 #![cfg(feature = "native")]
+pub mod build_info;
 // Library modules these sources still name as crate::<module> (#99).
 use openmt2001::{
     auction_controls, campaign_store, compatibility, human_dialog, save_menu,

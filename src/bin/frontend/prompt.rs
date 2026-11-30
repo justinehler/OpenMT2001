@@ -13,13 +13,12 @@ fn card_body(request: &Request, strings: &[Vec<u8>]) -> Result<Vec<Vec<u8>>, Str
         .actor
         .iter()
         .position(|b| *b == 0)
-        .ok_or("unterminated card actor name")?;
+        .unwrap_or(card.actor.len());
     // 41bdf0 passes the code-page name to 441150 -> 4e7fe0 -> 4e7690.
-    let name = openmt2001::prompt_format::map_text(
+    let name = openmt2001::prompt_format::map_text_lossy(
         &card.actor[..end],
         strings.first().ok_or("card language map missing")?,
-    )
-    .ok_or("card language map truncated")?;
+    );
     // 41c906/41c947 use 441150 -> 4e8410 -> 4e7fe0, just as 41b800 does.
     // This also expands block references inside the card name in the notice.
     let mut body = vec![
@@ -726,7 +725,7 @@ impl Assets {
             } else if scripted.is_some() {
                 scripted
             } else if font == 0 && state.literal_body.is_some() {
-                Some(vec![state.literal_body.clone().unwrap()])
+                state.literal_body.clone().map(|text| vec![text])
             } else if field_index == 0
                 && let Some(dialog) = request.dialog
             {
@@ -751,10 +750,14 @@ impl Assets {
                 Vec::new()
             };
             let paragraphs = formatted.as_ref().unwrap_or(&ordinary);
+            let paragraphs = paragraphs
+                .iter()
+                .map(|text| ui::supported_text(&self.tabs[font], text))
+                .collect::<Result<Vec<_>, _>>()?;
             let mut pages = self.fonts[font].clone();
             for quad in text_quads(
                 &self.tabs[font],
-                paragraphs,
+                &paragraphs,
                 bounds,
                 center,
                 margin,
@@ -802,9 +805,9 @@ fn load_warning_strings(
     Field::ALL
         .into_iter()
         .map(Field::message_id)
-        .chain([WARNING_TITLE])
+        .chain([WARNING_TITLE, openmt2001::network::commands::LATE_MESSAGE])
         .map(|id| {
-            let raw = crate::ui_text::resources::ntbs(image, id, 64)?;
+            let raw = crate::ui_text::resources::ntbs(image, id, 256)?;
             Ok((id, literal_glyphs(&raw, alphabet)?))
         })
         .collect()
@@ -817,8 +820,8 @@ mod synchronization_warning_tests {
 
     #[test]
     fn warning_text_is_loaded_by_executable_id_and_mapped_through_language_row_zero() {
-        const START: u32 = 0x541900;
-        const SIZE: usize = 0x18800;
+        const START: u32 = 0x539e00;
+        const SIZE: usize = 0x20400;
         let mut bytes = vec![0; 0x200 + SIZE];
         bytes[..2].copy_from_slice(b"MZ");
         bytes[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
@@ -834,7 +837,7 @@ mod synchronization_warning_tests {
         let ids: Vec<_> = Field::ALL
             .into_iter()
             .map(Field::message_id)
-            .chain([WARNING_TITLE])
+            .chain([WARNING_TITLE, openmt2001::network::commands::LATE_MESSAGE])
             .collect();
         let alphabet: Vec<_> = (0..224u8).map(|c| c.wrapping_add(7)).collect();
         for (index, id) in ids.iter().enumerate() {
@@ -844,7 +847,7 @@ mod synchronization_warning_tests {
         }
         let image = openmt2001::pe::PeImage::parse(&bytes).unwrap();
         let strings = load_warning_strings(&image, &[&alphabet]).unwrap();
-        assert_eq!(strings.len(), 8);
+        assert_eq!(strings.len(), 9);
         for (index, id) in ids.iter().enumerate() {
             assert_eq!(
                 strings[id],
@@ -2282,6 +2285,56 @@ mod card_text_tests {
             }),
         }
     }
+    #[test]
+    fn peer_names_all_bytes_lengths_and_tokens_draw_in_card_and_human_dialogs() {
+        use crate::ui::peer_text_test as peer;
+        use openmt2001::human_dialog::{Argument, Dialog};
+        let tab = ui::synthetic_text_font(5, 8);
+        let mut rows = vec![vec![]; 2449];
+        rows[1] = encoded(b"%s played a card.");
+        for map in [peer::alphabet(), (0..95).collect()] {
+            rows[0] = map;
+            for name in peer::cases() {
+                let _ = peer::received_snapshot(&name, 2);
+                let mut request = request();
+                request.card.as_mut().unwrap().amount = None;
+                let actor = &mut request.card.as_mut().unwrap().actor;
+                actor.fill(0);
+                let count = name.len().min(actor.len());
+                actor[..count].copy_from_slice(&name[..count]);
+                let card = card_body(&request, &rows).unwrap();
+                let dialog = Dialog {
+                    body: 1,
+                    arguments: [
+                        Argument::name(&name),
+                        Argument::Integer(0),
+                        Argument::Integer(0),
+                    ],
+                    argument_count: 1,
+                    ..Default::default()
+                };
+                let human = dialog.paragraphs(&rows).unwrap();
+                for paragraphs in [card, human] {
+                    let paragraphs = paragraphs
+                        .iter()
+                        .map(|p| ui::supported_text(&tab, p).unwrap())
+                        .collect::<Vec<_>>();
+                    text_quads(
+                        &tab,
+                        &paragraphs,
+                        [0., 0., 300., 120.],
+                        false,
+                        4,
+                        0,
+                        2,
+                        [0.; 2],
+                    )
+                    .unwrap();
+                }
+            }
+        }
+    }
+
     #[test]
     fn notice_resolves_card_name_and_affected_body_with_literal_actor() {
         let mut rows = vec![vec![]; 2449];

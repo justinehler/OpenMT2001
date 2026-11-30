@@ -3228,7 +3228,11 @@ impl Assets {
             );
             surfaces.push(icon);
         }
-        let name = state.player.name()?;
+        let name = finance_player_name(
+            &state.player,
+            &self.tab,
+            self.strings.first().ok_or("finance language map missing")?,
+        )?;
         let token = [b'%' - 32, b's' - 32];
         let format = &self.strings[1446];
         let at = format
@@ -4144,8 +4148,17 @@ impl Locator {
         p: Option<[i32; 2]>,
         pressed: bool,
     ) -> Option<usize> {
-        self.tutorial_activated = None;
         self.refresh_scene(scene);
+        self.mouse_input(assets, p, pressed)
+    }
+
+    fn mouse_input(
+        &mut self,
+        assets: &Assets,
+        p: Option<[i32; 2]>,
+        pressed: bool,
+    ) -> Option<usize> {
+        self.tutorial_activated = None;
         self.pointer(assets, p);
         let action = p.map(|p| assets.hit(self, p)).unwrap_or(Action::None);
         if pressed {
@@ -4177,6 +4190,10 @@ impl Locator {
                 self.people_mode = crate::people_markers::step(self.people_mode, right);
             }
             Action::CityMode(ownership) => {
+                // 0x410bc0 -> 0x4105c7: even the active People tab resets.
+                if ownership == 0 {
+                    self.people_mode = 0;
+                }
                 self.rights_mode = ownership == 2;
                 self.ownership_mode = ownership == 3;
                 self.prestige_mode = ownership == 1;
@@ -4195,6 +4212,15 @@ impl Locator {
                 self.city_info = false;
             }
             Action::City => {
+                // 0x410ee0 re-applies the retained City page on a tab change.
+                // Showing the existing panel (0x40f550) does not do this.
+                if !self.city_info
+                    && !self.prestige_mode
+                    && !self.rights_mode
+                    && !self.ownership_mode
+                {
+                    self.people_mode = 0;
+                }
                 self.poll_info = false;
                 self.open = !self.open || !self.city_info;
                 self.city_info = true;
@@ -7071,3 +7097,42 @@ mod main_title_tests {
 #[cfg(test)]
 #[path = "locator/fidelity_tests.rs"]
 mod fidelity_tests;
+
+#[cfg(test)]
+#[path = "locator/people_entry_tests.rs"]
+mod people_entry_tests;
+
+fn finance_player_name(
+    state: &crate::player_info::State,
+    tab: &[u8],
+    alphabet: &[u8],
+) -> Result<Vec<u8>, String> {
+    ui::supported_text(tab, &state.name(alphabet)?)
+}
+
+#[test]
+fn peer_names_all_bytes_lengths_and_tokens_draw_in_finance_titles() {
+    use crate::ui::peer_text_test as peer;
+    let tab = ui::synthetic_text_font(5, 8);
+    let mut record = [0; 440];
+    record[0xc] = 1;
+    let mut state = crate::player_info::State::new(&[record]).unwrap();
+    for alphabet in [peer::alphabet(), (0..95).collect()] {
+        for name in peer::cases() {
+            let _ = peer::received_snapshot(&name, 2);
+            let field = &mut state.records[0][0x154..];
+            field.fill(0);
+            let count = name.len().min(field.len());
+            field[..count].copy_from_slice(&name[..count]);
+            let name = finance_player_name(&state, &tab, &alphabet).unwrap();
+            ui::text_widget_style4(
+                &mut [Surface::solid(), Surface::solid()],
+                &tab,
+                &name,
+                [0., 0., 200., 40.],
+                u32::MAX,
+            )
+            .unwrap();
+        }
+    }
+}
