@@ -25,6 +25,33 @@ fn auxiliary(player: &Player, reference: u32) -> Result<usize, String> {
         .position(|a| a.reference == reference)
         .ok_or_else(|| format!("player inbox reference {reference:08x} unresolved"))
 }
+/// Visit the queued messages from head to tail by auxiliary index. Appends go
+/// to the end of the auxiliaries, so each search starts after the previous
+/// message and a walk stays linear in the inbox length.
+fn walk_inbox(player: &Player, mut visit: impl FnMut(usize)) -> Result<(), String> {
+    let mut reference = word(&player.bytes, 0x218);
+    let mut from = 0;
+    let mut visited = 0;
+    while reference != 0 {
+        if visited >= player.auxiliaries.len() {
+            return Err("player inbox chain is cyclic".into());
+        }
+        visited += 1;
+        let (earlier, later) = player.auxiliaries.split_at(from);
+        let matches = |a: &Auxiliary| a.reference == reference;
+        let index = match later.iter().position(matches) {
+            Some(offset) => from + offset,
+            None => earlier
+                .iter()
+                .position(matches)
+                .ok_or_else(|| format!("player inbox reference {reference:08x} unresolved"))?,
+        };
+        visit(index);
+        reference = word(&player.auxiliaries[index].bytes, 0x2c);
+        from = index + 1;
+    }
+    Ok(())
+}
 /// Append a complete descriptor, preserving its prior/padding bytes.
 pub fn enqueue(
     player: &mut Player,
@@ -52,25 +79,15 @@ pub fn enqueue(
     put(&mut node.bytes, 0x2c, 0);
     let reference = node.reference;
     player.auxiliaries.push(node);
-    let mut tail = word(&player.bytes, 0x218);
-    if tail == 0 {
+    if word(&player.bytes, 0x218) == 0 {
         put(&mut player.bytes, 0x218, reference);
         return Ok(true);
     }
-    let mut visited = 0;
-    loop {
-        if visited >= player.auxiliaries.len() {
-            return Err("player inbox chain is cyclic".into());
-        }
-        visited += 1;
-        let index = auxiliary(player, tail)?;
-        let next = word(&player.auxiliaries[index].bytes, 0x2c);
-        if next == 0 {
-            put(&mut player.auxiliaries[index].bytes, 0x2c, reference);
-            return Ok(true);
-        }
-        tail = next;
-    }
+    // The new message is not linked yet, so the walk ends at the old tail.
+    let mut tail = 0;
+    walk_inbox(player, |index| tail = index)?;
+    put(&mut player.auxiliaries[tail].bytes, 0x2c, reference);
+    Ok(true)
 }
 /// Copy into the constructor-owned scratch record before releasing the head.
 /// The native scratch link word is copied too, even though it points onward.
@@ -285,11 +302,30 @@ pub fn produce_in(
     )
 }
 
+/// Messages one sender may have waiting in an inbox that takes them from a
+/// peer. The original has no limit, and an inbox gives up at most one message
+/// per controller visit (none while paused), so a peer that keeps sending
+/// would grow it and the cost of every later append without end. An honest
+/// player sends one message per click, far below this.
+const WAITING_PER_SENDER: usize = 256;
+
+fn waiting_from(player: &Player, sender: u8) -> Result<usize, String> {
+    let mut count = 0;
+    if player.bytes.len() >= 0x21c {
+        walk_inbox(player, |index| {
+            count += usize::from(player.auxiliaries[index].bytes[0x14] == sender);
+        })?;
+    }
+    Ok(count)
+}
+
 /// A player message that arrived from another peer (0x451fe0). The authority
 /// routes it exactly like a local send (0x451720): broadcaster, local inbox,
 /// or a forward to the recipient's peer. A client applies it (0x450a30): kind
 /// 0x26 first refreshes its property view, then only the local current player
-/// queues it. Returns whether a local inbox took it.
+/// queues it. A message whose sender already has `WAITING_PER_SENDER` waiting in
+/// the recipient's inbox here is discarded. Returns whether a local inbox took
+/// it.
 pub fn receive<P: Players>(
     packet: &Packet,
     authority: bool,
@@ -305,6 +341,12 @@ pub fn receive<P: Players>(
             .iter()
             .any(|&slot| slot != 0xff && players.get(usize::from(slot)).is_none())
         || (!authority && packet[0x15] == 0xff)
+    {
+        return Ok(false);
+    }
+    // A broadcast recipient (0xff) names no inbox.
+    if let Some(recipient) = players.get(usize::from(packet[0x15]))
+        && waiting_from(recipient, packet[0x14])? >= WAITING_PER_SENDER
     {
         return Ok(false);
     }
@@ -439,6 +481,85 @@ mod tests {
         }
         out
     }
+    /// A live row with an empty inbox; kind 1 is a computer player.
+    fn row(reference: u32, kind: u32) -> Player {
+        let mut bytes = vec![0; 0x220];
+        bytes[0x10] = 1;
+        put(&mut bytes, 0x154, kind);
+        put(&mut bytes, 0x210, reference + 1);
+        Player {
+            reference,
+            bytes,
+            auxiliaries: vec![Auxiliary {
+                reference: reference + 1,
+                bytes: [0; 0x30],
+            }],
+        }
+    }
+    /// The payload words of the waiting messages, head first.
+    fn waiting(player: &Player) -> Vec<u32> {
+        let mut out = Vec::new();
+        walk_inbox(player, |index| {
+            out.push(word(&player.auxiliaries[index].bytes, 0x18));
+        })
+        .unwrap();
+        out
+    }
+    fn message(recipient: i32, sender: i32, argument: i32) -> Packet {
+        descriptor([recipient, sender, 0x28, argument, 0, 0, 0, 0], 0, [0; 48])
+    }
+
+    #[test]
+    fn a_peers_flood_leaves_a_bounded_inbox_and_keeps_other_senders_in_order() {
+        // A computer row on the authority, then a client's own row.
+        for (authority, kind, current) in [(true, 1, 0x1000), (false, 0, 0x3000)] {
+            let mut players = vec![row(0x1000, 0), row(0x2000, 0), row(0x3000, kind)];
+            let mut arena = Arena { next: 0x10_0000 };
+            let mut send = |players: &mut Vec<Player>, sender, argument| {
+                receive(
+                    &message(2, sender, argument),
+                    authority,
+                    players,
+                    &mut arena,
+                    current,
+                    |route, _, _| panic!("unexpected route {route:?}"),
+                )
+                .unwrap()
+            };
+            assert!(send(&mut players, 0, 1000));
+            let limit = WAITING_PER_SENDER as i32;
+            for argument in 0..limit * 2 {
+                assert_eq!(send(&mut players, 1, argument), argument < limit);
+            }
+            // Another sender still gets in, behind what already waits.
+            assert!(send(&mut players, 0, 1001));
+            let expected: Vec<u32> = [1000]
+                .into_iter()
+                .chain(0..limit as u32)
+                .chain([1001])
+                .collect();
+            assert_eq!(waiting(&players[2]), expected);
+            assert_eq!(players[2].auxiliaries.len(), expected.len() + 1);
+            // Consuming the sender's oldest message makes room for one more.
+            pop(&mut players[2], |_, _| Ok(())).unwrap();
+            pop(&mut players[2], |_, _| Ok(())).unwrap();
+            assert!(send(&mut players, 1, 2000));
+            assert!(!send(&mut players, 1, 2001));
+        }
+    }
+
+    #[test]
+    fn append_follows_the_links_whatever_order_the_allocations_are_stored_in() {
+        let mut player = row(0x1000, 0);
+        let mut arena = Arena { next: 0x10_0000 };
+        for argument in 0..5 {
+            enqueue(&mut player, &message(0, 1, argument), || arena.allocate()).unwrap();
+        }
+        player.auxiliaries.reverse();
+        enqueue(&mut player, &message(0, 1, 5), || arena.allocate()).unwrap();
+        assert_eq!(waiting(&player), [0, 1, 2, 3, 4, 5]);
+    }
+
     #[test]
     #[ignore = "requires original player producer/inbox fixture"]
     fn matches_native_inbox() {
