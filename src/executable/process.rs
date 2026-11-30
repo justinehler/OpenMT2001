@@ -11,7 +11,8 @@ mod contexts;
 
 /// Canonical keys describe fields, not offsets from a relocated section base.
 /// The ordinary constructors at 0x4b9140, 0x4c2b60 and 0x4bab70 supersede
-/// some of these preimages. Retained fields still come from the user's loader.
+/// some of these preimages. Located fields are checked against the loader;
+/// unresolved startup fields use the same zero-initialization contract.
 pub const ROOTS: &[(u32, u32)] = &[
     (0x8b23b9, 1),
     (0x8b23c5, 1),
@@ -82,9 +83,9 @@ impl ProcessSchema {
         Self::discover_references(raw)
     }
 
-    /// Exercise structural discovery without the known-code shortcut. A
-    /// relocation-stripped unknown image has no trustworthy operand evidence;
-    /// name that dependency rather than fabricate loader preimages.
+    /// Strict structural discovery without the known-code shortcut. Diagnostic
+    /// callers can distinguish missing reference evidence from a resolved schema;
+    /// production startup uses `startup_loader` to degrade unresolved fields.
     pub fn discover_references(raw: &RawPe<'_>) -> Result<Self, String> {
         if raw.relocations().is_empty() {
             return Err("executable process startup unavailable: no base relocations or recognized code layout".into());
