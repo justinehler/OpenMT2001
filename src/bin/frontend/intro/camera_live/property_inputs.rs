@@ -1,6 +1,7 @@
 //! Capture at the live Session/UI transaction boundary, before the worker is
 //! blocked for synchronous camera/UI dispatch. No Scene or Host requests.
 use crate::block_information::{self, land_rent};
+use openmt2001::executable::text_fields::TextEntry;
 use openmt2001::{level_startup::World, pe::PeImage, player_manager::Manager};
 #[derive(Clone, Debug)]
 pub struct Category {
@@ -146,7 +147,9 @@ pub fn capture(
         categories.push(Category {
             label,
             metadata_group: *image.at(0x5385a4 + label * 88, 1)?.first().unwrap(),
-            title: table(image, 0x5385a0 + metadata * 88)?.wrapping_add(3),
+            title: image
+                .text_id(TextEntry::CategoryLabel(metadata))?
+                .wrapping_add(3),
             color: word(row, 0x94)?,
             available: row[0x74],
             rights: word(row, 0x78)?,

@@ -99,7 +99,11 @@ impl Construction<'_> {
             &mut || (allocator.borrow_mut())(),
         )?;
         if kind == 0 {
-            put(&mut player.bytes, 0, 0x525e04);
+            put(
+                &mut player.bytes,
+                0,
+                crate::executable::identity::Controller::Human.vtable(),
+            );
             put(&mut player.bytes, 0x220, 0);
         } else {
             player.initialize_ai_extension(
@@ -167,7 +171,7 @@ impl Player {
         //466710's six records are intentionally untouched.
         b[0x13c4..0x13c8].fill(0);
         b[0x13c8..0x13dc].fill(255);
-        put(b, 0, 0x525c88);
+        put(b, 0, crate::executable::identity::Controller::Ai.vtable());
         put(b, 0xb3c, 0);
         put(b, 0xb40, 0);
         self.reset_ai(image, global_reset, &mut |_| {

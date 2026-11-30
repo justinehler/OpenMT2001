@@ -1922,3 +1922,7 @@ mod text_widget_style4_tests {
 #[cfg(any(test, feature = "test-support"))]
 #[path = "ui/peer_text_test.rs"]
 pub mod peer_text_test;
+
+#[cfg(test)]
+#[path = "ui/text_id_tests.rs"]
+mod text_id_tests;

@@ -195,7 +195,7 @@ pub fn set_difficulty(profile: &mut [u8; 0x650], arguments: [f64; 16]) -> Result
 }
 
 /// Original47d9f0 after selecting player+150's profile and player+13f4's row.
-pub fn rent_increase(profile: &[u8; 0x650], difficulty: i32) -> Result<i32, String> {
+pub fn rent_increase(profile: &[u8], difficulty: i32) -> Result<i32, String> {
     let offset = (0x5b0_i64 + i64::from(difficulty) * 36) as usize;
     let bytes = profile
         .get(offset..offset.saturating_add(4))

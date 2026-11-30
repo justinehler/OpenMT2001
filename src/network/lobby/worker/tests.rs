@@ -33,12 +33,409 @@ fn wait(handle: &Handle, mut accept: impl FnMut(&Update) -> bool) -> Update {
         }
     }
 }
+/// Leave gameplay unconsumed at the receiver, but prove every prior queued
+/// send arrived. Chat uses a separate worker queue and can overtake gameplay.
+pub(crate) fn gameplay_fence(sender: &Handle, binding: network::SessionBinding, receiver: &Handle) {
+    let (done, flushed) = mpsc::channel();
+    sender
+        .gameplay_commands
+        .send(Command::FlushGameplay(done))
+        .unwrap();
+    flushed.recv_timeout(WAIT).expect("gameplay sends stalled");
+    // Synchronization sends enter the reliable transport directly. Only send
+    // the marker once the worker has queued the entire gameplay prefix there.
+    let marker = Message::Barrier {
+        sender: 0,
+        complete: 0,
+    };
+    let peer = receiver.chat_view().unwrap().local_peer;
+    assert!(
+        sender
+            .send_synchronization(binding, Some(peer), marker.clone())
+            .unwrap()
+    );
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if let Some(ingress) = receiver.poll_synchronization() {
+            assert_eq!(ingress.message, marker);
+            return;
+        }
+        receiver.validate().unwrap();
+        assert!(Instant::now() < deadline, "gameplay prefix did not arrive");
+        thread::sleep(Duration::from_millis(2));
+    }
+}
 fn host_open(settings: Settings) -> Open {
     Open::Host {
         address: "127.0.0.1:0".parse().unwrap(),
         snapshot: Snapshot::host(settings, b"Host".to_vec(), 0).unwrap(),
         token_names: names(),
     }
+}
+// A real TCP relay can hold every host reply after admission while requests
+// continue flowing. Chat is an ordered fence: seeing it at the host proves the
+// preceding actions arrived without relying on thread scheduling or sleeps.
+struct DelayedReplies {
+    address: SocketAddr,
+    held: std::sync::Arc<AtomicBool>,
+    requests_held: std::sync::Arc<AtomicBool>,
+    stop: std::sync::Arc<AtomicBool>,
+    relay: Option<thread::JoinHandle<()>>,
+}
+impl DelayedReplies {
+    fn new(host: SocketAddr) -> Self {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let held = std::sync::Arc::new(AtomicBool::new(false));
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let requests_held = std::sync::Arc::new(AtomicBool::new(false));
+        let requests_paused = requests_held.clone();
+        let paused = held.clone();
+        let stopped = stop.clone();
+        listener.set_nonblocking(true).unwrap();
+        let relay = thread::spawn(move || {
+            let mut client = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => (),
+                    Err(e) => panic!("{e}"),
+                }
+                if stopped.load(Ordering::Relaxed) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(1));
+            };
+            let mut server = std::net::TcpStream::connect(host).unwrap();
+            client.set_nonblocking(true).unwrap();
+            server.set_nonblocking(true).unwrap();
+            let mut to_host = Vec::new();
+            let mut to_client = Vec::new();
+            let mut bytes = [0; 4096];
+            while !stopped.load(Ordering::Relaxed) {
+                for (source, buffer) in [(&mut client, &mut to_host), (&mut server, &mut to_client)]
+                {
+                    match source.read(&mut bytes) {
+                        Ok(0) => return,
+                        Ok(n) => buffer.extend_from_slice(&bytes[..n]),
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => (),
+                        Err(_) => return,
+                    }
+                }
+                for (target, buffer, enabled) in [
+                    (
+                        &mut server,
+                        &mut to_host,
+                        !requests_paused.load(Ordering::Relaxed),
+                    ),
+                    (&mut client, &mut to_client, !paused.load(Ordering::Relaxed)),
+                ] {
+                    if enabled && !buffer.is_empty() {
+                        match target.write(buffer) {
+                            Ok(n) => {
+                                buffer.drain(..n);
+                            }
+                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => (),
+                            Err(_) => return,
+                        }
+                    }
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+        });
+        Self {
+            address,
+            held,
+            requests_held,
+            stop,
+            relay: Some(relay),
+        }
+    }
+}
+impl Drop for DelayedReplies {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(relay) = self.relay.take() {
+            relay.join().unwrap();
+        }
+    }
+}
+fn delayed_client(host: &Handle, token: i8) -> (DelayedReplies, Handle, View) {
+    let Update::Lobby(view) = wait(host, |u| matches!(u, Update::Lobby(_))) else {
+        panic!()
+    };
+    let probe = spawn_worker(owner(), Open::Probe(view.address)).unwrap();
+    let Update::Probed(mut selection) = wait(&probe, |u| matches!(u, Update::Probed(_))) else {
+        panic!()
+    };
+    drop(probe);
+    let relay = DelayedReplies::new(view.address);
+    selection.address = relay.address;
+    let client = spawn_worker(
+        owner(),
+        Open::Join {
+            selection,
+            name: b"Client".to_vec(),
+            token,
+        },
+    )
+    .unwrap();
+    let Update::Lobby(view) = wait(&client, |u| matches!(u, Update::Lobby(_))) else {
+        panic!()
+    };
+    relay.held.store(true, Ordering::Relaxed);
+    (relay, client, view)
+}
+fn lobby_revision(handle: &Handle, revision: u64) -> View {
+    let Update::Lobby(view) = wait(
+        handle,
+        |u| matches!(u, Update::Lobby(v) if v.snapshot.revision >= revision),
+    ) else {
+        panic!()
+    };
+    view
+}
+#[test]
+fn rapid_client_actions_survive_delayed_replies() {
+    let host = spawn_worker(owner(), host_open(settings())).unwrap();
+    let (relay, client, initial) = delayed_client(&host, 1);
+    let row = initial.snapshot.local_row(initial.local_peer).unwrap();
+    let right = Action::Character { row, direction: 1 };
+    let left = Action::Character { row, direction: -1 };
+    let mut revision = initial.snapshot.revision;
+    for (index, (actions, token, ready)) in [
+        (vec![right, right, right], 4, false),
+        (vec![left, right], 4, false),
+        (vec![Action::Ready, Action::Ready], 4, false),
+        (vec![right, Action::Ready], 5, true),
+        (vec![Action::Ready, left], 4, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        relay.held.store(true, Ordering::Relaxed);
+        revision += actions.len() as u64;
+        for action in actions {
+            client.action(action).unwrap();
+        }
+        assert!(
+            client
+                .submit_chat(format!("batch {index}").into_bytes(), None)
+                .unwrap()
+        );
+        chat_lines(&host, index + 1);
+        relay.held.store(false, Ordering::Relaxed);
+        let view = lobby_revision(&client, revision);
+        assert_eq!(view.snapshot.revision, revision);
+        assert_eq!(view.snapshot.rows[row].player.token, token);
+        assert_eq!(view.snapshot.rows[row].player.ready, ready);
+        assert_eq!(view.snapshot.settings, initial.snapshot.settings);
+    }
+}
+#[test]
+fn rapid_host_actions_use_current_rows_before_publication() {
+    let host = spawn_worker(owner(), host_open(settings())).unwrap();
+    let (relay, client, initial) = delayed_client(&host, 1);
+    let mut expected = initial.snapshot.clone();
+    let actions = [
+        Action::Character {
+            row: 0,
+            direction: 1,
+        },
+        Action::Character {
+            row: 0,
+            direction: 1,
+        },
+        Action::Character {
+            row: 0,
+            direction: -1,
+        },
+        Action::Kind(2),
+        Action::Difficulty(2),
+        Action::Difficulty(2),
+        Action::Difficulty(2),
+        Action::Difficulty(2),
+        Action::Character {
+            row: 2,
+            direction: 1,
+        },
+        Action::Character {
+            row: 2,
+            direction: 1,
+        },
+        Action::Kind(3),
+        Action::Kind(3),
+        Action::Kind(3),
+        Action::Ready,
+        Action::Ready,
+    ];
+    for action in actions {
+        expected.action(action, &names()).unwrap();
+        host.action(action).unwrap();
+    }
+    let actual = lobby_revision(&host, expected.revision);
+    assert_eq!(actual.snapshot.rows[0].player.token, 2);
+    assert_eq!(actual.snapshot.rows[2].player.token, 4);
+    assert_eq!(actual.snapshot.rows[2].difficulty, 1);
+    assert_eq!(actual.snapshot.rows[3].player.kind, network::RowKind::Open);
+    assert_eq!(actual.snapshot.settings, initial.snapshot.settings);
+    assert_eq!(actual.snapshot, expected);
+    relay.held.store(false, Ordering::Relaxed);
+    assert_eq!(
+        lobby_revision(&client, expected.revision).snapshot,
+        expected
+    );
+}
+#[test]
+fn rapid_two_client_steps_resolve_competing_tokens_in_order() {
+    let host = spawn_worker(owner(), host_open(settings())).unwrap();
+    let (first_relay, first, _) = delayed_client(&host, 1);
+    let (second_relay, second, second_view) = delayed_client(&host, 2);
+    // Both clients know both occupied tokens before replies are withheld.
+    // Their first right steps would otherwise both choose free token 3.
+    first_relay.held.store(false, Ordering::Relaxed);
+    let first_view = lobby_revision(&first, second_view.snapshot.revision);
+    first_relay.held.store(true, Ordering::Relaxed);
+    let first_row = first_view
+        .snapshot
+        .local_row(first_view.local_peer)
+        .unwrap();
+    let second_row = second_view
+        .snapshot
+        .local_row(second_view.local_peer)
+        .unwrap();
+    let mut expected = second_view.snapshot.clone();
+    for (index, (client, peer, row)) in [
+        (&first, first_view.local_peer, first_row),
+        (&second, second_view.local_peer, second_row),
+        (&first, first_view.local_peer, first_row),
+        (&second, second_view.local_peer, second_row),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let action = Action::Character { row, direction: 1 };
+        expected
+            .request(peer, expected.client_edit(peer, action).unwrap())
+            .unwrap();
+        client.action(action).unwrap();
+        assert!(
+            client
+                .submit_chat(format!("step {index}").into_bytes(), None)
+                .unwrap()
+        );
+        chat_lines(&host, index + 1);
+    }
+    assert_eq!(expected.rows[first_row].player.token, 5);
+    assert_eq!(expected.rows[second_row].player.token, 6);
+    assert_eq!(lobby_revision(&host, expected.revision).snapshot, expected);
+    first_relay.held.store(false, Ordering::Relaxed);
+    second_relay.held.store(false, Ordering::Relaxed);
+    assert_eq!(lobby_revision(&first, expected.revision).snapshot, expected);
+    assert_eq!(
+        lobby_revision(&second, expected.revision).snapshot,
+        expected
+    );
+}
+#[test]
+fn in_flight_client_step_uses_host_changes_and_preserves_row_ownership() {
+    let host = spawn_worker(owner(), host_open(settings())).unwrap();
+    let (relay, client, initial) = delayed_client(&host, 1);
+    let row = initial.snapshot.local_row(initial.local_peer).unwrap();
+    relay.requests_held.store(true, Ordering::Relaxed);
+    client
+        .action(Action::Character { row, direction: 1 })
+        .unwrap();
+    assert!(
+        client
+            .submit_chat(b"step in flight".to_vec(), None)
+            .unwrap()
+    );
+    chat_lines(&client, 1);
+    // The host cannot edit the in-flight action's human row.
+    host.action(Action::Character { row, direction: 1 })
+        .unwrap();
+    wait(&host, |u| matches!(u, Update::Notice(_)));
+    host.action(Action::Character {
+        row: 0,
+        direction: 1,
+    })
+    .unwrap();
+    let changed = lobby_revision(&host, initial.snapshot.revision + 1);
+    assert_eq!(changed.snapshot.rows[0].player.token, 2);
+    relay.requests_held.store(false, Ordering::Relaxed);
+    chat_lines(&host, 1);
+    relay.held.store(false, Ordering::Relaxed);
+    let view = lobby_revision(&client, initial.snapshot.revision + 2);
+    assert_eq!(view.snapshot.rows[0].player.token, 2);
+    assert_eq!(view.snapshot.rows[row].player.token, 3);
+    assert!(!view.snapshot.rows[row].player.ready);
+    client
+        .action(Action::Character {
+            row: 0,
+            direction: 1,
+        })
+        .unwrap();
+    wait(&client, |u| matches!(u, Update::Notice(_)));
+    client
+        .action(Action::Character { row, direction: 1 })
+        .unwrap();
+    assert_eq!(
+        lobby_revision(&client, initial.snapshot.revision + 3)
+            .snapshot
+            .rows[row]
+            .player
+            .token,
+        4
+    );
+}
+#[test]
+fn in_flight_ready_edit_cannot_change_frozen_start_or_hide_prepare() {
+    let host = spawn_worker(owner(), host_open(settings())).unwrap();
+    let (relay, client, initial) = delayed_client(&host, 1);
+    client.action(Action::Ready).unwrap();
+    assert!(client.submit_chat(b"ready".to_vec(), None).unwrap());
+    chat_lines(&host, 1);
+    relay.held.store(false, Ordering::Relaxed);
+    let ready = lobby_revision(&client, initial.snapshot.revision + 1);
+    assert!(ready.snapshot.start_enabled());
+    relay.held.store(true, Ordering::Relaxed);
+    relay.requests_held.store(true, Ordering::Relaxed);
+    client.rename(b"name in flight".to_vec()).unwrap();
+    client.action(Action::Ready).unwrap();
+    assert!(
+        client
+            .submit_chat(b"unready in flight".to_vec(), None)
+            .unwrap()
+    );
+    chat_lines(&client, 2);
+    host.action(Action::Start).unwrap();
+    let Update::Prepare(ticket) = wait(&host, |u| matches!(u, Update::Prepare(_))) else {
+        panic!()
+    };
+    assert_eq!(ticket.view.snapshot, ready.snapshot);
+    let content = network::Content {
+        level: ready.snapshot.settings.level,
+        parameter_bits: ready.snapshot.settings.parameter_bits,
+        difficulty: ready.snapshot.settings.difficulty,
+        map_checksum: 0,
+        fingerprint: [4; 32],
+    };
+    host.prepared(Ok(content)).unwrap();
+    // The host's Prepared command precedes this chat fence, so the launch
+    // publication and Start are queued before the late edit's denial.
+    assert!(host.submit_chat(b"start sent".to_vec(), None).unwrap());
+    chat_lines(&host, 2);
+    relay.requests_held.store(false, Ordering::Relaxed);
+    chat_lines(&host, 3);
+    relay.held.store(false, Ordering::Relaxed);
+    let Update::Prepare(client_ticket) = wait(&client, |u| matches!(u, Update::Prepare(_))) else {
+        panic!()
+    };
+    assert_eq!(client_ticket.view.snapshot, ready.snapshot);
+    client.prepared(Ok(content)).unwrap();
+    wait(&host, |u| matches!(u, Update::Validated));
+    wait(&client, |u| matches!(u, Update::Validated));
 }
 #[test]
 fn loopback_probe_join_edit_revision_start_and_leave_over_real_transport() {
@@ -415,6 +812,48 @@ pub(crate) fn playing_pair(with_ai: bool) -> (Handle, Handle, u8) {
     (host, client, view.local_peer)
 }
 
+#[cfg(feature = "lua4")]
+#[test]
+fn gameplay_fence_retains_requests_across_multiple_worker_batches() {
+    use network::{
+        Transfer,
+        commands::{Gameplay, Request},
+    };
+    let (host, client, _) = playing_pair(false);
+    host.bind_world(1).unwrap();
+    let binding = client.bind_world(2).unwrap();
+    // The worker takes at most 32 queued commands per pass. The marker must
+    // follow all passes, while leaving the receiver's gameplay FIFO intact.
+    for serial in 0..96 {
+        client
+            .send_gameplay(
+                binding,
+                None,
+                Message::CommandRequest(Request::transfer(
+                    serial,
+                    Transfer {
+                        category: 7,
+                        owner: 2,
+                        amount: 500,
+                        due: 0,
+                    },
+                )),
+            )
+            .unwrap();
+    }
+    gameplay_fence(&client, binding, &host);
+    for serial in 0..96 {
+        let Some(Gameplay::Frame(ingress)) = host.poll_gameplay() else {
+            panic!("request {serial} did not precede the fence");
+        };
+        let Message::CommandRequest(request) = ingress.message else {
+            panic!("expected request {serial}");
+        };
+        assert_eq!(request.serial, serial);
+    }
+    assert!(host.poll_gameplay().is_none());
+}
+
 /// Pause after Start is sent, before any client reports its content ready.
 fn preparing_peers(count: usize) -> (Handle, Vec<(Handle, u8)>, network::Content) {
     let host = spawn_worker(owner(), host_open(settings())).unwrap();
@@ -519,6 +958,10 @@ pub(crate) fn replace_standby_candidate(
                     Err(error) => panic!("{error}"),
                 }
             };
+            // Accepted sockets can inherit the listener's nonblocking mode
+            // on Windows/macOS. This raw responder uses blocking read_exact
+            // and write_all, bounded by the timeouts below.
+            socket.set_nonblocking(false).unwrap();
             socket.set_read_timeout(Some(WAIT)).unwrap();
             socket.set_write_timeout(Some(WAIT)).unwrap();
             let mut bytes = [0; network::codec::HEADER + 13];
@@ -1727,10 +2170,23 @@ fn resumed_synchronization_waits_for_the_simulation_promotion_acknowledgment() {
         assert!(Instant::now() < end);
         thread::sleep(Duration::from_millis(5));
     }
+    // Promotion only proves the successor has adopted its end. The survivor
+    // can still be reading the standby reply, with no application connection
+    // to send on. Wait for its adoption too before sending the sample.
+    loop {
+        if let Some(Gameplay::Authority { binding, slot }) = late.poll_gameplay() {
+            assert_eq!(binding, lb);
+            assert_eq!(slot, early_slot);
+            break;
+        }
+        late.validate_binding(lb).unwrap();
+        assert!(Instant::now() < end, "survivor did not adopt its authority");
+        thread::sleep(Duration::from_millis(5));
+    }
     assert!(
         late.send_synchronization(
             lb,
-            None,
+            Some(early_slot),
             Message::StateSample(Sample {
                 sender: 2,
                 tick: 200,
@@ -1977,6 +2433,9 @@ fn removed_peers_late_edits_rejoins_chat_failure_and_eof_cannot_affect_the_lobby
         v.snapshot.rows[1].player.kind == network::RowKind::Ai
     });
     for message in [
+        Message::LobbyRequest(Request::Name {
+            name: b"Removed late name".to_vec(),
+        }),
         Message::LobbyRequest(Request::Edit {
             token: 9,
             ready: true,
@@ -2107,5 +2566,111 @@ fn peer_chat_all_admitted_bytes_and_maximum_length_keep_city_workers_bound() {
         }
         assert!(host.validate_binding(binding).is_ok());
         assert!(client.validate_binding(other).is_ok());
+    }
+}
+
+#[test]
+fn malformed_name_frames_disconnect_only_the_sender_and_keep_the_host_alive() {
+    use std::io::{Read, Write};
+    fn read_frame(socket: &mut std::net::TcpStream) -> network::Frame {
+        let mut bytes = vec![0; network::codec::HEADER];
+        socket.read_exact(&mut bytes).unwrap();
+        let length = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+        assert!(length <= network::codec::MAX_FRAME);
+        bytes.resize(network::codec::HEADER + length, 0);
+        socket
+            .read_exact(&mut bytes[network::codec::HEADER..])
+            .unwrap();
+        network::codec::decode(&bytes).unwrap()
+    }
+    let host = spawn_worker(owner(), host_open(settings())).unwrap();
+    let initial = lobby_view(&host, |_| true);
+    let (other, other_view) = join_lobby(owner(), initial.address, 2);
+    let other_row = other_view
+        .snapshot
+        .local_row(other_view.local_peer)
+        .unwrap();
+    let preserved = other_view.snapshot.rows[other_row].clone();
+    for (index, name) in [
+        vec![b'x'; 32],
+        b"control\n".to_vec(),
+        vec![0],
+        vec![127],
+        vec![0x81],
+        vec![0x8d],
+        vec![0x8f],
+        vec![0x90],
+        vec![0x9d],
+        b"extra row".to_vec(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut socket = std::net::TcpStream::connect_timeout(&initial.address, WAIT).unwrap();
+        socket.set_read_timeout(Some(WAIT)).unwrap();
+        socket.set_write_timeout(Some(WAIT)).unwrap();
+        socket
+            .write_all(
+                &network::codec::encode(&network::Frame {
+                    session: [0; 16],
+                    sequence: 0,
+                    message: Message::Hello,
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        let welcome = read_frame(&mut socket);
+        let Message::Welcome { slot } = welcome.message else {
+            panic!("expected Welcome")
+        };
+        socket
+            .write_all(
+                &network::codec::encode(&network::Frame {
+                    session: welcome.session,
+                    sequence: 0,
+                    message: Message::LobbyRequest(Request::Join {
+                        name: b"Untrusted".to_vec(),
+                        token: 3,
+                    }),
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        loop {
+            if let Message::Lobby(snapshot) = read_frame(&mut socket).message
+                && snapshot.local_row(slot).is_some()
+            {
+                break;
+            }
+        }
+        lobby_view(&host, |v| v.snapshot.local_row(slot).is_some());
+        let mut bytes = network::codec::encode(&network::Frame {
+            session: welcome.session,
+            sequence: 1,
+            message: Message::LobbyRequest(Request::Name {
+                name: b"A".to_vec(),
+            }),
+        })
+        .unwrap();
+        bytes[network::codec::HEADER + 1] = name.len() as u8;
+        bytes.splice(network::codec::HEADER + 2.., name);
+        if index == 9 {
+            bytes.push(other_row as u8);
+        }
+        let length = (bytes.len() - network::codec::HEADER) as u32;
+        bytes[8..12].copy_from_slice(&length.to_le_bytes());
+        socket.write_all(&bytes).unwrap();
+        let removed = lobby_view(&host, |v| v.snapshot.local_row(slot).is_none());
+        assert_eq!(removed.snapshot.rows[other_row], preserved);
+        assert_eq!(removed.snapshot.rows[0].player.name, b"Host");
+        assert!(host.failure.lock().unwrap().is_none());
+        assert_eq!(host.owner.phase(), Ok(network::Phase::Lobby));
+        // A subsequent owned edit reaches the authority, proving it still processes input.
+        other.rename(format!("Other {index}").into_bytes()).unwrap();
+        lobby_view(&host, |v| {
+            v.snapshot.rows[other_row].player.name == format!("Other {index}").as_bytes()
+        });
+        other.rename(preserved.player.name.clone()).unwrap();
+        lobby_view(&host, |v| v.snapshot.rows[other_row] == preserved);
     }
 }

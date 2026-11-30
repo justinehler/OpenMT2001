@@ -81,7 +81,7 @@ fn image_bytes() -> Vec<u8> {
     put(&mut bytes, offset(0x525058), 500.0f32.to_bits());
     // Cash-recovery action table: its mode word enables target production.
     put(&mut bytes, offset(0x53fc28 + 7 * 264 + 0x100), 7);
-    put(&mut bytes, offset(0x500004), 0x469210);
+    synthetic_economy::complete_defaults(&mut bytes);
     bytes
 }
 
@@ -163,7 +163,11 @@ fn player() -> Player {
             bytes: [0; 48],
         }],
     };
-    put(&mut player.bytes, 0, 0x500000);
+    put(
+        &mut player.bytes,
+        0,
+        openmt2001::executable::identity::Controller::Ai.vtable(),
+    );
     put(&mut player.bytes, 8, 100);
     put(&mut player.bytes, 0x210, 0x20000000);
     put(&mut player.bytes, 0x21c, 0x20000000);
@@ -418,9 +422,13 @@ fn ai_fatal_kind_zero_stops_live_host() {
 fn ai_unsupported_gameplay_operation_still_stops_live_host() {
     with_world(|world, image| {
         let mut player = player();
-        // A vtable target without a runtime implementation must still reach
-        // the host's explicit unsupported-operation failure.
-        put(&mut player.bytes, 0, 0x500008);
+        // The common base role's abstract handler has no runtime implementation
+        // and must still reach the host's unsupported-operation failure.
+        put(
+            &mut player.bytes,
+            0,
+            openmt2001::executable::identity::Controller::Base.vtable(),
+        );
         let mut manager = Manager {
             bytes: [0; 40],
             players: vec![player],
@@ -445,4 +453,15 @@ fn ai_unsupported_gameplay_operation_still_stops_live_host() {
                 .contains("Live session requires Ai(Decision")
         );
     });
+}
+
+mod synthetic_economy {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/support/economy_code.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/support/economy_defaults.rs"
+    ));
 }

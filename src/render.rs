@@ -1016,6 +1016,20 @@ impl Renderer {
         self.submit(target, depth, &scene.draws, true, false);
     }
 
+    /// Composite a window-wide mask, independently of the centered UI viewport.
+    /// Subsequent captions and controls retain their normal UI layout.
+    pub fn draw_full_window_overlay(
+        &mut self,
+        target: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+        scene: &PreparedScene,
+    ) {
+        let aspect_ui = self.aspect_ui;
+        self.aspect_ui = false;
+        self.draw_overlay(target, depth, scene);
+        self.aspect_ui = aspect_ui;
+    }
+
     /// Update a retained surface. Primary image, pipeline and maximum vertex
     /// count stay fixed. FacadeBlend may select its retained day/night secondary.
     pub fn update_surface(

@@ -1,4 +1,5 @@
 //! Original447e20 hourly lease countdown over authoritative category records.
+use crate::executable::text_fields::TextEntry;
 use crate::{
     category::{Call, Controls},
     category_ownership::World,
@@ -83,10 +84,7 @@ fn notify(
         )?;
     }
     let index = word(&world.categories[category], 0x8c);
-    let name = word(
-        image.at(0x5385a0u32.wrapping_add(index.wrapping_mul(88)), 4)?,
-        0,
-    );
+    let name = image.text_id(TextEntry::CategoryLabel(index))?;
     for (address, arguments, argument_count) in [
         (0x441080, [event, name, 0], 2),
         (0x429a60, [1, 0, 0], 1),

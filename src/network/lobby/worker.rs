@@ -69,6 +69,8 @@ pub struct Ticket {
     pub expected: Option<network::Content>,
 }
 enum Command {
+    #[cfg(test)]
+    FlushGameplay(mpsc::Sender<()>),
     Chat(Vec<u8>, Option<network::chat::Recipients>),
     Gameplay(network::SessionBinding, Option<Connection>, Box<Message>),
     /// An authority player message for the peer that owns its recipient.
@@ -76,6 +78,8 @@ enum Command {
     Authority(network::SessionBinding, u8),
     Stage(Box<dyn FnOnce() -> Result<network::Content, String> + Send>),
     Edit(Action),
+    Name(Vec<u8>),
+    Start(Option<Vec<u8>>),
     Prepared(std::result::Result<network::Content, String>),
     DownloadMap,
 }
@@ -282,6 +286,27 @@ impl Handle {
     pub fn download_map(&self) -> Result<(), String> {
         self.commands
             .try_send(Command::DownloadMap)
+            .map_err(|_| "Lobby is busy; try again.".into())
+    }
+    /// Publish a local name through the same owned-row request as a remote peer.
+    pub fn rename(&self, name: Vec<u8>) -> Result<(), String> {
+        Request::Name { name: name.clone() }
+            .validate()
+            .map_err(|e| e.to_string())?;
+        self.commands
+            .try_send(Command::Name(name))
+            .map_err(|e| e.to_string())
+    }
+    /// Start re-reads the host's displayed name, including an unpublished
+    /// draft. A refused Start retains that local value without broadcasting it.
+    pub fn start_with_name(&self, name: Option<Vec<u8>>) -> Result<(), String> {
+        if let Some(name) = &name {
+            Request::Name { name: name.clone() }
+                .validate()
+                .map_err(|e| e.to_string())?;
+        }
+        self.commands
+            .try_send(Command::Start(name))
             .map_err(|_| "Lobby is busy; try again.".into())
     }
     pub fn action(&self, action: Action) -> Result<(), String> {
@@ -1042,9 +1067,13 @@ fn run(
                         if !admitted {
                             return Err("Host refused the join request; probe again.".into());
                         }
-                        pending = Some(Update::Notice(
-                            "Host refused the change; the roster may have changed.".into(),
-                        ));
+                        // A late lobby edit cannot replace the Prepare update
+                        // after the authority has frozen the launch roster.
+                        if starting.is_none() {
+                            pending = Some(Update::Notice(
+                                "Host refused the change; the roster may have changed.".into(),
+                            ));
+                        }
                     }
                     _ => return Err("Unexpected message in lobby.".into()),
                 },
@@ -1170,6 +1199,11 @@ fn run(
                 other => other,
             };
             let action = match command {
+                #[cfg(test)]
+                Command::FlushGameplay(done) => {
+                    done.send(()).map_err(|_| "Gameplay test waiter closed")?;
+                    continue;
+                }
                 Command::Authority(binding, peer) => {
                     owner.validate_binding(binding).map_err(|e| e.to_string())?;
                     if snapshot.as_ref().and_then(|s| s.local_row(peer)).is_none() {
@@ -1362,6 +1396,41 @@ fn run(
                     }
                     continue;
                 }
+                Command::Name(name) => {
+                    if starting.is_none()
+                        && let Some(roster) = snapshot.as_mut().filter(|_| admitted)
+                    {
+                        let request = Request::Name { name };
+                        if host {
+                            if roster.request(local_peer, request).is_ok() {
+                                changed = true;
+                            }
+                        } else {
+                            owner
+                                .send(
+                                    peers[usize::from(authority)]
+                                        .ok_or("Host connection missing")?,
+                                    Message::LobbyRequest(request),
+                                )
+                                .map_err(|e| e.to_string())?;
+                        }
+                    }
+                    continue;
+                }
+                Command::Start(name) => {
+                    if !host || starting.is_some() {
+                        continue;
+                    }
+                    let Some(roster) = snapshot.as_mut().filter(|_| admitted) else {
+                        continue;
+                    };
+                    if let Some(name) = name
+                        && roster.request(local_peer, Request::Name { name }).is_err()
+                    {
+                        continue;
+                    }
+                    Action::Start
+                }
                 Command::Edit(action) => action,
                 Command::Stage(_) => unreachable!(),
             };
@@ -1391,6 +1460,17 @@ fn run(
                         start_deadline = Some(Instant::now() + Duration::from_secs(60));
                         pending = Some(Update::Prepare(ticket));
                     } else {
+                        // 0x4a1b40 reads the fields and silently refuses an
+                        // occupied empty name. Keep it local until a row edit
+                        // or a successful Start publishes the roster.
+                        if roster.rows.iter().any(|row| {
+                            matches!(
+                                row.player.kind,
+                                network::RowKind::Human | network::RowKind::Ai
+                            ) && row.player.name.is_empty()
+                        }) {
+                            continue;
+                        }
                         pending = Some(Update::Notice("At least two populated rows must have a character, name and readiness.".into()));
                     }
                 } else if let Open::Host { token_names, .. } = &open {
@@ -1421,9 +1501,13 @@ fn run(
                     }
                 }
             } else {
-                let request = roster
-                    .client_edit(local_peer, action)
-                    .map_err(|e| e.to_string())?;
+                let request = match roster.client_edit(local_peer, action) {
+                    Ok(request) => request,
+                    Err(error) => {
+                        pending = Some(Update::Notice(error.to_string()));
+                        continue;
+                    }
+                };
                 owner
                     .send(
                         peers[usize::from(authority)].ok_or("Host connection missing")?,
