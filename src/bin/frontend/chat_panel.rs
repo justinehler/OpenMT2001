@@ -85,8 +85,21 @@ impl Panel {
         self.pressed = None;
     }
     pub fn mouse(&mut self, point: Option<[i32; 2]>, down: bool, layout: &Layout, chat: &View) {
+        let target = Self::click_target(point, layout, chat);
+        if down {
+            self.pressed = target;
+        } else if self.pressed.take().is_some_and(|p| Some(p) == target) {
+            match target {
+                Some(6) => self.recipients.all(),
+                Some(7) => self.close(),
+                Some(i) if i < 6 => self.recipients.0[i] = !self.recipients.0[i],
+                _ => (),
+            }
+        }
+    }
+    pub fn click_target(point: Option<[i32; 2]>, layout: &Layout, chat: &View) -> Option<usize> {
         let others = other_rows(chat);
-        let target = point.and_then(|p| {
+        point.and_then(|p| {
             let p = p.map(|v| v as f32 * 0.5);
             if inside(layout.all, p) {
                 Some(6)
@@ -100,17 +113,7 @@ impl Panel {
                     .find(|(b, _)| inside(**b, p))
                     .map(|(_, &row)| row)
             }
-        });
-        if down {
-            self.pressed = target;
-        } else if self.pressed.take().is_some_and(|p| Some(p) == target) {
-            match target {
-                Some(6) => self.recipients.all(),
-                Some(7) => self.close(),
-                Some(i) if i < 6 => self.recipients.0[i] = !self.recipients.0[i],
-                _ => (),
-            }
-        }
+        })
     }
 }
 fn inside([l, t, r, b]: [f32; 4], [x, y]: [f32; 2]) -> bool {
@@ -302,6 +305,17 @@ mod tests {
             close: [130., 10., 160., 30.],
             icons: [[10., 10., 30., 30.]; 5],
         };
+        assert_eq!(Panel::click_target(Some([40, 40]), &layout, &chat), Some(1));
+        assert_eq!(
+            Panel::click_target(Some([220, 40]), &layout, &chat),
+            Some(6)
+        );
+        assert_eq!(
+            Panel::click_target(Some([280, 40]), &layout, &chat),
+            Some(7)
+        );
+        assert_eq!(Panel::click_target(Some([400, 400]), &layout, &chat), None);
+        assert_eq!(Panel::click_target(None, &layout, &chat), None);
         let mut panel = Panel::default();
         panel.recipients.all();
         panel.select_player(1, &chat);

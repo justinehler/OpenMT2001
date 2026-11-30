@@ -245,6 +245,12 @@ pub struct View {
     property_initialize_amount: bool,
 }
 impl View {
+    pub fn click_target(&self) -> Option<usize> {
+        self.property_control_hover
+            .map(|id| id as usize)
+            .or_else(|| self.row_hover.map(|slot| 1000 + slot))
+            .or_else(|| self.hover.map(|tab| 15 + tab))
+    }
     pub fn select(&mut self, category: Option<usize>) {
         if self.category != category {
             self.category = category;
@@ -616,6 +622,30 @@ impl View {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn city_press_click_property_tabs_controls_and_links_only() {
+        let mut view = super::View::default();
+        assert_eq!(view.click_target(), None);
+        for id in [9, 10, 11, 33, 34, 35, 100, 101, 102] {
+            view.property_control_pointer(Some(id));
+            assert_eq!(view.click_target(), Some(id as usize));
+        }
+        view.property_control_pointer(None);
+        for tab in 0..5 {
+            view.hover = Some(tab);
+            assert_eq!(view.click_target(), Some(15 + tab));
+        }
+        view.hover = None;
+        view.row_hover = Some(23);
+        assert_eq!(view.click_target(), Some(1023));
+        view.select(Some(2));
+        assert_eq!(
+            view.click_target(),
+            None,
+            "new selection clears old controls"
+        );
+    }
+
     use super::*;
     #[test]
     #[ignore = "private original railroad report oracle"]

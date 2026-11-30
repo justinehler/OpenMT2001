@@ -978,6 +978,19 @@ impl View {
     pub fn enabled_cursor_hover(&self, assets: &Assets, point: Option<[f32; 2]>) -> bool {
         self.cursor_target(assets, point).is_some()
     }
+    /// Conversion rows and the scrollbar track are list controls, not buttons.
+    pub fn click_target(&self, assets: &Assets, point: Option<[f32; 2]>) -> Option<usize> {
+        self.cursor_target(assets, point)
+            .filter(|id| matches!(id, 0..=8 | 100..=101 | 200..=201))
+            .filter(|id| {
+                !matches!(id, 200..=201)
+                    || self.inspection.as_ref().is_some_and(|data| {
+                        assets
+                            .conversion_list()
+                            .is_ok_and(|list| data.conversions.len() > list.visible_rows())
+                    })
+            })
+    }
     fn cursor_target(&self, assets: &Assets, point: Option<[f32; 2]>) -> Option<usize> {
         let data = self.inspection.as_ref()?;
         let mode = (0..6)
@@ -1245,6 +1258,137 @@ pub fn capture_inspection(data: &Inspection) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn city_press_click_business_admission_and_silent_list_controls() {
+        use super::*;
+        let rect = |i: usize| [i as f32 * 20., 10., i as f32 * 20. + 10., 20.];
+        let assets = Assets {
+            base: vec![],
+            title_backgrounds: vec![],
+            textures: vec![],
+            fonts: Default::default(),
+            tabs: [ui::synthetic_text_font(6, 9), vec![], vec![]],
+            title_fonts: vec![],
+            title_tab: vec![],
+            strings: vec![],
+            modes: std::array::from_fn(rect),
+            bounds: [0., 0., 180., 300.],
+            title_text_bounds: [0.; 4],
+            layout: Layout {
+                action: rect(6),
+                description: [0.; 4],
+                quote: [0.; 4],
+                list_top: 100.,
+            },
+            detail_buttons: [rect(7), rect(8)],
+            information: ui::MppModes {
+                buttons: std::array::from_fn(|i| rect(i + 9)),
+                icons: [[0.; 4]; 4],
+                header: [0.; 4],
+            },
+            color: 0,
+            palette: vec![],
+            report_line_height: 10,
+        };
+        let mut view = View {
+            building: Some(4),
+            ..Default::default()
+        };
+        let point = |i: usize| Some([i as f32 * 20. + 5., 15.]);
+        assert_eq!(view.click_target(&assets, point(0)), None);
+        view.inspection = Some(Inspection {
+            building: 4,
+            business_label: 0,
+            demolition_label: 0,
+            owned: true,
+            owner_name: [0; 96],
+            owner_character: None,
+            report: openmt2001::business_report::Report {
+                summary: vec![],
+                income: vec![],
+                expenses: vec![openmt2001::business_report::Row {
+                    label: 0,
+                    value: openmt2001::business_report::Value::Empty,
+                }],
+                highlight: [0; 3],
+            },
+            graph: openmt2001::business_report::Graph {
+                points: [[0.; 2]; 4],
+                rect: [0.; 4],
+                plot: [0.; 4],
+                domain: [0.; 4],
+            },
+            base_value: 0.,
+            rent_age: 0,
+            permissions: openmt2001::business_permissions::Permissions {
+                modes: [true; 6],
+                trade: Some(openmt2001::business_permissions::Trade::Sell),
+                convert: true,
+                demolish: true,
+            },
+            trade_price: None,
+            demolition_price: None,
+            conversions: (0..100)
+                .map(
+                    |kind| openmt2001::session::business_operations::Conversion {
+                        kind,
+                        label: 0,
+                        price: 0.,
+                    },
+                )
+                .collect(),
+        });
+        for i in 0..6 {
+            assert_eq!(view.click_target(&assets, point(i)), Some(i));
+        }
+        for (i, id) in [(7, 7), (8, 8), (9, 100), (10, 101)] {
+            assert_eq!(view.click_target(&assets, point(i)), Some(id));
+        }
+        view.info = 1;
+        assert_eq!(
+            view.click_target(&assets, point(7)),
+            None,
+            "hidden detail arrow"
+        );
+        view.info = 0;
+        for mode in [2, 3, 4] {
+            view.mode = mode;
+            view.selected = Some(0);
+            assert_eq!(view.click_target(&assets, point(6)), Some(6));
+        }
+        view.mode = 3;
+        let scrollbar = assets.conversion_scrollbar();
+        for (i, b) in ui::slider_arrows(scrollbar, true).into_iter().enumerate() {
+            let p = Some([(b[0] + b[2]) / 2., (b[1] + b[3]) / 2.]);
+            assert_eq!(view.click_target(&assets, p), Some(200 + i));
+        }
+        assert_eq!(
+            view.click_target(&assets, Some([170., 200.])),
+            None,
+            "track"
+        );
+        assert_eq!(
+            view.click_target(&assets, Some([30., 110.])),
+            None,
+            "conversion row"
+        );
+        view.inspection.as_mut().unwrap().conversions.clear();
+        assert_eq!(
+            view.click_target(&assets, Some([170., 105.])),
+            None,
+            "disabled scroll arrow"
+        );
+        view.inspection.as_mut().unwrap().permissions = Default::default();
+        for i in 0..7 {
+            assert_eq!(
+                view.click_target(&assets, point(i)),
+                None,
+                "disabled control {i}"
+            );
+        }
+        assert_eq!(view.click_target(&assets, None), None);
+    }
+
     use super::*;
     #[test]
     fn landscape_report_numbers_have_two_decimals() {

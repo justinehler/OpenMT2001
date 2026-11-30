@@ -168,6 +168,7 @@ fn inspection(assets: &Assets) -> Inspection {
         details_visible: Default::default(),
         details_pressed: Default::default(),
         toolbar_input: Default::default(),
+        city_click: Default::default(),
         toolbar_right_held: Default::default(),
         toolbar_bounds: Default::default(),
         toolbar_regions: Default::default(),

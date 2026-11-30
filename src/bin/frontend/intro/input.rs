@@ -681,6 +681,7 @@ impl Intro {
                 }
             }
         }
+        self.sample_city_click(None);
     }
     pub fn inspection_scroll(&mut self, delta: i32) {
         if let Some(view) = &mut self.inspection
@@ -773,6 +774,9 @@ impl Intro {
     }
     pub fn inspection_mouse(&mut self, button: winit::event::MouseButton, pressed: bool) {
         self.service_camera_turns();
+        if button == winit::event::MouseButton::Left {
+            self.sample_city_click(Some(pressed));
+        }
         self.inspection_mouse_inner(button, pressed);
         if let Some(view) = &mut self.inspection {
             view.commit_camera();
@@ -2357,6 +2361,7 @@ impl Intro {
     }
     pub fn inspection_unfocus(&mut self) {
         if let Some(view) = &mut self.inspection {
+            view.city_click = Default::default();
             view.toolbar_input.cancel();
             view.toolbar_right_held = false;
             view.settings_menu.cancel_input();

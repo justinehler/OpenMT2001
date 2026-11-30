@@ -346,6 +346,7 @@ impl Intro {
                         details_visible: true,
                         details_pressed: false,
                         toolbar_input: Default::default(),
+                        city_click: Default::default(),
                         toolbar_right_held: false,
                         toolbar_bounds: self.menu.as_ref().ok_or("ordinary toolbar assets missing")?
                             .locator_assets().ordinary_toolbar_bounds(),

@@ -357,6 +357,31 @@ impl View {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn city_press_click_market_share_uses_ok_without_activating_on_press() {
+        let assets = super::Assets {
+            base: vec![],
+            regions: vec![("VOTING_OK_BUTTON".into(), [10., 10., 20., 20.])],
+            generic: vec![],
+            fonts: vec![],
+            tabs: vec![],
+            strings: vec![],
+            colors: vec![],
+            tokens: vec![],
+            body: 0,
+        };
+        assert!(assets.button_at([15., 15.]));
+        assert!(!assets.button_at([30., 30.]));
+        let mut view = super::View::default();
+        assert!(!view.pointer(&assets, Some([15., 15.]), true));
+        assert!(
+            !view.pointer(&assets, Some([30., 30.]), false),
+            "drag off cancels"
+        );
+        assert!(!view.pointer(&assets, Some([15., 15.]), true));
+        assert!(view.pointer(&assets, Some([15., 15.]), false));
+    }
+
     use super::*;
     use openmt2001::{
         player_manager::Player,
