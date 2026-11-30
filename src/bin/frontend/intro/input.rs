@@ -797,6 +797,7 @@ impl Intro {
             if button == winit::event::MouseButton::Left && !pressed {
                 let captured = navigator_input::button(&mut view.navigator_pressed, false, false);
                 if captured {
+                    view.mouse_buttons[0] = false;
                     return;
                 }
             }

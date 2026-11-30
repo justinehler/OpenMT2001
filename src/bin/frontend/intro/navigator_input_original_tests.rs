@@ -307,6 +307,10 @@ fn original_tutorial_ten_navigator_held_pointer_passes() {
                 "release dispatches no third event"
             );
             assert!(!intro.inspection.as_ref().unwrap().navigator_pressed);
+            assert!(
+                !intro.inspection.as_ref().unwrap().mouse_buttons[0],
+                "captured release clears the physical button level"
+            );
             drop(intro);
             drop(sender);
             worker.join().unwrap();
