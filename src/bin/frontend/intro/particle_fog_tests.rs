@@ -129,7 +129,7 @@ fn chimney_smoke_takes_the_city_fog() {
     scene.camera = [
         0.02, 0., 0., 0., 0., 0.02, 0., 0., 0., 0., 0.002, 0., 0., 0., 0.5, 1.,
     ];
-    let mut smoke = Smoke::new(0, &[[0., -10., 0.]]);
+    let mut smoke = Smoke::new(0, None, &[[0., -10., 0.]]);
     for tick in 10..30 {
         smoke.tick(tick);
     }

@@ -1,8 +1,16 @@
 //! Original4655f0/465c40 auction scene records and4b4580 presentation.
 use openmt2001::{
-    archive::ArchiveIndex, mesh::CachedMesh, pe::PeImage, render::SurfaceMode,
-    render_scene::OwnedDraw, scene_assets,
+    archive::ArchiveIndex,
+    game_data::presentation::{AUCTION_SUN, RESULT_ACTOR_POSITIONS, ResultActorPositions},
+    mesh::CachedMesh,
+    pe::PeImage,
+    render::SurfaceMode,
+    render_scene::OwnedDraw,
+    scene_assets,
 };
+
+/// Used when the player's executable yields no room light: straight overhead.
+const OVERHEAD: [f32; 3] = [0., 1., 0.];
 
 const PATHS: [u32; 14] = [
     0x546724, 0x5466f0, 0x5466c8, 0x5466ac, 0x546c8c, 0x546c60, 0x546c38, 0x546c10, 0x546be8,
@@ -95,22 +103,25 @@ pub fn update_seated(
 
 ///4b3130 submits the winner standing and loser sitting at fixed city positions.
 /// Character10 is the original Mr Monopoly fallback in the standing slot;
-/// the sitting slot is omitted for that sentinel.
-pub fn result_layout(characters: (u32, u32)) -> Result<Vec<Pose>, String> {
+/// the sitting slot is omitted for that sentinel. Without the executable's
+/// positions neither actor is placed.
+pub fn result_layout(
+    positions: Option<&ResultActorPositions>,
+    characters: (u32, u32),
+) -> Result<Vec<Pose>, String> {
     if characters.0 > 10 || characters.1 > 10 {
         return Err("Result actor character outside original roster".into());
     }
+    let Some(positions) = positions else {
+        return Ok(Vec::new());
+    };
     let mut poses = vec![Pose {
         model: if characters.0 == 10 {
             20
         } else {
             characters.0 as usize
         },
-        position: [
-            f32::from_bits(0xc256f7cf),
-            f32::from_bits(0x407fbe77),
-            f32::from_bits(0x423f9db2),
-        ],
+        position: positions.standing,
         yaw: 0.,
         frame: 0,
         flags: 8,
@@ -119,7 +130,7 @@ pub fn result_layout(characters: (u32, u32)) -> Result<Vec<Pose>, String> {
     if characters.1 != 10 {
         poses.push(Pose {
             model: 10 + characters.1 as usize,
-            position: [f32::from_bits(0xc256020c), 4., f32::from_bits(0x42338a3d)],
+            position: positions.seated,
             yaw: 0.,
             frame: 0,
             flags: 8,
@@ -138,6 +149,9 @@ pub struct Assets {
     models: Vec<Model>,
     surfaces: Vec<OwnedDraw>,
     marker: Option<MarkerTexture>,
+    /// Light of draws that carry no sampled city light.
+    sun: [f32; 3],
+    result_positions: Option<ResultActorPositions>,
 }
 
 struct MarkerTexture {
@@ -482,11 +496,19 @@ impl Assets {
                 .collect::<Result<_, _>>()?;
             models.push(Model { frames, parts, uvs });
         }
+        let data = image.game_data()?;
         Ok(Self {
             models,
             surfaces,
             marker,
+            sun: data.get(AUCTION_SUN).map_or(OVERHEAD, |sun| sun.direction),
+            result_positions: data.get(RESULT_ACTOR_POSITIONS).ok().copied(),
         })
+    }
+
+    /// The result actors at the positions held by the player's executable.
+    pub fn result_layout(&self, characters: (u32, u32)) -> Result<Vec<Pose>, String> {
+        result_layout(self.result_positions.as_ref(), characters)
     }
 
     /// 0x4b4580 paints the room, then 0x466160, then the actor descriptors.
@@ -539,10 +561,7 @@ impl Assets {
         } else {
             openmt2001::lighting::Palette::new(u32::MAX, 0x3f3f3f, u32::MAX, 0, 1.)
         };
-        let sun = result.map_or(
-            [f32::from_bits(0x3ee8a86d), f32::from_bits(0x3f641180), 0.],
-            |(light, _)| light.direction,
-        );
+        let sun = result.map_or(self.sun, |(light, _)| light.direction);
         let rgb = |color: u32| [16, 8, 0].map(|shift| ((color >> shift) & 255) as f32 / 255.);
         let mut draws = self.surfaces.clone();
         for pose in poses.iter().filter(|pose| pose.visible) {
@@ -867,9 +886,34 @@ mod tests {
     }
 
     #[test]
+    fn result_actors_stand_where_the_supplied_positions_put_them() {
+        // Invented positions.
+        let positions = ResultActorPositions {
+            standing: [71., 72., 73.],
+            seated: [81., 82., 83.],
+        };
+        let placed = |characters| {
+            result_layout(Some(&positions), characters)
+                .unwrap()
+                .iter()
+                .map(|pose| (pose.model, pose.position))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            placed((2, 3)),
+            [(2, positions.standing), (13, positions.seated)]
+        );
+        assert_eq!(placed((10, 10)), [(20, positions.standing)]);
+        assert!(result_layout(None, (2, 3)).unwrap().is_empty());
+        assert!(result_layout(None, (11, 0)).is_err());
+    }
+
+    #[test]
     fn auction_draw_list_places_markers_between_room_and_actors() {
         let surface = || OwnedDraw::texture_page(SurfaceMode::StaticLit, 1, 1, vec![255; 4].into());
         let assets = Assets {
+            sun: OVERHEAD,
+            result_positions: None,
             surfaces: vec![surface()],
             marker: Some(MarkerTexture {
                 surface: OwnedDraw::texture_page(SurfaceMode::Celestial, 1, 1, vec![255; 4].into()),
@@ -972,6 +1016,8 @@ mod tests {
         // Exercise the actual draw submission with tiny synthetic geometry:
         // one triangle per character, no original files or GPU required.
         let assets = Assets {
+            sun: OVERHEAD,
+            result_positions: None,
             marker: None,
             surfaces: vec![OwnedDraw::texture_page(
                 SurfaceMode::StaticLit,
@@ -1262,7 +1308,7 @@ mod tests {
         let index = ArchiveIndex::parse(&directory, archive.len() as u64).unwrap();
         let assets = Assets::load_result(&image, &index, &archive).unwrap();
         for (winner, loser) in [(0, 1), (9, 8), (10, 10)] {
-            let poses = result_layout((winner, loser)).unwrap();
+            let poses = assets.result_layout((winner, loser)).unwrap();
             assert_eq!(poses.len(), if loser == 10 { 1 } else { 2 });
             let draws = assets.draws(&poses).unwrap();
             assert!(draws.iter().any(|draw| !draw.vertices.is_empty()));
@@ -1297,7 +1343,7 @@ mod tests {
         std::fs::create_dir_all(&output).unwrap();
         for (winner, loser) in [(0, 1), (9, 8)] {
             let draws = actors
-                .draws(&result_layout((winner, loser)).unwrap())
+                .draws(&actors.result_layout((winner, loser)).unwrap())
                 .unwrap();
             for fraction in [1, 2, 3] {
                 let frame = (flyby.frame_count() * fraction / 4).clamp(1, flyby.frame_count() - 1);
@@ -1361,7 +1407,7 @@ mod tests {
             .unwrap()
             .sample(12, 0)
             .unwrap();
-        let poses = result_layout((0, 1)).unwrap();
+        let poses = actors.result_layout((0, 1)).unwrap();
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         if cfg!(windows) {
             descriptor.backends = wgpu::Backends::DX12;

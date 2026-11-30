@@ -7,13 +7,6 @@ pub const LOCATOR_MODEL: &str = "gamedata2/NEW_building stuff/smoke_stack_locato
 pub const RNG_REFERENCE: u32 = 0x8b2250;
 pub const SLOTS: usize = 20;
 
-/// 004b5d05's additional emitter precedes every locator from the TM model.
-const FIXED_POSITION: [f32; 3] = [
-    f32::from_bits(0x43922666),
-    f32::from_bits(0x42780000),
-    f32::from_bits(0xc323e666),
-];
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Point {
     /// Native point coordinates; the billboard submission negates Z.
@@ -55,6 +48,8 @@ struct Emitter {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Smoke {
+    /// The emitter the executable places itself, when it could be located.
+    fixed: Option<[f32; 3]>,
     emitters: Vec<Emitter>,
     random_state: u32,
 }
@@ -108,9 +103,13 @@ fn random(state: &mut u32) -> i32 {
 
 impl Smoke {
     /// Seed semantics from 004b5c10: lift two units and reverse locator Z.
-    pub fn new(random_state: u32, locators: &[[f32; 3]]) -> Self {
+    /// The executable's own emitter (004b5d05) precedes every locator from
+    /// the TM model.
+    pub fn new(random_state: u32, fixed: Option<[f32; 3]>, locators: &[[f32; 3]]) -> Self {
         Self {
-            emitters: std::iter::once(FIXED_POSITION)
+            fixed,
+            emitters: fixed
+                .into_iter()
                 .chain(locators.iter().copied())
                 .map(|[x, y, z]| Emitter {
                     origin: [x, (f64::from(y) + 2.) as f32, -z],
@@ -124,7 +123,7 @@ impl Smoke {
     /// Bind original locators before the host starts its retained logic loop.
     /// Native save loading also initializes the presentation pool afresh.
     pub fn bind_archive(&mut self, index: &ArchiveIndex, archive: &[u8]) -> Result<(), String> {
-        *self = Self::new(self.random_state, &locators(index, archive)?);
+        *self = Self::new(self.random_state, self.fixed, &locators(index, archive)?);
         Ok(())
     }
 
@@ -188,8 +187,9 @@ impl Smoke {
         }
     }
 
-    /// 004b6123 uses graphics detail 0 to draw only emitter zero. There are
-    /// no weather, hour or camera-distance gates.
+    /// 004b6123 uses graphics detail 0 to draw only emitter zero, the
+    /// executable's own; without it that detail draws none. There are no
+    /// weather, hour or camera-distance gates.
     ///
     /// `lit_white` is the RGB the original reads from 008b2248: the ninth
     /// entry of the foliage palette that 004b6370 rebuilds earlier in the same
@@ -201,7 +201,11 @@ impl Smoke {
         let rgb = lit_white & 0x00ff_ffff;
         self.emitters
             .iter()
-            .take(if detail == 0 { 1 } else { self.emitters.len() })
+            .take(if detail == 0 {
+                usize::from(self.fixed.is_some())
+            } else {
+                self.emitters.len()
+            })
             .flat_map(|emitter| emitter.puffs.iter().filter(|puff| puff.active))
             .map(|puff| Point {
                 position: puff.position,
@@ -215,6 +219,18 @@ impl Smoke {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An invented stand-in for the executable's own emitter.
+    const FIXED: [f32; 3] = [1280.25, 37.5, -940.75];
+
+    #[test]
+    fn chimney_smoke_without_its_fixed_emitter_keeps_only_the_locators() {
+        let mut smoke = Smoke::new(0, None, &[[10., 20., 30.]]);
+        smoke.tick(10);
+        assert_eq!(smoke.emitters.len(), 1);
+        assert_eq!(smoke.points(2, 0).len(), 1);
+        assert!(smoke.points(0, 0).is_empty());
+    }
 
     #[test]
     fn chimney_smoke_locator_carrier_builds_every_instance() {
@@ -242,7 +258,7 @@ mod tests {
                 metadata: [0; 13],
             }],
         };
-        let mut smoke = Smoke::new(0, &[]);
+        let mut smoke = Smoke::new(0, Some(FIXED), &[]);
         smoke.bind_archive(&index, &archive).unwrap();
         assert_eq!(
             smoke
@@ -251,7 +267,7 @@ mod tests {
                 .map(|emitter| emitter.origin)
                 .collect::<Vec<_>>(),
             [
-                [FIXED_POSITION[0], 64., -FIXED_POSITION[2]],
+                [FIXED[0], FIXED[1] + 2., -FIXED[2]],
                 [10., 22., -30.],
                 [40., 52., -60.]
             ]
@@ -264,7 +280,12 @@ mod tests {
 
     #[test]
     fn chimney_smoke_spawn_motion_growth_fade_and_retirement() {
-        let mut smoke = Smoke::new(0, &[[10., 20., 30.]]);
+        let mut smoke = Smoke::new(0, Some(FIXED), &[[10., 20., 30.]]);
+        // Puffs are born at the emitter, lifted two units.
+        let birth = [FIXED[0], FIXED[1] + 2., FIXED[2]];
+        let travelled = |puff: Puff, expected: [f32; 3]| {
+            (0..3).all(|axis| (puff.position[axis] - birth[axis] - expected[axis]).abs() < 0.001)
+        };
         for tick in 1..10 {
             smoke.tick(tick);
         }
@@ -274,15 +295,11 @@ mod tests {
         assert_eq!(smoke.points(2, 0).len(), 2);
         let first = smoke.emitters[0].puffs[0];
         // Controlled seed0/two-emitter execution of original 004b5db0.
-        assert_eq!(
-            first.position.map(f32::to_bits),
-            [0x439220e5, 0x42814c29, 0xc3241999]
-        );
+        assert!(travelled(first, [first.drift, 0.64875, -0.2]));
         assert_eq!(first.drift.to_bits(), 0xbd3020c5);
         assert_eq!(first.size.to_bits(), 0x40a33333);
         assert_eq!(first.alpha, 10);
         assert_eq!(first.rise, (f64::from(0.7f32) - f64::from(0.01f32)) as f32);
-        assert!(first.position[1] > 62. && first.position[2] < FIXED_POSITION[2]);
         assert!((first.size - 5.1).abs() < 0.00001);
         let frozen = smoke.clone();
         for _ in 0..5 {
@@ -297,13 +314,8 @@ mod tests {
         }
         assert_eq!(smoke.points(2, 0).len(), 2);
         let puff = smoke.emitters[0].puffs[0];
-        assert_eq!(
-            puff.position.map(f32::to_bits),
-            [0x4391ef5c, 0x428c6000, 0xc3262000]
-        );
+        assert!(travelled(puff, [first.drift * 10., 6.1875, -2.225]));
         assert_eq!(puff.alpha, 100);
-        assert!((puff.position[0] - (FIXED_POSITION[0] + first.drift * 10.)).abs() < 0.001);
-        assert!(puff.position[1] > first.position[1]);
         smoke.tick(20);
         assert_eq!(smoke.points(2, 0).len(), 4);
         for tick in 21..=35 {
@@ -331,7 +343,7 @@ mod tests {
 
     #[test]
     fn chimney_smoke_points_take_lit_white_and_puff_alpha() {
-        let mut smoke = Smoke::new(0, &[]);
+        let mut smoke = Smoke::new(0, Some(FIXED), &[]);
         for tick in 10..=20 {
             smoke.tick(tick);
         }
@@ -365,10 +377,15 @@ mod tests {
         let index = ArchiveIndex::parse(&read("ARCHIVE_DIR"), archive.len() as u64).unwrap();
         let positions = locators(&index, &archive).unwrap();
         assert_eq!(positions.len(), 3);
-        let smoke = Smoke::new(0, &positions);
-        assert_eq!(smoke.emitters.len(), 4);
         let executable = read("EXE");
         let image = crate::pe::PeImage::parse(&executable).unwrap();
+        let emitter = image
+            .game_data()
+            .unwrap()
+            .get(crate::game_data::presentation::SMOKE_EMITTER)
+            .unwrap();
+        let smoke = Smoke::new(0, Some(emitter.position), &positions);
+        assert_eq!(smoke.emitters.len(), 4);
         let board = crate::board::Board::from_v14(&image).unwrap();
         let file_bytes = read("BUILD_FILE");
         let file = crate::build_file::BuildFile::parse(&file_bytes).unwrap();

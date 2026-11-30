@@ -199,7 +199,7 @@ impl Intro {
                     let actor_light =
                         openmt2001::lighting::SunColors::parse(&self.assets.inputs.suncols)?
                             .sample(hour, counter)?;
-                    let actor_poses = crate::auction_scene::result_layout(state.characters)?;
+                    let actor_poses = self.assets.result_actors.result_layout(state.characters)?;
                     let actor_draws = self.assets.result_actors.draws_result(
                         &actor_poses,
                         &actor_light,
@@ -448,7 +448,10 @@ impl Intro {
                         )?;
                     }
                 }
-                let actor_poses = crate::auction_scene::result_layout(result.state.characters)?;
+                let actor_poses = self
+                    .assets
+                    .result_actors
+                    .result_layout(result.state.characters)?;
                 let actor_draws = self.assets.result_actors.draws_result(
                     &actor_poses,
                     &result.actor_light,

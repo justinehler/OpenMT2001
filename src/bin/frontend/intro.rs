@@ -335,7 +335,7 @@ impl Assets {
         )?;
         let pause_banner = crate::pause_banner::Assets::load_shared(&ui_text)?;
         let result_actors = crate::auction_scene::Assets::load_result(
-            &openmt2001::pe::PeImage::parse(&executable)?,
+            &openmt2001::pe::PeImage::with_game_data(&executable, &game_data)?,
             &index,
             &archive,
         )?;
@@ -2117,7 +2117,7 @@ impl Intro {
         // initial 5455e8/5455ec pair is 10/10, selecting the Park Mr.
         // Monopoly mesh at the menu orbit's focus. Keep its texture pages
         // resident and submit it after the city with the shared depth.
-        let actor = crate::auction_scene::result_layout((10, 10))?;
+        let actor = assets.result_actors.result_layout((10, 10))?;
         let actor_draws = assets.result_actors.draws(&actor)?;
         let mr_monopoly = renderer.prepare(
             &actor_draws

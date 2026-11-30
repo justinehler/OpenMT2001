@@ -1,5 +1,6 @@
 use super::*;
 use crate::executable::model_references::tests::{CODE, Fixture};
+use crate::{executable::notice::Report, game_data::GameDataStore};
 
 /// Invented coordinates, and an invented direction of unit length.
 const STANDING: [f32; 3] = [1234.567, -76.543, 8765.431];
@@ -96,13 +97,15 @@ fn unusable_values_are_not_read() {
     assert_eq!(found(&f, result_actors), Err(Absence::Missing));
 }
 
+fn store(bytes: &[u8]) -> GameDataStore {
+    let mut builder = StoreBuilder::new(Report::default());
+    register(&RawPe::parse(bytes).unwrap(), &mut builder).unwrap();
+    builder.finish().unwrap()
+}
+
 #[test]
 fn unlocated_values_leave_the_items_unavailable() {
-    use crate::game_data::{StoreBuilder, presentation::*};
-    let f = Fixture::new();
-    let mut builder = StoreBuilder::new(crate::executable::notice::Report::default());
-    register(&RawPe::parse(&f.bytes).unwrap(), &mut builder).unwrap();
-    let store = builder.finish().unwrap();
+    let store = store(&Fixture::new().bytes);
     assert!(store.get(RESULT_ACTOR_POSITIONS).is_err());
     assert!(store.get(AUCTION_SUN).is_err());
     assert!(store.get(SMOKE_EMITTER).is_err());
@@ -119,20 +122,21 @@ fn original_coordinates_equal_each_builds_own_fields() {
         ("EXE", 0xb3168, 0xb31e5, 0xb2b19, 0xb4592),
     ] {
         let bytes = std::fs::read(crate::fixtures::path(key)).unwrap();
-        let raw = RawPe::parse(&bytes).unwrap();
+        let store = store(&bytes);
         let own = |at: usize| {
             std::array::from_fn::<_, 3, _>(|axis| word(&bytes, at + axis * STORE).unwrap())
         };
+        let actors = store.get(RESULT_ACTOR_POSITIONS).unwrap();
         assert!(
-            scan(&raw, result_actors) == Ok([own(standing), own(seated)]),
+            bits(actors.standing) == own(standing) && bits(actors.seated) == own(seated),
             "build {key} result actors"
         );
         assert!(
-            scan(&raw, smoke_emitter) == Ok(own(emitter)),
+            bits(store.get(SMOKE_EMITTER).unwrap().position) == own(emitter),
             "build {key} smoke emitter"
         );
         assert!(
-            scan(&raw, auction_sun) == Ok(own(sun)),
+            bits(store.get(AUCTION_SUN).unwrap().direction) == own(sun),
             "build {key} auction light"
         );
     }

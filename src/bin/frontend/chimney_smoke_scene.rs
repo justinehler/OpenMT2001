@@ -36,7 +36,11 @@ mod tests {
     use super::*;
     #[test]
     fn chimney_smoke_live_instance_list_and_billboard_fields() {
-        let mut state = Smoke::new(0, &[[10., 20., 30.], [40., 50., 60.]]);
+        let mut state = Smoke::new(
+            0,
+            Some([70., 80., 90.]),
+            &[[10., 20., 30.], [40., 50., 60.]],
+        );
         state.tick(10);
         let mut draw = particles_gpu::empty_draw();
         draw.mode = SurfaceMode::ChimneySmoke;

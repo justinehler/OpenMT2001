@@ -2401,6 +2401,12 @@ impl<'data> Session<'data> {
             pulse_lights: crate::pulse_lights::PulseLights::from_original(input.image)?,
             chimney_smoke: crate::chimney_smoke::Smoke::new(
                 startup.state(crate::chimney_smoke::RNG_REFERENCE),
+                input
+                    .image
+                    .game_data()?
+                    .get(crate::game_data::presentation::SMOKE_EMITTER)
+                    .ok()
+                    .map(|emitter| emitter.position),
                 &[],
             ),
             allocation_next,

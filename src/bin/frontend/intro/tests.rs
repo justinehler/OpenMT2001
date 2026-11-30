@@ -1743,7 +1743,7 @@ fn capture_mr_monopoly_in_intro_city() {
     let index = openmt2001::archive::ArchiveIndex::parse(&directory, archive.len() as u64).unwrap();
     let actors = crate::auction_scene::Assets::load_result(&image, &index, &archive).unwrap();
     let actor_draws = actors
-        .draws(&crate::auction_scene::result_layout((10, 10)).unwrap())
+        .draws(&actors.result_layout((10, 10)).unwrap())
         .unwrap();
     let camera = CameraSample {
         eye: [-53., 30., 74.],

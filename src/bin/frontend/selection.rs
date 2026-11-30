@@ -1188,6 +1188,7 @@ mod tests {
                 &assets.blocks,
                 &scene.inspection_buildings,
                 &[],
+                None,
                 &language,
             )
             .unwrap(),
@@ -1209,6 +1210,7 @@ mod tests {
                 &assets.blocks,
                 &[],
                 &[],
+                None,
                 &language,
             )
             .unwrap(),
