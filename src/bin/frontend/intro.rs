@@ -3060,3 +3060,7 @@ mod panel_tooltip_tests;
 #[cfg(test)]
 #[path = "intro/city_audio_retirement_tests.rs"]
 mod city_audio_retirement_tests;
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "intro/chat_open_tests.rs"]
+mod chat_open_tests;

@@ -521,6 +521,7 @@ impl Intro {
                                 view.planning = previous.planning.take();
                                 view.planning_pending = previous.planning_pending.take();
                                 view.live_status = previous.live_status.take();
+                                view.chat_panel = std::mem::take(&mut previous.chat_panel);
                                 view.time_panel = std::mem::take(&mut previous.time_panel);
                                 view.cash_arrow = std::mem::take(&mut previous.cash_arrow);
                                 view.dust = std::mem::take(&mut previous.dust);
