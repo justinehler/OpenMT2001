@@ -1564,11 +1564,9 @@ impl SceneInputs {
             .map_err(|_| "saved scenario directory is not UTF-8")?;
         // Catalog names retain Windows casing; use the supplied directory's
         // spelling for the session's hub, player and AI reads on Linux.
-        let scenario_path = crate::campaign_store::original_path(scripts, scenario)?
+        let scenario_path = crate::campaign_store::original_relative(scripts, scenario)?
             .ok_or("saved scenario script directory is missing")?;
         let scenario = scenario_path
-            .strip_prefix(scripts)
-            .map_err(|_| "saved scenario directory is outside scripts")?
             .to_str()
             .ok_or("saved scenario directory is not UTF-8")?;
         let difficulty =
