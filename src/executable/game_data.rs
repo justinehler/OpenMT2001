@@ -37,5 +37,26 @@ pub fn extract(
             builder.unavailable(OFFER_RETRY, reason)?;
         }
     }
+    use crate::game_data::players::{CHARACTER_NAMES, CharacterNameBindings};
+    builder.declare(
+        CHARACTER_NAMES,
+        SourceId(0),
+        0,
+        vec![Requirement::Optional("Character names")],
+        vec![],
+    )?;
+    match CharacterNameBindings::extract(image.raw()) {
+        Ok(bindings) => builder.insert(CHARACTER_NAMES, bindings, false)?,
+        Err(error) => {
+            let reason = if error.contains("ambiguous") {
+                Absence::Ambiguous
+            } else if error.contains("bound exceeded") {
+                Absence::Malformed
+            } else {
+                Absence::Missing
+            };
+            builder.unavailable(CHARACTER_NAMES, reason)?;
+        }
+    }
     builder.finish()
 }

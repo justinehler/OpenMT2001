@@ -45,30 +45,16 @@ pub fn character_names(
     if at != text.len() {
         return Err("language lengths do not cover text".into());
     }
-    let mut names: [Vec<u8>; 10] = std::array::from_fn(|_| Vec::new());
-    for (index, name) in names.iter_mut().enumerate() {
-        let id = u32::from_le_bytes(
-            image
-                .at(0x541ae8 + index as u32 * 40, 4)?
-                .try_into()
-                .unwrap(),
-        ) as usize;
-        let glyphs = strings.get(id).ok_or("character name outside language")?;
-        // Original4e78e0 reverse-searches the first language entry, then adds
-        //32 to its first matching index. Glyph0 is a space, not a terminator.
-        let dictionary = strings.first().ok_or("language dictionary missing")?;
-        *name = glyphs
-            .iter()
-            .map(|glyph| {
-                dictionary
-                    .iter()
-                    .position(|candidate| candidate == glyph)
-                    .map(|index| (index as u8).wrapping_add(32))
-                    .ok_or_else(|| "character name contains an unmapped language glyph".to_string())
-            })
-            .collect::<Result<_, _>>()?;
+    match image
+        .character_name_bindings()
+        .and_then(|bindings| bindings.decode(&strings))
+    {
+        Ok(names) => Ok(names),
+        Err(error) => {
+            crate::content_notice::once(crate::content_notice::Feature::CharacterNames, &error);
+            Ok(std::array::from_fn(|_| Vec::new()))
+        }
     }
-    Ok(names)
 }
 
 /// Host policy is explicit because unspecified original stack bytes and seed
