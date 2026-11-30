@@ -12,6 +12,7 @@ from package import TARGET_TRIPLES
 
 
 STANDARD = Path(__file__).with_name("spdx")
+PLASMA_REVIEW = json.loads(Path(__file__).with_name("plasma-license-exception.json").read_text(encoding="utf-8"))
 ALLOWED = {"0BSD", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "CC0-1.0", "ISC", "MIT", "MIT-CMU",
            "Unicode-3.0", "Unlicense", "Zlib"}
 NOTICE_NAME = re.compile(r"^(?:unlicense|licen[cs]e|copying|copyright|notice|authors)(?:$|[._-])", re.I)
@@ -89,8 +90,39 @@ def dependencies(metadata):
     return sorted((packages[i] for i in visited), key=lambda p: (p["name"], p["version"], p["id"]))
 
 
+def plasma_exception(crate, root):
+    """A source-pinned distribution exception, pending the owner's confirmation.
+
+    This never changes the SPDX allowlist or authorizes another crate/version.
+    Full XML hashes pin the grants and copyrights as well as the licence IDs.
+    """
+    if crate["name"] != PLASMA_REVIEW["crate"]:
+        return set()
+    for field, expected in (("version", PLASMA_REVIEW["version"]),
+                            ("license", PLASMA_REVIEW["cargo_license"]),
+                            ("source", PLASMA_REVIEW["source"])):
+        if crate.get(field) != expected:
+            raise ValueError(f"Plasma licence exception requires renewed review: changed {field}")
+    inputs = sorted(p.relative_to(root).as_posix()
+                    for p in (root / "plasma-wayland-protocols/src/protocols").rglob("*.xml"))
+    if inputs != PLASMA_REVIEW["xml_inputs"]:
+        raise ValueError("Plasma licence exception requires renewed review: changed XML input list")
+    expected = dict(PLASMA_REVIEW["lgpl_xml_sha256"])
+    expected[PLASMA_REVIEW["license_file"]] = PLASMA_REVIEW["license_sha256"]
+    for relative, digest in expected.items():
+        path = root / relative
+        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise ValueError(f"Plasma licence exception requires renewed review: changed {relative}")
+        if relative in PLASMA_REVIEW["lgpl_xml_sha256"]:
+            expressions = re.findall(r"SPDX-License-Identifier:[ \t]*([^\n]+)", path.read_text(encoding="utf-8"))
+            if expressions != ["LGPL-2.1-or-later"]:
+                raise ValueError(f"Plasma licence exception requires renewed review: changed licence in {relative}")
+    return set(expected)
+
+
 def source_notices(crate):
     root = Path(crate["manifest_path"]).parent.resolve()
+    exceptions = plasma_exception(crate, root)
     files = {p for p in root.rglob("*") if p.is_file() and NOTICE_NAME.match(p.name)}
     has_license = any(re.match(r"^(?:unlicense|licen[cs]e|copying)(?:$|[._-])", p.name, re.I) for p in files)
     if crate.get("license_file"):
@@ -104,7 +136,8 @@ def source_notices(crate):
         text = path.read_text(encoding="utf-8")
         if not text.strip():
             raise ValueError(f"Empty notice: {path}")
-        sections.append(f"--- {path.relative_to(root).as_posix()} ---\n{text}")
+        relative = path.relative_to(root).as_posix()
+        sections.append((relative, f"--- {relative} ---\n{text}"))
     # Some vendored C/header/XML files carry the complete permission grant only
     # in source comments. Preserve those blocks as well as standalone notices.
     headers = set()
@@ -114,24 +147,33 @@ def source_notices(crate):
         text = path.read_text(encoding="utf-8", errors="replace")
         for match in COMMENTS.finditer(text):
             block = match.group()
-            if re.search(r"copyright|SPDX-License-Identifier", block, re.I) and block not in headers:
+            relative = path.relative_to(root).as_posix()
+            if re.search(r"copyright|SPDX-License-Identifier", block, re.I) and (block not in headers or relative in exceptions):
                 headers.add(block)
-                sections.append(f"--- {path.relative_to(root).as_posix()} (source notice) ---\n{block}")
+                sections.append((relative, f"--- {relative} (source notice) ---\n{block}"))
     failures = []
-    for section in sections:
+    for relative, section in sections:
         # Vendored sources can carry an entire copyleft grant without an SPDX
         # identifier, even when the enclosing crate's manifest says MIT.
-        if re.search(r"GNU\s+(?:(?:LESSER|AFFERO)\s+)?GENERAL\s+PUBLIC\s+LICENSE|Mozilla\s+Public\s+License", section, re.I):
+        if relative not in exceptions and re.search(r"GNU\s+(?:(?:LESSER|AFFERO)\s+)?GENERAL\s+PUBLIC\s+LICENSE|Mozilla\s+Public\s+License", section, re.I):
             failures.append(f"{section.splitlines()[0]}: copyleft licence text requires review")
         for expression in re.findall(r"SPDX-License-Identifier:[ \t]*([^\n]+)", section):
             expression = expression.strip().removesuffix("*/").strip()
+            if relative in exceptions and expression == "LGPL-2.1-or-later":
+                continue
             try:
                 license_ids(expression)
             except ValueError as error:
                 failures.append(f"{section.splitlines()[0]}: {error}")
     if failures:
         raise ValueError("Source licence review required:\n" + "\n".join(failures))
-    return has_license, sections
+    if exceptions:
+        sections.append(("", "Narrow source licence exception pending the owner's confirmation: "
+                         "the pinned Plasma XML inputs are LGPL-2.1-or-later; the Cargo manifest declares MIT.\n"
+                         f"Corresponding source: https://crates.io/crates/wayland-protocols-plasma/{crate['version']} "
+                         "(crate source archive) and https://github.com/justinehler/OpenMT2001 "
+                         "(integration source; build revision is in COMMIT).\n"))
+    return has_license, [text for _, text in sections]
 
 
 def render(metadata, root, target, lock_digest):

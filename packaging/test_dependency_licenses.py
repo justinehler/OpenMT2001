@@ -12,6 +12,28 @@ import dependency_licenses as notices
 
 
 class DependencyLicenseTests(unittest.TestCase):
+    def plasma_fixture(self, root):
+        metadata = self.fixture(root)
+        crate = metadata["packages"][1]
+        crate.update(name="wayland-protocols-plasma", version="0.3.12", source=notices.PLASMA_REVIEW["source"])
+        source = root / "runtime"
+        protocols = source / "plasma-wayland-protocols/src/protocols"
+        protocols.mkdir(parents=True)
+        # Identical copyright blocks must still identify both affected inputs.
+        for name in ("one.xml", "two.xml"):
+            (protocols / name).write_text(
+                '<protocol><copyright><![CDATA[\nSPDX-FileCopyrightText: 2026 Example Author\n'
+                'SPDX-License-Identifier: LGPL-2.1-or-later\n]]></copyright></protocol>')
+        license = source / "plasma-wayland-protocols/COPYING.LIB"
+        license.write_text("GNU LESSER GENERAL PUBLIC LICENSE\nVersion 2.1\nSynthetic complete licence grant\n")
+        inputs = sorted(p.relative_to(source).as_posix() for p in protocols.glob("*.xml"))
+        policy = dict(crate=crate["name"], version=crate["version"], cargo_license="MIT", source=crate["source"],
+                      xml_inputs=inputs,
+                      lgpl_xml_sha256={name: hashlib.sha256((source / name).read_bytes()).hexdigest() for name in inputs},
+                      license_file=license.relative_to(source).as_posix(),
+                      license_sha256=hashlib.sha256(license.read_bytes()).hexdigest())
+        return metadata, crate, source, policy
+
     def fixture(self, root):
         packages = []
         for name, license in (("openmt-game", "MIT"), ("runtime", "MIT"),
@@ -110,6 +132,58 @@ class DependencyLicenseTests(unittest.TestCase):
             vendor.mkdir()
             (vendor / "COPYING.LIB").write_text("GNU LESSER GENERAL PUBLIC LICENSE\nVersion 2.1")
             with self.assertRaisesRegex(ValueError, "COPYING.LIB.*copyleft"):
+                notices.render(metadata, root, "linux-x86_64", "d" * 64)
+
+    def test_pinned_exception_includes_every_copyright_grant_and_source_location(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            metadata, _, _, policy = self.plasma_fixture(root)
+            with patch.object(notices, "PLASMA_REVIEW", policy):
+                contents = notices.render(metadata, root, "linux-x86_64", "d" * 64)
+            for path in policy["xml_inputs"]:
+                self.assertIn(f"--- {path} (source notice) ---", contents)
+            self.assertEqual(contents.count("SPDX-FileCopyrightText: 2026 Example Author"), 2)
+            self.assertIn("GNU LESSER GENERAL PUBLIC LICENSE\nVersion 2.1", contents)
+            self.assertIn("Synthetic complete licence grant", contents)
+            self.assertIn("https://crates.io/crates/wayland-protocols-plasma/0.3.12", contents)
+            self.assertIn("https://github.com/justinehler/OpenMT2001", contents)
+            self.assertIn("pending the owner's confirmation", contents)
+            self.assertNotIn("LGPL-2.1-or-later", notices.ALLOWED)
+
+    def test_exception_rejects_changed_identity_file_list_licence_copyright_or_grant(self):
+        for change in ("version", "source", "manifest licence", "add XML", "remove XML", "rename XML",
+                       "XML licence", "XML copyright", "LGPL text", "new copyleft file"):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                metadata, crate, source, policy = self.plasma_fixture(root)
+                path = source / policy["xml_inputs"][0]
+                if change in ("version", "source"):
+                    crate[change] = "changed"
+                elif change == "manifest licence":
+                    crate["license"] = "Apache-2.0"
+                elif change == "add XML":
+                    path.with_name("new.xml").write_text("<protocol />")
+                elif change == "remove XML":
+                    path.unlink()
+                elif change == "rename XML":
+                    path.rename(path.with_name("renamed.xml"))
+                elif change == "XML licence":
+                    path.write_text(path.read_text().replace("LGPL-2.1-or-later", "GPL-3.0-only"))
+                elif change == "XML copyright":
+                    path.write_text(path.read_text().replace("Example Author", "Another Author"))
+                elif change == "LGPL text":
+                    (source / policy["license_file"]).write_text("Different licence grant")
+                else:
+                    (source / "COPYING.NEW").write_text("GNU GENERAL PUBLIC LICENSE\nVersion 3")
+                with patch.object(notices, "PLASMA_REVIEW", policy), self.assertRaises(ValueError):
+                    notices.render(metadata, root, "linux-x86_64", "d" * 64)
+
+    def test_another_crate_cannot_reuse_the_plasma_exception(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            metadata, crate, _, policy = self.plasma_fixture(root)
+            crate["name"] = "another-crate"
+            with patch.object(notices, "PLASMA_REVIEW", policy), self.assertRaises(ValueError):
                 notices.render(metadata, root, "linux-x86_64", "d" * 64)
 
     def test_spdx_accepts_composites_legacy_slashes_and_reviewed_exception(self):
