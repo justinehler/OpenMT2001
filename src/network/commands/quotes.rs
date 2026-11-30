@@ -103,8 +103,12 @@ impl<'a> Quotes<'a> {
             .info
             .row(command.business as usize)
             .ok_or("quote business type leaves catalog")?;
-        let products =
-            crate::live_commands::stock_products(self.catalog, self.commodities, command.business);
+        // Only a retail business opens with stock.
+        let products = if command.kind == 0 {
+            crate::live_commands::stock_products(self.catalog, self.commodities, command.business)?
+        } else {
+            Vec::new()
+        };
         let discount = self.image.f32_at(0x53be78)?;
         let quote = |category_value, hour, utilities: u32| -> Result<ConstructionCost, String> {
             crate::building_binding::construction_cost_with_parameters(
