@@ -145,13 +145,7 @@ pub(super) mod tests {
     use super::*;
 
     // Invented registers, addresses and arguments.
-    pub(super) fn call(
-        code: &mut Vec<u8>,
-        texture: u32,
-        arguments: [u32; 4],
-        short: bool,
-        target: u32,
-    ) {
+    fn call(code: &mut Vec<u8>, texture: u32, arguments: [u32; 4], short: bool, target: u32) {
         let [color, size, y, depth] = arguments;
         let push = |code: &mut Vec<u8>, value: u32| {
             if short && value as i32 == i32::from(value as i8) {
@@ -174,7 +168,7 @@ pub(super) mod tests {
         code.extend(relative.to_le_bytes());
     }
 
-    pub(super) fn pass_code(
+    pub(in super::super) fn pass_code(
         arguments: [u32; 4],
         second: [u32; 4],
         short: bool,
