@@ -1131,6 +1131,11 @@ enum FreshRequest {
         turn: camera_producer::Turn,
         reply: mpsc::Sender<Result<camera_producer::Payload, String>>,
     },
+    PickedCameraTurn {
+        picks: Vec<crate::tutorial_two_interaction::Pick>,
+        turn: camera_producer::Turn,
+        reply: mpsc::Sender<Result<camera_producer::Payload, String>>,
+    },
     UiCameraReady {
         reply: mpsc::Sender<Result<(), String>>,
     },
@@ -1440,7 +1445,8 @@ struct ResultView {
     fireworks_draw: Option<usize>,
     fireworks_ticks: usize,
     music: Option<crate::result_presentation::audio::Playback>,
-    samples: Vec<CameraSample>,
+    flyby: Playback,
+    flyby_step: Option<openmt2001::flyby::route::Step>,
     started: Instant,
     phase: ResultPhase,
     controller: crate::result_controller::Controller,
@@ -1524,6 +1530,22 @@ impl MenuCamera {
             vertical_fov: 45.,
         }
     }
+}
+
+// Kept separate from the renderer so retirement can be exercised with the
+// real city/audio owners on an in-memory output.
+fn take_retired_inspection(inspection: &mut Option<Inspection>) -> Option<Inspection> {
+    let mut view = inspection.take()?;
+    retire_city_audio(&mut view.transport_audio_player);
+    Some(view)
+}
+
+fn retire_city_audio(transport: &mut crate::transport_audio::Player) {
+    // 49e940 -> 4ba1d0 -> 4ad5f0 -> 4a9b30 stops/releases every cached
+    // and streamed effect. Dropping the city's output alone leaves the shared
+    // allocator's retained loops occupied. Reset also clears transport handles;
+    // music has its own owner and must survive this effect-only boundary.
+    transport.apply(crate::transport_audio::Operation::Reset);
 }
 
 pub struct Intro {
@@ -1873,7 +1895,7 @@ impl Intro {
         ) {
             eprintln!("Property source retirement failed (latched in parked Owner): {error}");
         }
-        if let Some(view) = self.inspection.take() {
+        if let Some(view) = take_retired_inspection(&mut self.inspection) {
             self.graphics_levels = view.settings_menu.graphics;
             self.gameplay_levels = view.settings_menu.gameplay;
             if let Some(menu) = &mut self.menu {
@@ -2715,11 +2737,7 @@ impl Intro {
                 .ok_or("menu camera missing")?
                 .sample(tick, phase)
         } else {
-            if self.credit_rows.is_empty() {
-                self.assets.flyby.advance_to(tick)?;
-            } else {
-                self.assets.flyby.advance_looping_to(tick)?;
-            }
+            self.assets.flyby.advance_looping_to(tick)?;
             self.assets.flyby.sample((time - tick as f64) as f32)?
         };
         if self.inspection.is_none() && self.loading.is_none() {
@@ -2900,3 +2918,7 @@ mod board_names;
 #[cfg(test)]
 #[path = "intro/panel_tooltip_tests.rs"]
 mod panel_tooltip_tests;
+
+#[cfg(test)]
+#[path = "intro/city_audio_retirement_tests.rs"]
+mod city_audio_retirement_tests;

@@ -31,10 +31,9 @@ fn property_refresh_broadcast(packet: &openmt2001::player_messages::Packet) -> b
 }
 
 fn synchronization_dialog_active(session: &Session<'_>) -> bool {
-    session
-        .connected
-        .as_ref()
-        .is_some_and(|c| c.synchronization.samples.dialogs.is_active())
+    session.connected.as_ref().is_some_and(|c| {
+        c.synchronization.samples.dialogs.is_active() || c.commands.late_notice.is_waiting()
+    })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1838,13 +1837,14 @@ impl Host {
     /// A committed 3D navigation pick is admitted by the original tutorial
     /// whitelist before the retained CATCHEVENT_Picked3D callback. Native
     /// 4c3929/4c3979 dispatch 0 for block selection, 4c3beb/4c3cf6 dispatch
-    /// 1 for block entry, and 4c3958 dispatches 2 for building selection.
+    /// 1 for block entry, 4c3958 sends 2 for building selection, and
+    /// 4c3c82 sends 3 before the building-action UI.
     /// The script owns dismissal and the following prompt.
     pub fn tutorial_pick_callback(
         &self,
         pick: openmt2001::tutorial_two_interaction::Pick,
     ) -> Option<i32> {
-        if self.tutorial_controls.picking_disabled {
+        if self.tutorial_controls.picking_disabled || self.direct_end_started() {
             None
         } else {
             self.tutorial_interaction.callback(pick)
@@ -1856,22 +1856,35 @@ impl Host {
         assets: &CommandAssets<'_, '_>,
         pick: openmt2001::tutorial_two_interaction::Pick,
     ) -> Result<bool, String> {
-        if self.failure.is_some() || session.tutorial_state != 1 || !self.tutorial_started {
+        if self.failure.is_some() {
             return Ok(false);
         }
         self.collect_script_prompts(session);
+        // 4c38d0/4c3b80 have no tutorial-byte or active-prompt gate. The
+        // admitted world pick and the live picking flags own this callback.
+        let dispatched =
+            self.dispatch_picked3d(pick, session.world.pause.bytes[3] as i8, |callback| {
+                session.dispatch_session_event("Picked3D", callback, assets, false)
+            })?;
+        self.collect_script_prompts(session);
+        self.settle_direct_end(session, assets);
+        Ok(dispatched)
+    }
+    fn dispatch_picked3d(
+        &self,
+        pick: openmt2001::tutorial_two_interaction::Pick,
+        reason3: i8,
+        mut dispatch: impl FnMut(i32) -> Result<(), String>,
+    ) -> Result<bool, String> {
+        // Central 4ba95a suppresses actions for a positive signed pause byte.
+        // Selection itself does not use this gate.
+        if pick.is_action() && reason3 > 0 {
+            return Ok(false);
+        }
         let Some(callback) = self.tutorial_pick_callback(pick) else {
             return Ok(false);
         };
-        // Tutorials 10/11 attach pick gates to prompts too. The active queue
-        // head supplies the continuation, independently of its button count.
-        session
-            .hooks
-            .script_prompt()
-            .ok_or("Tutorial pick has no active prompt")?;
-        session.dispatch_session_event("Picked3D", callback, assets, false)?;
-        self.collect_script_prompts(session);
-        self.settle_direct_end(session, assets);
+        dispatch(callback)?;
         Ok(true)
     }
     pub fn human_card(
@@ -2295,7 +2308,21 @@ impl Host {
         if self.settle_direct_end(session, assets) || self.stop_retired_camera() {
             return;
         }
-        if !self.running || self.failure.is_some() || session.world.pause.has_reason() {
+        if session
+            .connected
+            .as_ref()
+            .is_some_and(|c| c.commands.late_notice.is_waiting())
+        {
+            self.collect_synchronization_dialog(session);
+            return;
+        }
+        let late_ready = session
+            .connected
+            .as_ref()
+            .is_some_and(|c| c.commands.late_ready());
+        if self.failure.is_some()
+            || ((!self.running || session.world.pause.has_reason()) && !late_ready)
+        {
             return;
         }
         if let Err(error) = self.request_camera(camera_bridge::Operation::CurrentPose) {
@@ -2971,6 +2998,18 @@ impl Host {
         assets: &CommandAssets<'_, '_>,
         reply: openmt2001::human_dialog::Reply,
     ) -> Result<(), String> {
+        if let Some(connection) = &mut session.connected
+            && connection.commands.late_notice.dismiss(reply)
+        {
+            self.finish_prompt_callback(session);
+            // Return into the suspended command consumer without advancing
+            // Total or waiting for an enabled logic timer.
+            let iterations = self.policy.scheduler.iterations;
+            self.policy.scheduler.iterations = 0;
+            self.tick(session, assets);
+            self.policy.scheduler.iterations = iterations;
+            return self.failure.clone().map_or(Ok(()), Err);
+        }
         if let Some(connection) = &mut session.connected
             && connection.synchronization.samples.dialogs.dismiss(reply)
         {
@@ -3716,6 +3755,10 @@ impl Host {
             self.fail(error);
             return;
         }
+        self.collect_synchronization_dialog(session);
+        if synchronization_dialog_active(session) {
+            return;
+        }
         if self.end_lost_connected_city(session) {
             return;
         }
@@ -3947,6 +3990,17 @@ impl Host {
         }
     }
     fn collect_synchronization_dialog(&mut self, session: &mut Session<'_>) {
+        if let Some(connection) = &mut session.connected {
+            if connection.commands.late_ready() {
+                return;
+            }
+            if let Some(request) = connection.commands.late_notice.next_request() {
+                self.pending_prompts.push(request);
+            }
+            if connection.commands.late_notice.is_waiting() {
+                return;
+            }
+        }
         if let Some(connection) = &mut session.connected
             && let Some(request) = connection.synchronization.samples.dialogs.next_request()
         {
@@ -5206,6 +5260,9 @@ pub(super) mod account_posting_test_support;
 
 #[path = "live_host/interface_controls.rs"]
 mod interface_controls;
+#[cfg(test)]
+#[path = "live_host/picked3d_tests.rs"]
+mod picked3d_tests;
 
 #[cfg(test)]
 #[path = "live_host/restored_card_tests.rs"]

@@ -139,9 +139,8 @@ impl Intro {
                         .join(name);
                     let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
                     let track = Flyby::parse(&bytes)?;
-                    let samples = (1..track.frame_count())
-                        .map(|frame| track.sample(frame))
-                        .collect::<Result<Vec<_>, _>>()?;
+                    let mut flyby = Playback::new(&track)?;
+                    flyby.restart(view.camera)?;
                     // 4b3230 submits each owned block's four token quads during
                     // the same city draw as the result flyby. Keep their scene
                     // depth and camera, ahead of the actor/title passes.
@@ -249,7 +248,8 @@ impl Intro {
                         fireworks_draw,
                         fireworks_ticks: 0,
                         music,
-                        samples,
+                        flyby,
+                        flyby_step: None,
                         started: Instant::now(),
                         phase: ResultPhase::Flyby,
                         controller,
@@ -347,8 +347,57 @@ impl Intro {
             }
         }
         if matches!(result.phase, ResultPhase::Flyby) {
-            let tick = (result.started.elapsed().as_secs_f64() * 50.) as usize;
-            let sample = result.samples[tick.min(result.samples.len() - 1)];
+            let time = result.started.elapsed().as_secs_f64() * 50.;
+            let tick = time as usize;
+            if let Some(receiver) = &result.pending {
+                match receiver.try_recv() {
+                    Ok(state) => {
+                        result.state = state?;
+                        let step = result.flyby_step.take().ok_or("Result flyby wrap lost")?;
+                        result
+                            .flyby
+                            .finish_step(step, result.state.flyby_ended_handled)?;
+                        result.state.update_controller(&mut result.controller);
+                        result.pending = None;
+                        // A catch can exist without changing camera mode. Only
+                        // the script's actual fixed-camera command leaves kind17.
+                        if result.state.fixed_camera {
+                            result.phase = ResultPhase::CutScene;
+                        }
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {}
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        return Err("Result event worker disconnected".into());
+                    }
+                }
+            }
+            while matches!(result.phase, ResultPhase::Flyby)
+                && result.pending.is_none()
+                && result.flyby.callbacks() < tick.saturating_add(1)
+            {
+                let step = result.flyby.next_step();
+                if step.wrapped {
+                    let sender = view
+                        ._fresh_session
+                        .as_ref()
+                        .ok_or("Result worker missing at flyby end")?;
+                    let (reply, answer) = mpsc::channel();
+                    sender
+                        .stall_send(
+                            FreshRequest::ResultEvent {
+                                name: "FlybyEnded",
+                                reply,
+                            },
+                            openmt2001::stall_site!("channel send"),
+                        )
+                        .map_err(|e| e.to_string())?;
+                    result.flyby_step = Some(step);
+                    result.pending = Some(answer);
+                } else {
+                    result.flyby.finish_step(step, false)?;
+                }
+            }
+            let sample = result.flyby.sample((time - tick as f64) as f32)?;
             if view.camera != sample {
                 view.camera = sample;
                 if let Some(producer) = &mut view.camera_producer {
@@ -415,37 +464,6 @@ impl Intro {
                         view.scene.camera,
                         view.scene.fog,
                     )?;
-                }
-            }
-            if tick >= result.samples.len() && result.pending.is_none() {
-                let sender = view
-                    ._fresh_session
-                    .as_ref()
-                    .ok_or("Result worker missing at flyby end")?;
-                let (reply, answer) = mpsc::channel();
-                sender
-                    .stall_send(
-                        FreshRequest::ResultEvent {
-                            name: "FlybyEnded",
-                            reply,
-                        },
-                        openmt2001::stall_site!("channel send"),
-                    )
-                    .map_err(|e| e.to_string())?;
-                result.pending = Some(answer);
-            }
-            if let Some(receiver) = &result.pending {
-                match receiver.try_recv() {
-                    Ok(state) => {
-                        result.state = state?;
-                        result.state.update_controller(&mut result.controller);
-                        result.pending = None;
-                        result.phase = ResultPhase::CutScene;
-                    }
-                    Err(mpsc::TryRecvError::Empty) => {}
-                    Err(mpsc::TryRecvError::Disconnected) => {
-                        return Err("Result event worker disconnected".into());
-                    }
                 }
             }
         }

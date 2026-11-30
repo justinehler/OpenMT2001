@@ -574,7 +574,19 @@ impl Session<'_> {
         //481718..481736 keeps the level script countdown active in auction
         //mode when the retained selected level object's+85c byte is nonzero.
         policy.scheduler.alternate_script_active = self.tutorial_state != 0;
-        if self.world.pause.has_reason() {
+        if self
+            .connected
+            .as_ref()
+            .is_some_and(|c| c.commands.late_notice.is_waiting())
+        {
+            return Ok(());
+        }
+        let mut late = self
+            .connected
+            .as_mut()
+            .and_then(|c| c.commands.take_late_ready());
+        let resume_late = late.is_some();
+        if self.world.pause.has_reason() && late.is_none() {
             return Ok(());
         }
         let image = assets.image;
@@ -662,11 +674,10 @@ impl Session<'_> {
                 camera: policy.camera,
                 distance_disabled: policy.distance_disabled,
             };
-            let result = dispatch.advance_with_animations(
-                &mut self.world,
-                &mut policy.scheduler,
-                animations,
-                |event, clock, city, scheduler, dispatch| {
+            #[rustfmt::skip]
+            let mut dispatch_command = |event, clock: &mut crate::clock::Clock, city: &mut level_startup::City,
+                scheduler: &mut scheduler::Controls,
+                dispatch: &mut crate::level_runtime::Dispatch<'_, crate::traffic::road::models::Models<'_>>| {
                     if self.scripts.runtime.session_ended() {
                         return Err("Game.End retired the current simulation batch".into());
                     }
@@ -1185,7 +1196,7 @@ impl Session<'_> {
                             };
                             let mut outgoing_auctions=Vec::new();
                             let mut prepared_room=false;
-                            self.live_commands.drain_scheduling(&mut clocks, |command,enqueue| {
+                            let mut apply = |command: &live_commands::Command, enqueue: &mut dyn FnMut(live_commands::Command, crate::local_commands::Schedule) -> Result<(), String>| {
                                 if self.connected.is_some() && !matches!(command,live_commands::Command::Auction{..}|live_commands::Command::CategoryReady{..}|live_commands::Command::PropertyTransfer {..}|live_commands::Command::Build(_)|live_commands::Command::Demolish(_)|live_commands::Command::Open(_)|live_commands::Command::Convert(_)|live_commands::Command::SellBusiness(_)|live_commands::Command::Takeover(_)|live_commands::Command::Terms(_)|live_commands::Command::EventCard(_)
                                     // Kind 9 status and kind 10 removal of a departed player (0x450670).
                                     |live_commands::Command::OutcomeNotice{..}|live_commands::Command::Eliminate{..}) {
@@ -1247,7 +1258,12 @@ impl Session<'_> {
                                 });
                                 announcement.context.update_clock(command_context.clock);
                                 result
-                            })?;
+                            };
+                            if let Some(command) = late.take() {
+                                self.live_commands.apply_immediate(&command, &clocks, &mut apply)?;
+                            } else {
+                                self.live_commands.drain_scheduling(&mut clocks, &mut apply)?;
+                            }
                             if let Some(connection)=&mut self.connected {
                                 if prepared_room {
                                     connection.synchronization.auction_prepared(&mut runtime.city.pause,&mut self.hooks.timers)?;
@@ -1581,8 +1597,29 @@ impl Session<'_> {
                         other => return boundary(Event::Tick(other), clock),
                     }
                     Ok(0)
-                },
-            );
+                };
+            // Resume 450a30 at the receive tick before any scheduler step,
+            // including while reason-1 or script pauses disable timed work.
+            let result = (|| {
+                if resume_late {
+                    dispatch_command(
+                        crate::level_runtime::Event::Scheduled(scheduler::Event::Helper(0x480ec0)),
+                        &mut self.world.clock,
+                        &mut self.world.city,
+                        &mut policy.scheduler,
+                        &mut dispatch,
+                    )?;
+                }
+                if self.world.pause.has_reason() {
+                    return Ok(());
+                }
+                dispatch.advance_with_animations(
+                    &mut self.world,
+                    &mut policy.scheduler,
+                    animations,
+                    &mut dispatch_command,
+                )
+            })();
             context.hourly.before_six_sound = policy.scheduler.before_six_sound;
             policy.hourly = context.hourly;
             result
