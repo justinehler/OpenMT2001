@@ -225,7 +225,7 @@ impl DiscPlan {
     }
     pub fn description(&self, data: &Path) -> String {
         format!(
-            "Read {} files from '{}', expand/copy exactly {} bytes into a new private folder under '{}', verify the files, then save the five game paths. The source is unchanged and no installer is run.\n\nOlder copies may need files from your own patch. Setup can read a patch file next, or you can skip it. Support for older executable layouts is still in progress.{}",
+            "Read {} files from '{}', expand/copy exactly {} bytes into a new private folder under '{}', verify the files, then save the five game paths. The source is unchanged and no installer is run.\n\nSetup can optionally read your own patch file next, or you can skip it. Every version uses the same engine rules.{}",
             self.file_count(),
             self.source.display(),
             self.total_bytes,
@@ -489,15 +489,7 @@ fn interrupted(data: &Path) -> bool {
         })
     })
 }
-pub fn version_blocker(paths: &GamePaths) -> Result<Option<String>, String> {
-    let digest = hash(&paths.executable).map_err(|e| e.to_string())?;
-    let known: [u8; 32] = [
-        0x35, 0x47, 0xd5, 0x5e, 0x1c, 0xd6, 0xfe, 0x60, 0x8b, 0x7d, 0x15, 0x5b, 0x9a, 0x32, 0x83,
-        0x53, 0x42, 0x04, 0xa1, 0x34, 0x66, 0x8c, 0x73, 0x01, 0x32, 0x15, 0xab, 0xf2, 0xe3, 0x5b,
-        0x1a, 0x95,
-    ];
-    Ok((digest == known).then(|| format!("Your selected game files are saved at '{}'. This disc supplies version 1.0. OpenMT2001 cannot yet load this executable's tables, so the game cannot start with these files. Version support is a separate update in progress. Run --setup and select your source again to supply your own patch file, or choose another copy. No source was modified and no installer was run.", paths.assets.display())))
-}
+#[cfg(test)]
 pub(super) fn hash(path: &Path) -> io::Result<[u8; 32]> {
     hash_cancellable(path, || true)
 }

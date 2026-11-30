@@ -48,11 +48,10 @@ They contain the engine and a minimal LGPL FFmpeg decoder; you still need your o
    and copies the selected game inputs into a separate overlay. Your source and
    patch are never modified or executed. Patch results and version notices appear
    in one final setup report. Only a verified result is saved.
-   Rules target 1.4 for every copy; older and unknown copies are not yet fully
-   supported. The known unpatched 1.0 disc executable still cannot initialize:
-   setup saves the extracted files and explains how to supply a patch instead of
-   launching into that failure. Other unrecognized inputs receive a one-time
-   advisory notice; individual features may still fail.
+   The report shows the source, detected executable version (1.0, 1.2, 1.3,
+   1.4 or unrecognized), selected language and any differing scripts/text/maps.
+   Rules target 1.4 for every copy. Setup does not refuse older or unknown
+   versions; individual cities and features still require their own usable data.
 4. Setup saves paths and patch metadata in `OpenMT2001/config.json` under
    `$XDG_CONFIG_HOME` or `~/.config` (Linux), `~/Library/Application Support`
    (macOS), or `%APPDATA%` (Windows). Imported data and patch overlays live under
@@ -66,6 +65,20 @@ They contain the engine and a minimal LGPL FFmpeg decoder; you still need your o
 Path flags override saved paths for that run without dialogs or config writes;
 all five bypass config entirely. Terminal/script launches use stderr for errors.
 `CI` and test harnesses disable setup windows, even with `--setup`.
+
+Unattended preparation uses the same setup workflow:
+
+```sh
+openmt2001 --source /path/to/game-or-disc.iso --non-interactive --setup
+# Optional: --patch /path/to/your-patch.exe --locale usa --data-dir /private/data
+```
+
+`--setup` saves the prepared source, effective paths, language and report in the
+existing config. Without it, source options prepare files for this run and leave
+config unchanged. Explicit path flags still override the effective paths. Progress
+goes to stderr and one JSON setup result goes to stdout. The report covers file
+validation; named-data pack construction and item-level validation are a separate
+integration step. No patch or installer is executed.
 
 FFmpeg is included beside the game (inside `Contents/MacOS` on macOS). To
 override it, pass `--ffmpeg /path/to/ffmpeg` or set `OPENMT2001_FFMPEG`. Movies

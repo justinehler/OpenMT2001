@@ -87,7 +87,7 @@ fn require(path: &Path, directory: bool) -> Result<(), String> {
         ))
     }
 }
-fn digest(path: &Path) -> Result<String, String> {
+pub(super) fn digest(path: &Path) -> Result<String, String> {
     let read = || -> std::io::Result<String> {
         let mut file = fs::File::open(path)?;
         let mut digest = Sha256::new();
@@ -117,10 +117,9 @@ pub fn version_notice(paths: &GamePaths) -> Result<Option<VersionNotice>, String
     let mut fingerprint = Sha256::new();
     fingerprint.update(&exe);
     let mut differences = Vec::new();
-    if exe == "3547d55e1cd6fe608b7d155b9a3283534204a134668c73013215abf2e35b1a95" {
-        differences.push("Detected the known pre-1.4 disc executable. This executable still fails during initialization in this engine. Setup can read your own patch into a private overlay; without a usable replacement this copy cannot start yet.".to_owned());
-    } else if exe != EXE_HASH {
-        differences.push(format!("Unrecognized executable build at '{}' (SHA-256 {exe}). Its executable data may be incomplete or unsupported by this engine.", paths.executable.display()));
+    let version = executable_version(&exe);
+    if version != "1.4" {
+        differences.push(format!("Executable version: {version}. Data is located from your own files; an unrecognized build is not a reason to refuse setup."));
     }
     let scripts = paths
         .intro_map
@@ -141,8 +140,9 @@ pub fn version_notice(paths: &GamePaths) -> Result<Option<VersionNotice>, String
         }
     }
     if changed_scripts > 0 {
-        differences.push(format!("{changed_scripts} script files under '{}' differ from the 1.4 patch or are missing; its script fixes may be absent.", scripts.display()));
+        differences.push(format!("{changed_scripts} script files differ from the 1.4 patch or are missing; its script fixes may be absent."));
     }
+    let mut changed_resources = 0;
     for (path, expected) in [
         (paths.intro_map.clone(), Some(MAP_HASH)),
         (
@@ -157,11 +157,11 @@ pub fn version_notice(paths: &GamePaths) -> Result<Option<VersionNotice>, String
         let actual = digest(&path)?;
         fingerprint.update(&actual);
         if Some(actual.as_str()) != expected {
-            differences.push(format!(
-                "'{}' differs from the supported 1.4 data; text or map changes may be absent.",
-                path.display()
-            ));
+            changed_resources += 1;
         }
+    }
+    if changed_resources > 0 {
+        differences.push(format!("{changed_resources} map/language files differ from the 1.4 data; text or map changes may be absent."));
     }
     if differences.is_empty() {
         return Ok(None);
@@ -169,10 +169,20 @@ pub fn version_notice(paths: &GamePaths) -> Result<Option<VersionNotice>, String
     Ok(Some(VersionNotice {
         fingerprint: format!("{:x}", fingerprint.finalize()),
         message: format!(
-            "{}\n\nOpenMT2001 will try these files as supplied. Some features may fail or behave differently. Rules target version 1.4 for all copies; older versions are not yet fully supported. Run --setup to select your source and optionally read your own patch file into a private overlay.\n\nContinue with this copy?",
+            "{}\n\nOpenMT2001 will try these files as supplied. Some features may be unavailable. Rules target version 1.4 for every copy. Run --setup to select another source or supply your own patch file.\n\nContinue with this copy?",
             differences.join("\n\n")
         ),
     }))
+}
+/// Whole-file identities label provenance only; they never select game rules.
+pub(super) fn executable_version(hash: &str) -> &'static str {
+    match hash {
+        "3547d55e1cd6fe608b7d155b9a3283534204a134668c73013215abf2e35b1a95" => "1.0",
+        "c92fb2c76bd5318540a58b748b574f97db99e1361b9889be326b1c7dd8f7d55d" => "1.2",
+        "91bb79b697c9c8b4a06145c655ffc54a300952f600674886252215128d6c2928" => "1.3",
+        EXE_HASH => "1.4",
+        _ => "unrecognized",
+    }
 }
 fn language_hash(path: &Path, offsets: bool) -> Option<&'static str> {
     let code = path.file_name()?.to_str()?;
@@ -242,7 +252,7 @@ pub fn discover(folder: &Path, locale: Option<&str>) -> Result<GamePaths, String
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("iso"))
     {
-        return Err("This is an ISO disc image. Install the game from it using your OS, apply the 1.4 patch, then select the installed Monopoly Tycoon folder. Automatic ISO/installer extraction is not available yet.".into());
+        return Err("This is an ISO disc image. Use game source setup to read it without running an installer.".into());
     }
     require(folder, true)?;
     let folder = fs::canonicalize(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
@@ -276,7 +286,7 @@ pub fn discover(folder: &Path, locale: Option<&str>) -> Result<GamePaths, String
         .any(|p| p.join("data1.cab").is_file())
     {
         return Err(format!(
-            "'{}' is a disc/installer folder, not an installed game. Its InstallShield cabinets must be installed and the separate 1.4 patch applied. Then select the installed Monopoly Tycoon folder. Automatic extraction is not available yet.",
+            "'{}' is a disc/installer folder, not an installed game. Use game source setup to read its InstallShield cabinets into a private folder without running an installer.",
             folder.display()
         ));
     }
@@ -285,12 +295,12 @@ pub fn discover(folder: &Path, locale: Option<&str>) -> Result<GamePaths, String
         || folder.join("payload/Essential").is_dir()
     {
         return Err(format!(
-            "'{}' contains extracted installer or patch components. Setup currently needs an installed and patched v1.4 game folder. Existing extracted files can still be used with the five explicit path flags described in the README; automatic assembly is not available yet.",
+            "'{}' contains extracted installer or patch components. Select the installed game folder or the original disc/ISO in setup. Existing extracted files can still be used with the five explicit path flags described in the README; automatic assembly is not available yet.",
             folder.display()
         ));
     }
     Err(format!(
-        "No installed Monopoly Tycoon game found at '{}'. Select the folder containing mc.exe, gamedata, max, scripts and language after installing the game and applying the 1.4 patch. Disc/ISO extraction and patch handling are not available yet.",
+        "No installed Monopoly Tycoon game found at '{}'. Select the folder containing mc.exe, gamedata, max, scripts and language or choose the original disc/ISO in setup. No installer will run.",
         folder.display()
     ))
 }
