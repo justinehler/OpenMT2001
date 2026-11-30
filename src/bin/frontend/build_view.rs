@@ -1504,6 +1504,8 @@ impl State {
         camera: openmt2001::flyby::CameraSample,
         center: [f32; 2],
         world_size: [f32; 2],
+        layout: crate::render_settings::FrameLayout,
+        target: [u32; 2],
     ) -> Result<(), String> {
         use openmt2001::{camera as cpu, picking};
         let view = cpu::translated_scene_view(
@@ -1519,9 +1521,19 @@ impl State {
             near,
             far,
         )?;
+        let viewport = (layout == crate::render_settings::FrameLayout::Aspect)
+            .then(|| openmt2001::render::aspect_ui_viewport(target[0], target[1]));
         self.grid = Some(build_panel::grid_points(&bounds)?.map(|p| {
             let point = projection.project_coordinates(p);
-            // Grid hit testing and overlays remain in the fixed UI canvas.
+            if let Some([x, y, width, height]) = viewport {
+                // The world fills the target; the plate and its pointer share
+                // the centred UI canvas. Invert its viewport for each anchor.
+                return [
+                    (point[0] * target[0] as f32 / world_size[0] - x as f32) * 1280. / width as f32,
+                    (point[1] * target[1] as f32 / world_size[1] - y as f32) * 960. / height as f32,
+                ];
+            }
+            // Preserve the original stretch/pillarbox arithmetic.
             [
                 point[0] / (world_size[0] / 1280.),
                 point[1] / (world_size[1] / 960.),
@@ -2464,7 +2476,13 @@ pub fn verify_live_context(
         assert_eq!(state.business, Some(business));
         assert_eq!(state.step, 2);
         state
-            .project_grid(camera, block.center, [1280., 960.])
+            .project_grid(
+                camera,
+                block.center,
+                [1280., 960.],
+                crate::render_settings::FrameLayout::Stretch,
+                [1280, 960],
+            )
             .unwrap();
         #[cfg(feature = "capture")]
         let typed_capture = std::env::var("OPENMT2001_PLANNER_CAPTURE")
@@ -2812,7 +2830,13 @@ pub fn verify_live_context(
         .to_vec();
     let capacity_rate = f32::from_bits(word(&row, 0x58));
     state
-        .project_grid(camera, block.center, [1280., 960.])
+        .project_grid(
+            camera,
+            block.center,
+            [1280., 960.],
+            crate::render_settings::FrameLayout::Stretch,
+            [1280, 960],
+        )
         .unwrap();
     let centers = build_panel::cell_centers(state.grid.as_ref().unwrap());
     let occupied = state.context.category_record[0x9c..0xcd]
@@ -3932,6 +3956,72 @@ mod plate_readout_tests {
             message: None,
             dirty: true,
             prepared: None,
+        }
+    }
+
+    #[test]
+    fn planner_grid_matches_world_pixels_in_each_layout() {
+        use crate::render_settings::{FrameLayout, RenderScale};
+        use openmt2001::{camera as cpu, picking};
+        let camera = openmt2001::flyby::CameraSample {
+            eye: [150., 140., 180.],
+            target: [25., 0., 0.],
+            up: [0., 1., 0.],
+            vertical_fov: 0.8,
+        };
+        let center = [40., 50.];
+        let view = cpu::translated_scene_view(
+            cpu::scene_view_with_up(camera.eye, camera.target, camera.up),
+            [center[0], 0., center[1]],
+        );
+        let bounds = picking::category_bounds([])
+            .unwrap()
+            .map(|p| cpu::transform_scene_point(view, p));
+        let points = build_panel::grid_points(&bounds).unwrap();
+        let [near, far] = cpu::city_clip(camera.eye[1]).unwrap();
+        for window in [[3024, 1964], [3840, 2160], [900, 1200]] {
+            for layout in [
+                FrameLayout::Aspect,
+                FrameLayout::Stretch,
+                FrameLayout::Pillarbox,
+            ] {
+                for scale in [RenderScale::Fixed, RenderScale::Native] {
+                    let target = crate::frame_target::physical_size(scale, layout, window, 8192);
+                    let world = crate::frame_target::world_logical_size(window, layout);
+                    let projection = picking::QueryProjection::new(
+                        world[0],
+                        world[1],
+                        camera.vertical_fov,
+                        near,
+                        far,
+                    )
+                    .unwrap();
+                    let [x, y, w, h] = if layout == FrameLayout::Aspect {
+                        openmt2001::render::aspect_ui_viewport(target[0], target[1])
+                    } else {
+                        [0, 0, target[0], target[1]]
+                    }
+                    .map(|v| v as f32);
+                    let mut state = planner();
+                    state
+                        .project_grid(camera, center, world, layout, target)
+                        .unwrap();
+                    for (grid, point) in state.grid.unwrap().iter().zip(points) {
+                        let projected = projection.project_coordinates(point);
+                        let overlay = [x + grid[0] * w / 1280., y + grid[1] * h / 960.];
+                        let expected = [
+                            projected[0] * target[0] as f32 / world[0],
+                            projected[1] * target[1] as f32 / world[1],
+                        ];
+                        for axis in 0..2 {
+                            assert!(
+                                (overlay[axis] - expected[axis]).abs() < 0.002,
+                                "{window:?} {layout:?} {scale:?}: {overlay:?} != {expected:?}"
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 
