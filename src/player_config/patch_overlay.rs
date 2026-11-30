@@ -158,10 +158,11 @@ impl OverlayPlan {
                 &self.source.intro_map,
                 &self.patch_file,
             ] {
-                if let Ok(input) = input.canonicalize() {
-                    if input.is_dir() && data.starts_with(&input) {
-                        return Err(invalid("Data directory is inside the game or patch source"));
-                    }
+                if let Ok(input) = input.canonicalize()
+                    && input.is_dir()
+                    && data.starts_with(&input)
+                {
+                    return Err(invalid("Data directory is inside the game source"));
                 }
             }
             let free = available(&disc::existing_ancestor(&data)?)?;
