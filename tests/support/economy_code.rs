@@ -127,6 +127,9 @@ pub fn append(bytes: &mut Vec<u8>, construction: bool, business: bool) {
         })
         .max()
         .unwrap()
+        // Legacy fixtures enlarge their data section after this writer runs.
+        // Retain their reserved code RVA while supporting additional sections.
+        .max(0x200000)
         .next_multiple_of(0x1000);
     let table = sections + usize::from(count) * 40;
     let first_raw = (0..usize::from(count))
