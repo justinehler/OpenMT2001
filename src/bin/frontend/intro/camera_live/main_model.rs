@@ -2,7 +2,7 @@
 //!43b5f0 prepare changes target/seeking and bounds; never snaps current frame.
 use super::main_panel::Access;
 use super::{owner::Owner, ui_graph::PanelId, ui_selection::Selected};
-use openmt2001::{mesh::CachedMesh, pe::PeImage};
+use openmt2001::{game_data::interface::PANEL_LAYOUT, mesh::CachedMesh, pe::PeImage};
 #[derive(Clone, Debug)]
 pub struct Frame {
     pub parent: [f32; 4],
@@ -50,7 +50,7 @@ fn part_bounds(
 }
 impl Geometry {
     /// main/caption are actual bound native part ids, not name ordinals. The
-    /// toggle name is read directly from supplied PE534dac. Missing named
+    /// toggle name is the supplied panel layout's overlay name. Missing named
     /// toggle is native zero-extent+0.5; missing bound regions retain cells.
     pub fn from_mesh(
         mesh: &CachedMesh<'_>,
@@ -58,12 +58,11 @@ impl Geometry {
         caption: Option<usize>,
         image: &PeImage<'_>,
     ) -> Result<Self, String> {
-        let bytes = image.at(0x534dac, 64)?;
-        let end = bytes
-            .iter()
-            .position(|&b| b == 0)
-            .ok_or("A toggle region name unterminated")?;
-        let desired = &bytes[..end];
+        let layout = image
+            .game_data()?
+            .get(PANEL_LAYOUT)
+            .map_err(|e| e.to_string())?;
+        let desired = layout.names.overlay.as_slice();
         let mut toggle = None;
         for record in mesh.opaque_records_35.chunks_exact(35) {
             let end = record[..33]
