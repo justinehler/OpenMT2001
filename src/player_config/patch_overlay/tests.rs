@@ -50,6 +50,25 @@ fn overlay_repairs_missing_files_matches_case_and_keeps_sources_unchanged() {
     assert!(!source.language.join("tycoon.bin").exists());
 }
 #[test]
+fn incomplete_regional_copy_keeps_its_language_when_patched() {
+    let scratch = crate::fixtures::ScratchDirectory::new("PATCH_OVERLAY_LOCALE");
+    let mut source = inputs(&scratch.0.join("source"));
+    let regional = source.language.with_file_name("f");
+    fs::rename(&source.language, &regional).unwrap();
+    fs::remove_file(regional.join("tycoon.bin")).unwrap();
+    source = super::super::discover(&source.assets, None).unwrap();
+    assert_eq!(source.language, regional);
+    let plan = OverlayPlan::open(&source, &patch(&scratch.0)).unwrap();
+    let staged = plan
+        .extract(&scratch.0.join("data"), |_| Ok(u64::MAX), |_| true)
+        .unwrap();
+    assert_eq!(
+        fs::read(staged.paths.language.join("tycoon.bin")).unwrap(),
+        b"synthetic translation"
+    );
+    assert!(!staged.paths.assets.join("language/usa").exists());
+}
+#[test]
 fn no_space_cancellation_and_unpublished_drop_leave_no_overlay() {
     let scratch = crate::fixtures::ScratchDirectory::new("PATCH_OVERLAY");
     let source = inputs(&scratch.0.join("source"));

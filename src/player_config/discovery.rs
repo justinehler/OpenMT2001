@@ -253,10 +253,15 @@ pub fn discover(folder: &Path, locale: Option<&str>) -> Result<GamePaths, String
         let language_root = root.join("language");
         let mut codes = languages().collect::<Vec<_>>();
         codes.sort_by_key(|code| (*code != locale.unwrap_or("usa"), *code));
-        let language = codes
+        let candidates = codes
             .into_iter()
             .map(|code| language_root.join(code))
+            .collect::<Vec<_>>();
+        let language = candidates
+            .iter()
             .find(|p| p.join("tycoon.off").is_file() && p.join("tycoon.bin").is_file())
+            .or_else(|| candidates.iter().find(|p| p.is_dir()))
+            .cloned()
             .unwrap_or_else(|| language_root.join(locale.unwrap_or("usa")));
         return Ok(GamePaths {
             assets: root.clone(),
