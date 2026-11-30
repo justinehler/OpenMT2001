@@ -16,6 +16,7 @@ impl Intro {
                     Ok(())
                 });
                 if let Err(error) = result {
+                    let end_error = error.contains("Direct End").then(|| error.clone());
                     if let Some(process) = &self.process_frontend {
                         process.borrow_mut().fail(error.clone());
                     }
@@ -29,6 +30,9 @@ impl Intro {
                         menu.load.busy = false;
                         menu.single.busy = false;
                         menu.invalidate();
+                    }
+                    if let Some(error) = end_error {
+                        self.recover_direct_end(error)?;
                     }
                 }
             }
