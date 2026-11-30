@@ -153,6 +153,17 @@ fn post(
     Ok(())
 }
 
+/// The copy's money-card values; `None` leaves that card without effect, and
+/// the data store's notice says why.
+fn parameters<'a>(
+    image: &'a PeImage<'_>,
+) -> Result<Option<&'a crate::game_data::cards::EffectParameters>, String> {
+    Ok(image
+        .game_data()?
+        .get(crate::game_data::cards::EFFECT_PARAMETERS)
+        .ok())
+}
+
 /// Release the deck flag first, then execute the effect. The returned notice
 /// represents the original notification gate after effects; UI presentation
 /// remains host-owned. Errors preserve preceding stores.
@@ -218,10 +229,14 @@ pub fn apply(
             }
         }
         2 | 10 => {
+            let Some(parameters) = parameters(image)? else {
+                notice.enabled = false;
+                return Ok(notice);
+            };
             let mut best = if kind == 2 {
-                image.f32_at(0x525154)?
+                parameters.lowest_cash_start
             } else {
-                image.f32_at(0x525158)?
+                parameters.highest_cash_start
             };
             let mut chosen = None;
             for (slot, account) in world.accounts.iter().enumerate() {
@@ -243,7 +258,7 @@ pub fn apply(
                 post(world, actor, amount, 0x24, &mut notice, &mut callback)?;
             } else {
                 post(world, actor, -amount, 0x12, &mut notice, &mut callback)?;
-                let mut best = image.f32_at(0x525154)?;
+                let mut best = parameters.lowest_cash_start;
                 let mut poorest = None;
                 for (slot, account) in world.accounts.iter().enumerate() {
                     let cash = account.cash;
@@ -393,12 +408,19 @@ pub fn apply(
         11 | 12 | 21 | 22 => {
             let mut count = 0i32;
             if matches!(kind, 11 | 12) {
-                let table = if kind == 11 { 0x541ec8 } else { 0x541eb8 };
-                for offset in 0..4 {
-                    let category = word(image.at(table - offset * 4, 4)?, 0) as usize;
+                let Some(parameters) = parameters(image)? else {
+                    notice.enabled = false;
+                    return Ok(notice);
+                };
+                let counted = if kind == 11 {
+                    parameters.transport_categories
+                } else {
+                    parameters.utility_categories
+                };
+                for category in counted {
                     let owner = world
                         .categories
-                        .get(category)
+                        .get(category as usize)
                         .ok_or("event count category outside pool")?[5]
                         as i8;
                     if i32::from(owner) == actor as i32 + 1 {
@@ -454,6 +476,106 @@ pub fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An empty one-section image; every value comes from the authored store.
+    fn blank_image() -> Vec<u8> {
+        let mut bytes = vec![0; 0x400];
+        bytes[..2].copy_from_slice(b"MZ");
+        bytes[0x3c] = 0x80;
+        bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
+        bytes[0x84..0x86].copy_from_slice(&0x14cu16.to_le_bytes());
+        bytes[0x86] = 1;
+        bytes[0x94] = 32;
+        bytes[0x98..0x9a].copy_from_slice(&0x10bu16.to_le_bytes());
+        bytes[0xb6] = 0x40;
+        bytes[0xc9] = 2;
+        bytes[0xcd] = 2;
+        bytes
+    }
+    /// Run card 0 (amount 100, notice on) for player 0 of three, where the
+    /// player holds categories 7 and 9 and the others hold the rest.
+    fn run(
+        effect: u8,
+        cash: [f32; 3],
+        values: Option<crate::game_data::cards::EffectParameters>,
+    ) -> ([f32; 3], bool) {
+        let mut row = [0; 20];
+        row[8] = 100;
+        row[12] = effect;
+        row[16] = 1;
+        let records = crate::game_data::cards::CardRecords {
+            rows: std::array::from_fn(|_| crate::game_data::cards::CardRecord::decode(row)),
+        };
+        let bytes = blank_image();
+        let data = crate::game_data::testing::authored_cards(records, values).unwrap();
+        let image = PeImage::with_test_game_data(&bytes, data).unwrap();
+        let mut accounts = cash.map(|cash| {
+            let mut account = PlayerAccount::from_runtime(&[0; 0x600]).unwrap();
+            account.cash = cash;
+            account
+        });
+        let mut categories = [[0; 0x17c]; 52];
+        for (index, category) in categories.iter_mut().enumerate() {
+            category[5] = if matches!(index, 7 | 9) { 1 } else { 2 };
+        }
+        let mut counts = crate::player_metrics::BusinessCounts {
+            age: 0,
+            values: [0; 6],
+        };
+        let notice = apply(
+            &Command {
+                card: 0,
+                player: 0,
+                target: 0,
+            },
+            &mut Deck::new([1, 2, 3]),
+            &mut World {
+                accounts: &mut accounts,
+                active: &[1; 3],
+                businesses: &mut [],
+                buildings: &mut [],
+                categories: &categories,
+                counts: &mut counts,
+                current: 2,
+            },
+            &image,
+            |_, _, _| Ok(true),
+        )
+        .unwrap();
+        (accounts.map(|account| account.cash), notice.enabled)
+    }
+    fn values(start: f32, counted: [u32; 4]) -> crate::game_data::cards::EffectParameters {
+        crate::game_data::cards::EffectParameters {
+            lowest_cash_start: start,
+            highest_cash_start: -start,
+            buyout_factor: 0.375,
+            transport_categories: counted,
+            utility_categories: [20, 21, 22, 23],
+        }
+    }
+
+    #[test]
+    fn money_cards_use_the_copys_search_starts_and_category_lists() {
+        let cash = [1000., 2000., 3000.];
+        let high = Some(values(1e6, [9, 30, 7, 31]));
+        assert_eq!(run(2, cash, high.clone()), ([1100., 2000., 3000.], true));
+        // Nobody is below this copy's starting value, so nobody is chosen.
+        assert_eq!(
+            run(2, cash, Some(values(10., [9, 30, 7, 31]))),
+            (cash, false)
+        );
+        assert_eq!(run(11, cash, high.clone()), ([800., 2000., 3000.], true));
+        assert_eq!(run(12, cash, high), (cash, false));
+    }
+
+    #[test]
+    fn money_cards_without_the_copys_values_move_no_money() {
+        let cash = [1000., 2000., 3000.];
+        for effect in [2, 10, 11, 12] {
+            assert_eq!(run(effect, cash, None), (cash, false), "effect {effect}");
+        }
+        assert_eq!(run(0, cash, None), ([1100., 2000., 3000.], true));
+    }
     struct Reader<'a>(&'a [u8]);
     impl<'a> Reader<'a> {
         fn take(&mut self, n: usize) -> &'a [u8] {
@@ -472,8 +594,20 @@ mod tests {
     #[test]
     #[ignore = "requires original41bdf0 event effect observations"]
     fn matches_native_financial_effects() {
+        replay_native("EXE");
+    }
+    /// Older copies hold the same card values at other positions, so the 1.4
+    /// observations hold for them too.
+    #[test]
+    #[ignore = "requires original41bdf0 event effect observations and the 1.0, 1.2 and 1.3 executables"]
+    fn older_versions_matches_native_financial_effects() {
+        for executable in ["EXE_10", "EXE_12", "EXE_13"] {
+            replay_native(executable);
+        }
+    }
+    fn replay_native(executable: &str) {
         let data = std::fs::read(crate::fixtures::path("NATIVE_EVENT_EFFECTS")).unwrap();
-        let exe = std::fs::read(crate::fixtures::path("EXE")).unwrap();
+        let exe = std::fs::read(crate::fixtures::path(executable)).unwrap();
         let image = PeImage::parse(&exe).unwrap();
         let mut r = Reader(&data);
         assert_eq!(r.take(8), b"MTECEF01");

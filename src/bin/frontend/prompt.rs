@@ -3,6 +3,7 @@ use openmt2001::content_path::ContentPath as _;
 pub use openmt2001::prompt_queue::*;
 use openmt2001::{
     archive::ArchiveIndex,
+    game_data::notices::{MULTIPLAYER_WARNINGS, MultiplayerWarnings},
     render::{PreparedScene, Renderer},
     texture::TextureSet,
 };
@@ -355,7 +356,10 @@ impl Assets {
             fonts,
             tabs,
             strings: crate::tooltip::localized_strings(installer, strings)?,
-            warning_strings: load_warning_strings(image, strings)?,
+            warning_strings: load_warning_strings(
+                image.game_data()?.get(MULTIPLAYER_WARNINGS).ok(),
+                strings,
+            )?,
             title: layout.title,
             body: layout.body,
             button: layout.button,
@@ -834,22 +838,36 @@ impl Assets {
     }
 }
 
-/// 0x481520 uses executable literals rather than localized row IDs. Resolve
-/// them by ID from the supplied image and map through the loaded alphabet.
+/// 0x481520 uses executable literals rather than localized row IDs. Take them
+/// from the named data and map them through the loaded alphabet, under the
+/// message IDs the dialog queues carry. A copy whose literals could not be
+/// located still has to be told to acknowledge, so the engine says so itself.
 fn load_warning_strings(
-    image: &openmt2001::pe::PeImage<'_>,
+    texts: Option<&MultiplayerWarnings>,
     strings: &[&[u8]],
 ) -> Result<std::collections::BTreeMap<u32, Vec<u8>>, String> {
     use openmt2001::network::synchronization::sample::{Field, WARNING_TITLE};
     let alphabet = strings.first().ok_or("prompt language map missing")?;
+    let own = MultiplayerWarnings {
+        title: b"Warning".to_vec(),
+        differences: std::array::from_fn(|_| {
+            b"The games in this session no longer match.".to_vec()
+        }),
+        late_command: b"A command arrived late.".to_vec(),
+    };
+    let texts = texts.unwrap_or(&own);
     Field::ALL
         .into_iter()
         .map(Field::message_id)
-        .chain([WARNING_TITLE, openmt2001::network::commands::LATE_MESSAGE])
-        .map(|id| {
-            let raw = crate::ui_text::resources::ntbs(image, id, 256)?;
-            Ok((id, literal_glyphs(&raw, alphabet)?))
-        })
+        .zip(&texts.differences)
+        .chain([
+            (WARNING_TITLE, &texts.title),
+            (
+                openmt2001::network::commands::LATE_MESSAGE,
+                &texts.late_command,
+            ),
+        ])
+        .map(|(id, text)| Ok((id, literal_glyphs(text, alphabet)?)))
         .collect()
 }
 
@@ -859,42 +877,32 @@ mod synchronization_warning_tests {
     use openmt2001::network::synchronization::sample::{Field, WARNING_TITLE};
 
     #[test]
-    fn warning_text_is_loaded_by_executable_id_and_mapped_through_language_row_zero() {
-        const START: u32 = 0x539e00;
-        const SIZE: usize = 0x20400;
-        let mut bytes = vec![0; 0x200 + SIZE];
-        bytes[..2].copy_from_slice(b"MZ");
-        bytes[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
-        bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
-        bytes[0x84..0x86].copy_from_slice(&0x14cu16.to_le_bytes());
-        bytes[0x86..0x88].copy_from_slice(&1u16.to_le_bytes());
-        bytes[0x94..0x96].copy_from_slice(&32u16.to_le_bytes());
-        bytes[0x98..0x9a].copy_from_slice(&0x10bu16.to_le_bytes());
-        bytes[0xb4..0xb8].copy_from_slice(&0x400000u32.to_le_bytes());
-        bytes[0xc4..0xc8].copy_from_slice(&(START - 0x400000).to_le_bytes());
-        bytes[0xc8..0xcc].copy_from_slice(&(SIZE as u32).to_le_bytes());
-        bytes[0xcc..0xd0].copy_from_slice(&0x200u32.to_le_bytes());
+    fn warning_text_is_named_by_meaning_and_mapped_through_language_row_zero() {
+        let alphabet: Vec<_> = (0..224u8).map(|c| c.wrapping_add(7)).collect();
+        let text = |index: usize| format!("Synthetic {index}").into_bytes();
+        let texts = MultiplayerWarnings {
+            title: text(7),
+            differences: std::array::from_fn(text),
+            late_command: text(8),
+        };
+        let strings = load_warning_strings(Some(&texts), &[&alphabet]).unwrap();
         let ids: Vec<_> = Field::ALL
             .into_iter()
             .map(Field::message_id)
             .chain([WARNING_TITLE, openmt2001::network::commands::LATE_MESSAGE])
             .collect();
-        let alphabet: Vec<_> = (0..224u8).map(|c| c.wrapping_add(7)).collect();
-        for (index, id) in ids.iter().enumerate() {
-            let text = format!("Synthetic {index}");
-            let at = 0x200 + (id - START) as usize;
-            bytes[at..at + text.len()].copy_from_slice(text.as_bytes());
-        }
-        let image = openmt2001::pe::PeImage::parse(&bytes).unwrap();
-        let strings = load_warning_strings(&image, &[&alphabet]).unwrap();
         assert_eq!(strings.len(), 9);
         for (index, id) in ids.iter().enumerate() {
             assert_eq!(
                 strings[id],
-                literal_glyphs(format!("Synthetic {index}").as_bytes(), &alphabet).unwrap()
+                literal_glyphs(&text(index), &alphabet).unwrap()
             );
         }
-        assert!(load_warning_strings(&image, &[]).is_err());
+        // Without the literals every queued warning still has words to show.
+        let own = load_warning_strings(None, &[&alphabet]).unwrap();
+        assert_eq!(own.len(), 9);
+        assert!(own.values().all(|text| !text.is_empty()));
+        assert!(load_warning_strings(None, &[]).is_err());
     }
 }
 /// Log each distinct unknown portrait once: prompts are rebuilt every frame.

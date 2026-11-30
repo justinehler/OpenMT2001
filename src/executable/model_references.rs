@@ -7,10 +7,12 @@ use std::collections::BTreeSet;
 mod ambient;
 pub(crate) use ambient::extract as ambient_defaults;
 mod roofs;
+mod scaffolds;
 pub(super) use roofs::extract as extract_roofs;
 mod auction;
 mod startup;
 mod static_models;
+pub(super) use scaffolds::extract as extract_scaffolds;
 pub(super) use startup::extract as extract_startup;
 pub(super) use static_models::extract as extract_static;
 

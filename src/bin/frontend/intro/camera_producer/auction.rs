@@ -1,6 +1,9 @@
 //! Native auction entry/return for the ordinary shared camera owner.
 use super::*;
 
+// Only the worker's auction requests call these. Denying dead code makes a
+// build that loses those calls fail instead of silently keeping the city view.
+#[deny(dead_code)]
 impl Producer {
     pub(in crate::intro) fn activate_auction(
         &mut self,
