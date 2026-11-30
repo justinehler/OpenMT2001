@@ -414,7 +414,7 @@ fn refurbish_draws_centered_white_header_and_each_price_without_cost_row() {
             .iter()
             .any(|s| s.pixels[0] == 143 && !s.vertices.is_empty())
     );
-    for arrow in [105, 93] {
+    for arrow in [108, 96] {
         assert!(
             surfaces
                 .iter()
@@ -468,12 +468,151 @@ fn refurbish_scrollbar_changes_visible_rows_and_hit_selection() {
     view.mouse(&assets, Some([188., track[1]]), true);
     view.pointer(&assets, Some([188., track[3] + 30.]));
     view.mouse(&assets, Some([188., track[3] + 30.]), false);
-    assert_eq!(view.scroll, 40 - list.visible_rows());
+    assert_eq!(view.scroll, 41 - list.visible_rows());
+    click(&mut view, &assets, list.highlight(list.visible_rows() - 2));
+    assert_eq!(view.selected, Some(39));
     click(&mut view, &assets, list.highlight(list.visible_rows() - 1));
-    assert_eq!(view.selected, Some(39));
+    assert_eq!(
+        view.selected,
+        Some(39),
+        "blank bottom slot is not selectable"
+    );
     click(&mut view, &assets, arrows[1]);
-    assert_eq!(view.scroll, 40 - list.visible_rows());
+    assert_eq!(view.scroll, 41 - list.visible_rows());
     assert_eq!(view.selected, Some(39));
+}
+#[test]
+fn refurbish_hover_pulses_on_ui_ticks_and_keeps_selected_band() {
+    let assets = assets();
+    let list = assets.conversion_list().unwrap();
+    let mut view = View {
+        mode: 3,
+        inspection: Some(inspection()),
+        ..Default::default()
+    };
+    let rect = list.highlight(1);
+    let point = Some([(rect[0] + rect[2]) * 0.5, (rect[1] + rect[3]) * 0.5]);
+    view.pointer(&assets, point);
+    for (tick, color) in [(0, 0xf76ed1e1), (15, 0x7f6ed1e1), (31, 0xff6ed1e1)] {
+        // The world/report clock stays frozen, as it does while paused.
+        view.ui_tick = tick;
+        let mut expected = Surface::solid();
+        expected.rect(rect, [color; 4]);
+        let surfaces = assets.surfaces(&view, 128).unwrap();
+        assert!(surfaces.iter().any(|s| s.vertices == expected.vertices));
+        assert_eq!(view.selected, None);
+        assert_eq!(view.logic_tick, 0);
+    }
+    click(&mut view, &assets, list.highlight(0));
+    view.pointer(&assets, point);
+    let surfaces = assets.surfaces(&view, 128).unwrap();
+    for (row, color) in [(0, 0xff288be1), (1, 0xff6ed1e1)] {
+        let mut expected = Surface::solid();
+        expected.rect(list.highlight(row), [color; 4]);
+        assert!(surfaces.iter().any(|s| s.vertices == expected.vertices));
+    }
+    view.pointer(&assets, None);
+    let surfaces = assets.surfaces(&view, 128).unwrap();
+    let mut hover = Surface::solid();
+    hover.rect(rect, [0xff6ed1e1; 4]);
+    assert!(!surfaces.iter().any(|s| s.vertices == hover.vertices));
+    // A selected row retains its solid blue band even under the pointer.
+    view.pointer(&assets, point);
+    view.selected = Some(1);
+    let surfaces = assets.surfaces(&view, 128).unwrap();
+    let mut selected = Surface::solid();
+    selected.rect(rect, [0xff288be1; 4]);
+    assert!(surfaces.iter().any(|s| s.vertices == selected.vertices));
+    assert!(!surfaces.iter().any(|s| s.vertices == hover.vertices));
+
+    view.selected = None;
+    for disabled in 0..3 {
+        let mut data = inspection();
+        data.permissions.convert = disabled != 0;
+        data.owned = disabled != 1;
+        view.inspection = Some(data);
+        view.action_pending = (disabled == 2).then(|| mpsc::channel().1);
+        view.pointer(&assets, point);
+        let surfaces = assets.surfaces(&view, 128).unwrap();
+        assert!(!surfaces.iter().any(|s| s.vertices == hover.vertices));
+        assert!(!view.enabled_cursor_hover(&assets, point));
+    }
+}
+
+#[test]
+fn refurbish_short_lists_disable_scrollbar_and_full_lists_admit_blank_slot() {
+    let assets = assets();
+    let list = assets.conversion_list().unwrap();
+    let visible = list.visible_rows();
+    let bounds = assets.conversion_scrollbar();
+    let arrows = ui::slider_arrows(bounds, true);
+    let track = ui::slider_track(bounds, true);
+    for count in [0, 1, visible - 1, visible, visible + 1, 40] {
+        let mut data = inspection();
+        data.conversions = (0..count)
+            .map(|i| crate::business_operations::Conversion {
+                kind: i as u32,
+                label: 129,
+                price: 100. + i as f32,
+            })
+            .collect();
+        let mut view = View {
+            mode: 3,
+            inspection: Some(data),
+            ..Default::default()
+        };
+        let enabled = count >= visible;
+        let maximum = if enabled { count - visible + 1 } else { 0 };
+        let surfaces = assets.surfaces(&view, 128).unwrap();
+        let mut background = Surface::solid();
+        let (rect, _) = ui::slider_background(track, true, enabled);
+        background.rect(rect, [if enabled { 0xcc183088 } else { 0xcc444444 }; 4]);
+        assert!(
+            surfaces
+                .iter()
+                .any(|s| s.vertices.starts_with(&background.vertices))
+        );
+        for tag in if enabled { [105, 93] } else { [108, 96] } {
+            assert!(
+                surfaces
+                    .iter()
+                    .any(|s| s.pixels[0] == tag && !s.vertices.is_empty())
+            );
+        }
+        let point = Some([(arrows[1][0] + arrows[1][2]) * 0.5, arrows[1][1] + 8.]);
+        assert_eq!(view.enabled_cursor_hover(&assets, point), enabled);
+        click(&mut view, &assets, arrows[1]);
+        assert_eq!(view.scroll, usize::from(enabled));
+        let point = Some([(track[0] + track[2]) * 0.5, track[1]]);
+        assert_eq!(view.enabled_cursor_hover(&assets, point), enabled);
+        view.mouse(&assets, point, true);
+        let bottom = Some([point.unwrap()[0], track[3] + 30.]);
+        view.pointer(&assets, bottom);
+        view.mouse(&assets, bottom, false);
+        assert_eq!(view.scroll, maximum);
+        if enabled {
+            let surfaces = assets.surfaces(&view, 128).unwrap();
+            assert_eq!(
+                text(bold(&surfaces)).matches("Book Store").count(),
+                visible - 1
+            );
+            click(&mut view, &assets, list.highlight(visible - 2));
+            assert_eq!(view.selected, Some(count - 1));
+            view.selected = None;
+            click(&mut view, &assets, list.highlight(visible - 1));
+            assert_eq!(view.selected, None);
+        }
+        // Every real choice is selectable, including after either scroll clamp.
+        for index in 0..count {
+            view.scroll = index.min(maximum);
+            let row = index - view.scroll;
+            click(&mut view, &assets, list.highlight(row));
+            assert_eq!(view.selected, Some(index));
+        }
+        view.scroll = usize::MAX;
+        view.pointer(&assets, None);
+        assert_eq!(view.scroll, maximum);
+    }
 }
 #[test]
 fn demolition_draws_white_header_and_quote_then_submits_demolition() {

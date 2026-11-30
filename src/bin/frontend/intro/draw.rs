@@ -783,6 +783,7 @@ impl Intro {
             menu.observe_ui_tick(counter);
         }
         if let Some(view) = &mut self.inspection {
+            view.operations.ui_tick = counter;
             view.save_dialog.ui_tick = counter;
             view.settings_menu.observe_ui_tick(counter);
         }
