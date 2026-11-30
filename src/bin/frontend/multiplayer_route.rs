@@ -845,8 +845,10 @@ impl Route {
         }
         let target = p.and_then(|p| self.target(p));
         let in_list = p.is_some_and(|p| self.browser_panel.list_contains(p));
-        let first = in_list && !self.browser_input.list_held;
-        self.browser_input.list_held = in_list;
+        let first = service && in_list && !self.browser_input.list_held;
+        if service || !in_list {
+            self.browser_input.list_held = in_list;
+        }
         let arrow = match target {
             Some(Target::BrowserScroll(a)) if a.part < 2 => Some((
                 (0, usize::from(a.description) * 2 + a.part),
@@ -1849,6 +1851,11 @@ mod tests {
         r.browser_panel = BrowserPanel::input_fixture();
         r.catalog = setup::held_fixture().1.catalog;
         r.browser.results = (0..2).map(|i| probe_selection(b"map", 2300 + i)).collect();
+        r.mouse(Some([30., 58.]), true);
+        assert_eq!(r.browser.selected, None, "press is not a held service");
+        r.pointer([30., 70.]);
+        r.mouse(None, false);
+        assert_eq!(r.browser.selected, None, "click between services is inert");
         r.busy = true;
         r.mouse(Some([30., 70.]), true);
         r.busy = false;
@@ -1856,16 +1863,23 @@ mod tests {
         assert_eq!(r.browser.selected, Some(1), "first admitted held pass");
         r.mouse(None, false);
         r.mouse(Some([30., 58.]), true);
+        assert_eq!(r.browser.selected, Some(1));
+        r.service_held();
         assert_eq!(r.browser.selected, Some(0));
         r.pointer([30., 70.]);
+        r.service_held();
         assert_eq!(r.browser.selected, Some(0));
         r.mouse(None, false);
         assert_eq!(r.browser.selected, Some(0));
         r.mouse(Some([30., 160.]), true);
+        r.service_held(); // blank space consumes the first phase-5 pass
         r.pointer([30., 70.]);
+        r.service_held();
         assert_eq!(r.browser.selected, Some(0), "blank first pass latches");
         r.pointer([-1.; 2]);
         r.pointer([30., 70.]);
+        assert_eq!(r.browser.selected, Some(0));
+        r.service_held();
         assert_eq!(r.browser.selected, Some(1));
         r.mouse(None, false);
         r.browser.results = (0..32).map(|i| probe_selection(b"map", 2300 + i)).collect();

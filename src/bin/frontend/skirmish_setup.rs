@@ -1958,10 +1958,22 @@ mod held_setup_tests {
             assert_eq!(state.name, b"PlayerX");
             sample(&mut state, None, false, false);
             for (p, row) in [([30., 86.], 0), ([30., 98.], 1)] {
+                let before = state.selected;
+                sample(&mut state, Some(p), true, false);
+                assert_eq!(state.selected, before);
+                sample(&mut state, None, false, false);
+                assert_eq!(state.selected, before, "click without held service");
+                sample(&mut state, Some(p), true, false);
                 sample(&mut state, Some(p), true, true);
                 assert_eq!(state.selected, Some(row));
             }
             for (p, row) in [([30., 322.], 0), ([30., 334.], 1)] {
+                let before = state.map_selected;
+                sample(&mut state, Some(p), true, false);
+                assert_eq!(state.map_selected, before);
+                sample(&mut state, None, false, false);
+                assert_eq!(state.map_selected, before, "click without held service");
+                sample(&mut state, Some(p), true, false);
                 sample(&mut state, Some(p), true, true);
                 assert_eq!(state.map_selected, Some(row));
             }
