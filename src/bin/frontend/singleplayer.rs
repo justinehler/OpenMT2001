@@ -2714,8 +2714,8 @@ impl SinglePlayer {
             shapes.rect(b[part], [0xff1b254b; 4]);
         }
     }
-    /// An active opponent slot shows its character's name; any other shows
-    /// "Locked" (string 0x6db).
+    /// An active opponent slot shows its character's name; any other shows the
+    /// closed-slot label (language row 0x6db).
     fn opponent_label(&self, slot: usize) -> &[u8] {
         self.roster()
             .and_then(|r| {

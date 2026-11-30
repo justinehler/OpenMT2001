@@ -20,10 +20,10 @@ pub struct Row {
 /// 0x4045a9 compares the category's owner byte, which is the owner's roster
 /// slot plus one, with the current player's `+0x1bc`, which is the zero-based
 /// roster slot itself. Every other owner test in the original adds one to the
-/// slot first; this one does not, so the landlord sees 15 "Pending" (in single
-/// player the human is slot 0 and no owner byte is 0 here) and 17
-/// "Sole Rights" appears only when the owner sits one slot before the current
-/// player.
+/// slot first; this one does not, so the landlord sees row 15, the not-yet
+/// label (in single player the human is slot 0 and no owner byte is 0 here),
+/// and row 17, the exclusive-rights label, appears only when the owner sits one
+/// slot before the current player.
 pub fn exclusive_rights_label(owner: u8, current_roster_slot: u8) -> u32 {
     if owner == current_roster_slot { 17 } else { 15 }
 }
@@ -458,10 +458,10 @@ mod tests {
     #[test]
     fn exclusive_rights_compare_the_owner_byte_with_the_raw_roster_slot() {
         // Single player: the human is roster slot 0 and owns category byte 1,
-        // so the landlord sees Pending, as do players who don't own it.
+        // so the landlord sees row 15, as do players who don't own it.
         assert_eq!(exclusive_rights_label(1, 0), 15);
         assert_eq!(exclusive_rights_label(2, 0), 15);
-        // Sole Rights only when the owner byte equals the current slot.
+        // Row 17 only when the owner byte equals the current slot.
         assert_eq!(exclusive_rights_label(2, 2), 17);
         let building_rights = |owner, slot| {
             rows(1.0, 0.005, 1, owner, slot, 0)
