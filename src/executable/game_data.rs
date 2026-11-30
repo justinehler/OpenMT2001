@@ -114,6 +114,7 @@ pub fn extract(
     super::transport::extract(image.raw(), &mut builder)?;
     super::ai::register(image, &mut builder)?;
     super::presentation::extract(image.raw(), &mut builder)?;
+    super::model_references::extract_roofs(image.raw(), &mut builder)?;
     super::residents::extract(image.raw(), &mut builder)?;
     builder.finish()
 }
