@@ -1,19 +1,19 @@
-//! Source-owned scene data, located through instruction roles.
+//! Scene data: located through instruction roles, or the engine's own values.
 use super::{instruction_shape::matches, raw_pe::RawPe, schema::UserVa};
 use crate::game_data::{Absence, Requirement, SourceId, StoreBuilder};
+use crate::gameplay_values;
 use std::collections::{BTreeMap, BTreeSet};
-mod box_faces;
 mod camera;
 mod colors;
 mod selectors;
 mod strategic;
 
 pub(super) fn extract(raw: &RawPe<'_>, builder: &mut StoreBuilder) -> Result<(), String> {
-    use crate::game_data::presentation::PICKING_BOX_FACES;
     use crate::game_data::presentation::STRATEGIC_GEOMETRY;
     use crate::game_data::presentation::STRATEGIC_SELECTORS;
     use crate::game_data::presentation::{CAMERA_PATHS, CHARACTER_ART};
     use crate::game_data::presentation::{MARKER_COLORS, OWNER_COLORS};
+    use crate::game_data::presentation::{PICKING_BOX_FACES, PickingBoxFaces};
     builder.declare(
         STRATEGIC_SELECTORS,
         SourceId(0),
@@ -87,9 +87,9 @@ pub(super) fn extract(raw: &RawPe<'_>, builder: &mut StoreBuilder) -> Result<(),
         vec![Requirement::Optional("Mouse picking")],
         vec![],
     )?;
-    match box_faces::locate(raw) {
-        Ok(value) => builder.insert(PICKING_BOX_FACES, value, false)?,
-        Err(reason) => builder.unavailable(PICKING_BOX_FACES, reason)?,
+    match PickingBoxFaces::new(gameplay_values::render::PICKING_BOX_FACES) {
+        Some(value) => builder.insert(PICKING_BOX_FACES, value, false)?,
+        None => builder.unavailable(PICKING_BOX_FACES, Absence::Malformed)?,
     }
     Ok(())
 }

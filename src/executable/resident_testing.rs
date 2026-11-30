@@ -30,7 +30,6 @@ pub fn add_inputs(bytes: &mut Vec<u8>) {
     // operands. Relocate their contents into an independently authored section.
     for (canonical, len, offset) in [
         (0x53a6d8, 188, 0x80),
-        (0x53a5c0, 24, 0x300),
         (0x53a5f4, 224, 0x400),
         (0x53a814, 4, 0x600),
         (0x53a54c, 4, 0x900),
@@ -68,7 +67,6 @@ pub fn add_inputs(bytes: &mut Vec<u8>) {
         code,
         [
             data_va + 0x80,
-            data_va + 0x300,
             data_va + 0x400,
             data_va + 0x600,
             data_va + 0x900,
@@ -112,8 +110,8 @@ pub(crate) fn memory_instruction(
     (next + 4 - at, register)
 }
 
-pub(crate) fn write_code(bytes: &mut [u8], code: usize, targets: [u32; 5], variant: u8) {
-    let [classes, speed, animation, boundary, affordability] = targets;
+pub(crate) fn write_code(bytes: &mut [u8], code: usize, targets: [u32; 4], variant: u8) {
+    let [classes, animation, boundary, affordability] = targets;
     for field in 0..5 {
         memory_instruction(
             bytes,
@@ -131,16 +129,6 @@ pub(crate) fn write_code(bytes: &mut [u8], code: usize, targets: [u32; 5], varia
             None,
             0x381d_72a0 + field as u32 * 76,
             variant.wrapping_add(field as u8 + 9),
-        );
-    }
-    for field in 0..6 {
-        memory_instruction(
-            bytes,
-            code + 0x200 + field * 37,
-            &[0xd9],
-            Some(3),
-            speed + field as u32 * 4,
-            variant.wrapping_add(field as u8),
         );
     }
     for (row, offset) in [168, 56, 0, 112].into_iter().enumerate() {

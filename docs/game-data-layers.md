@@ -29,9 +29,12 @@ These constraints apply to every implementation PR:
   than 64 bytes. Reviewed whole-file identities, offsets, lengths and structural
   descriptions are metadata exceptions; they are not permission to publish
   recovered contents. Local integrity digests remain local too.
-- No executable data moves into the engine. Already independently implemented
-  rules and engine-created state keep their ownership; this project does not
-  turn a missing source value into a new embedded constant.
+- Numeric gameplay parameters may live in the engine, in one module,
+  `src/gameplay_values/`, with their 1.4 values for every copy. The item keys
+  stay: extraction inserts the module's value, so consumers are unchanged. This
+  replaces, for those numbers only, the rule above that no values are
+  published. Code bytes, game text, art, sound and video still never enter the
+  repository, and text and art are read from the player's own files.
 - Every source version uses the engine's 1.4 rules. Version describes input
   representation and provenance, never a simulation-rules switch.
 - The installer is never executed, native executable code is never executed,

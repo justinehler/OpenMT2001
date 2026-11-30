@@ -38,22 +38,6 @@ fn fixture(base: u32, data_rva: u32, offset: usize, copies: usize) -> Vec<u8> {
     for copy in 0..copies {
         let start = offset + copy * 0x3000;
         let tree = start + 0x100;
-        let pulse = tree - 104;
-        for i in 0..4 {
-            for (j, v) in [
-                i as u32,
-                (i + 3) as u32,
-                0,
-                i as u32 % 2,
-                0x00030201 + i as u32,
-                7 + i as u32,
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                put(&mut bytes, pulse + i * 24 + j * 4, v);
-            }
-        }
         for i in 0..16 {
             bytes[tree - 136 + i] = (i * 9 + 3) as u8;
         }
@@ -98,11 +82,6 @@ fn fixture(base: u32, data_rva: u32, offset: usize, copies: usize) -> Vec<u8> {
             stars,
             stars + 4,
             stars + 12,
-            pulse + 8,
-            pulse + 16,
-            pulse + 64,
-            pulse + 88,
-            pulse + 92,
             tree - 136,
         ] {
             if at == material {
@@ -127,7 +106,6 @@ fn moved_layouts_and_base_produce_identical_named_products() {
     let b = fixture(0xa00000, 0x9000, 0xc00, 1);
     let (a, b) = (store(&a), store(&b));
     assert_eq!(a.get(TREES).unwrap(), b.get(TREES).unwrap());
-    assert_eq!(a.get(PULSE_LIGHTS).unwrap(), b.get(PULSE_LIGHTS).unwrap());
     assert_eq!(a.get(LIGHT_HALOS).unwrap(), b.get(LIGHT_HALOS).unwrap());
     assert_eq!(a.get(MATERIALS).unwrap(), b.get(MATERIALS).unwrap());
     assert_eq!(a.get(STARS).unwrap(), b.get(STARS).unwrap());
@@ -145,7 +123,6 @@ fn duplicate_candidates_are_ambiguous_even_when_equal() {
     let data = store(&bytes);
     for id in [
         TREES.id(),
-        PULSE_LIGHTS.id(),
         LIGHT_HALOS.id(),
         MATERIALS.id(),
         STARS.id(),
@@ -165,22 +142,6 @@ fn nonfinite_tree_input_is_unavailable_and_does_not_select_a_guess() {
     assert!(store(&bytes).get(TREES).is_err());
 }
 #[test]
-fn invalid_pulse_initializer_disables_only_pulses() {
-    let mut bytes = a_fixture();
-    put(&mut bytes, 0x800 + 0x100 - 104 + 4, 0);
-    let data = store(&bytes);
-    assert!(data.get(TREES).is_ok());
-    assert!(data.get(PULSE_LIGHTS).is_err());
-    let image = PeImage::with_game_data(&bytes, &data).unwrap();
-    let mut pulses = crate::pulse_lights::PulseLights::from_original(&image).unwrap();
-    pulses.tick();
-    assert_eq!(pulses.to_bytes(), [0; 96]);
-    assert_eq!(
-        crate::pulse_lights::PulseLights::from_bytes(&pulses.to_bytes()).unwrap(),
-        pulses
-    );
-}
-#[test]
 fn references_must_agree_and_not_cross_sections() {
     let mut bytes = a_fixture();
     put(&mut bytes, 0x404, 0);
@@ -190,18 +151,12 @@ fn references_must_agree_and_not_cross_sections() {
     assert!(store(&bytes).get(STARS).is_err());
 }
 #[test]
-fn light_tables_need_their_own_code_references_in_addition_to_adjacency() {
+fn light_halos_need_their_own_code_reference_in_addition_to_adjacency() {
     let mut bytes = a_fixture();
+    // The last operand the fixture emits is the halo thresholds.
     put(&mut bytes, 0x400 + 11 * 4 + 2, 0);
     let data = store(&bytes);
     assert!(data.get(TREES).is_ok());
-    assert!(data.get(PULSE_LIGHTS).is_err());
-    assert!(data.get(LIGHT_HALOS).is_ok());
-    let mut bytes = a_fixture();
-    put(&mut bytes, 0x400 + 16 * 4 + 2, 0);
-    let data = store(&bytes);
-    assert!(data.get(TREES).is_ok());
-    assert!(data.get(PULSE_LIGHTS).is_ok());
     assert!(data.get(LIGHT_HALOS).is_err());
 }
 #[test]
@@ -219,15 +174,6 @@ fn retained_consumers_use_the_named_product() {
         variation.scale[0].to_bits(),
         data.get(TREES).unwrap().multipliers[5].to_bits()
     );
-    let lights = crate::pulse_lights::PulseLights::from_original(&image).unwrap();
-    for (row, expected) in lights
-        .rows()
-        .iter()
-        .zip(data.get(PULSE_LIGHTS).unwrap().rows)
-    {
-        assert_eq!(row.color(), expected.color);
-        assert_eq!(row.size(), expected.size);
-    }
     assert!(!crate::sky::stars(&image).unwrap().is_empty());
 }
 /// File offset of the first coordinate store in each build's 004b5760.
@@ -247,7 +193,6 @@ fn verify_original(key: &str) {
     let data = image.game_data().unwrap();
     let at = |offset, len| &bytes[offset..offset + len];
     assert!(data.get(TREES).unwrap() == &decode_trees(at(offsets[0], 100)).unwrap());
-    assert!(data.get(PULSE_LIGHTS).unwrap() == &decode_lights(at(offsets[0] - 104, 96)).unwrap());
     assert!(data.get(LIGHT_HALOS).unwrap().thresholds.as_slice() == at(offsets[0] - 136, 16));
     // Independent read of the flashing lights' constants where each identified
     // build stores them, against the shape search.
@@ -282,7 +227,6 @@ fn verify_original(key: &str) {
     discover.known = None;
     assert!(discover.trees().unwrap().0 == *data.get(TREES).unwrap());
     let trees = discover.trees();
-    assert!(discover.lights(&trees).unwrap() == *data.get(PULSE_LIGHTS).unwrap());
     assert!(discover.halos(&trees).unwrap() == *data.get(LIGHT_HALOS).unwrap());
     assert!(
         discover.locate(1, 45, &[0], decode_materials).unwrap().0 == *data.get(MATERIALS).unwrap()
@@ -322,6 +266,26 @@ fn v12_products_equal_own_source() {
 #[ignore = "requires supplied original 1.0 executable"]
 fn v10_products_equal_own_source() {
     verify_original("EXE_10");
+}
+
+#[test]
+#[ignore = "requires supplied original 1.4 executable"]
+fn module_pulse_lights_equal_the_supplied_executable() {
+    let bytes = std::fs::read(crate::fixtures::path("EXE")).unwrap();
+    let image = PeImage::parse(&bytes).unwrap();
+    // The rows precede the 1.4 tree palette.
+    let start = Source::new(image.raw()).known.unwrap()[0] - 104;
+    let lights = crate::gameplay_values::render::PULSE_LIGHTS;
+    for (i, row) in lights.rows.iter().enumerate() {
+        let own = &bytes[start + i * 24..start + (i + 1) * 24];
+        assert!(
+            [row.counter, row.period, row.level as u32]
+                == [word(own), word(&own[4..]), word(&own[8..])]
+                && row.rising == (own[12] != 0)
+                && [row.color, row.size] == [word(&own[16..]), word(&own[20..])],
+            "row {i}"
+        );
+    }
 }
 
 #[test]

@@ -147,9 +147,6 @@ fn original_transport_items_equal_each_builds_own_sources() {
         let construction = structural
             .construction()
             .unwrap_or_else(|e| panic!("{key} construction {e:?}"));
-        let signals = structural
-            .signals()
-            .unwrap_or_else(|e| panic!("{key} signals {e:?}"));
         let geometry = structural
             .geometry()
             .unwrap_or_else(|e| panic!("{key} geometry {e:?}"));
@@ -197,13 +194,6 @@ fn original_transport_items_equal_each_builds_own_sources() {
             );
         }
         assert!(ambient.sequence_tick == word(&bytes, oracle_offset(version, 0x539b7c)));
-        for (pattern, a) in signals.patterns.iter().zip([0x539b80, 0x539ba4]) {
-            let at = oracle_offset(version, a);
-            assert!(
-                pattern.as_slice() == &bytes[at..at + 32],
-                "{key} signal source"
-            );
-        }
         for (table, a) in [geometry.masks, geometry.reservations]
             .iter()
             .zip([0x539bc8, 0x539c88])
@@ -242,7 +232,6 @@ fn original_transport_items_equal_each_builds_own_sources() {
         assert!(store.get(ROAD_MOTION).unwrap() == &motion);
         assert!(store.get(ROAD_CONSTRUCTION).unwrap() == &construction);
         assert!(store.get(ROAD_PROJECTION).unwrap() == &projection);
-        assert!(store.get(ROAD_SIGNALS).unwrap() == &signals);
         assert!(store.get(ROAD_GEOMETRY).unwrap() == &geometry);
         assert!(store.get(AMBIENT_DEFAULTS).unwrap() == &ambient);
     }
@@ -269,6 +258,20 @@ fn oracle_offset(version: usize, canonical: u32) -> usize {
         _ => unreachable!(),
     };
     (origin as i64 + i64::from(canonical) - if numeric { 0x525000 } else { 0x539b80 }) as usize
+}
+
+#[test]
+#[ignore = "requires supplied original 1.4 executable"]
+fn module_road_signals_equal_the_supplied_executable() {
+    let bytes = std::fs::read(crate::fixtures::path("EXE")).unwrap();
+    let raw = RawPe::parse(&bytes).unwrap();
+    let signals = crate::gameplay_values::transport::ROAD_SIGNALS;
+    for (pattern, address) in signals.patterns.iter().zip([0x539b80, 0x539ba4]) {
+        assert!(
+            pattern.as_slice() == raw.at(UserVa(address), 32).unwrap(),
+            "pattern at {address:#x}"
+        );
+    }
 }
 
 #[test]
@@ -385,21 +388,7 @@ fn all_road_products_discover_independently_moved_sources() {
                 emit(&[0x90]);
             }
         }
-        let signal_a = base + 0x9600;
-        let signal_b = base + 0x9680;
         let register = if base == 0x710000 { 1 } else { 7 };
-        emit(&[0x8a, 0x80 | (3 << 3) | register]);
-        emit(&signal_a.to_le_bytes());
-        for color in if base == 0x710000 {
-            [0x33, 0x6b]
-        } else {
-            [0x19, 0x5c]
-        } {
-            emit(&[0x80, 0xb8 | register]);
-            emit(&signal_b.to_le_bytes());
-            emit(&[color]);
-        }
-        emit(&[0x90; 100]);
         for (address, opcode) in [(base + 0x9300, 0x23), (base + 0x9400, 0x03)] {
             for delta in [0, 4, 8, 12] {
                 emit(&[0x8b, 0x90 | register]);
@@ -422,11 +411,6 @@ fn all_road_products_discover_independently_moved_sources() {
                 );
             }
         }
-        for (i, at) in [0x1000, 0x1080].into_iter().enumerate() {
-            for j in 0..32 {
-                b[at + j] = b'R' + ((i + j) % 7) as u8;
-            }
-        }
         for (i, at) in [0xd00, 0xe00].into_iter().enumerate() {
             for j in 0..48 {
                 put(&mut b, at + j * 4, 900 + i as u32 * 100 + j as u32);
@@ -444,9 +428,6 @@ fn all_road_products_discover_independently_moved_sources() {
         let p = store.get(ROAD_PROJECTION).unwrap();
         assert_eq!(p.midpoint, 880.5);
         assert_eq!(p.slope_threshold, 883.5);
-        let s = store.get(ROAD_SIGNALS).unwrap();
-        assert_eq!(s.patterns[0], b[0x1000..0x1020]);
-        assert_eq!(s.patterns[1], b[0x1080..0x10a0]);
         let g = store.get(ROAD_GEOMETRY).unwrap();
         assert_eq!(g.masks[11][3], 947);
         assert_eq!(g.reservations[11][3], 1047);
@@ -463,16 +444,6 @@ fn instruction_forms_wildcard_addresses_immediates_and_register_operands() {
             &shapes::X87_ABSOLUTE,
             &[0xd8, 0x0d, 0x12, 0x63, 0xa7, 0x55],
             &[0xd9, 0x05, 0x31, 0x97, 0xc1, 0xab],
-        ),
-        (
-            &shapes::BYTE_INDEXED,
-            &[0x8a, 0x89, 0x12, 0x63, 0xa7, 0x55],
-            &[0x8a, 0xbf, 0x31, 0x97, 0xc1, 0xab],
-        ),
-        (
-            &shapes::BYTE_COMPARE,
-            &[0x80, 0xb9, 0x12, 0x63, 0xa7, 0x55, 0x13],
-            &[0x80, 0xbf, 0x31, 0x97, 0xc1, 0xab, 0x71],
         ),
         (
             &shapes::DWORD_INDEXED,
