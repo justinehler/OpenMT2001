@@ -1,7 +1,7 @@
 use super::*;
 use std::{
     fs::{OpenOptions, TryLockError},
-    io::{Seek, SeekFrom, Write},
+    io::Write,
     path::PathBuf,
 };
 
@@ -24,22 +24,32 @@ impl BuildLock {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let mut lock = options.open(directory.join("pack-build.lock"))?;
+        let lock = options.open(directory.join("pack-build.lock"))?;
+        // The owner lives beside the lock: Windows locks are mandatory, so a
+        // contender cannot read from the locked file itself.
+        let owner_path = directory.join("pack-build.owner");
         match lock.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => {
                 let mut owner = String::new();
-                (&mut lock)
-                    .take(MAX_IDENTITY as u64)
-                    .read_to_string(&mut owner)?;
+                // Diagnostic only: an owner not yet written still means busy.
+                if let Ok(file) = File::open(&owner_path) {
+                    let _ = file.take(MAX_IDENTITY as u64).read_to_string(&mut owner);
+                }
                 return Err(Error::Busy(owner));
             }
             Err(TryLockError::Error(e)) => return Err(e.into()),
         }
-        lock.set_len(0)?;
-        lock.seek(SeekFrom::Start(0))?;
-        lock.write_all(owner.as_bytes())?;
-        lock.sync_all()?;
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut record = options.open(&owner_path)?;
+        record.write_all(owner.as_bytes())?;
+        record.sync_all()?;
         Ok(Self {
             directory: directory.to_owned(),
             _lock: lock,
