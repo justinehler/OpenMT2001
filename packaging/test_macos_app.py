@@ -1,4 +1,5 @@
 """Synthetic Mach-O and app fixtures; no Apple tooling or game data needed."""
+import os
 from pathlib import Path
 import plistlib
 import struct
@@ -18,6 +19,8 @@ def macho(version, legacy=False):
 
 
 class MacAppTests(unittest.TestCase):
+    # Windows resolves "bash" to the WSL launcher; the hook only runs on macOS.
+    @unittest.skipUnless(os.name == "posix", "macOS packaging hook uses a POSIX shell")
     def test_script_completes_layout_with_spaces_without_touching_staged_resources(self):
         with tempfile.TemporaryDirectory() as directory:
             app = Path(directory) / "with spaces/OpenMT2001.app"
