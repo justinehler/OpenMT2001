@@ -101,8 +101,7 @@ fn departed_client_request_then_status_and_removal_apply_identically_on_host_and
     let mut authority = Adapter::new(hb, true, 0, owners.clone()).unwrap();
     let mut replica = Adapter::new(rb, false, remaining_peer, owners).unwrap();
 
-    // The departing client's last request, followed on the same ordered stream
-    // by a chat line: once the host shows the line, the request has arrived.
+    // Keep the final request unconsumed until the transport observes EOF.
     departing
         .send_gameplay(
             db,
@@ -118,15 +117,8 @@ fn departed_client_request_then_status_and_removal_apply_identically_on_host_and
             )),
         )
         .unwrap();
-    assert!(departing.submit_chat(b"bye".to_vec(), None).unwrap());
+    crate::network::lobby::worker::tests::gameplay_fence(&departing, db, &host);
     let limit = Instant::now() + WAIT;
-    while !host
-        .chat_view()
-        .is_some_and(|view| view.lines.iter().any(|line| line.text.ends_with(b"bye")))
-    {
-        assert!(Instant::now() < limit, "final chat line did not arrive");
-        thread::sleep(Duration::from_millis(5));
-    }
     drop(departing);
     // Wait for the host transport to see the end of that connection before
     // the Session consumes anything: the request is now a departed peer's.

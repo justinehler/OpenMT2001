@@ -104,7 +104,7 @@ fn run(era: bool) {
         source.hooks.utilities.owners=[1,2,3,4];
         source.hooks.utilities.enabled=[true,false,true,false];
         source.hooks.utilities.totals=[5.,6.,7.,8.];
-        source.allocation_next=0x1f000000;
+        source.allocation_next=0x2e000000;
         source.live_commands.restore_queued(Command::CategoryReady{category:0},
             scheduler::ClockDomain::Normal,650,650,true);
         let category_ids:Vec<_>=source.world.categories.iter().map(|category| {
@@ -153,7 +153,7 @@ fn run(era: bool) {
         let economy=ext.required(12).unwrap();
         assert_eq!((0..12).map(|i|word(economy,i*4)).collect::<Vec<_>>(),
             [1,2,3,4,1,0,1,0,0x40a00000,0x40c00000,0x40e00000,0x41000000]);
-        assert_eq!(word(ext.required(3).unwrap(),32),0x1f000000);
+        assert_eq!(word(ext.required(3).unwrap(),32),0x2e000000);
         assert_eq!(verified_modern_presentation_queue(&saved).unwrap(),[true]);
         assert_eq!(intro(&mut source),if era{vec![(1249,0)]}else{vec![]});
         // Later Session state cannot enter the callback's completed owned bytes.
@@ -167,7 +167,7 @@ fn run(era: bool) {
         assert_eq!(SaveFile::parse(&manual).unwrap().session_option_word().unwrap(), 2);
         assert_eq!(loaded.world.clock.calendar[3],if era{239}else{23});
         assert_eq!(loaded.hooks.utilities.owners,[1,2,3,4]);
-        assert_eq!(loaded.hooks.utilities.totals,[5.,6.,7.,8.]);assert_eq!(loaded.allocation_next,native_allocation_next.max(0x1f000000));
+        assert_eq!(loaded.hooks.utilities.totals,[5.,6.,7.,8.]);assert_eq!(loaded.allocation_next,native_allocation_next.max(0x2e000000));
         assert_eq!(intro(&mut loaded),if era{vec![(1250,0)]}else{vec![]});
         let queue=loaded.live_commands.snapshot().unwrap();assert_eq!(queue.len(),1);
         assert!(matches!(queue[0],(scheduler::ClockDomain::Normal,650,650,true,Command::CategoryReady{category:0})));

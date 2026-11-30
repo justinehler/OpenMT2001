@@ -63,10 +63,8 @@ pub fn snapshot_frame(text: &[u8], field: usize) -> Vec<u8> {
     bytes
 }
 
-pub fn valid_metadata(text: &[u8], field: usize) -> bool {
-    !text.is_empty()
-        && text.len() <= if field == 0 { 16 } else { 31 }
-        && text.iter().all(|&byte| byte >= 32 && byte != 127)
+pub fn valid_metadata(text: &[u8], _field: usize) -> bool {
+    !text.is_empty() && text.len() <= 31 && text.iter().all(|&byte| byte >= 32 && byte != 127)
 }
 
 pub fn received_snapshot(text: &[u8], field: usize) -> Option<lobby::Snapshot> {

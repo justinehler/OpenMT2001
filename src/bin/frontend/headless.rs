@@ -77,7 +77,7 @@ connected options (--host only):
   --hold-result FILE    keep the process alive after its result until FILE
                         exists (transport still closes at normal elimination)
   --actions FILE        timed actions for the local human (local runs support
-                        price, stock, rent, demolish, convert, build, card, card-target and rights;
+                        price, stock, rent, sell, demolish, convert, build, card, card-target and rights;
                         auction-leave scripts run separately;
                         connected peers support all listed actions).
                         One `TICK ACTION ARGS...` per line: buy,
@@ -648,7 +648,7 @@ pub enum End {
     Stalled {
         frames: u32,
     },
-    /// A connected peer quit through Options (`--quit-at`).
+    /// A connected peer left through Options (`--quit-at`) or lobby removal.
     Quit,
     /// A connected client played its granted ticks after losing its host,
     /// then the live Host stopped its city and returned to the main menu.
@@ -769,7 +769,7 @@ pub fn rng_report(session: &crate::fresh_city::Session<'_>, tick: u32) -> String
 /// Stand-in for the auction renderer thread (the game's `auction_bridge::View`). It keeps
 /// the scene/transition state machine so the session sees the values the live
 /// renderer returns, and drains actor events without drawing them.
-fn auction_stand_in(
+pub(crate) fn auction_stand_in(
     requests: std::sync::mpsc::Receiver<openmt2001::render_requests::auction::Request>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
@@ -923,7 +923,10 @@ pub fn run(options: &Options, out: &mut dyn Write) -> Result<End, String> {
     };
     let (mut connected_start, mut peer) = (None, None);
     if let Some(inputs) = &connected_inputs {
-        let (request, local) = connected::lobby(&options.start, &image, paths, &names)?;
+        let Some((request, local)) = connected::lobby(&options.start, &image, paths, &names)?
+        else {
+            return Ok(End::Quit);
+        };
         connected_start = Some(connected::stage(inputs, request)?);
         peer = Some(local);
     }
@@ -1032,6 +1035,14 @@ pub fn run(options: &Options, out: &mut dyn Write) -> Result<End, String> {
             )?;
             crate::process_dispatch::native_load_completed(&mut session)?;
             let metadata = session.restore_v2_extension_with_image(&save, &image)?;
+            if let Some(cameras) = &mut session.saved_cameras
+                && crate::save_menu::camera_records::prepare_engine(cameras, metadata.is_some())?
+            {
+                eprintln!(
+                    "Load Game {}: restored missing flight camera divisors from constructor defaults",
+                    path.display()
+                );
+            }
             session.repair_imported_resident_models(compatibility, metadata.is_some())?;
             saved_auction = metadata.and_then(|metadata| metadata.auction);
         }
@@ -2008,6 +2019,7 @@ mod tests {
             "10000 card 2",
             "10000 card-target 30 31",
             "10000 rights 30",
+            "10000 sell 30",
         ] {
             std::fs::write(&file, action).unwrap();
             assert!(parse_file().is_ok());

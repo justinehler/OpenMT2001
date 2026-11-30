@@ -1,4 +1,5 @@
 //! Recovered Block and InitialValue properties used before roster construction.
+use crate::executable::text_fields::TextEntry;
 use crate::lua4::{Runtime, Value};
 
 /// Mutable descriptor table005385a0. Block settings target these rows separately
@@ -10,9 +11,16 @@ pub struct Definitions {
 impl Definitions {
     pub fn from_v14(image: &crate::pe::PeImage<'_>) -> Result<Self, String> {
         let bytes = image.at(0x5385a0, 52 * 0x58)?;
-        Ok(Self {
-            rows: std::array::from_fn(|i| bytes[i * 0x58..(i + 1) * 0x58].try_into().unwrap()),
-        })
+        let mut rows: [[u8; 0x58]; 52] =
+            std::array::from_fn(|i| bytes[i * 0x58..(i + 1) * 0x58].try_into().unwrap());
+        for (i, row) in rows.iter_mut().enumerate() {
+            row[..4].copy_from_slice(
+                &image
+                    .text_id(TextEntry::CategoryLabel(i as u32))?
+                    .to_le_bytes(),
+            );
+        }
+        Ok(Self { rows })
     }
     pub fn reset_values(&self) -> [u32; 52] {
         self.rows

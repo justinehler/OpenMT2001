@@ -82,12 +82,7 @@ impl State {
             selected: None,
             kind: 0,
             modifier: Modifier::default(),
-            name: name
-                .iter()
-                .copied()
-                .take_while(|&b| b != 0)
-                .take(16)
-                .collect(),
+            name: name.iter().copied().take_while(|&b| b != 0).collect(),
             map: None,
             maps: vec![],
             map_selected: None,
@@ -170,21 +165,16 @@ impl State {
             return;
         }
         for b in text.chars().filter_map(openmt2001::code_page::windows_1252) {
-            if self.name.len() == 16 {
+            if self.name.len() >= 16 {
                 break;
             }
             self.name.push(b);
         }
     }
-    /// The launch parser stores 31 bytes (0x4c7500); the host name field
-    /// and the lobby settings retain their 16-byte limit.
+    /// Programmatic fills (443f30) retain the full default, independently of
+    /// the editor's sixteen-byte typing limit. Launch names are at most 31 bytes.
     pub(crate) fn set_session_name(&mut self, name: &[u8]) {
-        self.name = name
-            .iter()
-            .copied()
-            .take_while(|&b| b != 0)
-            .take(16)
-            .collect();
+        self.name = name.iter().copied().take_while(|&b| b != 0).collect();
     }
     pub fn backspace(&mut self) {
         if self.visible && self.name_focused {
@@ -1555,15 +1545,15 @@ mod tests {
 mod map_catalog_state_tests {
     use super::*;
     #[test]
-    fn multiplayer_launch_session_name_respects_the_host_field_limit() {
+    fn programmatic_session_name_is_independent_of_the_typing_limit() {
         let mut state = state();
-        state.set_session_name(&[b'x'; 40]);
-        assert_eq!(state.name, [b'x'; 16]);
+        state.set_session_name(&[b'x'; 31]);
+        assert_eq!(state.name, [b'x'; 31]);
         state.name_focused = true;
         state.text("more");
-        assert_eq!(state.name.len(), 16);
+        assert_eq!(state.name.len(), 31);
         state.backspace();
-        assert_eq!(state.name.len(), 15);
+        assert_eq!(state.name.len(), 30);
         state.set_session_name(b"Game night");
         assert_eq!(state.name, b"Game night");
     }
@@ -1583,6 +1573,54 @@ mod map_catalog_state_tests {
         assert_eq!(state.name.len(), 15);
         state.text("é");
         assert_eq!(state.name[15], 0xe9);
+    }
+    #[test]
+    fn seventeen_character_default_survives_open_and_confirm() {
+        let mut pe = vec![0u8; 0x200 + 7 * 24];
+        pe[..2].copy_from_slice(b"MZ");
+        pe[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+        pe[0x40..0x44].copy_from_slice(b"PE\0\0");
+        pe[0x44..0x46].copy_from_slice(&0x14cu16.to_le_bytes());
+        pe[0x46..0x48].copy_from_slice(&1u16.to_le_bytes());
+        pe[0x54..0x56].copy_from_slice(&32u16.to_le_bytes());
+        pe[0x58..0x5a].copy_from_slice(&0x10bu16.to_le_bytes());
+        pe[0x74..0x78].copy_from_slice(&openmt2001::skirmish::OPTION_BASE.to_le_bytes());
+        pe[0x88..0x8c].copy_from_slice(&(7u32 * 24).to_le_bytes());
+        pe[0x8c..0x90].copy_from_slice(&0x200u32.to_le_bytes());
+        let options = Options::from_pe(&PeImage::parse(&pe).unwrap()).unwrap();
+        let mut catalog = Catalog::default();
+        catalog
+            .register(
+                openmt2001::level_catalog::Registration {
+                    id: 300001,
+                    directory: b"net1".to_vec(),
+                    labels: Labels::Literal {
+                        title: b"Scenario".to_vec(),
+                        description: vec![],
+                    },
+                    checksum: 0,
+                },
+                false,
+                true,
+            )
+            .unwrap();
+        let name = vec![b'i'; 17];
+        let mut state = State::open(
+            catalog,
+            &name,
+            Some(b"empty.lua".to_vec()),
+            &options,
+            |_| Ok(6),
+        )
+        .unwrap();
+        assert_eq!(state.name, name);
+        state.name_focused = true;
+        state.text("ignored");
+        assert_eq!(state.name, name);
+        let Outcome::Roster(handoff) = state.confirm() else {
+            panic!("expected handoff")
+        };
+        assert_eq!(handoff.session_name, name);
     }
     fn state() -> State {
         State {

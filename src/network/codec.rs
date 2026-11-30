@@ -4,13 +4,18 @@
 //! [8..12] payload byte length u32, [12..28] session bytes, [28..36] sequence u64.
 //! Tags: 1=roster, 2=start, 3=committed transfer, 4=Hello, 5=Welcome,
 //! 6=lobby snapshot, 7=client lobby request, 8=denied, 9=read-only probe,
+//! Lobby request subtypes: 0=join, 1=legacy absolute edit, 2=character direction
+//! (signed byte), 3=ready toggle, 4=owned name (blob). New actions require peers
+//! supporting their subtype;
+//! existing request and snapshot encodings are unchanged.
 //! 10=validated startup content, 11=start commit, 12=start content failure,
 //! 13=command request, 14=ordered command commit, 15=kind8 deadline, 16=command rejected, 17=barrier, 18=state sample, 19=chat (payload sender, recipient mask, text),
 //! 20=player inbox message (the 48 descriptor bytes), 21=map request (name),
 //! 22=map piece (name, final u8, data length u16, data), 23=dropped command,
 //! 24=standby directory (count, slot/rank/address entries), 25=resume handshake
 //! (slot, next commit, deadline), 26=authority (slot, inherited deadline),
-//! 27=resume refusal (ahead u8), 28=standby tail request (from u64). StartReady includes a u16 standby port.
+//! 27=resume refusal (ahead u8), 28=standby tail request (from u64),
+//! 29=authority-directed lobby removal (no payload). StartReady includes a u16 standby port.
 //! Hello and Probe have a zero session and no payload; Welcome has the host's session and
 //! one assigned-slot byte (1 through 5). Both use sequence zero, outside the application
 //! sequence. Payloads are field encodings,
@@ -77,6 +82,7 @@ fn validate(message: &Message) -> Result<()> {
         Message::Hello
         | Message::Probe
         | Message::LobbyDenied
+        | Message::LobbyRemoved
         | Message::StartCommit
         | Message::StartFailure => {}
         Message::Welcome { slot } => {
@@ -214,6 +220,14 @@ pub fn encode(frame: &Frame) -> Result<Vec<u8>> {
                 Request::Edit { token, ready } => {
                     payload.extend_from_slice(&[1, *token as u8, u8::from(*ready)]);
                 }
+                Request::Character { direction } => {
+                    payload.extend_from_slice(&[2, *direction as u8]);
+                }
+                Request::ToggleReady => payload.push(3),
+                Request::Name { name } => {
+                    payload.push(4);
+                    blob(&mut payload, name);
+                }
             }
             7
         }
@@ -272,6 +286,7 @@ pub fn encode(frame: &Frame) -> Result<Vec<u8>> {
         Message::StartCommit => 11,
         Message::StartFailure => 12,
         Message::LobbyDenied => 8,
+        Message::LobbyRemoved => 29,
         Message::Probe => 9,
         Message::Hello => 4,
         Message::Welcome { slot } => {
@@ -657,6 +672,13 @@ pub fn decode(bytes: &[u8]) -> Result<Frame> {
                 token: reader.byte()? as i8,
                 ready: reader.boolean()?,
             },
+            2 => Request::Character {
+                direction: reader.byte()? as i8,
+            },
+            3 => Request::ToggleReady,
+            4 => Request::Name {
+                name: reader.blob()?,
+            },
             _ => return Err(Error::Tag),
         }),
         1 => {
@@ -681,6 +703,7 @@ pub fn decode(bytes: &[u8]) -> Result<Frame> {
             due: reader.word()?,
         }),
         8 => Message::LobbyDenied,
+        29 => Message::LobbyRemoved,
         9 => Message::Probe,
         4 => Message::Hello,
         5 => Message::Welcome {

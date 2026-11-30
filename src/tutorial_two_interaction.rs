@@ -93,6 +93,16 @@ impl State {
         !matches!(self.gate, Gate::Unrestricted | Gate::Disabled)
     }
 
+    pub fn hover_mode(&self) -> crate::picking::HoverMode {
+        use crate::picking::HoverMode;
+        match self.gate {
+            Gate::Disabled => HoverMode::Disabled,
+            Gate::Unrestricted => HoverMode::Unrestricted(None),
+            Gate::Block(id) => HoverMode::Blocks(id),
+            Gate::Building(id) => HoverMode::SelectedBuildings(id.map(|id| id as u32)),
+        }
+    }
+
     /// 4c3074 excludes other runtime building IDs before the depth query.
     pub fn building_restriction(&self) -> Option<u32> {
         match self.gate {
