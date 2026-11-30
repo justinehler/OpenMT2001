@@ -2026,6 +2026,7 @@ mod tests {
             "10000 buy 30",
             "10000 offer 30 3000",
             "10000 property-sell 30",
+            "10000 takeover 30",
         ] {
             std::fs::write(&file, action).unwrap();
             assert!(parse_file().is_ok());

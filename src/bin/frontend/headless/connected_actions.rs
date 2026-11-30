@@ -89,6 +89,27 @@ pub fn apply(
                 edit::Action::Rent { increase }
             })
         }
+        Action::Takeover { category } => {
+            let Some((building, business)) =
+                super::business_actions::foreign_business(session, *category)?
+            else {
+                return Ok(Outcome::Refused(format!(
+                    "no foreign business on block {category}"
+                )));
+            };
+            match host.business_operation(
+                session,
+                assets,
+                building,
+                openmt2001::business_controls::Action::Trade,
+            ) {
+                Ok(true) => Ok(Outcome::Applied(format!(
+                    "business {business} (building {building})"
+                ))),
+                Ok(false) => Ok(Outcome::Refused("takeover was not submitted".into())),
+                Err(error) => Ok(Outcome::Refused(error)),
+            }
+        }
         Action::Sell { category } => operation(
             host,
             session,
