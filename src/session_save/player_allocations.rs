@@ -176,4 +176,34 @@ mod tests {
         native[0][0x150] = 1;
         assert!(check(&bytes, &native).unwrap_err().contains("size"));
     }
+
+    #[test]
+    fn player_identities_reject_invalid_manager_auxiliary_and_arena_bounds() {
+        let (mut bytes, native) = record(0x20003030);
+        // Manager count and each constructor-owned auxiliary must agree with
+        // the native roster before any constructor can use these identities.
+        put(&mut bytes, 4 + 8, 3);
+        assert!(
+            check(&bytes, &native)
+                .unwrap_err()
+                .contains("manager count")
+        );
+        put(&mut bytes, 4 + 8, 2);
+        put(&mut bytes, 56 + 0x21c, 0x20001030);
+        assert!(check(&bytes, &native).unwrap_err().contains("identities"));
+        let (bytes, native) = record(0x20003030);
+        let metadata = [0; 48];
+        let rows: Vec<_> = native
+            .iter()
+            .map(|bytes| SavedPlayer {
+                metadata: &metadata,
+                bytes,
+            })
+            .collect();
+        assert!(
+            references(&bytes, &rows, 0x20004000)
+                .unwrap_err()
+                .contains("arena")
+        );
+    }
 }
