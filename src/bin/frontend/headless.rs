@@ -1558,6 +1558,23 @@ pub fn main(args: impl IntoIterator<Item = String>) -> i32 {
     }
 }
 
+/// Takes the capability report out of a run's output, requiring it to sit just
+/// before the end record. Its entries have their own "state" key, so tests
+/// that pick digest lines by key must not see it.
+#[cfg(test)]
+fn split_capability_report(output: &str) -> (Vec<&str>, &str) {
+    let mut lines: Vec<&str> = output.lines().collect();
+    assert!(
+        lines
+            .last()
+            .is_some_and(|line| line.starts_with("{\"end\":")),
+        "{output}"
+    );
+    let report = lines.remove(lines.len() - 2);
+    assert!(report.starts_with("{\"capabilities\":["), "{output}");
+    (lines, report)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1599,6 +1616,9 @@ mod tests {
             assert!(lines[2].starts_with("{\"capabilities\":["), "{text}");
             assert!(lines[2].contains("Synthetic feature"), "{text}");
             assert!(lines[2].contains("\"state\":\"Missing\""), "{text}");
+            let (rest, report) = split_capability_report(&text);
+            assert_eq!(report, lines[2]);
+            assert_eq!(rest, [lines[0], lines[1], lines[3]]);
             let end = match &result {
                 Ok(end) => end.clone(),
                 Err(error) => End::Failure(error.clone()),
@@ -2477,7 +2497,7 @@ mod tests {
         assert_eq!(end, End::Ticks, "{fine_report}");
         let mut digests = BTreeMap::new();
         let mut rngs = BTreeMap::new();
-        for line in fine_report.lines() {
+        for line in split_capability_report(&fine_report).0 {
             let reports = if line.contains("\"state\":") {
                 &mut digests
             } else if line.contains("\"rng\":") {
@@ -2490,7 +2510,7 @@ mod tests {
                 "duplicate: {line}"
             );
         }
-        for line in plain_report.lines() {
+        for line in split_capability_report(&plain_report).0 {
             let reports = if line.contains("\"state\":") {
                 &digests
             } else if line.contains("\"rng\":") {
