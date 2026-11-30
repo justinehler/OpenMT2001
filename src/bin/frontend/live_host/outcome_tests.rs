@@ -30,6 +30,10 @@ fn image_bytes() -> Vec<u8> {
         }
     }
     put(&mut bytes, 0x141afc + 0x200, 302);
+    synthetic_economy::complete_defaults(&mut bytes);
+    openmt2001::executable::world::testing::write_catalogs(&mut bytes, 0x1387a0, 0x139980);
+    openmt2001::executable::world::testing::write_city_inputs(&mut bytes, 0x1368b8);
+    openmt2001::executable::resident_testing::add_inputs(&mut bytes);
     bytes
 }
 
@@ -130,7 +134,7 @@ fn city(
 
 fn exercise(player: i32) {
     let bytes = image_bytes();
-    let image = PeImage::parse(&bytes).unwrap();
+    let image = openmt2001::game_data::test_support::session_image(&bytes).unwrap();
     let board = Board::from_v14(&image).unwrap();
     let (mut world, mut roster, mut population) = city(&image, &board);
     let mut host = Host::new([0.; 3]);
@@ -236,6 +240,7 @@ fn exercise(player: i32) {
         assert_eq!(host.outcome_context, Some(10));
         assert!(host.outcome_callback_seen);
         assert_eq!(world.pause, pause_before);
+        assert!(!world.result_notice);
         assert_eq!(timers, timers_before);
         let snapshot = queue.snapshot().unwrap();
         assert_eq!(snapshot.len(), 2);
@@ -312,6 +317,14 @@ fn exercise(player: i32) {
         assert_eq!(host.outcome_context, Some(player as u32));
         assert!(host.outcome_callback_seen);
         assert_eq!(world.pause.bytes, [1, 0, 0, 0, 0, 0, 0, 0, 1]);
+        assert!(world.result_notice);
+        // The terminal callback is armed, but the ending has not started.
+        // A stale Options request must not acquire another pause or offer Save.
+        let held = world.pause.clone();
+        host.options(&mut world.pause, &mut timers, true).unwrap();
+        assert_eq!(world.pause, held);
+        assert!(host.options_resume.is_none());
+        assert!(!host.options_save_allowed(&world.pause, &timers));
         assert_ne!(timers, timers_before);
     }
     assert_eq!(roster.manager.bytes, manager_before);
@@ -347,4 +360,15 @@ fn valid_outcome_command_preserves_host_presentation_order() {
     for player in [0, 1] {
         exercise(player);
     }
+}
+
+mod synthetic_economy {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/support/economy_code.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/support/economy_defaults.rs"
+    ));
 }

@@ -66,8 +66,33 @@ impl TextNamespace {
         }
     }
 
+    /// Inverse lookup for a schema-declared source text ID. Repeated bank
+    /// payloads do not identify a key; conflicting/aliased roles are unavailable.
+    pub fn canonical_key(&self, row: NativeTextRow) -> Option<TextKey> {
+        let mut keys =
+            (0..self.rows.len()).filter(|&i| self.native_row(TextKey(i as u32)) == Some(row));
+        let key = keys.next()?;
+        keys.next().is_none().then_some(TextKey(key as u32))
+    }
+
+    pub(crate) fn for_executable(bytes: &[u8]) -> Option<Self> {
+        let runs = super::text_banks::executable_runs(bytes)?;
+        let native_rows = runs.iter().map(|r| r.native + r.count).max()? as usize;
+        let mut result = Self {
+            bank: Some([0; 32]),
+            rows: vec![Binding::Missing; UI_TEXT_KEYS],
+            native_rows,
+        };
+        result.bind_offsets(runs).ok()?;
+        Some(result)
+    }
+
     pub fn key_count(&self) -> usize {
         self.rows.len()
+    }
+
+    pub(crate) fn native_row_count(&self) -> usize {
+        self.native_rows
     }
 
     pub(crate) fn complete(&self) -> bool {
@@ -89,6 +114,14 @@ impl TextNamespace {
                 .collect(),
             native_rows: rows,
         }
+    }
+
+    /// Board banks use their own local row space. The board overlay projects
+    /// these rows into the main UI namespace; they are not partial UI banks.
+    pub(crate) fn board_local(off: &[u8], bin: &[u8]) -> Self {
+        let mut namespace = Self::identity(off.len() / 2);
+        namespace.bank = Some(bank_identity(off, bin));
+        namespace
     }
 
     fn bind_offsets(&mut self, runs: &[super::text_banks::OffsetRun]) -> Result<(), String> {

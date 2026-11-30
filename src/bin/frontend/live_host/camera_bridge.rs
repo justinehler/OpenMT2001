@@ -9,6 +9,9 @@ use std::sync::{
     mpsc,
 };
 
+#[path = "camera_bridge/script.rs"]
+mod script;
+
 #[path = "camera_bridge/resident_source.rs"]
 mod resident_source;
 pub use resident_source::{ResidentRead, ResidentSource};
@@ -162,6 +165,13 @@ pub enum EndPresentation {
 pub struct EndEffect {
     step: EndPresentation,
     result: Arc<std::sync::Mutex<EndReceipt>>,
+    delivery: Arc<()>,
+}
+/// The worker observes completion without keeping the UI delivery alive.
+pub(super) struct EndAcknowledgement {
+    step: EndPresentation,
+    result: Arc<std::sync::Mutex<EndReceipt>>,
+    delivery: std::sync::Weak<()>,
 }
 #[derive(Debug, Default)]
 struct EndReceipt {
@@ -178,6 +188,14 @@ impl EndEffect {
         Self {
             step,
             result: Arc::new(std::sync::Mutex::new(EndReceipt::default())),
+            delivery: Arc::new(()),
+        }
+    }
+    pub(super) fn acknowledgement(&self) -> EndAcknowledgement {
+        EndAcknowledgement {
+            step: self.step.clone(),
+            result: self.result.clone(),
+            delivery: Arc::downgrade(&self.delivery),
         }
     }
     pub fn step(&self) -> &EndPresentation {
@@ -211,9 +229,20 @@ impl EndEffect {
     }
     /// The worker never waits for the draw thread, including during an effect.
     pub fn completed(&self) -> Result<bool, String> {
+        self.acknowledgement().completed()
+    }
+}
+impl EndAcknowledgement {
+    pub(super) fn step(&self) -> &EndPresentation {
+        &self.step
+    }
+    pub(super) fn completed(&self) -> Result<bool, String> {
         match self.result.try_lock() {
             Ok(receipt) => match &receipt.result {
                 Some(result) => result.clone().map(|()| true),
+                None if self.delivery.upgrade().is_none() => {
+                    Err("UI delivery dropped before acknowledgement".into())
+                }
                 None => Ok(false),
             },
             Err(std::sync::TryLockError::WouldBlock) => Ok(false),
@@ -586,6 +615,7 @@ impl SessionServices<'_> {
 /// Deliberately not Clone: one serial requester owns the sequence and observes
 /// each completed operation before producing the next dependent operation.
 pub struct Worker {
+    script_sender: mpsc::Sender<script::Call>,
     generation: Generation,
     next: Sequence,
     installed: bool,
@@ -598,6 +628,8 @@ pub struct Worker {
 /// Move this together with the same bank on Inspection refresh. A true session
 /// replacement gets a new generation/channel and an explicit Install instead.
 pub struct Inbox {
+    script_receiver: mpsc::Receiver<script::Call>,
+    script_initial: Option<openmt2001::camera::script_api::State>,
     generation: Generation,
     next: Sequence,
     installed: bool,
@@ -613,9 +645,11 @@ pub enum Service {
 
 pub fn channel(generation: Generation) -> (Worker, Inbox) {
     let (sender, receiver) = mpsc::channel();
+    let (script_sender, script_receiver) = mpsc::channel();
     let retired = Arc::new(AtomicBool::new(false));
     (
         Worker {
+            script_sender,
             generation,
             next: 0,
             installed: false,
@@ -626,6 +660,8 @@ pub fn channel(generation: Generation) -> (Worker, Inbox) {
             enqueued: None,
         },
         Inbox {
+            script_receiver,
+            script_initial: None,
             generation,
             next: 0,
             installed: false,
@@ -634,6 +670,18 @@ pub fn channel(generation: Generation) -> (Worker, Inbox) {
             retired,
         },
     )
+}
+
+/// Script-only attachment to the normal presentation producer. Startup state
+/// travels with its inbox, so publishing a loaded city never waits for drawing.
+pub fn script_channel(
+    generation: Generation,
+    state: openmt2001::camera::script_api::State,
+) -> (Box<openmt2001::camera::script_api::Handler>, Inbox) {
+    let (worker, mut inbox) = channel(generation);
+    inbox.installed = true;
+    inbox.script_initial = Some(state);
+    (worker.script_handler(), inbox)
 }
 
 fn validate_observation(boundary: Boundary, observation: &Observation) -> Result<(), String> {

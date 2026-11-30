@@ -37,21 +37,13 @@ impl State {
     }
     ///471760 only resets identities/counts and copies terminated debug names.
     pub fn initialize(&mut self, image: &PeImage<'_>) -> Result<(), String> {
+        let names = image.demand_names()?;
         for (id, row) in self.rows.iter_mut().enumerate() {
             put(row, 0, id as u32);
             put(row, 4, 0);
-            let target = word(image.at(0x4706e0 + id as u32 * 4, 4)?, 0);
-            let stub = image.at(target, 6)?;
-            if stub[0] != 0xb8 || stub[5] != 0xc3 {
-                return Err("unsupported original commodity-name table".into());
-            }
-            let name = image.at(word(stub, 1), 256)?;
-            let len = name
-                .iter()
-                .position(|&b| b == 0)
-                .ok_or("AI demand name unterminated")?
-                + 1;
-            row[8..8 + len].copy_from_slice(&name[..len]);
+            let name = &names[id];
+            row[8..8 + name.len()].copy_from_slice(name);
+            row[8 + name.len()] = 0;
         }
         Ok(())
     }

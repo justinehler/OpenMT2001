@@ -31,6 +31,7 @@ impl Pending {
         let (tx, staged) = mpsc::sync_channel(1);
         let ticket = request.ticket.clone();
         request.worker.stage(move || {
+            let _scope = inputs.capabilities.enter();
             let stage = inputs.stage_connected(&ticket)?;
             let content = stage.content;
             tx.try_send(stage)
@@ -95,7 +96,7 @@ impl SceneInputs {
         if !snapshot.start_enabled() {
             return Err("Invalid admitted connected roster".into());
         }
-        let image = openmt2001::pe::PeImage::parse(&self.executable)?;
+        let image = self.image()?;
         let scripts_root = self
             .maps
             .parent()
@@ -142,6 +143,9 @@ impl SceneInputs {
                 None => return Err(format!("Missing connected content: {relative}")),
             }
         }
+        // Nested map helpers must agree between peers and remain available
+        // after validation, even when the source tree changes or disappears.
+        openmt2001::session::scenarios::stage_maps(scripts_root, &mut scripts)?;
         let objective = openmt2001::level_script::objective_selection::evaluate_setup(
             &image,
             level,
@@ -226,7 +230,7 @@ impl SceneInputs {
         hash_part(
             &mut hash,
             "startup-version",
-            concat!(env!("CARGO_PKG_VERSION"), "/connected-city-5").as_bytes(),
+            concat!(env!("CARGO_PKG_VERSION"), "/connected-city-6").as_bytes(),
         );
         for (name, bytes) in [
             ("original-executable", self.executable.as_slice()),
@@ -356,7 +360,7 @@ impl SceneInputs {
         stage: &Staged,
         dispatch: Option<crate::process_dispatch::Seed>,
     ) -> Result<crate::fresh_city::Session<'s>, String> {
-        let image = openmt2001::pe::PeImage::parse(&self.executable)?;
+        let image = self.image()?;
         let board = self.styled_board(&image)?;
         let file = openmt2001::build_file::BuildFile::parse(&self.build_file)?;
         let index =
@@ -368,9 +372,11 @@ impl SceneInputs {
             .ok_or("Connected startup requires the process seed boundary")?;
         let session = crate::fresh_city::Session::initialize_connected_joined(
             crate::fresh_city::Inputs {
-                tree_locators: Some(
-                    openmt2001::trees::Assets::load(&image, &index, &self.archive)?.locators,
-                ),
+                tree_locators: Some(openmt2001::trees::ambient_locators(
+                    &image,
+                    &index,
+                    &self.archive,
+                )?),
                 image: &image,
                 board: &board,
                 file: &file,
@@ -427,6 +433,18 @@ pub(crate) fn shared_state(
     shared_state_with(session, image, 1, None)
 }
 
+// A departed host remains in row 0 as inactive kind 2. Selecting that row
+// would make the save guard mistake a surviving peer for an ended local game.
+// Every peer instead uses the same first surviving human for diagnostics.
+fn shared_current_player(players: &[openmt2001::player_manager::Player]) -> Option<u32> {
+    players
+        .iter()
+        .find(|player| {
+            player.bytes[0x10] != 0 && openmt2001::session_save::word(&player.bytes, 0x154) == 0
+        })
+        .map(|player| player.reference)
+}
+
 /// `shared_state` captured with the game mode and the Host's auction widgets,
 /// as the live save does (`save_v2_with_auction`), so it also works while
 /// an auction is open or after one has settled.
@@ -437,13 +455,8 @@ pub(crate) fn shared_state_with(
     auction: Option<openmt2001::session_save::AuctionHostState>,
 ) -> Result<Vec<Vec<u8>>, String> {
     let current = session.roster.status.current_player;
-    let first = session
-        .roster
-        .manager
-        .players
-        .first()
-        .ok_or("Connected city has no players")?
-        .reference;
+    let canonical = shared_current_player(&session.roster.manager.players)
+        .ok_or("Connected city has no active human players")?;
     let cash_display: Vec<[u8; 4]> = session
         .roster
         .manager
@@ -456,7 +469,7 @@ pub(crate) fn shared_state_with(
             old
         })
         .collect();
-    session.roster.status.current_player = first;
+    session.roster.status.current_player = canonical;
     let (camera, _) = fresh_city_camera();
     let bytes = crate::save_menu::cameras(None, camera)
         .and_then(|cameras| session.save_v2_with_auction(image, cameras, game_mode, auction));
@@ -519,25 +532,36 @@ pub(crate) fn shared_state_with(
                 _ => {}
             }
             if tag == 12 {
-                let rest = record
-                    .get(dispatch..)
-                    .ok_or("V2 economy record too short")?;
-                let mut input = openmt2001::session_save::Input::new(rest);
-                openmt2001::session_save::skip_saved_dispatch(&mut input)?;
-                let end = dispatch + input.position();
-                record[dispatch..end].fill(0);
-                // The construction quote components (6175fc..617608) are
-                // scratch written by whichever peer produces a construction;
-                // the command carries its own copy. Skip the building
-                // selection pair before them.
-                record
-                    .get_mut(end + 8..end + 24)
-                    .ok_or("V2 economy record too short")?
-                    .fill(0);
+                per_peer_economy(&mut record, dispatch)?;
             }
             Ok(record)
         })
         .collect()
+}
+
+/// Normalize process dispatch and construction/AI scratch in tag 12 only.
+/// The authority alone runs the AI's 0x471d00 footprint-cache refresh; a
+/// client's older ranges are not shared gameplay state. Replicated building
+/// records remain compared.
+/// Promotion resets the successor's AI controllers (`promote_connected`);
+/// only that authority subsequently reads these ranges for AI decisions.
+/// Other peers apply its commands, without consulting their own cache.
+/// Neither the native-style 0x481340 samples nor the original compare it.
+fn per_peer_economy(record: &mut [u8], dispatch: usize) -> Result<(), String> {
+    let rest = record
+        .get(dispatch..)
+        .ok_or("V2 economy record too short")?;
+    let mut input = openmt2001::session_save::Input::new(rest);
+    openmt2001::session_save::skip_saved_dispatch(&mut input)?;
+    let end = dispatch + input.position();
+    record[dispatch..end].fill(0);
+    // Keep the building selection pair; the quote components and the 52
+    // [minimum, maximum] vacant-footprint cache rows following it are local.
+    record
+        .get_mut(end + 8..end + 24 + 52 * 8)
+        .ok_or("V2 economy record too short")?
+        .fill(0);
+    Ok(())
 }
 
 /// Blank, in a captured tag-2 player roster, what each peer keeps for its own
@@ -603,6 +627,7 @@ pub(crate) fn headless_inputs(
     scripts: &std::path::Path,
     language: &std::path::Path,
     process: crate::live_host::process_runtime::Handle,
+    game_data: Arc<openmt2001::game_data::GameDataStore>,
 ) -> Result<Arc<SceneInputs>, String> {
     let read = |path: PathBuf| fs::read(&path).map_err(|e| format!("{}: {e}", path.display()));
     let executable = read(executable.to_path_buf())?;
@@ -610,6 +635,8 @@ pub(crate) fn headless_inputs(
     let style = crate::block_sidewalk_labels::load_style(&image, installer)?;
     let character_names = crate::fresh_city::character_names(&image, language)?;
     Ok(Arc::new(SceneInputs {
+        game_data,
+        capabilities: openmt2001::executable::notice::Report::current(),
         process_runtime: Some(process),
         compatibility: crate::compatibility::Mode::default(),
         style,

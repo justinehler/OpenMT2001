@@ -1063,11 +1063,11 @@ impl Adapter {
         }
         worker.validate_binding(self.binding)?;
         let binding = self.binding;
-        self.remove_departed_with(players, queue, categories, tick, |message| {
-            worker.send_gameplay(binding, None, message)
+        self.remove_departed_try_with(players, queue, categories, tick, |message| {
+            worker.try_send_gameplay(binding, None, message)
         })
     }
-    #[cfg(feature = "lua4")]
+    #[cfg(all(test, feature = "lua4"))]
     fn remove_departed_with(
         &mut self,
         players: &[crate::player_manager::Player],
@@ -1076,12 +1076,33 @@ impl Adapter {
         tick: u32,
         mut publish: impl FnMut(Message) -> std::result::Result<(), String>,
     ) -> std::result::Result<(), String> {
+        self.remove_departed_try_with(players, queue, categories, tick, |message| {
+            publish(message).map(|()| true)
+        })
+    }
+    /// Pause simulation while an unpublished pair holds its original due tick.
+    /// Receive-time dispatch must still finish a retained late command first.
+    #[cfg(feature = "lua4")]
+    pub fn publication_blocked(&self) -> bool {
+        self.pending_departure.is_some() && self.late.is_none()
+    }
+    #[cfg(feature = "lua4")]
+    fn remove_departed_try_with(
+        &mut self,
+        players: &[crate::player_manager::Player],
+        queue: &mut crate::live_commands::Queue,
+        categories: &mut [[u8; 0x17c]; 52],
+        tick: u32,
+        mut publish: impl FnMut(Message) -> std::result::Result<bool, String>,
+    ) -> std::result::Result<(), String> {
         while let Some(&peer) = self.departures.front() {
             if self.late.is_some() {
                 return Ok(());
             }
             if self.pending_departure.is_some() {
-                self.publish_departure(queue, categories, tick, &mut publish)?;
+                if !self.publish_departure(queue, categories, tick, &mut publish)? {
+                    return Ok(());
+                }
                 continue;
             }
             if self.commit_deferred(tick) {
@@ -1133,7 +1154,9 @@ impl Adapter {
             self.next_request = next_request;
             self.next_commit = next_commit;
             self.requests[usize::from(self.local_peer)] = Some(next_request - 1);
-            self.publish_departure(queue, categories, tick, &mut publish)?;
+            if !self.publish_departure(queue, categories, tick, &mut publish)? {
+                return Ok(());
+            }
         }
         Ok(())
     }
@@ -1143,15 +1166,15 @@ impl Adapter {
         queue: &mut crate::live_commands::Queue,
         categories: &mut [[u8; 0x17c]; 52],
         tick: u32,
-        mut publish: impl FnMut(Message) -> std::result::Result<(), String>,
-    ) -> std::result::Result<(), String> {
+        mut publish: impl FnMut(Message) -> std::result::Result<bool, String>,
+    ) -> std::result::Result<bool, String> {
         while let Some(pending) = &self.pending_departure {
             let commit = pending.commits[pending.published].clone();
             if !pending.enqueued {
                 // A retained commit can become late across a retry. Finish its
                 // warning dispatch before admitting the pair's next command.
                 if self.late.is_some() {
-                    return Ok(());
+                    return Ok(false);
                 }
                 self.enqueue(&commit, queue, categories, tick)
                     .map_err(|e| e.to_string())?;
@@ -1159,7 +1182,9 @@ impl Adapter {
                     pending.enqueued = true;
                 }
             }
-            publish(Message::CommandCommit(commit))?;
+            if !publish(Message::CommandCommit(commit))? {
+                return Ok(false);
+            }
             if let Some(pending) = &mut self.pending_departure {
                 pending.published += 1;
                 pending.enqueued = false;
@@ -1169,7 +1194,7 @@ impl Adapter {
                 }
             }
         }
-        Ok(())
+        Ok(true)
     }
     /// Kind8 shares commit ordering: it may only be published after the host
     /// has emitted every preceding commit to each ordered transport stream.
@@ -1403,6 +1428,7 @@ impl Adapter {
         if self.host
             && ((self.commit_deferred(tick)
                 && request.command_due(tick).map_err(|e| e.to_string())? != 0)
+                || self.pending_departure.is_some()
                 || !self.pending_local.is_empty())
         {
             if self.pending_local.len() >= 64 {
@@ -1466,9 +1492,11 @@ impl Adapter {
         // or deadlines onto the same ordered stream. These commits already
         // have their due ticks; retrying does not stamp a received decision.
         let binding = self.binding;
-        self.publish_departure(queue, categories, tick, |message| {
-            worker.send_gameplay(binding, None, message)
-        })?;
+        if !self.publish_departure(queue, categories, tick, |message| {
+            worker.try_send_gameplay(binding, None, message)
+        })? {
+            return Ok(());
+        }
         if self.late.is_some() {
             return Ok(());
         }
@@ -1721,7 +1749,7 @@ impl Adapter {
         self.enqueue(commit, queue, categories, tick)
             .map_err(|e| e.to_string())
     }
-    /// Resume the suspended receive-time dispatch after the native warning.
+    /// Resume receive-time dispatch, after a warning only for a late command.
     /// This command bypasses the timed queue and keeps the current Total.
     #[cfg(feature = "lua4")]
     pub fn take_late_ready(&mut self) -> Option<crate::live_commands::Command> {
@@ -1746,10 +1774,7 @@ impl Adapter {
         // Authority incremented its order when minting this commit. Clients
         // advance only after admitting it into the actual live queue.
         let expected = self.next_enqueued;
-        if commit.order != expected
-            || (commit.due != 0 && commit.due == tick)
-            || commit.due == u32::MAX
-        {
+        if commit.order != expected || commit.due == u32::MAX {
             return Err(Error::Sequence);
         }
         if self.late.is_some() {
@@ -1821,14 +1846,18 @@ impl Adapter {
                 _ => return Err(Error::Unsupported),
             }
         };
-        if commit.due != 0 && commit.due < tick {
-            // 450a30 warns, then applies on return from the dialog, ahead of
-            // the next 480ec0 drain. Never restamp or hide a sync difference.
-            eprintln!(
-                "[multiplayer] received a message after its due tick (due {}, Total {tick})",
-                commit.due
-            );
-            self.late_notice.push(LATE_MESSAGE);
+        if commit.due != 0 && commit.due <= tick {
+            // 450a30 applies due-now commands at the retained Total, ahead of
+            // the next 480ec0 drain. Only a strictly late command warns first.
+            // A client can reach a granted ceiling before the host's decision
+            // on the grant tick arrives; that is not a sequence violation.
+            if commit.due < tick {
+                eprintln!(
+                    "[multiplayer] received a message after its due tick (due {}, Total {tick})",
+                    commit.due
+                );
+                self.late_notice.push(LATE_MESSAGE);
+            }
             self.late = Some(command);
         } else {
             queue.restore_queued(

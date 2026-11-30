@@ -6,12 +6,11 @@ pub fn special_residential_group(
     image: &crate::pe::PeImage<'_>,
     category_identity: u32,
 ) -> Result<[i32; 4], String> {
-    let address = category_identity
-        .checked_mul(88)
-        .and_then(|offset| offset.checked_add(0x5385a4))
-        .ok_or("planning special residential group address overflow")?;
-    let color = u32::from(image.at(address, 1)?[0]);
-    crate::ai_strategy_queries::group(image, color)
+    let mapping = crate::ai_ownership::group_mapping(image)?;
+    let color = *mapping
+        .get(category_identity as usize)
+        .ok_or("planning category outside catalog")?;
+    crate::ai_strategy_queries::group(image, u32::from(color))
 }
 
 /// The live roster maps each nonzero owner byte to one player reference;

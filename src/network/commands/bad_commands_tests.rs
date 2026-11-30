@@ -71,7 +71,7 @@ fn cases() -> Vec<Request> {
 #[test]
 fn bad_authority_targets_are_noops_on_both_live_peers() {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let (_, binding, _) = owner();
     for request in cases() {
@@ -208,12 +208,8 @@ fn all_kinds() -> Vec<Request> {
 
 #[test]
 fn every_command_schema_rejects_bad_extents_and_rows_without_ending_the_host_city() {
-    use std::{
-        thread,
-        time::{Duration, Instant},
-    };
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut session = TestSession::new(&image, &board);
     let (host, client, peer) = crate::network::lobby::worker::tests::playing_pair(false);
@@ -243,18 +239,7 @@ fn every_command_schema_rejects_bad_extents_and_rows_without_ending_the_host_cit
             serial += 1;
         }
     }
-    client
-        .submit_chat(b"bad command table complete".to_vec(), None)
-        .unwrap();
-    let until = Instant::now() + Duration::from_secs(20);
-    while !host.chat_view().is_some_and(|v| {
-        v.lines
-            .iter()
-            .any(|l| l.text.ends_with(b"bad command table complete"))
-    }) {
-        assert!(Instant::now() < until, "bad command burst stalled");
-        thread::sleep(Duration::from_millis(2));
-    }
+    crate::network::lobby::worker::tests::gameplay_fence(&client, cb, &host);
     adapter
         .pump(
             &host,
@@ -283,7 +268,7 @@ fn bad_authority_business_targets_cross_loopback_then_drain_on_both_peers() {
         time::{Duration, Instant},
     };
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut left = TestSession::new(&image, &board);
     let mut right = TestSession::new(&image, &board);
@@ -370,7 +355,7 @@ fn bidding(session: &mut TestSession, phase: u32) {
 fn bad_auction_phases_participants_and_amounts_are_identical_noops() {
     let mut bytes = image_bytes();
     put(&mut bytes, 0x541c7c - 0x400000 + 0x200, 10000);
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let (_, binding, _) = owner();
     let mut probes = vec![
@@ -384,6 +369,8 @@ fn bad_auction_phases_participants_and_amounts_are_identical_noops() {
     for phase in [0, 2, 3] {
         for (action, participant, amount) in [
             (0, 5, 1000),
+            (1, 5, 0),
+            (2, 5, 0),
             (0, 0, 1000),
             (0, 1, 0),
             (0, 1, u32::MAX),
@@ -391,6 +378,10 @@ fn bad_auction_phases_participants_and_amounts_are_identical_noops() {
             (1, 0, 0),
             (2, 0, 0),
         ] {
+            // Out-of-turn pass/withdraw is a native command, not bad input.
+            if phase == 2 && participant == 0 && matches!(action, 1 | 2) {
+                continue;
+            }
             probes.push((
                 phase,
                 auction(
@@ -447,7 +438,7 @@ fn bad_auction_phases_participants_and_amounts_are_identical_noops() {
 fn human_bid_uses_retained_amount_even_after_cash_changes() {
     let mut bytes = image_bytes();
     put(&mut bytes, 0x541c7c - 0x400000 + 0x200, 10000);
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let (_, binding, _) = owner();
     for (amount, accepted) in [
@@ -550,9 +541,10 @@ fn targeted_cards_reject_missing_targets_before_releasing_the_deck_or_posting() 
     for subtype in 0..=8 {
         let mut bytes = image_bytes();
         let card = 0x534208 - 0x400000 + 0x200;
+        crate::game_data::cards::seed_fixture(&mut bytes, card);
         put(&mut bytes, card + 8, subtype);
         put(&mut bytes, card + 12, 6);
-        let image = crate::pe::PeImage::parse(&bytes).unwrap();
+        let image = crate::game_data::test_support::session_image(&bytes).unwrap();
         let board = crate::board::Board::from_v14(&image).unwrap();
         for host in [true, false] {
             let mut session = TestSession::new(&image, &board);
@@ -621,7 +613,7 @@ fn delayed_business_commands_keep_native_consumption_after_target_changes() {
         bytes[at..at + 8].copy_from_slice(&3f64.to_le_bytes());
     }
     put(&mut bytes, 0x525034 - 0x400000 + 0x200, 1f32.to_bits());
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     // These are already-admitted commands. Admission's owner/placement rules
     // cannot be rerun against a world that changed during the +25 tick delay.
@@ -715,7 +707,7 @@ fn delayed_business_commands_keep_native_consumption_after_target_changes() {
 fn every_progress_transition_and_timeout_reaches_the_connected_consumer() {
     use crate::ai_messages::offers::auction::progress;
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     // Opening, bidding, winner, no-sale/tied passes, and both result timeouts.
     for (case, (phase, winner, no_sale, expected)) in [
@@ -817,9 +809,10 @@ fn targeted_cards_keep_native_stale_target_effects_and_deck_release() {
     for subtype in [0, 2, 3, 4, 8] {
         let mut bytes = image_bytes();
         let card = 0x534208 - 0x400000 + 0x200;
+        crate::game_data::cards::seed_fixture(&mut bytes, card);
         put(&mut bytes, card + 8, subtype);
         put(&mut bytes, card + 12, 6);
-        let image = crate::pe::PeImage::parse(&bytes).unwrap();
+        let image = crate::game_data::test_support::session_image(&bytes).unwrap();
         let mut peers = [
             TestSession::new(&image, &board),
             TestSession::new(&image, &board),
@@ -854,5 +847,67 @@ fn targeted_cards_keep_native_stale_target_effects_and_deck_release() {
             peers[1].world.city.ledgers.businesses
         );
         assert_eq!(peers[0].world.city.buildings, peers[1].world.city.buildings);
+    }
+}
+
+#[test]
+fn authority_status_and_removal_need_a_retained_roster_row() {
+    let bytes = image_bytes();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
+    let board = crate::board::Board::from_v14(&image).unwrap();
+    let (_, binding, _) = owner();
+    let mut requests = (0..=4)
+        .map(|reason| Request::player_status(0, 5, reason))
+        .collect::<Vec<_>>();
+    requests.push(Request::player_removal(0, 5));
+    for request in requests {
+        for host in [true, false] {
+            let mut session = TestSession::new(&image, &board);
+            // Transport slots are not evidence that the city has that many
+            // players. A host can name a transport-valid absent city row.
+            let mut adapter = Adapter::new(
+                binding,
+                host,
+                if host { 0 } else { 4 },
+                vec![Some(0), Some(4), None, None, None, None],
+            )
+            .unwrap();
+            let before = session
+                .roster
+                .manager
+                .players
+                .iter()
+                .map(|p| p.bytes.clone())
+                .collect::<Vec<_>>();
+            adapter
+                .enqueue(
+                    &Commit {
+                        order: 0,
+                        due: 125,
+                        request: request.clone(),
+                    },
+                    &mut session.queue,
+                    &mut session.world.city.categories,
+                    100,
+                )
+                .unwrap();
+            while session.world.clock.timing[0] < 125 {
+                session.try_tick(&image, &board).unwrap();
+            }
+            assert_eq!(
+                session
+                    .roster
+                    .manager
+                    .players
+                    .iter()
+                    .map(|p| p.bytes.clone())
+                    .collect::<Vec<_>>(),
+                before
+            );
+            assert!(session.queue.snapshot().unwrap().is_empty());
+            assert_eq!(session.network_ended, 0);
+            assert!(!session.controls.abort);
+            assert!(!session.world.city.result_notice);
+        }
     }
 }

@@ -40,6 +40,7 @@ impl State {
             image,
             autosave,
             &self.cards,
+            None,
         )
         .unwrap()
     }
@@ -256,7 +257,10 @@ impl State {
 #[test]
 fn due_now_next_tick_and_pending_completion_continue_identically() {
     let bytes = card_image();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let named = crate::game_data::test_support::session_defaults_for_image(
+        &crate::pe::PeImage::parse(&bytes).unwrap(),
+    );
+    let image = crate::pe::PeImage::with_game_data(&bytes, &named).unwrap();
     for autosave in [false, true] {
         let mut control = State::new(&image);
         let bytes = control.save(&image, autosave);
@@ -330,4 +334,65 @@ fn native_load_movement_explains_zero_tick_digest_difference() {
         &control.as_bytes()[0xf4..0x148],
         &loaded.as_bytes()[0xf4..0x148]
     );
+}
+
+#[test]
+fn optional_art_and_labels_preserve_synthetic_city_ticks_with_one_notice_each() {
+    use crate::executable::notice::Report;
+    let report = Report::default();
+    let _scope = report.enter();
+    let bytes = image_bytes();
+    let named = crate::game_data::test_support::session_defaults_for_image(
+        &crate::pe::PeImage::parse(&bytes).unwrap(),
+    );
+    let image = crate::pe::PeImage::with_game_data(&bytes, &named).unwrap();
+    let mut city = State::new(&image);
+    let mut control = State::new(&image);
+    let index = crate::archive::ArchiveIndex {
+        header_words: [0; 8],
+        version: 0,
+        header_flags: 0,
+        entries: vec![],
+    };
+    let language =
+        crate::packed_language::PackedLanguage::parse(&[95, 0], (0..95).collect()).unwrap();
+    for _ in 0..3 {
+        assert!(crate::city_light_locators::optional(&index, &[]).is_none());
+        assert!(!language.row(999).unwrap().is_empty());
+        assert_eq!(city.advance(&image), control.advance(&image));
+        assert_eq!(city.digest(), control.digest());
+    }
+    // The retry capability is resolved, so it is not a degradation. Blank
+    // catalogues may independently lack their business and commodity labels.
+    let rows: Vec<_> = report
+        .notices()
+        .into_iter()
+        .filter(|row| {
+            matches!(
+                row.feature.as_str(),
+                "Ambient lights" | "Labels" | "Business labels" | "Commodity labels"
+            )
+        })
+        .collect();
+    let data = image.game_data().unwrap();
+    let mut missing_catalogues = 0;
+    for (key, feature) in [
+        (crate::game_data::BUSINESS_LABELS, "Business labels"),
+        (crate::game_data::COMMODITY_LABELS, "Commodity labels"),
+    ] {
+        let missing = usize::from(data.get(key).is_err());
+        missing_catalogues += missing;
+        assert_eq!(
+            rows.iter().filter(|row| row.feature == feature).count(),
+            missing
+        );
+    }
+    assert_eq!(rows.len(), 2 + missing_catalogues);
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.feature == "Ambient lights")
+            .count(),
+        1
+    );
+    assert_eq!(rows.iter().filter(|row| row.feature == "Labels").count(), 1);
 }

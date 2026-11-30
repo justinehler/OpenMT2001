@@ -32,6 +32,7 @@ pub(super) fn income_image(final_utility: bool) -> Vec<u8> {
         // is observable, without changing the reverse tables or their order.
         bytes[offset(0x5385a4 + 51 * 88)] = 11;
     }
+    synthetic_economy::complete_defaults(&mut bytes);
     bytes
 }
 
@@ -48,7 +49,7 @@ fn with_image_and_buildings(
     buildings: &[[u8; 916]],
     run: impl FnOnce(&mut World<'_>, &PeImage<'_>),
 ) {
-    let image = PeImage::parse(bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(bytes).unwrap();
     let properties = economy::PropertyIncome {
         owners: [1, 0, 0, 1],
         totals: [10.125, 20.5, 30.75, 40.25],
@@ -251,4 +252,16 @@ fn cleared_ownership_portfolio_reads_timetable_history_and_building() {
         // A binding can deliberately select live building 0.
         assert_eq!(portfolio_value(&player, &[], image, world).unwrap(), 220);
     });
+}
+
+#[cfg(test)]
+mod synthetic_economy {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/economy_code.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/economy_defaults.rs"
+    ));
 }

@@ -883,6 +883,7 @@ mod render_settings_gpu_tests {
 
     #[test]
     fn frame_layout_filters_render_integer_fractional_and_resized_targets() {
+        let _gpu = crate::gpu_test::guard();
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         if cfg!(windows) {
             descriptor.backends = wgpu::Backends::DX12;

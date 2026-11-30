@@ -13,9 +13,9 @@ use std::{
 /// One game hour is 625 category-clock ticks; a day is 24 of them.
 const DAY: u32 = 24 * 625;
 
-fn linked_pair_runs_in_step_to(end: u32) {
+fn linked_pair_runs_in_step_to(end: u32, delay_host: bool) {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut left = TestSession::new(&image, &board);
     let mut right = TestSession::new(&image, &board);
@@ -45,15 +45,19 @@ fn linked_pair_runs_in_step_to(end: u32) {
     }
     // Property transfers requested by each peer in turn, some exactly at a
     // ceiling tick, each committed by the authority at its own Total+25.
-    let mut requests = [
+    let requests = [
         (300u32, 1usize, 2u8),
         (1000, 0, 1),
         (2000, 1, 2),
         (3125, 0, 1),
-    ]
-    .into_iter()
-    .peekable();
+    ];
+    let expected_commits = requests.iter().filter(|request| request.0 < end).count();
+    let mut requests = requests
+        .into_iter()
+        .filter(|request| request.0 < end)
+        .peekable();
     let mut client_ceiling_pauses = 0;
+    let mut received_at_ceiling = 0;
     let limit = Instant::now() + Duration::from_secs(120);
     while left.world.clock.timing[0] < end || right.world.clock.timing[0] < end {
         let client_tick = right.world.clock.timing[0];
@@ -62,6 +66,12 @@ fn linked_pair_runs_in_step_to(end: u32) {
             (1, &mut right, &mut replica, &mut client_sync, &client),
         ] {
             let tick = session.world.clock.timing[0];
+            // The grant at 1000 may reach the client before the authority's
+            // decision on that same tick. Hold the host until the client has
+            // exhausted that window, without reordering any transport frames.
+            if delay_host && index == 0 && tick == 1000 && client_tick < 1025 {
+                continue;
+            }
             if adapter.is_host() {
                 // The authority granted its window when it reached the
                 // ceiling, so a frame never starts at an exhausted window.
@@ -82,6 +92,18 @@ fn linked_pair_runs_in_step_to(end: u32) {
                     &mut session.tasks,
                 )
                 .unwrap();
+            assert!(
+                !adapter.late_notice.is_waiting(),
+                "unexpected strictly late command"
+            );
+            if let Some(command) = adapter.take_late_ready() {
+                if index == 1 && tick == 1025 && adapter.deadline() == tick {
+                    received_at_ceiling += 1;
+                }
+                let retained = session.world.clock.timing;
+                session.receive_command(&image, &board, command);
+                assert_eq!(session.world.clock.timing, retained);
+            }
             // Commands first, then synchronization, as the Session's 0x450410.
             sync.pump(
                 worker,
@@ -174,11 +196,14 @@ fn linked_pair_runs_in_step_to(end: u32) {
         thread::sleep(Duration::from_micros(200));
     }
     assert_eq!(requests.next(), None);
+    if delay_host {
+        assert_eq!(received_at_ceiling, 1);
+    }
     assert_eq!(left.world.clock, right.world.clock);
     assert_eq!(left.world.clock.timing[0], end);
     assert!(client_ceiling_pauses > 0);
-    // The same four commits applied once on both peers at the same ticks.
-    assert_eq!(left.applied, [0x16; 4]);
+    // Every requested commit applied once on both peers at the same ticks.
+    assert_eq!(left.applied, vec![0x16; expected_commits]);
     assert_eq!(left.applied, right.applied);
     assert_eq!(left.postings, right.postings);
     for (a, b) in left
@@ -219,11 +244,16 @@ fn linked_pair_runs_in_step_to(end: u32) {
 
 #[test]
 fn connected_peers_cross_every_ceiling_for_a_game_hour() {
-    linked_pair_runs_in_step_to(625 * 6);
+    linked_pair_runs_in_step_to(625 * 6, false);
 }
 
 #[test]
 #[ignore = "long soak: one connected game day of tick-ceiling windows"]
 fn connected_peers_cross_every_ceiling_for_a_game_day() {
-    linked_pair_runs_in_step_to(DAY);
+    linked_pair_runs_in_step_to(DAY, false);
+}
+
+#[test]
+fn delayed_host_decision_at_a_grant_tick_applies_when_the_client_reaches_its_ceiling() {
+    linked_pair_runs_in_step_to(1250, true);
 }
