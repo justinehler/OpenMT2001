@@ -448,6 +448,7 @@ impl Assets {
             pointer: None,
             pressed: None,
             button_down: false,
+            list_selected: false,
             scroll_repeat: Default::default(),
             click_latch: None,
             slider_capture: None,
@@ -1126,6 +1127,7 @@ pub struct State {
     pointer: Option<[f32; 2]>,
     pressed: Option<[f32; 2]>,
     button_down: bool,
+    list_selected: bool,
     scroll_repeat: ui::ButtonRepeat,
     click_latch: Option<u8>,
     // Original432360 event5 retains the slider until event6, including
@@ -1776,13 +1778,6 @@ impl State {
                     .any(|&r| hit(r, p) && hit(r, origin))
             })
     }
-    pub fn cancel_press(&mut self) {
-        self.scroll_repeat.cancel();
-        self.button_down = false;
-        self.pressed = None;
-        self.slider_capture = None;
-        self.click_latch = None;
-    }
     pub fn held_update(&mut self) {
         if self.close || self.placement_choices_pending || self.placement_pending.is_some() {
             self.scroll_repeat.cancel();
@@ -1845,6 +1840,98 @@ impl State {
         quoted.displayed_quote = 0.;
         request == quoted
     }
+    /// One phase5 input service, including a stationary hold. The list handlers
+    /// 0x42eae0/0x431c90 notify 0x424600 before release; consume this press so
+    /// the newly displayed step cannot select a second row from the same hold.
+    pub fn service_held(&mut self) -> bool {
+        if !self.button_down
+            || self.list_selected
+            || self.close
+            || self.message.is_some()
+            || self.slider_capture.is_some()
+            || self.placement_choices_pending
+            || self.placement_pending.is_some()
+        {
+            return false;
+        }
+        let Some(p) = self.pointer else {
+            return false;
+        };
+        match self.step {
+            0 => {
+                if let Some(kind) = self.type_at(p) {
+                    self.list_selected = true;
+                    self.dirty = true;
+                    self.pressed = None;
+                    let businesses = self.type_businesses[kind].clone();
+                    if self.tutorial_build_type != -1 && self.tutorial_build_type != kind as i32 {
+                        return false;
+                    }
+                    if !businesses.is_empty() {
+                        self.kind = kind as u32;
+                        self.display_rows =
+                            display_rows_for(&self.context, kind as u32, &businesses)
+                                .expect("validated planning catalog");
+                        self.businesses = businesses;
+                        self.business = None;
+                        self.preview_business =
+                            self.display_rows.first().and_then(|row| row.business());
+                        self.rectangle = None;
+                        self.scroll = 0;
+                        self.quote = None;
+                        self.reset_preview();
+                        self.tutorial_activated = Some(86);
+                        if kind != 0 && self.businesses.len() == 1 {
+                            // 422c2d auto-selects the only listed business.
+                            self.business = self.businesses.first().copied();
+                            self.step = 2;
+                            self.plate_cells = PlateCells::default();
+                        } else {
+                            self.step = 1;
+                        }
+                        return true;
+                    }
+                }
+            }
+            1 => {
+                if let Some(i) = business_row(p).map(|row| self.scroll + row)
+                    && let Some(id) = self.display_rows.get(i).and_then(|row| row.business())
+                {
+                    self.list_selected = true;
+                    self.dirty = true;
+                    self.pressed = None;
+                    self.tutorial_activated = Some(87);
+                    if self.tutorial_build_use != -1
+                        && self.tutorial_build_use != 999
+                        && self.tutorial_build_use != i as i32
+                    {
+                        // Original 42505b returns after event87, without
+                        // selecting this Use or advancing the form.
+                        return true;
+                    }
+                    self.business = Some(id);
+                    self.preview_business = Some(id);
+                    self.step = 2;
+                    self.plate_cells = PlateCells::default();
+                    self.rectangle = None;
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        false
+    }
+    pub fn cancel_press(&mut self) {
+        self.scroll_repeat.cancel();
+        self.dirty |=
+            self.pressed.is_some() || self.slider_capture.is_some() || self.drag.is_some();
+        self.button_down = false;
+        self.pressed = None;
+        self.list_selected = true;
+        self.click_latch = None;
+        self.slider_capture = None;
+        self.drag = None;
+    }
     /// Reports a completed panel widget activation. The base-plate drag and
     /// slider drags do not emit the generic UI click cue.
     pub fn mouse(&mut self, down: bool) -> bool {
@@ -1853,6 +1940,9 @@ impl State {
         }
         let press = down && !self.button_down;
         self.button_down = down;
+        if down {
+            self.list_selected = false;
+        }
         if !down {
             self.scroll_repeat.cancel();
             self.click_latch = None;
@@ -1963,63 +2053,8 @@ impl State {
             return true;
         }
         match self.step {
-            0 => {
-                if let Some(kind) = self
-                    .type_at(p)
-                    .filter(|&kind| self.type_at(origin) == Some(kind))
-                {
-                    let businesses = self.type_businesses[kind].clone();
-                    if self.tutorial_build_type != -1 && self.tutorial_build_type != kind as i32 {
-                        return false;
-                    }
-                    if !businesses.is_empty() {
-                        self.kind = kind as u32;
-                        self.display_rows =
-                            display_rows_for(&self.context, kind as u32, &businesses)
-                                .expect("validated planning catalog");
-                        self.businesses = businesses;
-                        self.business = None;
-                        self.preview_business =
-                            self.display_rows.first().and_then(|row| row.business());
-                        self.rectangle = None;
-                        self.scroll = 0;
-                        self.quote = None;
-                        self.reset_preview();
-                        self.tutorial_activated = Some(86);
-                        if kind != 0 && self.businesses.len() == 1 {
-                            // 422c2d auto-selects the only listed business.
-                            self.business = self.businesses.first().copied();
-                            self.step = 2;
-                            self.plate_cells = PlateCells::default();
-                        } else {
-                            self.step = 1;
-                        }
-                        return true;
-                    }
-                }
-            }
-            1 => {
-                let row = |point: [f32; 2]| business_row(point).map(|row| self.scroll + row);
-                if let Some(i) = row(p).filter(|i| Some(*i) == row(origin))
-                    && let Some(id) = self.display_rows.get(i).and_then(|row| row.business())
-                {
-                    self.tutorial_activated = Some(87);
-                    if self.tutorial_build_use != -1
-                        && self.tutorial_build_use != 999
-                        && self.tutorial_build_use != i as i32
-                    {
-                        // Original 42505b returns after event87, without
-                        // selecting this Use or advancing the form.
-                        return true;
-                    }
-                    self.business = Some(id);
-                    self.preview_business = Some(id);
-                    self.step = 2;
-                    self.plate_cells = PlateCells::default();
-                    self.rectangle = None;
-                    return true;
-                }
-            }
+            0 => {}
+            1 => {}
             2 => {
                 if let (Some(first), Some(grid)) = (self.drag.take(), &self.grid)
                     && !self.parent_hit(p)
@@ -2377,9 +2412,9 @@ pub fn verify_live_context(
     assert_eq!(state.context.provides_text_ids(39).unwrap(), [1077]);
     let click = |state: &mut State, p: [i32; 2]| {
         state.pointer(Some(p));
-        let press = state.mouse(true);
-        let release = state.mouse(false);
-        press || release
+        let pressed = state.mouse(true);
+        let held = state.service_held();
+        state.mouse(false) || held || pressed
     };
     // Fresh category 33 and its entire district are city-owned. Exercise
     // player-owned lists separately from the live worker's unchanged city.
@@ -3912,6 +3947,7 @@ mod plate_readout_tests {
             pointer: None,
             pressed: None,
             button_down: false,
+            list_selected: false,
             scroll_repeat: Default::default(),
             click_latch: None,
             slider_capture: None,
@@ -4672,7 +4708,8 @@ mod type_list_tests {
     fn click(state: &mut State, point: [i32; 2]) -> bool {
         state.pointer(Some(point));
         let pressed = state.mouse(true);
-        state.mouse(false) || pressed
+        let held = state.service_held();
+        state.mouse(false) || held || pressed
     }
 
     #[test]
@@ -4793,7 +4830,8 @@ mod type_list_tests {
         state.pointer(Some([200, 144]));
         assert_eq!(state.tutorial_control_at(), Some(86));
         state.mouse(true);
-        assert!(state.mouse(false));
+        assert!(state.service_held());
+        assert!(!state.mouse(false));
         assert_eq!((state.kind, state.business, state.step), (2, Some(44), 2));
     }
 
@@ -4811,15 +4849,80 @@ mod type_list_tests {
     }
 
     #[test]
-    fn type_click_requires_press_and_release_on_the_same_visible_row() {
+    fn type_list_selects_on_first_held_entry_and_consumes_the_press() {
+        for (point, kind, business, step) in [
+            ([200, 100], 0, None, 1),
+            ([200, 122], 1, Some(42), 2),
+            ([200, 144], 2, Some(44), 2),
+        ] {
+            let mut state = planner(1);
+            state.pointer(Some(point));
+            state.mouse(true);
+            assert_eq!(state.step, 0, "press precedes phase5");
+            assert!(state.service_held());
+            assert_eq!(
+                (state.kind, state.business, state.step),
+                (kind, business, step)
+            );
+            assert_eq!(state.take_tutorial_control(), Some(86));
+            assert!(!state.service_held(), "one selection per press");
+            state.pointer(None);
+            assert!(!state.mouse(false));
+            assert_eq!(
+                (state.kind, state.business, state.step),
+                (kind, business, step)
+            );
+            assert_eq!(state.take_tutorial_control(), None);
+        }
         let mut state = planner(1);
-        state.pointer(Some([200, 100]));
+        state.pointer(None);
         state.mouse(true);
+        assert!(!state.service_held());
         state.pointer(Some([200, 122]));
-        assert!(!state.mouse(false));
-        assert_eq!(state.step, 0);
+        assert!(
+            state.service_held(),
+            "first held entry selects the current row"
+        );
+        assert_eq!(state.kind, 1);
+    }
+
+    #[test]
+    fn use_list_selects_enabled_rows_on_hold_and_release_never_selects() {
+        let mut state = planner(1);
         assert!(click(&mut state, [200, 100]));
-        assert_eq!((state.kind, state.step), (0, 1));
+        assert_eq!(state.take_tutorial_control(), Some(86));
+        state.display_rows = vec![BusinessRow::Heading(1526), BusinessRow::Business(0)];
+        let heading = business_row_points().next().unwrap();
+        let business = business_row_points().nth(1).unwrap();
+        state.pointer(Some(heading));
+        state.mouse(true);
+        assert!(!state.service_held(), "heading is disabled");
+        assert_eq!(state.step, 1);
+        state.pointer(Some(business));
+        assert!(state.service_held());
+        assert_eq!((state.step, state.business), (2, Some(0)));
+        assert_eq!(state.take_tutorial_control(), Some(87));
+        assert!(!state.service_held());
+        state.pointer(None);
+        assert!(!state.mouse(false));
+        assert_eq!((state.step, state.business), (2, Some(0)));
+        assert_eq!(state.take_tutorial_control(), None);
+        state.step = 1;
+        state.business = None;
+        state.pointer(Some(business));
+        state.mouse(true);
+        assert!(!state.mouse(false));
+        assert_eq!(
+            state.business, None,
+            "release without phase5 does not select"
+        );
+        state.mouse(true);
+        state.cancel_press();
+        assert!(!state.service_held());
+        assert_eq!(
+            state.business, None,
+            "focus/modal cancellation retires the hold"
+        );
     }
 
     #[test]
