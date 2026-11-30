@@ -400,6 +400,8 @@ fn ai_final_dispatch_rereads_the_role_after_callbacks() {
 #[test]
 fn base_player_dispatch_preserves_abstract_callback_and_live_ui_mutations() {
     let data = synthetic();
+    let named = crate::game_data::test_support::session_defaults();
+    let image = crate::pe::PeImage::with_game_data(data.raw().file_bytes(), &named).unwrap();
     let mut manager = Manager::initialize([0; 40]);
     let mut bytes = vec![0; 0x224];
     put(&mut bytes, 0, 0x525dc8);
@@ -418,7 +420,7 @@ fn base_player_dispatch_preserves_abstract_callback_and_live_ui_mutations() {
             network_override: false,
             current_player: 1,
         },
-        &data.view(),
+        &image,
         |event, manager, _| {
             match event {
                 crate::player_tick::Event::Controller { controller, .. } => {

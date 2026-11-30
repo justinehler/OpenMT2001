@@ -109,6 +109,8 @@ pub struct City {
     pub configuration: crate::resident::Configuration,
     pub welfare: crate::resident::Welfare,
     pub pause: crate::pause::State,
+    /// Terminal 48b560 notice has taken its pause, before the ending sequence.
+    pub result_notice: bool,
     pub buildings: Vec<[u8; 0x394]>,
     pub ledgers: crate::economy::Ledgers,
     pub categories: [[u8; 0x17c]; 52],
@@ -211,6 +213,7 @@ impl World {
                     amounts: [[0.; 5]; 3],
                 },
                 pause: crate::pause::State::default(),
+                result_notice: false,
                 buildings,
                 ledgers: crate::economy::Ledgers {
                     businesses,
@@ -224,7 +227,7 @@ impl World {
                 creation,
                 available: vec![],
                 availability_cursor: None,
-                player_money: image.f32_at(0x541c78)?,
+                player_money: image.initial_player_cash()?,
                 construction_components: [0.; 4],
                 pending_world: crate::pending_world::State::default(),
                 category_footprints: [[0; 2]; 52],
@@ -1018,7 +1021,7 @@ impl Roster {
             refresh_counter: city.ownership_refresh_counter,
             accounting_enabled: false,
             current_player,
-            notification_threshold: image.f32_at(0x525040)?,
+            notification_threshold: image.player_notification_threshold()?,
         };
         let result = ownership.fresh_loop(seams);
         city.ownership_refresh_counter = ownership.refresh_counter;

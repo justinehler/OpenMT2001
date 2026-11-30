@@ -16,8 +16,18 @@ pub(super) fn register(
 ) -> Result<(), String> {
     let data = image.game_data()?;
     // Extraction has recorded one capability notice for this optional family.
-    let Ok(bindings) = data.get(key) else {
-        return Ok(());
+    let bindings = match data.get(key) {
+        Ok(value) => value,
+        Err(error)
+            if matches!(
+                error.reason,
+                crate::game_data::Absence::Uncatalogued
+                    | crate::game_data::Absence::UnsupportedSchema
+            ) =>
+        {
+            return Err(error.to_string());
+        }
+        Err(_) => return Ok(()),
     };
     if bindings.values.len() != symbols.len() {
         return Err(format!("Incorrect named binding count for {}", key.id()));

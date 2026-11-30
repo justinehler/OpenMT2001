@@ -98,6 +98,18 @@ fn missing_script_family_degrades_independently_once() {
 }
 
 #[test]
+fn unrelated_receivers_cannot_supply_one_binding_family() {
+    let mut f = Fixture::new();
+    f.call(CAMERA_SYMBOLS[0], 1200, RECEIVER, BINDER);
+    f.call(CAMERA_SYMBOLS[1], 1201, RECEIVER + 4, BINDER);
+    let image = PeImage::parse(&f.bytes).unwrap();
+    assert_eq!(
+        image.game_data().unwrap().get(CAMERA).unwrap_err().reason,
+        crate::game_data::Absence::Ambiguous
+    );
+}
+
+#[test]
 fn script_operand_requires_a_valid_numeric_binder() {
     let mut f = Fixture::new();
     bindings(&mut f, CAMERA_SYMBOLS, 1200);
@@ -173,5 +185,106 @@ fn source_numeric_bindings_equal_each_copys_operands() {
                 key.id()
             );
         }
+    }
+}
+
+fn commodity_rows(f: &mut Fixture, at: usize) -> [[u8; 28]; 32] {
+    let rows = std::array::from_fn(|index| {
+        let mut row = [0x5a; 28];
+        for (offset, value) in [
+            (0, index as u32),
+            (4, 5000 + index as u32),
+            (8, 6000 + index as u32),
+            (12, 7100 + index as u32),
+            (20, (index as f32 + 1.25).to_bits()),
+            (24, (index as f32 + 0.75).to_bits()),
+        ] {
+            row[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        row
+    });
+    for (index, row) in rows.iter().enumerate() {
+        f.bytes[at + index * 28..at + (index + 1) * 28].copy_from_slice(row);
+    }
+    rows
+}
+
+#[test]
+fn moved_commodity_defaults_retain_fields_padding_and_memberships() {
+    for at in [0x4700, 0x4804] {
+        let mut f = Fixture::new();
+        let rows = commodity_rows(&mut f, at);
+        let image = PeImage::parse(&f.bytes).unwrap();
+        let definitions = image.game_data().unwrap().get(COMMODITY_DEFAULTS).unwrap();
+        assert_eq!(definitions.rows.map(|row| row.encode()), rows);
+        #[cfg(feature = "lua4")]
+        {
+            let state = crate::commodity_script::State::from_v14(&image, [7; 5]).unwrap();
+            assert_eq!(state.rows, rows);
+            assert_eq!(state.memberships, [7; 5]);
+        }
+    }
+}
+
+#[test]
+fn duplicate_or_incomplete_commodity_defaults_are_unavailable() {
+    let mut f = Fixture::new();
+    commodity_rows(&mut f, 0x4700);
+    commodity_rows(&mut f, 0x4b00);
+    let image = PeImage::parse(&f.bytes).unwrap();
+    assert_eq!(
+        image
+            .game_data()
+            .unwrap()
+            .get(COMMODITY_DEFAULTS)
+            .unwrap_err()
+            .reason,
+        crate::game_data::Absence::Ambiguous
+    );
+    put32(&mut f.bytes, 0x4700 + 31 * 28, 99);
+    put32(&mut f.bytes, 0x4b00 + 31 * 28, 99);
+    let image = PeImage::parse(&f.bytes).unwrap();
+    assert_eq!(
+        image
+            .game_data()
+            .unwrap()
+            .get(COMMODITY_DEFAULTS)
+            .unwrap_err()
+            .reason,
+        crate::game_data::Absence::Missing
+    );
+}
+
+#[test]
+#[ignore = "requires supplied original executable"]
+fn source_commodity_defaults_equal_own_rows_with_forced_discovery() {
+    use sha2::{Digest, Sha256};
+    let bytes = std::fs::read(crate::fixtures::path("EXE")).unwrap();
+    let hash = format!("{:x}", Sha256::digest(&bytes));
+    let offset = match hash.as_str() {
+        "3547d55e1cd6fe608b7d155b9a3283534204a134668c73013215abf2e35b1a95" => 0x12bf28,
+        "c92fb2c76bd5318540a58b748b574f97db99e1361b9889be326b1c7dd8f7d55d" => 0x12cdc0,
+        "91bb79b697c9c8b4a06145c655ffc54a300952f600674886252215128d6c2928" => 0x139df0,
+        "1401be713210eec37f2eddfedb49afb358cc252a566c6bb0e0d6a64e1c7d4e2b" => 0x13be98,
+        _ => panic!("no independent commodity oracle for supplied file"),
+    };
+    let mut moved_identity = bytes.clone();
+    let pe = u32::from_le_bytes(bytes[0x3c..0x40].try_into().unwrap()) as usize;
+    moved_identity[pe + 8] ^= 0x80; // COFF timestamp only, no source data changed.
+    for supplied in [&bytes, &moved_identity] {
+        let image = PeImage::parse(supplied).unwrap();
+        let definitions = image.game_data().unwrap().get(COMMODITY_DEFAULTS).unwrap();
+        assert_eq!(
+            definitions.rows.map(|row| row.encode()).concat(),
+            bytes[offset..offset + 32 * 28]
+        );
+        #[cfg(feature = "lua4")]
+        assert_eq!(
+            crate::commodity_script::State::from_v14(&image, [0; 5])
+                .unwrap()
+                .rows
+                .concat(),
+            bytes[offset..offset + 32 * 28]
+        );
     }
 }

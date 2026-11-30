@@ -1518,7 +1518,7 @@ impl SceneInputs {
         let scripts = self.maps.parent().ok_or("script directory missing")?;
         let catalog = crate::campaign_store::load_catalog(&image, scripts)?;
         let (save, index, [id, _, _, difficulty]) =
-            crate::load::refusal::validate(&bytes, image.at(0x545d1c, 40)?, &catalog)?;
+            crate::load::refusal::validate(&bytes, &image.session_save_compatibility()?, &catalog)?;
         if let Some(process) = &self.process_runtime {
             process.source_load_unjoined().map_err(|e| e.to_string())?;
         }

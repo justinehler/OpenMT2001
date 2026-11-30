@@ -142,8 +142,12 @@ pub fn comparison(
             row[0] += 1;
         }
     }
+    let catalogue = image
+        .game_data()?
+        .get(crate::game_data::world::CATEGORY_CATALOG)
+        .map_err(|error| error.to_string())?;
     for category in 0..52 {
-        if image.at(0x5385a4 + category as u32 * 88, 1)?[0] != 0
+        if catalogue.rows[category].district != 0
             && let Some(owner) = players.iter().position(|p| p[0x174 + category] != 0)
         {
             counts[owner][1] += 1;
@@ -222,9 +226,13 @@ pub fn empire_value(
         v.mul_f32(image.f32_at(0x525248)?)?;
         Ok(v)
     };
+    let catalogue = image
+        .game_data()?
+        .get(crate::game_data::world::CATEGORY_CATALOG)
+        .map_err(|error| error.to_string())?;
     let mut empire = 0f32;
     for (category, &(owner, _)) in categories.iter().enumerate() {
-        if image.at(0x5385a4 + category as u32 * 88, 1)?[0] == 0 {
+        if catalogue.rows[category].district == 0 {
             continue;
         }
         if usize::from(owner) == index + 1 {

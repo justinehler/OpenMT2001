@@ -256,7 +256,10 @@ impl State {
 #[test]
 fn due_now_next_tick_and_pending_completion_continue_identically() {
     let bytes = card_image();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let named = crate::game_data::test_support::session_defaults_for_image(
+        &crate::pe::PeImage::parse(&bytes).unwrap(),
+    );
+    let image = crate::pe::PeImage::with_game_data(&bytes, &named).unwrap();
     for autosave in [false, true] {
         let mut control = State::new(&image);
         let bytes = control.save(&image, autosave);
@@ -338,7 +341,10 @@ fn optional_art_and_labels_preserve_synthetic_city_ticks_with_one_notice_each() 
     let report = Report::default();
     let _scope = report.enter();
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let named = crate::game_data::test_support::session_defaults_for_image(
+        &crate::pe::PeImage::parse(&bytes).unwrap(),
+    );
+    let image = crate::pe::PeImage::with_game_data(&bytes, &named).unwrap();
     let mut city = State::new(&image);
     let mut control = State::new(&image);
     let index = crate::archive::ArchiveIndex {

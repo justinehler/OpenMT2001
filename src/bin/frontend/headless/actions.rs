@@ -1,5 +1,5 @@
 //! `--actions FILE`: timed actions for the local human.
-//! Local cities support `price`, `stock`, `rent`, and standalone `auction-leave` scripts.
+//! Local cities support business and property actions, or standalone auction-leave scripts.
 //!
 //! One action per line, `TICK ACTION ARGS...`, where TICK is the Total tick
 //! (clock timing word 0) at or after which the action runs. Blank lines and
@@ -14,6 +14,7 @@
 //! 1400  stock 12 0 -2       # two stock arrow clicks on product 0, then Apply
 //! 1800  auction-leave       # press the enabled no-bid button once
 //! 1400  rent 12 +1          # apartment rent arrow, then Apply
+//! 1900  property-sell 12    # sell property through its Lease/Sell panel
 //! 2000  sell 12             # sell the first business this player owns on 12
 //! 2000  convert 12 3        # convert it to business type 3
 //! 2400  demolish 12         # demolish it
@@ -54,6 +55,10 @@ pub enum Action {
         category: u32,
         amount: Option<u32>,
     },
+    /// Sell a property through its Lease/Sell panel.
+    PropertySell {
+        category: u32,
+    },
     Build {
         category: u32,
         business: u32,
@@ -79,6 +84,10 @@ pub enum Action {
         steps: i32,
     },
     Sell {
+        category: u32,
+    },
+    /// Buy out a foreign business on a property this player owns.
+    Takeover {
         category: u32,
     },
     Demolish {
@@ -118,6 +127,8 @@ impl Action {
             Self::Stock { .. } => "stock",
             Self::Rent { .. } => "rent",
             Self::Sell { .. } => "sell",
+            Self::PropertySell { .. } => "property-sell",
+            Self::Takeover { .. } => "takeover",
             Self::Demolish { .. } => "demolish",
             Self::Convert { .. } => "convert",
             Self::Card { .. } => "card",
@@ -256,11 +267,19 @@ fn parse_action(name: &str, args: &[&str], rest: &str) -> Result<Action, String>
                 steps: steps(args[1])?,
             }
         }
-        "sell" | "demolish" => {
+        "property-sell" => {
+            arity(1, 1)?;
+            Action::PropertySell {
+                category: category(args[0])?,
+            }
+        }
+        "sell" | "takeover" | "demolish" => {
             arity(1, 1)?;
             let category = category(args[0])?;
             if name == "sell" {
                 Action::Sell { category }
+            } else if name == "takeover" {
+                Action::Takeover { category }
             } else {
                 Action::Demolish { category }
             }

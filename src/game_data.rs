@@ -13,7 +13,10 @@ use std::{
     marker::PhantomData,
 };
 
+pub mod players;
 pub mod scripts;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 
 pub const CATALOGUE_REVISION: u16 = 1;
 
@@ -448,3 +451,5 @@ pub const OFFER_RETRY: ItemKey<OfferRetry> = ItemKey::new("ai", "offer_retry", 1
 
 #[cfg(test)]
 mod tests;
+
+pub mod world;

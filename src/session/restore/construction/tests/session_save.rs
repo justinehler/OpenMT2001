@@ -182,7 +182,10 @@ fn late_game_ai_allocations_round_trip(
     liquidation_rows: u32,
 ) -> Result<(), String> {
     let image_bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&image_bytes)?;
+    let named = crate::game_data::test_support::session_defaults_for_image(
+        &crate::pe::PeImage::parse(&image_bytes).unwrap(),
+    );
+    let image = crate::pe::PeImage::with_game_data(&image_bytes, &named)?;
     for autosave in [false, true] {
         for has_auction in [false, true] {
             let (mut world, mut roster) = world(&image);
@@ -337,7 +340,10 @@ fn malformed_ai_allocations_remain_load_errors() -> Result<(), String> {
 #[test]
 fn manual_and_autosave_resume_due_construction_once_in_saved_order() {
     let image_bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&image_bytes).unwrap();
+    let named = crate::game_data::test_support::session_defaults_for_image(
+        &crate::pe::PeImage::parse(&image_bytes).unwrap(),
+    );
+    let image = crate::pe::PeImage::with_game_data(&image_bytes, &named).unwrap();
     for autosave in [false, true] {
         for (domain, outer, inner) in [
             (ClockDomain::Total, 100, 100),
@@ -454,7 +460,10 @@ fn manual_and_autosave_resume_due_construction_once_in_saved_order() {
 #[test]
 fn manual_and_autosave_resume_due_business_actions_once_in_saved_order() {
     let image_bytes = business_image_bytes();
-    let image = crate::pe::PeImage::parse(&image_bytes).unwrap();
+    let named = crate::game_data::test_support::session_defaults_for_image(
+        &crate::pe::PeImage::parse(&image_bytes).unwrap(),
+    );
+    let image = crate::pe::PeImage::with_game_data(&image_bytes, &named).unwrap();
     for autosave in [false, true] {
         for kind in [0x11, 0x12, 0x15] {
             for (domain, outer, inner) in [
@@ -633,7 +642,10 @@ fn manual_and_autosave_resume_due_business_actions_once_in_saved_order() {
 #[test]
 fn unsupported_due_outcomes_elimination_and_auction_commands_stay_save_errors() {
     let image_bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&image_bytes).unwrap();
+    let named = crate::game_data::test_support::session_defaults_for_image(
+        &crate::pe::PeImage::parse(&image_bytes).unwrap(),
+    );
+    let image = crate::pe::PeImage::with_game_data(&image_bytes, &named).unwrap();
     for autosave in [false, true] {
         let (mut world, mut roster) = world(&image);
         for kind in [0x09, 0x0a, 0x1d, 0x1e, 0x1f, 0x20, 0x27, 0x28, 0x29, 0x2a] {
@@ -676,7 +688,10 @@ fn unsupported_due_outcomes_elimination_and_auction_commands_stay_save_errors() 
 #[test]
 fn event_cards_keep_runtime_admission_for_manual_and_autosave() {
     let image_bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&image_bytes).unwrap();
+    let named = crate::game_data::test_support::session_defaults_for_image(
+        &crate::pe::PeImage::parse(&image_bytes).unwrap(),
+    );
+    let image = crate::pe::PeImage::with_game_data(&image_bytes, &named).unwrap();
     for autosave in [false, true] {
         let (mut world, mut roster) = world(&image);
         for due in [100, 200] {
@@ -702,3 +717,59 @@ fn event_cards_keep_runtime_admission_for_manual_and_autosave() {
 }
 
 mod continuation;
+
+#[test]
+fn ended_local_player_cannot_write_manual_or_autosave() -> Result<(), String> {
+    let image_bytes = image_bytes();
+    let named = crate::game_data::test_support::session_defaults_for_image(
+        &crate::pe::PeImage::parse(&image_bytes)?,
+    );
+    let image = crate::pe::PeImage::with_game_data(&image_bytes, &named)?;
+    for autosave in [false, true] {
+        for size in [0x224, 0x1e50] {
+            let (mut world, mut roster) = world(&image);
+            let player = &mut roster.manager.players[0];
+            player.bytes.resize(size, 0);
+            player.bytes[0x10] = 0;
+            put(&mut player.bytes, 0x154, 2);
+            let Err(error) = encode(
+                &mut world,
+                &mut roster,
+                &live_commands::Queue::default(),
+                &image,
+                autosave,
+            ) else {
+                panic!("an ended local game must not produce a save");
+            };
+            assert_eq!(
+                error,
+                "Saving after the local player's game has ended is unavailable"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn result_notice_blocks_save_before_the_ending_or_local_elimination() -> Result<(), String> {
+    let image_bytes = image_bytes();
+    let named = crate::game_data::test_support::session_defaults_for_image(
+        &crate::pe::PeImage::parse(&image_bytes)?,
+    );
+    let image = crate::pe::PeImage::with_game_data(&image_bytes, &named)?;
+    for autosave in [false, true] {
+        let (mut world, mut roster) = world(&image);
+        world.city.result_notice = true;
+        assert_eq!(
+            encode(
+                &mut world,
+                &mut roster,
+                &live_commands::Queue::default(),
+                &image,
+                autosave
+            ),
+            Err(crate::session_save::ENDED_GAME_SAVE_ERROR.into())
+        );
+    }
+    Ok(())
+}

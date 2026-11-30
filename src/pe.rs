@@ -1,5 +1,7 @@
 //! Game-facing executable reads at canonical 1.4 keys. This never executes code.
 
+mod player_data;
+
 use crate::executable::{
     ExecutableData,
     raw_pe::RawPe,

@@ -1,5 +1,5 @@
 //! Source operands for the engine's existing numeric script interface.
-//! Symbols are checked only after decoding calls and validating binder roles;
+//! Matched symbols are accepted only after validating their numeric binder roles;
 //! neither a native address nor a guessed section displacement identifies them.
 use super::*;
 
@@ -13,7 +13,7 @@ pub(crate) fn discover(raw: &RawPe<'_>, symbols: &[&str]) -> Result<Vec<f32>, St
         return Err("script numeric discovery bound exceeded".into());
     }
     let mut values = vec![None; symbols.len()];
-    let mut graphs = Vec::new();
+    let mut graph = None;
     for section in raw
         .sections()
         .iter()
@@ -40,9 +40,15 @@ pub(crate) fn discover(raw: &RawPe<'_>, symbols: &[&str]) -> Result<Vec<f32>, St
             let Some(index) = symbols.iter().position(|symbol| symbol.as_bytes() == name) else {
                 continue;
             };
-            if !graphs.contains(&call.graph) {
-                validate_graph(raw, call.graph)?;
-                graphs.push(call.graph);
+            match graph {
+                None => {
+                    validate_graph(raw, call.graph)?;
+                    graph = Some(call.graph);
+                }
+                Some(previous) if previous != call.graph => {
+                    return Err("ambiguous script numeric binding graph".into());
+                }
+                _ => {}
             }
             let value = f32::from_bits(call.bits);
             if !value.is_finite() {

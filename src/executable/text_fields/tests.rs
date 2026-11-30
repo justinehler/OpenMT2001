@@ -44,10 +44,21 @@ fn fixture() -> Vec<u8> {
         for i in 0..count {
             let row = (base - 0x530000) as usize + 0x200 + i * stride;
             bytes[row..row + stride].fill(3);
+            if base == 0x53be98 {
+                put(&mut bytes, row, i as u32);
+            }
             for &offset in labels {
                 put(&mut bytes, row + offset, 3);
             }
         }
+    }
+    // Complete invented descriptors for the named world-family extractor.
+    for i in 0..52 {
+        let row = 0x85a0 + 0x200 + i * 88;
+        bytes[row + 4] = (i % 12) as u8;
+        bytes[row + 5..row + 0x28].fill(0);
+        let name = format!("Invented_category_{i}");
+        bytes[row + 5..row + 5 + name.len()].copy_from_slice(name.as_bytes());
     }
     bytes
 }

@@ -4,6 +4,11 @@ use crate::game_data::{
     Absence, GameDataStore, OFFER_RETRY, OfferRetry, Requirement, SourceId, StoreBuilder,
 };
 
+mod category;
+mod commodities;
+mod player_anchors;
+mod players;
+
 pub fn extract(
     image: &crate::pe::PeImage<'_>,
     report: super::notice::Report,
@@ -38,6 +43,22 @@ pub fn extract(
         }
     }
     script_numbers(image.raw(), &mut builder)?;
+    players::extract(image.raw(), &mut builder)?;
+    {
+        use crate::game_data::scripts::COMMODITY_DEFAULTS;
+        builder.declare(
+            COMMODITY_DEFAULTS,
+            SourceId(0),
+            0,
+            vec![Requirement::Optional("Commodity definitions")],
+            vec![],
+        )?;
+        match commodities::extract(image.raw()) {
+            Ok(value) => builder.insert(COMMODITY_DEFAULTS, value, false)?,
+            Err(reason) => builder.unavailable(COMMODITY_DEFAULTS, reason)?,
+        }
+    }
+    category::register(image, &mut builder)?;
     builder.finish()
 }
 

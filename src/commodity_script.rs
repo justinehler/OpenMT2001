@@ -1,5 +1,4 @@
 //! Original Commodity property/membership bindings over authoritative raw rows.
-use crate::executable::text_fields::TextEntry;
 use crate::lua4::{Runtime, Value};
 
 pub struct State {
@@ -12,17 +11,21 @@ impl State {
     /// Image defaults only; reset/load policies provide the live membership
     /// globals explicitly. The supplied commodity script then changes these rows.
     pub fn from_v14(image: &crate::pe::PeImage<'_>, memberships: [u32; 5]) -> Result<Self, String> {
-        let source = image.at(0x53be98, 32 * 0x1c)?;
-        let mut rows: [[u8; 0x1c]; 32] =
-            std::array::from_fn(|i| source[i * 0x1c..(i + 1) * 0x1c].try_into().unwrap());
-        for (index, row) in rows.iter_mut().enumerate() {
-            // Full and short UI labels; ordinal, value and markup stay native.
-            for (offset, entry) in [
-                (4, TextEntry::CommodityName(index as u32)),
-                (8, TextEntry::CommodityShortName(index as u32)),
-            ] {
-                let id = image.text_id(entry)?;
-                row[offset..offset + 4].copy_from_slice(&id.to_le_bytes());
+        let definitions = image
+            .game_data()?
+            .get(crate::game_data::scripts::COMMODITY_DEFAULTS)
+            .map_err(|error| error.to_string())?;
+        let mut rows = definitions.rows.map(|row| row.encode());
+        for row in &mut rows {
+            // Translate only the two declared text fields from this copy's rows.
+            for offset in [4, 8] {
+                let native = u32::from_le_bytes(
+                    row[offset..offset + 4]
+                        .try_into()
+                        .map_err(|_| "invalid commodity label width")?,
+                );
+                row[offset..offset + 4]
+                    .copy_from_slice(&image.canonical_text_id(native).to_le_bytes());
             }
         }
         Ok(Self { rows, memberships })

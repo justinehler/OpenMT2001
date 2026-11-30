@@ -60,7 +60,21 @@ fn synthetic_models<'a>(header: &'a [u8; 164], vertices: &'a [u8], frames: usize
     let references = (0..4)
         .flat_map(|i| [0x688db0 + i * 16, 0x687790 + i * 16])
         .chain(SHIPS)
-        .chain([SHIP_LOCATOR, SINKING_SHIP_LOCATOR, CRANE]);
+        .chain([SHIP_LOCATOR, SINKING_SHIP_LOCATOR])
+        // A present crane now requires its complete resource dependency set.
+        .chain([
+            CRANE,
+            super::models::CRANE_ARM,
+            super::models::CRANE_HOOK,
+            super::models::CRANE_CARGO,
+            super::models::CRANE_CARGO + 16,
+            super::models::CRANE_CARGO + 32,
+            super::models::CRANE_ROPE,
+            super::models::CRANE_ARM_LOCATOR,
+            super::models::CRANE_CARGO_LOCATOR,
+            super::models::CRANE_HOOK_LOCATOR,
+            super::models::CRANE_ROPE_LOCATOR,
+        ]);
     Models::from_fixture_entries(
         references
             .map(|reference| {
