@@ -134,6 +134,23 @@ pub fn authored_ai(bytes: &[u8]) -> Result<GameDataStore, String> {
     builder.finish()
 }
 
+/// The source projection of `image` with its offer constants replaced, for
+/// tests of one offer consumer that author no other AI input.
+pub fn authored_offers(
+    image: &crate::pe::PeImage<'_>,
+    parameters: ai_behaviour::OfferParameters,
+) -> Result<GameDataStore, String> {
+    use ai_behaviour::OFFER_PARAMETERS;
+    let mut builder = StoreBuilder {
+        store: crate::executable::game_data::extract(image, Report::default())?,
+    };
+    builder.store.capabilities = Report::default();
+    builder.store.entries.remove(&OFFER_PARAMETERS.id());
+    builder.declare(OFFER_PARAMETERS, SourceId(0), 0, vec![], vec![])?;
+    builder.insert(OFFER_PARAMETERS, parameters, false)?;
+    builder.finish()
+}
+
 /// The AI behaviour inputs, authored at the positions of the 1.4 layout that
 /// these fixtures fill.
 fn behaviour(builder: &mut StoreBuilder, image: &crate::pe::PeImage<'_>) -> Result<(), String> {

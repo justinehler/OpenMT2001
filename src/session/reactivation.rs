@@ -149,14 +149,26 @@ mod tests {
         put(&mut bytes, 0x84, 0x125000);
         put(&mut bytes, 0x88, 0x200);
         put(&mut bytes, 0x8c, 0x100);
-        put(&mut bytes, 0x278, 1f32.to_bits());
         bytes
     }
 
     #[test]
     fn negotiation_restarts_only_with_an_active_controller() {
         let bytes = image_bytes();
-        let image = PeImage::parse(&bytes).unwrap();
+        let source = PeImage::parse(&bytes).unwrap();
+        let data = crate::game_data::testing::authored_offers(
+            &source,
+            crate::game_data::ai_behaviour::OfferParameters {
+                auction_cash: 0.0,
+                auction_margin: 1.0,
+                retry_chance_scale: 0.0,
+                retry_premium_scale: 0.0,
+                evaluation_scale: 0.0,
+                takeover_cash: 0.0,
+            },
+        )
+        .unwrap();
+        let image = PeImage::with_game_data(&bytes, &data).unwrap();
         //478ea0 accepts either flag;477be0 itself requires7d, so an
         // announcement-only controller (7c) leaves the AI unchanged.
         for (reference, announcement, active, restart) in [
