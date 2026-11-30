@@ -211,3 +211,30 @@ pub struct FireworkFades {
 }
 impl GameItem for FireworkFades {}
 pub const FIREWORK_FADES: ItemKey<FireworkFades> = ItemKey::new("render", "firework_fades", 1);
+
+/// City positions of the two actors shown with a result.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ResultActorPositions {
+    pub standing: [f32; 3],
+    pub seated: [f32; 3],
+}
+impl GameItem for ResultActorPositions {}
+pub const RESULT_ACTOR_POSITIONS: ItemKey<ResultActorPositions> =
+    ItemKey::new("render", "result_actor_positions", 1);
+
+/// Direction toward the light of the auction room.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AuctionSun {
+    pub direction: [f32; 3],
+}
+impl GameItem for AuctionSun {}
+pub const AUCTION_SUN: ItemKey<AuctionSun> = ItemKey::new("render", "auction_sun", 1);
+
+/// The chimney smoke emitter the game places itself, ahead of those of the
+/// locator model.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SmokeEmitter {
+    pub position: [f32; 3],
+}
+impl GameItem for SmokeEmitter {}
+pub const SMOKE_EMITTER: ItemKey<SmokeEmitter> = ItemKey::new("render", "smoke_emitter", 1);

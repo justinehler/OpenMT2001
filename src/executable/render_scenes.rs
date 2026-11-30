@@ -3,7 +3,9 @@ use super::{instruction_shape::matches, raw_pe::RawPe, schema::UserVa};
 use crate::game_data::{Absence, Requirement, SourceId, StoreBuilder};
 use std::collections::{BTreeMap, BTreeSet};
 mod camera;
+mod captions;
 mod colors;
+mod placements;
 mod selectors;
 mod strategic;
 
@@ -78,6 +80,8 @@ pub(super) fn extract(raw: &RawPe<'_>, builder: &mut StoreBuilder) -> Result<(),
         Ok(value) => builder.insert(MARKER_COLORS, value, false)?,
         Err(reason) => builder.unavailable(MARKER_COLORS, reason)?,
     }
+    placements::register(raw, builder)?;
+    captions::register(raw, builder)?;
     Ok(())
 }
 fn word(bytes: &[u8], at: usize) -> Option<u32> {
