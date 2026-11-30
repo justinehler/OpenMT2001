@@ -141,7 +141,7 @@ pub fn version_notice(paths: &GamePaths) -> Result<Option<VersionNotice>, String
         }
     }
     if changed_scripts > 0 {
-        differences.push(format!("{changed_scripts} script files under '{}' differ from the official 1.4 patch or are missing; its script fixes may be absent.", scripts.display()));
+        differences.push(format!("{changed_scripts} script files under '{}' differ from the 1.4 patch or are missing; its script fixes may be absent.", scripts.display()));
     }
     for (path, expected) in [
         (paths.intro_map.clone(), Some(MAP_HASH)),
@@ -169,7 +169,7 @@ pub fn version_notice(paths: &GamePaths) -> Result<Option<VersionNotice>, String
     Ok(Some(VersionNotice {
         fingerprint: format!("{:x}", fingerprint.finalize()),
         message: format!(
-            "{}\n\nOpenMT2001 will try these files as supplied. Some features may fail or behave differently. Installing the official 1.4 patch is recommended. Reading a supplied patch file inside setup is planned for a later update.\n\nContinue with this copy?",
+            "{}\n\nOpenMT2001 will try these files as supplied. Some features may fail or behave differently. Installing the 1.4 patch is recommended. Reading a supplied patch file inside setup is planned for a later update.\n\nContinue with this copy?",
             differences.join("\n\n")
         ),
     }))
@@ -242,7 +242,7 @@ pub fn discover(folder: &Path, locale: Option<&str>) -> Result<GamePaths, String
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("iso"))
     {
-        return Err("This is an ISO disc image. Install the game from it using your OS, apply the official 1.4 patch, then select the installed Monopoly Tycoon folder. Automatic ISO/installer extraction is not available yet.".into());
+        return Err("This is an ISO disc image. Install the game from it using your OS, apply the 1.4 patch, then select the installed Monopoly Tycoon folder. Automatic ISO/installer extraction is not available yet.".into());
     }
     require(folder, true)?;
     let folder = fs::canonicalize(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
@@ -255,7 +255,7 @@ pub fn discover(folder: &Path, locale: Option<&str>) -> Result<GamePaths, String
         codes.sort_by_key(|code| (*code != locale.unwrap_or("usa"), *code));
         let language = codes.into_iter().map(|code| language_root.join(code))
             .find(|p| p.join("tycoon.off").is_file() && p.join("tycoon.bin").is_file())
-            .ok_or_else(|| format!("Missing supported language banks in '{}'. Reinstall your game and apply the official 1.4 patch.", language_root.display()))?;
+            .ok_or_else(|| format!("Missing supported language banks in '{}'. Reinstall your game and apply the 1.4 patch.", language_root.display()))?;
         return Ok(GamePaths {
             assets: root.clone(),
             scene_root: root.join("max"),
@@ -269,7 +269,7 @@ pub fn discover(folder: &Path, locale: Option<&str>) -> Result<GamePaths, String
         .any(|p| p.join("data1.cab").is_file())
     {
         return Err(format!(
-            "'{}' is a disc/installer folder, not an installed game. Its InstallShield cabinets must be installed and the separate official 1.4 patch applied. Then select the installed Monopoly Tycoon folder. Automatic extraction is not available yet.",
+            "'{}' is a disc/installer folder, not an installed game. Its InstallShield cabinets must be installed and the separate 1.4 patch applied. Then select the installed Monopoly Tycoon folder. Automatic extraction is not available yet.",
             folder.display()
         ));
     }
@@ -278,12 +278,12 @@ pub fn discover(folder: &Path, locale: Option<&str>) -> Result<GamePaths, String
         || folder.join("payload/Essential").is_dir()
     {
         return Err(format!(
-            "'{}' contains extracted installer or patch components. Setup currently needs an installed and officially patched v1.4 game folder. Existing extracted files can still be used with the five explicit path flags described in the README; automatic assembly is not available yet.",
+            "'{}' contains extracted installer or patch components. Setup currently needs an installed and patched v1.4 game folder. Existing extracted files can still be used with the five explicit path flags described in the README; automatic assembly is not available yet.",
             folder.display()
         ));
     }
     Err(format!(
-        "No installed Monopoly Tycoon game found at '{}'. Select the folder containing mc.exe, gamedata, max, scripts and language after installing the game and applying the official 1.4 patch. Disc/ISO extraction and patch handling are not available yet.",
+        "No installed Monopoly Tycoon game found at '{}'. Select the folder containing mc.exe, gamedata, max, scripts and language after installing the game and applying the 1.4 patch. Disc/ISO extraction and patch handling are not available yet.",
         folder.display()
     ))
 }

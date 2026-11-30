@@ -61,11 +61,18 @@ fn main() -> std::process::ExitCode {
     if std::env::args().nth(1).as_deref() == Some("headless") {
         std::process::exit(headless::main(std::env::args().skip(2)));
     }
-    match app::run() {
+    use std::io::IsTerminal;
+    let mut launch = openmt2001::player_config::native::Launch::new(
+        std::env::args_os().nth(1).is_some(),
+        std::io::stderr().is_terminal(),
+    );
+    match app::run(&mut launch) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");
-            openmt2001::player_config::native::show_error(&error.to_string());
+            if launch.show_fatal_dialog() {
+                openmt2001::player_config::native::show_error(&error.to_string());
+            }
             std::process::ExitCode::FAILURE
         }
     }

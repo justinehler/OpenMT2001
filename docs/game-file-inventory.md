@@ -53,17 +53,17 @@ Other executable builds are unverified, including other regional builds.
 
 | Source selected by a player | Assets, scene, executable, scripts, language | Work needed |
 | --- | --- | --- |
-| Physical disc in a drive | Observed disc-image layout: `Monopoly Tycoon/max` and pre-1.4 `Monopoly Tycoon/mc.exe`; assets/scripts/language/parameters are inside InstallShield cabinets `data1.cab`, `data2.cab`, with `data1.hdr` in that directory | Install from the disc and apply the official 1.4 patch, then select the installed folder. Physical hardware/media variants have not been tested |
+| Physical disc in a drive | Observed disc-image layout: `Monopoly Tycoon/max` and pre-1.4 `Monopoly Tycoon/mc.exe`; assets/scripts/language/parameters are inside InstallShield cabinets `data1.cab`, `data2.cab`, with `data1.hdr` in that directory | Install from the disc and apply the 1.4 patch, then select the installed folder. Physical hardware/media variants have not been tested |
 | ISO file | Same file-system layout in the retained ISO; an ISO file itself is not a directory and cannot be used as `--assets` | Open/mount with the OS or extract with a user-space ISO reader, then install and patch. This PR does not mount or extract images |
 | Folder copied from disc / mounted ISO root | Same `Monopoly Tycoon/` layout and cabinets; copying does not extract InstallShield components or upgrade the executable | Install and patch. Automatic cabinet extraction is follow-up work |
-| Installed and officially patched folder | `gamedata/` corresponds to extracted `Standard/`; `parameters/`, `max/`, `mc.exe`, `scripts/MAPS/intromap.lua`, `language/<locale>/tycoon.{off,bin}` live under one game root | Sufficient by itself for the engine's original inputs. Setup must map the installed asset layout to the engine's existing extracted-asset namespace; no disc or extra installer extraction is needed |
+| Installed and patched folder | `gamedata/` corresponds to extracted `Standard/`; `parameters/`, `max/`, `mc.exe`, `scripts/MAPS/intromap.lua`, `language/<locale>/tycoon.{off,bin}` live under one game root | Sufficient by itself for the engine's original inputs. Setup must map the installed asset layout to the engine's existing extracted-asset namespace; no disc or extra installer extraction is needed |
 | Existing manually extracted form (README/source workflow) | Installer extraction supplies `Standard/`, `US/language/usa` images and `parameters/`; disc supplies `max/`; extracted patch supplies `Essential/mc.exe`, `Essential/scripts/` and `US`/`EURO1`/`EURO2` language banks | Still usable via explicit flags. Automatic assembly/extraction from these parts is follow-up work |
 
-The retained official `mtpatch1_4.exe` is 3,045,666 bytes, SHA-256
+The retained `mtpatch1_4.exe` is 3,045,666 bytes, SHA-256
 `71422bf9474cc97c128d99bdeb7119c36d44ad7ba63dd802cdfe197d319bf437`.
 Its recorded extraction is an outer MSZip CAB self-extractor followed by
 `Disk1/data1.cab`/`data2.cab` InstallShield cabinets. A generic ZIP extraction
-alone does not produce the required payload. Disc plus official patch is
+alone does not produce the required payload. Disc plus patch is
 sufficient *after* extracting/combining these components or normal installation;
 the patch alone does not contain the base archive, full sound/movie/font assets
 or parameters. Extraction and patch assembly are outside this PR.
@@ -78,7 +78,7 @@ required tables remains unsupported.
 
 ## Version differences and observed engine behavior
 
-Metadata comparison of the preserved extracted installer against the official
+Metadata comparison of the preserved extracted installer against the supplied
 patch found 15 changed existing script files, 185 unchanged existing scripts,
 and 85 added scripts. `MAPS/intromap.lua` is unchanged: checking only that map
 would not establish v1.4 scripts. The changed paths are:
@@ -117,8 +117,13 @@ PR 1 accepts installed folders directly and detects other source forms with
 plain next steps. It creates private directory aliases (Unix symlinks, Windows
 junctions) for `gamedata` → `Standard`; it copies no original data and changes no
 source files. Known pre-1.4, unknown executable hashes, and mixed script/text
-versions produce a once-per-input-metadata notice; choosing Continue attempts
-the existing engine. Unsupported data can still fail later. This is explicitly
+versions produce a once-per-input-metadata notice in interactive setup; choosing
+Continue attempts the existing engine. Path-flag runs emit advisory notices to
+stderr without dialogs, asset aliases or config writes. Complete five-path flags
+skip config lookup entirely; partial flags may read saved paths. Console launches
+never open setup automatically. `--setup` opens a picker when no path flags are
+present. Fatal dialogs are restricted to a no-argument, non-terminal launch or a
+setup flow that actually opened its picker. Unsupported data can still fail later. This is explicitly
 not a claim that v1.0 runs correctly today.
 
 All four sources are the end-state design: installed game, copied disc folder,
@@ -128,7 +133,7 @@ with available-space and expanded-size checks, bounded file counts/sizes, safe
 relative names (no traversal or symlinks), progress and cancellation, and atomic
 publication only after validation. Original sources stay read-only. A future
 source choice dialog must allow one folder **or** ISO, then an optional
-user-supplied official patch file; no automatic copyrighted downloads.
+user-supplied patch file; no automatic copyrighted downloads.
 
 1. **Cabinet extraction (medium/large, roughly 2–4 implementation days):**
    inspect permissively licensed InstallShield-capable Rust readers first;
@@ -142,13 +147,17 @@ user-supplied official patch file; no automatic copyrighted downloads.
    cabinet/disc entries through the same source abstraction. Synthetic ISO
    fixtures cover Unicode names, invalid extents, path traversal and truncation.
    A mounted/physical disc uses the ordinary filesystem source backend.
-3. **Official patch and non-v1.4 executable support (large, roughly 3–7+ days):**
-   accept a supplied patch, read its outer MSZip CAB and inner InstallShield
+3. **Patch and multi-version executable support (large, roughly 3–7+ days):**
+   support user-supplied executables for **1.0, 1.2, 1.3 and 1.4**. Accept a
+   supplied patch, read its outer MSZip CAB and inner InstallShield
    payload, stage overlays privately and preserve originals. Compare per-file
    versions and record what was applied. Test complete startup and representative
    sessions for every supported build, not just PE parsing.
 
-The executable strategy in follow-up 3 must distinguish these data classes:
+Requiring the player's own executable is the accepted design. The provenance
+of the retained 1.4 patch is unverified; this document makes no claim about its
+publisher. Follow-up 3 must support 1.0, 1.2, 1.3 and 1.4 and distinguish these
+data classes:
 
 | Data read from mc.exe | Planned approach; no embedded original bytes |
 | --- | --- |

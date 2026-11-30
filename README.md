@@ -42,7 +42,7 @@ They contain only the engine; you still need your own game files.
    `libxkbcommon0`) if they are missing.
 3. Open `openmt2001` (or `openmt2001.exe`) and choose your installed Monopoly
    Tycoon folder once. The folder should contain `mc.exe`, `gamedata/`, `max/`,
-   `scripts/` and `language/`. The official v1.4 patch is recommended. Older,
+   `scripts/` and `language/`. The v1.4 patch is recommended. Older,
    modified or unrecognized files show a notice and are attempted best effort;
    older executable layouts may fail to load. Disc/ISO and extracted installer
    sources are detected with next steps; automatic extraction and patching are
@@ -54,7 +54,10 @@ They contain only the engine; you still need your own game files.
    small directory aliases there for the installed asset layout; original files
    stay untouched. Run with `--setup` to choose again. Moving/removing the saved
    game files brings setup back automatically on the next double-click launch.
-   Existing path flags override saved paths for that run. Without saved paths,
+   Existing path flags override saved paths for that run and use stderr for
+   notices/errors, without dialogs or config writes. Supplying all five path
+   flags bypasses config entirely. Partial flags may read saved paths. An explicit
+   `--setup` opens the picker only when no path flags are supplied. Without saved paths,
    complete relative defaults still work: `assets/`, `max/`, `mc.exe`,
    `scripts/MAPS/intromap.lua` and `language/usa/`; otherwise setup opens.
 

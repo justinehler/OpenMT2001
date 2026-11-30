@@ -1169,7 +1169,7 @@ impl App {
         }
     }
 }
-pub fn run() -> Result<(), Error> {
+pub fn run(launch: &mut openmt2001::player_config::native::Launch) -> Result<(), Error> {
     let _watchdog = openmt2001::stall::start()?;
     let _diagnostic = openmt2001::stall::register("main/winit-render");
     let _stage = openmt2001::stall_stage!("winit event loop");
@@ -1297,7 +1297,7 @@ pub fn run() -> Result<(), Error> {
         executable,
         intro_map,
         language,
-    }) = openmt2001::player_config::native::resolve(&path_overrides, setup)?
+    }) = openmt2001::player_config::native::resolve(&path_overrides, setup, launch)?
     else {
         return Ok(());
     };

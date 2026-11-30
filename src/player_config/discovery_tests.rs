@@ -101,7 +101,7 @@ fn sources_needing_extraction_get_specific_next_steps() {
     fs::write(temp.path().join("Monopoly Tycoon/data1.cab"), b"synthetic").unwrap();
     let error = discover(temp.path(), None).unwrap_err();
     assert!(error.contains("InstallShield"));
-    assert!(error.contains("official 1.4 patch"));
+    assert!(error.contains("1.4 patch"));
     fs::remove_dir_all(temp.path().join("Monopoly Tycoon")).unwrap();
     fs::create_dir(temp.path().join("Standard")).unwrap();
     assert!(
