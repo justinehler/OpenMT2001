@@ -7,7 +7,7 @@ pub fn remove(
     records: &mut BTreeMap<u32, [u8; 12]>,
 ) -> Result<(), String> {
     let count = word(&player.bytes, 0x13ec) as i32;
-    if count <= 0 {
+    if count <= 0 || super::liquidation_pool::lost_to_offer_history(player, records) {
         return Ok(());
     }
     let base = word(&player.bytes, 0x13e8);

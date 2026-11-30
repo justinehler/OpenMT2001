@@ -41,7 +41,7 @@ struct Source {
 #[derive(Debug)]
 enum ModelPath {
     Roof(usize),
-    Named(&'static str),
+    Static(usize),
 }
 impl ModelPath {
     fn resolve<'a>(&'a self, image: &'a PeImage<'_>) -> Result<Option<&'a str>, String> {
@@ -57,12 +57,18 @@ impl ModelPath {
                     .map(|path| Some(path.as_str()))
                     .ok_or_else(|| "roof model selector outside catalogue".into())
             }
-            Self::Named(name) => image
-                .game_data()?
-                .get(openmt2001::game_data::front_end::STATIC_DETAIL_MODEL_NAMES)
-                .map_err(|error| error.to_string())?
-                .require(name)
-                .map(Some),
+            Self::Static(row) => {
+                let data = image.game_data()?;
+                let Ok(models) = data.get(openmt2001::game_data::presentation::STATIC_MODELS)
+                else {
+                    return Ok(None);
+                };
+                models
+                    .paths
+                    .get(*row)
+                    .map(|path| Some(path.as_str()))
+                    .ok_or_else(|| "static model selector outside catalogue".into())
+            }
         }
     }
 }
@@ -72,14 +78,14 @@ impl ModelPath {
 const SOURCES: &[Source] = &[
     Source {
         descriptors: &[0x0200_0002],
-        path: ModelPath::Named("gamedata2\\NEW_building stuff\\streetlight2.tm"),
+        path: ModelPath::Static(0),
         vertices: 52,
         parts: 3,
         triangles: 24,
     },
     Source {
         descriptors: &[0x0200_0003],
-        path: ModelPath::Named("gamedata2\\NEW_building stuff\\streetlight1.tm"),
+        path: ModelPath::Static(1),
         vertices: 162,
         parts: 5,
         triangles: 84,
@@ -226,105 +232,105 @@ const SOURCES: &[Source] = &[
     },
     Source {
         descriptors: &[0x0200_0026],
-        path: ModelPath::Named("gamedata2\\NEW_building stuff\\Industrial\\factory13.tm"),
+        path: ModelPath::Static(2),
         vertices: 185,
         parts: 5,
         triangles: 132,
     },
     Source {
         descriptors: &[0x0200_0037],
-        path: ModelPath::Named("gamedata2\\NEW_building stuff\\Industrial\\warehouse5.tm"),
+        path: ModelPath::Static(3),
         vertices: 104,
         parts: 6,
         triangles: 60,
     },
     Source {
         descriptors: &[0x0200_003b],
-        path: ModelPath::Named("gamedata2\\NEW_building stuff\\Industrial\\tank_unit2.tm"),
+        path: ModelPath::Static(4),
         vertices: 173,
         parts: 2,
         triangles: 124,
     },
     Source {
         descriptors: &[0x0200_003e],
-        path: ModelPath::Named("gamedata2\\NEW_building stuff\\Industrial\\raised_tank3.tm"),
+        path: ModelPath::Static(5),
         vertices: 166,
         parts: 7,
         triangles: 126,
     },
     Source {
         descriptors: &[0x0200_003f],
-        path: ModelPath::Named("gamedata2\\NEW_building stuff\\Industrial\\raised_tank4.tm"),
+        path: ModelPath::Static(6),
         vertices: 175,
         parts: 6,
         triangles: 126,
     },
     Source {
         descriptors: &[0x0200_0041],
-        path: ModelPath::Named("gamedata2\\NEW_building stuff\\Industrial\\plant.tm"),
+        path: ModelPath::Static(7),
         vertices: 391,
         parts: 8,
         triangles: 314,
     },
     Source {
         descriptors: &[0x0200_0042],
-        path: ModelPath::Named("gamedata2\\NEW_building stuff\\Industrial\\plant2.tm"),
+        path: ModelPath::Static(8),
         vertices: 353,
         parts: 6,
         triangles: 254,
     },
     Source {
         descriptors: &[0x44, 0x0200_0044],
-        path: ModelPath::Named("gamedata2\\NEW_building stuff\\landscape\\brick_corner.tm"),
+        path: ModelPath::Static(9),
         vertices: 20,
         parts: 2,
         triangles: 10,
     },
     Source {
         descriptors: &[0x0200_0049],
-        path: ModelPath::Named("gamedata2\\NEW_building stuff\\landscape\\park_bench.tm"),
+        path: ModelPath::Static(10),
         vertices: 154,
         parts: 2,
         triangles: 90,
     },
     Source {
         descriptors: &[0x0200_004a],
-        path: ModelPath::Named("gamedata2\\NEW_building stuff\\landscape\\flower_small.tm"),
+        path: ModelPath::Static(11),
         vertices: 118,
         parts: 4,
         triangles: 64,
     },
     Source {
         descriptors: &[0x0200_004b],
-        path: ModelPath::Named("gamedata2\\NEW_building stuff\\landscape\\flowerbed_1by1.tm"),
+        path: ModelPath::Static(12),
         vertices: 147,
         parts: 6,
         triangles: 98,
     },
     Source {
         descriptors: &[0x0200_004c],
-        path: ModelPath::Named("gamedata2\\NEW_building stuff\\landscape\\flowerbed_1by2.tm"),
+        path: ModelPath::Static(13),
         vertices: 29,
         parts: 2,
         triangles: 34,
     },
     Source {
         descriptors: &[0x0200_004d],
-        path: ModelPath::Named("gamedata2\\NEW_building stuff\\landscape\\flowerbed_2by2.tm"),
+        path: ModelPath::Static(14),
         vertices: 619,
         parts: 6,
         triangles: 354,
     },
     Source {
         descriptors: &[0x0200_004e],
-        path: ModelPath::Named("gamedata2\\NEW_building stuff\\landscape\\fountain_wflowers.tm"),
+        path: ModelPath::Static(15),
         vertices: 696,
         parts: 7,
         triangles: 432,
     },
     Source {
         descriptors: &[0x0200_004f],
-        path: ModelPath::Named("gamedata2\\NEW_building stuff\\landscape\\fountain.tm"),
+        path: ModelPath::Static(16),
         vertices: 696,
         parts: 7,
         triangles: 432,

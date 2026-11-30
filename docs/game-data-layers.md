@@ -274,14 +274,14 @@ start path still reads fixed positions (#1286).
 
 Front-end items: `interface.panel_colors@1`, `interface.strategic_camera@1`,
 `interface.incompatible_save_notice@1`, `interface.missing_level_notice@1`,
-`players.character_art@1` and `setup.objective_options@1` are located by the
+`players.character_records@1` and `setup.objective_options@1` are located by the
 code that refers to them (the character table by its descriptor reference). 1.0
 and 1.2 have no missing-level notice and no objective row for the kind without a
 modifier. `audio.auction_effects@1`, `audio.era_music@1`,
-`audio.result_music@1`, `audio.transport_effects@1`,
-`audio.gameplay_effects@1` and `render.static_detail_models@1` hold resource
-names confirmed in the player's file by their spelling, since several are
-referred to only from code that differs between versions.
+`audio.result_music@1`, `audio.transport_effects@1` and
+`audio.gameplay_effects@1` hold resource names confirmed in the player's file by
+their spelling, since several are referred to only from code that differs
+between versions.
 
 N10 migration status: `process.startup@1` retains the #1157 loader-root
 projection; frontend and headless process birth use the installation's shared
@@ -316,11 +316,16 @@ supplied versions give the same items and the same constructed panel. The
 retired comparisons of code windows and dispatch words described the 1.4 file;
 they have no counterpart on other builds.
 
+The rest of `intro/camera_live` reads named items too. The live graph capture
+takes owned building colours from `render.owner_colors`, the property
+descriptor reset transform is `interface.property_reset`, located on the four
+supplied versions, and the property panel capture, main model toggle name and
+case-zero currency formats use `interface.property_panel`,
+`interface.panel_layout` and `world.category_catalog`. No file in that directory
+reads the executable by position outside test code.
+
 Still open in N10: the other primary, frontend and seven auction entity births,
-native method-role normalization, the generic PE/Cells helpers and the
-remaining presentation reads of `intro/camera_live` outside construction
-(property descriptor reset transform, live capture inputs, the main model
-toggle name and the case-zero currency formats). Startup's separate
+native method-role normalization and the generic PE/Cells helpers. Startup's separate
 bulk-allocation compatibility branch is compiled only for authored tests. These
 partial migrations do not establish older-version menu/setup/city rendering or
 N10/N12 closure.
@@ -510,3 +515,10 @@ Completion means every consumed executable input has a named owner, every
 runtime path uses the validated pack, and setup presents one honest outcome.
 
 Transport extraction uses the supplied file's semantic operands: disc 1.0 selects a different lane-spacing fraction slot, while the engine keeps the same algorithms for every copy.
+
+World-scene inputs are named items too: street, roof and auction models and the
+startup registration order (which decides texture cache hits and atlas
+placement), the facade substitution handle, strategic-map geometry, models and
+selectors, character colours, badges and portraits, resident marker colours and
+the scripted camera's initial curves. Each is optional: a copy which does not
+name one loses that part of the picture, with one notice.

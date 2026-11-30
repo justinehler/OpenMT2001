@@ -227,7 +227,7 @@ impl Assets {
         let image = openmt2001::pe::PeImage::parse(executable)?;
         let characters = image
             .game_data()?
-            .get(openmt2001::game_data::front_end::CHARACTER_ART)
+            .get(openmt2001::game_data::front_end::CHARACTER_RECORDS)
             .map_err(|error| error.to_string())?;
         let colors = characters.rows.map(|row| row.color);
         let icons = characters

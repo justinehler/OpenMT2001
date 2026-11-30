@@ -48,7 +48,7 @@ impl Assets {
         let image = PeImage::parse(exe)?;
         let characters = image
             .game_data()?
-            .get(openmt2001::game_data::front_end::CHARACTER_ART)
+            .get(openmt2001::game_data::front_end::CHARACTER_RECORDS)
             .map_err(|error| error.to_string())?;
         Ok(Self {
             fonts: set.textures[6..8]

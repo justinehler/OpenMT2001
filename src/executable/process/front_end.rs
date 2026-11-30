@@ -219,9 +219,9 @@ pub(super) fn extract_named(image: &PeImage<'_>, builder: &mut StoreBuilder) -> 
     )?;
     add(
         builder,
-        CHARACTER_ART,
+        CHARACTER_RECORDS,
         "Character portraits and colors",
-        character_art(raw, &text_key(image)),
+        character_records(raw, &text_key(image)),
     )?;
     names::extract_named(raw, builder)
 }
@@ -336,10 +336,10 @@ fn notice(
     Err(Absence::Malformed)
 }
 
-fn character_art(
+fn character_records(
     raw: &RawPe<'_>,
     label: &dyn Fn(u32) -> Result<u32, Absence>,
-) -> Result<CharacterArt, Absence> {
+) -> Result<CharacterRecords, Absence> {
     let table = character_names::table(raw).map_err(|error| {
         if error.contains("ambiguous") {
             Absence::Ambiguous
@@ -352,7 +352,7 @@ fn character_art(
         .0
         .iter()
         .map(|row| {
-            Ok(CharacterArtRow {
+            Ok(CharacterRecord {
                 name: TextKey(label(word(row, 0))?),
                 description: TextKey(label(word(row, 4))?),
                 color: word(row, 8),
@@ -362,7 +362,7 @@ fn character_art(
             })
         })
         .collect::<Result<Vec<_>, Absence>>()?;
-    Ok(CharacterArt {
+    Ok(CharacterRecords {
         rows: rows.try_into().map_err(|_| Absence::Malformed)?,
     })
 }

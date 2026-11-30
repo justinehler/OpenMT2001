@@ -24,8 +24,6 @@ pub const TRANSPORT_EFFECT_NAMES: ItemKey<ResourceNames> =
     ItemKey::new("audio", "transport_effects", 1);
 pub const GAMEPLAY_EFFECT_NAMES: ItemKey<ResourceNames> =
     ItemKey::new("audio", "gameplay_effects", 1);
-pub const STATIC_DETAIL_MODEL_NAMES: ItemKey<ResourceNames> =
-    ItemKey::new("render", "static_detail_models", 1);
 
 /// The colour words shared by the interface panels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,11 +41,11 @@ pub const PANEL_COLORS: ItemKey<PanelColors> = ItemKey::new("interface", "panel_
 
 /// Selectable characters: labels, colour and generic texture selectors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CharacterArt {
-    pub rows: [CharacterArtRow; 10],
+pub struct CharacterRecords {
+    pub rows: [CharacterRecord; 10],
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CharacterArtRow {
+pub struct CharacterRecord {
     pub name: TextKey,
     pub description: TextKey,
     pub color: u32,
@@ -56,8 +54,9 @@ pub struct CharacterArtRow {
     /// Portrait button images in the table's order: normal, hover, held.
     pub buttons: [u32; 3],
 }
-impl GameItem for CharacterArt {}
-pub const CHARACTER_ART: ItemKey<CharacterArt> = ItemKey::new("players", "character_art", 1);
+impl GameItem for CharacterRecords {}
+pub const CHARACTER_RECORDS: ItemKey<CharacterRecords> =
+    ItemKey::new("players", "character_records", 1);
 
 /// Host-setup objective controls in table order. Some versions have no row
 /// for the objective kind without a modifier.

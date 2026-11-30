@@ -191,7 +191,7 @@ fn original(name: &str, build: usize) {
         assert_eq!(rule.label, image.canonical_text_id(word_at(address + 4)));
     }
     let table = character_names::table(&raw).unwrap();
-    let art = store.get(CHARACTER_ART).unwrap();
+    let art = store.get(CHARACTER_RECORDS).unwrap();
     for (row, own) in art.rows.iter().zip(table.as_chunks::<40>().0) {
         assert_eq!(row.name.0, image.canonical_text_id(word(own, 0)));
         assert_eq!(row.description.0, image.canonical_text_id(word(own, 4)));
@@ -234,7 +234,7 @@ fn original(name: &str, build: usize) {
     )
     .unwrap();
     assert_eq!(colors, latest.get(PANEL_COLORS).unwrap());
-    assert_eq!(art, latest.get(CHARACTER_ART).unwrap());
+    assert_eq!(art, latest.get(CHARACTER_RECORDS).unwrap());
     assert_eq!(
         store.get(STRATEGIC_CAMERA).unwrap(),
         latest.get(STRATEGIC_CAMERA).unwrap()
@@ -248,7 +248,6 @@ fn original(name: &str, build: usize) {
         RESULT_MUSIC_NAMES,
         TRANSPORT_EFFECT_NAMES,
         GAMEPLAY_EFFECT_NAMES,
-        STATIC_DETAIL_MODEL_NAMES,
     ] {
         assert_eq!(store.get(key).unwrap(), latest.get(key).unwrap());
     }
