@@ -142,6 +142,13 @@ impl<'a> RawPe<'a> {
         })
     }
 
+    /// Whole-source identity for reviewed extraction fast paths, never an
+    /// admission restriction or a digest of a short payload.
+    pub(crate) fn source_sha256(&self) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(self.bytes.as_ref()).into()
+    }
+
     pub fn base(&self) -> UserVa {
         self.base
     }

@@ -164,6 +164,9 @@ impl Scene {
         prior: [u8; 284],
         mut submit: impl FnMut(&mut [u8; 284]) -> Result<(), String>,
     ) -> Result<(), String> {
+        if !models.crane_available() {
+            return Ok(());
+        }
         let tick = self.environment.sequence_tick;
         let mut auxiliary = prior;
         crate::resident::initialize_auxiliary(&mut auxiliary);
@@ -250,7 +253,9 @@ impl Scene {
         models: &Models<'_>,
         mut callback: impl FnMut(EnvironmentCall, &mut Self) -> Result<(), String>,
     ) -> Result<(), String> {
-        self.environment.crane_position = models.crane_position()?;
+        if models.crane_available() {
+            self.environment.crane_position = models.crane_position()?;
+        }
         if super::word(&self.hourly.effects[0], 12) == 1 {
             if self.environment.frozen == 0 && super::word(&self.hourly.effects[0], 0) != 0 {
                 self.environment.frame = self.environment.frame.wrapping_add(1);
@@ -270,6 +275,9 @@ impl Scene {
                 self.environment.ship_position = [point[0], point[1], -point[2]];
                 callback(EnvironmentCall::Ship(self.hourly.model_choice), self)?;
             }
+        }
+        if !models.crane_available() {
+            return Ok(());
         }
         if self.environment.sequence_active == 1 {
             self.environment.sequence_tick = self.environment.sequence_tick.wrapping_add(1);

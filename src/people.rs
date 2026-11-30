@@ -1,6 +1,7 @@
 //! Original people model sources and family-shared binding definitions.
 use crate::{archive::ArchiveIndex, economy::ResidentModelBinding, mesh::CachedMesh, pe::PeImage};
 
+#[cfg(test)]
 // Original004be0f0 registration path operands, in table68aa48 row order.
 const PATHS: [[u32; 2]; 32] = [
     [0x00549040, 0x00549008],
@@ -37,14 +38,9 @@ const PATHS: [[u32; 2]; 32] = [
     [0x00548190, 0x00548154],
 ];
 
-// Original 004be8ce: one bag per appearance group; both child groups use boys.
-const BAG_PATHS: [u32; 8] = [
-    0x00548120, 0x005480dc, 0x0054809c, 0x00548064, 0x00548120, 0x0054801c, 0x00547fd8, 0x00547f9c,
-];
-
 pub struct PeopleModels<'a> {
     paths: Vec<String>,
-    meshes: Vec<CachedMesh<'a>>,
+    meshes: Vec<Option<CachedMesh<'a>>>,
 }
 
 /// Compact draw part with variant-local UVs/materials and family geometry.
@@ -135,16 +131,23 @@ impl<'a> PeopleModels<'a> {
     ) -> Result<Self, String> {
         let mut paths = Vec::with_capacity(72);
         let mut meshes = Vec::with_capacity(72);
-        for address in PATHS.into_iter().flatten().chain(BAG_PATHS) {
-            let bytes = image.at(address, 256)?;
-            let end = bytes
-                .iter()
-                .position(|&b| b == 0)
-                .ok_or("unterminated people path")?;
-            let path = std::str::from_utf8(&bytes[..end]).map_err(|_| "invalid people path")?;
-            let entry = index
-                .find(path)
-                .ok_or_else(|| format!("missing people model {path}"))?;
+        let references =
+            crate::executable::model_references::PeopleModelReferences::extract(image.raw())?;
+        for path in references
+            .bodies
+            .into_iter()
+            .flatten()
+            .chain(references.bags)
+        {
+            paths.push(path.clone());
+            let Some(entry) = index.find(&path) else {
+                crate::content_notice::once(
+                    crate::content_notice::Feature::PeopleModels,
+                    "residents.people_model_references: optional appearance unavailable; check source assets.",
+                );
+                meshes.push(None);
+                continue;
+            };
             let start =
                 usize::try_from(entry.offset).map_err(|_| "people archive offset overflow")?;
             let end = usize::try_from(
@@ -157,8 +160,7 @@ impl<'a> PeopleModels<'a> {
             let bytes = archive
                 .get(start..end)
                 .ok_or("people model outside archive")?;
-            meshes.push(CachedMesh::parse(bytes)?);
-            paths.push(path.to_owned());
+            meshes.push(Some(CachedMesh::parse(bytes)?));
         }
         Ok(Self { paths, meshes })
     }
@@ -168,14 +170,14 @@ impl<'a> PeopleModels<'a> {
         if family >= 8 {
             return None;
         }
-        self.meshes.get(64 + family)
+        self.meshes.get(64 + family)?.as_ref()
     }
 
     pub fn source(&self, row: usize, lod: bool) -> Option<&CachedMesh<'a>> {
         if row >= 32 {
             return None;
         }
-        self.meshes.get(row * 2 + usize::from(lod))
+        self.meshes.get(row * 2 + usize::from(lod))?.as_ref()
     }
 
     pub fn path(&self, row: usize, lod: bool) -> Option<&str> {
@@ -195,6 +197,7 @@ impl<'a> PeopleModels<'a> {
             return None;
         }
         self.source(row & !3, lod)
+            .or_else(|| lod.then(|| self.source(row & !3, false)).flatten())
     }
 
     /// Prepare original People parts, honoring004e96d0 flag1000 skip behavior
@@ -203,7 +206,9 @@ impl<'a> PeopleModels<'a> {
         let geometry = self
             .geometry_source(row, lod)
             .ok_or("people row exceeds registry")?;
-        let variant = self.source(row, lod).unwrap();
+        let variant = self
+            .source(row, lod)
+            .ok_or("people appearance unavailable")?;
         prepare_mesh(geometry, variant)
     }
 
@@ -216,7 +221,9 @@ impl<'a> PeopleModels<'a> {
         for (row, handle) in handles.iter().enumerate() {
             bindings.push(ResidentModelBinding::from_mesh(
                 handle[0],
-                self.geometry_source(row, false).unwrap(),
+                self.geometry_source(row, false).ok_or(
+                    "residents.people_model_references: required family geometry unavailable",
+                )?,
             )?);
         }
         bindings
