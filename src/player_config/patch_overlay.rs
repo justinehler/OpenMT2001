@@ -147,7 +147,7 @@ impl OverlayPlan {
         available: impl FnOnce(&Path) -> io::Result<u64>,
         mut progress: impl FnMut(disc::Progress) -> bool,
     ) -> Result<StagedOverlay, String> {
-        let mut run = || -> io::Result<StagedOverlay> {
+        let run = || -> io::Result<StagedOverlay> {
             let data = disc::resolve_destination(data)?;
             // The output must never be placed inside any of the input trees.
             for input in [

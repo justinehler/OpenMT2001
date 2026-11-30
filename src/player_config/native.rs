@@ -604,7 +604,7 @@ mod tests {
         assert_eq!(config.game, Some(paths.clone()));
         assert_eq!(
             config.extensions["patch_overlay"]["patch"],
-            serde_json::json!(patch)
+            serde_json::json!(patch.canonicalize().unwrap())
         );
         assert_eq!(
             config.extensions["patch_overlay"]["source"],
