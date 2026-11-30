@@ -5,6 +5,7 @@
 //! ASCII identities of 1..=128 bytes and no extensions. Integrity is damage
 //! detection, not authentication. No method here opens any provenance source.
 mod generation;
+mod items;
 mod manifest;
 mod wire;
 

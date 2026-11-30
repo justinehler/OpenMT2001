@@ -1,0 +1,53 @@
+# Named item payload schemas, version 1
+
+`game_data::pack::items` is the codec registry for typed store products. Every
+supported item has major 1, minor 0, kind 1 (named typed product), codec 0.
+Unknown optional keys can be skipped after container integrity validation;
+unsupported versions of supported keys require a rebuild. Catalogue requirements
+and dependencies come from trusted engine declarations, never pack-supplied
+code or runtime paths. The completeness test inventories production key
+constructors and reports every key without an explicit encoding.
+
+All integers below are unsigned little-endian exact-width values. Every f32 is
+its exact IEEE-754 u32 bit pattern, including signed zero; nonfinite values are
+rejected. Every table starts with a u32 row count, which must match the listed
+fixed bound before any rows are read. Fields appear in the listed order, with
+no padding, native addresses, executable instructions or trailing bytes.
+
+| Key | Payload, in wire order |
+| --- | --- |
+| `ai.offer_retry` | f32 loan_cash_cutoff |
+| `transport.road_signals` | u32 count = 2; two rows of 32 u8 pattern cells |
+| `transport.road_geometry` | u32 count = 12; 12 rows of four u32 masks; u32 count = 12; 12 rows of four u32 reservations |
+| `transport.road_motion` | f32 unbounded, end_offset, lookahead, entry_space, spacing, node_fraction, distance_scale, maximum_speed, response, acceleration, minimum_speed |
+| `transport.road_construction` | f32 lane_offset, lane_end, unit, node_fraction, connector_inner, connector_outer, ramp_end, ramp_lateral, ramp_longitudinal, ramp_control, ramp_drop, ramp_depth, gate_height |
+| `transport.road_projection` | f32 midpoint, degrees, heading_offset, slope_threshold |
+| `transport.train_motion` | f32 speed_scale, step, zero, max_distance |
+| `transport.ambient_defaults` | u32 count = 4; four u32 ship-role IDs; u32 sequence_tick; f32 rope_length |
+
+Ship-role IDs are engine-owned: 0 liner, 1 cruise, 2 cargo, 3 tanker. Other
+IDs are invalid. Item cross-references use manifest `(namespace, name, major)`
+schema keys and must match the codec's declared dependency set. They are never
+native pointer values. The current eight schemas have no text or cross-item
+payload references. A future text schema must specify an encoding tag and a
+bounded u32 byte length explicitly rather than serializing a Rust string.
+
+Missing items carry no payload. Directory availability preserves the store's
+reason; the manifest preserves affected feature IDs (`ai_offer_retry`,
+`road_traffic`, `train_motion`, `ambient_transport`). The reader checks those
+against trusted catalogue features before publishing the capability report.
+There is no fabricated default for a missing product.
+
+`Pack::from_store` builds a validated in-memory pack, `Pack::to_store` decodes
+one, and `Pack::open_store` reads only its pack file. These retain the existing
+`GameDataStore::get`/availability/capability interface. Setup can publish with
+`BuildLock::write_store_generation`, which reopens and checks typed schemas and
+references before the atomic generation rename. Setup still owns provenance,
+source selection, extractor revision, generation/config transaction, and
+compatibility requirements; startup is deliberately unchanged here.
+
+Synthetic tests use invented values only. The ignored private round-trip test
+extracts the supplied executable through the existing extractor, writes a
+private generation under fixture scratch in `/var/tmp`, reloads it, compares
+items and float bits, and deletes the generation. Packs and source payloads
+must never be committed, uploaded, or produced by CI.

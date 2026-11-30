@@ -56,7 +56,7 @@ impl BuildLock {
     ) -> Result<PathBuf> {
         self.write_with(generation, manifest, items, |_, _| Ok(()))
     }
-    fn write_with(
+    pub(super) fn write_with(
         &self,
         generation: &str,
         manifest: &Manifest,
@@ -91,7 +91,7 @@ impl BuildLock {
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Stage {
+pub(super) enum Stage {
     Created,
     Written,
     Synced,
