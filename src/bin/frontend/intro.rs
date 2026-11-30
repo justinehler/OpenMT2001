@@ -1532,6 +1532,22 @@ impl MenuCamera {
     }
 }
 
+// Kept separate from the renderer so retirement can be exercised with the
+// real city/audio owners on an in-memory output.
+fn take_retired_inspection(inspection: &mut Option<Inspection>) -> Option<Inspection> {
+    let mut view = inspection.take()?;
+    retire_city_audio(&mut view.transport_audio_player);
+    Some(view)
+}
+
+fn retire_city_audio(transport: &mut crate::transport_audio::Player) {
+    // 49e940 -> 4ba1d0 -> 4ad5f0 -> 4a9b30 stops/releases every cached
+    // and streamed effect. Dropping the city's output alone leaves the shared
+    // allocator's retained loops occupied. Reset also clears transport handles;
+    // music has its own owner and must survive this effect-only boundary.
+    transport.apply(crate::transport_audio::Operation::Reset);
+}
+
 pub struct Intro {
     software_cursor: Option<crate::cursor::Software>,
     camera_worker: Option<camera_producer::WorkerExit>,
@@ -1879,7 +1895,7 @@ impl Intro {
         ) {
             eprintln!("Property source retirement failed (latched in parked Owner): {error}");
         }
-        if let Some(view) = self.inspection.take() {
+        if let Some(view) = take_retired_inspection(&mut self.inspection) {
             self.graphics_levels = view.settings_menu.graphics;
             self.gameplay_levels = view.settings_menu.gameplay;
             if let Some(menu) = &mut self.menu {
@@ -2902,3 +2918,7 @@ mod board_names;
 #[cfg(test)]
 #[path = "intro/panel_tooltip_tests.rs"]
 mod panel_tooltip_tests;
+
+#[cfg(test)]
+#[path = "intro/city_audio_retirement_tests.rs"]
+mod city_audio_retirement_tests;
