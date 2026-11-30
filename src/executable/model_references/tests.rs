@@ -284,10 +284,17 @@ fn optional_appearances_and_crane_do_not_remove_simulation_bounds() {
         references.bodies.iter().map(|p| p[0].clone()),
         archive.len(),
     );
+    index.entries.push(crate::archive::ArchiveEntry {
+        path: references.bodies[1][1].clone(),
+        offset: 0,
+        length: archive.len() as u64,
+        metadata: [0; 13],
+    });
     // Only source family bodies are needed by resident simulation. Every LOD
     // and bag may be absent; geometry still supplies source-backed bounds.
     let people = crate::people::PeopleModels::load(&image, &index, &archive).unwrap();
     assert!(people.source(0, true).is_none());
+    assert!(people.source(1, true).is_none());
     assert!(people.bag_source(0).is_none());
     assert!(people.geometry_source(0, true).is_some());
     assert!(people.resident_bindings(&[[17, 18]; 32]).is_ok());
@@ -316,10 +323,13 @@ fn optional_appearances_and_crane_do_not_remove_simulation_bounds() {
         environment: Default::default(),
         first_frame: false,
     };
+    scene.environment.sequence_active = 1;
+    scene.environment.frozen = 1;
     for tick in 0..25 {
         scene
             .environment_tick(tick, &transport, |_, _| Ok(()))
             .unwrap();
+        assert_eq!(scene.environment.frozen, 0);
         scene
             .crane_frame(&transport, [0; 284], |_| {
                 panic!("unavailable crane was submitted")

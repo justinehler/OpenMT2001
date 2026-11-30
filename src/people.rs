@@ -177,6 +177,11 @@ impl<'a> PeopleModels<'a> {
         if row >= 32 {
             return None;
         }
+        // A variant LOD cannot use normal-family geometry: its vertex/index
+        // layout may differ. Suppress that family's LOD presentation together.
+        if lod && self.meshes.get((row & !3) * 2 + 1)?.is_none() {
+            return None;
+        }
         self.meshes.get(row * 2 + usize::from(lod))?.as_ref()
     }
 

@@ -255,6 +255,11 @@ impl Scene {
     ) -> Result<(), String> {
         if models.crane_available() {
             self.environment.crane_position = models.crane_position()?;
+        } else {
+            // A restored crane sequence must not freeze the remaining ship
+            // animation when the optional crane resources are unavailable.
+            self.environment.sequence_active = 0;
+            self.environment.frozen = 0;
         }
         if super::word(&self.hourly.effects[0], 12) == 1 {
             if self.environment.frozen == 0 && super::word(&self.hourly.effects[0], 0) != 0 {
