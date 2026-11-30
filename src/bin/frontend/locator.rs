@@ -4736,7 +4736,7 @@ mod tests {
                     )
                     .unwrap();
                     assert_eq!(pages[0].vertices.len(), 12);
-                    for (glyph, color) in pages[0].vertices.chunks_exact(6).zip(colors) {
+                    for (glyph, color) in pages[0].vertices.as_chunks::<6>().0.iter().zip(colors) {
                         let rgb = [16, 8, 0].map(|shift| ((color >> shift) & 255) as f32 / 255.);
                         assert!(glyph.iter().all(|vertex| vertex[3..6] == rgb));
                     }
