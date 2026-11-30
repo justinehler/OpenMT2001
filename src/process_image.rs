@@ -62,6 +62,18 @@ impl Cells {
         }
         Ok(cells)
     }
+    /// Loader zero-fill for declared process fields only. Heap allocations still
+    /// require their individual constructors before any byte can be read.
+    pub(crate) fn zeroed_loader(fields: &[(u32, u32)]) -> Result<Self, String> {
+        let mut cells = Self {
+            allocations: BTreeMap::new(),
+        };
+        for &(address, len) in fields {
+            cells.insert(address, vec![0; len as usize], true)?;
+        }
+        Ok(cells)
+    }
+
     fn insert(&mut self, start: u32, bytes: Vec<u8>, known: bool) -> Result<(), String> {
         let end = u64::from(start) + bytes.len() as u64;
         if end > u64::from(u32::MAX) + 1 {

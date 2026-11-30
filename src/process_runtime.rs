@@ -1,6 +1,6 @@
 //! Missing native process products. The shared handle shares identity, never a
 //! flag snapshot. Every method releases its mutex before returning/callbacks.
-use crate::executable::process::{FrontendLoader, LoaderProducts, ProcessSchema};
+use crate::executable::process::{FrontendLoader, LoaderProducts, startup_loader};
 use crate::executable::raw_pe::RawPe;
 #[cfg(test)]
 use crate::process_image::Cells;
@@ -304,8 +304,7 @@ pub fn startup(pe: &[u8], command: &str) -> std::result::Result<(Handle, Activit
         return startup_products(LoaderProducts::read(&cells)?, command);
     }
     let raw = RawPe::parse(pe)?;
-    let schema = ProcessSchema::discover(&raw)?;
-    startup_products(schema.products(&raw)?, command)
+    startup_products(startup_loader(&raw)?, command)
 }
 #[cfg(test)]
 fn startup_from_loader(

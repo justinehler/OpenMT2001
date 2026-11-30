@@ -219,7 +219,60 @@ fn known_layout(raw: &RawPe<'_>, layouts: &[KnownCode]) -> Result<Option<Process
     Ok(None)
 }
 
-fn discover(raw: &RawPe<'_>, anchors: &[Anchor]) -> Result<ProcessSchema, String> {
+/// The supported startup preimages are all zero-initialized loader storage.
+/// Missing reference evidence can therefore degrade without changing the
+/// constructors. Located fields are still read and must satisfy that contract.
+pub fn startup_loader(raw: &RawPe<'_>) -> Result<LoaderProducts, String> {
+    startup_loader_with(raw, contexts::KNOWN_CODE, contexts::ANCHORS)
+}
+
+fn startup_loader_with(
+    raw: &RawPe<'_>,
+    layouts: &[KnownCode],
+    anchors: &[Anchor],
+) -> Result<LoaderProducts, String> {
+    if let Ok(Some(schema)) = known_layout(raw, layouts) {
+        return schema.products(raw);
+    }
+    let candidates = reference_candidates(raw, anchors).unwrap_or_default();
+    let mut cells = Cells::zeroed_loader(ROOTS)?;
+    let mut found = Vec::new();
+    for (&(canonical, len), candidates) in ROOTS.iter().zip(&candidates) {
+        if candidates.len() != 1 {
+            continue;
+        }
+        if let Some(&native) = candidates.first() {
+            let binding = ProcessBinding {
+                canonical,
+                native: UserVa(native),
+                len,
+            };
+            let source = Cells::from_process_schema(raw, std::slice::from_ref(&binding))?;
+            let bytes = source.read(canonical, len as usize)?;
+            if bytes.iter().any(|&byte| byte != 0) {
+                return Err(format!(
+                    "unexpected process loader preimage {canonical:08x}"
+                ));
+            }
+            cells.write(canonical, bytes)?;
+            found.push(binding);
+        }
+    }
+    let aliases = found.iter().enumerate().any(|(index, binding)| {
+        found[..index]
+            .iter()
+            .any(|other| overlaps(binding.native.0, binding.len, other.native.0, other.len))
+    });
+    if found.len() != ROOTS.len() || aliases {
+        crate::content_notice::once(
+            crate::content_notice::Feature::ProcessStartup,
+            "Executable startup fields could not all be located; continuing with zero-initialized process loader storage.",
+        );
+    }
+    LoaderProducts::read(&cells)
+}
+
+fn reference_candidates(raw: &RawPe<'_>, anchors: &[Anchor]) -> Result<Vec<BTreeSet<u32>>, String> {
     if raw.relocations().len() > MAX_REFERENCES {
         return Err("process discovery exceeds relocation work bound".into());
     }
@@ -232,8 +285,8 @@ fn discover(raw: &RawPe<'_>, anchors: &[Anchor]) -> Result<ProcessSchema, String
             by_digest.entry(hash).or_default().push(operand);
         }
     }
-    let mut bindings = Vec::with_capacity(ROOTS.len());
-    for (root, &(canonical, len)) in ROOTS.iter().enumerate() {
+    let mut fields = Vec::with_capacity(ROOTS.len());
+    for (root, &(_, len)) in ROOTS.iter().enumerate() {
         let mut candidates: Option<BTreeSet<u32>> = None;
         for anchor in anchors.iter().filter(|anchor| anchor.root == root) {
             // Known addresses merely prioritize a validated candidate; all
@@ -255,7 +308,15 @@ fn discover(raw: &RawPe<'_>, anchors: &[Anchor]) -> Result<ProcessSchema, String
                 Some(previous) => previous.intersection(&matches).copied().collect(),
             });
         }
-        let candidates = candidates.unwrap_or_default();
+        fields.push(candidates.unwrap_or_default());
+    }
+    Ok(fields)
+}
+
+fn discover(raw: &RawPe<'_>, anchors: &[Anchor]) -> Result<ProcessSchema, String> {
+    let fields = reference_candidates(raw, anchors)?;
+    let mut bindings = Vec::with_capacity(ROOTS.len());
+    for (&(canonical, len), candidates) in ROOTS.iter().zip(fields) {
         if candidates.len() != 1 {
             let reason = if candidates.is_empty() {
                 "missing"

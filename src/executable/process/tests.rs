@@ -309,3 +309,70 @@ fn known_code_survives_stripped_relocations_and_still_checks_fields() {
             .is_none()
     );
 }
+
+#[test]
+fn relocation_stripped_unknown_image_starts_with_loader_zero_fill() {
+    let (mut bytes, _, _) = fixture(true, false);
+    bytes[0x96] |= 1;
+    bytes[0x120..0x128].fill(0);
+    let raw = RawPe::parse(&bytes).unwrap();
+    assert!(raw.relocations().is_empty());
+    assert!(ProcessSchema::discover(&raw).is_err());
+    let (process, mut activity) = process_runtime::startup(&bytes, "-debugstuff").unwrap();
+    assert_eq!(process.byte(Byte::Debug8b23c5).unwrap(), 1);
+    assert_eq!(process.performance8b26cc().unwrap(), 2);
+    assert_eq!(
+        activity.take_frontend_startup().unwrap().pause.bytes,
+        [0; 9]
+    );
+}
+
+#[test]
+fn missing_or_ambiguous_references_degrade_but_found_nonzero_fields_fail() {
+    let (mut bytes, anchors, fields) = fixture(false, false);
+    // Invalidate one context while the other fields remain discoverable.
+    bytes[0x400 + 10] ^= 1;
+    let raw = RawPe::parse(&bytes).unwrap();
+    assert!(discover(&raw, &anchors).is_err());
+    assert!(startup_loader_with(&raw, &[], &anchors).is_ok());
+    let (duplicate, anchors_duplicate, _) = fixture(false, true);
+    assert!(
+        startup_loader_with(&RawPe::parse(&duplicate).unwrap(), &[], &anchors_duplicate).is_ok()
+    );
+    // Put a different, still-located field in initialized writable storage.
+    // A missing root must never conceal an observed nonzero preimage.
+    let section = 0x178 + 40;
+    let data_offset = u32::from_le_bytes(bytes[section + 20..section + 24].try_into().unwrap());
+    bytes.resize(data_offset as usize + 0x10000, 0);
+    put(&mut bytes, section + 16, 0x10000);
+    let raw = RawPe::parse(&bytes).unwrap();
+    let offset = raw.file_offset(fields[1].native, 1).unwrap().0;
+    bytes[offset] = 1;
+    let error = startup_loader_with(&RawPe::parse(&bytes).unwrap(), &[], &anchors).unwrap_err();
+    assert!(error.contains("unexpected process loader preimage 008b23c5"));
+}
+
+#[test]
+#[ignore = "requires supplied 1.4 executable; read-only source, in-memory code-context modification"]
+fn original_modified_v14_context_still_starts() {
+    let mut bytes = std::fs::read(crate::fixtures::path("EXE")).unwrap();
+    let raw = RawPe::parse(&bytes).unwrap();
+    let expected = startup_loader(&raw).unwrap();
+    let offset = raw
+        .file_offset(UserVa(contexts::ANCHORS[0].operand - PREFIX), 1)
+        .unwrap()
+        .0;
+    bytes[offset] ^= 1;
+    let modified = RawPe::parse(&bytes).unwrap();
+    assert!(ProcessSchema::discover(&modified).is_err());
+    assert_eq!(startup_loader(&modified).unwrap(), expected);
+    assert!(process_runtime::startup(&bytes, "").is_ok());
+    let pe = u32::from_le_bytes(bytes[0x3c..0x40].try_into().unwrap()) as usize;
+    bytes[pe + 22] |= 1;
+    let directory = pe + 24 + 96 + 5 * 8;
+    bytes[directory..directory + 8].fill(0);
+    let stripped = RawPe::parse(&bytes).unwrap();
+    assert!(stripped.relocations().is_empty());
+    assert_eq!(startup_loader(&stripped).unwrap(), expected);
+    assert!(process_runtime::startup(&bytes, "").is_ok());
+}

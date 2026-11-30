@@ -1,5 +1,6 @@
 //! Production startup/writer/read code without a parallel model.
 use super::*;
+use crate::executable::process::ProcessSchema;
 pub(super) fn loader() -> Vec<u8> {
     synthetic_loader()
 }
