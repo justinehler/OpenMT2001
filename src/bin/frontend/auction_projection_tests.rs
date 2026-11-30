@@ -59,7 +59,8 @@ fn draw_plates(renderer: &Renderer, frame: &FrameTarget, plates: &Surface) -> Ve
 
 #[test]
 fn auction_plates_original_stretch_and_pillarbox_match_unchanged_bytes() {
-    let renderer = renderer();
+    let _gpu = crate::gpu_test::guard();
+    let renderer = renderer(&_gpu);
     let presenter = OffscreenPresenter {
         renderer: &renderer,
         blit: Blit::new(&renderer.device, COLOR_FORMAT),
@@ -99,7 +100,8 @@ fn auction_plates_original_stretch_and_pillarbox_match_unchanged_bytes() {
 
 #[test]
 fn auction_plates_follow_world_anchors_at_16_9_and_21_9_aspect() {
-    let mut renderer = renderer();
+    let _gpu = crate::gpu_test::guard();
+    let mut renderer = renderer(&_gpu);
     renderer.set_aspect_ui(true);
     let presenter = OffscreenPresenter {
         renderer: &renderer,

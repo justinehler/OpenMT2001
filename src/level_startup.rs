@@ -234,7 +234,7 @@ impl World {
                 creation,
                 available: vec![],
                 availability_cursor: None,
-                player_money: image.f32_at(0x541c78)?,
+                player_money: image.initial_player_cash()?,
                 construction_components: [0.; 4],
                 pending_world: crate::pending_world::State::default(),
                 category_footprints: [[0; 2]; 52],
@@ -937,12 +937,11 @@ impl Roster {
         let image = construction.image;
         // Temporarily detach storage so initialize can borrow the roster. Always
         // restore it before propagating errors, preserving partial native writes.
-        let allowance = i32::from_le_bytes(
-            image
-                .at(0x541c7c, 4)?
-                .try_into()
-                .map_err(|_| "AI allowance truncated")?,
-        );
+        let allowance = image
+            .game_data()?
+            .get(crate::game_data::economy::CONSTRUCTION_ALLOWANCE)
+            .map_err(|e| e.to_string())?
+            .amount;
         let discount = image
             .game_data()?
             .get(crate::game_data::economy::CONSTRUCTION_ALLOWANCE)
@@ -1044,7 +1043,7 @@ impl Roster {
             refresh_counter: city.ownership_refresh_counter,
             accounting_enabled: false,
             current_player,
-            notification_threshold: image.f32_at(0x525040)?,
+            notification_threshold: image.player_notification_threshold()?,
         };
         let result = ownership.fresh_loop(seams);
         city.ownership_refresh_counter = ownership.refresh_counter;

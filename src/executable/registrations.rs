@@ -2,6 +2,7 @@
 //! decoded; the supplied code is never executed or copied into engine code.
 
 pub mod names;
+pub(crate) mod script_numbers;
 
 use std::collections::BTreeSet;
 

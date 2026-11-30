@@ -15,6 +15,7 @@ pub struct View {
     pub spotlights: Option<openmt2001::render::PreparedScene>,
     spotlight_key: Vec<openmt2001::auction_spotlights::Spotlight>,
     world_size: Option<[f32; 2]>,
+    camera: Option<openmt2001::flyby::CameraSample>,
     podium_x: Option<u32>,
 }
 struct ActorView {
@@ -37,28 +38,59 @@ impl View {
                 &actors.state.poses,
                 scene,
                 self.world_size.unwrap_or([1280., 960.]),
+                self.camera
+                    .unwrap_or_else(crate::auction_scene::initial_camera),
                 self.podium_x,
             )?;
         }
         Ok(())
     }
 
+    /// 4d9fa0 indexes the dynamic auction descriptor pool, independently of
+    /// the room scenery submitted before it.
+    pub fn script_actor_position(
+        &self,
+        actor: i32,
+        component: usize,
+    ) -> Result<Option<f64>, String> {
+        let Some(actors) = &self.actors else {
+            return Ok(None);
+        };
+        actors
+            .state
+            .script_actor_position(actor, component)
+            .map(Some)
+    }
     /// Reframe the room at the same aspect as the city and participant labels.
     pub fn reframe(
         &mut self,
         renderer: &openmt2001::render::Renderer,
         size: [f32; 2],
+        camera: openmt2001::flyby::CameraSample,
     ) -> Result<(), String> {
-        if self.world_size == Some(size) {
+        if self.world_size == Some(size)
+            && self.camera.is_some_and(|old| {
+                old.eye == camera.eye
+                    && old.target == camera.target
+                    && old.up == camera.up
+                    && old.vertical_fov == camera.vertical_fov
+            })
+        {
             return Ok(());
         }
         if let Some(actors) = &self.actors {
             let scene = &mut self.scene.as_mut().ok_or("Auction actor scene missing")?.0;
-            actors
-                .assets
-                .refresh(renderer, &actors.state.poses, scene, size, self.podium_x)?;
+            actors.assets.refresh(
+                renderer,
+                &actors.state.poses,
+                scene,
+                size,
+                camera,
+                self.podium_x,
+            )?;
         }
         self.world_size = Some(size);
+        self.camera = Some(camera);
         // Rebuild the spotlight camera too, even if the light list is unchanged.
         self.spotlight_key.clear();
         self.spotlights = None;
@@ -79,6 +111,8 @@ impl View {
                 &actors.state.poses,
                 scene,
                 self.world_size.unwrap_or([1280., 960.]),
+                self.camera
+                    .unwrap_or_else(crate::auction_scene::initial_camera),
                 podium_x,
             )?;
         }
@@ -101,7 +135,9 @@ impl View {
             self.spotlights = None;
         } else {
             let draw = crate::auction_scene::spotlight_draw(&actors.state.poses, lights)?;
-            let camera = crate::auction_scene::Assets::camera_matrix_for_size(
+            let camera = crate::auction_scene::Assets::camera_matrix_for_pose(
+                self.camera
+                    .unwrap_or_else(crate::auction_scene::initial_camera),
                 self.world_size.unwrap_or([1280., 960.]),
             )?;
             if let Some(scene) = &mut self.spotlights {
@@ -148,6 +184,8 @@ impl View {
                 &actors.state.poses,
                 scene,
                 self.world_size.unwrap_or([1280., 960.]),
+                self.camera
+                    .unwrap_or_else(crate::auction_scene::initial_camera),
                 self.podium_x,
             )?;
         }

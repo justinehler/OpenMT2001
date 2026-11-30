@@ -19,6 +19,9 @@ pub struct Input {
 }
 pub struct Owner {
     bank: Bank,
+    script_paths: openmt2001::camera::script_api::Paths,
+    script_paths_loaded: bool,
+    script_orbit_center: Option<[u32; 3]>,
     kind_dirty: u8,
     ui_selection: Option<super::ui_selection::SelectionState>,
     resident_descriptors: Option<super::resident_descriptors::Registry>,
@@ -69,6 +72,9 @@ impl Owner {
     pub fn new(bank: Bank, kind_dirty: u8) -> Self {
         Self {
             bank,
+            script_paths: Default::default(),
+            script_paths_loaded: false,
+            script_orbit_center: None,
             kind_dirty,
             ui_selection: None,
             resident_descriptors: None,
@@ -424,7 +430,20 @@ impl Owner {
                         state.flight(input.flight, &mut trig)?;
                         Vec::new()
                     }
-                    4 | 6 => Vec::new(),
+                    3 | 4 | 6 => Vec::new(),
+                    11 => state.mode11(input.mode13, &mut trig)?,
+                    15 => {
+                        state.script_orbit(
+                            self.script_orbit_center
+                                .ok_or("script orbit globals absent")?,
+                            &mut trig,
+                        )?;
+                        Vec::new()
+                    }
+                    16 => {
+                        state.auction_orbit(&mut trig)?;
+                        Vec::new()
+                    }
                     12 => state.mode12(input.mode12, &mut trig)?,
                     13 => state.mode13(input.mode13, &mut trig)?,
                     _ => return Err("unimplemented raw camera callback identity"),
@@ -459,6 +478,44 @@ impl Owner {
             })
             .map_err(str::to_owned)?;
         Ok(self.sampled())
+    }
+    pub fn initialize_auction(&mut self) -> Result<(), String> {
+        self.bank
+            .try_update_primary(|raw| {
+                let mut state = Primary::decode(*raw)?;
+                state.initialize_auction();
+                *raw = *state.raw();
+                Ok::<_, &'static str>(())
+            })
+            .map_err(str::to_owned)?;
+        self.set_kind(16);
+        Ok(())
+    }
+    pub fn adopt_script(
+        &mut self,
+        request: openmt2001::camera::script_api::Request,
+    ) -> Result<Option<f64>, String> {
+        let result = self.script_paths.apply(&mut self.bank, request)?;
+        self.script_paths_loaded = true;
+        Ok(result)
+    }
+    pub fn set_script_orbit_center(&mut self, center: [u32; 3]) {
+        self.script_orbit_center = Some(center);
+    }
+    pub fn script_paths_loaded(&self) -> bool {
+        self.script_paths_loaded
+    }
+    pub fn load_script_paths(&mut self, paths: openmt2001::camera::script_api::Paths) {
+        if !self.script_paths_loaded {
+            self.script_paths = paths;
+            self.script_paths_loaded = true;
+        }
+    }
+    pub fn script(
+        &mut self,
+        request: openmt2001::camera::script_api::Request,
+    ) -> Result<Option<f64>, String> {
+        self.script_paths.apply(&mut self.bank, request)
     }
     pub fn set_kind(&mut self, kind: u32) {
         self.bank.set_kind(kind, &mut self.kind_dirty);

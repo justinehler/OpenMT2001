@@ -175,8 +175,13 @@ fn finish_start(peers: &Peers, client_scripts: &Scripts, host_scripts: &Scripts)
 #[test]
 fn missing_map_downloads_in_pieces_and_both_peers_validate_the_same_bytes() {
     // Small, exactly one piece (which ends with a zero-byte final piece),
-    // and two pieces plus one byte.
-    for length in [37, CHUNK, 2 * CHUNK + 1] {
+    // two pieces plus one byte, and the maximum accepted map (513 pieces).
+    for length in [
+        37,
+        CHUNK,
+        2 * CHUNK + 1,
+        crate::skirmish_maps::MAX_SOURCE_LEN as usize,
+    ] {
         let map = bytes(length);
         let host_scripts = Scripts::new().with(MAP, &map);
         let client_scripts = Scripts::new();
@@ -334,8 +339,69 @@ fn path_traversal_map_names_are_refused() {
         .owner
         .send(authority, Message::MapRequest(b"../../evil.lua".to_vec()))
         .unwrap();
-    let Update::Failed(error) = wait(&peers.host, |u| matches!(u, Update::Failed(_))) else {
-        panic!()
-    };
-    assert!(error.contains("Unexpected map request"), "{error}");
+    // Only the requester is disconnected; the host can finish startup.
+    wait(&peers.host, |u| matches!(u, Update::Validated));
+    assert!(peers.host.failure.lock().unwrap().is_none());
+    assert_eq!(peers.host.owner.phase(), Ok(network::Phase::Starting));
+}
+
+#[test]
+fn wire_robustness_download_limit_cannot_replace_launch_map_with_partial_data() {
+    let scripts = Scripts::new().with(MAP, b"-- retained launch map");
+    let mut download = crate::skirmish_maps::Download::create(&scripts.0, MAP).unwrap();
+    let chunk = vec![255; CHUNK];
+    for _ in 0..crate::skirmish_maps::MAX_SOURCE_LEN as usize / CHUNK {
+        download.write(&chunk).unwrap();
+    }
+    assert!(download.write(&[1]).is_err());
+    assert_eq!(
+        fs::metadata(scripts.0.join("MAPS/Multiplayer").join(MAP))
+            .unwrap()
+            .len(),
+        u64::from(crate::skirmish_maps::MAX_SOURCE_LEN)
+    );
+    drop(download);
+    assert_eq!(
+        scripts.read(&format!("MAPS/{MAP}")).unwrap(),
+        b"-- retained launch map"
+    );
+}
+
+#[test]
+fn wire_robustness_peer_paths_are_rejected_before_any_map_file_is_opened() {
+    let scripts = Scripts::new().with(MAP, b"-- retained map");
+    for name in [
+        "../escape.lua",
+        "..\\escape.lua",
+        "/escape.lua",
+        "C:\\escape.lua",
+        "a/b.lua",
+        "a\\b.lua",
+        "CON.lua",
+        "LPT1.lua",
+        "bad\0.lua",
+        ".hidden.lua",
+        "bad%.lua",
+        "test.lua:stream",
+        "test.lua.",
+    ] {
+        assert!(
+            crate::skirmish_maps::Download::create(&scripts.0, name).is_err(),
+            "{name:?}"
+        );
+        assert!(
+            crate::skirmish_maps::transfer_source(&scripts.0, name).is_err(),
+            "{name:?}"
+        );
+    }
+    assert_eq!(
+        scripts.read(&format!("MAPS/{MAP}")).unwrap(),
+        b"-- retained map"
+    );
+    assert_eq!(
+        fs::read_dir(scripts.0.join("MAPS/Multiplayer"))
+            .unwrap()
+            .count(),
+        1
+    );
 }

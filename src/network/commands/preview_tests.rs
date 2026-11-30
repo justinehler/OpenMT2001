@@ -36,6 +36,7 @@ fn autosave(
     let mut request = SaveRequest {
         image,
         projection: Some(SaveProjection {
+            script_camera: None,
             city,
             clock,
             population,
@@ -92,7 +93,7 @@ fn held_preview_survives_two_days_of_session_ticks_without_adding_population_or_
     // An authored developable category makes the saved vacant-area cache
     // distinguish the editing footprint from the indexed city.
     bytes[0x5385a4 - 0x400000 + 0x200] = 1;
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut session = TestSession::new(&image, &board);
     session.world.settings.itchy_counter = 1;

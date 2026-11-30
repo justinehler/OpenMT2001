@@ -145,11 +145,7 @@ pub fn update(
             let age = word(&player.bytes, 0x13e0).wrapping_add(1);
             put(&mut player.bytes, 0x13e0, age);
             let entry = word(&player.auxiliaries[account].bytes, 4);
-            let address = entry
-                .checked_mul(20)
-                .and_then(|v| v.checked_add(0x534208))
-                .ok_or("AI hourly event table address overflow")?;
-            let kind = u32::from_le_bytes(image.at(address, 4)?.try_into().unwrap());
+            let kind = crate::event_cards::lifecycle::card(image, entry)?.kind();
             if kind != 2 {
                 callback(UpdateCall::Retire { account: reference }, player)?;
                 put(&mut player.bytes, 0x13e0, 0);

@@ -15,7 +15,7 @@ const DAY: u32 = 24 * 625;
 
 fn linked_pair_runs_in_step_to(end: u32, delay_host: bool) {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut left = TestSession::new(&image, &board);
     let mut right = TestSession::new(&image, &board);

@@ -6,6 +6,8 @@ use std::collections::BTreeSet;
 
 mod ambient;
 pub(crate) use ambient::extract as ambient_defaults;
+mod roofs;
+pub(super) use roofs::extract as extract_roofs;
 
 const EXECUTE: u32 = 0x2000_0000;
 const WRITE: u32 = 0x8000_0000;
@@ -91,6 +93,7 @@ pub(super) enum Family {
     RoadTextures,
     Transport,
     Actors,
+    Roofs,
 }
 impl Family {
     fn name(self) -> &'static str {
@@ -98,6 +101,7 @@ impl Family {
             Self::People => PeopleModelReferences::NAME,
             Self::Road | Self::RoadTextures => RoadModelReferences::NAME,
             Self::Transport | Self::Actors => TransportModelReferences::NAME,
+            Self::Roofs => "render.roof_models",
         }
     }
     fn count(self) -> usize {
@@ -107,6 +111,7 @@ impl Family {
             Self::RoadTextures => 126,
             Self::Transport => 34,
             Self::Actors => 19,
+            Self::Roofs => 20,
         }
     }
     // Checked routine locations for 1.0, 1.2, 1.3 and 1.4; never a section delta.
@@ -117,6 +122,8 @@ impl Family {
             Self::RoadTextures => [0x4ba440, 0x4bbcb0, 0x4be670, 0x4bf810],
             Self::Transport => [0x4b9590, 0x4bae00, 0x4bd7c0, 0x4be960],
             Self::Actors => [0x4b8680, 0x4b9ef0, 0x4bc8b0, 0x4bda50],
+            // 004bde10: twenty roof handles at a sixteen-byte stride.
+            Self::Roofs => [0x4b8a40, 0x4ba2b0, 0x4bcc70, 0x4bde10],
         }
     }
 }
@@ -265,6 +272,14 @@ fn matches_family(routine: &Routine, family: Family) -> bool {
                     .all(|(i, v)| v.flag == u32::from(i == 17))
                 && r[16].handle == r[17].handle
                 && (0..3).all(|i| Some(r[8 + i].handle) == r[8].handle.checked_add(i as u32 * 16))
+        }
+        Family::Roofs => {
+            routine.transfers.is_empty()
+                && r.iter().all(|v| v.flag == 0)
+                && r.iter()
+                    .enumerate()
+                    .all(|(i, v)| Some(v.handle) == r[0].handle.checked_add(i as u32 * 16))
+                && r.iter().map(|v| &v.path).collect::<BTreeSet<_>>().len() == r.len()
         }
     }
 }

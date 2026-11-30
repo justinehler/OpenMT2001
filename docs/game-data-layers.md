@@ -109,6 +109,18 @@ and item. Repeated reads do not multiply notices. An unexpected runtime read
 outside the catalogue is a migration defect with a named call-site diagnostic,
 not a request to read arbitrary executable bytes.
 
+### Keeping new reads inside the boundary
+
+`python3 tools/check_exe_reads.py` runs in CI and fails a change that adds a
+read of the executable by address or file offset outside `src/executable/`,
+`src/game_data*` and `src/pe*`. `.github/exe-read-baseline` records the reads
+that have not moved behind the layer yet, as a count per file; it only shrinks.
+After removing reads, run the check with `--update`. An entry left too high is
+reported as a warning rather than a failure, so that two changes which pass
+separately cannot break the main branch together. It reads source text, so it
+is a guard against ordinary new code rather than proof of closure: N12 still
+needs its own audit.
+
 ## Catalogue and count basis
 
 The N0 implementation starts in `game_data`: declare an owned `GameItem` and
@@ -254,6 +266,36 @@ engine-owned, with unknown-byte masks and warm-session lifetime preserved.
 Native vtables become checked method-role/entity references, never code payload.
 Use the same mutable owner for preimage checks and later mutation. Then remove
 all whole-section imports; do not hide one inside an item called “process data.”
+
+N10 migration status: `process.startup@1` retains the #1157 loader-root
+projection; frontend and headless process birth use the installation's shared
+store. `process.font_selector@1` retains the cached font and two pending batch
+counts for the common text owner. Its extractor checks known-file positions or
+relocation-masked code relationships; missing, ambiguous and malformed results
+remain explicit availability. An unavailable selector disables its cache/batch
+state; registered fonts remain selectable directly with one capability notice.
+The text loader no longer imports whole sections for those three words. A
+missing startup reference retains #1157's existing loader-zero derivation and
+notice; this does not resolve the missing reference.
+
+`process.font_paths@1` supplies the three font collection paths, six font-table
+stems and selected-language format from the supplied executable. The text owner
+and panel atlas share those collections. `process.board_font_path@1` is separate:
+an unresolved optional board-format preimage does not disable core fonts or the
+actual board bank, and leaves native filename scratch unknown. The four known
+copies retain their own core paths; moved-layout discovery uses long code
+relationships, with whole-file/code-section metadata as fast paths. Board-format
+discovery remains unresolved on the supplied 1.0/1.2 copies.
+
+Still open in N10: all 18 primary, 23 frontend and seven auction entity births,
+native method-role normalization, the generic PE/Cells helpers and static
+presentation reads in the constructor families. `Primitives::navigator` still
+uses `Cells::process_allocation`; its retained cells feed caption preimages,
+model/name registrations and subsequent main/property/business/child-five/tail
+construction. That section import cannot be removed until all those consumers
+have named inputs. Startup's separate bulk-allocation compatibility branch is
+compiled only for authored tests. These partial migrations do not establish
+older-version menu/setup/city rendering or N10/N12 closure.
 
 **Common gate for every Layer 1 subsystem PR:** behavior-neutral on actual 1.4
 files; existing original-backed tests still pass on the final head, including

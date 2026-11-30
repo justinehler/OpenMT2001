@@ -210,6 +210,10 @@ fn moved_pe_produces_named_product_retained_after_source_is_dropped() {
             .iter()
             .any(|notice| notice.feature == "AI offer retry")
     );
+    assert_eq!(
+        data.get(process::FONT_SELECTOR).unwrap_err().reason,
+        Absence::Missing
+    );
 }
 
 #[test]
