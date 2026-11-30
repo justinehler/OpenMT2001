@@ -1,4 +1,5 @@
 //! Upscale only the player's own original textures into the local override cache.
+use openmt2001::content_path::ContentPath as _;
 use openmt2001::texture_upscale::{NOTICE, OriginalTextures, Scaler, export};
 use std::{env, fs, path::PathBuf};
 
@@ -116,8 +117,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("{NOTICE}");
     let read = |path: PathBuf| fs::read(&path).map_err(|e| format!("{}: {e}", path.display()));
     let executable = read(options.executable)?;
-    let directory = read(options.scene_root.join("archive.DIR"))?;
-    let archive = read(options.scene_root.join("archive.bin"))?;
+    let directory = read(options.scene_root.content_join("archive.DIR"))?;
+    let archive = read(options.scene_root.content_join("archive.bin"))?;
     let count = export(
         &OriginalTextures {
             executable: &executable,

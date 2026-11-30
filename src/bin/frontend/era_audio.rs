@@ -1,6 +1,7 @@
 //! UI-owned v1.4 era music and the before-six-o'clock sound handle.
 //! 4952f0 registers seven music files; 4ad6f0 forwards (era, repeat) to
 //! the sound manager. Music decoding is deferred until an era is selected.
+use openmt2001::content_path::ContentPath as _;
 use openmt2001::pe::PeImage;
 use openmt2001::stall::SenderExt;
 use rodio::Source;
@@ -100,11 +101,11 @@ fn decode(ffmpeg: &Path, path: &Path) -> Result<Vec<f32>, String> {
 
 impl Assets {
     pub fn load(image: &PeImage<'_>, installer: &Path, ffmpeg: &Path) -> Result<Self, String> {
-        let directory = installer.join("Standard/sound/music");
+        let directory = installer.content_join("Standard/sound/music");
         let mut found = Vec::with_capacity(SONGS.len());
         for (address, name) in SONGS {
             checked_name(image, address, name)?;
-            let path = crate::transport_audio::original_case_path(&directory.join(name))?;
+            let path = crate::transport_audio::original_case_path(&directory.content_join(name))?;
             if !path.is_file() {
                 return Err(format!("{}: original era song missing", path.display()));
             }
@@ -113,7 +114,7 @@ impl Assets {
         let songs: [PathBuf; 7] = found.try_into().map_err(|_| "era song catalog length")?;
         checked_name(image, 0x542c20, "music_intro.wma")?;
         checked_name(image, 0x5419bc, "presixoclock.wav")?;
-        let before_six = pcm16(&installer.join("Standard/sound/high/presixoclock.wav"))?;
+        let before_six = pcm16(&installer.content_join("Standard/sound/high/presixoclock.wav"))?;
         Ok(Self {
             songs,
             before_six,
@@ -197,7 +198,7 @@ impl Player {
         let path = self.assets.songs[0]
             .parent()
             .ok_or("music directory absent")?
-            .join("music_intro.wma");
+            .content_join("music_intro.wma");
         let ffmpeg = self.assets.ffmpeg.clone();
         let (sender, receiver) = mpsc::channel();
         std::thread::Builder::new()

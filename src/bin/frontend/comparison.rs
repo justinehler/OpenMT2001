@@ -1,6 +1,7 @@
 //! Player comparison panel drawing and input (original 426ba0/427210/425900).
 //! The state lives in `openmt2001::comparison`.
 pub use openmt2001::comparison::{Data, Presentation, Runtime, Snapshot, State, order};
+use openmt2001::content_path::ContentPath as _;
 
 /// Test helper: build the live comparison data and check it against the world.
 #[cfg(any(test, feature = "test-support"))]
@@ -475,7 +476,7 @@ impl Assets {
             regions: [closed_regions, open_regions],
             generic,
             fonts,
-            tab: std::fs::read(installer.join("Standard/fonts/tahoma10bldnoantip.tab"))
+            tab: std::fs::read(installer.content_join("Standard/fonts/tahoma10bldnoantip.tab"))
                 .map_err(|e| e.to_string())?,
             strings: strings.iter().map(|s| s.to_vec()).collect(),
             chat_art: crate::chat_panel::Art::load(index, archive, body)?,
@@ -483,7 +484,7 @@ impl Assets {
             icons,
             chat_portraits,
             suncolors: openmt2001::lighting::SunColors::parse(
-                &std::fs::read(installer.join("Standard/SUNCOLS.tga"))
+                &std::fs::read(installer.content_join("Standard/SUNCOLS.tga"))
                     .map_err(|e| e.to_string())?,
             )?,
         })

@@ -3,6 +3,7 @@ use super::*;
 use crate::intro::camera_live::{
     case_zero_text::ResetTarget, primitive_factory::Step, process_image::Cells,
 };
+use openmt2001::pe::PeImage;
 use std::{fs, path::PathBuf};
 fn path(key: &str) -> PathBuf {
     openmt2001::fixtures::path(key)
@@ -57,7 +58,6 @@ impl Supplied {
     ) -> AwaitingChild5 {
         let mut slot = Some(
             Prefix::load(
-                &self.exe,
                 &self.index,
                 &self.archive,
                 [640, 480],
@@ -67,8 +67,7 @@ impl Supplied {
             )
             .unwrap(),
         );
-        AwaitingChild5::continue_child1(&mut slot, &self.exe, t, n.process_primitives_mut(), i)
-            .unwrap()
+        AwaitingChild5::continue_child1(&mut slot, t, n.process_primitives_mut(), i).unwrap()
     }
     fn child5(
         &self,
@@ -77,8 +76,7 @@ impl Supplied {
         i: &mut Images,
     ) -> AwaitingChild2 {
         let mut slot = Some(self.child1(t, n, i));
-        AwaitingChild2::continue_child5(&mut slot, &self.exe, t, n.process_primitives_mut(), i)
-            .unwrap()
+        AwaitingChild2::continue_child5(&mut slot, t, n.process_primitives_mut(), i).unwrap()
     }
 }
 fn paths() -> crate::intro::Paths {
@@ -139,7 +137,6 @@ fn child2_retains_same_allocations_and_all_twenty_root_products_in_source_order(
     let mut slot = Some(before);
     let done = AwaitingParentTail::continue_child2(
         &mut slot,
-        &s.exe,
         &mut t,
         n.process_primitives_mut(),
         &mut images,
@@ -250,7 +247,6 @@ fn child2_subtypes_captions_colors_images_and_aliases_remain_concrete() {
     let mut slot = Some(s.child5(&mut t, &mut n, &mut images));
     let done = AwaitingParentTail::continue_child2(
         &mut slot,
-        &s.exe,
         &mut t,
         n.process_primitives_mut(),
         &mut images,
@@ -422,14 +418,9 @@ fn child2_layout_reset_retains_hidden_owners_and_uses_independent590f60() {
         n.process_primitives_mut().cells().word(0x590f60).unwrap(),
         0
     );
-    let done = AwaitingParentTail::continue_child2(
-        &mut slot,
-        &s.exe,
-        &mut t,
-        n.process_primitives_mut(),
-        &mut i,
-    )
-    .unwrap();
+    let done =
+        AwaitingParentTail::continue_child2(&mut slot, &mut t, n.process_primitives_mut(), &mut i)
+            .unwrap();
     let b = done.child2();
     for o in [
         0x90, 0x88, 0x8c, 0xac, 0xc8, 0x50, 0x54, 0x58, 0x1c, 0x20, 0x98,
@@ -477,15 +468,10 @@ fn child2_layout_reset_retains_hidden_owners_and_uses_independent590f60() {
         n.process_primitives_mut().cells().word(0x822d50).unwrap(),
         0
     );
-    let error = AwaitingParentTail::continue_child2(
-        &mut slot,
-        &s.exe,
-        &mut t,
-        n.process_primitives_mut(),
-        &mut i,
-    )
-    .err()
-    .unwrap();
+    let error =
+        AwaitingParentTail::continue_child2(&mut slot, &mut t, n.process_primitives_mut(), &mut i)
+            .err()
+            .unwrap();
     assert!(error.contains("selected590f60"));
     assert_eq!(slot.as_ref().unwrap().journal().len(), events);
     assert!(slot.as_ref().unwrap().prefix.prefix.inner.child2.is_none());
@@ -512,7 +498,6 @@ fn child2_rejects_foreign_source_owners_and_duplicate_without_consuming_candidat
     assert!(
         AwaitingParentTail::continue_child2(
             &mut slot,
-            &s.exe,
             &mut foreign_t,
             n.process_primitives_mut(),
             &mut i
@@ -522,7 +507,6 @@ fn child2_rejects_foreign_source_owners_and_duplicate_without_consuming_candidat
     assert!(
         AwaitingParentTail::continue_child2(
             &mut slot,
-            &s.exe,
             &mut t,
             foreign_n.process_primitives_mut(),
             &mut i
@@ -532,39 +516,11 @@ fn child2_rejects_foreign_source_owners_and_duplicate_without_consuming_candidat
     assert!(
         AwaitingParentTail::continue_child2(
             &mut slot,
-            &s.exe,
             &mut t,
             n.process_primitives_mut(),
             &mut foreign_i
         )
         .is_err()
-    );
-    assert!(
-        AwaitingParentTail::continue_child2(
-            &mut slot,
-            b"invalid PE",
-            &mut t,
-            n.process_primitives_mut(),
-            &mut i
-        )
-        .is_err()
-    );
-    let mut wrong = s.exe.clone();
-    let original = PeImage::parse(&s.exe).unwrap();
-    let code = original.at(0x408da0, 24).unwrap();
-    let at = wrong.windows(code.len()).position(|b| b == code).unwrap();
-    wrong[at] ^= 1;
-    assert!(
-        AwaitingParentTail::continue_child2(
-            &mut slot,
-            &wrong,
-            &mut t,
-            n.process_primitives_mut(),
-            &mut i
-        )
-        .err()
-        .unwrap()
-        .contains("source408da0")
     );
     assert_eq!(
         (
@@ -578,25 +534,14 @@ fn child2_rejects_foreign_source_owners_and_duplicate_without_consuming_candidat
         n.process_primitives_mut().main_phase(),
         MainPhase::AwaitingChild2
     );
-    let done = AwaitingParentTail::continue_child2(
-        &mut slot,
-        &s.exe,
-        &mut t,
-        n.process_primitives_mut(),
-        &mut i,
-    )
-    .unwrap();
+    let done =
+        AwaitingParentTail::continue_child2(&mut slot, &mut t, n.process_primitives_mut(), &mut i)
+            .unwrap();
     assert_eq!(done.root(), root);
     assert!(slot.is_none());
     assert!(
-        AwaitingParentTail::continue_child2(
-            &mut slot,
-            &s.exe,
-            &mut t,
-            n.process_primitives_mut(),
-            &mut i
-        )
-        .is_err()
+        AwaitingParentTail::continue_child2(&mut slot, &mut t, n.process_primitives_mut(), &mut i)
+            .is_err()
     );
 }
 #[test]
@@ -615,14 +560,8 @@ fn child2_failed_font_candidate_retains_original_slot_and_partial_products() {
     let mut slot = Some(before);
     let removed = t.fonts_mut().fonts.remove(&2).unwrap();
     assert!(
-        AwaitingParentTail::continue_child2(
-            &mut slot,
-            &s.exe,
-            &mut t,
-            n.process_primitives_mut(),
-            &mut i
-        )
-        .is_err()
+        AwaitingParentTail::continue_child2(&mut slot, &mut t, n.process_primitives_mut(), &mut i)
+            .is_err()
     );
     let retained = slot.as_ref().unwrap();
     assert_eq!(retained.root(), root);
@@ -642,14 +581,8 @@ fn child2_failed_font_candidate_retains_original_slot_and_partial_products() {
     );
     t.fonts_mut().fonts.insert(2, removed);
     assert!(
-        AwaitingParentTail::continue_child2(
-            &mut slot,
-            &s.exe,
-            &mut t,
-            n.process_primitives_mut(),
-            &mut i
-        )
-        .is_err()
+        AwaitingParentTail::continue_child2(&mut slot, &mut t, n.process_primitives_mut(), &mut i)
+            .is_err()
     );
     let retained = slot.as_ref().unwrap();
     assert_eq!(
@@ -737,14 +670,9 @@ fn child2_geometry_preserves_stack_resolved_top_shared_extents_and_true_pair_y()
     let mut n = s.navigator();
     let mut i = s.images();
     let mut slot = Some(s.child5(&mut t, &mut n, &mut i));
-    let done = AwaitingParentTail::continue_child2(
-        &mut slot,
-        &s.exe,
-        &mut t,
-        n.process_primitives_mut(),
-        &mut i,
-    )
-    .unwrap();
+    let done =
+        AwaitingParentTail::continue_child2(&mut slot, &mut t, n.process_primitives_mut(), &mut i)
+            .unwrap();
     let b = done.child2();
     let m = done.main_window();
     let pe = PeImage::parse(&s.exe).unwrap();
