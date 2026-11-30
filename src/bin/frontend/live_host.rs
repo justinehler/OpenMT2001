@@ -8,6 +8,8 @@ pub mod camera_bridge;
 pub mod camera_session_service;
 #[path = "live_host/direct_end.rs"]
 mod direct_end;
+#[path = "live_host/hover_colour_timer.rs"]
+mod hover_colour_timer;
 #[path = "live_host/planner_activity.rs"]
 mod planner_activity;
 #[path = "live_host/strategic_activity.rs"]
@@ -47,6 +49,7 @@ pub enum InputPhase {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Status {
+    pub hover_colour: openmt2001::hover_colour::Handle,
     /// Pending ordinary-UI effects. Cleanup and completion await their receipts.
     pub end_presentation: Vec<camera_bridge::EndEffect>,
     pub direct_end_pending: bool,
@@ -322,6 +325,7 @@ pub enum CameraSuppliers {
 }
 
 pub struct Host {
+    hover_colour: openmt2001::hover_colour::Handle,
     pub navigator_input: Option<navigator_input::Worker>,
     /// Barrier completion requests 0x4ebaa0 on the retained process clock.
     pub synchronize_time: bool,
@@ -612,6 +616,7 @@ impl Host {
         Self {
             synchronize_time: false,
             ai_warnings: AiWarnings::default(),
+            hover_colour: Default::default(),
             process_runtime: None,
             camera_bridge: None,
             ui_camera_source: None,
@@ -1715,6 +1720,7 @@ impl Host {
             time_display,
             cash_arrow: self.cash_arrow,
             window_texture: session.window_texture.pending(),
+            hover_colour: self.hover_colour.clone(),
             pulse_lights: session.pulse_lights.clone(),
             chimney_smoke: session.chimney_smoke.clone(),
             demolition_points: session.demolition_points.clone(),
@@ -2997,12 +3003,6 @@ impl Host {
                     Ok(0)
                 }
                 Event::Pending(
-                    openmt2001::live_commands::PendingCall::Refresh, None,
-                ) => {
-                    omitted.insert(0x41f410);
-                    Ok(0)
-                }
-                Event::Pending(
                     openmt2001::live_commands::PendingCall::World(
                         openmt2001::pending_world::Event::Progress { group, .. },
                     ),
@@ -3934,14 +3934,15 @@ impl Host {
             self.fail(error);
             return;
         }
-        let indices = match city_task_indices(&session.hooks.timers, session.connected.is_some()) {
-            Ok(indices) => indices,
-            Err(error) => {
-                self.fail(error);
-                return;
-            }
-        };
-        // The omitted presentation row does not accumulate or dispatch here.
+        let indices =
+            match hover_colour_timer::indices(&session.hooks.timers, session.connected.is_some()) {
+                Ok(indices) => indices,
+                Err(error) => {
+                    self.fail(error);
+                    return;
+                }
+            };
+        // Colour-only presentation uses the original registered 10 Hz row.
         // Keep original indices/order and stop on unsupported structural
         // edits rather than silently dropping/reidentifying task registrations.
         let identities: Vec<[u8; 4]> = session
@@ -3988,6 +3989,13 @@ impl Host {
                 Err(camera_bridge::RequestError::Retired)
             } else {
                 match address {
+                    // 4ba4d0 updates only the retained descriptor colour.
+                    0x4ba4d0 => {
+                        if let Some(process) = &self.process_runtime {
+                            hover_colour_timer::tick(&self.hover_colour, |cell| process.byte(cell));
+                        }
+                        Ok(())
+                    }
                     // 4baa10 delivers event11 every two seconds, independent
                     // of logic speed, rendering, and asynchronous status polls.
                     0x4baa10 => self
@@ -5453,3 +5461,7 @@ mod picked3d_tests;
 #[cfg(test)]
 #[path = "live_host/restored_card_tests.rs"]
 mod restored_card_tests;
+
+#[cfg(test)]
+#[path = "live_host/removal_footprint_tests.rs"]
+mod removal_footprint_tests;

@@ -2,6 +2,7 @@
 //! This is a construction stage, NOT a process UI graph or input activation.
 //! Only the concrete F layout is supplied. Other real layouts reject; no
 //! arbitrary callback, successful placeholder, heap pointer or model handle.
+use super::construction_data::ConstructionData;
 use super::{
     case_zero_text::Text,
     native_initializers as init,
@@ -12,6 +13,7 @@ use super::{
     ui_graph::PanelId,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
@@ -69,6 +71,7 @@ pub enum Layout {
 }
 pub struct Builder {
     cells: Cells,
+    data: Arc<ConstructionData>,
     panels: BTreeMap<u32, Panel>,
     caption_keys: BTreeSet<u32>,
     spans: BTreeMap<u32, u32>,
@@ -88,7 +91,7 @@ fn extent(c: &mut Cells, at: u32, b: [f32; 5]) -> Result<(), String> {
     Ok(())
 }
 /// Full default440160/440540 NORMAL field result. The525908+2c target is
-/// actual43b370 RET (checked from supplied PE). Group constructor4e69b0 gives
+/// actual43b370 RET (a method role of the birth cells). Group constructor4e69b0 gives
 /// count/capacity0, so clear4e6ac0 and resize440330 reach no dynamic storage.
 /// No fonts are reached. Unwritten padding/context24 retain their actual preimages.
 fn caption(c: &mut Cells, p: u32, steps: &mut Vec<Step>) -> Result<(), String> {
@@ -134,11 +137,12 @@ fn caption(c: &mut Cells, p: u32, steps: &mut Vec<Step>) -> Result<(), String> {
     Ok(())
 }
 impl Builder {
-    /// Cells are moved from the actual PE process allocation or explicit
+    /// Cells are moved from the interface birth storage or explicit
     /// supplied live storage. This factory never zero-initializes heap bytes.
-    pub fn new(cells: Cells) -> Self {
+    pub fn new(cells: Cells, data: Arc<ConstructionData>) -> Self {
         Self {
             cells,
+            data,
             panels: BTreeMap::new(),
             caption_keys: BTreeSet::new(),
             spans: BTreeMap::new(),
@@ -147,7 +151,7 @@ impl Builder {
         }
     }
     pub fn add_primary_model(&mut self, model: CpuModel) -> Result<(), String> {
-        self.resources.insert_primary(&self.cells, model)
+        self.resources.insert_primary(&self.data.models, model)
     }
     fn admit_span(&self, p: u32, len: u32) -> Result<(), String> {
         let end = p
@@ -310,11 +314,8 @@ impl Builder {
             }
             self.steps.push(Step::Names(p));
             //Two separate native float stores; second reloads rounded Z.
-            let negative = self.cells.float(0x525264)?;
-            let offset = self.cells.float(0x525034)?;
-            if !negative.is_finite() || !offset.is_finite() {
-                return Err("Actual UI Z constants outside finite primitive domain".into());
-            }
+            let negative = self.data.layout.metrics.model_depth_factor;
+            let offset = self.data.layout.metrics.edge_margin;
             let samples =
                 u32::from(u16::from_le_bytes(m.header[..2].try_into().unwrap())) * m.frame_count();
             if samples as i32 > 0 {
@@ -418,10 +419,14 @@ impl Builder {
                 init::navigator43d010_scalar(&mut self.cells, p)?;
                 //Native43af30 starts an extent of zeros/depth. Missing NAME
                 //thus gives that extent;43aca0's -1 remains a no-write query.
-                for (name, at) in [(0x5364ac, 0x15e4), (0x5364ac, 0x15c8), (0x534ed0, 0x15f8)] {
-                    let name = self.cells.ntbs(name, 256)?;
+                let names = &self.data.layout.names;
+                for (name, at) in [
+                    (&names.navigator_window, 0x15e4),
+                    (&names.navigator_window, 0x15c8),
+                    (&names.navigator_back, 0x15f8),
+                ] {
                     let m = self.resources.models.get_mut(&key).unwrap();
-                    let part = m.find(Some(&name))?;
+                    let part = m.find(Some(name))?;
                     let mut e = [0., 0., 0., 0., 0.5];
                     if let Some(r) = m.region(part, last)? {
                         e[..4].copy_from_slice(&r)
@@ -450,6 +455,7 @@ impl Builder {
             );
         }
         Ok(Primitives {
+            data: self.data,
             caption_keys: self.caption_keys,
             spans: self.spans,
             construction_identity: super::main_construction::ResourceIdentity::new(),
@@ -464,6 +470,7 @@ impl Builder {
     }
 }
 pub struct Primitives {
+    data: Arc<ConstructionData>,
     caption_keys: BTreeSet<u32>,
     spans: BTreeMap<u32, u32>,
     //Frozen construction cells after transfer to typed Text. Not exposed for
@@ -496,13 +503,17 @@ impl Primitives {
     ///Actual Navigator asset-load entry calls this with its successfully
     ///parsed retained model. This owner lives with that application's asset
     ///owner; no epoch/Pool lifecycle is reimplemented here.
-    pub fn navigator(executable: &[u8], model: CpuModel) -> Result<Self, String> {
-        let mut b = Builder::new(Cells::process_allocation(executable)?);
+    pub fn navigator(data: Arc<ConstructionData>, model: CpuModel) -> Result<Self, String> {
+        let mut b = Builder::new(Cells::interface_birth(), data);
         b.add_primary_model(model)?;
         b.navigator()?;
         b.bind_prefix(0x58cdb0, Some(PanelId::F), None, Group::Primary)?;
         b.layout(0x58cdb0, Layout::Navigator)?;
         b.finish()
+    }
+    /// The named inputs every later construction family reads.
+    pub fn data(&self) -> Arc<ConstructionData> {
+        self.data.clone()
     }
     pub fn main_phase(&self) -> MainPhase {
         self.main_phase
@@ -599,6 +610,7 @@ impl Primitives {
             return Err("A prefix phase not claimed".into());
         }
         let mut b = Builder {
+            data: self.data.clone(),
             cells: self.cells.take().ok_or("nested process construction")?,
             panels: std::mem::take(&mut self.panels),
             caption_keys: std::mem::take(&mut self.caption_keys),

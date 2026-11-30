@@ -3,6 +3,16 @@ use super::*;
 use openmt2001::stall::SenderExt;
 
 impl Intro {
+    /// A level script waits, for a bounded time, while the UI thread answers its
+    /// camera call. A hidden window may get no redraw (Wayland withholds them),
+    /// so the event loop answers these calls on its own turns too.
+    pub(crate) fn service_script_camera(&mut self) -> Result<(), String> {
+        if let Some(view) = &mut self.inspection {
+            let _scope = self.assets.inputs.capabilities.enter();
+            camera_producer::script::service(view, &self.assets)?;
+        }
+        Ok(())
+    }
     pub(super) fn service_camera_requests(&mut self) -> Result<(), String> {
         if let Some(view) = &mut self.inspection {
             camera_producer::script::service(view, &self.assets)?;

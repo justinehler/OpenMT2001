@@ -483,7 +483,12 @@ fn selection_assets(inputs: &SceneInputs) -> crate::selection::Assets {
     let index =
         openmt2001::archive::ArchiveIndex::parse(&inputs.directory, inputs.archive.len() as u64)
             .unwrap();
-    crate::selection::Assets::load(&inputs.executable, &index, &inputs.archive).unwrap()
+    crate::selection::Assets::load(
+        &openmt2001::pe::PeImage::parse(&inputs.executable).unwrap(),
+        &index,
+        &inputs.archive,
+    )
+    .unwrap()
 }
 fn linked_hit(
     loaded: &LoadedInspection,
@@ -2314,9 +2319,12 @@ fn original_tutorial_one_and_four_start_in_pacific_block_view() {
                 inputs.archive.len() as u64,
             )
             .unwrap();
-            let assets =
-                crate::selection::Assets::load(&inputs.executable, &index, &inputs.archive)
-                    .unwrap();
+            let assets = crate::selection::Assets::load(
+                &openmt2001::pe::PeImage::parse(&inputs.executable).unwrap(),
+                &index,
+                &inputs.archive,
+            )
+            .unwrap();
             for id in [100000, 100003] {
                 let mut launch = setup(&inputs);
                 launch.preview = crate::singleplayer::Preview::Scenario(id);
@@ -2413,9 +2421,12 @@ fn original_tutorial_one_holds_pacific_block_view_through_second_prompt() {
                 inputs.archive.len() as u64,
             )
             .unwrap();
-            let assets =
-                crate::selection::Assets::load(&inputs.executable, &index, &inputs.archive)
-                    .unwrap();
+            let assets = crate::selection::Assets::load(
+                &openmt2001::pe::PeImage::parse(&inputs.executable).unwrap(),
+                &index,
+                &inputs.archive,
+            )
+            .unwrap();
             let mut launch = setup(&inputs);
             launch.preview = crate::singleplayer::Preview::Scenario(100000);
             let (loaded, mut session) = inputs

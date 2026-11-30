@@ -1,5 +1,6 @@
 //! Original40f260 Locator business list and live report navigation.
 use crate::ui::{self, Surface};
+use openmt2001::content_path::ContentPath as _;
 use openmt2001::executable::text_fields::TextEntry;
 #[path = "locator/activity.rs"]
 pub mod activity;
@@ -524,7 +525,7 @@ impl Assets {
         let font_textures = TextureSet::parse(payload("gamedata2/font640/textures.gtd")?)
             .map_err(|e| e.to_string())?;
         let (fonts, tab) = report_text::load_font(&font_textures.textures, |name| {
-            fs::read(installer.join(name)).map_err(|e| e.to_string())
+            fs::read(installer.content_join(name)).map_err(|e| e.to_string())
         })?;
         let property_title_fonts = TextureSet::parse(payload("gamedata2/font640/textures.gtd")?)
             .map_err(|e| e.to_string())?
@@ -532,8 +533,9 @@ impl Assets {
             .iter()
             .map(Surface::from_cached_texture)
             .collect();
-        let property_title_tab = fs::read(installer.join("Standard/fonts/tahoma12bldnoantip.tab"))
-            .map_err(|e| e.to_string())?;
+        let property_title_tab =
+            fs::read(installer.content_join("Standard/fonts/tahoma12bldnoantip.tab"))
+                .map_err(|e| e.to_string())?;
         let mut order = [0; 45];
         for (v, b) in order
             .iter_mut()
@@ -575,7 +577,7 @@ impl Assets {
         let mut commodity = openmt2001::commodity_script::State::from_v14(&image, [0; 5])?;
         let mut runtime = openmt2001::lua4::Runtime::new()?;
         let bindings = openmt2001::commodity_script::Bindings::register(&mut runtime, &image, 100)?;
-        let source = fs::read(installer.join("scripts/DEFAULT/commoditysettings.lua"))
+        let source = fs::read(installer.content_join("scripts/DEFAULT/commoditysettings.lua"))
             .map_err(|e| e.to_string())?;
         runtime.execute(
             "Locator default commodity grouping",
@@ -585,8 +587,8 @@ impl Assets {
         let memberships = commodity.memberships;
         let bounds = regions[9];
         let (list, scrollbar) = type_list_layout(bounds, generic.textures[105].width as f32);
-        let ownership_tab =
-            fs::read(installer.join("Standard/fonts/cust640p.tab")).map_err(|e| e.to_string())?;
+        let ownership_tab = fs::read(installer.content_join("Standard/fonts/cust640p.tab"))
+            .map_err(|e| e.to_string())?;
         let ownership_fonts = TextureSet::parse(payload("gamedata2/font640/textures.gtd")?)
             .map_err(|e| e.to_string())?
             .textures[..2]
@@ -708,7 +710,7 @@ impl Assets {
                 .iter()
                 .map(Surface::from_cached_texture)
                 .collect(),
-            rights_tab: fs::read(installer.join("Standard/fonts/cust640p.tab"))
+            rights_tab: fs::read(installer.content_join("Standard/fonts/cust640p.tab"))
                 .map_err(|e| e.to_string())?,
             offer_button_fonts: TextureSet::parse(payload("gamedata2/font640/textures.gtd")?)
                 .map_err(|e| e.to_string())?
@@ -718,8 +720,10 @@ impl Assets {
                 .iter()
                 .map(Surface::from_cached_texture)
                 .collect(),
-            offer_button_tab: fs::read(installer.join("Standard/fonts/tahoma11noantip.tab"))
-                .map_err(|e| e.to_string())?,
+            offer_button_tab: fs::read(
+                installer.content_join("Standard/fonts/tahoma11noantip.tab"),
+            )
+            .map_err(|e| e.to_string())?,
             currency_suffix: names.get(3).and_then(|s| s.first()).copied() != Some(0x4c),
             city_header: city_layout.header,
             city_tab_heights,

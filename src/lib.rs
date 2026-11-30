@@ -33,6 +33,7 @@ pub mod game_data;
 pub mod geometry;
 pub mod hourly;
 pub mod housing;
+pub mod hover_colour;
 pub mod human_dialog;
 pub mod installshield;
 pub mod iso9660;
@@ -277,5 +278,6 @@ mod account_posting_test_support;
 
 /// Feature-level notices for optional user-supplied content.
 pub mod content_notice;
+pub mod content_path;
 
 pub mod city_light_locators;

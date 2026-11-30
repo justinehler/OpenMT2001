@@ -267,6 +267,11 @@ Native vtables become checked method-role/entity references, never code payload.
 Use the same mutable owner for preimage checks and later mutation. Then remove
 all whole-section imports; do not hide one inside an item called “process data.”
 
+N11 migration status: `interface.text_literals@1` (version label format,
+separator, row colours) and `interface.image_collection@1` (640x480 interface
+image archive name) are located in the supported builds. The rest of the window
+start path still reads fixed positions (#1286).
+
 N10 migration status: `process.startup@1` retains the #1157 loader-root
 projection; frontend and headless process birth use the installation's shared
 store. `process.font_selector@1` retains the cached font and two pending batch
@@ -284,18 +289,30 @@ and panel atlas share those collections. `process.board_font_path@1` is separate
 an unresolved optional board-format preimage does not disable core fonts or the
 actual board bank, and leaves native filename scratch unknown. The four known
 copies retain their own core paths; moved-layout discovery uses long code
-relationships, with whole-file/code-section metadata as fast paths. Board-format
-discovery remains unresolved on the supplied 1.0/1.2 copies.
+relationships, with whole-file/code-section metadata as fast paths. Both products
+are located on the supplied 1.0, 1.2, 1.3 and 1.4 copies.
 
-Still open in N10: all 18 primary, 23 frontend and seven auction entity births,
-native method-role normalization, the generic PE/Cells helpers and static
-presentation reads in the constructor families. `Primitives::navigator` still
-uses `Cells::process_allocation`; its retained cells feed caption preimages,
-model/name registrations and subsequent main/property/business/child-five/tail
-construction. That section import cannot be removed until all those consumers
-have named inputs. Startup's separate bulk-allocation compatibility branch is
-compiled only for authored tests. These partial migrations do not establish
-older-version menu/setup/city rendering or N10/N12 closure.
+The navigator and main panel construction (navigator birth, 41dcf0 with its
+property, child-five, business and parent-tail continuations) reads named items
+only: `interface.panel_models` (primary, frontend and auction model names),
+`interface.panel_layout` (distances, region and mode rows, model region names,
+title colour, currency formats) and `interface.property_panel` (labels, images,
+category tables; text fields are canonical identities), with
+`interface.text_literals`. The primitive owner keeps them for the process
+lifetime. Its cells are `Cells::interface_birth`: zero storage at the engine's
+1.4 keys plus two method roles, with no section of the supplied file. The four
+supplied versions give the same items and the same constructed panel. The
+retired comparisons of code windows and dispatch words described the 1.4 file;
+they have no counterpart on other builds.
+
+Still open in N10: the other primary, frontend and seven auction entity births,
+native method-role normalization, the generic PE/Cells helpers and the
+remaining presentation reads of `intro/camera_live` outside construction
+(property descriptor reset transform, live capture inputs, the main model
+toggle name and the case-zero currency formats). Startup's separate
+bulk-allocation compatibility branch is compiled only for authored tests. These
+partial migrations do not establish older-version menu/setup/city rendering or
+N10/N12 closure.
 
 **Common gate for every Layer 1 subsystem PR:** behavior-neutral on actual 1.4
 files; existing original-backed tests still pass on the final head, including
