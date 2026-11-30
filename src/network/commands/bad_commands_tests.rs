@@ -376,6 +376,10 @@ fn bad_auction_phases_participants_and_amounts_are_identical_noops() {
             (1, 0, 0),
             (2, 0, 0),
         ] {
+            // Out-of-turn pass/withdraw is a native command, not bad input.
+            if phase == 2 && matches!(action, 1 | 2) {
+                continue;
+            }
             probes.push((
                 phase,
                 auction(
