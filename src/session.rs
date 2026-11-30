@@ -628,7 +628,10 @@ impl<'data> Session<'data> {
         assets: &CommandAssets<'_, '_>,
         event: impl FnMut(crate::live_commands::Event) -> Result<(), String>,
     ) -> Result<(), String> {
-        self.command_batch(None, assets, event)
+        let result = self.command_batch(None, assets, event);
+        // The original keeps one player record that commands update directly;
+        // copy the accounts into it, as after a tick batch.
+        result.and_then(|()| self.roster.publish_accounts(&self.world.city))
     }
 
     ///48b350/48b480 callbacks use the retained current-player scratch packet.
