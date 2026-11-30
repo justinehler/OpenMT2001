@@ -349,8 +349,8 @@ impl TestSession {
                                 accounting_enabled: true,
                                 notifications: false,
                                 tutorial_state: 0,
-                                network_enabled: true,
-                                network_override: false,
+                                network_enabled: controls.network_enabled,
+                                network_override: controls.network_override,
                                 utility_factor: 0.,
                             },
                             &mut TestGeometry,
@@ -2650,6 +2650,10 @@ fn saved_due_terms_with_tenants(rent: f32) {
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut restored = TestSession::new(&image, &board);
     let mut live = TestSession::new(&image, &board);
+    // Save restoration is offline; these intentionally partial saved records
+    // do not meet the connected adapter's live-target invariants.
+    restored.controls.network_enabled = false;
+    live.controls.network_enabled = false;
     let mut saved = Vec::new();
     let mut section = |tag: u32, payload: &[u8]| {
         saved.extend_from_slice(&tag.to_le_bytes());
@@ -3035,3 +3039,5 @@ fn zero_due_keeps_immediate_auction_sentinel_and_rejects_ordinary_payloads() {
             .unwrap();
     }
 }
+
+mod bad_commands_tests;
