@@ -223,26 +223,19 @@ impl Assets {
             .try_into()
             .map_err(|_| "Stats font count")?;
         let image = openmt2001::pe::PeImage::parse(executable)?;
-        let word = |at| {
-            image
-                .at(at, 4)
-                .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
-        };
-        let colors = (0..10)
-            .map(|i| word(0x541af0 + i * 40))
-            .collect::<Result<Vec<_>, _>>()?
-            .try_into()
-            .map_err(|_| "Stats palette count")?;
-        let icons = (0..10)
-            .map(|i| {
-                Ok([
-                    word(0x541b00 + i * 40)? as usize,
-                    word(0x541b08 + i * 40)? as usize,
-                ])
-            })
-            .collect::<Result<Vec<_>, String>>()?
-            .try_into()
-            .map_err(|_| "Stats icon count")?;
+        let characters = image
+            .game_data()?
+            .get(openmt2001::game_data::front_end::CHARACTER_ART)
+            .map_err(|error| error.to_string())?;
+        let colors = characters.rows.map(|row| row.color);
+        let icons = characters
+            .rows
+            .map(|row| [row.buttons[0] as usize, row.buttons[2] as usize]);
+        let body = image
+            .game_data()?
+            .get(openmt2001::game_data::front_end::PANEL_COLORS)
+            .map_err(|error| error.to_string())?
+            .body();
         Ok(Self {
             model,
             regions,
@@ -252,7 +245,7 @@ impl Assets {
             strings: strings.iter().map(|s| s.to_vec()).collect(),
             colors,
             icons,
-            body: word(0x5362c0)?,
+            body,
             root,
         })
     }

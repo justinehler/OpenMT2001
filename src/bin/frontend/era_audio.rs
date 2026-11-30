@@ -12,22 +12,15 @@ use std::{
 
 pub use openmt2001::audio_requests::era::{Operation, Request, request};
 
-const SONGS: [(u32, &str); 7] = [
-    (0x542c90, "music_30s.wma"),
-    (0x542c80, "music_40s.wma"),
-    (0x542c70, "music_50s.wma"),
-    (0x542c60, "music_60s.wma"),
-    (0x542c50, "music_70s.wma"),
-    (0x542c40, "music_80s.wma"),
-    (0x542c30, "music_90s.wma"),
+const SONGS: [&str; 7] = [
+    "music_30s.wma",
+    "music_40s.wma",
+    "music_50s.wma",
+    "music_60s.wma",
+    "music_70s.wma",
+    "music_80s.wma",
+    "music_90s.wma",
 ];
-
-fn checked_name(image: &PeImage<'_>, address: u32, expected: &str) -> Result<(), String> {
-    if image.at(address, expected.len() + 1)? != [expected.as_bytes(), &[0]].concat() {
-        return Err(format!("v1.4 era sound string changed at {address:08x}"));
-    }
-    Ok(())
-}
 
 #[derive(Clone)]
 pub struct Assets {
@@ -102,8 +95,12 @@ impl Assets {
     pub fn load(image: &PeImage<'_>, installer: &Path, ffmpeg: &Path) -> Result<Self, String> {
         let directory = installer.join("Standard/sound/music");
         let mut found = Vec::with_capacity(SONGS.len());
-        for (address, name) in SONGS {
-            checked_name(image, address, name)?;
+        let names = image
+            .game_data()?
+            .get(openmt2001::game_data::front_end::ERA_MUSIC_NAMES)
+            .map_err(|error| error.to_string())?;
+        for name in SONGS {
+            let name = names.require(name)?;
             let path = crate::transport_audio::original_case_path(&directory.join(name))?;
             if !path.is_file() {
                 return Err(format!("{}: original era song missing", path.display()));
@@ -111,8 +108,8 @@ impl Assets {
             found.push(path);
         }
         let songs: [PathBuf; 7] = found.try_into().map_err(|_| "era song catalog length")?;
-        checked_name(image, 0x542c20, "music_intro.wma")?;
-        checked_name(image, 0x5419bc, "presixoclock.wav")?;
+        names.require("music_intro.wma")?;
+        names.require("presixoclock.wav")?;
         let before_six = pcm16(&installer.join("Standard/sound/high/presixoclock.wav"))?;
         Ok(Self {
             songs,
@@ -687,8 +684,29 @@ mod tests {
         let image = PeImage::parse(&exe).unwrap();
         // 4952f0 registers indices 0..6 through 4ad740 using these exact
         // string pointers, then starts music_intro through 4ad670.
-        for (i, (pointer, name)) in SONGS.iter().enumerate() {
-            checked_name(&image, *pointer, name).unwrap();
+        let names = image
+            .game_data()
+            .unwrap()
+            .get(openmt2001::game_data::front_end::ERA_MUSIC_NAMES)
+            .unwrap();
+        let literal = |at: u32, name: &str| {
+            assert_eq!(names.require(name).unwrap(), name);
+            assert_eq!(
+                image.at(at, name.len() + 1).unwrap(),
+                [name.as_bytes(), &[0]].concat()
+            );
+        };
+        let pointers = [
+            0x542c90_u32,
+            0x542c80,
+            0x542c70,
+            0x542c60,
+            0x542c50,
+            0x542c40,
+            0x542c30,
+        ];
+        for (i, (pointer, name)) in pointers.iter().zip(SONGS).enumerate() {
+            literal(*pointer, name);
             let push_name = image.at(0x4952fc + i as u32 * 0x11, 5).unwrap();
             assert_eq!(push_name[0], 0x68);
             assert_eq!(
@@ -696,7 +714,7 @@ mod tests {
                 *pointer
             );
         }
-        checked_name(&image, 0x542c20, "music_intro.wma").unwrap();
+        literal(0x542c20, "music_intro.wma");
         assert_eq!(image.at(0x495371, 1).unwrap(), &[0x68]);
         assert_eq!(
             u32::from_le_bytes(image.at(0x495372, 4).unwrap().try_into().unwrap()),

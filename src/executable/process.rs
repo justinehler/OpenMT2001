@@ -10,6 +10,7 @@ use crate::process_image::Cells;
 mod contexts;
 mod font_paths;
 mod font_selector;
+mod front_end;
 mod interface;
 
 /// Canonical keys describe fields, not offsets from a relocated section base.
@@ -308,6 +309,7 @@ pub(crate) fn extract_named(
     }
     font_paths::extract_named(image.raw(), builder)?;
     interface::extract_named(image.raw(), builder)?;
+    front_end::extract_named(image, builder)?;
     Ok(())
 }
 

@@ -1919,21 +1919,10 @@ mod tests {
     }
 
     pub(super) fn test_route() -> Route {
-        // Only the setup options need a PE here; seven empty synthetic rows
-        // keep this chat/worker integration test independent of original files.
-        let mut exe = vec![0u8; 0x200 + 7 * 24];
-        exe[..2].copy_from_slice(b"MZ");
-        exe[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
-        exe[0x40..0x44].copy_from_slice(b"PE\0\0");
-        exe[0x44..0x46].copy_from_slice(&0x14cu16.to_le_bytes());
-        exe[0x46..0x48].copy_from_slice(&1u16.to_le_bytes());
-        exe[0x54..0x56].copy_from_slice(&32u16.to_le_bytes());
-        exe[0x58..0x5a].copy_from_slice(&0x10bu16.to_le_bytes());
-        exe[0x74..0x78].copy_from_slice(&openmt2001::skirmish::OPTION_BASE.to_le_bytes());
-        exe[0x88..0x8c].copy_from_slice(&(7u32 * 24).to_le_bytes());
-        exe[0x8c..0x90].copy_from_slice(&0x200u32.to_le_bytes());
-        let image = openmt2001::pe::PeImage::parse(&exe).unwrap();
-        let options = openmt2001::skirmish::Options::from_pe(&image).unwrap();
+        // Seven empty rows keep this chat/worker integration test independent
+        // of original files.
+        let options =
+            openmt2001::skirmish::Options::from_rules(vec![Default::default(); 7]).unwrap();
         Route {
             request: None,
             busy: false,

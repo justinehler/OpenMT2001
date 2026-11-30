@@ -477,6 +477,7 @@ pub mod cards;
 pub mod audio;
 pub mod world;
 
+pub mod front_end;
 pub mod presentation;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;

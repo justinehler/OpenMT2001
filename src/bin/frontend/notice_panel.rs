@@ -45,15 +45,10 @@ impl Assets {
         )
         .map_err(|e| e.to_string())?;
         let image = PeImage::parse(exe)?;
-        let table = |base: u32, count: u32, stride: u32| -> Result<Vec<u32>, String> {
-            (0..count)
-                .map(|i| {
-                    Ok(u32::from_le_bytes(
-                        image.at(base + i * stride, 4)?.try_into().unwrap(),
-                    ))
-                })
-                .collect()
-        };
+        let characters = image
+            .game_data()?
+            .get(openmt2001::game_data::front_end::CHARACTER_ART)
+            .map_err(|error| error.to_string())?;
         Ok(Self {
             fonts: set.textures[6..8]
                 .iter()
@@ -68,7 +63,7 @@ impl Assets {
             businesses: (0..45)
                 .map(|i| image.text_id(TextEntry::BusinessName(i)))
                 .collect::<Result<_, _>>()?,
-            colors: table(0x541af0, 10, 40)?,
+            colors: characters.rows.map(|row| row.color).to_vec(),
         })
     }
     fn text(&self, notice: &Notice) -> Result<Vec<u8>, String> {

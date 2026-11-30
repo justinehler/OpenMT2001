@@ -345,25 +345,25 @@ impl Assets {
             &archive,
         )?;
         let result_audio = crate::result_presentation::audio::Assets::load(
-            &openmt2001::pe::PeImage::parse(&executable)?,
+            &openmt2001::pe::PeImage::with_game_data(&executable, &game_data)?,
             &paths.installer,
             &paths.ffmpeg,
         )?;
         let auction_audio = crate::auction_audio::Assets::load(
-            &openmt2001::pe::PeImage::parse(&executable)?,
+            &openmt2001::pe::PeImage::with_game_data(&executable, &game_data)?,
             &paths.installer,
         )?;
         let transport_audio = crate::transport_audio::Assets::load(
-            &openmt2001::pe::PeImage::parse(&executable)?,
+            &openmt2001::pe::PeImage::with_game_data(&executable, &game_data)?,
             &paths.installer,
         )?;
         let era_audio = crate::era_audio::Assets::load(
-            &openmt2001::pe::PeImage::parse(&executable)?,
+            &openmt2001::pe::PeImage::with_game_data(&executable, &game_data)?,
             &paths.installer,
             &paths.ffmpeg,
         )?;
         let gameplay_sound = crate::gameplay_sound::Assets::load(
-            &openmt2001::pe::PeImage::parse(&executable)?,
+            &openmt2001::pe::PeImage::with_game_data(&executable, &game_data)?,
             &paths.installer,
         )?;
         let time_panel = crate::time_panel::Assets::load_shared(

@@ -1576,18 +1576,7 @@ mod map_catalog_state_tests {
     }
     #[test]
     fn seventeen_character_default_survives_open_and_confirm() {
-        let mut pe = vec![0u8; 0x200 + 7 * 24];
-        pe[..2].copy_from_slice(b"MZ");
-        pe[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
-        pe[0x40..0x44].copy_from_slice(b"PE\0\0");
-        pe[0x44..0x46].copy_from_slice(&0x14cu16.to_le_bytes());
-        pe[0x46..0x48].copy_from_slice(&1u16.to_le_bytes());
-        pe[0x54..0x56].copy_from_slice(&32u16.to_le_bytes());
-        pe[0x58..0x5a].copy_from_slice(&0x10bu16.to_le_bytes());
-        pe[0x74..0x78].copy_from_slice(&openmt2001::skirmish::OPTION_BASE.to_le_bytes());
-        pe[0x88..0x8c].copy_from_slice(&(7u32 * 24).to_le_bytes());
-        pe[0x8c..0x90].copy_from_slice(&0x200u32.to_le_bytes());
-        let options = Options::from_pe(&PeImage::parse(&pe).unwrap()).unwrap();
+        let options = Options::from_rules(vec![Default::default(); 7]).unwrap();
         let mut catalog = Catalog::default();
         catalog
             .register(
@@ -1643,21 +1632,7 @@ mod map_catalog_state_tests {
     #[test]
     fn network_host_section_headers_match_skirmish_draw_output() {
         // A minimal inert PE supplies a synthetic Profit option to the real parser.
-        let mut pe = vec![0u8; 0x200 + 7 * 24];
-        pe[..2].copy_from_slice(b"MZ");
-        pe[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
-        pe[0x40..0x44].copy_from_slice(b"PE\0\0");
-        pe[0x44..0x46].copy_from_slice(&0x14cu16.to_le_bytes());
-        pe[0x46..0x48].copy_from_slice(&1u16.to_le_bytes());
-        pe[0x54..0x56].copy_from_slice(&32u16.to_le_bytes());
-        pe[0x58..0x5a].copy_from_slice(&0x10bu16.to_le_bytes());
-        pe[0x74..0x78].copy_from_slice(&openmt2001::skirmish::OPTION_BASE.to_le_bytes());
-        pe[0x88..0x8c].copy_from_slice(&(7u32 * 24).to_le_bytes());
-        pe[0x8c..0x90].copy_from_slice(&0x200u32.to_le_bytes());
-        for (i, word) in [3u32, 1884, 100, 10000, 100, 1000].into_iter().enumerate() {
-            pe[0x200 + i * 4..0x204 + i * 4].copy_from_slice(&word.to_le_bytes());
-        }
-        let options = Options::from_pe(&PeImage::parse(&pe).unwrap()).unwrap();
+        let options = Options::from_rules(vec![Default::default(); 7]).unwrap();
         let mut panel = SetupPanel::inert(options);
         panel.fonts = (0..4)
             .map(|_| Typeface {

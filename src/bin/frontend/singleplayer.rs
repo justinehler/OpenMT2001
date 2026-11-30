@@ -1796,19 +1796,20 @@ impl SinglePlayer {
             .map(Surface::from_cached_texture)
             .collect();
         let pe = PeImage::parse(executable)?;
-        let mut characters = vec![];
         // 4a8c68 indexes these40-byte descriptors; 4a8cb2/4a8cd9 draw token/portrait.
-        for i in 0..10 {
-            let raw = pe.at(0x541ae8 + i * 40, 24)?;
-            let w = |at| u32::from_le_bytes(raw[at..at + 4].try_into().unwrap());
-            characters.push(Character {
-                name: w(0) as usize,
-                description: w(4) as usize,
-                color: w(8),
-                token: w(16) as usize,
-                portrait: w(20) as usize,
-            });
-        }
+        let characters = pe
+            .game_data()?
+            .get(openmt2001::game_data::front_end::CHARACTER_ART)
+            .map_err(|error| error.to_string())?
+            .rows
+            .map(|row| Character {
+                name: row.name.0 as usize,
+                description: row.description.0 as usize,
+                color: row.color,
+                token: row.token as usize,
+                portrait: row.portrait as usize,
+            })
+            .to_vec();
         Ok(Self {
             custom: None,
             scenario: panel(

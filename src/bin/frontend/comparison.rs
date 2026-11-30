@@ -445,31 +445,24 @@ impl Assets {
                 .map(Surface::from_cached_texture)
                 .collect();
         let image = openmt2001::pe::PeImage::parse(exe)?;
-        let body = u32::from_le_bytes(image.at(0x5362c0, 4)?.try_into().unwrap());
+        let body = image
+            .game_data()?
+            .get(openmt2001::game_data::front_end::PANEL_COLORS)
+            .map_err(|error| error.to_string())?
+            .body();
         add_background(&mut closed, &closed_regions, 0, body)?;
         add_background(&mut open, &open_regions, 9, body)?;
-        let mut colors = [0; 10];
-        let mut icons = [0; 10];
-        let mut chat_portraits = [[0; 3]; 10];
-        for i in 0..10 {
-            colors[i] =
-                u32::from_le_bytes(image.at(0x541af0 + i as u32 * 40, 4)?.try_into().unwrap());
-            icons[i] =
-                u32::from_le_bytes(image.at(0x541b00 + i as u32 * 40, 4)?.try_into().unwrap())
-                    as usize;
-        }
+        let characters = image
+            .game_data()?
+            .get(openmt2001::game_data::front_end::CHARACTER_ART)
+            .map_err(|error| error.to_string())?;
+        let colors = characters.rows.map(|row| row.color);
+        let icons = characters.rows.map(|row| row.buttons[0] as usize);
         // 419fa0 installs the 541b00 portrait table in normal/held/hover
         // image slots; the table itself stores normal/hover/held.
-        for (token, states) in chat_portraits.iter_mut().enumerate() {
-            for (state, texture) in states.iter_mut().enumerate() {
-                *texture = u32::from_le_bytes(
-                    image
-                        .at(0x541b00 + token as u32 * 40 + [0, 8, 4][state], 4)?
-                        .try_into()
-                        .unwrap(),
-                ) as usize;
-            }
-        }
+        let chat_portraits = characters
+            .rows
+            .map(|row| [0, 2, 1].map(|state| row.buttons[state] as usize));
         Ok(Self {
             base: [closed, open],
             regions: [closed_regions, open_regions],

@@ -80,20 +80,6 @@ pub struct Assets {
     block_owl: Vec<f32>,
 }
 
-fn checked_name(
-    image: &PeImage<'_>,
-    address: u32,
-    expected: &'static str,
-) -> Result<&'static str, String> {
-    let actual = image.at(address, expected.len() + 1)?;
-    if actual != [expected.as_bytes(), &[0]].concat() {
-        return Err(format!(
-            "v1.4 transport sound string changed at {address:08x}"
-        ));
-    }
-    Ok(expected)
-}
-
 fn pcm16(path: &Path) -> Result<Vec<f32>, String> {
     let path = original_case_path(path)?;
     let bytes = openmt2001::stall::read(&path, openmt2001::stall_site!("scenario/audio file read"))
@@ -189,71 +175,51 @@ fn coast_level(camera_z: f32) -> Option<i32> {
 impl Assets {
     pub fn load(image: &PeImage<'_>, installer: &Path) -> Result<Self, String> {
         let directory = installer.join("Standard/sound/high");
-        for (address, name) in [
-            (0x5451b0, "wavcrash2.wav"),
-            (0x545220, "Block_Sounds\\ambi_factory_1.wav"),
-            (0x5451fc, "Block_Sounds\\SchoolPlayground.wav"),
-            (0x544ff8, "block_sounds//ambi_park_1.wav"),
-            (0x54508c, "block_sounds//ambi_park_2.wav"),
-            (0x545018, "block_sounds//owl6.wav"),
+        let names = image
+            .game_data()?
+            .get(openmt2001::game_data::front_end::TRANSPORT_EFFECT_NAMES)
+            .map_err(|error| error.to_string())?;
+        for name in [
+            "wavcrash2.wav",
+            "Block_Sounds\\ambi_factory_1.wav",
+            "Block_Sounds\\SchoolPlayground.wav",
+            "block_sounds//ambi_park_1.wav",
+            "block_sounds//ambi_park_2.wav",
+            "block_sounds//owl6.wav",
         ] {
-            checked_name(image, address, name)?;
+            names.require(name)?;
         }
         let blocks = directory.join("Block_Sounds");
         Ok(Self {
             spatial_enabled: true,
-            train_motion: pcm16(&directory.join(checked_name(
-                image,
-                0x54513c,
-                "ambi_any_traff_trainmotion30.wav",
-            )?))?,
-            train_toot: pcm16(&directory.join(checked_name(
-                image,
-                0x545240,
-                "spot_any_train_toot30.wav",
-            )?))?,
-            road_ambient: pcm16(&directory.join(checked_name(
-                image,
-                0x5450f8,
-                "ambi_day_traff_busycity.wav",
-            )?))?,
-            road_motor: pcm16(&directory.join(checked_name(image, 0x5450ec, "motor2.wav")?))?,
-            resident_crowd: pcm16(&directory.join(checked_name(
-                image,
-                0x5450d0,
-                "ambi_day_peop_busycity.wav",
-            )?))?,
+            train_motion: pcm16(
+                &directory.join(names.require("ambi_any_traff_trainmotion30.wav")?),
+            )?,
+            train_toot: pcm16(&directory.join(names.require("spot_any_train_toot30.wav")?))?,
+            road_ambient: pcm16(&directory.join(names.require("ambi_day_traff_busycity.wav")?))?,
+            road_motor: pcm16(&directory.join(names.require("motor2.wav")?))?,
+            resident_crowd: pcm16(&directory.join(names.require("ambi_day_peop_busycity.wav")?))?,
             coast: load_coast(&directory),
-            near_aircraft: pcm16(&directory.join(checked_name(
-                image,
-                0x54511c,
-                "ambi_any_traff_carengine006.wav",
-            )?))?,
+            near_aircraft: pcm16(
+                &directory.join(names.require("ambi_any_traff_carengine006.wav")?),
+            )?,
             // 4af788 requests this name, but some original installations
             // omit it. A failed optional voice must not disable all city audio.
-            later_aircraft: pcm16(&directory.join(checked_name(image, 0x545114, "air.wav")?)).ok(),
-            ship_engine: pcm16(&directory.join(checked_name(image, 0x5451a0, "shipengine.wav")?))?,
-            ship_horn: pcm16(&directory.join(checked_name(image, 0x5451ec, "shiphorn.wav")?))?,
-            ocean_liner: pcm16(&directory.join(checked_name(image, 0x5451dc, "oceanlin.wav")?))?,
-            crane_start: pcm16(&directory.join(checked_name(image, 0x545190, "cranestart.wav")?))?,
-            crane_end: pcm16(&directory.join(checked_name(image, 0x545180, "craneend.wav")?))?,
-            crane_lift: pcm16(&directory.join(checked_name(image, 0x545170, "cranelift.wav")?))?,
-            crane_loop: pcm16(&directory.join(checked_name(image, 0x545160, "craneloop.wav")?))?,
-            construction_scaffold: pcm16(&directory.join(checked_name(
-                image,
-                0x545050,
-                "ambi_any_altbuild_scaffold.wav",
-            )?))?,
-            construction_saw: pcm16(&directory.join(checked_name(
-                image,
-                0x545070,
-                "rand_any_altbuild_saw.wav",
-            )?))?,
-            construction_hammer: pcm16(&directory.join(checked_name(
-                image,
-                0x545030,
-                "rand_any_altbuild_hammer002.wav",
-            )?))?,
+            later_aircraft: pcm16(&directory.join(names.require("air.wav")?)).ok(),
+            ship_engine: pcm16(&directory.join(names.require("shipengine.wav")?))?,
+            ship_horn: pcm16(&directory.join(names.require("shiphorn.wav")?))?,
+            ocean_liner: pcm16(&directory.join(names.require("oceanlin.wav")?))?,
+            crane_start: pcm16(&directory.join(names.require("cranestart.wav")?))?,
+            crane_end: pcm16(&directory.join(names.require("craneend.wav")?))?,
+            crane_lift: pcm16(&directory.join(names.require("cranelift.wav")?))?,
+            crane_loop: pcm16(&directory.join(names.require("craneloop.wav")?))?,
+            construction_scaffold: pcm16(
+                &directory.join(names.require("ambi_any_altbuild_scaffold.wav")?),
+            )?,
+            construction_saw: pcm16(&directory.join(names.require("rand_any_altbuild_saw.wav")?))?,
+            construction_hammer: pcm16(
+                &directory.join(names.require("rand_any_altbuild_hammer002.wav")?),
+            )?,
             block_factory: pcm16(&blocks.join("ambi_factory_1.wav"))?,
             block_school: pcm16(&blocks.join("SchoolPlayground.wav"))?,
             block_park_one: pcm16(&blocks.join("ambi_park_1.wav"))?,

@@ -9,17 +9,18 @@ pub struct Assets {
     loser: Vec<f32>,
 }
 
-fn filename(image: &PeImage<'_>, address: u32) -> Result<&'static str, String> {
+/// `address` is the 1.4 identity the outcome call passes for its song.
+fn filename<'a>(image: &'a PeImage<'_>, address: u32) -> Result<&'a str, String> {
     let expected = match address {
         0x541d0c => "music_winner.wma",
         0x541cdc => "music_loser.wma",
         _ => return Err(format!("unsupported result music address {address:08x}")),
     };
-    let bytes = image.at(address, expected.len() + 1)?;
-    if bytes != [expected.as_bytes(), &[0]].concat() {
-        return Err(format!("v1.4 result music string changed at {address:08x}"));
-    }
-    Ok(expected)
+    image
+        .game_data()?
+        .get(openmt2001::game_data::front_end::RESULT_MUSIC_NAMES)
+        .map_err(|error| error.to_string())?
+        .require(expected)
 }
 
 fn decode(ffmpeg: &Path, path: &Path) -> Result<Vec<f32>, String> {
