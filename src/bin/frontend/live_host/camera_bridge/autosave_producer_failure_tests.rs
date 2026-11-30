@@ -49,6 +49,7 @@ impl Drop for Scratch {
 #[derive(Default, Debug)]
 struct CameraAudit {
     completed: Vec<camera_bridge::Boundary>,
+    script_calls: usize,
     retired_queued: bool,
     before_retire: Option<Capture>,
     after_retire: Option<Capture>,
@@ -140,6 +141,8 @@ impl Context for CaptureContext {
 }
 enum CameraStep {
     Service(camera_bridge::Boundary),
+    /// The script camera handover that Host sends once Install has completed.
+    AdoptScript,
     RetireQueued(mpsc::Receiver<()>),
     Fence(mpsc::Sender<()>),
     Stop,
@@ -198,6 +201,20 @@ impl CameraThread {
                                     a.raw_pairs.push(endpoint.capture());
                                 }
                             }
+                            CameraStep::AdoptScript => {
+                                // Script calls have their own queue, which only
+                                // a fresh service pass reads: poll as the UI does.
+                                let started = Instant::now();
+                                while endpoint
+                                    .wait_service(&mut context, Duration::from_millis(1))?
+                                    != camera_bridge::Service::Completed
+                                {
+                                    if started.elapsed() >= WAIT {
+                                        return Err("script camera handover did not arrive".into());
+                                    }
+                                }
+                                seen.lock().unwrap().script_calls += 1;
+                            }
                             CameraStep::RetireQueued(queued) => {
                                 // Notification fires AFTER the real RawCapture Request
                                 // send into this Endpoint's Inbox. No wait/sleep is proof.
@@ -230,6 +247,9 @@ impl CameraThread {
     }
     fn service(&self, boundary: camera_bridge::Boundary) {
         self.commands.send(CameraStep::Service(boundary)).unwrap();
+    }
+    fn adopt_script(&self) {
+        self.commands.send(CameraStep::AdoptScript).unwrap();
     }
     fn retire_queued(&self, queued: mpsc::Receiver<()>) {
         self.commands
@@ -438,6 +458,7 @@ fn install_camera(
     let handle = selection.pavement_resource().binding().unwrap().handle();
     let ui = CameraThread::start(inbox, property, selection);
     ui.service(camera_bridge::Boundary::Install);
+    ui.adopt_script();
     host.install_camera_bridge(
         session,
         assets.image,
@@ -448,6 +469,9 @@ fn install_camera(
     )
     .unwrap();
     assert!(host.camera_bridge_installed());
+    assert!(session.hooks.script_camera.is_some());
+    ui.fence();
+    assert_eq!(ui.audit.lock().unwrap().script_calls, 1);
     ui
 }
 
