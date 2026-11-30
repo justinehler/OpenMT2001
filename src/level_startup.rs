@@ -1061,7 +1061,7 @@ impl Roster {
     pub fn new(manager_prior_bytes: [u8; 0x28]) -> Result<Self, String> {
         Ok(Self {
             manager: crate::player_manager::Manager::initialize(manager_prior_bytes),
-            profiles: vec![[0; 0x650]; 10],
+            profiles: crate::ai_parameters::starting_profiles(),
             ai_ownership: crate::ai_ownership::Storage::default(),
             category_counts: [0; 52 * 45],
             liquidation_targets: Default::default(),
