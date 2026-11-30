@@ -3488,6 +3488,13 @@ fn tutorial_control(action: Action) -> Option<u32> {
         _ => None,
     }
 }
+// 0x411860 separates list selection from the tab/button tutorial producers.
+fn tutorial_event(action: Action) -> Option<u32> {
+    match action {
+        Action::Select(_) => None,
+        _ => tutorial_control(action),
+    }
+}
 pub struct Locator {
     strategic_state: Option<strategic::State>,
     saved_panels: bool,
@@ -4106,8 +4113,17 @@ impl Locator {
         p: Option<[i32; 2]>,
         pressed: bool,
     ) -> Option<usize> {
-        self.tutorial_activated = None;
         self.refresh_scene(scene);
+        self.mouse_input(assets, p, pressed)
+    }
+
+    fn mouse_input(
+        &mut self,
+        assets: &Assets,
+        p: Option<[i32; 2]>,
+        pressed: bool,
+    ) -> Option<usize> {
+        self.tutorial_activated = None;
         self.pointer(assets, p);
         let action = p.map(|p| assets.hit(self, p)).unwrap_or(Action::None);
         if pressed {
@@ -4118,7 +4134,7 @@ impl Locator {
         if self.pressed.take() != Some(action) {
             return None;
         }
-        self.tutorial_activated = tutorial_control(action);
+        self.tutorial_activated = tutorial_event(action);
         match action {
             Action::OwnershipBlock(category) => {
                 // 0x430a70 retains the list index before the parent event28.
@@ -4139,6 +4155,10 @@ impl Locator {
                 self.people_mode = crate::people_markers::step(self.people_mode, right);
             }
             Action::CityMode(ownership) => {
+                // 0x410bc0 -> 0x4105c7: even the active People tab resets.
+                if ownership == 0 {
+                    self.people_mode = 0;
+                }
                 self.rights_mode = ownership == 2;
                 self.ownership_mode = ownership == 3;
                 self.prestige_mode = ownership == 1;
@@ -4157,6 +4177,15 @@ impl Locator {
                 self.city_info = false;
             }
             Action::City => {
+                // 0x410ee0 re-applies the retained City page on a tab change.
+                // Showing the existing panel (0x40f550) does not do this.
+                if !self.city_info
+                    && !self.prestige_mode
+                    && !self.rights_mode
+                    && !self.ownership_mode
+                {
+                    self.people_mode = 0;
+                }
                 self.poll_info = false;
                 self.open = !self.open || !self.city_info;
                 self.city_info = true;
@@ -5619,13 +5648,12 @@ mod tests {
             for category in [None, Some(8), Some(0)] {
                 state.select_poll_category(category);
                 let prepared = assets.prepare(&renderer, &state, &scene).unwrap();
-                assert!(
-                    assets
-                        .footprints(&state, &scene)
-                        .unwrap()
-                        .vertices
-                        .is_empty()
-                );
+                // 0x41109f enables footprints on Commission Poll; the
+                // category selection at 0x411d00 leaves that flag alone.
+                // Retain the owner-coloured quads checked on People above.
+                let poll_footprints = assets.footprints(&state, &scene).unwrap();
+                assert_eq!(poll_footprints.vertices, footprints.vertices);
+                assert_eq!(poll_footprints.alpha, footprints.alpha);
                 #[cfg(feature = "capture")]
                 if let Ok(prefix) = std::env::var("OPENMT2001_CONSUMER_POLLS_CAPTURE") {
                     capture(
@@ -6198,6 +6226,26 @@ mod tests {
 pub mod refresh_ui_tests {
     use super::*;
     #[test]
+    fn commission_poll_categories_retain_footprints_without_locator_highlights() {
+        let mut state = fresh();
+        state.poll_info = true;
+        // City Information subtab choices survive switching to Poll.
+        state.prestige_mode = true;
+        state.ownership_mode = true;
+        for open in [true, false, true] {
+            state.open = open;
+            for category in [None, Some(8), Some(0)] {
+                state.select_poll_category(category);
+                // 0x41109f enables the flag consumed at 0x4b7876;
+                // 0x411d00 changes the selected category, not this flag.
+                let layers = state.map_layers();
+                assert_eq!(layers.footprints, open);
+                assert!(!layers.locate_highlight);
+            }
+        }
+    }
+
+    #[test]
     fn city_view_map_layers_follow_each_page_and_locator_tab() {
         let mut state = fresh();
         for page in [Action::City, Action::Player, Action::Toggle, Action::Poll] {
@@ -6335,6 +6383,20 @@ pub mod refresh_ui_tests {
                 );
             }
             state.open = true;
+        }
+    }
+    #[test]
+    fn locator_type_selection_keeps_admission_without_tutorial_event() {
+        for kind in 0..45 {
+            assert_eq!(tutorial_control(Action::Select(kind)), Some(31));
+            assert_eq!(tutorial_event(Action::Select(kind)), None);
+        }
+        for (action, event) in [
+            (Action::Mode(1), 25),
+            (Action::Mode(2), 26),
+            (Action::Toggle, 22),
+        ] {
+            assert_eq!(tutorial_event(action), Some(event));
         }
     }
     pub fn fresh() -> Locator {
@@ -7000,3 +7062,7 @@ mod main_title_tests {
 #[cfg(test)]
 #[path = "locator/fidelity_tests.rs"]
 mod fidelity_tests;
+
+#[cfg(test)]
+#[path = "locator/people_entry_tests.rs"]
+mod people_entry_tests;

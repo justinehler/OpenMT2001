@@ -317,6 +317,11 @@ impl SceneInputs {
                     .is_ok()
                 {
                     let mut host = crate::live_host::Host::new(host_eye);
+                    // Both real Intro launchers enable presentation production.
+                    // Isolated CPU preview callers have no UI receipt consumer.
+                    if produce_camera {
+                        host.enable_direct_end_presentation();
+                    }
                     macro_rules! cancelled_session {
                         () => {{
                             if let Some(error) = &host.failure {
@@ -538,6 +543,22 @@ impl SceneInputs {
                         {
                             break;
                         }
+                        // The native End transaction admits no intervening
+                        // edits or saves. Retire stale requests (including their
+                        // reply channels) while the UI applies pending effects.
+                        // Observations and OS focus remain live and nonblocking.
+                        if host.direct_end_pending()
+                            && request.as_ref().is_some_and(|request| {
+                                !matches!(
+                                    request,
+                                    FreshRequest::Status { .. }
+                                        | FreshRequest::LogicTick(_)
+                                        | FreshRequest::Focus(_)
+                                )
+                            })
+                        {
+                            continue;
+                        }
                         // The original pick catch is a synchronous prelude to the
                         // camera/UI suffix. Keep both in one worker turn: no
                         // simulation callback or save may run between them.
@@ -550,7 +571,15 @@ impl SceneInputs {
                                 let mut suppressed = false;
                                 for pick in picks {
                                     match host.tutorial_pick(&mut session, &assets, pick) {
-                                        Ok(admitted) => suppressed |= !admitted,
+                                        Ok(admitted) => {
+                                            suppressed |= !admitted;
+                                            // End can be raised by this catch. Its UI
+                                            // transaction replaces the pick suffix.
+                                            if host.direct_end_started() {
+                                                suppressed = true;
+                                                break;
+                                            }
+                                        }
                                         Err(error) => {
                                             host.fail(error.clone());
                                             let _ = reply.send(Err(error));
@@ -1008,6 +1037,7 @@ impl SceneInputs {
                                 {
                                     host.fail(error);
                                 }
+                                host.finish_prompt_callback(&session);
                                 last_tick = Instant::now();
                                 if let Some(reply) = reply {
                                     let _ = reply.stall_send(

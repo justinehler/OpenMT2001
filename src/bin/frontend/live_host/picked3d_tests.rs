@@ -92,6 +92,46 @@ fn picked3d_missing_handler_does_not_cancel_native_suffix() {
 }
 
 #[test]
+fn picked3d_end_retires_lua_and_closes_following_pick_admission() {
+    let mut host = Host::new([0.; 3]);
+    let mut vm = openmt2001::lua4::Runtime::new().unwrap();
+    vm.register_coerced("End", 707, "E").unwrap();
+    vm.retire_on_end(true);
+    vm.execute(
+        "ending pick",
+        b"calls=0; function CATCHEVENT_Picked3D(a) calls=calls+1; End(1,0); after=1 end",
+        &mut |_, _| Ok(None),
+    )
+    .unwrap();
+    let mut endings = Vec::new();
+    assert!(
+        host.dispatch_picked3d(Pick::BuildingAction { slot: 7 }, 0, |value| {
+            vm.dispatch_catch("CATCHEVENT_Picked3D", value, &mut |id, args| {
+                assert_eq!(id, 707);
+                endings.push(args.to_vec());
+                Ok(None)
+            })?;
+            Ok(())
+        })
+        .unwrap()
+    );
+    assert!(vm.session_ended());
+    assert_eq!(vm.number("calls").unwrap(), Some(1.));
+    assert_eq!(vm.number("after").unwrap(), None);
+    assert_eq!(endings.len(), 1);
+    // The real host collects End after dispatch, before the camera/UI suffix.
+    host.observe_direct_end(&endings[0]);
+    assert!(host.direct_end_started());
+    for pick in [
+        Pick::Block { category_id: 8 },
+        Pick::BuildingAction { slot: 7 },
+    ] {
+        assert!(!dispatch(&host, &mut vm, pick));
+    }
+    assert_eq!(vm.number("calls").unwrap(), Some(1.));
+}
+
+#[test]
 fn picked3d_action_pause_is_signed_and_does_not_gate_selection() {
     let host = Host::new([0.; 3]);
     for pick in [Pick::Block { category_id: 8 }, Pick::Building { slot: 7 }] {

@@ -31,6 +31,13 @@ pub fn advance(
     if player.bytes.len() < 0x1e50 {
         return Err("truncated AI controller".into());
     }
+    crate::ai_trace::player("step", player);
+    if let Some(tick) = crate::ai_trace::tick() {
+        eprintln!(
+            "AI-CLOCK t={tick} slot={} controller_tick={} day_tick={}",
+            player.bytes[0x1bc], controls.normal_tick, controls.day_tick
+        );
+    }
     if player.bytes[0x1400] != 0 || player.bytes[0x1403] != 0 {
         return Ok(());
     }
@@ -40,6 +47,9 @@ pub fn advance(
                     player: &mut Player,
                     profiles: &mut [[u8; 0x650]],
                     controls: &mut Controls| {
+        if crate::ai_trace::tick().is_some() {
+            crate::ai_trace::player(&format!("call-{address:x}"), player);
+        }
         callback(
             Call {
                 address,

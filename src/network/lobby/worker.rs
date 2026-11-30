@@ -139,6 +139,30 @@ impl Handle {
         network_timeout: Duration,
         scripts: Option<PathBuf>,
     ) -> Result<Self, String> {
+        Self::spawn_configured(owner, open, network_timeout, scripts, None)
+    }
+    /// An ephemeral loopback responder keeps parallel integration tests isolated.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn open_isolated_with_discovery(
+        open: Open,
+        responder: network::discovery::Responder,
+    ) -> Result<Self, String> {
+        let owner = Owner::new().map_err(|e| e.to_string())?;
+        Self::spawn_configured(
+            Box::leak(Box::new(owner)),
+            open,
+            Duration::from_secs(3),
+            None,
+            Some(responder),
+        )
+    }
+    fn spawn_configured(
+        owner: &'static Owner,
+        open: Open,
+        network_timeout: Duration,
+        scripts: Option<PathBuf>,
+        discovery: Option<network::discovery::Responder>,
+    ) -> Result<Self, String> {
         let chat = std::sync::Arc::new(std::sync::Mutex::new(network::chat::Display::new()));
         let worker_chat = chat.clone();
         let attempt = owner.begin().map_err(|e| e.to_string())?;
@@ -173,6 +197,7 @@ impl Handle {
                     Local {
                         network_timeout,
                         scripts: scripts.as_deref(),
+                        discovery,
                     },
                 ) {
                     if let Ok(mut failure) = worker_failure.lock() {
@@ -467,12 +492,23 @@ struct Publications<'a> {
 /// This peer's own limits and files.
 struct Local<'a> {
     network_timeout: Duration,
+    discovery: Option<network::discovery::Responder>,
     /// The scripts folder whose `MAPS` serves or receives a map download.
     scripts: Option<&'a Path>,
 }
 struct Commands {
     actions: Receiver<Command>,
     outgoing: Receiver<Command>,
+}
+/// Shared by Open::Probe and LAN enumeration; UDP never supplies session data.
+pub(crate) fn probe_selection(address: SocketAddr, timeout: Duration) -> Result<Selection, String> {
+    let (session, snapshot) =
+        network::transport::probe(address, timeout).map_err(|e| e.to_string())?;
+    Ok(Selection {
+        address,
+        session,
+        snapshot,
+    })
 }
 fn run(
     owner: &Owner,
@@ -494,17 +530,13 @@ fn run(
     let Local {
         network_timeout,
         scripts,
+        discovery,
     } = local;
     if let Open::Probe(address) = &open {
-        let (session, snapshot) =
-            network::transport::probe(*address, network_timeout).map_err(|e| e.to_string())?;
+        let selection = probe_selection(*address, network_timeout)?;
         if !cancel.load(Ordering::Relaxed) {
             publish
-                .try_send(Update::Probed(Selection {
-                    address: *address,
-                    session,
-                    snapshot,
-                }))
+                .try_send(Update::Probed(selection))
                 .map_err(|_| "Probe receiver closed".to_string())?;
         }
         return Ok(());
@@ -552,6 +584,21 @@ fn run(
             .advertise(attempt, snapshot.clone())
             .map_err(|e| e.to_string())?;
     }
+    let discovery = if host {
+        discovery.or_else(|| {
+            match network::discovery::Responder::bind(
+                (std::net::Ipv4Addr::UNSPECIFIED, network::DISCOVERY_PORT).into(),
+            ) {
+                Ok(responder) => Some(responder),
+                Err(error) => {
+                    eprintln!("LAN discovery unavailable: {error}");
+                    None
+                }
+            }
+        })
+    } else {
+        None
+    };
     let mut peers: [Option<Connection>; SLOTS] = [None; SLOTS];
     // Admitted peers whose connection ended; sends to them are dropped, as
     // the original ignores a failed directed send.
@@ -594,6 +641,9 @@ fn run(
         }
         if !admitted && Instant::now() > deadline {
             return Err("Timed out waiting for session information or lobby admission.".into());
+        }
+        if let Some(discovery) = &discovery {
+            discovery.poll(owner.phase().map_err(|e| e.to_string())?, address.port());
         }
         let mut changed = false;
         let (binding, constructing) = {
@@ -1009,19 +1059,10 @@ fn run(
                         promoting = true;
                         gameplay
                             .send(network::commands::Gameplay::Promoted {
-                                binding: binding.ok_or("Promotion without a world")?,
+                                binding: world,
+                                departed,
                             })
                             .map_err(|_| "Gameplay ingress queue is closed".to_string())?;
-                        for (slot, &absent) in departed.iter().enumerate() {
-                            if absent && slot as u8 != old_authority {
-                                gameplay
-                                    .send(network::commands::Gameplay::Absent {
-                                        binding: world,
-                                        slot: slot as u8,
-                                    })
-                                    .map_err(|_| "Gameplay ingress queue is closed")?;
-                            }
-                        }
                     }
                     // The authority schedules the departed player's removal
                     // after every frame this connection delivered.
