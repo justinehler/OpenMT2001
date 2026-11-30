@@ -273,6 +273,36 @@ impl Intro {
                         view.property_pending = None;
                     }
                 }
+                if view.utility_report.property_offer_open()
+                    && !view.strategic
+                    && view.main_panel_visible()
+                    && view.details_visible
+                    && view.adjustment.is_none()
+                    && view.planning.is_none()
+                    && !view.options_visible()
+                    && !view.settings_visible()
+                    && !view.save_visible()
+                    && !view.prompts.blocks_controls()
+                    && !view.stats_requested
+                    && !view.chat_panel.open
+                    && let Some((report, category)) = view
+                        .block_information
+                        .as_ref()
+                        .zip(view.utility_category(&self.assets.selection.blocks))
+                {
+                    // Body input clears the camera's mouse button state when
+                    // consumed; the amount control retains its own press.
+                    // Refresh its hit before servicing drag-off or re-entry.
+                    menu.locator_assets().property_pointer(
+                        &mut view.utility_report,
+                        view.pointer,
+                        report,
+                        category,
+                    );
+                    view.utility_report.held_update();
+                } else {
+                    view.utility_report.cancel_amount_press();
+                }
                 if view.property_pending.is_none()
                     && let Some(request) = view.utility_report.take_property_request()
                 {
