@@ -11,9 +11,7 @@ pub const CATEGORY_CATALOG: &str = "world.category_catalog";
 pub const DISTRICT_CATALOG: &str = "world.district_catalog";
 pub const BOARD_STYLES: &str = "world.board_styles";
 
-/// A row in the supplied language bank, never a canonical label identity.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct NativeTextRow(pub u32);
+pub use super::text::NativeTextRow;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Category {
