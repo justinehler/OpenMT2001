@@ -1184,10 +1184,6 @@ fn hostile_client_auction_actions_do_not_change_or_end_the_host_game() {
                     &mut session.tasks,
                 )
                 .unwrap();
-            for _ in 0..5 {
-                session.tick(&image, &board);
-            }
-            assert_eq!(session.world.city.auction.controller.record, before);
             let mut completed = false;
             while let Some(item) = client.poll_gameplay() {
                 if let Gameplay::Frame(ingress) = item {
@@ -1209,6 +1205,10 @@ fn hostile_client_auction_actions_do_not_change_or_end_the_host_game() {
             );
             thread::sleep(Duration::from_millis(2));
         }
+        for _ in 0..5 {
+            session.tick(&image, &board);
+        }
+        assert_eq!(session.world.city.auction.controller.record, before);
         assert!(session.world.clock.timing[0] > start);
         assert!(!session.controls.abort);
         host.validate_binding(hb).unwrap();
