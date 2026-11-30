@@ -35,7 +35,19 @@ impl Session<'_> {
                 &self.world.ledgers.businesses,
                 image,
                 &self.world.catalog.info,
-                |size| allocate_ownership(&mut self.allocation_next, size),
+                |size| {
+                    let reference = self.allocation_next;
+                    self.allocation_next = self
+                        .allocation_next
+                        .checked_add(
+                            (size as u32)
+                                .checked_add(0xfff)
+                                .ok_or("AI list allocation overflow")?
+                                & !0xfff,
+                        )
+                        .ok_or("AI list arena overflow")?;
+                    Ok(reference)
+                },
             )?;
             // Read the controller after reset and ownership maintenance,
             // matching478eaf. Negotiation with a null packet cannot send a
@@ -96,20 +108,6 @@ impl Session<'_> {
     }
 }
 
-fn allocate_ownership(next: &mut u32, size: usize) -> Result<u32, String> {
-    let reference = *next;
-    *next = next
-        .checked_add(
-            u32::try_from(size)
-                .map_err(|_| "AI list allocation size overflow")?
-                .checked_add(0xfff)
-                .ok_or("AI list allocation overflow")?
-                & !0xfff,
-        )
-        .ok_or("AI list arena overflow")?;
-    Ok(reference)
-}
-
 fn restart_negotiation(
     player: &mut Player,
     auction: &auction::State,
@@ -153,102 +151,6 @@ mod tests {
         put(&mut bytes, 0x8c, 0x100);
         put(&mut bytes, 0x278, 1f32.to_bits());
         bytes
-    }
-
-    #[test]
-    fn session_save_exhausted_cursor_can_rebuild_ai_ownership() {
-        use crate::session_save::{Output, native_player_allocations};
-        let mut player = Player {
-            reference: 0x20000000,
-            bytes: vec![0; 0x1e50],
-            auxiliaries: vec![],
-        };
-        player.bytes[0x10] = 1;
-        put(&mut player.bytes, 0x154, 1);
-        put(&mut player.bytes, 0x21c, 0x20002000);
-        put(&mut player.bytes, 0x210, 0x20003000);
-        let mut record = Output(Vec::new());
-        record.word(1);
-        let mut manager = [0; 40];
-        put(&mut manager, 8, 1);
-        put(&mut manager, 16, player.reference);
-        record.0.extend_from_slice(&manager);
-        record.word(player.reference);
-        record.word(player.reference);
-        record.blob(&player.bytes).unwrap();
-        record.word(3);
-        // A surviving inbox beyond the constructors must also be reserved.
-        for reference in [0x20002000, 0x20003000, 0x20008000] {
-            record.word(reference);
-            record.0.extend_from_slice(&[0; 48]);
-        }
-        let mut runtime = vec![0; 36];
-        put(&mut runtime, 32, 0xfffff000);
-        let mut bytes = Output(Vec::new());
-        bytes.word(0x80000);
-        bytes.blob(&[0; 48]).unwrap();
-        bytes.word(0x40);
-        bytes.blob(&player.bytes[4..444]).unwrap();
-        bytes.word(u32::MAX);
-        bytes.word(0);
-        let records: Vec<_> = (1..=13)
-            .map(|tag| {
-                (
-                    tag,
-                    match tag {
-                        2 => record.0.clone(),
-                        3 => runtime.clone(),
-                        _ => vec![],
-                    },
-                )
-            })
-            .collect();
-        crate::save::extension::append(&mut bytes.0, &records).unwrap();
-        let saved = crate::save::SaveFile::parse(&bytes.0).unwrap();
-        // There is no smaller arena-end constant: the live allocator uses
-        // checked DWORD addition. A normal page allocation can reach this
-        // cursor; only the following page overflows.
-        let mut reachable = 0xffffe000;
-        assert_eq!(
-            crate::ai_runtime::allocate(&mut reachable, 0x1000).unwrap(),
-            0xffffe000
-        );
-        assert_eq!(reachable, 0xfffff000);
-        assert!(crate::ai_runtime::allocate(&mut reachable, 0x1000).is_err());
-        let allocations = native_player_allocations(&saved).unwrap().unwrap();
-        let mut next = allocations.reserve_runtime(0x20004000);
-        // Use the real ownership maintenance and the reactivation allocator.
-        let mut image_bytes = image_bytes();
-        image_bytes.resize(0x140200, 0);
-        put(&mut image_bytes, 0x84, 0);
-        put(&mut image_bytes, 0x88, 0x140000);
-        put(&mut image_bytes, 0x8c, 0x200);
-        let image = PeImage::parse(&image_bytes).unwrap();
-        let mut categories = [[0; 380]; 52];
-        put(&mut categories[0], 0x84, 1f32.to_bits());
-        let mut buildings = vec![[0; 916]; 600];
-        put(&mut buildings[0], 0x40, 0x617628);
-        let mut businesses = vec![[0; 544]; 600];
-        businesses[0][10] = 1;
-        businesses[0][0x21c] = 1;
-        put(&mut businesses[0], 0x20, 1f32.to_bits());
-        let catalog = crate::business_pool::BusinessCatalog::from_pe(&image).unwrap();
-        let mut storage = crate::ai_ownership::Storage::default();
-        crate::ai_ownership::maintain_player(
-            &mut storage,
-            &mut player,
-            &categories,
-            &buildings,
-            &businesses,
-            &image,
-            &catalog,
-            |size| allocate_ownership(&mut next, size),
-        )
-        .expect("an exhausted saved cursor must not prevent native AI rebuilding");
-        let reference = word(&player.bytes, 0xb3c);
-        assert_eq!(reference, 0x20008030);
-        assert!(next <= 0xfffff000);
-        assert_eq!(storage.lists[&reference].len(), 1);
     }
 
     #[test]

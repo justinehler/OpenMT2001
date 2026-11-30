@@ -4,14 +4,8 @@ use crate::save::{SaveFile, SavedPlayer, extension};
 
 pub(crate) struct PlayerAllocations {
     pub references: Vec<u32>,
-    runtime_start: u32,
+    pub arena_end: u32,
     pub retains_auction: bool,
-}
-
-impl PlayerAllocations {
-    pub(crate) fn reserve_runtime(&self, next: u32) -> u32 {
-        next.max(self.runtime_start)
-    }
 }
 
 pub(crate) fn native_player_allocations(
@@ -24,20 +18,19 @@ pub(crate) fn native_player_allocations(
     let mut runtime = Input::new(ext.required(3)?);
     runtime.take(32)?;
     let arena_end = runtime.word()?;
-    let (references, runtime_start) =
-        checked_references(ext.required(2)?, &save.players()?, arena_end)?;
+    let references = references(ext.required(2)?, &save.players()?, arena_end)?;
     Ok(Some(PlayerAllocations {
         references,
-        runtime_start,
+        arena_end,
         retains_auction: ext.records.contains_key(&14),
     }))
 }
 
-fn checked_references(
+fn references(
     bytes: &[u8],
     native: &[SavedPlayer<'_>],
     arena_end: u32,
-) -> Result<(Vec<u32>, u32), String> {
+) -> Result<Vec<u32>, String> {
     let mut input = Input::new(bytes);
     let count = input.word()? as usize;
     if count != native.len() || count > 6 {
@@ -115,9 +108,7 @@ fn checked_references(
     if !references.contains(&current) {
         return Err("V2 current player is absent from restored roster".into());
     }
-    // Constructor padding is reserved too; every retained inbox beyond it
-    // must precede native ownership lists that survive a normal load.
-    Ok((references, end.max(constructor_end)))
+    Ok(references)
 }
 
 pub(super) fn validate_runtime_allocation(
@@ -177,14 +168,6 @@ pub(super) fn validate_restored_allocations(
 mod tests {
     use super::*;
     use crate::session_save::{Output, put};
-
-    fn references(
-        bytes: &[u8],
-        native: &[SavedPlayer<'_>],
-        arena_end: u32,
-    ) -> Result<Vec<u32>, String> {
-        checked_references(bytes, native, arena_end).map(|(references, _)| references)
-    }
 
     fn record(second: u32) -> (Vec<u8>, [[u8; 440]; 2]) {
         let native = [[0; 440]; 2];
