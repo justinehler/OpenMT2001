@@ -170,8 +170,16 @@ pub fn renderer_templates(
         put(20, ((-f64::from(f(8)) * 10.0) as f32).to_bits());
         // 0x485200 scales static meshes by their input dimensions. Active
         // constructors already use the width/height passed in world units.
-        let scale_xz = if active { 1.0f32.to_bits() } else { word(detail, 16) };
-        let scale_y = if active { 1.0f32.to_bits() } else { word(detail, 20) };
+        let scale_xz = if active {
+            1.0f32.to_bits()
+        } else {
+            word(detail, 16)
+        };
+        let scale_y = if active {
+            1.0f32.to_bits()
+        } else {
+            word(detail, 20)
+        };
         put(24, scale_xz);
         put(28, scale_y);
         put(32, scale_xz);
@@ -255,23 +263,44 @@ mod tests {
             (0x0200_000f, 1.0, 1.0),
         ] {
             for value in [
-                1.0f32.to_bits(), 2.0f32.to_bits(), 3.0f32.to_bits(), 0,
-                width.to_bits(), height.to_bits(), descriptor, 0,
+                1.0f32.to_bits(),
+                2.0f32.to_bits(),
+                3.0f32.to_bits(),
+                0,
+                width.to_bits(),
+                height.to_bits(),
+                descriptor,
+                0,
             ] {
                 details.extend(value.to_le_bytes());
             }
         }
         let file = BuildFile {
-            header: [0; 25], points: &[], point_attributes: &[],
-            polygons: &[0; 4], attribute_ranges: &[0; 4], layers: &[0; 32],
-            models: &model, details: &details,
+            header: [0; 25],
+            points: &[],
+            point_attributes: &[],
+            polygons: &[0; 4],
+            attribute_ranges: &[0; 4],
+            layers: &[0; 32],
+            models: &model,
+            details: &details,
         };
-        let rows = renderer_templates(&file, ModelMatch { index: 0, transposed: false }, 1)
-            .unwrap();
-        for ((row, expected), width) in rows.iter().zip([[2.5f32, 3.0, 2.5], [1.0; 3], [1.0; 3]]).zip([25.0, 25.0, 10.0]) {
-            let scale: [f32; 3] = std::array::from_fn(|axis| {
-                f32::from_bits(word(&row.row, 24 + axis * 4))
-            });
+        let rows = renderer_templates(
+            &file,
+            ModelMatch {
+                index: 0,
+                transposed: false,
+            },
+            1,
+        )
+        .unwrap();
+        for ((row, expected), width) in rows
+            .iter()
+            .zip([[2.5f32, 3.0, 2.5], [1.0; 3], [1.0; 3]])
+            .zip([25.0, 25.0, 10.0])
+        {
+            let scale: [f32; 3] =
+                std::array::from_fn(|axis| f32::from_bits(word(&row.row, 24 + axis * 4)));
             assert_eq!(scale, expected);
             let origin = [12, 16, 20].map(|at| f32::from_bits(word(&row.row, at)));
             assert_eq!(origin, [10.0, 2.0, -30.0]);
