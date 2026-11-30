@@ -1,11 +1,16 @@
 //! The boundary between the user's executable and the engine's 1.4 data keys.
 //! All parsing is read-only; native code and addresses are never executed.
 
+pub mod derived;
+pub mod identity;
 pub mod known;
+pub mod process;
 pub mod raw_pe;
 pub mod registrations;
 pub mod resolver;
 pub mod schema;
+pub mod text;
+mod text_banks;
 
 use raw_pe::RawPe;
 use resolver::{Resolution, ResolveError, ResolvedSpan, Resolver};
@@ -17,6 +22,7 @@ use schema::*;
 pub struct ExecutableData {
     raw: RawPe<'static>,
     resolution: Resolution,
+    pub(crate) names: registrations::names::Names,
     registrations: std::sync::OnceLock<Result<registrations::Registrations, String>>,
 }
 
@@ -27,6 +33,7 @@ impl ExecutableData {
         Ok(Self {
             raw,
             resolution,
+            names: Default::default(),
             registrations: std::sync::OnceLock::new(),
         })
     }

@@ -276,7 +276,12 @@ impl State<'_, '_> {
         hooks: &mut impl Hooks,
     ) -> Result<i32, String> {
         let category = &self.world.categories[request.category];
-        let center = building_pool::center(category, request.rectangle, self.image)?;
+        let center = building_pool::center_with_precision(
+            category,
+            request.rectangle,
+            self.image,
+            self.precision,
+        )?;
         building_pool::initialize_with_parameters(
             &mut self.world.buildings[slot],
             &building_pool::Initialization {
@@ -296,13 +301,14 @@ impl State<'_, '_> {
             .category_base
             .checked_add((request.category * 0x17c) as u32)
             .ok_or("category reference overflow")?;
-        building_pool::bind_category(
+        building_pool::bind_category_with_precision(
             &mut self.world.categories[request.category],
             self.world.buildings,
             slot,
             self.runtime.building_base,
             reference,
             geometry,
+            self.precision,
         )?;
         let record = &mut self.world.buildings[slot];
         record[0x2d] = self.world.categories[request.category][5];
