@@ -214,15 +214,10 @@ impl<'a> Source<'a> {
 /// displacements are wildcarded; only the addressing form controls decoding.
 fn byte_comparison_reference(bytes: &[u8]) -> Option<u32> {
     use super::instruction_shape::matches;
-    let displacement = if matches(
-        bytes,
-        [0x38, 0x84, 0, 0, 0, 0, 0],
-        [0xfd, 0xc7, 0, 0, 0, 0, 0],
-    ) {
+    let displacement = if matches(bytes, 0, 0x38, 0xfd, Some((0xc7, 0x84)), 7) {
         3 // ModRM selects a SIB byte; its complete operand is wildcarded.
-    } else if (matches(bytes, [0x38, 0x80, 0, 0, 0, 0], [0xfd, 0xc0, 0, 0, 0, 0])
-        && bytes[1] & 7 != 4)
-        || matches(bytes, [0x38, 0x05, 0, 0, 0, 0], [0xfd, 0xc7, 0, 0, 0, 0])
+    } else if (matches(bytes, 0, 0x38, 0xfd, Some((0xc0, 0x80)), 6) && bytes[1] & 7 != 4)
+        || matches(bytes, 0, 0x38, 0xfd, Some((0xc7, 0x05)), 6)
     {
         2
     } else {

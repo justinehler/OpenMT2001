@@ -7,6 +7,9 @@ use super::{
 use crate::pe::PeImage;
 use sha2::{Digest, Sha256};
 
+pub mod map_names;
+pub mod topology;
+
 pub const CATEGORY_CATALOG: &str = "world.category_catalog";
 pub const DISTRICT_CATALOG: &str = "world.district_catalog";
 pub const BOARD_STYLES: &str = "world.board_styles";
@@ -53,6 +56,15 @@ pub struct BoardStyles {
 }
 
 impl PeImage<'_> {
+    pub fn world_topology(&self) -> Result<topology::Topology, String> {
+        topology::extract(self.raw())
+    }
+    pub fn world_map_names(&self) -> Result<&map_names::MapNames, String> {
+        self.map_names
+            .get_or_init(|| map_names::MapNames::extract(self.raw()))
+            .as_ref()
+            .map_err(Clone::clone)
+    }
     pub fn world_category_catalog(&self) -> Result<CategoryCatalog, String> {
         category_catalog(self.raw())
     }
@@ -129,16 +141,7 @@ fn locate<T>(
             // Invalid metadata falls through to the same bounded discovery.
         }
     }
-    if raw
-        .sections()
-        .iter()
-        .try_fold(0usize, |n, section| n.checked_add(section.raw.len))
-        .is_none_or(|len| len > 64 * 1024 * 1024)
-    {
-        return Err(format!(
-            "city dependency {name}: discovery size bound exceeded"
-        ));
-    }
+    discovery_bound(raw, name)?;
     let mut found = None;
     for section in raw.sections() {
         let bytes = raw.file_at(section.raw)?;
@@ -152,6 +155,20 @@ fn locate<T>(
         }
     }
     found.ok_or_else(|| format!("city dependency {name}: missing or malformed"))
+}
+
+fn discovery_bound(raw: &RawPe<'_>, name: &str) -> Result<(), String> {
+    if raw
+        .sections()
+        .iter()
+        .try_fold(0usize, |n, section| n.checked_add(section.raw.len))
+        .is_none_or(|len| len > 64 * 1024 * 1024)
+    {
+        return Err(format!(
+            "city dependency {name}: discovery size bound exceeded"
+        ));
+    }
+    Ok(())
 }
 
 fn word(bytes: &[u8]) -> u32 {

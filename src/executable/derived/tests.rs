@@ -29,9 +29,9 @@ fn fixture(value: u32) -> Vec<u8> {
     }
     bytes[0x220] = 0x3d; // CMP EAX, imm32
     put(&mut bytes, 0x221, value);
-    bytes[0x225] = 0x7e; // JLE with an authored displacement, never executed
-    bytes[0x226] = 0x2b;
-    bytes[0x227] = 0xbb; // MOV EBX, imm32 (authored register operand)
+    bytes[0x225] = 0x7e; // JLE over the five-byte MOV
+    bytes[0x226] = 5;
+    bytes[0x227] = 0xb8; // MOV EAX, imm32
     put(&mut bytes, 0x228, value);
     bytes
 }
@@ -88,18 +88,6 @@ fn invented_operands_resolve_to_a_typed_scalar_with_provenance() {
 }
 
 #[test]
-fn branch_and_register_operands_are_wildcarded() {
-    for displacement in [0xa7, 0xd3, 0x00, 0x19, 0x53] {
-        for register in 0..8 {
-            let mut bytes = fixture(1376);
-            bytes[0x226] = displacement;
-            bytes[0x227] = 0xb8 | register;
-            assert!(decoded(&bytes).is_ok());
-        }
-    }
-}
-
-#[test]
 fn disagreement_overflow_and_precision_loss_are_rejected() {
     let mut disagreement = fixture(713);
     put(&mut disagreement, 0x228, 714);
@@ -111,7 +99,7 @@ fn disagreement_overflow_and_precision_loss_are_rejected() {
 
 #[test]
 fn malformed_shapes_sections_relocations_and_truncation_are_rejected() {
-    for (at, replacement) in [(0x220, 0x35), (0x225, 0x76), (0x227, 0x90)] {
+    for (at, replacement) in [(0x220, 0x35), (0x225, 0x76), (0x226, 4), (0x227, 0xb9)] {
         let mut bytes = fixture(713);
         bytes[at] = replacement;
         assert!(decoded(&bytes).is_err());

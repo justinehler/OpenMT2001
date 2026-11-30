@@ -20,6 +20,20 @@ impl Intro {
                     menu.business_assets(),
                     view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
                 );
+                if view.main_panel_visible()
+                    && view.details_visible
+                    && !view.strategic
+                    && view.adjustment.is_none()
+                    && !view.options_visible()
+                    && !view.settings_visible()
+                    && !view.save_visible()
+                    && !view.prompts.blocks_controls()
+                    && !view.stats_requested
+                {
+                    view.operations.held_update(menu.business_assets());
+                } else {
+                    view.operations.cancel_press();
+                }
             }
             if view.operations.refresh
                 && view.operations.pending.is_none()

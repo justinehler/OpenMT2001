@@ -20,7 +20,7 @@ impl From<&str> for ReplyError {
 impl Intro {
     /// Returns whether the fresh city should be refreshed after the result
     /// screen has had its turn.
-    pub(super) fn poll_session_replies(&mut self) -> Result<bool, String> {
+    pub(in crate::intro) fn poll_session_replies(&mut self) -> Result<bool, String> {
         match self.poll_session_replies_inner() {
             Ok(refresh) => Ok(refresh),
             Err(ReplyError::Other(error)) => Err(error),
@@ -498,7 +498,7 @@ impl Intro {
 
 /// Apply on the event thread; acknowledge only completed work. In particular a
 /// spawned music decoder is pending until its output is decoded and attached.
-fn apply_end_effects(
+pub(in crate::intro) fn apply_end_effects(
     view: &mut Inspection,
     assets: &mut Assets,
     menu_camera: &mut Option<MenuCamera>,
