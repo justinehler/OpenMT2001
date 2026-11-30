@@ -29,6 +29,21 @@ pub const MAX_PENDING_BYTES: usize = 64 * 1024 * 1024;
 
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// An admitted link whose other end has not answered for this long has failed.
+/// The retail game leaves dead players to DirectPlay (it sets no keep-alive of
+/// its own), which was seen to drop a dead host after about a minute.
+///
+/// Only the answer counts: it shows that the peer both hears and is heard. The
+/// answers come from the transport, not the game, so a paused, minimized or
+/// waiting game keeps its place. A peer that stops reading on purpose (building
+/// its world, taking over as host) answers unasked from `flush`.
+pub const SILENCE_LIMIT: Duration = Duration::from_secs(60);
+const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(1);
+/// The most one receive pass adds to a link's silence. Time in which this
+/// process was not listening (stalled, suspended or not reading) says nothing
+/// about the other end.
+const SILENCE_STEP: Duration = Duration::from_secs(1);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     Protocol(super::Error),
@@ -89,6 +104,12 @@ struct Link {
     admission: Admission,
     deadline: Instant,
     next_out: u64,
+    /// Time spent listening since the other end last answered.
+    silence: Duration,
+    /// When this link was last read.
+    listened: Instant,
+    /// When the last keepalive was queued.
+    kept_alive: Instant,
     /// A construction-time flush failure, reported after ingress on the next pump.
     write_failure: Option<Error>,
     /// Reliable application frames waiting behind the bounded write window.
@@ -97,10 +118,14 @@ struct Link {
 }
 impl Link {
     fn new(socket: TcpStream, admission: Admission) -> Result<Self, Error> {
+        let now = Instant::now();
         Ok(Self {
             stream: Stream::new(socket)?,
             admission,
-            deadline: Instant::now() + HANDSHAKE_TIMEOUT,
+            deadline: now + HANDSHAKE_TIMEOUT,
+            silence: Duration::ZERO,
+            listened: now,
+            kept_alive: now,
             next_out: 0,
             write_failure: None,
             pending: VecDeque::new(),
@@ -130,6 +155,58 @@ impl Link {
             }
         }
     }
+    /// Account for one receive pass at `now`; true once the other end has
+    /// been silent too long.
+    fn silent(&mut self, now: Instant, limit: Duration) -> bool {
+        let step = now.saturating_duration_since(self.listened);
+        self.listened = now;
+        self.silence += step.min(SILENCE_STEP);
+        self.silence >= limit
+    }
+    /// Queue a keepalive behind everything already ordered for this link.
+    fn keepalive(
+        &mut self,
+        session: [u8; 16],
+        message: Message,
+        now: Instant,
+    ) -> Result<(), Error> {
+        self.kept_alive = now;
+        self.queue(session, message, true)
+    }
+    fn keepalive_due(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.kept_alive) >= KEEPALIVE_INTERVAL
+    }
+    fn queue(&mut self, session: [u8; 16], message: Message, reliable: bool) -> Result<(), Error> {
+        // Once a terminal write failure is captured, further broadcasts must
+        // not grow this link while the worker waits for the next receive pass.
+        if self.write_failure.is_some() {
+            return Ok(());
+        }
+        let next = self
+            .next_out
+            .checked_add(1)
+            .ok_or(super::Error::Exhausted)?;
+        let bytes = codec::encode(&Frame {
+            session,
+            sequence: self.next_out,
+            message,
+        })?;
+        if !self.pending.is_empty() || !self.stream.can_enqueue(bytes.len()) {
+            if !reliable {
+                return Err(Error::QueueFull);
+            }
+            if bytes.len() > MAX_PENDING_BYTES - self.pending_bytes {
+                self.write_failure = Some(Error::QueueFull);
+                return Ok(());
+            }
+            self.pending_bytes += bytes.len();
+            self.pending.push_back(bytes);
+        } else {
+            self.stream.enqueue(bytes)?;
+        }
+        self.next_out = next;
+        Ok(())
+    }
     fn connection(&self) -> Option<Connection> {
         match self.admission {
             Admission::Connected(connection) => Some(connection),
@@ -144,6 +221,7 @@ pub(super) struct Transport {
     standby: Option<TcpListener>,
     advertisement: Option<super::lobby::Snapshot>,
     links: [Option<Link>; SLOTS],
+    silence_limit: Duration,
 }
 impl Transport {
     fn accept(&mut self, state: &State, events: &mut Vec<Event>) {
@@ -180,14 +258,19 @@ impl Transport {
             }
         }
     }
-    fn pump(&mut self, state: &mut State, binding: Option<SessionBinding>) -> Vec<Event> {
+    fn pump(
+        &mut self,
+        state: &mut State,
+        binding: Option<SessionBinding>,
+        now: Instant,
+    ) -> Vec<Event> {
         let mut events = Vec::new();
         self.accept(state, &mut events);
         for slot in 0..SLOTS {
             let Some(mut link) = self.links[slot].take() else {
                 continue;
             };
-            if link.connection().is_none() && Instant::now() >= link.deadline {
+            if link.connection().is_none() && now >= link.deadline {
                 events.push(Event::Failed {
                     connection: None,
                     error: Error::Timeout,
@@ -202,16 +285,34 @@ impl Transport {
                     None
                 }
             });
+            let mut pinged = false;
             for bytes in batch.frames {
-                if let Err(error) =
-                    self.receive(state, &mut link, slot as u8, binding, &bytes, &mut events)
-                {
-                    failure = Some(error);
-                    break;
+                match self.receive(state, &mut link, slot as u8, binding, &bytes, &mut events) {
+                    Ok(ping) => pinged |= ping,
+                    Err(error) => {
+                        failure = Some(error);
+                        break;
+                    }
                 }
             }
             // Received complete frames are admitted before EOF/read/write errors.
             failure = failure.or(batch.terminal);
+            if failure.is_none()
+                && link.connection().is_some()
+                && let Some(session) = state.session
+            {
+                // Count the silence only after this pass has read any answer.
+                if link.silent(now, self.silence_limit) {
+                    failure = Some(Error::Timeout);
+                } else {
+                    if pinged {
+                        failure = link.queue(session, Message::Pong, true).err();
+                    }
+                    if failure.is_none() && link.keepalive_due(now) {
+                        failure = link.keepalive(session, Message::Ping, now).err();
+                    }
+                }
+            }
             if failure.is_none() {
                 failure = link.flush().err();
             }
@@ -268,7 +369,7 @@ impl Transport {
         binding: Option<SessionBinding>,
         bytes: &[u8],
         events: &mut Vec<Event>,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         match link.admission {
             Admission::Hello => {
                 state.phase(Phase::Lobby)?;
@@ -281,7 +382,7 @@ impl Transport {
                         message: Message::Lobby(snapshot),
                     })?)?;
                     link.admission = Admission::ProbePending;
-                    return Ok(());
+                    return Ok(false);
                 }
                 if slot == 0 || hello.message != Message::Hello {
                     return Err(Error::Handshake);
@@ -308,18 +409,19 @@ impl Transport {
                     local_slot,
                 });
             }
-            Admission::Connected(connection) => {
-                let message = state.receive(connection, binding, bytes)?;
-                events.push(Event::Message {
+            Admission::Connected(connection) => match state.receive(connection, binding, bytes)? {
+                Message::Ping => return Ok(true),
+                Message::Pong => link.silence = Duration::ZERO,
+                message => events.push(Event::Message {
                     connection,
                     message: Box::new(message),
-                });
-            }
+                }),
+            },
             Admission::WelcomePending | Admission::HelloPending | Admission::ProbePending => {
                 return Err(Error::Handshake);
             }
         }
-        Ok(())
+        Ok(false)
     }
     fn send(
         &mut self,
@@ -342,35 +444,7 @@ impl Transport {
         if link.connection() != Some(connection) {
             return Err(super::Error::Peer.into());
         }
-        // Once a terminal write failure is captured, further broadcasts must
-        // not grow this link while the worker waits for the next receive pass.
-        if link.write_failure.is_some() {
-            return Ok(());
-        }
-        let next = link
-            .next_out
-            .checked_add(1)
-            .ok_or(super::Error::Exhausted)?;
-        let bytes = codec::encode(&Frame {
-            session,
-            sequence: link.next_out,
-            message,
-        })?;
-        if !link.pending.is_empty() || !link.stream.can_enqueue(bytes.len()) {
-            if !reliable {
-                return Err(Error::QueueFull);
-            }
-            if bytes.len() > MAX_PENDING_BYTES - link.pending_bytes {
-                link.write_failure = Some(Error::QueueFull);
-                return Ok(());
-            }
-            link.pending_bytes += bytes.len();
-            link.pending.push_back(bytes);
-        } else {
-            link.stream.enqueue(bytes)?;
-        }
-        link.next_out = next;
-        Ok(())
+        link.queue(session, message, reliable)
     }
 }
 
@@ -410,6 +484,7 @@ impl Owner {
             standby: None,
             advertisement: None,
             links: std::array::from_fn(|_| None),
+            silence_limit: SILENCE_LIMIT,
         });
         Ok(address)
     }
@@ -472,6 +547,7 @@ impl Owner {
             standby: None,
             advertisement: None,
             links,
+            silence_limit: SILENCE_LIMIT,
         });
         Ok(())
     }
@@ -594,10 +670,18 @@ impl Owner {
         attempt: Attempt,
         binding: Option<SessionBinding>,
     ) -> Result<Vec<Event>, Error> {
+        self.pump_at(attempt, binding, Instant::now())
+    }
+    fn pump_at(
+        &self,
+        attempt: Attempt,
+        binding: Option<SessionBinding>,
+        now: Instant,
+    ) -> Result<Vec<Event>, Error> {
         let mut state = self.lock()?;
         state.attempt(attempt)?;
         let mut transport = state.transport.take().ok_or(Error::Unavailable)?;
-        let events = transport.pump(&mut state, binding);
+        let events = transport.pump(&mut state, binding, now);
         state.transport = Some(transport);
         Ok(events)
     }
@@ -605,10 +689,23 @@ impl Owner {
     /// while the actual world is still being constructed. In particular the
     /// final StartCommit must leave the host before clients can bind a world.
     pub(crate) fn flush(&self, attempt: Attempt) -> Result<(), Error> {
+        self.flush_at(attempt, Instant::now())
+    }
+    fn flush_at(&self, attempt: Attempt, now: Instant) -> Result<(), Error> {
         let mut state = self.lock()?;
         state.attempt(attempt)?;
+        let session = state.session;
         let transport = state.transport.as_mut().ok_or(Error::Unavailable)?;
         for link in transport.links.iter_mut().flatten() {
+            // This process is not reading, so it cannot answer pings: tell the
+            // other end it is still here.
+            if link.connection().is_some()
+                && link.keepalive_due(now)
+                && let Some(session) = session
+                && let Err(error) = link.keepalive(session, Message::Pong, now)
+            {
+                link.write_failure.get_or_insert(error);
+            }
             // Do not end the session, or block other peers' StartCommit, for
             // one failed write. Pump reports this link's loss after its unread
             // frames once the constructed world has a binding.
@@ -728,6 +825,22 @@ pub(crate) mod tests;
 
 #[cfg(test)]
 impl Owner {
+    /// Shorten the silence limit so a live test need not wait a minute.
+    pub(crate) fn silence_limit(&self, limit: Duration) {
+        self.lock()
+            .unwrap()
+            .transport
+            .as_mut()
+            .unwrap()
+            .silence_limit = limit;
+    }
+    /// How long the link in `slot` has been listened to without an answer.
+    pub(crate) fn silence(&self, slot: u8) -> Duration {
+        self.lock().unwrap().transport.as_ref().unwrap().links[usize::from(slot)]
+            .as_ref()
+            .unwrap()
+            .silence
+    }
     pub(crate) fn small_socket_buffers(&self) {
         let mut state = self.lock().unwrap();
         for link in state.transport.as_mut().unwrap().links.iter_mut().flatten() {

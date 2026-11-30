@@ -6,6 +6,10 @@
 mod ingress;
 mod migration;
 
+/// How long a startup may take. It outlasts the transport's silence limit, so a
+/// peer that has gone quiet is dropped and the others start without it.
+const START_TIMEOUT: Duration = network::transport::SILENCE_LIMIT.saturating_mul(2);
+
 // Account retained objects and their payload allocations, rather than imposing
 // a small frame count. A paused simulation must not hide TCP EOF from migration.
 const GAMEPLAY_CAPACITY: usize = 128 * 1024 * 1024;
@@ -959,7 +963,7 @@ fn run(
                             expected: Some(start.content),
                         };
                         starting = Some(ticket.clone());
-                        start_deadline = Some(Instant::now() + Duration::from_secs(60));
+                        start_deadline = Some(Instant::now() + START_TIMEOUT);
                         // Compare this player's copy of the map before staging (0x450a30 kind 4).
                         let local = match scripts {
                             Some(scripts) => {
@@ -1239,7 +1243,7 @@ fn run(
         }
         for command in actions.try_iter().chain(outgoing.try_iter()).take(32) {
             let command = match command {
-                Command::Stage(stage) => Command::Prepared(stage()),
+                Command::Stage(stage) => Command::Prepared(stage_content(owner, attempt, stage)?),
                 other => other,
             };
             let action = match command {
@@ -1501,7 +1505,7 @@ fn run(
                             expected: None,
                         };
                         starting = Some(ticket.clone());
-                        start_deadline = Some(Instant::now() + Duration::from_secs(60));
+                        start_deadline = Some(Instant::now() + START_TIMEOUT);
                         pending = Some(Update::Prepare(ticket));
                     } else {
                         // 0x4a1b40 reads the fields and silently refuses an
@@ -1711,6 +1715,25 @@ fn retain_loss(
         departed[slot] = true;
         losses.push(connection);
     }
+}
+
+/// Validate the startup content, which can be slow, while the links stay
+/// alive. Nothing is read meanwhile.
+fn stage_content(
+    owner: &Owner,
+    attempt: Attempt,
+    stage: Box<dyn FnOnce() -> Result<network::Content, String> + Send>,
+) -> Result<Result<network::Content, String>, String> {
+    thread::scope(|scope| {
+        let staging = scope.spawn(stage);
+        while !staging.is_finished() {
+            owner.flush(attempt).map_err(|e| e.to_string())?;
+            thread::sleep(Duration::from_millis(10));
+        }
+        staging
+            .join()
+            .map_err(|_| "Startup content validation failed.".to_string())
+    })
 }
 
 /// Like the reason-2 barrier (0x450210), a departed recipient is no longer

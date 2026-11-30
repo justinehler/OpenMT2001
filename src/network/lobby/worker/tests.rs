@@ -1109,6 +1109,55 @@ fn wait_startup_loss(host: &Handle, binding: network::SessionBinding, peer: u8) 
     }
 }
 
+/// A seated, ready player whose process hangs with its connection open is
+/// dropped at startup and the others start without it.
+#[test]
+fn startup_drops_a_silent_connected_peer_and_commits_the_others() {
+    let (host, mut clients, content) = preparing_peers(2);
+    let (silent, peer) = clients.pop().unwrap();
+    host.owner.silence_limit(Duration::from_secs(5));
+    // Holding its owner stops the worker from reading or writing.
+    let frozen = silent.owner.lock().unwrap();
+    host.prepared(Ok(content)).unwrap();
+    for (client, _) in &clients {
+        wait(client, |u| matches!(u, Update::Prepare(_)));
+        client.prepared(Ok(content)).unwrap();
+    }
+    wait(&host, |u| matches!(u, Update::Validated));
+    for (client, _) in &clients {
+        wait(client, |u| matches!(u, Update::Validated));
+        client.bind_world(2).unwrap();
+    }
+    let binding = host.bind_world(1).unwrap();
+    wait_startup_loss(&host, binding, peer);
+    assert!(!host.host_lost());
+    drop(frozen);
+}
+
+#[test]
+fn slow_content_staging_keeps_answering_the_other_players() {
+    let (host, clients, content) = preparing_peers(1);
+    let (client, peer) = &clients[0];
+    host.prepared(Ok(content)).unwrap();
+    wait(client, |u| matches!(u, Update::Prepare(_)));
+    let (release, resume) = mpsc::sync_channel(1);
+    client
+        .stage(move || {
+            resume.recv_timeout(WAIT).unwrap();
+            Ok(content)
+        })
+        .unwrap();
+    let end = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < end {
+        let silence = host.owner.silence(*peer);
+        assert!(silence < Duration::from_millis(2500), "{silence:?}");
+        thread::sleep(Duration::from_millis(20));
+    }
+    release.send(()).unwrap();
+    wait(&host, |u| matches!(u, Update::Validated));
+    wait(client, |u| matches!(u, Update::Validated));
+}
+
 #[test]
 fn startup_peer_loss_commits_host_and_remaining_client_and_retains_removal() {
     let (host, clients, peer) = startup_departure(2);

@@ -245,7 +245,7 @@ impl State {
             | Message::PlayerMessage(_)
             | Message::Barrier { .. }
             | Message::StateSample(_) => self.binding(binding.ok_or(Error::World)?)?,
-            Message::Chat(_) => {
+            Message::Chat(_) | Message::Ping | Message::Pong => {
                 if !matches!(self.phase, Phase::Lobby | Phase::Starting | Phase::Playing) {
                     return Err(Error::Phase);
                 }
@@ -264,7 +264,11 @@ impl State {
         // Player messages, like synchronization, travel in both directions.
         let synchronization = matches!(
             frame.message,
-            Message::Barrier { .. } | Message::StateSample(_) | Message::PlayerMessage(_)
+            Message::Barrier { .. }
+                | Message::StateSample(_)
+                | Message::PlayerMessage(_)
+                | Message::Ping
+                | Message::Pong
         );
         let request = matches!(
             frame.message,
@@ -576,6 +580,11 @@ pub enum Message {
         slot: u8,
         deadline: u32,
     },
+    /// Link keepalive: ask the other end to answer. The transport consumes
+    /// both keepalive messages; they never reach the lobby or the game.
+    Ping,
+    /// The answer to a ping, or sent unasked while a peer is not reading.
+    Pong,
     /// The retained prefix cannot repair this survivor (ahead or too far behind).
     ResumeRejected {
         ahead: bool,
