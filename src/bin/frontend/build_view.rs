@@ -1616,9 +1616,6 @@ impl State {
         let p = point.map(|p| p.map(|v| v as f32 * 0.5));
         if p != self.pointer {
             self.pointer = p;
-            if !self.scroll_arrow_held() {
-                self.scroll_repeat.cancel();
-            }
             self.track_plate();
             if self.step == 1
                 && let Some(id) = self.hovered_business()
@@ -1757,13 +1754,9 @@ impl State {
         self.click_latch = None;
     }
     pub fn held_update(&mut self) {
-        if self.close
-            || self.placement_choices_pending
-            || self.placement_pending.is_some()
-            || !self.scroll_arrow_held()
-        {
+        if self.close || self.placement_choices_pending || self.placement_pending.is_some() {
             self.scroll_repeat.cancel();
-        } else if self.scroll_repeat.held() {
+        } else if self.scroll_arrow_held() && self.scroll_repeat.held() {
             self.scroll(if hit(BUSINESS_UP, self.pointer.unwrap()) {
                 1
             } else {
@@ -3926,9 +3919,17 @@ mod plate_readout_tests {
             state.held_update();
             state.held_update();
             assert_eq!(state.scroll, (10 + 3 * delta) as usize);
+            state.pointer(None);
+            for _ in 0..20 {
+                state.held_update();
+            }
+            assert_eq!(state.scroll, (10 + 3 * delta) as usize);
+            state.pointer(Some(p));
+            state.held_update();
+            assert_eq!(state.scroll, (10 + 4 * delta) as usize);
             assert!(!state.mouse(false));
             state.held_update();
-            assert_eq!(state.scroll, (10 + 3 * delta) as usize);
+            assert_eq!(state.scroll, (10 + 4 * delta) as usize);
             for cancel in [false, true] {
                 state.pointer(Some(p));
                 state.mouse(true);
