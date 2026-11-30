@@ -1646,7 +1646,7 @@ mod tests {
         r.browser.results = (0..32).map(|i| probe_selection(b"map", 2300 + i)).collect();
         for description in [false, true] {
             let b = crate::ui::slider_arrows(r.browser_panel.slider(description).unwrap(), true)[1];
-            let p = Some([(b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5]);
+            let p = [(b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5];
             let first = |r: &Route| {
                 if description {
                     r.browser.scroll.description_first
@@ -1655,9 +1655,9 @@ mod tests {
                 }
             };
             let before = first(&r);
-            r.mouse(p, true);
+            r.mouse(Some(p), true);
             assert_eq!(first(&r), before + 1);
-            assert!(r.click_target(p.unwrap()).is_some());
+            assert!(r.click_target(p).is_some());
             for _ in 1..=10 {
                 r.service_held();
             }
