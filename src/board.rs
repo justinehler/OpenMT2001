@@ -1,7 +1,6 @@
 //! City topology recovered from patched mc.exe, FUN_00449360 / FUN_00448bc0.
 //! Reads the user's embedded map; no original table is compiled into this crate.
 
-use crate::executable::text_fields::TextEntry;
 use crate::pe::PeImage;
 
 const STRIDE: usize = 113;
@@ -220,22 +219,28 @@ impl Board {
 
     fn topology_prefix(image: &PeImage<'_>) -> Result<Self, String> {
         let map = image.at(0x5366b8, STRIDE * ROWS)?;
-        let names = image.at(0x5385a0, 52 * 88)?;
+        let categories = image.world_category_catalog()?;
+        let districts = image.world_district_catalog()?;
         let mut board = Self::decode(
             map,
-            names,
-            image.at(0x539780, 12 * 0x3c)?,
+            &categories,
+            &districts.rows.each_ref().map(|row| row.pavement),
             [image.f32_at(0x525b38)?, image.f32_at(0x525b34)?],
         )?;
         for block in &mut board.blocks {
-            block.text_id = image.text_id(TextEntry::CategoryLabel(block.id as u32))?;
+            block.text_id = image.canonical_text_id(categories.rows[block.id].label.0);
         }
-        board.inactive_category_notification = image.text_id(TextEntry::CategoryLabel(0))?;
+        board.inactive_category_notification = image.canonical_text_id(categories.rows[0].label.0);
         Ok(board)
     }
 
-    fn decode(map: &[u8], names: &[u8], colors: &[u8], origin: [f32; 2]) -> Result<Self, String> {
-        if map.len() != STRIDE * ROWS || names.len() != 52 * 88 {
+    fn decode(
+        map: &[u8],
+        names: &crate::executable::world::CategoryCatalog,
+        colors: &[u32; 12],
+        origin: [f32; 2],
+    ) -> Result<Self, String> {
+        if map.len() != STRIDE * ROWS {
             return Err("invalid city table lengths".into());
         }
         let cell = |x: usize, y: usize| -> u8 {
@@ -345,14 +350,7 @@ impl Board {
                     .copied()
                     .flatten()
                     .ok_or("missing block bottom coordinate")?;
-                let record = &names[id * 88..(id + 1) * 88];
-                let end = record[5..]
-                    .iter()
-                    .position(|&v| v == 0)
-                    .ok_or("unterminated block name")?;
-                let name = std::str::from_utf8(&record[5..5 + end])
-                    .map_err(|_| "invalid block name")?
-                    .to_owned();
+                let record = &names.rows[id];
                 let mut flags = 0;
                 let mut sides = 0;
                 for dx in 1..w {
@@ -371,16 +369,12 @@ impl Board {
                 }
                 blocks.push(Block {
                     id,
-                    name,
-                    text_id: u32::from_le_bytes(record[..4].try_into().unwrap()),
-                    kind: record[4],
-                    pavement_color: u32::from_le_bytes(
-                        colors
-                            .get(usize::from(record[4]) * 0x3c..usize::from(record[4]) * 0x3c + 4)
-                            .ok_or("block tint outside original palette")?
-                            .try_into()
-                            .unwrap(),
-                    ),
+                    name: record.name.clone(),
+                    text_id: record.label.0,
+                    kind: record.district,
+                    pavement_color: *colors
+                        .get(usize::from(record.district))
+                        .ok_or("block tint outside original palette")?,
                     center: [(right - left) * 0.5 + left, top - (top - bottom) * 0.5],
                     size: [right - left, top - bottom],
                     flags,
@@ -393,7 +387,7 @@ impl Board {
             roads,
             blocks,
             inactive_category_center: [0.; 2],
-            inactive_category_notification: u32::from_le_bytes(names[..4].try_into().unwrap()),
+            inactive_category_notification: names.rows[0].label.0,
             segment_count,
         })
     }

@@ -958,6 +958,10 @@ pub(crate) fn replace_standby_candidate(
                     Err(error) => panic!("{error}"),
                 }
             };
+            // Accepted sockets can inherit the listener's nonblocking mode
+            // on Windows/macOS. This raw responder uses blocking read_exact
+            // and write_all, bounded by the timeouts below.
+            socket.set_nonblocking(false).unwrap();
             socket.set_read_timeout(Some(WAIT)).unwrap();
             socket.set_write_timeout(Some(WAIT)).unwrap();
             let mut bytes = [0; network::codec::HEADER + 13];
@@ -2166,10 +2170,23 @@ fn resumed_synchronization_waits_for_the_simulation_promotion_acknowledgment() {
         assert!(Instant::now() < end);
         thread::sleep(Duration::from_millis(5));
     }
+    // Promotion only proves the successor has adopted its end. The survivor
+    // can still be reading the standby reply, with no application connection
+    // to send on. Wait for its adoption too before sending the sample.
+    loop {
+        if let Some(Gameplay::Authority { binding, slot }) = late.poll_gameplay() {
+            assert_eq!(binding, lb);
+            assert_eq!(slot, early_slot);
+            break;
+        }
+        late.validate_binding(lb).unwrap();
+        assert!(Instant::now() < end, "survivor did not adopt its authority");
+        thread::sleep(Duration::from_millis(5));
+    }
     assert!(
         late.send_synchronization(
             lb,
-            None,
+            Some(early_slot),
             Message::StateSample(Sample {
                 sender: 2,
                 tick: 200,

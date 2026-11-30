@@ -654,8 +654,9 @@ impl Session<'_> {
             // a connected game never writes an autosave, for host or client,
             // whatever calendar controls the caller left behind.
             let mut calendar = policy.calendar;
-            calendar.autosave_disabled |=
-                policy.scheduler.network_enabled || self.connected.is_some();
+            calendar.autosave_disabled |= policy.scheduler.network_enabled
+                || self.connected.is_some()
+                || self.world.city.result_notice;
             let mut context = HourlyContext {
                 board,
                 calendar,
@@ -733,7 +734,8 @@ impl Session<'_> {
                                                         let index=year.wrapping_sub(1930)/10;
                                                         // All eight original era files contain only TexturePrestigeRanking
                                                         // and begin with RESET; these are their native-verified parsed banks.
-                                                        self.building_styles=self.era_styles.get(index as usize).ok_or("era parameter year leaves original assets")?.clone();
+                                                        // 4bc860 returns without changing the lists for absent later files.
+                                                        self.building_styles=self.era_styles[crate::building_styles::bank(index as u32)].clone();
                                                     },
                                                     crate::era::Call::Music{era,repeat}=>{boundary(Event::EraMusic{era,repeat},clock)?;},
                                                     crate::era::Call::Script{name,delay,argument}=>{
@@ -752,6 +754,7 @@ impl Session<'_> {
                                             })?;
                                         }
                                         CalendarEvent::Clock(crate::clock::Event::Autosave) => {
+                                            if city.result_notice { return Ok(false); }
                                             let projection=crate::session_save::SaveProjection {
                                                 live_commands: &self.live_commands,
                                                 city,
