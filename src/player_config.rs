@@ -1,0 +1,234 @@
+//! Per-user launcher configuration, independent of engine.ini and game data.
+//!
+//! `config.json` is UTF-8 JSON: `{"version":1,"game":{...}}`. The optional
+//! `game` object stores five absolute paths (assets, scene_root, executable,
+//! intro_map, language). Unknown top-level sections survive load/save; future
+//! settings can use `extensions` without changing version 1. A new incompatible
+//! format must increment `version`; older readers refuse to overwrite it.
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
+
+pub mod disc;
+mod discovery;
+pub use discovery::{VersionNotice, discover, languages, loading_image, version_notice};
+#[cfg(feature = "native")]
+mod asset_view;
+#[cfg(feature = "native")]
+pub mod native;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GamePaths {
+    pub assets: PathBuf,
+    pub scene_root: PathBuf,
+    pub executable: PathBuf,
+    pub intro_map: PathBuf,
+    pub language: PathBuf,
+}
+
+impl Default for GamePaths {
+    fn default() -> Self {
+        Self {
+            assets: "assets".into(),
+            scene_root: "max".into(),
+            executable: "mc.exe".into(),
+            intro_map: "scripts/MAPS/intromap.lua".into(),
+            language: "language/usa".into(),
+        }
+    }
+}
+impl GamePaths {
+    pub fn absolute(&self) -> Result<Self, String> {
+        let absolute =
+            |path: &Path| std::path::absolute(path).map_err(|e| format!("{}: {e}", path.display()));
+        Ok(Self {
+            assets: absolute(&self.assets)?,
+            scene_root: absolute(&self.scene_root)?,
+            executable: absolute(&self.executable)?,
+            intro_map: absolute(&self.intro_map)?,
+            language: absolute(&self.language)?,
+        })
+    }
+    /// Checks required files, never executes mc.exe. Version metadata is advisory;
+    /// use `version_notice` to explain older/unrecognized builds.
+    pub fn validate(&self) -> Result<(), String> {
+        discovery::validate(self)
+    }
+    /// An explicitly supplied flag wins over saved config; unmentioned flags
+    /// retain saved values, or the original relative defaults when unsaved.
+    pub fn set_path(&mut self, flag: &str, value: PathBuf) -> bool {
+        match flag {
+            "--assets" => self.assets = value,
+            "--scene-root" => self.scene_root = value,
+            "--executable" => self.executable = value,
+            "--intro-map" => self.intro_map = value,
+            "--language" => self.language = value,
+            _ => return false,
+        }
+        true
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Config {
+    pub version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game: Option<GamePaths>,
+    /// Reserved sections (for example `engine`) are preserved by path setup.
+    #[serde(flatten)]
+    pub extensions: BTreeMap<String, serde_json::Value>,
+}
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            game: None,
+            extensions: BTreeMap::new(),
+        }
+    }
+}
+impl Config {
+    pub fn load(path: &Path) -> Result<Self, String> {
+        match fs::read_to_string(path) {
+            Ok(text) => Self::parse(&text).map_err(|e| format!("{}: {e}", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        }
+    }
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let config: Self =
+            serde_json::from_str(text).map_err(|e| format!("Invalid configuration: {e}"))?;
+        if config.version != 1 {
+            return Err(format!(
+                "Unsupported configuration version {} (expected 1)",
+                config.version
+            ));
+        }
+        Ok(config)
+    }
+    /// Same-directory temporary file and atomic replacement, including Windows.
+    /// Failed writes leave the previous config and all extension sections intact.
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        if self.version != 1 {
+            return Err("Refusing to overwrite an unsupported configuration version".into());
+        }
+        let write = || -> Result<(), Box<dyn std::error::Error>> {
+            let parent = path
+                .parent()
+                .ok_or("Configuration has no parent directory")?;
+            fs::create_dir_all(parent)?;
+            let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+            serde_json::to_writer_pretty(&mut temp, self)?;
+            temp.write_all(b"\n")?;
+            temp.as_file().sync_all()?;
+            temp.persist(path)?;
+            Ok(())
+        };
+        write().map_err(|e| format!("Could not save configuration at '{}': {e}", path.display()))
+    }
+}
+
+/// Uses each OS's per-user config location, never the game/install directory.
+pub fn config_path() -> Result<PathBuf, String> {
+    config_path_for(std::env::consts::OS, |name| {
+        std::env::var_os(name).map(PathBuf::from)
+    })
+}
+fn config_path_for(os: &str, env: impl Fn(&str) -> Option<PathBuf>) -> Result<PathBuf, String> {
+    let home = || env("HOME").filter(|p| p.is_absolute());
+    let root = match os {
+        "windows" => env("APPDATA").filter(|p| p.is_absolute()),
+        "macos" => home().map(|p| p.join("Library/Application Support")),
+        _ => env("XDG_CONFIG_HOME")
+            .filter(|p| p.is_absolute())
+            .or_else(|| home().map(|p| p.join(".config"))),
+    }
+    .ok_or("Could not locate the per-user configuration directory")?;
+    Ok(root.join("OpenMT2001/config.json"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn extension_sections_survive_setup_path_save_and_atomic_replacement() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.json");
+        let mut config =
+            Config::parse(r#"{"version":1,"engine":{"future_setting":[1,true,"hello"]}}"#).unwrap();
+        config.game = Some(GamePaths::default().absolute().unwrap());
+        config.save(&path).unwrap();
+        let mut loaded = Config::load(&path).unwrap();
+        assert_eq!(loaded.extensions, config.extensions);
+        assert_eq!(loaded.game, config.game);
+        loaded.game.as_mut().unwrap().assets = temp.path().join("another game");
+        loaded.save(&path).unwrap();
+        assert_eq!(Config::load(&path).unwrap().game, loaded.game);
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
+    }
+    #[test]
+    fn missing_file_is_first_run_but_bad_and_future_files_are_not_overwritten() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.json");
+        assert!(Config::load(&path).unwrap().game.is_none());
+        for text in ["not json", r#"{"version":2,"engine":{"new":true}}"#] {
+            fs::write(&path, text).unwrap();
+            assert!(Config::load(&path).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        }
+        let future = Config {
+            version: 2,
+            ..Config::default()
+        };
+        assert!(future.save(&path).is_err());
+    }
+    #[test]
+    fn flags_override_only_their_saved_paths_and_keep_relative_defaults() {
+        let mut paths = GamePaths::default();
+        let original = paths.clone();
+        assert!(paths.set_path("--assets", "new assets".into()));
+        assert_eq!(paths.assets, Path::new("new assets"));
+        assert_eq!(paths.language, original.language);
+        assert!(!paths.set_path("--ffmpeg", "decoder".into()));
+        assert_eq!(paths.executable, Path::new("mc.exe"));
+    }
+    #[test]
+    fn per_os_locations_and_relative_xdg_fallback() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let env = |name: &str| match name {
+            "HOME" => Some(root.join("home")),
+            "APPDATA" => Some(root.join("roaming")),
+            "XDG_CONFIG_HOME" => Some(root.join("xdg")),
+            _ => None,
+        };
+        assert_eq!(
+            config_path_for("linux", env).unwrap(),
+            root.join("xdg/OpenMT2001/config.json")
+        );
+        assert_eq!(
+            config_path_for("macos", env).unwrap(),
+            root.join("home/Library/Application Support/OpenMT2001/config.json")
+        );
+        assert_eq!(
+            config_path_for("windows", env).unwrap(),
+            root.join("roaming/OpenMT2001/config.json")
+        );
+        let relative = |name: &str| {
+            if name == "HOME" {
+                Some(root.into())
+            } else {
+                Some("relative".into())
+            }
+        };
+        assert_eq!(
+            config_path_for("linux", relative).unwrap(),
+            root.join(".config/OpenMT2001/config.json")
+        );
+        assert!(config_path_for("windows", |_| None).is_err());
+    }
+}

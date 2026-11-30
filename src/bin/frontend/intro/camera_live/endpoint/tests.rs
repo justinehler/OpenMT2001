@@ -758,6 +758,7 @@ fn camera_sample_and_ready_result_keep_pcm_behind_unavailable_newer_focus_prefix
                 credit_lines: vec![],
                 bypass_enabled: true,
                 fixed_camera: false,
+                flyby_ended_handled: false,
                 end_requested: None,
             },
             tick: 77,

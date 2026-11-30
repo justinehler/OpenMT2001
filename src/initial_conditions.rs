@@ -33,7 +33,7 @@ pub struct Bindings {
 }
 
 impl Bindings {
-    /// Read the52 literal name/value registrations in original4d81f0.
+    /// Read the 52 typed name/value registrations (1.4 registration owner 4d81f0).
     /// These names differ from descriptor names for duplicate park/hall slots
     /// and preserve the original PENSYLVANIA_RAILROAD spelling.
     pub fn register_block_constants(
@@ -53,34 +53,10 @@ impl Bindings {
         {
             runtime.set_number(name, index as f64)?;
         }
-        for index in 0..52_u32 {
-            let address = if index == 0 {
-                0x4d8254
-            } else {
-                0x4d8265 + (index - 1) * 20
-            };
-            let size = if index == 0 { 17 } else { 20 };
-            let code = image.at(address, size)?;
-            let word = |at| u32::from_le_bytes(code[at..at + 4].try_into().unwrap());
-            let mov = if index == 0 { 7 } else { 10 };
-            if code[0] != 0x68
-                || code[mov] != 0xb9
-                || word(mov + 1) != 0x93aab0
-                || code[mov + 5] != 0xe8
-                || (address + size as u32).wrapping_add(word(mov + 6)) != 0x4d64a0
-                || (index == 0 && code[5..7] != [0x6a, 0])
-                || (index != 0 && (code[5] != 0x68 || word(6) != (index as f32).to_bits()))
-            {
-                return Err("unsupported original block constant registration".into());
-            }
-            let name = image.at(word(1), 64)?;
-            let end = name
-                .iter()
-                .position(|b| *b == 0)
-                .ok_or("unterminated block constant name")?;
+        for entry in image.registrations(crate::executable::schema::RegistrationFamily::Blocks)? {
             runtime.set_number(
-                std::str::from_utf8(&name[..end]).map_err(|_| "invalid block constant name")?,
-                f64::from(index),
+                std::str::from_utf8(&entry.name).map_err(|_| "invalid block constant name")?,
+                f64::from(entry.ordinal),
             )?;
         }
         Ok(())

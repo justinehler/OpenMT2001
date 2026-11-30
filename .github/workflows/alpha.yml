@@ -7,67 +7,16 @@ on:
     - cron: "17 7 * * *"
   workflow_dispatch:
   pull_request:
-    paths: [".github/workflows/alpha.yml"]
+    paths: [".github/workflows/alpha.yml", ".github/workflows/package.yml", ".github/workflows/release.yml", "packaging/**"]
 permissions:
   contents: read
 concurrency:
   group: alpha-${{ github.ref }}
   cancel-in-progress: true
-env:
-  CARGO_INCREMENTAL: 0
-  CARGO_TERM_COLOR: always
-  RUST_VERSION: 1.99.0
 jobs:
   build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-15
-            target: macos-arm64
-          - os: windows-2025
-            target: windows-x86_64
-          - os: ubuntu-24.04
-            target: linux-x86_64
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install Rust
-        run: rustup toolchain install ${{ env.RUST_VERSION }} --profile minimal
-      - name: Install Linux native dependencies
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libxkbcommon-dev
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: alpha-${{ matrix.target }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Build release game
-        run: cargo +${{ env.RUST_VERSION }} build --locked --release --features native --bin game
-      - name: Package
-        shell: bash
-        run: |
-          set -euo pipefail
-          name="openmt2001-${{ matrix.target }}"
-          mkdir "$name"
-          if [[ "$RUNNER_OS" == Windows ]]; then
-            cp target/release/game.exe "$name/openmt2001.exe"
-          else
-            cp target/release/game "$name/openmt2001"
-          fi
-          cp README.md LICENSE THIRD_PARTY_NOTICES.md COMPATIBILITY.md "$name/"
-          printf '%s\n' "$GITHUB_SHA" > "$name/COMMIT"
-          if [[ "$RUNNER_OS" == Windows ]]; then
-            7z a -tzip "$name.zip" "$name" > /dev/null
-          else
-            tar -czf "$name.tar.gz" "$name"
-          fi
-      - uses: actions/upload-artifact@v4
-        with:
-          name: openmt2001-${{ matrix.target }}
-          path: openmt2001-${{ matrix.target }}.*
-          if-no-files-found: error
-          retention-days: 14
+    uses: ./.github/workflows/package.yml
+    secrets: inherit
 
   publish:
     needs: build

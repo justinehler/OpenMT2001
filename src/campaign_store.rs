@@ -256,9 +256,16 @@ pub fn load_catalog(image: &PeImage<'_>, scripts: &Path) -> Result<Catalog, Stri
         .iter()
         .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
         .collect();
-    script::load_sources(image, &buffers, false, |name| {
+    let catalog = script::load_sources(image, &buffers, false, |name| {
         directory_checksum(&scripts, name)
-    })
+    })?;
+    if catalog.find(400002).is_none() {
+        crate::content_notice::once(
+            crate::content_notice::Feature::Scenarios,
+            "Sandbox is absent from this content set; installed campaign scenarios remain available.",
+        );
+    }
+    Ok(catalog)
 }
 /// A reversible encoding prevents profile names becoming filesystem paths.
 pub fn profile_path(root: &Path, name: &[u8]) -> PathBuf {

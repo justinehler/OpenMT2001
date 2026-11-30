@@ -67,6 +67,9 @@ impl Intro {
                         scene.set_draw_distance_scale(distance_scale)?;
                         environment_changed.extend(scene.reframe(inspection_camera)?);
                     }
+                    if scene.fog_enabled() != self.fog_enabled {
+                        scene.set_fog_enabled(self.fog_enabled)?;
+                    }
                     environment_changed.extend(loaded.updated_city_draws);
                     let environment_changed = normal_city_scene_updates(
                         &mut scene, inspection_camera, star_detail, environment_changed,
@@ -256,6 +259,7 @@ impl Intro {
                     let imported_cameras = loaded.imported_cameras;
                     let pending_music_era=loaded.music_era;
                     let mut view = Inspection {
+        citizen: Default::default(),
                         tutorial_start: camera_producer::TutorialStart::new(loaded.tutorial_session),
                         music_admission:self.focus.enabled().then(||self.focus.music_admission()),
                         camera_epoch: loaded.camera_epoch,
@@ -360,6 +364,7 @@ impl Intro {
                             .prepare_with_ownership(&self.renderer, &loaded.navigator_owners)?,
                         navigator_owners: loaded.navigator_owners,
                         navigator_bounds: self.assets.navigator.bounds,
+                        navigator_hover: Default::default(),
                         navigator_pressed: false,
                         tutorial_go_to_block_pressed: false,
                         tooltip: None,
@@ -562,6 +567,8 @@ impl Intro {
                                 view.tick = previous.tick;
                                 view.navigation_pressed = previous.navigation_pressed;
                                 view.navigator_pressed = previous.navigator_pressed;
+                                view.navigator_hover =
+                                    std::mem::take(&mut previous.navigator_hover);
                                 view.details_pressed = previous.details_pressed;
                                 view.strategic = previous.strategic;
                                 view.return_camera = previous.return_camera.map(|mut state| {
@@ -691,7 +698,7 @@ impl Intro {
                             } else {
                                 menu.load.message = None;
                             }
-                            presenter.window.set_title("OpenMT2001 - city inspection (simulation paused) / arrows pan, right-drag orbit/zoom, Esc returns");
+                            presenter.set_title("OpenMT2001 - city inspection (simulation paused) / arrows pan, right-drag orbit/zoom, Esc returns");
                         }
                         Err(e) => {
                             if refreshing {
