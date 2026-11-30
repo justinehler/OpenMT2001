@@ -4,6 +4,8 @@ use crate::game_data::{
     Absence, GameDataStore, OFFER_RETRY, OfferRetry, Requirement, SourceId, StoreBuilder,
 };
 
+mod category;
+
 pub fn extract(
     image: &crate::pe::PeImage<'_>,
     report: super::notice::Report,
@@ -37,6 +39,7 @@ pub fn extract(
             builder.unavailable(OFFER_RETRY, reason)?;
         }
     }
+    category::register(image, &mut builder)?;
     super::transport::extract(image.raw(), &mut builder)?;
     builder.finish()
 }
