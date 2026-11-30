@@ -202,7 +202,8 @@ impl Intro {
                             property: hovered.and_then(|hit| {
                                 self.assets.selection.blocks.get(hit.category).map(|b| b.id)
                             }),
-                            list_category: locator.report_cache_category(),
+                            list_category: locator
+                                .report_cache_category(menu.locator_assets(), view.pointer),
                             clear_list_cache: locator.poll_info_visible(),
                         },
                     )?;

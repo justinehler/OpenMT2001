@@ -8,6 +8,8 @@ pub use openmt2001::strategic_inputs::activity::{Activity, Page, Sample};
 pub(super) struct View {
     pub(super) shared: Arc<Mutex<Activity>>,
     watched: bool,
+    pub(super) pointer: Option<[i32; 2]>,
+    pub(super) refreshed: bool,
     input: Option<Arc<strategic::Inputs>>,
 }
 
@@ -31,6 +33,8 @@ impl Locator {
         visible: bool,
         pointer: openmt2001::strategic_inputs::activity::WorldPointer,
     ) -> Result<(), String> {
+        let refreshed = std::mem::take(&mut self.activity.refreshed);
+        let report_admitted = visible && self.body_open();
         let mut activity = self
             .activity
             .shared
@@ -38,6 +42,9 @@ impl Locator {
             .map_err(|_| "C activity poisoned")?;
         activity.world.visible = visible;
         activity.world.pointer = pointer;
+        if refreshed && report_admitted {
+            activity.world.report_message();
+        }
         let category = activity.world.category;
         let bracket_visible = activity.world.messages <= 20;
         if self.world_hover_category != category || self.bracket_visible != bracket_visible {
@@ -55,11 +62,23 @@ impl Locator {
         self.poll_info
     }
 
-    pub fn report_cache_category(&self) -> Option<usize> {
-        if self.city_info && (self.prestige_mode || self.ownership_mode) {
-            self.city_selection[usize::from(self.ownership_mode)]
-        } else {
-            None
+    pub fn report_cache_category(
+        &self,
+        assets: &Assets,
+        pointer: Option<[i32; 2]>,
+    ) -> Option<usize> {
+        if !self.city_info || !(self.prestige_mode || self.ownership_mode) {
+            return None;
+        }
+        // 0x430a10 reads pointer Y, not the clicked-row flags. Horizontal
+        // admission belongs to C's parent rectangle (0x41193a).
+        let y = pointer?[1] as f32 * 0.5;
+        let top = assets.city_report_layout().list.bounds[1] + 3.;
+        let row = ((y - top) / report_text::ROW_PITCH).trunc() as i32;
+        let row = usize::try_from(row + self.ownership_scroll as i32).ok()?;
+        match navigator_report::city_rows(self).get(row) {
+            Some(navigator_report::CityRow::Block(category)) => Some(*category),
+            _ => None,
         }
     }
 
@@ -167,15 +186,7 @@ impl Locator {
         // 0x411945 refreshes cached selection, 0x411956 clears owned hover.
         // The normal pointer pass immediately re-hits the rebuilt controls.
         self.hover = None;
-        {
-            let mut activity = self
-                .activity
-                .shared
-                .lock()
-                .map_err(|_| "C activity poisoned")?;
-            activity.world.pointer.list_category = self.report_cache_category();
-            activity.world.report_message();
-        }
+        self.activity.refreshed = true;
         self.dirty = true;
         Ok(())
     }

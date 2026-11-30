@@ -279,3 +279,35 @@ fn people_entry_original_assets_pointer_routes_and_report_reset() {
             .all(|m| m.colors[state.people_mode] == m.colors[0])
     );
 }
+
+#[test]
+fn strategic_report_cache_uses_pointer_row_after_refresh_not_clicked_flags() {
+    let assets = synthetic_assets();
+    let mut state = super::refresh_ui_tests::fresh();
+    state.open = true;
+    state.city_info = true;
+    state.prestige_mode = true;
+    state.prestige = Some(crate::city_prestige::Prestige {
+        rows: vec![
+            crate::city_prestige::Row::Grade(5),
+            crate::city_prestige::Row::Block(7),
+        ],
+        values: [0.; 52],
+        overlay_categories: vec![7],
+    });
+    state.city_selection[0] = Some(9);
+    let top = assets.city_report_layout().list.bounds[1] + 3.;
+    let row = Some([20, ((top + report_text::ROW_PITCH + 1.) * 2.) as i32]);
+    assert_eq!(state.report_cache_category(&assets, row), Some(7));
+    state.city_selection[0] = None;
+    assert_eq!(state.report_cache_category(&assets, row), Some(7));
+    assert_eq!(
+        state.report_cache_category(&assets, Some([20, (top * 2.) as i32])),
+        None
+    );
+    state.ownership_scroll = 1;
+    assert_eq!(
+        state.report_cache_category(&assets, Some([20, (top * 2.) as i32])),
+        Some(7)
+    );
+}

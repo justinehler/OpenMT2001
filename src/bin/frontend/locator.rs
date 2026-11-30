@@ -4071,6 +4071,10 @@ impl Locator {
         }
     }
     pub fn pointer(&mut self, assets: &Assets, point: Option<[i32; 2]>) {
+        if self.activity.pointer != point && self.strategic_state.is_none() {
+            self.activity.pointer = point;
+            self.activity.refreshed = true;
+        }
         let hover = point.map(|p| assets.hit(self, p)).filter(|a| {
             matches!(
                 a,
@@ -4201,6 +4205,7 @@ impl Locator {
         pressed: bool,
     ) -> Option<usize> {
         self.tutorial_activated = None;
+        self.activity.refreshed |= self.strategic_state.is_none();
         self.pointer(assets, p);
         let action = p.map(|p| assets.hit(self, p)).unwrap_or(Action::None);
         if pressed {
