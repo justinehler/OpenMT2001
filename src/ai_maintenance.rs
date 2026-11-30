@@ -13,6 +13,7 @@ pub struct World<'a> {
     pub businesses: &'a [[u8; 544]],
     pub catalog: &'a crate::business_pool::BusinessCatalog,
     pub entries: &'a [[u8; 28]],
+    pub removed_business: crate::business_pool::RemovedBusiness,
     pub counts: &'a mut [u32; 52 * 45],
     pub identity: &'a mut u32,
     pub prior: [u8; 104],
@@ -87,25 +88,30 @@ pub fn portfolio(player: &Player, w: &World<'_>) -> Result<i32, String> {
         player.bytes[0xb44..0xb46].try_into().unwrap(),
     ));
     let mut total = 0f32;
-    // The original portfolio loop reads physical ownership rows without checking
-    // their active byte. A removed -1 row points into the zero-initialized data
-    // before the business pool and still values live building 0 capital.
-    let prepool_business = [0u8; 544];
+    // 4754b0/4643e0 reads the physical prefix, including cleared rows.
+    // Keep NaN outside the finite x87 layer: it propagates through the
+    // remaining additions and _ftol (50e928) returns a zero low word.
     for entry in w
         .entries
         .get(..count)
         .ok_or("portfolio ownership rows missing")?
     {
         let id = word(entry, 4);
-        let row = if id == u32::MAX {
-            &prepool_business
+        let value = if id == u32::MAX {
+            removed_business_value(w)?
         } else {
-            business(id, w)?
+            Some(crate::ai_actions::liquidation_score::business_value(
+                business(id, w)?,
+                w.buildings,
+                w.image,
+            )?)
         };
-        let mut value =
-            crate::ai_actions::liquidation_score::business_value(row, w.buildings, w.image)?;
-        value.add_f32(total)?;
-        total = value.to_f32();
+        if let Some(mut value) = value.filter(|_| !total.is_nan()) {
+            value.add_f32(total)?;
+            total = value.to_f32();
+        } else {
+            total = f32::NAN;
+        }
     }
     for group in player.bytes[0xaac..0xb3c].chunks_exact(12) {
         if group[0] as i8 <= 0 {
@@ -122,12 +128,46 @@ pub fn portfolio(player: &Player, w: &World<'_>) -> Result<i32, String> {
                 w.image,
             )?;
             value.mul_f32(w.image.f32_at(0x52502c)?)?;
-            value.add_f32(total)?;
-            total = value.to_f32();
+            if !total.is_nan() {
+                value.add_f32(total)?;
+                total = value.to_f32();
+            }
         }
     }
-    Ok(Sum::from_f32(total)?.ftol_low_word())
+    Ok(if total.is_nan() {
+        0
+    } else {
+        Sum::from_f32(total)?.ftol_low_word()
+    })
 }
+
+/// The fields reached by 4643e0 when its receiver is business[-1].
+/// None denotes the NaN which the finite x87 layer cannot represent.
+fn removed_business_value(w: &World<'_>) -> Result<Option<Sum>, String> {
+    let row = w.removed_business;
+    let capital = if row.building == -1 {
+        // 0x591318 - 0x394 + 0x38 = 0x590fbc, not building 0.
+        // This is the unused +0x3c word in g_no_building (0x590f80).
+        // 4456b0 clears the sentinel; no later writer changes this word.
+        const MISSING_BUILDING_CAPITAL: f32 = 0.0;
+        MISSING_BUILDING_CAPITAL
+    } else {
+        f32::from_bits(word(building(row.building as u32, w)?, 0x38))
+    };
+    if row.previous_income.is_nan() || row.balance.is_nan() || capital.is_nan() {
+        return Ok(None);
+    }
+    let mut value = Sum::from_f32(row.previous_income)?;
+    value.add_f32(capital)?;
+    let mut profit = Sum::from_f32(row.balance)?;
+    profit.mul(Sum::from_f64(f64::from_le_bytes(
+        w.image.at(0x5250e8, 8)?.try_into().unwrap(),
+    ))?);
+    value.add(profit);
+    value.mul_f32(w.image.f32_at(0x525c50)?)?;
+    Ok(Some(value))
+}
+
 fn category<'a>(building: &[u8; 916], w: &'a World<'_>) -> Result<&'a [u8; 380], String> {
     let reference = word(building, 0x40);
     let offset = reference
@@ -418,6 +458,8 @@ fn matches_native_maintenance() {
             businesses: &businesses,
             catalog: &catalog,
             entries: &entries,
+            // Isolated native captures use zeroed adjacent storage.
+            removed_business: Default::default(),
             counts: &mut counts,
             identity: &mut identity,
             prior: b[10].try_into().unwrap(),

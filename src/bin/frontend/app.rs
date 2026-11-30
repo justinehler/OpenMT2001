@@ -779,9 +779,7 @@ impl App {
                 }
             }
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
-            WindowEvent::KeyboardInput { event, .. }
-                if event.state == ElementState::Pressed && !event.repeat =>
-            {
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 // An authentic quit ignores logical menu navigation/text.
                 // Its physical edges are consumed on the next UI event1 tick.
                 if self.stage == 3
@@ -797,8 +795,8 @@ impl App {
                 if self.stage == 3
                     && let Some(menu) = self.intro.as_mut().and_then(|intro| intro.menu.as_mut())
                 {
-                    menu.key(&event.logical_key, control);
-                } else {
+                    menu.key(&event.logical_key, control, event.repeat);
+                } else if !event.repeat {
                     match event.logical_key {
                         Key::Named(key) if self.stage == 3 => {
                             if let Some(intro) = &mut self.intro {

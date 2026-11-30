@@ -147,6 +147,7 @@ fn hotel_sales(session: &Session<'_>) -> i32 {
 #[ignore = "requires original assets and the real Scenario2 Win profile; measured Scenario12 result"]
 fn legal_scenario_twelve_wealth_win_and_profile_reload() {
     std::thread::Builder::new().stack_size(32 * 1024 * 1024).spawn(|| {
+            let _warnings = openmt2001::lua4::deny_warnings();
         let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
         let executable = read("OPENMT2001_EXE");
         let archive = read("OPENMT2001_ARCHIVE_BIN");

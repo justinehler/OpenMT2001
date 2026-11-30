@@ -1,5 +1,5 @@
 use super::*;
-use std::{path::Path, time::UNIX_EPOCH};
+use std::path::Path;
 
 /// A Load menu over `profile`'s V2 saves and `imports`, with no assets.
 fn synthetic_load(root: &Path, profile: &Path, imports: &Path) -> Load {
@@ -47,14 +47,8 @@ fn synthetic_load(root: &Path, profile: &Path, imports: &Path) -> Load {
 
 #[test]
 fn mixed_case_load_rows_target_the_displayed_file_after_refresh() {
-    let root = std::env::temp_dir().join(format!(
-        "omt-load-order-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let scratch_root = openmt2001::fixtures::ScratchDirectory::new("LOAD_ORDER");
+    let root = scratch_root.0.clone();
     let profile = root.join("profile");
     let imports = root.join("imports");
     fs::create_dir_all(&imports).unwrap();
@@ -129,14 +123,8 @@ fn mixed_case_load_rows_target_the_displayed_file_after_refresh() {
 
 #[test]
 fn accented_save_names_reach_the_list_and_delete_prompt_as_code_page_text() {
-    let root = std::env::temp_dir().join(format!(
-        "omt-load-accent-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let scratch_root = openmt2001::fixtures::ScratchDirectory::new("LOAD_ACCENT");
+    let root = scratch_root.0.clone();
     let profile = root.join("profile");
     let imports = root.join("imports");
     fs::create_dir_all(&imports).unwrap();

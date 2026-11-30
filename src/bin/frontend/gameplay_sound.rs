@@ -1029,29 +1029,11 @@ mod tests {
 #[cfg(test)]
 mod portable_pcm_tests {
     use super::pcm16;
-    use std::path::PathBuf;
-
-    struct Scratch(PathBuf);
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
 
     #[test]
     fn original_pcm_loads_despite_filename_case() {
-        let base = openmt2001::fixtures::scratch("TEST_SCRATCH");
-        std::fs::create_dir_all(&base).unwrap();
-        let root = base.join(format!(
-            "pcm-case-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir(&root).unwrap();
-        let _scratch = Scratch(root.clone());
+        let scratch_root = openmt2001::fixtures::ScratchDirectory::new("TEST_SCRATCH");
+        let root = scratch_root.0.clone();
         let mut wav = vec![0u8; 46];
         wav[..4].copy_from_slice(b"RIFF");
         wav[4..8].copy_from_slice(&38u32.to_le_bytes());

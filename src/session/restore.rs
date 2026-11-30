@@ -12,12 +12,13 @@ use construction::QueuedCommand;
 
 /// Presentation emitted synchronously by native saved actions. State has
 /// already changed; the Host delivers these in order after attaching its UI.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Presentation {
     AccountPosted(crate::economy::AccountPosting),
     TargetedSound { actor_is_current: bool },
     BuildingAppearance { building: usize },
     RefreshInterface,
+    EventCardNotice(Box<crate::prompt_queue::Request>),
 }
 
 impl From<crate::economy::AccountPosting> for Presentation {
@@ -1900,10 +1901,8 @@ impl<'data> Session<'data> {
                 &city.categories,
                 assets.image,
             )?;
-            // Native 470d10 also clears a 45-entry transient AI ranking
-            // memo at 7ff858 and its 801de8 valid count. The retained
-            // ranking query recomputes from this rebuilt city/catalog and
-            // has no persistent counterpart to clear.
+            // 0x470d10 resets the separate script-populated ranking memo.
+            self.roster.scripts.globals.reset_demand_memo();
         }
         // 4bbd20 opens with 4806b0 for the loaded decade, before its
         // category refresh, so a save loaded before 02:00 reschedules that
@@ -1966,6 +1965,30 @@ impl<'data> Session<'data> {
                 &self.world.buildings,
                 0x591318,
             )?;
+            let hour = self.world.clock.hour() as i32;
+            let city = &mut self.world.city;
+            let mut planner = crate::ai_script::planning::World {
+                image: assets.image,
+                parameters: city.building_parameters,
+                categories: &city.categories,
+                buildings: &city.buildings,
+                catalog: &city.catalog.info,
+                products: &city.catalog.products,
+                commodities: &city.commodities.rows,
+                residents: &city.ledgers.residents,
+                components: &mut city.construction_components,
+                hour,
+                mode: city.objective.kind as u32,
+                allowance: i32::from_le_bytes(
+                    assets
+                        .image
+                        .at(0x541c7c, 4)?
+                        .try_into()
+                        .map_err(|_| "AI allowance truncated")?,
+                ),
+                discount: assets.image.f32_at(0x53be78)?,
+                affordability_override: false,
+            };
             self.roster.scripts.initialize_loaded(
                 &mut crate::ai_script::Initialization {
                     precision: crate::x87::Precision::Pc64,
@@ -1973,10 +1996,14 @@ impl<'data> Session<'data> {
                     manager: &mut self.roster.manager,
                     category_counts: &mut self.roster.category_counts,
                     chains: &chains,
-                    buildings: &self.world.buildings,
-                    businesses: &self.world.ledgers.businesses,
+                    buildings: &city.buildings,
+                    businesses: &mut city.ledgers.businesses,
+                    catalog: &city.catalog.info,
+                    products: &city.catalog.products,
+                    ownership: &self.roster.ai_ownership,
+                    planner: Some(&mut planner),
                     difficulty: self.difficulty as i32,
-                    current_hour: self.world.clock.hour() as i32,
+                    current_hour: hour,
                     count_tick: None,
                 },
                 &default_ai,
