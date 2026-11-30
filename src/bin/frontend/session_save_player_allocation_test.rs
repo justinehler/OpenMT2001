@@ -120,6 +120,7 @@ fn session_save_player_allocations_survive_native_import_and_auction() {
             let (mut session, presentation) =
                 Session::load_original_with_presentation(load_inputs(), policy(), &original)
                     .unwrap();
+            crate::process_dispatch::native_load_completed(&mut session).unwrap();
             let mut host = crate::live_host::Host::new(camera.eye);
             host.begin_presentation(&session).unwrap();
             let (sender, requests) = std::sync::mpsc::channel();
@@ -175,6 +176,7 @@ fn session_save_player_allocations_survive_native_import_and_auction() {
                             &bytes,
                         )
                         .unwrap();
+                        crate::process_dispatch::native_load_completed(&mut cold).unwrap();
                         let metadata = cold
                             .restore_v2_extension_with_image(&saved, &image)
                             .unwrap()
