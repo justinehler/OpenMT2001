@@ -2355,6 +2355,7 @@ mod card_text_tests {
                         .collect::<Vec<_>>();
                     text_quads(
                         &tab,
+                        &rows[0],
                         &paragraphs,
                         [0., 0., 300., 120.],
                         false,
