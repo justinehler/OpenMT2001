@@ -2136,7 +2136,10 @@ impl Intro {
                     }
                     if pressed
                         && !view.mouse_buttons[1]
-                        && (!self.camera_physical.left_shift() || view.strategic)
+                        && !view
+                            .world_picking()
+                            .hover_mode()
+                            .person_pool(view.strategic, self.camera_physical.left_shift())
                         && !view
                             .live_status
                             .as_ref()
@@ -2144,14 +2147,13 @@ impl Intro {
                         && view.scene_pointer().is_some()
                     {
                         let mut picked = view.scene_pointer().and_then(|point| {
-                            self.assets.selection.pick_restricted(
+                            self.assets.selection.pick_tutorial(
                                 view.camera,
                                 &view.scene,
                                 point,
                                 view.selected,
-                                view.live_status.as_ref().and_then(|status| {
-                                    status.tutorial_interaction.building_restriction()
-                                }),
+                                view.world_picking(),
+                                view.strategic,
                             )
                         });
                         let tutorial_pick = picked.and_then(|hit| {
