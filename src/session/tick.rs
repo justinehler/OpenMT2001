@@ -766,6 +766,7 @@ impl Session<'_> {
                                         CalendarEvent::Clock(crate::clock::Event::Autosave) => {
                                             if city.result_notice { return Ok(false); }
                                             let projection=crate::session_save::SaveProjection {
+                                                script_camera: self.hooks.headless_script_camera(),
                                                 live_commands: &self.live_commands,
                                                 city,
                                                 clock,

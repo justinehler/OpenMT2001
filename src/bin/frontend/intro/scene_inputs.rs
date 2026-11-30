@@ -318,6 +318,21 @@ impl SceneInputs {
                 } else {
                     None
                 };
+                if produce_camera && !review_camera {
+                    let state = match session.hooks.take_script_camera_state() {
+                        Ok(state) => state,
+                        Err(error) => {
+                            let _ = tx.send(Err(error.into()));
+                            return None;
+                        }
+                    };
+                    let (handler, inbox) = crate::live_host::camera_bridge::script_channel(
+                        session.world.topology.epoch().serial(),
+                        state,
+                    );
+                    session.hooks.script_camera = Some(handler);
+                    loaded.camera_script_inbox = Some(inbox);
+                }
                 if fresh_completion {
                     for task in &mut session.hooks.timers {
                         task[12..16].copy_from_slice(&0f32.to_le_bytes());
@@ -2530,6 +2545,7 @@ impl SceneInputs {
             camera_epoch: None,
             camera_publisher: None,
             camera_inbox: None,
+            camera_script_inbox: None,
             save_profile_root: None,
             logic_tick: Some(session.world.clock.timing[0]),
             construction_active: session
@@ -2635,6 +2651,7 @@ impl SceneInputs {
             camera_epoch: None,
             camera_publisher: None,
             camera_inbox: None,
+            camera_script_inbox: None,
             save_profile_root: None,
             logic_tick: None,
             construction_active: false,

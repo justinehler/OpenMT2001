@@ -36,6 +36,7 @@ fn autosave(
     let mut request = SaveRequest {
         image,
         projection: Some(SaveProjection {
+            script_camera: None,
             city,
             clock,
             population,

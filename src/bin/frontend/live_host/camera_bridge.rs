@@ -9,6 +9,9 @@ use std::sync::{
     mpsc,
 };
 
+#[path = "camera_bridge/script.rs"]
+mod script;
+
 #[path = "camera_bridge/resident_source.rs"]
 mod resident_source;
 pub use resident_source::{ResidentRead, ResidentSource};
@@ -612,6 +615,7 @@ impl SessionServices<'_> {
 /// Deliberately not Clone: one serial requester owns the sequence and observes
 /// each completed operation before producing the next dependent operation.
 pub struct Worker {
+    script_sender: mpsc::Sender<script::Call>,
     generation: Generation,
     next: Sequence,
     installed: bool,
@@ -624,6 +628,8 @@ pub struct Worker {
 /// Move this together with the same bank on Inspection refresh. A true session
 /// replacement gets a new generation/channel and an explicit Install instead.
 pub struct Inbox {
+    script_receiver: mpsc::Receiver<script::Call>,
+    script_initial: Option<openmt2001::camera::script_api::State>,
     generation: Generation,
     next: Sequence,
     installed: bool,
@@ -639,9 +645,11 @@ pub enum Service {
 
 pub fn channel(generation: Generation) -> (Worker, Inbox) {
     let (sender, receiver) = mpsc::channel();
+    let (script_sender, script_receiver) = mpsc::channel();
     let retired = Arc::new(AtomicBool::new(false));
     (
         Worker {
+            script_sender,
             generation,
             next: 0,
             installed: false,
@@ -652,6 +660,8 @@ pub fn channel(generation: Generation) -> (Worker, Inbox) {
             enqueued: None,
         },
         Inbox {
+            script_receiver,
+            script_initial: None,
             generation,
             next: 0,
             installed: false,
@@ -660,6 +670,18 @@ pub fn channel(generation: Generation) -> (Worker, Inbox) {
             retired,
         },
     )
+}
+
+/// Script-only attachment to the normal presentation producer. Startup state
+/// travels with its inbox, so publishing a loaded city never waits for drawing.
+pub fn script_channel(
+    generation: Generation,
+    state: openmt2001::camera::script_api::State,
+) -> (Box<openmt2001::camera::script_api::Handler>, Inbox) {
+    let (worker, mut inbox) = channel(generation);
+    inbox.installed = true;
+    inbox.script_initial = Some(state);
+    (worker.script_handler(), inbox)
 }
 
 fn validate_observation(boundary: Boundary, observation: &Observation) -> Result<(), String> {
