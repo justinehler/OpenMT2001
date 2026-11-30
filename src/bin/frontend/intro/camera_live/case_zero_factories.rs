@@ -232,22 +232,18 @@ pub fn other_resets(
                 return Err("business native+333/+335 target is not actual visual subtype".into());
             }
         }
-        fn ntbs(image: &openmt2001::pe::PeImage<'_>, at: u32) -> Result<Vec<u8>, String> {
-            let bytes = image.at(at, 32)?;
-            let n = bytes
-                .iter()
-                .position(|&b| b == 0)
-                .ok_or("supplied currency format unterminated")?;
-            Ok(bytes[..n].to_vec())
-        }
+        let layout = image
+            .game_data()?
+            .get(openmt2001::game_data::interface::PANEL_LAYOUT)
+            .map_err(|e| e.to_string())?;
         let mut buffer = c.ntbs(0x57f734, 1024)?;
         buffer.push(0);
         let currency = Currency {
             raw_symbol: c.ntbs(0x57e6ec, 1024)?,
             suffix: c.word(0x59050c)?,
             buffer,
-            prefix_format: ntbs(image, 0x536410)?,
-            suffix_format: ntbs(image, 0x536400)?,
+            prefix_format: layout.currency_prefix_format.clone(),
+            suffix_format: layout.currency_suffix_format.clone(),
         };
         Some((
             pointers,
@@ -512,6 +508,13 @@ pub fn property_title(
 mod binding_retention_regressions {
     use super::super::{main_panel::regression_tests as fixture, other_child_resets::Node};
     use super::*;
+    use openmt2001::{
+        game_data::{
+            Absence, GameDataStore, SourceId, StoreBuilder,
+            interface::{PANEL_LAYOUT, PanelLayout},
+        },
+        pe::PeImage,
+    };
     const PARENT: u32 = 0x58e3c0;
     const CHILD: u32 = 0x600000;
     const TITLE: u32 = 0x610000;
@@ -519,29 +522,38 @@ mod binding_retention_regressions {
     const MONEY: u32 = 0x620100;
     const LIST: u32 = 0x620200;
     const SELECTOR: u32 = 0x630000;
-    // A synthetic PE header/section for parser tests; contains no game bytes.
-    fn pe(with_formats: bool) -> Vec<u8> {
-        let mut bytes = vec![0; 0x200 + if with_formats { 0x6500 } else { 0 }];
+    // A synthetic PE header without sections; contains no game bytes.
+    fn pe() -> Vec<u8> {
+        let mut bytes = vec![0; 0x200];
         bytes[..2].copy_from_slice(b"MZ");
         bytes[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
         bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
         bytes[0x84..0x86].copy_from_slice(&0x14cu16.to_le_bytes());
-        bytes[0x86..0x88].copy_from_slice(&u16::from(with_formats).to_le_bytes());
         bytes[0x94..0x96].copy_from_slice(&64u16.to_le_bytes());
         bytes[0x98..0x9a].copy_from_slice(&0x10bu16.to_le_bytes());
         bytes[0xb4..0xb8].copy_from_slice(&0x400000u32.to_le_bytes());
-        if with_formats {
-            bytes[0xe0..0xe4].copy_from_slice(&0x6500u32.to_le_bytes());
-            bytes[0xe4..0xe8].copy_from_slice(&0x130000u32.to_le_bytes());
-            bytes[0xe8..0xec].copy_from_slice(&0x6500u32.to_le_bytes());
-            bytes[0xec..0xf0].copy_from_slice(&0x200u32.to_le_bytes());
-            bytes[0x6600..0x6605].copy_from_slice(b"%i%s\0");
-            bytes[0x6610..0x6615].copy_from_slice(b"%s%i\0");
-        }
         bytes
     }
+    /// A panel layout with authored currency formats, or none at all.
+    fn layouts(supplied: bool) -> GameDataStore {
+        let mut builder = StoreBuilder::new(Default::default());
+        builder
+            .declare(PANEL_LAYOUT, SourceId(0), 0, vec![], vec![])
+            .unwrap();
+        if supplied {
+            let layout = PanelLayout {
+                currency_prefix_format: b"%i%s".to_vec(),
+                currency_suffix_format: b"%s%i".to_vec(),
+                ..Default::default()
+            };
+            builder.insert(PANEL_LAYOUT, layout, false).unwrap();
+        } else {
+            builder.unavailable(PANEL_LAYOUT, Absence::Missing).unwrap();
+        }
+        builder.finish().unwrap()
+    }
     fn cells() -> Cells {
-        let mut c = Cells::process_allocation(&pe(false)).unwrap();
+        let mut c = Cells::process_allocation(&pe()).unwrap();
         c.heap_allocation(PARENT, 0x500).unwrap();
         c
     }
@@ -703,8 +715,8 @@ mod binding_retention_regressions {
     fn other_resets_keeps_title_selector_and_aliased_nodes_on_late_reads_then_moves_originals_once()
     {
         let (mut c, mut nodes, mut selectors) = other_fixture();
-        let bytes = pe(true);
-        let image = openmt2001::pe::PeImage::parse(&bytes).unwrap();
+        let (bytes, data) = (pe(), layouts(true));
+        let image = PeImage::with_game_data(&bytes, &data).unwrap();
         let before = format!("{nodes:?}/{selectors:?}");
         assert!(
             other_resets(&c, &mut nodes, &mut selectors, &image)
@@ -720,14 +732,16 @@ mod binding_retention_regressions {
         );
         assert_eq!(format!("{nodes:?}/{selectors:?}"), before);
         c.set_word(CHILD + 0x124, 4).unwrap();
-        let bad_bytes = pe(false);
-        let bad_image = openmt2001::pe::PeImage::parse(&bad_bytes).unwrap();
+        let missing = layouts(false);
+        let bad_image = PeImage::with_game_data(&bytes, &missing).unwrap();
         assert!(other_resets(&c, &mut nodes, &mut selectors, &bad_image).is_err());
         assert_eq!(format!("{nodes:?}/{selectors:?}"), before);
         let (business, five, _title) =
             other_resets(&c, &mut nodes, &mut selectors, &image).unwrap();
         let business = business.unwrap();
         assert_eq!(business.nodes.len(), 3);
+        assert_eq!(business.currency.prefix_format, b"%i%s");
+        assert_eq!(business.currency.suffix_format, b"%s%i");
         assert_eq!(business.pointers[&0x64], business.pointers[&0x50]);
         assert_eq!(business.selector.as_ref().unwrap().first, LIST);
         assert_eq!(business.selector.as_ref().unwrap().last, LIST);
@@ -737,8 +751,8 @@ mod binding_retention_regressions {
     #[test]
     fn wrong_title_money_subtype_and_shared_title_alias_leave_all_products_retryable() {
         let (mut c, mut nodes, mut selectors) = other_fixture();
-        let bytes = pe(true);
-        let image = openmt2001::pe::PeImage::parse(&bytes).unwrap();
+        let (bytes, data) = (pe(), layouts(true));
+        let image = PeImage::with_game_data(&bytes, &data).unwrap();
         nodes.insert(TITLE, Node::Visual(fixture::widget()));
         let before = format!("{nodes:?}/{selectors:?}");
         assert!(
@@ -785,8 +799,8 @@ mod binding_retention_regressions {
     #[test]
     fn missing_node_bad_attachment_and_unterminated_currency_do_not_consume_other_products() {
         let (mut c, mut nodes, mut selectors) = other_fixture();
-        let bytes = pe(true);
-        let image = openmt2001::pe::PeImage::parse(&bytes).unwrap();
+        let (bytes, data) = (pe(), layouts(true));
+        let image = PeImage::with_game_data(&bytes, &data).unwrap();
         c.set_word(CHILD + 0xb4, 3).unwrap();
         c.set_word(CHILD + 0x124, 4).unwrap();
         let visual = nodes.remove(&VISUAL).unwrap();

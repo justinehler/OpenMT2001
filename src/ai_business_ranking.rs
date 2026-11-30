@@ -2,6 +2,7 @@
 use crate::{
     ai_selection::Time,
     business_pool::BusinessCatalog,
+    game_data::ai::CANDIDATE_PARAMETERS,
     pe::PeImage,
     player_manager::{Player, put, word},
     x87::Sum,
@@ -18,9 +19,6 @@ pub struct World<'a> {
     pub demand: &'a [[u8; 264]; 33],
     pub residents: &'a crate::economy::ResidentAccounts,
     pub time: Time,
-}
-fn constant(w: &World<'_>, a: u32) -> Result<f32, String> {
-    Ok(f32::from_le_bytes(w.image.at(a, 4)?.try_into().unwrap()))
 }
 fn compare(a: i32, b: i32) -> i32 {
     match a.cmp(&b) {
@@ -208,8 +206,9 @@ pub fn housing_eligible(player: &mut Player, w: &World<'_>) -> Result<bool, Stri
                 && i16::from_le_bytes(r.as_bytes()[14..16].try_into().unwrap()) == -1
         })
         .count() as i32;
+    let parameters = w.image.item(CANDIDATE_PARAMETERS)?;
     let mut percentage = Sum::from_i32(homeless);
-    percentage.mul_f32(constant(w, 0x525058)?)?;
+    percentage.mul_f32(parameters.housing_ratio_scale)?;
     let percentage = if w.residents.active_count == 0 {
         0
     } else {
@@ -220,7 +219,7 @@ pub fn housing_eligible(player: &mut Player, w: &World<'_>) -> Result<bool, Stri
         .wrapping_add(1000)
         .wrapping_mul(100);
     let mut chance = Sum::from_i32(adjustment);
-    chance.mul_f32(constant(w, 0x525c94)?)?;
+    chance.mul_f32(parameters.housing_chance_scale)?;
     let chance = chance.to_f32();
     if homeless <= 10 {
         return Ok(false);
@@ -248,13 +247,13 @@ pub fn housing_eligible(player: &mut Player, w: &World<'_>) -> Result<bool, Stri
         return Ok(false);
     }
     let mut threshold = Sum::from_f32(chance)?;
-    threshold.mul_f32(constant(w, 0x52506c)?)?;
-    threshold.mul_f32(constant(w, 0x5250e0)?)?;
-    threshold.add_f32(constant(w, 0x525064)?)?;
+    threshold.mul_f32(parameters.housing_threshold_scale)?;
+    threshold.mul_f32(parameters.housing_threshold_percent)?;
+    threshold.add_f32(parameters.housing_threshold_offset)?;
     let area_threshold = threshold.ftol_low_word().wrapping_mul(49) / 100;
-    if f32::from_bits(word(&player.bytes, 4)).partial_cmp(&constant(w, 0x525ca0)?)
+    if f32::from_bits(word(&player.bytes, 4)).partial_cmp(&parameters.housing_cash_floor)
         != Some(std::cmp::Ordering::Greater)
-        && f32::from_bits(word(&player.bytes, 4)) != constant(w, 0x525ca0)?
+        && f32::from_bits(word(&player.bytes, 4)) != parameters.housing_cash_floor
     {
         return Ok(false);
     }
@@ -348,8 +347,9 @@ pub fn rank(
     if positive > 1 {
         let difference = (margins[0][1] as i32).wrapping_sub(margins[positive - 1][1] as i32);
         let mut divisor = Sum::from_i32(difference);
-        divisor.add(Sum::from_f32(constant(w, 0x525034)?)?.negated());
-        let mut multiplier = Sum::from_f32(constant(w, 0x52516c)?)?;
+        let parameters = w.image.item(CANDIDATE_PARAMETERS)?;
+        divisor.add(Sum::from_f32(parameters.rank_divisor_offset)?.negated());
+        let mut multiplier = Sum::from_f32(parameters.rank_multiplier)?;
         let factor = if divisor.compare(Sum::default()).is_eq() {
             if difference == 1 {
                 f32::INFINITY
@@ -362,7 +362,7 @@ pub fn rank(
         };
         for i in 0..positive {
             let mut value = Sum::from_i32(i as i32);
-            value.add_f32(constant(w, 0x525034)?)?;
+            value.add_f32(parameters.rank_position_offset)?;
             margins[positive - 1 - i][2] = if factor.is_finite() {
                 value.mul_f32(factor)?;
                 value.to_f32()
@@ -418,7 +418,7 @@ pub fn rank(
             .get(0x5ba + (word(&player.bytes, 0x13f4) as usize) * 36)
             .ok_or("AI ranking difficulty missing")?;
         let mut limit = Sum::from_i32(100 - i32::from(preference));
-        limit.mul_f32(constant(w, 0x5250e0)?)?;
+        limit.mul_f32(w.image.item(CANDIDATE_PARAMETERS)?.rank_limit_percent)?;
         limit.mul(Sum::from_i32(n as i32));
         let limit = limit.ftol_low_word().min(n as i32);
         let divisor = limit.wrapping_add(1);

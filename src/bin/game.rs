@@ -83,7 +83,11 @@ fn main() -> std::process::ExitCode {
             if launch.show_fatal_dialog() {
                 openmt2001::player_config::native::show_error(&error.to_string());
             }
-            std::process::ExitCode::FAILURE
+            std::process::ExitCode::from(
+                error
+                    .downcast_ref::<openmt2001::player_config::native::SetupFailure>()
+                    .map_or(1, |error| error.exit_code),
+            )
         }
     }
 }

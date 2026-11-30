@@ -5,6 +5,7 @@
 //! so a slow connect completion cannot install into or retire its replacement.
 mod ingress;
 mod migration;
+mod pulse;
 
 // Account retained objects and their payload allocations, rather than imposing
 // a small frame count. A paused simulation must not hide TCP EOF from migration.
@@ -77,6 +78,9 @@ pub struct Ticket {
 enum Command {
     #[cfg(test)]
     FlushGameplay(mpsc::Sender<()>),
+    /// Hold the worker as a stopped process would.
+    #[cfg(test)]
+    Pause(Box<dyn FnOnce() + Send>),
     Chat(Vec<u8>, Option<network::chat::Recipients>),
     Gameplay(network::SessionBinding, Option<Connection>, Box<Message>),
     /// An authority player message for the peer that owns its recipient.
@@ -533,6 +537,12 @@ impl Drop for Handle {
         retire(self.owner, self.attempt);
     }
 }
+/// Keep the attempt's transport valid until its Handle is dropped.
+fn wait_for_drop(cancel: &AtomicBool) {
+    while !cancel.load(Ordering::Relaxed) {
+        thread::sleep(Duration::from_millis(10));
+    }
+}
 struct Retirement {
     owner: &'static Owner,
     attempt: Attempt,
@@ -710,6 +720,7 @@ fn run(
     let mut map = MapState::Idle;
     let mut uploads: Vec<(Connection, network::map_transfer::Source)> = Vec::new();
     while !cancel.load(Ordering::Relaxed) {
+        pulse::beat();
         if start_deadline.is_some_and(|d| !committed && Instant::now() > d) {
             return Err("Timed out validating connected startup content.".into());
         }
@@ -889,10 +900,7 @@ fn run(
                             }
                             changed = true;
                         } else {
-                            match owner.send(connection, Message::LobbyDenied) {
-                                Ok(()) | Err(network::transport::Error::QueueFull) => (),
-                                Err(error) => return Err(error.to_string()),
-                            }
+                            reply(owner, connection, Message::LobbyDenied)?;
                         }
                     }
                     Message::Lobby(next) if !host => {
@@ -1150,9 +1158,7 @@ fn run(
                             // NetworkFinalize drops the Handle at its due tick.
                             // Returning now would retire the owner before the
                             // simulation can consume the removal and its grant.
-                            while !cancel.load(Ordering::Relaxed) {
-                                thread::sleep(Duration::from_millis(10));
-                            }
+                            wait_for_drop(cancel);
                             return Ok(());
                         }
                         if !lost_authority {
@@ -1163,7 +1169,7 @@ fn run(
                         peers[usize::from(old_authority)] = None;
                         departed[usize::from(old_authority)] = true;
                         let world = binding.ok_or("Migration without a world")?;
-                        authority = migration::Coordinator {
+                        let resumed = migration::Coordinator {
                             owner,
                             binding: world,
                             local_peer,
@@ -1175,10 +1181,23 @@ fn run(
                             gameplay,
                         }
                         .resume()?;
+                        let Some(successor) = resumed else {
+                            // The other players moved on without this peer:
+                            // end it as a lost host rather than act alone.
+                            eprintln!(
+                                "Multiplayer session lost: this peer was not \
+                                 responding while the host was replaced."
+                            );
+                            host_lost.store(true, Ordering::Relaxed);
+                            // The city still plays out its granted ticks and
+                            // their state samples before it drops the Handle.
+                            wait_for_drop(cancel);
+                            return Ok(());
+                        };
+                        authority = successor;
                         if authority != local_peer {
                             continue;
                         }
-                        authority = local_peer;
                         host = true;
                         promoting = true;
                         gameplay
@@ -1246,6 +1265,11 @@ fn run(
                 other => other,
             };
             let action = match command {
+                #[cfg(test)]
+                Command::Pause(pause) => {
+                    pause();
+                    continue;
+                }
                 #[cfg(test)]
                 Command::FlushGameplay(done) => {
                     done.send(()).map_err(|_| "Gameplay test waiter closed")?;
@@ -1792,12 +1816,20 @@ fn send_chat(
         let Some(connection) = peers[usize::from(peer)].filter(|_| packet.reaches(row)) else {
             continue;
         };
-        match owner.send(connection, Message::Chat(packet.clone())) {
-            Ok(()) | Err(network::transport::Error::QueueFull) => (),
-            Err(error) => return Err(error.to_string()),
-        }
+        reply(owner, connection, Message::Chat(packet.clone()))?;
     }
     Ok(())
+}
+
+/// Send an optional answer or relay to one peer. A full queue drops it. A link
+/// that the current receive pass already ended has no one left to hear it; its
+/// own failure event handles the departure.
+fn reply(owner: &Owner, connection: Connection, message: Message) -> Result<(), String> {
+    use network::transport::Error;
+    match owner.send(connection, message) {
+        Ok(()) | Err(Error::QueueFull | Error::Protocol(network::Error::Peer)) => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 #[cfg(test)]

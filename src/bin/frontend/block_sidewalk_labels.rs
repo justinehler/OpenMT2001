@@ -2,6 +2,7 @@
 //! Copperplate18boldp atlas; 455780 emits ground glyphs before 455970 scales,
 //! centers and rotates four copies. This differs from the GUI's base+3 title.
 use crate::ui::Surface;
+use openmt2001::content_path::ContentPath as _;
 use openmt2001::{
     archive::ArchiveIndex,
     board::Block,
@@ -169,7 +170,7 @@ impl Assets {
             .iter()
             .map(Surface::from_cached_texture)
             .collect::<Vec<_>>();
-        let tab = fs::read(installer.join("Standard/fonts/copperplate18boldp.tab"))
+        let tab = fs::read(installer.content_join("Standard/fonts/copperplate18boldp.tab"))
             .map_err(|e| e.to_string())?;
         let names = board.rows();
         let district_colors = &style.text;
@@ -460,9 +461,9 @@ pub fn capture_marvin(
         .unwrap()
         .parent()
         .unwrap()
-        .join("US/language/usa");
-    let off = fs::read(language.join("tycoon.off")).unwrap();
-    let bin = fs::read(language.join("tycoon.bin")).unwrap();
+        .content_join("US/language/usa");
+    let off = fs::read(language.content_join("tycoon.off")).unwrap();
+    let bin = fs::read(language.content_join("tycoon.bin")).unwrap();
     let mut at = 0;
     let strings = off
         .chunks_exact(2)

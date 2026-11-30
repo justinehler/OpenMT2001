@@ -255,6 +255,9 @@ fn original_tutorial_ten_navigator_held_pointer_passes() {
             let water = utility(&intro);
             point_at(&mut intro, water);
             let old = intro.inspection.as_ref().unwrap().selected;
+            // The navigator handler (43d130, then 41f290) never clears the
+            // report's expansion; only its own pack button does.
+            assert!(intro.inspection.as_ref().unwrap().details_visible);
             intro.inspection_mouse(MouseButton::Left, true);
             assert!(intro.inspection.as_ref().unwrap().navigator_pressed);
             assert_eq!(
@@ -279,7 +282,7 @@ fn original_tutorial_ten_navigator_held_pointer_passes() {
                     view.controls.center,
                     intro.assets.selection.center(category)
                 );
-                assert!(!view.details_visible);
+                assert!(view.details_visible);
                 assert_eq!(view.prompts.request().unwrap().dismissal_id, prompt);
                 assert!(
                     view.navigator_pressed,

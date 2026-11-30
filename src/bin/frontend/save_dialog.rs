@@ -2,6 +2,7 @@
 //! File publication belongs to save_menu and the Host worker. This view emits
 //! an action only after the appropriate name or selected-slot confirmation.
 use crate::ui::{self, Surface};
+use openmt2001::content_path::ContentPath as _;
 use openmt2001::{
     archive::ArchiveIndex,
     render::{PreparedScene, Renderer},
@@ -155,14 +156,14 @@ impl Assets {
                     )?);
             }
         }
-        let tab1 = fs::read(installer.join("Standard/fonts/tahoma12bldnoantip.tab"))
+        let tab1 = fs::read(installer.content_join("Standard/fonts/tahoma12bldnoantip.tab"))
             .map_err(|e| e.to_string())?;
-        let tab2 = fs::read(installer.join("Standard/fonts/tahoma11noantip.tab"))
+        let tab2 = fs::read(installer.content_join("Standard/fonts/tahoma11noantip.tab"))
             .map_err(|e| e.to_string())?;
-        let tab4 = fs::read(installer.join("Standard/fonts/coppgoth23p.tab"))
+        let tab4 = fs::read(installer.content_join("Standard/fonts/coppgoth23p.tab"))
             .map_err(|e| e.to_string())?;
-        let off = fs::read(language.join("tycoon.off")).map_err(|e| e.to_string())?;
-        let bin = fs::read(language.join("tycoon.bin")).map_err(|e| e.to_string())?;
+        let off = fs::read(language.content_join("tycoon.off")).map_err(|e| e.to_string())?;
+        let bin = fs::read(language.content_join("tycoon.bin")).map_err(|e| e.to_string())?;
         let mut cursor = 0usize;
         let mut rows = Vec::new();
         for length in off.chunks_exact(2) {

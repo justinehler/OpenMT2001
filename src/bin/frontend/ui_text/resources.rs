@@ -4,6 +4,7 @@
 use super::case_zero_text::{
     ErrorWord, FontData, Fonts, Group, Literals, ScratchByte, SelectorState,
 };
+use openmt2001::content_path::ContentPath as _;
 use openmt2001::{
     archive::ArchiveIndex,
     font::Font,
@@ -178,7 +179,7 @@ impl UiTextResources {
             .and_then(|s| s.to_str())
             .ok_or("selected language directory absent/non-UTF8")?;
         let native_language_stem = expand_one(&paths.language_format, selected.as_bytes())?;
-        let language_stem = language.join("tycoon");
+        let language_stem = language.content_join("tycoon");
         let packed = PackedLanguage::load(&language_stem)?;
         let mut scratch = vec![ScratchByte::Unwritten; 1024];
         write_filename(&mut scratch, &native_language_stem, b".off")?;
@@ -194,7 +195,7 @@ impl UiTextResources {
                 "{}.tab",
                 std::str::from_utf8(filename).map_err(|_| "font filename not ASCII")?
             );
-            let path = case_file(&installer.join("Standard/fonts"), &filename)?;
+            let path = case_file(&installer.content_join("Standard/fonts"), &filename)?;
             let table =
                 fs::read(&path).map_err(|e| format!("font{slot} {}: {e}", path.display()))?;
             Font::parse(&table).map_err(|e| format!("font{slot} {}: {e}", path.display()))?;
@@ -274,7 +275,7 @@ impl UiTextResources {
         installer: &Path,
         name: crate::board_selection::Name,
     ) -> Result<(), String> {
-        let path = name.directory(installer).join("tycoon");
+        let path = name.directory(installer).content_join("tycoon");
         if self.board_stem.as_ref() == Some(&path) {
             return Ok(());
         }
@@ -364,14 +365,6 @@ pub(crate) fn write_filename(
     }
     Ok(())
 }
-pub fn ntbs(pe: &PeImage<'_>, address: u32, max: usize) -> Result<Vec<u8>, String> {
-    let b = pe.at(address, max)?;
-    let n = b
-        .iter()
-        .position(|&b| b == 0)
-        .ok_or_else(|| format!("PE text resource{address:x} unterminated"))?;
-    Ok(b[..n].to_vec())
-}
 pub fn expand_one(format: &[u8], value: &[u8]) -> Result<Vec<u8>, String> {
     let at = format
         .windows(2)
@@ -386,32 +379,14 @@ pub fn expand_one(format: &[u8], value: &[u8]) -> Result<Vec<u8>, String> {
     Ok([&format[..at], value, &format[at + 2..]].concat())
 }
 fn case_file(directory: &Path, name: &str) -> Result<PathBuf, String> {
-    let mut matches = fs::read_dir(directory)
+    openmt2001::content_path::entry(directory, name)
         .map_err(|e| format!("{}: {e}", directory.display()))?
-        .map(|entry| entry.map_err(|e| e.to_string()))
-        .collect::<Result<Vec<_>, _>>()?
-        .into_iter()
-        .filter(|entry| {
-            entry
-                .file_name()
-                .to_str()
-                .is_some_and(|n| n.eq_ignore_ascii_case(name))
-        });
-    let path = matches
-        .next()
         .ok_or_else(|| {
             format!(
                 "required font table {name} absent in {}",
                 directory.display()
             )
-        })?
-        .path();
-    if matches.next().is_some() {
-        return Err(format!(
-            "ambiguous case-insensitive original font filename {name}"
-        ));
-    }
-    Ok(path)
+        })
 }
 
 #[cfg(test)]

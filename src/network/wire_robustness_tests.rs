@@ -83,6 +83,7 @@ fn corpus() -> Vec<Frame> {
             deadline: u32::MAX,
         },
         Message::ResumeTail { from: u64::MAX },
+        Message::ResumeVerdict { follow: true },
         Message::Authority {
             slot: 5,
             deadline: u32::MAX,

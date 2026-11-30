@@ -48,7 +48,12 @@ pub(super) fn apply(
     let word = |record: &[u8], at| u32::from_le_bytes(record[at..at + 4].try_into().unwrap());
     let amount = increment.map(|step| word(&before, 0x6c).wrapping_add(step));
     let affordable = if let Some(amount) = amount {
-        let allowance = i32::from_le_bytes(assets.image.at(0x541c7c, 4)?.try_into().unwrap());
+        let allowance = assets
+            .image
+            .game_data()?
+            .get(openmt2001::game_data::economy::CONSTRUCTION_ALLOWANCE)
+            .map_err(|error| error.to_string())?
+            .amount;
         openmt2001::construction::affordable(
             session.world.ledgers.players[player].cash,
             allowance,

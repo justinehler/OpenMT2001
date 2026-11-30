@@ -1,5 +1,6 @@
 //! District material settings from the original539780/539784 tables and board.prm.
 //! Parsing and application are pure; the host supplies the original source text.
+use crate::content_path::ContentPath as _;
 use crate::{board::Board, pe::PeImage};
 use std::path::{Path, PathBuf};
 
@@ -8,7 +9,9 @@ pub const DEFAULT_BOARD: &str = "usa";
 
 /// A board's folder under the installer, holding `board.prm` and its language.
 pub fn board_directory(installer: &Path, name: &str) -> PathBuf {
-    installer.join("Standard/fonts/board").join(name)
+    installer
+        .content_join("Standard/fonts/board")
+        .content_join(name)
 }
 
 #[derive(Clone, Debug)]
@@ -23,7 +26,7 @@ impl Style {
     /// The original tables with the board's `board.prm` applied.
     pub fn load(image: &PeImage<'_>, board_directory: &Path) -> Result<Self, String> {
         let mut style = Self::from_v14(image)?;
-        let source = std::fs::read_to_string(board_directory.join("board.prm"))
+        let source = std::fs::read_to_string(board_directory.content_join("board.prm"))
             .map_err(|e| e.to_string())?;
         style.apply_source(&source)?;
         Ok(style)

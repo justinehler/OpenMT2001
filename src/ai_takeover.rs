@@ -33,7 +33,12 @@ pub fn select(
         return Ok(None);
     }
     let cash = f32::from_bits(word(&player.bytes, 4));
-    if cash.is_nan() || cash < w.image.f32_at(0x525040)? {
+    if cash.is_nan()
+        || cash
+            < w.image
+                .item(crate::game_data::ai_behaviour::OFFER_PARAMETERS)?
+                .takeover_cash
+    {
         return Ok(None);
     }
     let mut candidates = vec![];

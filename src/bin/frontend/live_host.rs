@@ -2,12 +2,16 @@
 //! a stop: resuming must never replay a partially completed original tick.
 #[path = "live_host/auction_camera.rs"]
 mod auction_camera;
+#[path = "live_host/auction_map_activity.rs"]
+mod auction_map_activity;
 #[path = "live_host/camera_bridge.rs"]
 pub mod camera_bridge;
 #[path = "live_host/camera_session_service.rs"]
 pub mod camera_session_service;
 #[path = "live_host/direct_end.rs"]
 mod direct_end;
+#[path = "live_host/hover_colour_timer.rs"]
+mod hover_colour_timer;
 #[path = "live_host/planner_activity.rs"]
 mod planner_activity;
 #[path = "live_host/strategic_activity.rs"]
@@ -47,6 +51,7 @@ pub enum InputPhase {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Status {
+    pub hover_colour: openmt2001::hover_colour::Handle,
     /// Pending ordinary-UI effects. Cleanup and completion await their receipts.
     pub end_presentation: Vec<camera_bridge::EndEffect>,
     pub direct_end_pending: bool,
@@ -249,6 +254,32 @@ fn ai_callback(
     }
 }
 
+/// Presentation of the player messages routed as network input arrives, which
+/// happens whether or not the city is paused.
+fn received_message_callback(
+    event: openmt2001::session::tick::Event<'_>,
+    pending_presentation: &mut std::collections::BTreeSet<u32>,
+    warnings: &mut AiWarnings,
+) -> Result<u32, String> {
+    use openmt2001::{live_commands, player_messages::Route, session::tick::Event};
+    match event {
+        Event::Command(live_commands::Event::PlayerMessageRoute {
+            route: Route::PropertyRefresh { .. },
+            ..
+        }) => {
+            // Core has already performed the405260 category lock mutation.
+            pending_presentation.insert(0x405260);
+            Ok(0)
+        }
+        Event::Command(live_commands::Event::PlayerMessageRoute {
+            route: Route::Broadcast,
+            packet,
+        }) if property_refresh_broadcast(&packet) => Ok(0),
+        Event::Ai(call) => ai_callback(call, warnings),
+        other => Err(format!("Live session requires {other:?}")),
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TutorialCameraAction {
     Mode { mode: u32, target: u32 },
@@ -316,12 +347,13 @@ pub enum CameraSupplierPolicy {
 pub enum CameraSuppliers {
     CameraOnly,
     Graph {
-        tables: std::sync::Arc<openmt2001::strategic_inputs::Tables>,
+        tables: Option<std::sync::Arc<openmt2001::strategic_inputs::Tables>>,
         upper: openmt2001::navigator_inputs::Producer,
     },
 }
 
 pub struct Host {
+    hover_colour: openmt2001::hover_colour::Handle,
     pub navigator_input: Option<navigator_input::Worker>,
     /// Barrier completion requests 0x4ebaa0 on the retained process clock.
     pub synchronize_time: bool,
@@ -350,6 +382,8 @@ pub struct Host {
     strategic_activity:
         Option<std::sync::Weak<std::sync::Mutex<openmt2001::strategic_inputs::activity::Activity>>>,
     planner_activity: Option<std::sync::Weak<std::sync::Mutex<openmt2001::build_panel::Activity>>>,
+    auction_map_activity:
+        Option<std::sync::Weak<std::sync::Mutex<openmt2001::auction_panel::map_hover::Activity>>>,
     pub report_activity: Option<openmt2001::business_report::activity::Subscription>,
     market_share: openmt2001::market_share_panel::State,
     pub cash_arrow: openmt2001::cash_arrow::State,
@@ -612,6 +646,7 @@ impl Host {
         Self {
             synchronize_time: false,
             ai_warnings: AiWarnings::default(),
+            hover_colour: Default::default(),
             process_runtime: None,
             camera_bridge: None,
             ui_camera_source: None,
@@ -626,6 +661,7 @@ impl Host {
             comparison: None,
             strategic_activity: None,
             planner_activity: None,
+            auction_map_activity: None,
             report_activity: None,
             market_share: Default::default(),
             cash_arrow: openmt2001::cash_arrow::State::default(),
@@ -779,7 +815,8 @@ impl Host {
         self.camera_suppliers = Some(match supplier_policy {
             CameraSupplierPolicy::CameraOnly => CameraSuppliers::CameraOnly,
             CameraSupplierPolicy::Graph { upper } => CameraSuppliers::Graph {
-                tables: std::sync::Arc::new(openmt2001::strategic_inputs::Tables::capture(image)?),
+                tables: openmt2001::strategic_inputs::Tables::capture_optional(image)?
+                    .map(std::sync::Arc::new),
                 upper,
             },
         });
@@ -976,7 +1013,7 @@ impl Host {
         {
             CameraSuppliers::CameraOnly => {}
             CameraSuppliers::Graph { tables, upper } => {
-                if protected {
+                if protected && let Some(tables) = tables {
                     admission.strategic = Some(std::sync::Arc::new(
                         openmt2001::strategic_inputs::Inputs::capture(session, tables.clone())?,
                     ));
@@ -1715,6 +1752,7 @@ impl Host {
             time_display,
             cash_arrow: self.cash_arrow,
             window_texture: session.window_texture.pending(),
+            hover_colour: self.hover_colour.clone(),
             pulse_lights: session.pulse_lights.clone(),
             chimney_smoke: session.chimney_smoke.clone(),
             demolition_points: session.demolition_points.clone(),
@@ -2359,8 +2397,29 @@ impl Host {
         self.collect_script_closes(session, session.hooks.commands.len());
         self.commands_seen = session.hooks.commands.len();
     }
+    fn pump_connected_commands(
+        &mut self,
+        session: &mut Session<'_>,
+        assets: &CommandAssets<'_, '_>,
+    ) -> Result<(), String> {
+        session.pump_connected_commands(assets.image, &mut self.policy, |event, _| {
+            received_message_callback(event, &mut self.pending_presentation, &mut self.ai_warnings)
+        })
+    }
+
+    /// The 0x450410 network maintenance pass; true once a barrier has closed.
+    pub fn pump_connected_synchronization(
+        &mut self,
+        session: &mut Session<'_>,
+        assets: &CommandAssets<'_, '_>,
+    ) -> Result<bool, String> {
+        session.pump_connected_synchronization(assets.image, &mut self.policy, |event, _| {
+            received_message_callback(event, &mut self.pending_presentation, &mut self.ai_warnings)
+        })
+    }
+
     pub fn tick(&mut self, session: &mut Session<'_>, assets: &CommandAssets<'_, '_>) {
-        if let Err(error) = session.pump_connected_commands(assets.image, &mut self.policy) {
+        if let Err(error) = self.pump_connected_commands(session, assets) {
             self.fail(error);
             return;
         }
@@ -2994,12 +3053,6 @@ impl Host {
                     openmt2001::business_detach::Call::RefreshBuilding { .. },
                 )) => {
                     omitted.insert(0x4450a0);
-                    Ok(0)
-                }
-                Event::Pending(
-                    openmt2001::live_commands::PendingCall::Refresh, None,
-                ) => {
-                    omitted.insert(0x41f410);
                     Ok(0)
                 }
                 Event::Pending(
@@ -3861,7 +3914,7 @@ impl Host {
         }
         // Client ingress and transport failures remain live while group2
         // waits; host decisions received from peers use the 5 Hz callback.
-        if let Err(error) = session.pump_connected_commands(assets.image, &mut self.policy) {
+        if let Err(error) = self.pump_connected_commands(session, assets) {
             self.fail(error);
             return;
         }
@@ -3934,14 +3987,15 @@ impl Host {
             self.fail(error);
             return;
         }
-        let indices = match city_task_indices(&session.hooks.timers, session.connected.is_some()) {
-            Ok(indices) => indices,
-            Err(error) => {
-                self.fail(error);
-                return;
-            }
-        };
-        // The omitted presentation row does not accumulate or dispatch here.
+        let indices =
+            match hover_colour_timer::indices(&session.hooks.timers, session.connected.is_some()) {
+                Ok(indices) => indices,
+                Err(error) => {
+                    self.fail(error);
+                    return;
+                }
+            };
+        // Colour-only presentation uses the original registered 10 Hz row.
         // Keep original indices/order and stop on unsupported structural
         // edits rather than silently dropping/reidentifying task registrations.
         let identities: Vec<[u8; 4]> = session
@@ -3988,12 +4042,20 @@ impl Host {
                 Err(camera_bridge::RequestError::Retired)
             } else {
                 match address {
+                    // 4ba4d0 updates only the retained descriptor colour.
+                    0x4ba4d0 => {
+                        if let Some(process) = &self.process_runtime {
+                            hover_colour_timer::tick(&self.hover_colour, |cell| process.byte(cell));
+                        }
+                        Ok(())
+                    }
                     // 4baa10 delivers event11 every two seconds, independent
                     // of logic speed, rendering, and asynchronous status polls.
                     0x4baa10 => self
                         .refresh_reports(session, assets)
                         .and_then(|()| self.refresh_comparison(session, assets))
                         .and_then(|()| self.refresh_planner(session, assets))
+                        .and_then(|()| self.refresh_auction_map(session))
                         .and_then(|()| self.refresh_strategic(session, assets))
                         .map_err(camera_bridge::RequestError::Failed),
                     // All successful UI early returns converge here. One tail
@@ -4003,8 +4065,8 @@ impl Host {
                         .and_then(|()| boundary(self, session, InputPhase::Interface))
                         .map_err(camera_bridge::RequestError::Failed)
                         .and_then(|()| self.camera_central_tail(session)),
-                    0x450410 => session
-                        .pump_connected_synchronization(assets.image, &mut self.policy)
+                    0x450410 => self
+                        .pump_connected_synchronization(session, assets)
                         .map(|closed| {
                             if closed {
                                 self.synchronize_time = true;
@@ -5453,3 +5515,7 @@ mod picked3d_tests;
 #[cfg(test)]
 #[path = "live_host/restored_card_tests.rs"]
 mod restored_card_tests;
+
+#[cfg(test)]
+#[path = "live_host/removal_footprint_tests.rs"]
+mod removal_footprint_tests;

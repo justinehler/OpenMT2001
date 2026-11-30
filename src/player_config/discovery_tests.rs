@@ -73,8 +73,12 @@ fn older_and_unrecognized_metadata_is_advisory_and_changes_notice_identity() {
     let paths = tree(temp.path());
     paths.validate().unwrap();
     let first = version_notice(&paths).unwrap().unwrap();
-    assert!(first.message.contains("Unrecognized executable build"));
-    assert!(first.message.contains("script fixes may be absent"));
+    assert!(first.message.contains("Executable version: unrecognized"));
+    assert!(
+        first
+            .message
+            .contains("fixes, text or map changes may be absent")
+    );
     fs::write(&paths.executable, b"another synthetic executable").unwrap();
     let second = version_notice(&paths).unwrap().unwrap();
     assert_ne!(first.fingerprint, second.fingerprint);
@@ -101,7 +105,7 @@ fn sources_needing_extraction_get_specific_next_steps() {
     fs::write(temp.path().join("Monopoly Tycoon/data1.cab"), b"synthetic").unwrap();
     let error = discover(temp.path(), None).unwrap_err();
     assert!(error.contains("InstallShield"));
-    assert!(error.contains("1.4 patch"));
+    assert!(error.contains("without running an installer"));
     fs::remove_dir_all(temp.path().join("Monopoly Tycoon")).unwrap();
     fs::create_dir(temp.path().join("Standard")).unwrap();
     assert!(
@@ -118,4 +122,34 @@ fn older_content_optional_loose_textures_are_not_setup_requirements() {
     assert!(!scratch.0.join("gamedata/BuildTextures").exists());
     assert!(!scratch.0.join("scripts/MAPS/Multiplayer").exists());
     paths.validate().unwrap();
+}
+#[test]
+fn an_install_with_differently_cased_names_is_discovered_and_valid() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("source");
+    for name in [
+        "MC.EXE",
+        "GameData/SCREENS/deepred.TGA",
+        "GameData/Infogrames.MPG",
+        "GameData/Sound/HIGH/Spot_Any_UI_LightClick.WAV",
+        "Parameters/parameter.prm",
+        "SCRIPTS/Default/hub.lua",
+        "SCRIPTS/Maps/IntroMap.LUA",
+        "Language/USA/Tycoon.OFF",
+        "Language/USA/Tycoon.BIN",
+        "Language/USA/WARNING.TGA",
+        "Language/USA/Loading.TGA",
+        "MAX/ARCHIVE.dir",
+        "MAX/Archive.BIN",
+        "MAX/buildeditormodels/buildfile.DAT",
+    ] {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"synthetic").unwrap();
+    }
+    let paths = discover(&root, None).unwrap();
+    paths.validate().unwrap();
+    for path in [&paths.executable, &paths.intro_map, &paths.language] {
+        assert!(path.exists(), "{}", path.display());
+    }
 }

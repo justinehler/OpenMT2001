@@ -13,7 +13,18 @@ fn strategic_auction_countdown_and_bidding_resume() {
     let paths = auction_continuation_saves(3);
     std::fs::remove_dir_all(paths[0].parent().unwrap().parent().unwrap()).unwrap();
 }
+#[test]
+#[ignore = "requires original v1.4 game assets and audited scripts"]
+fn auction_resumes_with_an_overwritten_sell_list() {
+    let paths = continue_auction_saves(0, true);
+    std::fs::remove_dir_all(paths[0].parent().unwrap().parent().unwrap()).unwrap();
+}
 pub(crate) fn auction_continuation_saves(prior_mode: u32) -> Vec<std::path::PathBuf> {
+    continue_auction_saves(prior_mode, false)
+}
+/// With `lose_sell_list`, one opponent's sell list is first overwritten by the
+/// offer-history store; the mid-auction saves retain that state.
+fn continue_auction_saves(prior_mode: u32, lose_sell_list: bool) -> Vec<std::path::PathBuf> {
     std::thread::Builder::new().stack_size(32 * 1024 * 1024).spawn(move || {
         use crate::fresh_city::{CommandAssets, Inputs, Policy};
         let root = openmt2001::fixtures::unique_scratch("AUCTION_SAVES");
@@ -113,6 +124,12 @@ pub(crate) fn auction_continuation_saves(prior_mode: u32) -> Vec<std::path::Path
         }
         assert_ne!(session.world.auction.controller.reference, 0, "natural auction never admitted");
         assert!(session.world.auction.presentation.countdown > 0, "announcement phase not observed");
+        if lose_sell_list {
+            let opponent = session.roster.manager.players.iter_mut()
+                .find(|player| word(&player.bytes, 0x154) == 1).unwrap();
+            openmt2001::ai_messages::offers::negotiation::remember(
+                opponent, 42, 777f32.to_bits(), -1, &session.roster.profiles).unwrap();
+        }
 
         let countdown_bytes = session.save_v2_with_auction_view(&image, cameras, 1, host.auction_save_state(), prior_mode).unwrap();
         // The shared encoder commits native+80
@@ -139,6 +156,13 @@ pub(crate) fn auction_continuation_saves(prior_mode: u32) -> Vec<std::path::Path
         resumed_host.activate_saved_auction(&mut resumed).unwrap();
         continuation.apply_with_mode(&mut resumed, AuctionLoadMode::ExactContinuation).unwrap();
         resumed_host.restore_auction_widgets(continuation.host.as_ref(), &resumed).unwrap();
+        if lose_sell_list {
+            let lost = resumed.roster.manager.players.iter()
+                .filter(|player| word(&player.bytes, 0x154) == 1)
+                .filter(|player| word(&player.bytes, 0x13e8) == 777f32.to_bits())
+                .count();
+            assert_eq!(lost, 1, "the mid-auction load retains the overwritten list");
+        }
         for _ in 0..3000 {
             frame(&mut session, &mut host, &assets); frame(&mut resumed, &mut resumed_host, &assets);
             compare(&session, &mut host, &resumed, &mut resumed_host);

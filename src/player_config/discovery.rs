@@ -1,5 +1,6 @@
 //! Bounded discovery within one selected folder; original files are read-only.
 use super::GamePaths;
+use crate::content_path::ContentPath as _;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -87,7 +88,7 @@ fn require(path: &Path, directory: bool) -> Result<(), String> {
         ))
     }
 }
-fn digest(path: &Path) -> Result<String, String> {
+pub(super) fn digest(path: &Path) -> Result<String, String> {
     let read = || -> std::io::Result<String> {
         let mut file = fs::File::open(path)?;
         let mut digest = Sha256::new();
@@ -108,6 +109,9 @@ fn digest(path: &Path) -> Result<String, String> {
 pub struct VersionNotice {
     pub fingerprint: String,
     pub message: String,
+    /// The changed-content sentence alone, for the setup report, which already
+    /// names the version.
+    pub content_differences: Option<String>,
 }
 
 /// Version identification is advisory. Unknown/older files are never rewritten
@@ -116,12 +120,7 @@ pub fn version_notice(paths: &GamePaths) -> Result<Option<VersionNotice>, String
     let exe = digest(&paths.executable)?;
     let mut fingerprint = Sha256::new();
     fingerprint.update(&exe);
-    let mut differences = Vec::new();
-    if exe == "3547d55e1cd6fe608b7d155b9a3283534204a134668c73013215abf2e35b1a95" {
-        differences.push("Detected the known pre-1.4 disc executable. This executable still fails during initialization in this engine. Setup can read your own patch into a private overlay; without a usable replacement this copy cannot start yet.".to_owned());
-    } else if exe != EXE_HASH {
-        differences.push(format!("Unrecognized executable build at '{}' (SHA-256 {exe}). Its executable data may be incomplete or unsupported by this engine.", paths.executable.display()));
-    }
+    let version = executable_version(&exe);
     let scripts = paths
         .intro_map
         .parent()
@@ -129,7 +128,7 @@ pub fn version_notice(paths: &GamePaths) -> Result<Option<VersionNotice>, String
         .ok_or("Missing script root")?;
     let mut changed_scripts = 0;
     for (name, expected) in PATCHED_SCRIPTS {
-        let path = scripts.join(name);
+        let path = scripts.content_join(name);
         let actual = match fs::metadata(&path) {
             Ok(_) => digest(&path)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => "missing".into(),
@@ -140,39 +139,56 @@ pub fn version_notice(paths: &GamePaths) -> Result<Option<VersionNotice>, String
             changed_scripts += 1;
         }
     }
-    if changed_scripts > 0 {
-        differences.push(format!("{changed_scripts} script files under '{}' differ from the 1.4 patch or are missing; its script fixes may be absent.", scripts.display()));
-    }
+    let mut changed_resources = 0;
     for (path, expected) in [
         (paths.intro_map.clone(), Some(MAP_HASH)),
         (
-            paths.language.join("tycoon.off"),
+            paths.language.content_join("tycoon.off"),
             language_hash(&paths.language, true),
         ),
         (
-            paths.language.join("tycoon.bin"),
+            paths.language.content_join("tycoon.bin"),
             language_hash(&paths.language, false),
         ),
     ] {
         let actual = digest(&path)?;
         fingerprint.update(&actual);
         if Some(actual.as_str()) != expected {
-            differences.push(format!(
-                "'{}' differs from the supported 1.4 data; text or map changes may be absent.",
-                path.display()
-            ));
+            changed_resources += 1;
         }
     }
+    // Kept short: setup shows this inside a dialog that cannot scroll.
+    let content_differences = (changed_scripts + changed_resources > 0).then(|| {
+        format!(
+            "Unlike 1.4 or missing: {changed_scripts} script files, {changed_resources} map/language files. Some fixes, text or map changes may be absent."
+        )
+    });
+    let differences: Vec<_> = (version != "1.4")
+        .then(|| format!("Executable version: {version}."))
+        .into_iter()
+        .chain(content_differences.clone())
+        .collect();
     if differences.is_empty() {
         return Ok(None);
     }
     Ok(Some(VersionNotice {
         fingerprint: format!("{:x}", fingerprint.finalize()),
         message: format!(
-            "{}\n\nOpenMT2001 will try these files as supplied. Some features may fail or behave differently. Rules target version 1.4 for all copies; older versions are not yet fully supported. Run --setup to select your source and optionally read your own patch file into a private overlay.\n\nContinue with this copy?",
+            "{}\n\nOpenMT2001 will try these files as supplied. Some features may be unavailable. Rules target version 1.4 for every copy. Run --setup to select another source or supply your own patch file.\n\nContinue with this copy?",
             differences.join("\n\n")
         ),
+        content_differences,
     }))
+}
+/// Whole-file identities label provenance only; they never select game rules.
+pub(super) fn executable_version(hash: &str) -> &'static str {
+    match hash {
+        "3547d55e1cd6fe608b7d155b9a3283534204a134668c73013215abf2e35b1a95" => "1.0",
+        "c92fb2c76bd5318540a58b748b574f97db99e1361b9889be326b1c7dd8f7d55d" => "1.2",
+        "91bb79b697c9c8b4a06145c655ffc54a300952f600674886252215128d6c2928" => "1.3",
+        EXE_HASH => "1.4",
+        _ => "unrecognized",
+    }
 }
 fn language_hash(path: &Path, offsets: bool) -> Option<&'static str> {
     let code = path.file_name()?.to_str()?;
@@ -185,23 +201,25 @@ fn language_hash(path: &Path, offsets: bool) -> Option<&'static str> {
 pub(super) fn validate(paths: &GamePaths) -> Result<(), String> {
     for path in [
         asset_directory(&paths.assets),
-        paths.assets.join("parameters"),
+        paths.assets.content_join("parameters"),
         paths
             .intro_map
             .parent()
             .and_then(Path::parent)
             .ok_or("Intro map must be in scripts/MAPS")?
-            .join("DEFAULT"),
+            .content_join("DEFAULT"),
     ] {
         require(&path, true)?;
     }
     for path in [
-        paths.scene_root.join("archive.DIR"),
-        paths.scene_root.join("archive.bin"),
-        paths.scene_root.join("BuildEditorModels/BuildFile.dat"),
-        asset_directory(&paths.assets).join("Screens/DeepRed.tga"),
-        asset_directory(&paths.assets).join("infogrames.mpg"),
-        asset_directory(&paths.assets).join("sound/high/spot_any_ui_lightclick.wav"),
+        paths.scene_root.content_join("archive.DIR"),
+        paths.scene_root.content_join("archive.bin"),
+        paths
+            .scene_root
+            .content_join("BuildEditorModels/BuildFile.dat"),
+        asset_directory(&paths.assets).content_join("Screens/DeepRed.tga"),
+        asset_directory(&paths.assets).content_join("infogrames.mpg"),
+        asset_directory(&paths.assets).content_join("sound/high/spot_any_ui_lightclick.wav"),
         loading_image(&paths.assets, &paths.language, "Warning.tga"),
         loading_image(&paths.assets, &paths.language, "loading.tga"),
     ] {
@@ -210,8 +228,8 @@ pub(super) fn validate(paths: &GamePaths) -> Result<(), String> {
     for path in [
         &paths.executable,
         &paths.intro_map,
-        &paths.language.join("tycoon.off"),
-        &paths.language.join("tycoon.bin"),
+        &paths.language.content_join("tycoon.off"),
+        &paths.language.content_join("tycoon.bin"),
     ] {
         require(path, false)?;
     }
@@ -222,16 +240,16 @@ pub(super) fn validate(paths: &GamePaths) -> Result<(), String> {
 /// assets retain US/language/usa while patched banks live in a separate payload.
 pub fn loading_image(assets: &Path, language: &Path, name: &str) -> PathBuf {
     [
-        language.join(name),
+        language.content_join(name),
         assets
-            .join("language")
-            .join(language.file_name().unwrap_or_default())
-            .join(name),
-        assets.join("US/language/usa").join(name),
+            .content_join("language")
+            .content_join(language.file_name().unwrap_or_default())
+            .content_join(name),
+        assets.content_join("US/language/usa").content_join(name),
     ]
     .into_iter()
     .find(|p| p.is_file())
-    .unwrap_or_else(|| language.join(name))
+    .unwrap_or_else(|| language.content_join(name))
 }
 
 /// Accepts an installed game root (or its single Monopoly Tycoon child).
@@ -242,55 +260,57 @@ pub fn discover(folder: &Path, locale: Option<&str>) -> Result<GamePaths, String
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("iso"))
     {
-        return Err("This is an ISO disc image. Install the game from it using your OS, apply the 1.4 patch, then select the installed Monopoly Tycoon folder. Automatic ISO/installer extraction is not available yet.".into());
+        return Err("This is an ISO disc image. Use game source setup to read it without running an installer.".into());
     }
     require(folder, true)?;
     let folder = fs::canonicalize(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    let installed = [folder.clone(), folder.join("Monopoly Tycoon")]
+    let installed = [folder.clone(), folder.content_join("Monopoly Tycoon")]
         .into_iter()
-        .find(|p| p.join("gamedata").is_dir());
+        .find(|p| p.content_join("gamedata").is_dir());
     if let Some(root) = installed {
-        let language_root = root.join("language");
+        let language_root = root.content_join("language");
         let mut codes = languages().collect::<Vec<_>>();
         codes.sort_by_key(|code| (*code != locale.unwrap_or("usa"), *code));
         let candidates = codes
             .into_iter()
-            .map(|code| language_root.join(code))
+            .map(|code| language_root.content_join(code))
             .collect::<Vec<_>>();
         let language = candidates
             .iter()
-            .find(|p| p.join("tycoon.off").is_file() && p.join("tycoon.bin").is_file())
+            .find(|p| {
+                p.content_join("tycoon.off").is_file() && p.content_join("tycoon.bin").is_file()
+            })
             .or_else(|| candidates.iter().find(|p| p.is_dir()))
             .cloned()
-            .unwrap_or_else(|| language_root.join(locale.unwrap_or("usa")));
+            .unwrap_or_else(|| language_root.content_join(locale.unwrap_or("usa")));
         return Ok(GamePaths {
             assets: root.clone(),
-            scene_root: root.join("max"),
-            executable: root.join("mc.exe"),
-            intro_map: root.join("scripts/MAPS/intromap.lua"),
+            scene_root: root.content_join("max"),
+            executable: root.content_join("mc.exe"),
+            intro_map: root.content_join("scripts/MAPS/intromap.lua"),
             language,
         });
     }
-    if [folder.clone(), folder.join("Monopoly Tycoon")]
+    if [folder.clone(), folder.content_join("Monopoly Tycoon")]
         .iter()
-        .any(|p| p.join("data1.cab").is_file())
+        .any(|p| p.content_join("data1.cab").is_file())
     {
         return Err(format!(
-            "'{}' is a disc/installer folder, not an installed game. Its InstallShield cabinets must be installed and the separate 1.4 patch applied. Then select the installed Monopoly Tycoon folder. Automatic extraction is not available yet.",
+            "'{}' is a disc/installer folder, not an installed game. Use game source setup to read its InstallShield cabinets into a private folder without running an installer.",
             folder.display()
         ));
     }
-    if folder.join("Standard").is_dir()
-        || folder.join("Essential").is_dir()
-        || folder.join("payload/Essential").is_dir()
+    if folder.content_join("Standard").is_dir()
+        || folder.content_join("Essential").is_dir()
+        || folder.content_join("payload/Essential").is_dir()
     {
         return Err(format!(
-            "'{}' contains extracted installer or patch components. Setup currently needs an installed and patched v1.4 game folder. Existing extracted files can still be used with the five explicit path flags described in the README; automatic assembly is not available yet.",
+            "'{}' contains extracted installer or patch components. Select the installed game folder or the original disc/ISO in setup. Existing extracted files can still be used with the five explicit path flags described in the README; automatic assembly is not available yet.",
             folder.display()
         ));
     }
     Err(format!(
-        "No installed Monopoly Tycoon game found at '{}'. Select the folder containing mc.exe, gamedata, max, scripts and language after installing the game and applying the 1.4 patch. Disc/ISO extraction and patch handling are not available yet.",
+        "No installed Monopoly Tycoon game found at '{}'. Select the folder containing mc.exe, gamedata, max, scripts and language or choose the original disc/ISO in setup. No installer will run.",
         folder.display()
     ))
 }
@@ -300,10 +320,10 @@ pub fn discover(folder: &Path, locale: Option<&str>) -> Result<GamePaths, String
 pub(super) mod tests;
 
 fn asset_directory(assets: &Path) -> PathBuf {
-    if assets.join("gamedata").is_dir() {
-        assets.join("gamedata")
+    if assets.content_join("gamedata").is_dir() {
+        assets.content_join("gamedata")
     } else {
-        assets.join("Standard")
+        assets.content_join("Standard")
     }
 }
 

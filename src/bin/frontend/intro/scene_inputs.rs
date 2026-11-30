@@ -963,6 +963,9 @@ impl SceneInputs {
                             FreshRequest::ReportActivity(subscription) => {
                                 host.report_activity = Some(subscription);
                             }
+                            FreshRequest::WatchAuctionMap(activity) => {
+                                host.watch_auction_map(activity);
+                            }
                             FreshRequest::EditBusiness {
                                 target,
                                 action,
@@ -1271,12 +1274,12 @@ impl SceneInputs {
                 .map_err(|e| e.to_string())?;
         let people = openmt2001::people::PeopleModels::load(&image, &index, &self.archive)?;
         let parameters = openmt2001::stall::read_to_string(
-            self.installer.join("parameters/parameter.prm"),
+            self.installer.content_join("parameters/parameter.prm"),
             openmt2001::stall_site!("scenario file read"),
         )
         .map_err(|e| e.to_string())?;
         let timetable = openmt2001::stall::read_to_string(
-            self.installer.join("parameters/timetable.prm"),
+            self.installer.content_join("parameters/timetable.prm"),
             openmt2001::stall_site!("scenario file read"),
         )
         .map_err(|e| e.to_string())?;
@@ -1315,7 +1318,7 @@ impl SceneInputs {
                     &self.archive,
                 )?,
                 road_routes: openmt2001::stall::read(
-                    self.installer.join("Standard/route_smalltable.bin"),
+                    self.installer.content_join("Standard/route_smalltable.bin"),
                     openmt2001::stall_site!("scenario/audio file read"),
                 )
                 .map_err(|e| format!("road route table: {e}"))?,
@@ -1326,7 +1329,9 @@ impl SceneInputs {
                 )?,
                 scripts,
                 parameters: &parameters,
-                era_styles: crate::fresh_city::load_era_styles(&self.installer.join("parameters"))?,
+                era_styles: crate::fresh_city::load_era_styles(
+                    &self.installer.content_join("parameters"),
+                )?,
                 timetable: &timetable,
                 scenario: &directory,
                 difficulty,
@@ -1402,12 +1407,12 @@ impl SceneInputs {
                 .map_err(|e| e.to_string())?;
         let people = openmt2001::people::PeopleModels::load(&image, &index, &self.archive)?;
         let parameters = openmt2001::stall::read_to_string(
-            self.installer.join("parameters/parameter.prm"),
+            self.installer.content_join("parameters/parameter.prm"),
             openmt2001::stall_site!("scenario file read"),
         )
         .map_err(|e| e.to_string())?;
         let timetable = openmt2001::stall::read_to_string(
-            self.installer.join("parameters/timetable.prm"),
+            self.installer.content_join("parameters/timetable.prm"),
             openmt2001::stall_site!("scenario file read"),
         )
         .map_err(|e| e.to_string())?;
@@ -1438,7 +1443,7 @@ impl SceneInputs {
                 &self.archive,
             )?,
             road_routes: openmt2001::stall::read(
-                self.installer.join("Standard/route_smalltable.bin"),
+                self.installer.content_join("Standard/route_smalltable.bin"),
                 openmt2001::stall_site!("scenario/audio file read"),
             )
             .map_err(|e| format!("road route table: {e}"))?,
@@ -1449,7 +1454,9 @@ impl SceneInputs {
             )?,
             scripts,
             parameters: &parameters,
-            era_styles: crate::fresh_city::load_era_styles(&self.installer.join("parameters"))?,
+            era_styles: crate::fresh_city::load_era_styles(
+                &self.installer.content_join("parameters"),
+            )?,
             timetable: &timetable,
             scenario: &scenario_token,
             difficulty,
@@ -1572,12 +1579,12 @@ impl SceneInputs {
             openmt2001::archive::ArchiveIndex::parse(&self.directory, self.archive.len() as u64)
                 .map_err(|e| e.to_string())?;
         let parameters = openmt2001::stall::read_to_string(
-            self.installer.join("parameters/parameter.prm"),
+            self.installer.content_join("parameters/parameter.prm"),
             openmt2001::stall_site!("scenario file read"),
         )
         .map_err(|e| e.to_string())?;
         let timetable = openmt2001::stall::read_to_string(
-            self.installer.join("parameters/timetable.prm"),
+            self.installer.content_join("parameters/timetable.prm"),
             openmt2001::stall_site!("scenario file read"),
         )
         .map_err(|e| e.to_string())?;
@@ -1605,13 +1612,15 @@ impl SceneInputs {
                     &self.archive,
                 )?,
                 road_routes: openmt2001::stall::read(
-                    self.installer.join("Standard/route_smalltable.bin"),
+                    self.installer.content_join("Standard/route_smalltable.bin"),
                     openmt2001::stall_site!("scenario/audio file read"),
                 )
                 .map_err(|e| format!("road route table: {e}"))?,
                 scripts,
                 parameters: &parameters,
-                era_styles: crate::fresh_city::load_era_styles(&self.installer.join("parameters"))?,
+                era_styles: crate::fresh_city::load_era_styles(
+                    &self.installer.content_join("parameters"),
+                )?,
                 timetable: &timetable,
                 scenario,
                 difficulty,
@@ -1681,7 +1690,7 @@ impl SceneInputs {
         };
         if let Some(profile) = progress {
             crate::campaign_store::load_progress(&mut session.catalog, &profile)?;
-            if !session.catalog.select(id, false) {
+            if !session.catalog.select_saved(id) {
                 return Err(crate::load::Failure::UnavailableLevel(id));
             }
             session.campaign_profile = Some(profile);
@@ -1716,17 +1725,18 @@ impl SceneInputs {
     pub(super) fn ensure_appearance_assets(&self, cache: &mut SnapshotCache) -> Result<(), String> {
         if cache.appearance_assets.is_none() {
             let tab = openmt2001::stall::read(
-                self.installer.join("Standard/fonts/coppgoth23p.tab"),
+                self.installer
+                    .content_join("Standard/fonts/coppgoth23p.tab"),
                 openmt2001::stall_site!("scenario/audio file read"),
             )
             .map_err(|e| format!("saved appearance font4: {e}"))?;
             let offsets = openmt2001::stall::read(
-                self.language.join("tycoon.off"),
+                self.language.content_join("tycoon.off"),
                 openmt2001::stall_site!("scenario/audio file read"),
             )
             .map_err(|e| format!("saved appearance language offsets: {e}"))?;
             let glyphs = openmt2001::stall::read(
-                self.language.join("tycoon.bin"),
+                self.language.content_join("tycoon.bin"),
                 openmt2001::stall_site!("scenario/audio file read"),
             )
             .map_err(|e| format!("saved appearance language glyphs: {e}"))?;
@@ -2220,7 +2230,7 @@ impl SceneInputs {
         era: u32,
         loader: &mut openmt2001::road_textures::Loader,
     ) -> Result<Vec<usize>, String> {
-        let directory = self.installer.join("Standard/roadtextures");
+        let directory = self.installer.content_join("Standard/roadtextures");
         scene.set_road_era(era, |era, widths| loader.pages(&directory, era, widths))
     }
 
@@ -2613,7 +2623,7 @@ impl SceneInputs {
                 let map = scenario
                     .map
                     .ok_or("Preview unavailable: scenario initialization required")?;
-                let path = self.maps.join(map);
+                let path = self.maps.content_join(map);
                 eprintln!(
                     "Static preview source: level {id}, {}, scripts/maps/{map}; hub not executed",
                     scenario.token

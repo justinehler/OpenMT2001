@@ -1,8 +1,54 @@
 //! `Intro::draw_auction`, a phase of `Intro::draw` (#99).
 use super::*;
 
+fn map_caption(focus: &mut camera_live::focus::Focus, hovered: Option<(usize, u32)>, inside: bool) {
+    if let Some((category, text_id)) = hovered {
+        focus.show_category(category, text_id, true);
+    } else if inside {
+        focus.clear_primary();
+    }
+}
+
+fn map_graph_admitted(graph: Option<&camera_live::ui_graph::UiGraphState>) -> bool {
+    graph.is_none_or(|graph| {
+        graph
+            .panel(camera_live::ui_graph::PanelId::Auction(3))
+            .ok()
+            .is_some_and(|panel| {
+                graph.group(panel.group).enabled != 0
+                    && panel.draw_enabled != 0
+                    && panel.block34c == 0
+                    && panel.requested != 0
+            })
+    })
+}
+
 impl Intro {
     pub(super) fn draw_auction(&mut self, presenter: &Presenter) -> Result<bool, String> {
+        if let Some(view) = &self.inspection {
+            // Unresolved startup media is the untaken branch, just as in
+            // the worker's activity consumer; only a known nonzero byte gates.
+            use crate::live_host::process_runtime::{Byte, Error};
+            let media_admitted = matches!(
+                self.assets.process_runtime.byte(Byte::Media8fca98),
+                Ok(0) | Err(Error::Absent | Error::MediaProbeUnavailable)
+            );
+            // Options disables the tertiary group, so the map takes no samples.
+            let admitted = media_admitted
+                && !view.options_visible()
+                && view
+                    .auction
+                    .scene
+                    .as_ref()
+                    .is_some_and(|(_, active)| *active)
+                && view
+                    .live_status
+                    .as_ref()
+                    .and_then(|s| s.auction.as_ref())
+                    .is_some_and(|a| a.visible)
+                && map_graph_admitted(view.ui_graph.as_ref());
+            view.auction_panel.set_map_admitted(admitted);
+        }
         if let Some(view) = &mut self.inspection
             && view
                 .ui_graph
@@ -116,6 +162,67 @@ impl Intro {
                     }
                 }
                 if let Some(menu) = &self.menu {
+                    if let Some(sender) = &view._fresh_session
+                        && let Some(activity) = view.auction_panel.watch_map()
+                    {
+                        sender
+                            .stall_send(
+                                FreshRequest::WatchAuctionMap(activity),
+                                openmt2001::stall_site!("channel send"),
+                            )
+                            .map_err(|_| "Auction map activity session disconnected")?;
+                    }
+                    let admitted = view.auction_panel.map_admitted();
+                    let picking = self.assets.process_runtime.picking_projection().ok();
+                    let request = openmt2001::auction_panel::map_hover::Request {
+                        bounds: menu.auction_panel_assets().map_bounds()?,
+                        pointer: view.pointer.map(|p| p.map(|v| v / 2)),
+                        blocked: view.mouse_buttons[1],
+                        modal: view.prompts.visible(),
+                        restricted: picking.filter(|p| p.block == 1).map(|p| p.block_id),
+                    };
+                    view.auction_panel.update_map_hover(
+                        request,
+                        admitted,
+                        view.live_status
+                            .as_ref()
+                            .and_then(|s| s.auction.as_ref())
+                            .and_then(|a| a.maps.as_ref()),
+                    )?;
+                    let hover = view.auction_panel.map_hover();
+                    if admitted {
+                        if hover.reset_cursor
+                            && let Some(state) = &mut view.camera_ui
+                        {
+                            state.ui_cursor(openmt2001::camera::primary::CursorRequest {
+                                state: 0,
+                                priority: 1,
+                            })?;
+                        }
+                        // 0x4159a0 calls 0x43d290: the hovered descriptor supplies
+                        // the shared primary caption; the lot highlight is separate.
+                        let block = hover.category.and_then(|id| {
+                            self.assets.selection.blocks.iter().find(|b| b.id == id)
+                        });
+                        map_caption(
+                            &mut view.camera_focus,
+                            block.map(|b| (b.id, b.text_id)),
+                            request.inside(),
+                        );
+                    }
+                    let next = admitted
+                        .then_some(view.camera_focus.caption())
+                        .flatten()
+                        .zip(request.pointer)
+                        .filter(|_| request.inside() && !request.modal);
+                    if view.tooltip_state != next {
+                        view.tooltip = next
+                            .map(|(id, point)| {
+                                self.assets.tooltip.prepare(&self.renderer, id, point)
+                            })
+                            .transpose()?;
+                        view.tooltip_state = next;
+                    }
                     view.auction_panel.prepare(
                         menu.auction_panel_assets(),
                         &self.renderer,
@@ -127,6 +234,13 @@ impl Intro {
                             &self.frame_target.color_view,
                             &self.frame_target.depth_view,
                             panel,
+                        );
+                    }
+                    if let Some(tooltip) = &view.tooltip {
+                        self.renderer.draw_overlay(
+                            &self.frame_target.color_view,
+                            &self.frame_target.depth_view,
+                            tooltip,
                         );
                     }
                 }
@@ -205,5 +319,36 @@ impl Intro {
             return Ok(true);
         }
         Ok(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auction_map_hover_caption_is_immediate_and_empty_map_clears_primary() {
+        let mut focus = camera_live::focus::Focus::default();
+        map_caption(&mut focus, Some((7, 2249)), true);
+        assert_eq!(focus.caption(), Some(2249));
+        map_caption(&mut focus, Some((8, 2250)), true);
+        assert_eq!(focus.caption(), Some(2250));
+        map_caption(&mut focus, None, false);
+        assert_eq!(
+            focus.caption(),
+            Some(2250),
+            "outside misses do not clear primary"
+        );
+        map_caption(&mut focus, None, true);
+        assert_eq!(focus.caption(), None);
+    }
+    #[test]
+    fn auction_map_draw_guard_skips_missing_optional_graph_panel() {
+        let mut graph = camera_live::ui_graph::refresh_fixture([0; 600]);
+        graph
+            .panels
+            .remove(&camera_live::ui_graph::PanelId::Auction(3));
+        assert!(!map_graph_admitted(Some(&graph)));
+        assert!(map_graph_admitted(None));
     }
 }

@@ -131,9 +131,9 @@ impl Inspection {
                 selection,
             )?;
         state.put(self);
-        // 43d1b4 clears the building pick; 41f290 selects main-panel mode1.
+        // 43d1b4 clears the building pick; 41f290 selects main-panel mode1
+        // while retaining the parent's +508 expansion state.
         self.operations = Default::default();
-        self.details_visible = false;
         self.hovered = None;
         self.title_state = None;
         self.reframe_pending = true;
@@ -146,20 +146,9 @@ impl Inspection {
         Ok(())
     }
 }
-#[cfg(test)]
-mod tests {
-    use super::button;
-    #[test]
-    fn navigator_release_and_leave_do_not_activate() {
-        let mut armed = false;
-        assert!(button(&mut armed, true, true));
-        assert!(armed);
-        assert!(button(&mut armed, false, false));
-        assert!(!armed);
-        assert!(!button(&mut armed, true, false));
-        assert!(!armed);
-    }
-}
 #[cfg(all(test, target_os = "linux"))]
 #[path = "navigator_input_original_tests.rs"]
 mod original_tests;
+#[cfg(test)]
+#[path = "navigator_input_tests.rs"]
+mod tests;

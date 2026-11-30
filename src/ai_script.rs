@@ -684,7 +684,8 @@ fn dispatch(
         .collect::<Result<Vec<_>, _>>()?;
     let index = crate::economy::ftol_low_word(values[0]);
     let index = usize::try_from(index).map_err(|_| "AI character leaves profile table")?;
-    if index >= profiles.len() {
+    // During a controller turn the ten profiles are followed by other data.
+    if index >= profiles.len().min(10) {
         return Err("AI character leaves profile table".into());
     }
     if id == 21 {

@@ -988,7 +988,12 @@ fn exercise_original_bonus_initialization() {
             .callback(crate::tutorial_two_interaction::Pick::Block { category_id: 7 }),
         None
     );
-    let selection = crate::selection::Assets::load(&executable, &index, &archive).unwrap();
+    let selection = crate::selection::Assets::load(
+        &openmt2001::pe::PeImage::parse(&executable).unwrap(),
+        &index,
+        &archive,
+    )
+    .unwrap();
     let navigator = crate::navigation::Navigation::load(&index, &archive, &executable).unwrap();
     scene.reframe(navigator.camera).unwrap();
     let center = selection.center(8);
@@ -1518,6 +1523,9 @@ fn tutorial_eight(mode: crate::compatibility::Mode) {
     let click = |planning: &mut crate::build_view::State, point: [i32; 2]| {
         planning.pointer(Some(point));
         planning.mouse(true);
+        // The game services a held button on every drawn frame; the Type and
+        // Use rows (0x42eae0/0x431c90) select there, never on release.
+        planning.service_held();
         planning.mouse(false);
         planning.take_tutorial_control()
     };
@@ -2814,8 +2822,15 @@ fn tutorial_three_to_five_body(
             assert_eq!(planning.step, step);
             assert_eq!(planning.take_tutorial_control(), None);
         }
+        // The game services a held button on every drawn frame; the Type and
+        // Use rows (0x42eae0/0x431c90) select there, never on release.
+        let held = planning.service_held();
         let released = planning.mouse(false);
-        assert!(pressed || released);
+        if id == 86 || id == 87 {
+            assert!(!pressed && held && !released, "list row acts while held");
+        } else {
+            assert!(!held && (pressed || released));
+        }
         planning
             .take_tutorial_control()
             .unwrap_or_else(|| panic!("same-target planner control{id} emits no callback"))
@@ -3284,7 +3299,12 @@ fn tutorial_six_management_flow(hover_only: bool) {
         vertical_fov: 45.,
     };
     scene.reframe(camera).unwrap();
-    let selection = crate::selection::Assets::load(&executable, &index, &archive).unwrap();
+    let selection = crate::selection::Assets::load(
+        &openmt2001::pe::PeImage::parse(&executable).unwrap(),
+        &index,
+        &archive,
+    )
+    .unwrap();
     let picked = (0..960)
         .step_by(4)
         .flat_map(|y| (0..1280).step_by(4).map(move |x| [x, y]))
@@ -4685,7 +4705,8 @@ fn original_tutorial_twelve_lease_auction_flow() {
     planning.pointer(Some([200, 122]));
     assert_eq!(planning.tutorial_control_at(), Some(86));
     assert!(!planning.mouse(true));
-    assert!(planning.mouse(false));
+    assert!(planning.service_held(), "list row acts while held");
+    assert!(!planning.mouse(false));
     assert_eq!(planning.take_tutorial_control(), Some(86));
     host.tutorial_event(&mut session, &assets, 86).unwrap();
     assert_eq!(
@@ -4699,7 +4720,8 @@ fn original_tutorial_twelve_lease_auction_flow() {
     ));
     assert_eq!(planning.tutorial_control_at(), Some(87));
     assert!(!planning.mouse(true));
-    assert!(planning.mouse(false));
+    assert!(planning.service_held(), "list row acts while held");
+    assert!(!planning.mouse(false));
     assert_eq!(planning.take_tutorial_control(), Some(87));
     assert_eq!(
         planning.step, 2,

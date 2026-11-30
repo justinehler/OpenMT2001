@@ -1,5 +1,8 @@
 //! Original property eligibility queries used by candidate production.
-use crate::{ai_strategy_queries as queries, pe::PeImage, player_manager::word, x87::Sum};
+use crate::{
+    ai_strategy_queries as queries, game_data::ai::CANDIDATE_PARAMETERS, pe::PeImage,
+    player_manager::word, x87::Sum,
+};
 
 ///474be0 performs read-only edge probes but unconditionally sets AL=1 at
 ///474de5 after the five iterations, even when every placement probe fails.
@@ -100,9 +103,15 @@ pub fn window_gate(
         return Ok(true);
     }
     let mut ratio = Sum::from_i32(matching);
-    ratio.mul_f32(image.f32_at(0x525058)?)?;
+    let parameters = image.item(CANDIDATE_PARAMETERS)?;
+    let (scale, threshold) = if build {
+        (parameters.build_gate_scale, parameters.build_gate_threshold)
+    } else {
+        (parameters.buy_gate_scale, parameters.buy_gate_threshold)
+    };
+    ratio.mul_f32(scale)?;
     ratio.div(Sum::from_i32(total))?;
-    let threshold = Sum::from_f32(image.f32_at(if build { 0x52506c } else { 0x525248 })?)?;
+    let threshold = Sum::from_f32(threshold)?;
     Ok(ratio.compare(threshold) != std::cmp::Ordering::Less && largest < 9)
 }
 
@@ -133,7 +142,7 @@ pub fn owned_siblings(
     buildings: &[[u8; 916]],
     image: &PeImage<'_>,
 ) -> Result<i32, String> {
-    let group = image.at(0x5385a4 + category * 88, 1)?[0];
+    let group = queries::category_district(image, category)?;
     let mut count = 0;
     for id in queries::group(image, u32::from(group))? {
         if id != category as i32

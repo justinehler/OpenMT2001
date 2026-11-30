@@ -2,6 +2,10 @@
 //! blocked for synchronous camera/UI dispatch. No Scene or Host requests.
 use crate::block_information::{self, land_rent};
 use openmt2001::executable::text_fields::TextEntry;
+use openmt2001::game_data::{
+    interface::{PANEL_LAYOUT, PROPERTY_PANEL},
+    world::CATEGORY_CATALOG,
+};
 use openmt2001::{level_startup::World, pe::PeImage, player_manager::Manager};
 #[derive(Clone, Debug)]
 pub struct Category {
@@ -45,9 +49,6 @@ fn word(b: &[u8], at: usize) -> Result<u32, String> {
             .unwrap(),
     ))
 }
-fn table(image: &PeImage<'_>, address: u32) -> Result<u32, String> {
-    word(image.at(address, 4)?, 0)
-}
 fn name(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let bytes = bytes
         .get(0x158..)
@@ -79,11 +80,14 @@ pub fn capture(
         .bytes
         .get(0x1bc)
         .ok_or("property current identity missing")?;
-    let labels = |base: u32| -> Result<[u32; 4], String> {
+    let data = image.game_data()?;
+    let panel = data.get(PROPERTY_PANEL).map_err(|e| e.to_string())?;
+    let metrics = data.get(PANEL_LAYOUT).map_err(|e| e.to_string())?.metrics;
+    let catalog = data.get(CATEGORY_CATALOG).map_err(|e| e.to_string())?;
+    let labels = |special: [u32; 4]| -> Result<[u32; 4], String> {
         let mut result = [0; 4];
-        for i in 0..4 {
-            let index = table(image, base + i as u32 * 4)?;
-            result[i] = word(
+        for (result, index) in result.iter_mut().zip(special) {
+            *result = word(
                 world
                     .categories
                     .get(index as usize)
@@ -93,8 +97,8 @@ pub fn capture(
         }
         Ok(result)
     };
-    let utility_labels = labels(0x541eac)?;
-    let other_labels = labels(0x541ebc)?;
+    let utility_labels = labels(panel.utility_categories)?;
+    let other_labels = labels(panel.other_categories)?;
     let category_refs: Vec<_> = world.categories.iter().map(|b| b.as_slice()).collect();
     let building_refs: Vec<_> = world.buildings.iter().map(|b| b.as_slice()).collect();
     let business_refs: Vec<_> = world
@@ -112,7 +116,6 @@ pub fn capture(
         image,
         &memberships,
     )?;
-    let bias = f64::from_le_bytes(image.at(0x525050, 8)?.try_into().unwrap());
     let mut categories = Vec::with_capacity(52);
     for (index, row) in world.categories.iter().enumerate() {
         let label = word(row, 0)?;
@@ -136,7 +139,7 @@ pub fn capture(
             .ok_or("property label category index")?;
         let summary = block_information::rows(
             f32::from_bits(word(prestige_row, 0x84)?),
-            bias,
+            metrics.prestige_bias,
             word(row, 0x78)? as i32,
             row[5],
             current_slot,
@@ -146,7 +149,11 @@ pub fn capture(
         let value = openmt2001::ai_messages::offers::execution::category_value(row, image)?;
         categories.push(Category {
             label,
-            metadata_group: *image.at(0x5385a4 + label * 88, 1)?.first().unwrap(),
+            metadata_group: catalog
+                .rows
+                .get(label as usize)
+                .ok_or("property label category index")?
+                .district,
             title: image
                 .text_id(TextEntry::CategoryLabel(metadata))?
                 .wrapping_add(3),
@@ -170,27 +177,17 @@ pub fn capture(
                 .clone(),
         });
     }
-    let mut mode_titles = [0; 3];
     let mut mode_images = [0; 3];
-    let mut info_titles = [0; 5];
     let mut info_images = [0; 5];
-    for i in 0..3 {
-        mode_titles[i] = table(image, 0x533238 + i as u32 * 4)?;
-        let key = table(image, 0x533244 + i as u32 * 4)?;
-        mode_images[i] = *images
+    for (handle, &key) in mode_images.iter_mut().zip(&panel.mode_images) {
+        *handle = *images
             .get(key as usize)
             .ok_or("property mode image outside actual table")?;
     }
-    for i in 0..5 {
-        let key = table(image, 0x533250 + i as u32 * 8)?;
-        info_images[i] = *images
-            .get(key as usize)
+    for (handle, info) in info_images.iter_mut().zip(&panel.info) {
+        *handle = *images
+            .get(info.image as usize)
             .ok_or("property info image outside actual table")?;
-        info_titles[i] = table(image, 0x533254 + i as u32 * 8)?;
-    }
-    let inset = f64::from_le_bytes(image.at(0x525038, 8)?.try_into().unwrap());
-    if !inset.is_finite() {
-        return Err("nonfinite supplied property inset".into());
     }
     Ok(Inputs {
         categories,
@@ -198,12 +195,12 @@ pub fn capture(
         other_labels,
         current_reference,
         current_slot,
-        mode_titles,
+        mode_titles: panel.mode_captions,
         mode_images,
-        info_titles,
+        info_titles: panel.info.map(|info| info.caption),
         info_images,
         special_image,
-        inset,
+        inset: metrics.info_icon_inset,
         currency_symbol: currency_symbol.to_vec(),
         currency_suffix,
     })

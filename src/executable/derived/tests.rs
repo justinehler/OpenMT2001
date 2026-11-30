@@ -146,25 +146,26 @@ fn player(cash: f32) -> Player {
 #[test]
 fn real_retry_consumer_keeps_the_inclusive_loan_boundary_and_rng_order() {
     let bytes = fixture(713);
-    let mut bindings = vec![decoded(&bytes).unwrap()];
+    let binding = decoded(&bytes).unwrap();
+    let source = ExecutableData::resolve(
+        bytes.clone(),
+        Resolution::new(vec![binding], vec![]).unwrap(),
+    )
+    .unwrap();
     // An invented zero chance makes the first draw fail, exposing whether the
     // loan gate advanced RNG without requiring any other auction parameters.
-    bindings.push(Binding {
-        schema: Schema {
-            id: SchemaId(0x2001),
-            span: CanonicalSpan {
-                start: CanonicalVa(0x525210),
-                len: 4,
-            },
-            kind: SchemaKind::Scalar(ScalarEncoding::F32),
+    let data = crate::game_data::testing::authored_offers(
+        &source.view(),
+        crate::game_data::ai_behaviour::OfferParameters {
+            auction_cash: 0.0,
+            auction_margin: 0.0,
+            retry_chance_scale: 0.0,
+            retry_premium_scale: 0.0,
+            takeover_cash: 0.0,
         },
-        source: BindingSource::Raw(SourceSpan {
-            offset: FileOffset(0x260),
-            len: 4,
-        }),
-    });
-    let data = ExecutableData::resolve(bytes, Resolution::new(bindings, vec![]).unwrap()).unwrap();
-    let view = data.view();
+    )
+    .unwrap();
+    let view = PeImage::with_game_data(&bytes, &data).unwrap();
     for (cash, loan, draw) in [
         (712.0, true, false),
         (713.0, true, true),

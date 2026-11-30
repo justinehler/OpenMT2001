@@ -677,6 +677,16 @@ impl Handle {
                 && matches!(r.quit.obligation, None | Some(TailObligation::Completed(_))))
         })
     }
+    /// Test support for consumers that must contain failed optional reads.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn test_poison(&self) {
+        let other = self.clone();
+        let _ = std::thread::spawn(move || {
+            let _guard = other.0.lock().unwrap();
+            panic!("intentional process observation poison");
+        })
+        .join();
+    }
     #[cfg(any(test, feature = "test-support"))]
     pub fn mutex_available(&self) -> bool {
         self.0.try_lock().is_ok()

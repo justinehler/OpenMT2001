@@ -56,18 +56,25 @@ pub fn evaluate(
     let reference = word(&player.bytes, 0x21c);
     let index = auxiliary(player, reference)?;
     let kind = card(image, word(&player.auxiliaries[index].bytes, 4))?.operand() as u32;
+    let data = image.game_data()?;
+    // A copy without its targeting values keeps the card; one already used is
+    // still retired below.
+    let targeting = data
+        .get(crate::game_data::cards::SELECTION_PARAMETERS)
+        .ok()
+        .filter(|_| {
+            data.get(crate::game_data::cards::CATEGORY_SELECTION)
+                .is_ok()
+        });
     let mut discard = false;
-    if allowed(kind, hour, period) {
+    if let Some(parameters) = targeting
+        && allowed(kind, hour, period)
+    {
         let choice = call(Call::Choose(kind), player)?;
-        let threshold = |address| -> Result<f32, String> {
-            Ok(f32::from_le_bytes(
-                image.at(address, 4)?.try_into().unwrap(),
-            ))
-        };
         let mut select = false;
         match kind {
             5 | 6 => {
-                select = choice.target > -1 && choice.score > threshold(0x525bb0)?;
+                select = choice.target > -1 && choice.score > parameters.category_threshold;
                 if !select {
                     discard = choice.score < 0. || choice.score.is_nan();
                 }
@@ -75,13 +82,13 @@ pub fn evaluate(
             0..=4 => {
                 discard = (word(&player.bytes, 0x13e0) as i32) > 48 || choice.count == 0;
                 let limit = match kind {
-                    0 | 4 => 0x525ba4,
-                    1 => 0x525bb0,
-                    _ => 0x525178,
+                    0 | 4 => parameters.external_threshold,
+                    1 => parameters.category_threshold,
+                    _ => parameters.owned_threshold,
                 };
                 select = !discard
                     && choice.target > -1
-                    && (player.bytes[0x13dd] != 0 || choice.score > threshold(limit)?);
+                    && (player.bytes[0x13dd] != 0 || choice.score > limit);
             }
             7 => {
                 discard = choice.count == 0;
@@ -233,6 +240,51 @@ pub fn run_update(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn missing_targeting_values_keep_the_card_but_retire_a_used_one() {
+        let mut bytes = vec![0; 0x400];
+        bytes[..2].copy_from_slice(b"MZ");
+        bytes[0x3c] = 0x80;
+        bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
+        bytes[0x84..0x86].copy_from_slice(&0x14cu16.to_le_bytes());
+        bytes[0x86] = 1;
+        bytes[0x94] = 32;
+        bytes[0x98..0x9a].copy_from_slice(&0x10bu16.to_le_bytes());
+        bytes[0xb6] = 0x40;
+        bytes[0xc9] = 2;
+        bytes[0xcd] = 2;
+        let records = crate::game_data::cards::CardRecords {
+            rows: std::array::from_fn(|_| crate::game_data::cards::CardRecord::decode([0; 20])),
+        };
+        let data = crate::game_data::testing::authored_cards(records, None).unwrap();
+        let image = PeImage::with_test_game_data(&bytes, data).unwrap();
+        for used in [0, 1] {
+            let mut auxiliary = [0; 0x30];
+            auxiliary[8] = used;
+            auxiliary[0x14] = 7;
+            let mut player = Player {
+                reference: 7,
+                bytes: vec![0; 0x1400],
+                auxiliaries: vec![crate::player_manager::Auxiliary {
+                    reference: 9,
+                    bytes: auxiliary,
+                }],
+            };
+            put(&mut player.bytes, 0x21c, 9);
+            let mut calls = vec![];
+            evaluate(&mut player, 12, 0, &image, |call, _| {
+                calls.push(call);
+                Ok(Choice::default())
+            })
+            .unwrap();
+            let expected = if used == 0 {
+                vec![]
+            } else {
+                vec![Call::Retire(9)]
+            };
+            assert_eq!(calls, expected, "used {used}");
+        }
+    }
     struct Reader<'a>(&'a [u8]);
     impl<'a> Reader<'a> {
         fn take(&mut self, n: usize) -> &'a [u8] {
@@ -251,8 +303,20 @@ mod tests {
     #[test]
     #[ignore = "requires original46f130/46c080 observations"]
     fn matches_native_event_ai() {
+        replay_native("EXE");
+    }
+    /// Older copies hold the same card values at other positions, so the 1.4
+    /// observations hold for them too.
+    #[test]
+    #[ignore = "requires original46f130/46c080 observations and the 1.0, 1.2 and 1.3 executables"]
+    fn older_versions_matches_native_event_ai() {
+        for executable in ["EXE_10", "EXE_12", "EXE_13"] {
+            replay_native(executable);
+        }
+    }
+    fn replay_native(executable: &str) {
         let data = std::fs::read(crate::fixtures::path("NATIVE_EVENT_AI")).unwrap();
-        let exe = std::fs::read(crate::fixtures::path("EXE")).unwrap();
+        let exe = std::fs::read(crate::fixtures::path(executable)).unwrap();
         let image = PeImage::parse(&exe).unwrap();
         let mut r = Reader(&data);
         assert_eq!(r.take(8), b"MTECAI01");

@@ -1,5 +1,6 @@
 //! Original40f260 Locator business list and live report navigation.
 use crate::ui::{self, Surface};
+use openmt2001::content_path::ContentPath as _;
 use openmt2001::executable::text_fields::TextEntry;
 #[path = "locator/activity.rs"]
 pub mod activity;
@@ -524,7 +525,7 @@ impl Assets {
         let font_textures = TextureSet::parse(payload("gamedata2/font640/textures.gtd")?)
             .map_err(|e| e.to_string())?;
         let (fonts, tab) = report_text::load_font(&font_textures.textures, |name| {
-            fs::read(installer.join(name)).map_err(|e| e.to_string())
+            fs::read(installer.content_join(name)).map_err(|e| e.to_string())
         })?;
         let property_title_fonts = TextureSet::parse(payload("gamedata2/font640/textures.gtd")?)
             .map_err(|e| e.to_string())?
@@ -532,8 +533,9 @@ impl Assets {
             .iter()
             .map(Surface::from_cached_texture)
             .collect();
-        let property_title_tab = fs::read(installer.join("Standard/fonts/tahoma12bldnoantip.tab"))
-            .map_err(|e| e.to_string())?;
+        let property_title_tab =
+            fs::read(installer.content_join("Standard/fonts/tahoma12bldnoantip.tab"))
+                .map_err(|e| e.to_string())?;
         let mut order = [0; 45];
         for (v, b) in order
             .iter_mut()
@@ -575,7 +577,7 @@ impl Assets {
         let mut commodity = openmt2001::commodity_script::State::from_v14(&image, [0; 5])?;
         let mut runtime = openmt2001::lua4::Runtime::new()?;
         let bindings = openmt2001::commodity_script::Bindings::register(&mut runtime, &image, 100)?;
-        let source = fs::read(installer.join("scripts/DEFAULT/commoditysettings.lua"))
+        let source = fs::read(installer.content_join("scripts/DEFAULT/commoditysettings.lua"))
             .map_err(|e| e.to_string())?;
         runtime.execute(
             "Locator default commodity grouping",
@@ -585,8 +587,8 @@ impl Assets {
         let memberships = commodity.memberships;
         let bounds = regions[9];
         let (list, scrollbar) = type_list_layout(bounds, generic.textures[105].width as f32);
-        let ownership_tab =
-            fs::read(installer.join("Standard/fonts/cust640p.tab")).map_err(|e| e.to_string())?;
+        let ownership_tab = fs::read(installer.content_join("Standard/fonts/cust640p.tab"))
+            .map_err(|e| e.to_string())?;
         let ownership_fonts = TextureSet::parse(payload("gamedata2/font640/textures.gtd")?)
             .map_err(|e| e.to_string())?
             .textures[..2]
@@ -708,7 +710,7 @@ impl Assets {
                 .iter()
                 .map(Surface::from_cached_texture)
                 .collect(),
-            rights_tab: fs::read(installer.join("Standard/fonts/cust640p.tab"))
+            rights_tab: fs::read(installer.content_join("Standard/fonts/cust640p.tab"))
                 .map_err(|e| e.to_string())?,
             offer_button_fonts: TextureSet::parse(payload("gamedata2/font640/textures.gtd")?)
                 .map_err(|e| e.to_string())?
@@ -718,8 +720,10 @@ impl Assets {
                 .iter()
                 .map(Surface::from_cached_texture)
                 .collect(),
-            offer_button_tab: fs::read(installer.join("Standard/fonts/tahoma11noantip.tab"))
-                .map_err(|e| e.to_string())?,
+            offer_button_tab: fs::read(
+                installer.content_join("Standard/fonts/tahoma11noantip.tab"),
+            )
+            .map_err(|e| e.to_string())?,
             currency_suffix: names.get(3).and_then(|s| s.first()).copied() != Some(0x4c),
             city_header: city_layout.header,
             city_tab_heights,
@@ -1471,8 +1475,7 @@ impl Assets {
                 decoration.rect(layout.heading(i), [0xff01762f; 4]);
             }
             if rule {
-                let [l, t, r, _] = layout.line(i, false);
-                decoration.rect([l, t - 1., r, t], [0xffe55f49; 4]);
+                layout.paint_subtotal_rule(&mut decoration, i);
             }
             surfaces.push(decoration);
             report_text::paint_linked_pair(
@@ -1963,8 +1966,8 @@ impl Assets {
         for (index, row) in rows.iter().skip(state.scroll).take(count).enumerate() {
             let mut heading = false;
             let mut rule = false;
-            let mut left_color = self.text_palette[0];
-            let mut right_color = self.text_palette[report_text::VALUE_PALETTE];
+            let colors = business_row_palette(row, state.report_tick())
+                .map(|index| self.text_palette[index]);
             let (label, value) = match row {
                 Row::Blank => continue,
                 Row::Empty => (self.strings[1137].clone(), Vec::new()),
@@ -1979,30 +1982,11 @@ impl Assets {
                         Vec::new(),
                     )
                 }
-                Row::Total { owner, amount } => {
+                Row::Total { amount, .. } => {
                     rule = true;
-                    heading = *owner == 0;
-                    if *amount < 0. {
-                        left_color = self.text_palette[10];
-                        right_color = self.text_palette[if *owner == 0 { 0 } else { 2 }];
-                    }
                     (self.strings[66].clone(), self.money(*amount)?)
                 }
-                Row::Business {
-                    label,
-                    value,
-                    negative,
-                    accent,
-                    ..
-                } => {
-                    left_color = self.text_palette[if *negative { 10 } else { 9 }];
-                    right_color = self.text_palette[if *negative {
-                        if *accent { 2 } else { 0 }
-                    } else if *accent {
-                        report_text::VALUE_PALETTE
-                    } else {
-                        0
-                    }];
+                Row::Business { label, value, .. } => {
                     let value = match value {
                         Value::Integer(v) => {
                             ui::integer_money(*v, &self.board_currency, self.currency_suffix)
@@ -2017,13 +2001,9 @@ impl Assets {
             let mut decoration = Surface::solid();
             if heading {
                 decoration.rect(layout.heading(index), [self.text_palette[17]; 4]);
-                if left_color != self.text_palette[10] {
-                    left_color = self.text_palette[16];
-                }
             }
             if rule {
-                let [l, t, r, _] = layout.line(index, false);
-                decoration.rect([l, t - 1., r, t], [0xffe55f49; 4]);
+                layout.paint_subtotal_rule(&mut decoration, index);
             }
             surfaces.push(decoration);
             report_text::paint_linked_pair(
@@ -2032,7 +2012,7 @@ impl Assets {
                 &layout,
                 index,
                 [&label, &value],
-                [left_color, right_color],
+                colors,
             )?;
         }
         Ok(())
@@ -4508,6 +4488,38 @@ fn flash_white(tick: u32) -> bool {
     tick & 31 > 16
 }
 
+/// 403660/402f50 style the secondary column through 431b40; business
+/// labels stay palette0 (431ba0). 4419f0 samples the UI counter 822d40.
+fn business_row_palette(row: &crate::block_information::business::Row, tick: u32) -> [usize; 2] {
+    use crate::block_information::business::{Row, Value};
+    match row {
+        Row::Heading(_) => [16, 9],
+        Row::Total { amount, .. } => [0, if *amount < 0. { 10 } else { 9 }],
+        Row::Business {
+            value,
+            accent,
+            negative,
+            ..
+        } => {
+            // N/A and takeover values keep finish_line's palette9 and
+            // never receive the numeric Profit/Efficiency blink flag.
+            let numeric = matches!(value, Value::Integer(_) | Value::Ratio(..));
+            let loss = numeric && *negative;
+            let alternate = numeric && *accent && flash_white(tick);
+            [
+                0,
+                match (loss, alternate) {
+                    (false, false) => 9,
+                    (false, true) => 3,
+                    (true, false) => 10,
+                    (true, true) => 2,
+                },
+            ]
+        }
+        _ => [0, 9],
+    }
+}
+
 fn commodity_color(base: u32, mask: u32, selected: Option<u32>, tick: u32) -> u32 {
     if selected.is_some_and(|id| id < 32 && mask & (1 << id) != 0) && flash_white(tick) {
         0xffffffff
@@ -4720,6 +4732,97 @@ fn type_list_layout([l, t, r, b]: [f32; 4], scroll_width: f32) -> ([f32; 4], [f3
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn block_report_columns_and_accent_phases_match_original() {
+        use crate::block_information::business::{Row, Value};
+        let tab = ui::synthetic_text_font(7, 9);
+        let layout = report_text::Layout {
+            bounds: [30., 70., 174., 290.],
+        };
+        let mut palette = [0xffffffff; 18];
+        for (index, color) in [
+            (2, 0xffff0000),
+            (3, 0xff288be1),
+            (9, 0xff6ed1e1),
+            (10, 0xffe56464),
+            (16, 0xff3afd87),
+        ] {
+            palette[index] = color;
+        }
+        for (value, negative) in [
+            (Value::Integer(100), false),
+            (Value::Integer(0), false),
+            (Value::Integer(-100), true),
+            (Value::Ratio(5, 10), false),
+        ] {
+            for accent in [false, true] {
+                let row = Row::Business {
+                    slot: 42,
+                    label: 1,
+                    value: value.clone(),
+                    accent,
+                    negative,
+                };
+                // The phase is asymmetric: ticks 0..=16 use the first
+                // palette, 17..=31 the second, then wrap to the first.
+                for (tick, second) in [(0, false), (16, false), (17, true), (31, true), (32, false)]
+                {
+                    let expected = match (negative, accent && second) {
+                        (false, false) => 0xff6ed1e1,
+                        (false, true) => 0xff288be1,
+                        (true, false) => 0xffe56464,
+                        (true, true) => 0xffff0000,
+                    };
+                    let colors = business_row_palette(&row, tick).map(|index| palette[index]);
+                    assert_eq!(colors, [0xffffffff, expected], "{row:?} tick{tick}");
+                    let mut pages = [Surface::solid(), Surface::solid()];
+                    report_text::paint_linked_pair(
+                        &mut pages,
+                        &tab,
+                        &layout,
+                        0,
+                        [&[33], &[34]],
+                        colors,
+                    )
+                    .unwrap();
+                    assert_eq!(pages[0].vertices.len(), 12);
+                    for (glyph, color) in pages[0].vertices.as_chunks::<6>().0.iter().zip(colors) {
+                        let rgb = [16, 8, 0].map(|shift| ((color >> shift) & 255) as f32 / 255.);
+                        assert!(glyph.iter().all(|vertex| vertex[3..6] == rgb));
+                    }
+                }
+            }
+        }
+        // These paths never install the numeric completion flag.
+        for value in [Value::Label(1392), Value::Money(100.)] {
+            let row = Row::Business {
+                slot: 42,
+                label: 1,
+                value,
+                accent: true,
+                negative: false,
+            };
+            assert_eq!(business_row_palette(&row, 16), [0, 9]);
+            assert_eq!(business_row_palette(&row, 17), [0, 9]);
+        }
+    }
+
+    #[test]
+    fn block_profit_subtotals_keep_white_labels_and_do_not_blink() {
+        use crate::block_information::business::Row;
+        for owner in [0, 1, 6] {
+            for (amount, color) in [(-100., 10), (0., 9), (100., 9)] {
+                for tick in [0, 16, 17, 31, 32, u32::MAX] {
+                    assert_eq!(
+                        business_row_palette(&Row::Total { owner, amount }, tick),
+                        [0, color]
+                    );
+                    assert_eq!(business_row_palette(&Row::Heading(owner), tick), [16, 9]);
+                }
+            }
+        }
+    }
+
     #[test]
     fn locator_list_retains_full_size_rows_green_heading_and_full_height_track() {
         let tab = ui::synthetic_text_font(7, 9);
