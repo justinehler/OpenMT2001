@@ -2540,7 +2540,7 @@ mod tests {
         let draw = |state: &State| {
             let mut surfaces = Vec::new();
             assets
-                .prepare_edits(state, &mut surfaces, &mut vec![Surface::solid(); 2])
+                .prepare_edits(state, &mut surfaces, &mut [Surface::solid(); 2])
                 .unwrap();
             // Empty product rows submit no arrows; occupied rows have all four.
             assert_eq!(surfaces.len(), 9);
@@ -2580,9 +2580,9 @@ mod tests {
         state.mouse(false);
         assert_eq!(state.take_edit_request(), Some(Action::Apply));
         let mut businesses = vec![[0; 544]; 600];
-        for slot in 0..2 {
-            businesses[slot] = record;
-            businesses[slot][0x210..0x214].copy_from_slice(&(slot as u32).to_le_bytes());
+        for (slot, business) in businesses.iter_mut().take(2).enumerate() {
+            *business = record;
+            business[0x210..0x214].copy_from_slice(&(slot as u32).to_le_bytes());
         }
         let mut submitted = Vec::new();
         openmt2001::economy::submit_business_terms(&mut businesses, 0, |command, _| {
