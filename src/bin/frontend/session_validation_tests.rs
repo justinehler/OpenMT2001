@@ -51,12 +51,8 @@ fn host_result_persists_only_after_presentation_completes() {
                 board: &board,
                 file: &file,
             };
-            let nonce = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let root = openmt2001::fixtures::scratch("RESULT_ROUTE")
-                .join(format!("result-profile-{}-{nonce}", std::process::id()));
+            let scratch_root = openmt2001::fixtures::ScratchDirectory::new("RESULT_ROUTE");
+            let root = scratch_root.0.clone();
             for (label, local_wins, expected, complete, scenario, level_id) in [
                 ("cancel", false, Sequence::Lose, false, "SCENARIO1", 200001),
                 ("loss", false, Sequence::Lose, true, "SCENARIO1", 200001),

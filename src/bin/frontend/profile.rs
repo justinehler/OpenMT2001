@@ -958,15 +958,7 @@ mod tests {
     struct Scratch(PathBuf);
     impl Scratch {
         fn new() -> Self {
-            let root = openmt2001::fixtures::scratch("PROFILE_SELECTION_TESTS").join(format!(
-                "omt-first-registration-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-            fs::create_dir_all(&root).unwrap();
+            let root = openmt2001::fixtures::unique_scratch("PROFILE_SELECTION_TESTS");
             Self(root)
         }
         fn load(&self) -> Profile {
@@ -1311,14 +1303,8 @@ mod tests {
     }
     #[test]
     fn all_space_name_registers_and_names_compare_exactly() {
-        let root = std::env::temp_dir().join(format!(
-            "openmt-profile-names-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let scratch = Scratch::new();
+        let root = scratch.0.clone();
         let mut profile = profile(root.clone());
         // 495ed0 refuses only an empty name, and 498580 compares names byte
         // for byte, so `bob` is a different player from `Bob`.
@@ -1332,7 +1318,6 @@ mod tests {
         assert_eq!(profile.store.names, ["Alice", "Bob", "   ", "bob"]);
         let reloaded = Profiles::load(root.clone()).unwrap();
         assert_eq!(reloaded.names, profile.store.names);
-        let _ = fs::remove_dir_all(root);
     }
     #[test]
     fn duplicate_warning_restores_editable_name_and_keeps_modal_frame_faded() {
@@ -1390,14 +1375,8 @@ mod tests {
     #[test]
     fn delete_prompt_mouse_and_original_key_replies_share_completion() {
         use winit::keyboard::{KeyCode, PhysicalKey};
-        let root = std::env::temp_dir().join(format!(
-            "openmt-profile-dialog-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let scratch = Scratch::new();
+        let root = scratch.0.clone();
         let mut profile = profile(root.clone());
         let mut keys = crate::desktop_quit::Keys::default();
         profile.activate(1);
@@ -1443,7 +1422,6 @@ mod tests {
         profile.prompt_mouse(false, Some(0));
         assert!(profile.store.names.is_empty());
         assert!(!profile.modal_open());
-        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     #[ignore = "requires original v1.4 language resources"]
@@ -1469,14 +1447,8 @@ mod tests {
 
     #[test]
     fn deleting_a_different_profile_preserves_and_reindexes_the_active_one() {
-        let root = std::env::temp_dir().join(format!(
-            "omt2-profile-delete-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let scratch = Scratch::new();
+        let root = scratch.0.clone();
         let mut store = Profiles {
             names: vec!["Alice".into(), "Bob".into(), "Carol".into()],
             current: Some(0),
@@ -1499,8 +1471,6 @@ mod tests {
         );
         store.delete_chosen(0).unwrap();
         assert!(store.current.is_none());
-        fs::remove_file(root.join("profiles.txt")).unwrap();
-        fs::remove_dir(root).unwrap();
     }
 
     #[test]
@@ -1648,13 +1618,8 @@ mod tests {
             .collect::<Vec<_>>();
         let strings = crate::tooltip::localized_strings(&installer, &rows).unwrap();
         let refs = strings.iter().map(Vec::as_slice).collect::<Vec<_>>();
-        let root = std::env::temp_dir().join(format!(
-            "omt-v2-profile-scroll-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let scratch = Scratch::new();
+        let root = scratch.0.clone();
         let mut profile = Profile::load(&index, &archive, &installer, &refs, root.clone()).unwrap();
         profile.store.names = vec!["Justin".into()];
         profile.chosen = Some(0);

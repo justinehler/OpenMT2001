@@ -987,3 +987,71 @@ fn citizen_shift_click_publishes_picked_binding_and_exit_restores_business_and_r
         "revoked allocation cannot mutate the camera"
     );
 }
+
+#[test]
+fn alt_f_event_uses_requested_eye_and_tab_returns_to_exact_flight_record() {
+    let assets = crate::selection::Assets::descriptor_test_assets(vec![], [0; 116]);
+    let mut owner = new_process_owner().unwrap();
+    owner.world_reset_final_fields();
+    let mut core = Core::new(owner);
+    let mut view = View {
+        active: fresh(),
+        strategic: false,
+        normal_return: None,
+    };
+    core.project(view.active.camera).unwrap();
+    let before = core.capture();
+    core.event(&mut view, Event::FreeCamera, Resolved::Local, &assets)
+        .unwrap();
+    assert_eq!(core.kind(), 0);
+    let entered = core.capture();
+    assert_eq!(
+        &entered.records()[0][0x34..0x40],
+        &before.records()[0][0x34..0x40]
+    );
+    assert_eq!(entered.records()[1], before.records()[1]);
+    assert!(view.normal_return.is_none());
+    let mut i = openmt2001::camera::primary::FlightInput {
+        enabled: true,
+        ..Default::default()
+    };
+    i.keys[3] = true;
+    i.delta = [10, 5];
+    core.owner.flight_central(i).unwrap();
+    let pose = core.owner.sample(0.5).unwrap();
+    view.active.camera.eye = pose.eye.map(f32::from_bits);
+    view.active.camera.target = pose.target.map(f32::from_bits);
+    let flight = core.capture();
+    core.event(
+        &mut view,
+        Event::Compass {
+            strategic: fresh().camera,
+        },
+        Resolved::Local,
+        &assets,
+    )
+    .unwrap();
+    assert_eq!(core.kind(), 4);
+    core.event(
+        &mut view,
+        Event::Compass {
+            strategic: fresh().camera,
+        },
+        Resolved::Local,
+        &assets,
+    )
+    .unwrap();
+    assert_eq!(core.kind(), 0);
+    assert_eq!(core.capture().records()[0], flight.records()[0]);
+    // Re-entering is the original initializer, not an invented Alt+F toggle.
+    core.event(&mut view, Event::FreeCamera, Resolved::Local, &assets)
+        .unwrap();
+    assert_eq!(core.kind(), 0);
+    assert_eq!(
+        scalar(&core.capture().records()[0], 0x7c)
+            .unwrap()
+            .to_bits(),
+        0x3fc90fdb
+    );
+    assert_eq!(core.capture().records()[1], flight.records()[0]);
+}

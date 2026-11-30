@@ -479,14 +479,8 @@ fn hardware_cursor_click_updates_caption_and_survives_profile_reload() {
     assert!(view.gameplay.hardware_cursor);
     assert_eq!(caption_vertices(view.gameplay) + 6, disabled);
 
-    let root = openmt2001::fixtures::scratch("hardware-cursor-profile").join(format!(
-        "{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let scratch_root = openmt2001::fixtures::ScratchDirectory::new("hardware-cursor-profile");
+    let root = scratch_root.0.clone();
     let path = crate::profile_settings::profile_path(&root, b"Cursor test");
     let snapshot = crate::profile_settings::Snapshot {
         gameplay: view.gameplay,

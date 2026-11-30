@@ -53,6 +53,8 @@ pub(crate) mod context;
 mod cursor;
 #[path = "camera_live/endpoint.rs"]
 pub(crate) mod endpoint;
+#[path = "camera_live/flight.rs"]
+pub(crate) mod flight;
 #[path = "camera_live/focus.rs"]
 pub(crate) mod focus;
 #[path = "camera_live/input.rs"]
@@ -115,3 +117,6 @@ pub(crate) mod visual_construction;
 #[cfg(test)]
 #[path = "camera_live/host_primary_containing_tests.rs"]
 pub(crate) mod host_primary_containing_tests;
+
+#[path = "camera_live/direct_end.rs"]
+pub(super) mod direct_end;

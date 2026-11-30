@@ -1,27 +1,5 @@
-//! Original-backed integration through Host::frame, without a window/event loop.
+//! Report activity through the real host tick, without a window/event loop.
 use super::*;
-
-#[test]
-fn report_timer_without_open_panel_does_not_require_media_probe() {
-    let (process, _) = process_runtime::test_frontend_startup();
-    let mut host = Host::new([0.; 3]);
-    host.process_runtime = Some(process.clone());
-    assert_eq!(
-        process.byte(process_runtime::Byte::Media8fca98),
-        Err(process_runtime::Error::MediaProbeUnavailable)
-    );
-    assert!(host.report_media_blocked().unwrap());
-
-    let (subscription, _stream) = openmt2001::business_report::activity::subscribe(0, 0);
-    host.report_activity = Some(subscription);
-    assert!(host.report_media_blocked().is_err());
-    process
-        .validate_media(process_runtime::MediaSite::Startup4b94eb, || {
-            Ok(process_runtime::MediaOutcome::Valid)
-        })
-        .unwrap();
-    assert!(!host.report_media_blocked().unwrap());
-}
 
 #[test]
 #[ignore = "requires original scripts, models and saved city"]
@@ -144,4 +122,61 @@ fn report_activity_live_host_refreshes_and_closes_on_registered_tick() {
         .unwrap()
         .join()
         .unwrap();
+}
+
+#[test]
+fn awaiting_media_probe_does_not_block_two_second_report_activity() {
+    use openmt2001::business_report::activity;
+    let mut host = Host::new([0.; 3]);
+    let process = process_runtime::test_fixture();
+    assert_eq!(
+        process.byte(process_runtime::Byte::Media8fca98),
+        Err(process_runtime::Error::MediaProbeUnavailable)
+    );
+    host.process_runtime = Some(process.clone());
+    let (subscription, stream) = activity::subscribe(0, 0);
+    host.report_activity = Some(subscription);
+    let mut tasks = openmt2001::timers::startup_tasks([0; 20])
+        .into_iter()
+        .filter(|task| u32::from_le_bytes(task[16..20].try_into().unwrap()) == 0x4baa10)
+        .collect();
+    let mut samples = 0;
+    for _ in 0..5 {
+        for elapsed in [1999, 1] {
+            let result = openmt2001::timers::dispatch(&mut tasks, elapsed, |_, address, _| {
+                assert_eq!(address, 0x4baa10);
+                let closed = host.tick_report_activity(|_| {
+                    samples += 1;
+                    Ok(Some(activity::Sample {
+                        business: 0,
+                        record: [0; 544],
+                        catalog: openmt2001::business_pool::BusinessCatalog::from_rows(
+                            [[0; 116]; 45],
+                        ),
+                        commodities: [[0; 28]; 32],
+                        products: vec![],
+                        capacity: 0,
+                    }))
+                })?;
+                assert!(!closed);
+                Ok(())
+            });
+            assert!(result.is_ok(), "activity tick failed: {result:?}");
+            assert!(host.report_activity.is_some());
+            if elapsed == 1999 {
+                assert!(stream.updates.try_recv().is_err());
+            } else {
+                assert!(stream.updates.try_recv().unwrap().unwrap().is_some());
+            }
+        }
+    }
+    assert_eq!(
+        samples, 5,
+        "all five report ticks must sample across ten seconds"
+    );
+    assert!(host.failure.is_none());
+    assert_eq!(
+        process.byte(process_runtime::Byte::Media8fca98),
+        Err(process_runtime::Error::MediaProbeUnavailable)
+    );
 }

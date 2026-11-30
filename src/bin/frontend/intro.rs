@@ -5,6 +5,8 @@ use crate::{frame_target::FrameTarget, present::Presenter};
 
 #[path = "intro/attract.rs"]
 mod attract;
+#[path = "intro/backdrop_audio.rs"]
+mod backdrop_audio;
 #[path = "intro/camera_keys.rs"]
 mod camera_keys;
 #[path = "intro/camera_live.rs"]
@@ -113,6 +115,7 @@ fn sync_graphics_options(
     let mut changed = scene.apply_water_options(graphics.water_effects, graphics.detail)?;
     changed.extend(scene.apply_halo_options(graphics.halos, graphics.detail)?);
     changed.extend(scene.set_signal_distance(graphics.distance)?);
+    changed.extend(scene.set_street_furniture_distance(graphics.distance)?);
     let updates = changed
         .into_iter()
         .map(|i| (i, scene.draws[i].borrowed()))
@@ -170,8 +173,10 @@ pub struct Assets {
     result_firework_texture: crate::result_presentation::particles_gpu::FireworkTexture,
     result_medallions: crate::landlord_medallions::Assets,
     result_audio: crate::result_presentation::audio::Assets,
+    end_menu_camera: Option<CameraSample>,
     auction_audio: crate::auction_audio::Assets,
     transport_audio: crate::transport_audio::Assets,
+    backdrop_random_state: u32,
     era_audio: crate::era_audio::Assets,
     gameplay_sound: crate::gameplay_sound::Assets,
     time_panel: crate::time_panel::Assets,
@@ -484,8 +489,11 @@ impl Assets {
             result_firework_texture,
             result_medallions,
             result_audio,
+            end_menu_camera: None,
             auction_audio,
             transport_audio,
+            backdrop_random_state: openmt2001::startup_rng::Snapshot::from_seed(seed)
+                .state(0x8af3ec),
             era_audio,
             gameplay_sound,
             time_panel,
@@ -1227,6 +1235,7 @@ enum FreshRequest {
         category: usize,
         reply: mpsc::Sender<Result<crate::build_panel::Context, String>>,
     },
+    WatchPlanning(std::sync::Weak<std::sync::Mutex<crate::build_panel::Activity>>),
     BuildDrag {
         category: usize,
         reply: mpsc::Sender<crate::build_panel::PlacementReply>,
@@ -1470,6 +1479,7 @@ struct MenuCamera {
     eye_endpoint: [f32; 3],
     target_endpoint: [f32; 3],
     angle: f32,
+    target_height: f32,
     tick: usize,
 }
 impl MenuCamera {
@@ -1480,6 +1490,7 @@ impl MenuCamera {
             eye_endpoint: flyby.eye,
             target_endpoint: flyby.target,
             angle: std::f32::consts::FRAC_PI_2,
+            target_height: 5.,
             tick: 0,
         }
     }
@@ -1490,7 +1501,7 @@ impl MenuCamera {
             30.,
             (44. + angle.sin() * 30.) as f32,
         ];
-        self.target_endpoint = [-53., 5., 44.];
+        self.target_endpoint = [-53., self.target_height, 44.];
         self.angle = (angle + f64::from(f32::from_bits(0x3a03126f))) as f32;
         let advance = |start: &mut [f32; 3], endpoint: [f32; 3]| {
             for (current, desired) in start.iter_mut().zip(endpoint) {
@@ -1558,6 +1569,7 @@ pub struct Intro {
     last_sample: Option<usize>,
     ended: bool,
     opening: openmt2001::opening_sequence::Controller,
+    backdrop_audio: backdrop_audio::Backdrop,
     credit_rows: Vec<crate::fresh_city::result::CreditRow>,
     pub(crate) restart_intro_music: bool,
     attract_menu: Option<crate::menu::Menu>,
@@ -2022,6 +2034,7 @@ impl Intro {
             last_sample: None,
             ended: false,
             opening: Default::default(),
+            backdrop_audio: Default::default(),
             credit_rows: Vec::new(),
             restart_intro_music: false,
             attract_menu: None,
@@ -2389,7 +2402,9 @@ impl Intro {
             sample,
             process_frontend::PhysicalSample::Key {
                 key: winit::keyboard::PhysicalKey::Code(
-                    winit::keyboard::KeyCode::Tab | winit::keyboard::KeyCode::Home
+                    winit::keyboard::KeyCode::Tab
+                        | winit::keyboard::KeyCode::Home
+                        | winit::keyboard::KeyCode::KeyF
                 ),
                 down: true,
                 repeat: false,
@@ -2397,24 +2412,18 @@ impl Intro {
         ) && let Some(view) = &self.inspection
         {
             gates.active = !self.focus_pending() && self.loading.is_none();
-            gates.modal = view.options_visible()
-                || view.save_visible()
-                || view.settings_visible()
-                || view.prompts.blocks_controls()
-                || view.prompt_reply.is_some()
-                || view.auction_visible()
-                || view.stats_requested
-                || view.result.is_some()
-                || view.result_pending.is_some()
-                || view.adjustment.is_some()
-                || view.planning.is_some()
-                || view.planning_pending.is_some()
-                || view.live_status.as_ref().is_some_and(|s| {
-                    s.stats.is_some() || s.result_request.is_some() || s.market_share.is_some()
-                });
+            gates.modal = camera_live::flight::modal(view);
             gates.tutorial = view.live_status.as_ref().is_some_and(|s| {
                 s.tutorial_controls.all_disabled || s.tutorial_controls.camera_disabled
             });
+            gates.free_camera = !view.strategic
+                && view.camera_ui.is_none()
+                && (view.pointer.is_none()
+                    || view
+                        .world_caption_pointer(&self.assets.time_panel, self.menu.as_ref())
+                        .is_some())
+                && pause_keys::suppressed(&self.assets.process_runtime)
+                    .is_ok_and(|blocked| !blocked);
             gates.city_view = view
                 .camera_navigation
                 .as_ref()
@@ -2444,6 +2453,16 @@ impl Intro {
                 // The compass transaction owns both raw records and the return pose.
                 camera_keys::Action::CityView => view.toggle_navigation(&self.assets.navigation),
                 camera_keys::Action::ParentBlock => view.focus_parent_block(&self.assets.selection),
+                camera_keys::Action::FreeCamera => {
+                    if let Err(error) = view.queue_camera_event(
+                        camera_producer::Event::FreeCamera,
+                        None,
+                        None,
+                        false,
+                    ) {
+                        view.save_dialog.message = Some(error);
+                    }
+                }
             }
         }
     }
@@ -2550,6 +2569,9 @@ impl Intro {
                 if !view.camera_producer.as_ref().map_or(!view.strategic, |p| {
                     p.legacy_callback_enabled(view.strategic)
                 }) {
+                    // Passive kinds still finish the physical poll. Otherwise
+                    // entering flight replays mouse motion from the old view.
+                    self.camera_physical.consumed();
                     view.tick = tick + 1;
                     view.drag = [0; 2];
                     break;
@@ -2573,6 +2595,22 @@ impl Intro {
                     buttons,
                 }
                 .gated(input_disabled);
+                if let Some(producer) = &mut view.camera_producer
+                    && producer.kind() == 0
+                {
+                    let disabled = camera_live::flight::blocked(view);
+                    // The raw owner runs exactly once at the existing 50-Hz boundary.
+                    let flight = self.camera_physical.flight(!disabled)?;
+                    view.camera_producer
+                        .as_mut()
+                        .ok_or("Flight camera owner retired")?
+                        .flight_central(flight)?;
+                    self.camera_physical.consumed();
+                    view.drag = [0; 2];
+                    view.taps = [false; 4];
+                    view.tick += 1;
+                    continue;
+                }
                 let gameplay = view.settings_menu.gameplay;
                 legacy_camera_callback(
                     LegacyCamera {
@@ -2599,9 +2637,18 @@ impl Intro {
             if view.camera_producer.as_ref().map_or(!view.strategic, |p| {
                 p.legacy_callback_enabled(view.strategic)
             }) {
-                let (eye, target) = view.inertia.sample(callback_time.fract() as f32)?;
-                view.camera.eye = eye;
-                view.camera.target = target;
+                if let Some(producer) = &mut view.camera_producer
+                    && producer.kind() == 0
+                {
+                    let pose = producer.flight_sample(callback_time.fract() as f32)?;
+                    view.camera.eye = pose.eye.map(f32::from_bits);
+                    view.camera.target = pose.target.map(f32::from_bits);
+                    view.camera.up = pose.up.map(f32::from_bits);
+                } else {
+                    let (eye, target) = view.inertia.sample(callback_time.fract() as f32)?;
+                    view.camera.eye = eye;
+                    view.camera.target = target;
+                }
             }
             view.commit_camera();
             if !view.reframe_pending
@@ -2695,6 +2742,20 @@ impl Intro {
             }
             self.assets.flyby.sample((time - tick as f64) as f32)?
         };
+        if self.inspection.is_none() && self.loading.is_none() {
+            let audio_camera = if let Some(orbit) = &mut self.menu_camera {
+                orbit.sample(tick, 0.)
+            } else {
+                self.assets.flyby.current()
+            };
+            self.backdrop_audio.service(
+                &self.assets,
+                self.process_frontend.as_ref(),
+                audio_camera,
+                tick as u32,
+                self.audio_levels.effects,
+            );
+        }
         self.sidewalk_camera = camera;
         let mut changed = self.assets.scene.reframe(camera)?;
         if let Some(menu) = &self.menu {

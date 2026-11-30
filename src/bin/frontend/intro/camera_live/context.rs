@@ -420,7 +420,10 @@ impl super::endpoint::Context for UiContext<'_> {
         // 920889 has its own producer. all_disabled is a different UI group
         // control and MUST NOT be folded into this byte or raw event capture.
         let enabled = !admission.camera_disabled;
+        let flight_enabled =
+            enabled && !admission.all_disabled && !super::flight::blocked(self.view);
         Ok(Input {
+            flight: self.physical.flight(flight_enabled)?,
             mode12: Mode12Input {
                 build_visible: if let Some(graph) = &self.view.ui_graph {
                     graph.panel(super::ui_graph::PanelId::G)?.requested != 0
@@ -529,6 +532,9 @@ impl super::endpoint::Context for UiContext<'_> {
 
     fn tutorial(&mut self, operation: NativeOperation, owner: &mut Owner) -> Result<(), String> {
         match operation {
+            NativeOperation::EndPresentation(step) => {
+                super::direct_end::present(self.view, self.assets, owner, step)
+            }
             NativeOperation::TutorialMode { mode: 6, .. } => {
                 owner.set_kind(6);
                 Ok(())

@@ -225,13 +225,21 @@ pub fn update_selected(
     put(&mut player.bytes, 0xca0, cash_rank);
     let own_income = income(player, false)?;
     put(&mut player.bytes, 0xca4, own_income.to_bits());
-    let mut balance = Sum::default();
-    for &value in balances {
-        balance.add_f32(value)?;
-    }
-    let mut total = Sum::from_i32(projected);
-    total.add_f32(balance.to_f32())?;
-    let total = Sum::from_i32(total.ftol_low_word()).to_f32();
+    // A cleared ownership row reads timetable bits as a float. Unassigned
+    // cells are NaNs; native FADD propagates them and _ftol (50e928) yields
+    // integer-indefinite, whose low word is zero. Do not feed that NaN to
+    // the finite-only x87 accumulator.
+    let total = if balances.iter().any(|value| value.is_nan()) {
+        0.0
+    } else {
+        let mut balance = Sum::default();
+        for &value in balances {
+            balance.add_f32(value)?;
+        }
+        let mut total = Sum::from_i32(projected);
+        total.add_f32(balance.to_f32())?;
+        Sum::from_i32(total.ftol_low_word()).to_f32()
+    };
     put(&mut player.bytes, 0xca8, total.to_bits());
     let allocation = budget(player, profiles)?;
     put(&mut player.bytes, 0xcac, allocation.to_bits());

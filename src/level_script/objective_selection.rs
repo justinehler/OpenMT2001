@@ -101,6 +101,7 @@ mod tests {
     #[test]
     #[ignore = "requires supplied original PE and seven original hub files"]
     fn all_original_setup_objectives_and_retained_selection() {
+        let _warnings = crate::lua4::deny_warnings();
         let exe = std::fs::read(crate::fixtures::path("EXE")).unwrap();
         let image = PeImage::parse(&exe).unwrap();
         let root = crate::fixtures::path("SCRIPTS");

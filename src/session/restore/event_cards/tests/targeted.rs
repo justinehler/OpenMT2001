@@ -165,7 +165,17 @@ impl State {
             },
         )
         .unwrap();
-        assert!(!notice.enabled);
+        if notice.enabled {
+            self.presentation
+                .push(Presentation::EventCardNotice(Box::new(
+                    crate::prompt_queue::card_request(
+                        image,
+                        &self.roster.manager.players[notice.player].bytes,
+                        notice,
+                    )
+                    .unwrap(),
+                )));
+        }
         self.roster.publish_accounts(city).unwrap();
     }
 
@@ -316,38 +326,30 @@ fn native_targeted_save_matches_live_effects_in_saved_order() {
 }
 
 #[test]
-fn targeted_rival_modal_rejects_before_sound_deck_or_world_changes() {
+fn targeted_rival_modal_matches_live_effect_and_follows_sound() {
     let bytes = image();
     let image = crate::pe::PeImage::parse(&bytes).unwrap();
     let mut state = State::new(&image);
+    let mut live = State::new(&image);
     let command = event_cards::lifecycle::Command {
         card: 1,
         player: 1,
         target: 0,
     };
-    let before = state.world.ledgers.businesses.clone();
-    let cards = state.cards.used;
-    let error = apply(
-        &command,
-        &mut state.cards,
-        &mut state.world.city,
-        &mut state.roster,
-        &mut state.counts,
-        &mut state.utilities,
-        &mut state.messages,
-        &state.world.clock,
-        &image,
-        Some(&mut state.presentation),
-        |_, _| panic!("rejected modal reached appearance"),
-    )
-    .unwrap_err();
-    assert!(
-        error.contains("rival event card requires synchronous modal owner"),
-        "{error}"
-    );
-    assert_eq!(state.cards.used, cards);
-    assert_eq!(state.world.ledgers.businesses, before);
-    assert!(state.presentation.is_empty());
+    state.load_effect(&command, &image);
+    live.live_effect(&command, &image);
+    state.assert_same(&live);
+    assert_eq!(state.cards.used[1], 0);
+    assert_eq!(word(&state.world.ledgers.businesses[0], 0x78), 2);
+    assert!(matches!(
+        state.presentation.as_slice(),
+        [
+            Presentation::TargetedSound {
+                actor_is_current: false
+            },
+            Presentation::EventCardNotice(_),
+        ]
+    ));
 }
 
 #[test]

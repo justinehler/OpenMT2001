@@ -317,6 +317,11 @@ impl SceneInputs {
                     .is_ok()
                 {
                     let mut host = crate::live_host::Host::new(host_eye);
+                    // Both real Intro launchers enable presentation production.
+                    // Isolated CPU preview callers have no UI receipt consumer.
+                    if produce_camera {
+                        host.enable_direct_end_presentation();
+                    }
                     macro_rules! cancelled_session {
                         () => {{
                             if let Some(error) = &host.failure {
@@ -537,6 +542,22 @@ impl SceneInputs {
                             })
                         {
                             break;
+                        }
+                        // The native End transaction admits no intervening
+                        // edits or saves. Retire stale requests (including their
+                        // reply channels) while the UI applies pending effects.
+                        // Observations and OS focus remain live and nonblocking.
+                        if host.direct_end_pending()
+                            && request.as_ref().is_some_and(|request| {
+                                !matches!(
+                                    request,
+                                    FreshRequest::Status { .. }
+                                        | FreshRequest::LogicTick(_)
+                                        | FreshRequest::Focus(_)
+                                )
+                            })
+                        {
+                            continue;
                         }
                         // Camera selection is an admitted FIFO prefix too. All
                         // Session borrows end before its by-value reply wait.
@@ -1054,6 +1075,9 @@ impl SceneInputs {
                                     crate::build_panel::Context::from_session(&session, category),
                                     openmt2001::stall_site!("channel send"),
                                 );
+                            }
+                            FreshRequest::WatchPlanning(activity) => {
+                                host.watch_planner(activity);
                             }
                             FreshRequest::BuildDrag { category, reply } => {
                                 let result = (|| {

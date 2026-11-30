@@ -121,6 +121,17 @@ fn business_row(point: [f32; 2]) -> Option<usize> {
         .contains(&row)
         .then_some(row as usize)
 }
+#[cfg(test)]
+pub(super) fn business_row_points() -> impl ExactSizeIterator<Item = [i32; 2]> {
+    // Center each whole row using the same inset and pitch as 42f640's
+    // hit test. State::pointer takes twice the 640x480 UI coordinates.
+    (0..BUSINESS_ROWS).map(|row| {
+        [
+            (BUSINESS_LIST[0] + BUSINESS_LIST[2]) as i32,
+            ((BUSINESS_LIST[1] + 3. + (row as f32 + 0.5) * BUSINESS_ROW_HEIGHT) * 2.) as i32,
+        ]
+    })
+}
 fn business_selection(row: usize) -> ([f32; 4], u32) {
     // Original430c58/430deb:3px margin, one-pixel inset on lower edge.
     let top = BUSINESS_LIST[1] + 4. + row as f32 * BUSINESS_ROW_HEIGHT;
@@ -441,6 +452,7 @@ impl Assets {
             plate_alpha: 0x80,
             plate_delta: 0x20,
             grid: None,
+            activity: Default::default(),
             quote: None,
             preview_cache: None,
             preview_marker_cache: None,
@@ -1112,6 +1124,7 @@ pub struct State {
     plate_alpha: i32,
     plate_delta: i32,
     pub grid: Option<[[f32; 2]; 64]>,
+    pub activity: std::sync::Arc<std::sync::Mutex<build_panel::Activity>>,
     pub quote: Option<BuildInspection>,
     preview_cache: Option<PreparedScene>,
     preview_marker_cache: Option<PreparedScene>,
@@ -1137,6 +1150,60 @@ impl Drop for State {
 }
 
 impl State {
+    /// Publish the form, then consume only the worker's activity-tick sample.
+    /// Selection/slider input still has its own immediate quote route.
+    pub fn activity(&mut self, admitted: bool) -> Result<(), String> {
+        let mut request = self.request().ok();
+        if let Some(request) = &mut request {
+            request.displayed_quote = 0.;
+        }
+        let refresh = {
+            let mut activity = self
+                .activity
+                .lock()
+                .map_err(|_| "Planner activity poisoned")?;
+            activity.category = self.context.category;
+            activity.admitted = admitted && !self.close;
+            if activity.request != request {
+                activity.request = request.clone();
+                // A previous form's price is filtered below. Still consume
+                // its validity result: a concurrent edit must not lose a close.
+            }
+            if activity.admitted {
+                activity.refresh.take()
+            } else {
+                None
+            }
+        };
+        if let Some(refresh) = refresh {
+            let refresh = refresh?;
+            // 0x424600 tests category+6c == 1 and player+10 == 0 before
+            // styles, dimensions or price. Ownership/occupancy are not exits.
+            if build_panel::controller_exits(
+                refresh.context.category_record[0x6c],
+                refresh.context.player_active,
+            ) {
+                // 0x4250c8 disables G, selects main mode 1 and presents A.
+                // The existing close/drop route restores the property panel
+                // and releases the preview, without a click sound.
+                self.close = true;
+                return Ok(());
+            }
+            self.context = refresh.context;
+            if refresh.request == request
+                && self.pending.is_none()
+                && !self.needs_quote
+                && let (Some(quote), Some(sample)) = (&mut self.quote, refresh.quote)
+            {
+                quote.total = sample.total;
+                quote.affordable = sample.affordable;
+                quote.command.components = sample.components;
+            }
+            self.dirty = true;
+        }
+        Ok(())
+    }
+
     fn type_at(&self, point: [f32; 2]) -> Option<usize> {
         visible_types(&self.context)
             .enumerate()
@@ -2273,8 +2340,7 @@ pub fn verify_live_context(
         if expected {
             assert_eq!(list.step, 1, "two residential choices retain list stage");
             let row = list.businesses.iter().position(|&id| id == 43).unwrap();
-            let y = (BUSINESS_ROW_TOP + (row as f32 + 0.5) * BUSINESS_ROW_HEIGHT) * 2.;
-            assert!(click(&mut list, [196, y as i32]));
+            assert!(click(&mut list, business_row_points().nth(row).unwrap()));
             assert_eq!(list.business, Some(43));
         } else {
             assert_eq!(list.business, Some(42));
@@ -2561,7 +2627,7 @@ pub fn verify_live_context(
     assert_eq!(business_count, state.businesses.len() + 3);
     assert_eq!(state.preview_business, None);
     assert!(
-        !click(&mut state, [200, 158]),
+        !click(&mut state, business_row_points().next().unwrap()),
         "Retail group heading cannot select a business"
     );
     assert_eq!(state.step, 1);
@@ -2587,7 +2653,7 @@ pub fn verify_live_context(
     assert_eq!(state.scroll, 0, "up arrow reverses the business list");
     state.scroll(-100);
     assert_eq!(state.scroll, business_count - BUSINESS_ROWS);
-    state.pointer(Some([200, 313]));
+    state.pointer(Some(business_row_points().last().unwrap()));
     assert_eq!(
         state.hovered_business(),
         state.display_rows.last().and_then(|row| row.business())
@@ -2595,15 +2661,14 @@ pub fn verify_live_context(
     state.scroll(100);
     assert_eq!(state.scroll, 0);
     state.scroll = separator - 5;
-    let separator_y = ((BUSINESS_ROW_TOP + 5.5 * BUSINESS_ROW_HEIGHT) * 2.) as i32;
     assert!(
-        !click(&mut state, [200, separator_y]),
+        !click(&mut state, business_row_points().nth(5).unwrap()),
         "blank separator cannot select a business"
     );
     assert_eq!(state.step, 1);
     state.scroll = 0;
     // Original 43ec30 list selection does not emit the generic 443360 cue.
-    state.pointer(Some([200, 158]));
+    state.pointer(Some(business_row_points().next().unwrap()));
     assert!(!state.mouse(true));
     assert!(!state.pointer_click_cue());
     state.pointer(Some([700, 700]));
@@ -2624,7 +2689,7 @@ pub fn verify_live_context(
     // A release over a list row after pressing elsewhere must not select it.
     state.pointer(Some([196, 116]));
     state.mouse(true);
-    state.pointer(Some([200, 158]));
+    state.pointer(Some(business_row_points().next().unwrap()));
     assert!(!state.mouse(false));
     assert_eq!(state.step, 1);
     assert_eq!(
@@ -2632,7 +2697,7 @@ pub fn verify_live_context(
         None,
         "the Day heading is not a business"
     );
-    assert!(click(&mut state, [200, 176]));
+    assert!(click(&mut state, business_row_points().nth(1).unwrap()));
     assert_eq!(state.step, 2);
     // The retained completed-stage circle remains clickable under both
     // window transforms while the base-plate drag stage is open.
@@ -2838,7 +2903,7 @@ pub fn verify_live_context(
         for stage in 0..=3 {
             state.step = stage;
             if stage == 1 {
-                state.pointer(Some([200, 158]));
+                state.pointer(Some(business_row_points().next().unwrap()));
             }
             state.dirty = true;
             assets.prepare(&renderer, &mut state).unwrap();
@@ -3626,7 +3691,9 @@ mod mesh_facing_tests {
         assert_eq!(counts, [18, 6]);
         let image = PeImage::parse(&executable).unwrap();
         assert_eq!(image.at(0x5362c0, 4).unwrap(), 0xbb000a28u32.to_le_bytes());
-        let palette = ui::mpp_background(&mesh, 9, &image).unwrap();
+        // 423409..423459 replaces the shared grey title with a block-colour
+        // gradient. The base leaves it transparent; paint_title draws it.
+        let palette = ui::mpp_background_title(&mesh, 9, &image, Some([0; 4])).unwrap();
         same_surface(&assets.base[9], &palette);
         assert!(!palette.vertices.is_empty());
         assets
@@ -3755,6 +3822,7 @@ mod plate_readout_tests {
             grid: Some(std::array::from_fn(|i| {
                 [100. + 40. * (i / 8) as f32, 100. + 40. * (i % 8) as f32]
             })),
+            activity: Default::default(),
             quote: None,
             preview_cache: None,
             preview_marker_cache: None,
@@ -3773,6 +3841,103 @@ mod plate_readout_tests {
             dirty: true,
             prepared: None,
         }
+    }
+
+    #[test]
+    fn planner_activity_closes_on_busy_or_nonhuman_tick_without_input() {
+        for (busy, active) in [(1, true), (0, false)] {
+            let mut state = planner();
+            state.activity(true).unwrap();
+            let mut context = state.context.clone();
+            context.category_record[0x6c] = busy;
+            context.player_active = active;
+            state.activity.lock().unwrap().refresh = Some(Ok(build_panel::ActivityRefresh {
+                context,
+                request: None,
+                quote: None,
+            }));
+            assert!(!state.close, "world mutation alone is not a UI tick");
+            state.activity(false).unwrap();
+            assert!(!state.close, "a hidden planner does not consume activity");
+            state.activity(true).unwrap();
+            assert!(state.close);
+        }
+    }
+
+    #[test]
+    fn planner_activity_prices_stay_cached_until_tick_and_reject_stale_form() {
+        let mut state = planner();
+        state.step = 3;
+        state.rectangle = Some([0, 0, 1, 1]);
+        state.styles.qualities[0] = vec![0];
+        state.quote = Some(BuildInspection {
+            total: 100.,
+            category_locked: false,
+            placement_allowed: true,
+            affordable: true,
+            preview: None,
+            submitted: false,
+            command: openmt2001::construction::Command {
+                category: 0,
+                rectangle: [0, 0, 1, 1],
+                height: 1,
+                kind: 1,
+                business: BAKERY,
+                variation: 0,
+                quality: 0,
+                owner: 1,
+                components: [0.; 4],
+            },
+        });
+        state.activity(true).unwrap();
+        state.context.category_record[0x84..0x88].copy_from_slice(&200f32.to_le_bytes());
+        state.activity(true).unwrap();
+        assert_eq!(state.quote.as_ref().unwrap().total, 100.);
+        let sample = |context, request| build_panel::ActivityRefresh {
+            context,
+            request,
+            quote: Some(build_panel::ActivityQuote {
+                total: 200.,
+                affordable: false,
+                components: [50.; 4],
+            }),
+        };
+        let request = state.activity.lock().unwrap().request.clone();
+        state.activity.lock().unwrap().refresh =
+            Some(Ok(sample(state.context.clone(), request.clone())));
+        state.activity(true).unwrap();
+        let quote = state.quote.as_ref().unwrap();
+        assert_eq!(quote.total, 200.);
+        assert!(!quote.affordable);
+        assert_eq!(quote.command.components, [50.; 4]);
+        state.activity.lock().unwrap().refresh = Some(Ok(sample(state.context.clone(), request)));
+        state.height = 2;
+        state.quote.as_mut().unwrap().total = 300.;
+        state.activity(true).unwrap();
+        assert_eq!(
+            state.quote.as_ref().unwrap().total,
+            300.,
+            "old form sample was discarded"
+        );
+    }
+
+    #[test]
+    fn planner_activity_updates_context_without_inventing_ownership_exit() {
+        let mut state = planner();
+        state.activity(true).unwrap();
+        let mut context = state.context.clone();
+        context.category_record[5] = 2;
+        context.category_record[0x9c] = 1;
+        context.category_record[0x6c] = 2;
+        state.activity.lock().unwrap().refresh = Some(Ok(build_panel::ActivityRefresh {
+            context,
+            request: None,
+            quote: None,
+        }));
+        state.activity(true).unwrap();
+        assert!(!state.close);
+        assert_eq!(state.context.category_record[5], 2);
+        assert_eq!(state.context.category_record[0x9c], 1);
     }
 
     // Minimal version-9 model table: larger plates and taller buildings have
@@ -4196,6 +4361,39 @@ mod type_list_tests {
         assert_eq!(state.step, 0);
         assert!(click(&mut state, [200, 100]));
         assert_eq!((state.kind, state.step), (0, 1));
+    }
+
+    #[test]
+    fn tutorial_business_choice_rejects_wrong_rows_and_accepts_required_rows() {
+        // Original 425034 emits event87 before 42504d..425060 checks the
+        // required Use index. Rejection must leave the planner at step 1.
+        for required in [1, 4, 12] {
+            let mut state = planner(1);
+            state.step = 1;
+            state.display_rows = vec![BusinessRow::Heading(1526)];
+            state
+                .display_rows
+                .extend((0..14).map(BusinessRow::Business));
+            state.set_tutorial_build_use(required);
+            for (row, point) in business_row_points().enumerate() {
+                assert_eq!(business_row(point.map(|v| v as f32 / 2.)), Some(row));
+            }
+            let wrong = if required == 1 { 2 } else { 1 };
+            let point = business_row_points().nth(wrong).unwrap();
+            assert!(click(&mut state, point));
+            assert_eq!(state.take_tutorial_control(), Some(87));
+            assert_eq!(state.step, 1, "wrong use rejected for Use{required}");
+            assert_eq!(state.business, None);
+            if required as usize >= BUSINESS_ROWS {
+                state.scroll(-100);
+            }
+            let visible = required as usize - state.scroll;
+            let point = business_row_points().nth(visible).unwrap();
+            assert!(click(&mut state, point));
+            assert_eq!(state.take_tutorial_control(), Some(87));
+            assert_eq!(state.step, 2, "required use admitted for Use{required}");
+            assert_eq!(state.business, Some(required as u32 - 1));
+        }
     }
 
     #[test]

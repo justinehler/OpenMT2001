@@ -1,6 +1,5 @@
 use crate::present::Presenter;
 use openmt2001::stall::SenderExt;
-use rodio::Source;
 use std::{
     path::{Path, PathBuf},
     process::Command,
@@ -18,6 +17,26 @@ type Error = Box<dyn std::error::Error>;
 const FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 60);
 #[path = "app/physical_input.rs"]
 pub(crate) mod physical_input;
+
+fn menu_light_click(
+    audio: &crate::audio_bus::focus::SharedAudio,
+    mixer: &rodio::mixer::Mixer,
+    samples: &[f32],
+) -> Option<crate::audio_bus::effects::Handle> {
+    // 42ca26/4433df request the same unique cached sample as city controls.
+    // The shared owner retains playback after this caller discards its handle.
+    audio.effect(
+        mixer,
+        crate::audio_bus::effects::Request {
+            name: "spot_any_ui_lightclick.wav",
+            streamed: false,
+            looping: false,
+            unique: true,
+        },
+        samples,
+        audio.source_gain(100),
+    )
+}
 
 /// Menu coordinates in the presented 640x480 frame. Positions in the black
 /// bars or outside the window map outside 0..640 x 0..480, as they always have
@@ -124,21 +143,24 @@ fn load_intro_music(
 ) -> std::sync::mpsc::Receiver<Result<Vec<f32>, String>> {
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let decoded = command(
-            &ffmpeg,
-            &path,
-            &["-vn", "-ac", "2", "-ar", "44100", "-f", "f32le"],
-        )
-        .map_err(|error| error.to_string())
-        .and_then(|bytes| {
-            if bytes.is_empty() || !bytes.len().is_multiple_of(8) {
-                return Err("Incomplete original intro music samples".to_owned());
-            }
-            Ok(bytes
-                .chunks_exact(4)
-                .map(|sample| f32::from_le_bytes(sample.try_into().unwrap()))
-                .collect())
-        });
+        let decoded = crate::transport_audio::original_case_path(&path)
+            .and_then(|path| {
+                command(
+                    &ffmpeg,
+                    &path,
+                    &["-vn", "-ac", "2", "-ar", "44100", "-f", "f32le"],
+                )
+                .map_err(|error| error.to_string())
+            })
+            .and_then(|bytes| {
+                if bytes.is_empty() || !bytes.len().is_multiple_of(8) {
+                    return Err("Incomplete original intro music samples".to_owned());
+                }
+                Ok(bytes
+                    .chunks_exact(4)
+                    .map(|sample| f32::from_le_bytes(sample.try_into().unwrap()))
+                    .collect())
+            });
         let _ = sender.stall_send(decoded, openmt2001::stall_site!("channel send"));
     });
     receiver
@@ -215,7 +237,6 @@ struct App {
     movie_sink: Option<rodio::Sink>,
     process_frontend: Option<crate::intro::process_frontend::Owner>,
     intro_music_token: Option<crate::audio_bus::focus::MusicToken>,
-    ui_click_sinks: Vec<rodio::Sink>,
     menu_click_pending: bool,
     pending_click_sounds: usize,
     intro_music_loading: Option<std::sync::mpsc::Receiver<Result<Vec<f32>, String>>>,
@@ -313,20 +334,10 @@ impl App {
         }
     }
     fn play_menu_light_click(&mut self) {
-        if let Some(mixer) = self.audio_bus.combined_mixer() {
-            self.ui_click_sinks.retain(|sink| !sink.empty());
-            let sink = rodio::Sink::connect_new(mixer);
-            sink.set_volume(
-                self.process_frontend
-                    .as_ref()
-                    .map_or(1., |p| p.borrow().audio.source_gain(100)),
-            );
-            sink.append(rodio::buffer::SamplesBuffer::new(
-                1,
-                22_050,
-                self.assets.ui_light_click.clone(),
-            ));
-            self.ui_click_sinks.push(sink);
+        if let Some(process) = &self.process_frontend
+            && let Some(mixer) = self.audio_bus.combined_mixer()
+        {
+            menu_light_click(&process.borrow().audio, mixer, &self.assets.ui_light_click);
         }
     }
     fn update_intro_music(&mut self) {
@@ -768,9 +779,7 @@ impl App {
                 }
             }
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
-            WindowEvent::KeyboardInput { event, .. }
-                if event.state == ElementState::Pressed && !event.repeat =>
-            {
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 // An authentic quit ignores logical menu navigation/text.
                 // Its physical edges are consumed on the next UI event1 tick.
                 if self.stage == 3
@@ -786,8 +795,8 @@ impl App {
                 if self.stage == 3
                     && let Some(menu) = self.intro.as_mut().and_then(|intro| intro.menu.as_mut())
                 {
-                    menu.key(&event.logical_key, control);
-                } else {
+                    menu.key(&event.logical_key, control, event.repeat);
+                } else if !event.repeat {
                     match event.logical_key {
                         Key::Named(key) if self.stage == 3 => {
                             if let Some(intro) = &mut self.intro {
@@ -1357,7 +1366,6 @@ pub fn run() -> Result<(), Error> {
         movie_sink: None,
         process_frontend: None,
         intro_music_token: None,
-        ui_click_sinks: Vec::new(),
         menu_click_pending: false,
         pending_click_sounds: 0,
         intro_music_loading: None,
@@ -1689,4 +1697,9 @@ mod process_input_tests {
         apply_desktop_sample(&mut keys, &mut left, PhysicalSample::Unfocus);
         assert!(!left.held);
     }
+}
+
+#[cfg(test)]
+mod menu_click_tests {
+    include!("app_menu_click_tests.rs");
 }

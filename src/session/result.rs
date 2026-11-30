@@ -187,6 +187,7 @@ impl Session<'_> {
         if self.result_presentation.is_some() {
             return Err("result sequence already active".into());
         }
+        self.scripts.runtime.retire_on_end(false);
         let folder = match sequence {
             Sequence::Win => "WIN_SEQUENCE",
             Sequence::Lose => "LOSE_SEQUENCE",
@@ -270,6 +271,10 @@ impl Session<'_> {
         events: &[&str],
         assets: &CommandAssets<'_, '_>,
     ) -> Result<(), String> {
+        let procedural = std::cell::RefCell::new(crate::map_script::procedural::Context {
+            random: &mut self.procedural_random_state,
+            selected: &mut self.building_selection,
+        });
         let script_random = std::cell::RefCell::new(&mut self.script_random_state);
         let mut context = self.world.script_context(
             assets.image,
@@ -285,6 +290,7 @@ impl Session<'_> {
             },
         )?;
         context.script_random = Some(&script_random);
+        context.procedural = Some(&procedural);
         let mut geometry = crate::building_geometry::BuildingGeometry::new(
             assets.board,
             assets.file,

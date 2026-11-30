@@ -1,7 +1,9 @@
-//! Primary camera record arithmetic and explicit mode12/13 callbacks.
+//! Primary camera record arithmetic and explicit flight/orbit callbacks.
 //! Owners supply mode dispatch, scheduling, live input and trigonometry.
 //! Common processing follows the mode callback; sampling runs at render.
+mod flight;
 use crate::x87::Sum;
+pub use flight::FlightInput;
 use std::cmp::Ordering;
 
 type Result<T> = std::result::Result<T, &'static str>;
@@ -56,7 +58,7 @@ mod resident_follow;
 pub use resident_follow::ResidentFollow;
 
 impl Primary {
-    /// Supported finite mode4/6/12/13/17 subset. Opaque bytes are never decoded as floats.
+    /// Supported finite mode0/4/6/9/10/12/13/17 subset. Opaque bytes are never decoded as floats.
     /// Positive divisors are required whenever a dirty flag can cause sampling.
     pub fn decode(raw: [u8; 196]) -> Result<Self> {
         let state = Self { raw };
@@ -128,8 +130,8 @@ impl Primary {
         }
     }
     fn validate(&self) -> Result<()> {
-        if !matches!(self.word(0) as i32, 4 | 6 | 9 | 10 | 12 | 13 | 17) {
-            return Err("primary core supports only mode4/6/9/10/12/13/17");
+        if !matches!(self.word(0) as i32, 0 | 4 | 6 | 9 | 10 | 12 | 13 | 17) {
+            return Err("primary core supports only mode0/4/6/9/10/12/13/17");
         }
         for at in (4..0x1c)
             .step_by(4)
@@ -138,6 +140,13 @@ impl Primary {
         {
             if !self.f(at).is_finite() {
                 return Err("nonfinite consumed primary field");
+            }
+        }
+        if self.word(0) == 0 {
+            for at in [0x80, 0x84, 0x8c, 0x94, 0xa0, 0xa4] {
+                if !self.f(at).is_finite() {
+                    return Err("nonfinite consumed flight field");
+                }
             }
         }
         if self.raw[0x70..0x73].iter().any(|&b| b != 0) && self.word(0x74) as i32 <= 0 {

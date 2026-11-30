@@ -28,10 +28,8 @@ pub(super) fn apply(
         return Err("saved event card player or card leaves pool".into());
     }
     let row = event_cards::lifecycle::card_row(image, command.card)?;
-    //41c877 suppresses the notice for the current actor, irrespective of the
-    // card table's notice byte. Check before releasing the card or posting cash.
-    if row[0x10] != 0 && command.player as usize != current {
-        return Err("saved immediate rival event card requires synchronous modal owner".into());
+    if row[0x10] != 0 && command.player as usize != current && presentation.is_none() {
+        return Err("saved rival event card lacks retained presentation owner".into());
     }
     if crate::player_manager::word(row, 12) == 6 && presentation.is_none() {
         return Err("saved targeted event card lacks retained presentation owner".into());
@@ -130,7 +128,22 @@ pub(super) fn apply(
         },
     );
     let published = roster.publish_accounts(city);
-    result.and(published)
+    let notice = result?;
+    published?;
+    // 41c877..41c966 tests the final effect-specific notification gate after
+    // all mutations. Capture actor text now, before the next saved action,
+    // and use the same modal request/timeout/dismissal path as live dispatch.
+    if notice.enabled {
+        let request = crate::prompt_queue::card_request(
+            image,
+            &roster.manager.players[notice.player].bytes,
+            notice,
+        )?;
+        presentation
+            .ok_or("saved rival event card lost presentation owner")?
+            .push(super::Presentation::EventCardNotice(Box::new(request)));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

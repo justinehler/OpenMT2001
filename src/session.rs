@@ -163,6 +163,8 @@ pub struct Session<'data> {
     /// Original 0x93aee8 script Random.ZeroTo stream, cold-seeded because
     /// original saves do not serialize the process RNG state.
     pub script_random_state: u32,
+    /// Original 0x617610 procedural-city stream, independent of script random.
+    pub procedural_random_state: u32,
     /// Original 0x8b06e8 result-credit shuffle stream, separate from scripts.
     pub credit_random_state: u32,
     /// Original 0x68c028 particle stream, initialized with other process RNG nodes.
@@ -842,6 +844,10 @@ impl<'data> Session<'data> {
             self.allocation_next = messages.arena.next;
             return result;
         }
+        let procedural = std::cell::RefCell::new(crate::map_script::procedural::Context {
+            random: &mut self.procedural_random_state,
+            selected: &mut self.building_selection,
+        });
         let script_random = std::cell::RefCell::new(&mut self.script_random_state);
         let mut context = self.world.script_context(
             assets.image,
@@ -857,6 +863,7 @@ impl<'data> Session<'data> {
             },
         )?;
         context.script_random = Some(&script_random);
+        context.procedural = Some(&procedural);
         let mut geometry = crate::building_geometry::BuildingGeometry::new(
             assets.board,
             assets.file,
@@ -909,6 +916,10 @@ impl<'data> Session<'data> {
             building_geometry::{BuildingGeometry, RegisteredModel},
             live_commands,
         };
+        let procedural = std::cell::RefCell::new(crate::map_script::procedural::Context {
+            random: &mut self.procedural_random_state,
+            selected: &mut self.building_selection,
+        });
         let script_random = std::cell::RefCell::new(&mut self.script_random_state);
         let mut script_context = if self.tutorial_state == 1 {
             Some(self.world.script_context(
@@ -929,6 +940,7 @@ impl<'data> Session<'data> {
         };
         if let Some(context) = &mut script_context {
             context.script_random = Some(&script_random);
+            context.procedural = Some(&procedural);
         }
         let mut geometry =
             BuildingGeometry::new(assets.board, assets.file, std::mem::take(&mut self.models));
@@ -1900,6 +1912,12 @@ impl<'data> Session<'data> {
         // Session launches (campaign, Sandbox, Skirmish, network, tutorial
         // and restore) originate after 4b9c3c. The pre-reset boot/flyby
         // invocation instead supplies PC53 to the shared startup contexts.
+        let mut procedural_random_state = startup.state(0x617610);
+        let mut building_selection = [0; 2];
+        let procedural = std::cell::RefCell::new(map_script::procedural::Context {
+            random: &mut procedural_random_state,
+            selected: &mut building_selection,
+        });
         let mut script_random_state = startup.state(0x93aee8);
         let script_random = std::cell::RefCell::new(&mut script_random_state);
         let mut context = world.script_context(
@@ -1916,6 +1934,7 @@ impl<'data> Session<'data> {
             },
         )?;
         context.script_random = Some(&script_random);
+        context.procedural = Some(&procedural);
         let default_hub = read("DEFAULT/hub.lua")?;
         let scenario_hub = read(&format!("{}/hub.lua", input.scenario))?;
         let sources = level_startup::Sources {
@@ -1923,23 +1942,16 @@ impl<'data> Session<'data> {
             scenario_name: input.scenario,
             scenario_hub: &scenario_hub,
         };
-        if !load_mode && !matches!(id, 100000..=100012) {
-            scripts.initialize_active(
-                sources,
-                &mut world.script_state(&[None; 6]),
-                &context,
-                &mut geometry,
-                &mut hooks,
-            )?;
-        } else {
-            scripts.initialize(
-                sources,
-                &mut world.script_state(&[None; 6]),
-                &context,
-                &mut geometry,
-                &mut hooks,
-            )?;
-        }
+        // 4ba07d / 4bcd2f: both tutorial starts and restores run the
+        // initializer and body before any player instances or saved records.
+        scripts.initialize_session(
+            sources,
+            matches!(id, 100000..=100012),
+            &mut world.script_state(&[None; 6]),
+            &context,
+            &mut geometry,
+            &mut hooks,
+        )?;
         if let Some(launch) = &skirmish {
             //4ba07d: Level has executed; the extra multiplayer map precedes48cca0.
             let resolved = resolved_skirmish_map
@@ -2376,6 +2388,7 @@ impl<'data> Session<'data> {
             roster,
             random_registry,
             script_random_state,
+            procedural_random_state,
             credit_random_state: startup.state(0x8b06e8),
             particle_random_state: startup.state(0x68c028),
             demolition_effects: crate::demolition_effect::Manager::new(startup.state(0x940cf8)),
@@ -2407,7 +2420,7 @@ impl<'data> Session<'data> {
             live_commands: crate::live_commands::Queue::default(),
             restored_notices: crate::notifications::Queue::default(),
             restored_presentation: Vec::new(),
-            building_selection: [0; 2],
+            building_selection,
             saved_cameras: None,
             saved_player_metadata,
             session_option_word: fresh_session_option_word(
@@ -2420,66 +2433,6 @@ impl<'data> Session<'data> {
             script_directory: input.scripts.to_path_buf(),
             result_presentation: None,
         })
-    }
-    /// Tutorial EVENT_Level follows the native optional-roster stage.
-    pub fn enter_tutorial_level(&mut self, assets: &CommandAssets<'_, '_>) -> Result<(), String> {
-        if self.tutorial_state != 1 {
-            return Ok(());
-        }
-        self.scripts.bind_tutorial_camera()?;
-        let script_random = std::cell::RefCell::new(&mut self.script_random_state);
-        let mut context = self.world.script_context(
-            assets.image,
-            &self.resident_models,
-            level_startup::HostContext {
-                precision: crate::x87::Precision::Pc64,
-                accounting_enabled: true,
-                difficulty: self.difficulty as i32,
-                notifications: self.world.city.ai_demand.ready != 0,
-                auxiliary_template: self.policy.auxiliary_prior_bytes,
-                category_base: 0x617628,
-                building_base: 0x591318,
-            },
-        )?;
-        context.script_random = Some(&script_random);
-        let mut geometry = crate::building_geometry::BuildingGeometry::new(
-            assets.board,
-            assets.file,
-            std::mem::take(&mut self.models),
-        );
-        let result = (|| {
-            for index in 0..geometry.registrar().models.len() {
-                geometry.retain_model(
-                    crate::building_geometry::RegisteredModel::from_definition(
-                        index as u32 + 1,
-                        &geometry.registrar().models[index].definition,
-                    )?,
-                )?;
-            }
-            let players: Vec<_> = self
-                .roster
-                .manager
-                .players
-                .iter()
-                .map(|player| {
-                    Some(crate::business_binding::Player {
-                        identity: player.reference,
-                        kind: u32::from_le_bytes(player.bytes[0x154..0x158].try_into().unwrap()),
-                    })
-                })
-                .collect();
-            self.scripts.enter_level(
-                &mut self
-                    .world
-                    .script_state(&players)
-                    .with_current_player(self.roster.status.current_player),
-                &context,
-                &mut geometry,
-                &mut self.hooks,
-            )
-        })();
-        self.models = std::mem::take(geometry.registrar_mut());
-        result
     }
 }
 
@@ -2500,6 +2453,10 @@ pub struct Hooks {
     pub timers: Vec<crate::timers::Task>,
 }
 impl Hooks {
+    /// Finish hides messages without invoking their dismissal catches.
+    pub fn end_prompts(&mut self) {
+        *self.script_prompts.borrow_mut() = (self.commands.len(), Default::default());
+    }
     pub fn script_prompt(&self) -> Option<crate::prompt_queue::Request> {
         let mut metadata = self.script_prompts.borrow_mut();
         let (seen, state) = &mut *metadata;

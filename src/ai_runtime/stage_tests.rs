@@ -7,12 +7,39 @@ use crate::player_manager::put;
 const DEVELOP: u32 = 1;
 const ACQUIRE: u32 = 2;
 
+#[cfg(feature = "lua4")]
 #[test]
 fn auction_stage_choices_stop_35_ticks_before_room_without_an_extra_draw() {
+    let (choices, draws, _) = auction_stage_choices(552, false);
+    let room_tick = 224185;
+    assert_eq!(choices.last(), Some(&(room_tick - 35)));
+    assert!(!choices.contains(&(room_tick - 30)));
+    assert_eq!(
+        choices,
+        (room_tick - 300..=room_tick - 35)
+            .step_by(5)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(draws, 54);
+}
+
+#[cfg(feature = "lua4")]
+#[test]
+fn announcement_save_load_keeps_stage_cutoff_and_lcg_draws() {
+    let uninterrupted = auction_stage_choices(553, false);
+    let resumed = auction_stage_choices(553, true);
+    assert_eq!(uninterrupted.0.last(), Some(&(224185 - 30)));
+    assert_eq!(uninterrupted.1, 55);
+    assert_eq!(resumed, uninterrupted);
+}
+
+#[cfg(feature = "lua4")]
+fn auction_stage_choices(initial_countdown: u32, reload: bool) -> (Vec<u32>, usize, u32) {
     use crate::ai_messages::offers::auction::{admission::Presentation, announcement};
 
     let mut bytes = image();
     put(&mut bytes, 0x500004 - 0x400000 + 0x1000, 0x12345678);
+    let mut result = None;
     with_image(&bytes, |world, image| {
         let mut chooser = player();
         put(&mut chooser.bytes, 0, 0x500000);
@@ -42,7 +69,9 @@ fn auction_stage_choices_stop_35_ticks_before_room_without_an_extra_draw() {
         dispatch.show_announcement();
         assert_eq!(dispatch.advance(1), 1);
         let mut presentation = Presentation {
-            countdown: 552,
+            countdown: initial_countdown,
+            visible: true,
+            announcement: [1, 0, 550],
             ..Default::default()
         };
         // The message promotion adds one announcement update. Two ordinary
@@ -52,8 +81,75 @@ fn auction_stage_choices_stop_35_ticks_before_room_without_an_extra_draw() {
         let mut choices = Vec::new();
         let mut observed_draws = 0;
         for tick in room_tick - 300..=room_tick {
+            if tick == room_tick - 100 {
+                dispatch.show_message();
+            }
             for _ in 0..dispatch.advance(2) {
                 announcement::advance(&mut presentation, true, false, |_, _| Ok(0)).unwrap();
+            }
+            if reload && tick == room_tick - 300 {
+                use crate::session_save::{AuctionContinuation, AuctionHostState};
+                let mut auction = crate::ai_messages::offers::auction::State::default();
+                auction.controller.reference = 0x7f4758;
+                auction.controller.active_count = 1;
+                auction.controller.record[0x7d] = 1;
+                put(&mut auction.controller.record, 4, 1);
+                put(&mut auction.controller.record, 0x80, presentation.countdown);
+                put(&mut auction.controller.record, 0x84, 0);
+                put(&mut auction.controller.record, 0x88, 550);
+                auction.presentation = presentation;
+                assert_eq!(
+                    auction.presentation.countdown, 550,
+                    "no native rounding at checkpoint"
+                );
+                let host = AuctionHostState {
+                    controls: Default::default(),
+                    visible: false,
+                    interface_ticks: 2,
+                    announcement_seconds: None,
+                    announcement_dispatch: dispatch,
+                };
+                let saved =
+                    AuctionContinuation::capture_state(&auction, 0, 1, Some(host), 0).unwrap();
+                // Serialize the actual native auction section beside its engine
+                // continuation, then use the production parser and native reader.
+                let mut bytes = Vec::new();
+                for (tag, payload) in [
+                    (0x200u32, vec![0; 20]),
+                    (0x400, crate::session_save::words([0, 0, 0, 0, 0, 1])),
+                    (0x8000, auction.controller.record.to_vec()),
+                ] {
+                    bytes.extend(tag.to_le_bytes());
+                    bytes.extend((payload.len() as u32).to_le_bytes());
+                    bytes.extend(payload);
+                }
+                bytes.extend(u32::MAX.to_le_bytes());
+                bytes.extend([0; 4]);
+                crate::save::extension::append_version(&mut bytes, &[(14, saved.encode())], 2)
+                    .unwrap();
+                let file = crate::save::SaveFile::parse(&bytes).unwrap();
+                let extension = crate::save::extension::Extension::parse(&file)
+                    .unwrap()
+                    .unwrap();
+                let saved = AuctionContinuation::decode(extension.required(14).unwrap()).unwrap();
+                saved.validate_native(&file).unwrap();
+                let mut restored = crate::ai_messages::offers::auction::State::default();
+                crate::auction_restore::restore(
+                    file.auction().unwrap().unwrap(),
+                    &mut restored,
+                    &mut [[0; 380]; 2],
+                    &[1],
+                    0,
+                    1,
+                    |_, _, p, _| {
+                        p.visible = true;
+                        Ok(())
+                    },
+                )
+                .unwrap();
+                saved.apply_presentation(&mut restored.presentation);
+                presentation = restored.presentation;
+                dispatch = saved.host.unwrap().announcement_dispatch;
             }
             if tick % 5 != 0 {
                 continue;
@@ -121,21 +217,14 @@ fn auction_stage_choices_stop_35_ticks_before_room_without_an_extra_draw() {
             .unwrap();
             observed_draws += usize::from(word(&chooser.bytes, 0x224) != before);
         }
-        assert_eq!(choices.last(), Some(&(room_tick - 35)));
-        assert!(!choices.contains(&(room_tick - 30)));
-        assert_eq!(
-            choices,
-            (room_tick - 300..=room_tick - 35)
-                .step_by(5)
-                .collect::<Vec<_>>()
-        );
-        assert_eq!(observed_draws, 54);
-        let expected = (0..54).fold(seed, |state, _| {
+        let expected = (0..observed_draws).fold(seed, |state, _| {
             state.wrapping_mul(multiplier).wrapping_add(increment)
         });
         assert_eq!(word(&chooser.bytes, 0x224), expected);
         assert_eq!(word(&chooser.bytes, 0x240), 7);
+        result = Some((choices, observed_draws, expected));
     });
+    result.unwrap()
 }
 
 fn image() -> Vec<u8> {
