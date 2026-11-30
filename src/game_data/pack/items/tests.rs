@@ -192,6 +192,42 @@ fn every_catalogued_value_round_trips_through_the_existing_store() {
     );
 }
 #[test]
+fn typed_generation_reopens_before_publication_and_rejects_invalid_values() {
+    let directory = tempfile::Builder::new()
+        .prefix("synthetic-items-")
+        .tempdir_in(crate::fixtures::scratch("PACK_ITEM_TESTS"))
+        .unwrap();
+    let lock = BuildLock::acquire(directory.path(), "synthetic").unwrap();
+    let original = synthetic();
+    let path = lock
+        .write_store_generation("valid", &original, manifest(), 1)
+        .unwrap();
+    equal(
+        &original,
+        &Pack::open_store(&path, Report::default()).unwrap(),
+    );
+    let mut b = StoreBuilder::new(Report::default());
+    add(
+        &mut b,
+        OFFER_RETRY,
+        OfferRetry {
+            loan_cash_cutoff: f32::NAN,
+        },
+    );
+    assert!(
+        lock.write_store_generation("invalid", &b.finish().unwrap(), manifest(), 1)
+            .is_err()
+    );
+    assert!(path.exists());
+    let mut files: Vec<_> = std::fs::read_dir(directory.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    files.sort();
+    assert_eq!(files, ["pack-build.lock", "pack-valid.omtdp"]);
+}
+
+#[test]
 fn scalar_and_table_wire_layouts_are_pinned() {
     let mut out = vec![];
     OfferRetry {
