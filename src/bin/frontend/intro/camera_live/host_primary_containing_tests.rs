@@ -20,6 +20,7 @@ pub(crate) fn inspection_products(
     let (camera, controls) = crate::intro::fresh_city_camera();
     let now = Instant::now();
     Inspection {
+        navigator_input: None,
         tutorial_start: Default::default(),
         smoke_draw: None,
         smoke_state: None,

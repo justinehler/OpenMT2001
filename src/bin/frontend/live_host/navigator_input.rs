@@ -1,0 +1,163 @@
+//! Navigator input at the existing 4ba580 -> 43c8e0 primary pointer passes.
+use super::{CommandAssets, Host, Session, TutorialControls};
+use openmt2001::stall::{ReceiverExt, SenderExt};
+use std::sync::{Arc, Mutex, mpsc};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Pointer {
+    pub armed: bool,
+    pub category: Option<u32>,
+    pub modal_secondary: bool,
+}
+pub struct Request {
+    pub category: u32,
+    pub controls: TutorialControls,
+    pub enabled: Vec<u32>,
+    pub prompts: Vec<openmt2001::prompt_queue::Request>,
+    pub prompt_closes: Vec<usize>,
+    pub reply: mpsc::Sender<Result<(), String>>,
+}
+pub struct Worker {
+    pointer: Arc<Mutex<Pointer>>,
+    requests: mpsc::Sender<Request>,
+    previous_down: bool,
+}
+pub struct Ui {
+    pointer: Arc<Mutex<Pointer>>,
+    requests: mpsc::Receiver<Request>,
+}
+pub fn channel() -> (Worker, Ui) {
+    let pointer = Arc::new(Mutex::new(Pointer::default()));
+    let (requests, receiver) = mpsc::channel();
+    (
+        Worker {
+            pointer: pointer.clone(),
+            requests,
+            previous_down: false,
+        },
+        Ui {
+            pointer,
+            requests: receiver,
+        },
+    )
+}
+impl Ui {
+    pub fn publish(&self, pointer: Pointer) -> Result<(), String> {
+        *self
+            .pointer
+            .lock()
+            .map_err(|_| "Navigator input poisoned")? = pointer;
+        Ok(())
+    }
+    pub fn try_recv(&self) -> Result<Request, mpsc::TryRecvError> {
+        self.requests.try_recv()
+    }
+}
+impl Worker {
+    fn pointer(&self) -> Result<Pointer, String> {
+        self.pointer
+            .lock()
+            .map(|v| *v)
+            .map_err(|_| "Navigator input poisoned".into())
+    }
+    fn held(&self, pointer: Pointer, admitted: bool) -> Option<u32> {
+        (self.previous_down && pointer.armed && !pointer.modal_secondary && admitted)
+            .then_some(pointer.category)
+            .flatten()
+    }
+}
+impl Host {
+    pub(super) fn navigator_pointer_passes(
+        &mut self,
+        session: &mut Session<'_>,
+        assets: &CommandAssets<'_, '_>,
+    ) -> Result<(), String> {
+        let Some(mut input) = self.navigator_input.take() else {
+            return Ok(());
+        };
+        let result = (|| {
+            let mut pass = 0;
+            // 4ba5b1..4ba5d3 rereads 541918 after EVERY primary pointer pass.
+            // Use the existing scheduler owner (1x/4x); no UI/redraw timer.
+            while pass < self.policy.scheduler.iterations {
+                let pointer = input.pointer()?;
+                let admitted = self.failure.is_none()
+                    && (!self.tutorial_controls.all_disabled
+                        || self.tutorial_enabled_controls.contains(&103));
+                if let Some(category) = input.held(pointer, admitted) {
+                    // 43d1aa/48dc40 runs before 43d1b4's selection stores and
+                    // 43d20c's camera call, synchronously on this same Session.
+                    self.tutorial_event(session, assets, 103)?;
+                    let prompts = self.take_prompts(session);
+                    let prompt_closes = std::mem::take(&mut self.pending_prompt_closes);
+                    let (reply, answer) = mpsc::channel();
+                    input
+                        .requests
+                        .stall_send(
+                            Request {
+                                category,
+                                controls: self.tutorial_controls,
+                                enabled: self.tutorial_enabled_controls.iter().copied().collect(),
+                                prompts,
+                                prompt_closes,
+                                reply,
+                            },
+                            openmt2001::stall_site!("navigator held send"),
+                        )
+                        .map_err(|_| "Navigator UI closed")?;
+                    answer
+                        .stall_recv(openmt2001::stall_site!("navigator held reply"))
+                        .map_err(|_| "Navigator UI reply closed")??;
+                    self.player_panels[0] = true;
+                }
+                pass += 1;
+            }
+            // 43c8e0 consumes the prior/current edge as part of the existing
+            // central input poll: a press arms; only later held samples act.
+            input.previous_down = input.pointer()?.armed;
+            Ok(())
+        })();
+        self.navigator_input = Some(input);
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn held_pointer_pass_uses_current_group_and_modal_gate() {
+        let (mut worker, ui) = channel();
+        let mut pointer = Pointer {
+            armed: true,
+            category: Some(7),
+            modal_secondary: false,
+        };
+        ui.publish(pointer).unwrap();
+        assert_eq!(
+            worker.held(worker.pointer().unwrap(), true),
+            None,
+            "press only arms"
+        );
+        worker.previous_down = true;
+        for category in [7, 7, 9] {
+            pointer.category = Some(category);
+            ui.publish(pointer).unwrap();
+            assert_eq!(worker.held(worker.pointer().unwrap(), true), Some(category));
+        }
+        pointer.modal_secondary = true;
+        assert_eq!(worker.held(pointer, true), None);
+        pointer.modal_secondary = false;
+        assert_eq!(
+            worker.held(pointer, false),
+            None,
+            "resampled tutorial admission"
+        );
+        pointer.armed = false;
+        assert_eq!(
+            worker.held(pointer, true),
+            None,
+            "release dispatches nothing"
+        );
+    }
+}
