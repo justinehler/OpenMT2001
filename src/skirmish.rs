@@ -269,8 +269,9 @@ mod tests {
         let bytes = std::fs::read(crate::fixtures::path("EXE")).unwrap();
         let image = PeImage::parse(&bytes).unwrap();
         let supplied = Options::from_pe(&image).unwrap();
-        // This build's data section is mapped at its file offset.
-        let table = (OPTION_BASE - 0x400000) as usize;
+        // This build's table address; its data section is mapped at its file
+        // offset.
+        let table = 0x544340 - 0x400000;
         let mut kinds = Vec::new();
         for (row, rule) in supplied.rules.iter().enumerate() {
             let fields = [
@@ -292,6 +293,6 @@ mod tests {
         }
         // Every objective the engine formats has exactly one row.
         kinds.sort_unstable();
-        assert!(kinds.into_iter().eq(0..OPTION_COUNT as i32));
+        assert!(kinds.into_iter().eq(0..7));
     }
 }
