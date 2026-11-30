@@ -17,7 +17,7 @@
 //! | 0a player removal | zero-based player u32 (4 bytes) | Authority only; follows the player's status | 0x48cc50; removal 0x48ca40 |
 //! | 0f construction | category/rectangle/height, variation/business/kind, quality/owner, quote components (`construction::Command::packet`, 40 bytes) | Bound participant, or authority for AI; retained quote, authority admits occupancy | 0x4517f2; consumer 0x450ffe |
 //! | 10 demolition | category i8, padding u8, building u16, amount f32 (8 bytes) | Bound participant, or authority for AI; linked business owner (building owner if unlinked), not landlord; retained quote | 0x48ad20; consumer 0x451458 |
-//! | 11 business open | kind/building/owner u32, stock_argument u8, `padding[3]` (16 bytes) | Bound building owner, or authority for AI; authority alone generates pending-world completions, including remote humans' buildings | 0x48ad80; consumer 0x45110e..0x451263 |
+//! | 11 business open | kind/building/owner u32, stock_argument u8, `padding[3]` (16 bytes) | Bound building owner, or authority for AI refurbishment of its own linked business; authority alone generates pending-world completions, including remote humans' buildings | 0x48ad80; consumer 0x45110e..0x451263 |
 //! | 12 conversion | kind/building/owner u32 (12 bytes) | Bound participant, or authority for AI; linked business owner | 0x48adf0 |
 //! | 13 business sale | business u32, zero-based player u8, `padding[3]` (8 bytes) | Bound business owner, or authority for AI | 0x48ae60; consumer 0x451366 |
 //! | 15 takeover | building u32 (4 bytes) | Bound category landlord as buyer, or authority for AI | 0x445300; consumer 0x451264 |
@@ -562,10 +562,10 @@ impl<'a> Targets<'a> {
     /// default arm and 0x450a30 case 25 starts the wait without testing the
     /// landlord, so a raced request still applies on every peer, clearing the
     /// requester's pending +0x6d like any other.
-    fn stale(&self, request: &Request) -> bool {
-        request.kind != 0x19 && self.check(request).is_err()
+    fn stale(&self, request: &Request, refurbishment: bool) -> bool {
+        request.kind != 0x19 && self.check(request, refurbishment).is_err()
     }
-    fn check(&self, request: &Request) -> Result<()> {
+    fn check(&self, request: &Request, refurbishment: bool) -> Result<()> {
         match request.kind {
             0x10 => {
                 if self.demolition_owner(&request.demolition_payload()?)? != request.owner {
@@ -579,10 +579,19 @@ impl<'a> Targets<'a> {
                 if row[0x2d] != request.owner {
                     return Err(Error::Peer);
                 }
-                if crate::player_manager::word(row, 0x14) != 4
-                    || crate::player_manager::word(row, 0x1c) != u32::MAX
-                {
+                if crate::player_manager::word(row, 0x14) != 4 {
                     return Err(Error::Row);
+                }
+                if crate::player_manager::word(row, 0x1c) != u32::MAX {
+                    // 469bf0 action 6 uses kind 17 with stock_argument=0.
+                    // 463560 removes the old business only at delayed apply.
+                    // Pending-world completions still require an empty building.
+                    if !refurbishment || command.stock_argument != 0 {
+                        return Err(Error::Row);
+                    }
+                    if self.linked_business(command.building)?[0xa] != request.owner {
+                        return Err(Error::Peer);
+                    }
                 }
             }
             0x12 => {
@@ -793,6 +802,16 @@ impl Adapter {
         request.validate()?;
         Ok(())
     }
+    /// Only the authority can submit for an AI row (authorize/authorize_local).
+    /// Human requests and pending-world completions keep fresh-open validation.
+    fn refurbishment(&self, request: &Request, completion: bool) -> bool {
+        !completion
+            && request.kind == 0x11
+            && request
+                .owner
+                .checked_sub(1)
+                .is_some_and(|slot| self.owners.get(usize::from(slot)) == Some(&None))
+    }
     /// Client only sends a request. Authority assigns Total+25 exactly once,
     /// then its local queue consumes the very same commit as every client.
     pub fn request(
@@ -804,7 +823,7 @@ impl Adapter {
     ) -> Result<Message> {
         owner.validate_binding(self.binding)?;
         self.authorize(self.local_peer, &request)?;
-        targets.check(&request)?;
+        targets.check(&request, self.refurbishment(&request, false))?;
         if self.host && self.commit_deferred(tick) {
             return Err(Error::Phase);
         }
@@ -870,7 +889,7 @@ impl Adapter {
                 // 0x451720 has no refusal: it applies and broadcasts. Here a
                 // target that changed in flight drops the request instead,
                 // and only its sender is told.
-                if targets.stale(&request) {
+                if targets.stale(&request, self.refurbishment(&request, false)) {
                     self.requests[usize::from(peer)] = Some(request.serial);
                     return Ok(Message::CommandDropped(request));
                 }
@@ -1267,7 +1286,9 @@ impl Adapter {
         worker.validate_binding(self.binding)?;
         self.authorize_local(&request, completion)
             .map_err(|e| e.to_string())?;
-        targets.check(&request).map_err(|e| e.to_string())?;
+        targets
+            .check(&request, self.refurbishment(&request, completion))
+            .map_err(|e| e.to_string())?;
         if self.host
             && ((self.commit_deferred(tick)
                 && request.command_due(tick).map_err(|e| e.to_string())? != 0)
@@ -1339,7 +1360,7 @@ impl Adapter {
             self.authorize_local(&request, completion)
                 .map_err(|e| e.to_string())?;
             // Commits applied since submission may have moved its target.
-            if targets.stale(&request) {
+            if targets.stale(&request, self.refurbishment(&request, completion)) {
                 self.drop_own(request)?;
                 continue;
             }
