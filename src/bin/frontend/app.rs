@@ -837,6 +837,7 @@ impl App {
                     {
                         // Clear the previous hover before a click in the world margin.
                         menu.pointer([-1.; 2]);
+                        light_click = menu.light_click_on_held_entry();
                     }
                 }
                 if light_click {

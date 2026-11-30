@@ -583,6 +583,13 @@ impl Intro {
                     view.mouse_buttons[0],
                     snapshot,
                 );
+                if view.stats_panel.take_click_cue()
+                    && let Err(error) = view
+                        .gameplay_sound_player
+                        .apply(crate::gameplay_sound::Operation::UiLightClick)
+                {
+                    eprintln!("Statistics held re-entry sound: {error}");
+                }
             }
             if view.secondary_enabled()
                 && matches!(

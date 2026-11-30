@@ -641,6 +641,19 @@ impl Route {
     pub fn hit(&self, p: [f32; 2]) -> Option<usize> {
         self.target(p).map(|_| 0)
     }
+    /// Mode-3 browser, lobby and map-popup buttons (4a4c90/49f5a0/49f1e0).
+    pub(crate) fn click_target(&self, p: [f32; 2]) -> Option<usize> {
+        if !self.visible || self.busy || self.notice.is_some() {
+            return None;
+        }
+        match self.target(p)? {
+            Target::Browser(i) if matches!(i, 0 | 4 | 5 | 7) => Some(i),
+            Target::Setup(setup::Action::Ok) => Some(10),
+            Target::Setup(setup::Action::Back) => Some(11),
+            Target::Lobby(i) => Some(32 + i),
+            _ => None,
+        }
+    }
     pub fn cancel_input(&mut self) {
         self.press = None;
     }
@@ -1453,6 +1466,31 @@ mod tests {
             crate::ui::text_width(&narrow, &encode(&map, text)?, 1.)
         });
         assert_eq!(input, vec![b'i'; 50], "the byte cap still applies");
+    }
+
+    #[test]
+    fn mode3_browser_and_map_popup_cue_admission() {
+        let mut route = test_route();
+        let center = |b: [f32; 4]| [(b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5];
+        for id in [0, 5] {
+            let p = center(route.browser_panel.control_bounds(id));
+            assert_eq!(route.click_target(p), Some(id));
+            route.mouse(Some(p), true);
+            route.mouse(None, false); // armed release off must not change pages
+            assert!(route.visible && route.page == Page::Browser);
+        }
+        route.browser.join_only = true;
+        assert_eq!(
+            route.click_target(center(route.browser_panel.control_bounds(0))),
+            None
+        );
+        route.page = Page::Waiting;
+        for status in [MapStatus::Overwrite, MapStatus::Downloading] {
+            route.map_prompt = Some(status);
+            for (id, b, _, _) in route.waiting_controls() {
+                assert_eq!(route.click_target(center(b)), Some(id));
+            }
+        }
     }
 
     fn test_route() -> Route {

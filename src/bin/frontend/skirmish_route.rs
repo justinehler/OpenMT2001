@@ -172,6 +172,19 @@ impl Route {
             .and_then(|s| self.setup_panel.hit(s, p).ok().flatten())
             .map(PointerTarget::Setup)
     }
+    /// Mode-3 children created by 4a24a0 and 49f5a0/49f730.
+    pub(crate) fn click_target(&self, p: [f32; 2]) -> Option<usize> {
+        if self.busy {
+            return None;
+        }
+        match self.target(p)? {
+            PointerTarget::Setup(a @ (setup::Action::Ok | setup::Action::Back)) => {
+                Some(setup_action_id(a))
+            }
+            PointerTarget::Roster(i) => Some(32 + i),
+            _ => None,
+        }
+    }
     pub fn cancel_input(&mut self) {
         self.press = None;
     }

@@ -453,7 +453,7 @@ impl Profile {
             i,
         )
     }
-    fn modal_button_enabled(&self, i: usize) -> bool {
+    pub fn modal_button_enabled(&self, i: usize) -> bool {
         match i {
             0 => self.name.as_ref().is_none_or(|name| valid_name(name)),
             1 => !self.first_registration,

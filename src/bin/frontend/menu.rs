@@ -400,7 +400,8 @@ enum MenuCuePage {
     DesktopQuit,
     Profile,
     Single,
-    Other,
+    SingleMenu,
+    ProfileModal,
 }
 fn generic_cue_target(
     page: MenuCuePage,
@@ -419,7 +420,8 @@ fn generic_cue_target(
         MenuCuePage::DesktopQuit => selected.filter(|&i| i < 2 && enabled).map(|i| (5, i)),
         MenuCuePage::Profile => selected.filter(|&i| i < 4 && enabled).map(|i| (3, i)),
         MenuCuePage::Single => selected.filter(|&i| i < 4 && enabled).map(|i| (4, i)),
-        MenuCuePage::Other => None,
+        MenuCuePage::SingleMenu => selected.filter(|&i| i < 5).map(|i| (8, i)),
+        MenuCuePage::ProfileModal => selected.filter(|&i| i < 2 && enabled).map(|i| (9, i)),
     }
 }
 #[derive(Clone, Copy, PartialEq)]
@@ -963,8 +965,26 @@ impl Menu {
             );
             return held_entry_click(&mut self.light_click_target, target);
         }
-        if self.multiplayer.visible {
-            return false;
+        if self.multiplayer.visible || self.skirmish.visible() {
+            let target = self
+                .pointer_position
+                .and_then(|p| {
+                    if self.multiplayer.visible {
+                        self.multiplayer.click_target(p).map(|i| (10, i))
+                    } else {
+                        self.skirmish.click_target(p).map(|i| (11, i))
+                    }
+                })
+                .filter(|_| self.pressed && self.pending.is_none());
+            return held_entry_click(&mut self.light_click_target, target);
+        }
+        if self.profile.visible && self.profile.prompt_pending() {
+            let target = self
+                .pointer_position
+                .and_then(|p| self.hit(p))
+                .filter(|_| self.profile.prompt_controls().left_held())
+                .map(|i| (12, i));
+            return held_entry_click(&mut self.light_click_target, target);
         }
         if self.settings.page.is_some() {
             return self
@@ -978,17 +998,22 @@ impl Menu {
                 MenuCuePage::Load
             }
         } else if self.profile.visible {
-            MenuCuePage::Profile
+            if self.profile.name.is_some() {
+                MenuCuePage::ProfileModal
+            } else {
+                MenuCuePage::Profile
+            }
         } else if self.single.visible {
             MenuCuePage::Single
         } else if self.single_mode {
-            MenuCuePage::Other
+            MenuCuePage::SingleMenu
         } else {
             MenuCuePage::Main
         };
         let enabled = self.selected.is_some_and(|i| match page {
             MenuCuePage::Load => self.load.generic_button_enabled(i),
             MenuCuePage::Profile => self.profile.generic_button_enabled(i),
+            MenuCuePage::ProfileModal => self.profile.modal_button_enabled(i),
             MenuCuePage::Single => self.single.generic_click_enabled(i),
             _ => false,
         });
@@ -1930,6 +1955,30 @@ mod light_click_tests {
     }
 
     #[test]
+    fn single_menu_and_registration_buttons_cue_without_release_activation() {
+        for (page, count) in [(MenuCuePage::SingleMenu, 5), (MenuCuePage::ProfileModal, 2)] {
+            for i in 0..count {
+                let mut last = None;
+                let target = generic_cue_target(page, Some(i), true, false, true);
+                assert!(held_entry_click(&mut last, target));
+                assert!(!held_entry_click(&mut last, target));
+                assert!(!held_entry_click(&mut last, None));
+                assert!(held_entry_click(&mut last, target));
+                assert!(!release_activates(true, Some(i), None));
+                assert!(!held_entry_click(&mut last, None));
+            }
+        }
+        assert_eq!(
+            generic_cue_target(MenuCuePage::ProfileModal, Some(0), true, false, false),
+            None
+        );
+        assert_eq!(
+            generic_cue_target(MenuCuePage::ProfileModal, Some(1), true, false, false),
+            None
+        );
+    }
+
+    #[test]
     fn only_generic_menu_buttons_cue() {
         let target =
             |page, selected, enabled| generic_cue_target(page, selected, true, false, enabled);
@@ -1951,7 +2000,6 @@ mod light_click_tests {
         assert_eq!(target(MenuCuePage::Single, Some(3), true), Some((4, 3))); // Character arrow
         assert_eq!(target(MenuCuePage::Single, Some(0), false), None); // loading
         assert_eq!(target(MenuCuePage::Single, Some(4), true), None); // radio/list
-        assert_eq!(target(MenuCuePage::Other, Some(0), false), None);
         assert_eq!(
             generic_cue_target(MenuCuePage::Main, Some(0), false, false, false),
             None
