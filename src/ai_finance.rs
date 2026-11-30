@@ -39,17 +39,20 @@ pub fn projected_income(
     let mut count = 0i32;
     let mut subtotal = 0.0;
     for category in 0..52 {
-        let group = image.at(0x5385a4 + category * 88, 1)?[0];
+        let group = crate::ai_strategy_queries::category_district(image, category as u32)?;
         if !matches!(group, 10 | 11) {
             continue;
         }
-        let table = if group == 10 { 0x541ec8 } else { 0x541eb8 };
+        let properties = crate::game_data::ai_behaviour::get(image, crate::game_data::ai_behaviour::UTILITY_PROPERTIES)?;
+        let table = if group == 10 {
+            properties.railroads
+        } else {
+            properties.utilities
+        };
         let mut owned = [false; 4];
-        for (index, owned) in owned.iter_mut().enumerate() {
-            let id = u32::from_le_bytes(image.at(table - index as u32 * 4, 4)?.try_into().unwrap())
-                as usize;
+        for (owned, id) in owned.iter_mut().zip(table) {
             let record = categories
-                .get(id)
+                .get(id as usize)
                 .ok_or("AI projected category leaves pool")?;
             *owned = i32::from(record[5] as i8) == i32::from(owner) + 1;
             count = count.wrapping_add(i32::from(*owned));
@@ -65,7 +68,7 @@ pub fn projected_income(
                 utility_income[3 - index]
             };
             let mut amount = Sum::from_i32(count);
-            amount.mul_f32(image.f32_at(0x525048)?)?;
+            amount.mul_f32(crate::game_data::ai_behaviour::get(image, crate::game_data::ai_behaviour::FINANCE_PARAMETERS)?.utility_share)?;
             amount.mul_f32(value)?;
             amount.add_f32(subtotal)?;
             subtotal = amount.to_f32();

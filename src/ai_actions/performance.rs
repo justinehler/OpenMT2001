@@ -60,7 +60,7 @@ pub fn score(
         }
     };
     let mut margin = Sum::from_i32(cost);
-    margin.mul_f32(image.f32_at(0x52502c)?)?;
+    margin.mul_f32(crate::game_data::ai_behaviour::get(image, crate::game_data::ai_behaviour::FINANCE_PARAMETERS)?.performance_margin)?;
     let margin = margin.ftol_low_word();
     if gross >= cost.wrapping_add(margin) {
         return Ok(100);

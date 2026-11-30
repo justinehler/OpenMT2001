@@ -127,7 +127,7 @@ pub fn portfolio(player: &Player, w: &World<'_>) -> Result<i32, String> {
                     .ok_or("portfolio category missing")?,
                 w.image,
             )?;
-            value.mul_f32(w.image.f32_at(0x52502c)?)?;
+            value.mul_f32(crate::game_data::ai_behaviour::get(w.image, crate::game_data::ai_behaviour::MAINTENANCE_PARAMETERS)?.portfolio_land_scale)?;
             if !total.is_nan() {
                 value.add_f32(total)?;
                 total = value.to_f32();
@@ -160,11 +160,10 @@ fn removed_business_value(w: &World<'_>) -> Result<Option<Sum>, String> {
     let mut value = Sum::from_f32(row.previous_income)?;
     value.add_f32(capital)?;
     let mut profit = Sum::from_f32(row.balance)?;
-    profit.mul(Sum::from_f64(f64::from_le_bytes(
-        w.image.at(0x5250e8, 8)?.try_into().unwrap(),
-    ))?);
+    let parameters = crate::game_data::ai_behaviour::get(w.image, crate::game_data::ai_behaviour::MAINTENANCE_PARAMETERS)?;
+    profit.mul(Sum::from_f64(parameters.removed_profit_factor)?);
     value.add(profit);
-    value.mul_f32(w.image.f32_at(0x525c50)?)?;
+    value.mul_f32(parameters.removed_value_scale)?;
     Ok(Some(value))
 }
 
@@ -347,7 +346,7 @@ pub fn maintain(
                     .wrapping_add(word(&player.bytes, 0x22c));
                 put(&mut player.bytes, 0x224, rng);
                 let mut chance = Sum::from_i32(limit);
-                chance.mul_f32(w.image.f32_at(0x525c94)?)?;
+                chance.mul_f32(crate::game_data::ai_behaviour::get(w.image, crate::game_data::ai_behaviour::MAINTENANCE_PARAMETERS)?.sale_chance_scale)?;
                 sell = !Sum::from_i32((((rng >> 16) & 0x7fff) % 101) as i32)
                     .compare(chance)
                     .is_gt();

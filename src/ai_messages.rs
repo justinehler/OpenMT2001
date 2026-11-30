@@ -221,11 +221,10 @@ pub fn consume(
                 if (category as i32) < 0 {
                     call(0x4e6960, 0, &[0, 0, 0x53cb1c], player, context)?;
                 }
-                let table = category
-                    .checked_mul(88)
-                    .and_then(|n| n.checked_add(0x5385a4))
-                    .ok_or("AI category table address overflow")?;
-                let group = usize::from(context.image.at(table, 1)?[0]);
+                let group = usize::from(crate::ai_strategy_queries::category_district(
+                    context.image,
+                    category,
+                )?);
                 let group_at = 0xaac + group * 12;
                 if group_at + 12 > player.bytes.len() {
                     return Err("AI ownership group leaves player".into());

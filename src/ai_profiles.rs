@@ -40,41 +40,21 @@ pub fn reserve(character: u32) -> i32 {
 }
 
 ///The original switch returns a PE f32 constant without arithmetic. Unknown
-///characters select original525040, while unknown routines are unsupported.
+///characters select the routine's fallback, while unknown routines are
+///unsupported.
 pub fn factor(image: &PeImage<'_>, address: u32, character: u32) -> Result<f32, String> {
-    let rows = match address {
-        0x47d360 => [
-            0x525d20, 0x5251dc, 0x52505c, 0x525d18, 0x525d14, 0x525d1c, 0x52505c, 0x525d10,
-            0x525d14, 0x5251dc,
-        ],
-        0x47ce90 => [
-            0x525cf4, 0x525cf0, 0x525b10, 0x525034, 0x525cf0, 0x525cf4, 0x525cf0, 0x525b10,
-            0x525cf0, 0x525cf4,
-        ],
-        0x47cf00 => [
-            0x525b64, 0x525bd0, 0x5251e8, 0x525034, 0x5251e8, 0x525cf4, 0x5251e8, 0x525c78,
-            0x525cf0, 0x525b10,
-        ],
-        0x47cf90 => [
-            0x525cf0, 0x525b10, 0x525bd0, 0x525034, 0x5251e8, 0x525c78, 0x525b64, 0x525bd0,
-            0x525b64, 0x5251e8,
-        ],
-        0x47d010 => [
-            0x525b64, 0x525af4, 0x525c50, 0x525034, 0x525cf8, 0x525c50, 0x525c50, 0x52502c,
-            0x525af4, 0x525cdc,
-        ],
-        0x47d090 => [
-            0x525cdc, 0x525bd0, 0x52502c, 0x525bd8, 0x525af4, 0x52502c, 0x525cdc, 0x525b64,
-            0x525af4, 0x525c50,
-        ],
-        0x47d1d0 => [
-            0x525b64, 0x525c78, 0x525b10, 0x525034, 0x525034, 0x525cf4, 0x5251e8, 0x525c78,
-            0x525cf4, 0x525bd0,
-        ],
+    use crate::game_data::ai_behaviour::{PROFILE_FACTORS, ProfileFactor as F};
+    let routine = match address {
+        0x47ce90 => F::F47ce90,
+        0x47cf00 => F::F47cf00,
+        0x47cf90 => F::F47cf90,
+        0x47d010 => F::F47d010,
+        0x47d090 => F::F47d090,
+        0x47d1d0 => F::F47d1d0,
+        0x47d360 => F::F47d360,
         _ => return Err(format!("AI profile factor {address:08x} is unbound")),
     };
-    let at = rows.get(character as usize).copied().unwrap_or(0x525040);
-    Ok(f32::from_le_bytes(image.at(at, 4)?.try_into().unwrap()))
+    Ok(crate::game_data::ai_behaviour::get(image, PROFILE_FACTORS)?.factor(routine, character))
 }
 #[test]
 #[ignore = "requires original AI profile capture and executable"]

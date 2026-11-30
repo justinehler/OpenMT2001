@@ -498,7 +498,8 @@ fn offer_predecision(
                         player,
                         1,
                         world.offer_auction.map(|a| a.category),
-                        image.f32_at(0x5250e0)?,
+                        crate::game_data::ai_behaviour::get(image, crate::game_data::ai_behaviour::OFFER_PARAMETERS)?
+                            .evaluation_scale,
                         &mut amount,
                         |call, player| scoring.dispatch(call, player),
                     )?;
@@ -1349,12 +1350,7 @@ fn script_event(
     hour: i32,
     world: &mut World<'_>,
 ) -> Result<u32, String> {
-    let raw = image.at(address, 128)?;
-    let len = raw
-        .iter()
-        .position(|&b| b == 0)
-        .ok_or("AI script name unterminated")?;
-    let name = std::str::from_utf8(&raw[..len]).map_err(|error| error.to_string())?;
+    let name = crate::game_data::ai_behaviour::get(image, crate::game_data::ai_behaviour::STRATEGY_SCRIPTS)?.name(crate::ai_strategy::script(address)?);
     let mut planner = crate::ai_script::planning::World {
         image,
         parameters: world.building_parameters,
@@ -1421,6 +1417,7 @@ pub fn advance(
         || data.get(crate::game_data::ai::NEIGHBOR_PARAMETERS).is_err()
         || data.get(crate::game_data::world::CATEGORY_CATALOG).is_err()
         || data.get(crate::game_data::world::GROUP_MEMBERSHIP).is_err()
+        || !crate::game_data::ai_behaviour::available(data)
     {
         // Decision making needs these source products. Keep the city and
         // human controls available; extraction reports the missing feature once.

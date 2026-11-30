@@ -139,6 +139,7 @@ pub fn extract(
     economy::extract(image, &mut builder)?;
     super::transport::extract(image.raw(), &mut builder)?;
     super::ai::register(image, &mut builder)?;
+    super::ai_behaviour::register(image.raw(), &mut builder)?;
     script_numbers(image.raw(), &mut builder)?;
     players::extract(image.raw(), &mut builder)?;
     super::presentation::extract(image.raw(), &mut builder)?;

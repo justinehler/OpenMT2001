@@ -46,9 +46,9 @@ pub fn liquidation_needed(
         .ok_or("AI liquidation owner missing")?;
     let remaining = (if status != 0 { 24i32 } else { 48i32 }).wrapping_sub(hour);
     let income = f32::from_bits(word(&player.bytes, 0xca4));
-    let estimate =
-        crate::economy::ftol_low_word(f64::from(income) * f64::from(image.f32_at(0x525cec)?))
-            .wrapping_mul(remaining);
+    let scale = crate::game_data::ai_behaviour::get(image, crate::game_data::ai_behaviour::FINANCE_PARAMETERS)?.liquidation_income_scale;
+    let estimate = crate::economy::ftol_low_word(f64::from(income) * f64::from(scale))
+        .wrapping_mul(remaining);
     let threshold = limit(player, profiles, true)? as i32;
     let cash = f32::from_bits(word(&player.bytes, 4));
     if !cash.is_finite() {
