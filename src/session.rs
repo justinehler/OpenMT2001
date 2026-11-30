@@ -1,6 +1,7 @@
 //! The game Session (moved from the binary's `fresh_city`, #99).
 //! Retained fresh-city host adapter for level startup, roster, local commands
 //! and session dispatch. Unbound gameplay and presentation work stays explicit.
+use crate::content_path::ContentPath as _;
 use crate::{
     business_binding, business_pool, economy, level_script, level_startup, lua4::Value, map_script,
 };
@@ -23,12 +24,12 @@ pub fn character_names(
     language: &Path,
 ) -> Result<[Vec<u8>; 10], String> {
     let offsets = crate::stall::read(
-        language.join("tycoon.off"),
+        language.content_join("tycoon.off"),
         crate::stall_site!("scenario/audio file read"),
     )
     .map_err(|e| e.to_string())?;
     let text = crate::stall::read(
-        language.join("tycoon.bin"),
+        language.content_join("tycoon.bin"),
         crate::stall_site!("scenario/audio file read"),
     )
     .map_err(|e| e.to_string())?;
@@ -89,7 +90,7 @@ pub fn load_era_styles(directory: &Path) -> Result<[crate::building_styles::Styl
     (1930..=2000)
         .step_by(10)
         .map(|year| {
-            let path = directory.join(format!("{year}.prm"));
+            let path = directory.content_join(format!("{year}.prm"));
             let text =
                 crate::stall::read_to_string(&path, crate::stall_site!("scenario/audio file read"))
                     .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -1838,7 +1839,7 @@ impl<'data> Session<'data> {
                 custom::read(input.scripts, relative)
             } else {
                 crate::stall::read(
-                    input.scripts.join(relative),
+                    input.scripts.content_join(relative),
                     crate::stall_site!("scenario/audio file read"),
                 )
                 .map_err(|e| format!("{relative}: {e}"))
@@ -2051,7 +2052,7 @@ impl<'data> Session<'data> {
                 match crate::stall::read(
                     input
                         .scripts
-                        .join(format!("{}/players.lua", input.scenario)),
+                        .content_join(format!("{}/players.lua", input.scenario)),
                     crate::stall_site!("scenario/audio file read"),
                 ) {
                     Ok(source) => {
@@ -2152,7 +2153,9 @@ impl<'data> Session<'data> {
                 custom::read_optional(input.scripts, &format!("{}/ai.lua", input.scenario))?
             } else {
                 match crate::stall::read(
-                    input.scripts.join(format!("{}/ai.lua", input.scenario)),
+                    input
+                        .scripts
+                        .content_join(format!("{}/ai.lua", input.scenario)),
                     crate::stall_site!("scenario/audio file read"),
                 ) {
                     Ok(bytes) => Some(bytes),

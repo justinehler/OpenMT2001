@@ -95,7 +95,8 @@ pub enum SurfaceMode {
     /// LESSEQUAL with no depth writes; also the city pulse lights' flare.
     /// Shared dust keeps ResultParticles.
     ResultFireworks,
-    /// City state4: SRCALPHA/ONE, LESSEQUAL, no depth writes (004b69f0).
+    /// City state4: SRCALPHA/ONE, LESSEQUAL, no depth writes or fog
+    /// (004b3bd4 vehicle halos, 004b69f0 lamp halos).
     LightHalos,
     /// Original state8 ("Combined volumetric lights", built by 00458fb0):
     /// DESTCOLOR/SRCALPHA, untextured, D3DCULL_CW, no depth writes; the
@@ -155,12 +156,10 @@ fn pavement_draw_order<'a, T>(
 }
 
 fn diffuse_fragment_constants(mode: SurfaceMode) -> &'static [(&'static str, f64)] {
-    // State1 UI and state4 halos use -0.5, while state12 fireworks use zero
-    // (00458fb0). These draws share their color/alpha shader, not their mip bias.
+    // State1 UI uses -0.5, while state12 fireworks use zero (00458fb0).
+    // These draws share their color/alpha shader, not their mip bias.
     match mode {
-        SurfaceMode::Overlay | SurfaceMode::UiDepth | SurfaceMode::LightHalos => {
-            &[("diffuse_mip_bias", -0.5)]
-        }
+        SurfaceMode::Overlay | SurfaceMode::UiDepth => &[("diffuse_mip_bias", -0.5)],
         _ => &[],
     }
 }
@@ -676,10 +675,11 @@ impl Renderer {
                         | SurfaceMode::Overlay
                         | SurfaceMode::UiDepth
                         | SurfaceMode::ResultParticles
-                        | SurfaceMode::ResultFireworks
-                        | SurfaceMode::LightHalos => "star_fragment",
+                        | SurfaceMode::ResultFireworks => "star_fragment",
                         SurfaceMode::LightPoolVolume => "light_pool_volume_fragment",
-                        SurfaceMode::LightPoolGlow => "light_pool_glow_fragment",
+                        SurfaceMode::LightHalos | SurfaceMode::LightPoolGlow => {
+                            "light_pool_glow_fragment"
+                        }
                     }),
                     compilation_options: wgpu::PipelineCompilationOptions {
                         constants: diffuse_fragment_constants(mode),
@@ -2372,6 +2372,81 @@ mod depth_tests {
             .device
             .poll(wgpu::PollType::wait_indefinitely())
             .unwrap();
+    }
+
+    #[test]
+    fn halos_ignore_fog_while_scenery_and_depth_remain_enabled() {
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        if cfg!(windows) {
+            descriptor.backends = wgpu::Backends::DX12;
+        }
+        let renderer = pollster::block_on(Renderer::new(descriptor)).unwrap();
+        let identity = [
+            1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+        ];
+        let triangle = |z: f32, [r, g, b]: [f32; 3]| {
+            [
+                [-1., -1., z, r, g, b, 0., 0.],
+                [3., -1., z, r, g, b, 0., 0.],
+                [-1., 3., z, r, g, b, 0., 0.],
+            ]
+        };
+        let red = triangle(0.5, [1., 0., 0.]);
+        let green_near = triangle(0.2, [0., 1., 0.]);
+        let green_equal = triangle(0.5, [0., 1., 0.]);
+        let green_far = triangle(0.8, [0., 1., 0.]);
+        let halo = TexturedDraw {
+            view_projection: None,
+            vertices: &red,
+            specular: None,
+            diffuse_alpha: Some(&[128; 3]),
+            mode: SurfaceMode::LightHalos,
+            width: 1,
+            height: 1,
+            rgba: &[255; 4],
+            mipmaps: false,
+            secondary: None,
+        };
+        let scenery = TexturedDraw {
+            vertices: &green_far,
+            diffuse_alpha: None,
+            mode: SurfaceMode::StaticOpaque,
+            ..halo
+        };
+        let blocker = TexturedDraw {
+            vertices: &green_near,
+            ..scenery
+        };
+        let coplanar = TexturedDraw {
+            vertices: &green_equal,
+            ..scenery
+        };
+        // Identity projection gives eye depth 1: halfway through this fog.
+        let fog = Some(EyeFog {
+            color: 0xff0000ff,
+            start: 0.,
+            end: 2.,
+        });
+        let pixels = |draws: &[TexturedDraw<'_>], fog| {
+            texture_override_tests::capture(
+                &renderer,
+                &renderer.prepare(draws, identity, fog).unwrap(),
+            )
+        };
+        let unfogged = pixels(&[halo], None);
+        assert_eq!(pixels(&[halo], fog), unfogged);
+        let center = (4 * 8 + 4) * 4;
+        assert!(unfogged[center] > 100, "the halo must actually draw");
+        let opaque_halo = TexturedDraw {
+            diffuse_alpha: Some(&[255; 3]),
+            ..halo
+        };
+        assert!(pixels(&[opaque_halo], fog)[center] > unfogged[center]);
+        assert_ne!(pixels(&[scenery], fog), pixels(&[scenery], None));
+        assert_eq!(pixels(&[blocker, halo], fog), pixels(&[blocker], fog));
+        assert_ne!(pixels(&[coplanar, halo], fog), pixels(&[coplanar], fog));
+        // A later opaque surface behind a halo still draws: halos do not write depth.
+        assert_eq!(pixels(&[halo, scenery], fog), pixels(&[scenery], fog));
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! UI-owned moving transport audio from the original v1.4 4aefc0 dispatcher.
 //! The worker supplies the retained route sound call; no audio handle enters the
 //! shared simulation. Source WAVs are read in place from the user's installer.
+use openmt2001::content_path::ContentPath as _;
 pub mod block_audio;
 use crate::audio_bus::effects::{Handle, Request as VoiceRequest};
 use crate::audio_bus::spatial::{Emitter, Listener};
@@ -128,11 +129,11 @@ fn pcm16(path: &Path) -> Result<Vec<f32>, String> {
 }
 
 /// The supplied installer retains the original mixed-case WAV filenames,
-/// while v1.4 requests some of them through lowercase PE strings. Resolve the
-/// actual final directory entry, even on case-insensitive filesystems. The
-/// parent must already exist. Prefer an exact spelling; otherwise require one
-/// ASCII case-insensitive match. Never use this disk spelling as an effect key:
-/// original 0x4aaa50 compares the caller's requested bytes case-sensitively.
+/// while v1.4 requests some of them through lowercase PE strings. Return the
+/// actual final directory entry, even on case-insensitive filesystems, by the
+/// rule in [`openmt2001::content_path`]. The parent must already exist. Never
+/// use this disk spelling as an effect key: original 0x4aaa50 compares the
+/// caller's requested bytes case-sensitively.
 pub fn original_case_path(path: &Path) -> Result<PathBuf, String> {
     let _stage = openmt2001::stall_stage!("audio file path lookup");
     let parent = path.parent().ok_or("original sound path has no parent")?;
@@ -140,30 +141,9 @@ pub fn original_case_path(path: &Path) -> Result<PathBuf, String> {
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or("original sound filename is not UTF-8")?;
-    let mut folded = None;
-    let mut ambiguous = false;
-    for entry in
-        std::fs::read_dir(parent).map_err(|error| format!("{}: {error}", parent.display()))?
-    {
-        let entry = entry.map_err(|error| format!("{}: {error}", parent.display()))?;
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
-        if name == requested {
-            return Ok(entry.path());
-        }
-        if name.eq_ignore_ascii_case(requested) {
-            ambiguous |= folded.is_some();
-            folded = Some(entry.path());
-        }
-    }
-    if ambiguous {
-        return Err(format!(
-            "{}: ambiguous case-folded original sound",
-            path.display()
-        ));
-    }
-    folded.ok_or_else(|| format!("{}: original sound missing", path.display()))
+    openmt2001::content_path::entry(parent, requested)
+        .map_err(|error| format!("{}: {error}", parent.display()))?
+        .ok_or_else(|| format!("{}: original sound missing", path.display()))
 }
 
 #[cfg(test)]
@@ -173,7 +153,7 @@ mod case_tests {
 
 // Missing/unsupported optional coast audio must not disable the other city beds.
 fn load_coast(directory: &Path) -> Option<Vec<f32>> {
-    pcm16(&directory.join("wavcrash2.wav")).ok()
+    pcm16(&directory.content_join("wavcrash2.wav")).ok()
 }
 
 /// 4adbe0 reads camera position Z (93af6c), clips distance before scaling,
@@ -188,7 +168,7 @@ fn coast_level(camera_z: f32) -> Option<i32> {
 
 impl Assets {
     pub fn load(image: &PeImage<'_>, installer: &Path) -> Result<Self, String> {
-        let directory = installer.join("Standard/sound/high");
+        let directory = installer.content_join("Standard/sound/high");
         for (address, name) in [
             (0x5451b0, "wavcrash2.wav"),
             (0x545220, "Block_Sounds\\ambi_factory_1.wav"),
@@ -199,66 +179,101 @@ impl Assets {
         ] {
             checked_name(image, address, name)?;
         }
-        let blocks = directory.join("Block_Sounds");
+        let blocks = directory.content_join("Block_Sounds");
         Ok(Self {
             spatial_enabled: true,
-            train_motion: pcm16(&directory.join(checked_name(
+            train_motion: pcm16(&directory.content_join(checked_name(
                 image,
                 0x54513c,
                 "ambi_any_traff_trainmotion30.wav",
             )?))?,
-            train_toot: pcm16(&directory.join(checked_name(
+            train_toot: pcm16(&directory.content_join(checked_name(
                 image,
                 0x545240,
                 "spot_any_train_toot30.wav",
             )?))?,
-            road_ambient: pcm16(&directory.join(checked_name(
+            road_ambient: pcm16(&directory.content_join(checked_name(
                 image,
                 0x5450f8,
                 "ambi_day_traff_busycity.wav",
             )?))?,
-            road_motor: pcm16(&directory.join(checked_name(image, 0x5450ec, "motor2.wav")?))?,
-            resident_crowd: pcm16(&directory.join(checked_name(
+            road_motor: pcm16(&directory.content_join(checked_name(
+                image,
+                0x5450ec,
+                "motor2.wav",
+            )?))?,
+            resident_crowd: pcm16(&directory.content_join(checked_name(
                 image,
                 0x5450d0,
                 "ambi_day_peop_busycity.wav",
             )?))?,
             coast: load_coast(&directory),
-            near_aircraft: pcm16(&directory.join(checked_name(
+            near_aircraft: pcm16(&directory.content_join(checked_name(
                 image,
                 0x54511c,
                 "ambi_any_traff_carengine006.wav",
             )?))?,
             // 4af788 requests this name, but some original installations
             // omit it. A failed optional voice must not disable all city audio.
-            later_aircraft: pcm16(&directory.join(checked_name(image, 0x545114, "air.wav")?)).ok(),
-            ship_engine: pcm16(&directory.join(checked_name(image, 0x5451a0, "shipengine.wav")?))?,
-            ship_horn: pcm16(&directory.join(checked_name(image, 0x5451ec, "shiphorn.wav")?))?,
-            ocean_liner: pcm16(&directory.join(checked_name(image, 0x5451dc, "oceanlin.wav")?))?,
-            crane_start: pcm16(&directory.join(checked_name(image, 0x545190, "cranestart.wav")?))?,
-            crane_end: pcm16(&directory.join(checked_name(image, 0x545180, "craneend.wav")?))?,
-            crane_lift: pcm16(&directory.join(checked_name(image, 0x545170, "cranelift.wav")?))?,
-            crane_loop: pcm16(&directory.join(checked_name(image, 0x545160, "craneloop.wav")?))?,
-            construction_scaffold: pcm16(&directory.join(checked_name(
+            later_aircraft: pcm16(
+                &directory.content_join(checked_name(image, 0x545114, "air.wav")?),
+            )
+            .ok(),
+            ship_engine: pcm16(&directory.content_join(checked_name(
+                image,
+                0x5451a0,
+                "shipengine.wav",
+            )?))?,
+            ship_horn: pcm16(&directory.content_join(checked_name(
+                image,
+                0x5451ec,
+                "shiphorn.wav",
+            )?))?,
+            ocean_liner: pcm16(&directory.content_join(checked_name(
+                image,
+                0x5451dc,
+                "oceanlin.wav",
+            )?))?,
+            crane_start: pcm16(&directory.content_join(checked_name(
+                image,
+                0x545190,
+                "cranestart.wav",
+            )?))?,
+            crane_end: pcm16(&directory.content_join(checked_name(
+                image,
+                0x545180,
+                "craneend.wav",
+            )?))?,
+            crane_lift: pcm16(&directory.content_join(checked_name(
+                image,
+                0x545170,
+                "cranelift.wav",
+            )?))?,
+            crane_loop: pcm16(&directory.content_join(checked_name(
+                image,
+                0x545160,
+                "craneloop.wav",
+            )?))?,
+            construction_scaffold: pcm16(&directory.content_join(checked_name(
                 image,
                 0x545050,
                 "ambi_any_altbuild_scaffold.wav",
             )?))?,
-            construction_saw: pcm16(&directory.join(checked_name(
+            construction_saw: pcm16(&directory.content_join(checked_name(
                 image,
                 0x545070,
                 "rand_any_altbuild_saw.wav",
             )?))?,
-            construction_hammer: pcm16(&directory.join(checked_name(
+            construction_hammer: pcm16(&directory.content_join(checked_name(
                 image,
                 0x545030,
                 "rand_any_altbuild_hammer002.wav",
             )?))?,
-            block_factory: pcm16(&blocks.join("ambi_factory_1.wav"))?,
-            block_school: pcm16(&blocks.join("SchoolPlayground.wav"))?,
-            block_park_one: pcm16(&blocks.join("ambi_park_1.wav"))?,
-            block_park_two: pcm16(&blocks.join("ambi_park_2.wav"))?,
-            block_owl: pcm16(&blocks.join("owl6.wav"))?,
+            block_factory: pcm16(&blocks.content_join("ambi_factory_1.wav"))?,
+            block_school: pcm16(&blocks.content_join("SchoolPlayground.wav"))?,
+            block_park_one: pcm16(&blocks.content_join("ambi_park_1.wav"))?,
+            block_park_two: pcm16(&blocks.content_join("ambi_park_2.wav"))?,
+            block_owl: pcm16(&blocks.content_join("owl6.wav"))?,
         })
     }
 }
