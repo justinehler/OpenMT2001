@@ -216,14 +216,11 @@ impl Dialog {
                     // 4e7fe0/4e7690 draw each byte as row0[byte - 32] and end
                     // the substitution at the first byte below 32.
                     let row = strings.first().ok_or("Human dialog glyph row missing")?;
-                    name.iter()
-                        .take_while(|&&b| b >= 32)
-                        .map(|&b| {
-                            row.get(usize::from(b - 32))
-                                .copied()
-                                .ok_or("Human dialog name glyph missing")
-                        })
-                        .collect::<Result<Vec<_>, _>>()?
+                    let end = name
+                        .iter()
+                        .position(|&byte| byte < 32)
+                        .unwrap_or(name.len());
+                    crate::prompt_format::map_text_lossy(&name[..end], row)
                 }
                 Argument::Language(id) => strings
                     .get(*id as usize)
@@ -271,7 +268,12 @@ fn name_arguments_draw_through_row_0_and_hold_a_full_field() {
     assert_eq!(paragraph(&name), expected);
     // A byte below 32 ends the substitution (4e7690), and a field never
     // holds more than 128 bytes.
-    assert_eq!(paragraph(b"ab\ncd"), [row[65], row[66]]);
+    for control in 0..32 {
+        assert_eq!(
+            paragraph(&[b'a', b'b', control, b'c', b'd']),
+            [row[65], row[66]]
+        );
+    }
     assert_eq!(paragraph(&[b'x'; 200]).len(), 128);
 }
 

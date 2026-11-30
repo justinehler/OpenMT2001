@@ -210,6 +210,9 @@ fn bonus_initialization_worker_propagates_assertion_failures() {
 
 fn exercise_original_bonus_initialization() {
     let _warnings = openmt2001::lua4::deny_warnings();
+    let tutorial_profiles = openmt2001::fixtures::ScratchDirectory::new("TUTORIAL_PROFILES");
+    let tutorial_menu_profile = tutorial_profiles.copy_fixture("TUTORIAL_MENU_LAUNCH");
+    let tutorial_two_profile = tutorial_profiles.copy_fixture("TUTORIAL2_STARTUP");
     let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
     let executable = read("OPENMT2001_EXE");
     let image = openmt2001::pe::PeImage::parse(&executable).unwrap();
@@ -497,7 +500,7 @@ fn exercise_original_bonus_initialization() {
     menu.open_tutorial(
         "Tutorial startup",
         setup.catalog.clone(),
-        openmt2001::fixtures::path("TUTORIAL_MENU_LAUNCH"),
+        tutorial_menu_profile.clone(),
     );
     assert_eq!(menu.count(), 15);
     #[cfg(feature = "capture")]
@@ -524,7 +527,7 @@ fn exercise_original_bonus_initialization() {
     menu.open_tutorial(
         "Tutorial startup",
         setup.catalog.clone(),
-        openmt2001::fixtures::path("TUTORIAL_MENU_LAUNCH"),
+        tutorial_menu_profile.clone(),
     );
     menu.activate(4);
     menu.activate(0);
@@ -538,7 +541,7 @@ fn exercise_original_bonus_initialization() {
     menu.open_tutorial(
         "Tutorial startup",
         setup.catalog.clone(),
-        openmt2001::fixtures::path("TUTORIAL_MENU_LAUNCH"),
+        tutorial_menu_profile.clone(),
     );
     menu.activate(5);
     menu.activate(0);
@@ -552,7 +555,7 @@ fn exercise_original_bonus_initialization() {
     menu.open_tutorial(
         "Tutorial startup",
         setup.catalog.clone(),
-        openmt2001::fixtures::path("TUTORIAL_MENU_LAUNCH"),
+        tutorial_menu_profile.clone(),
     );
     menu.activate(0);
     let tutorial_setup = menu
@@ -750,7 +753,7 @@ fn exercise_original_bonus_initialization() {
             auxiliary_prior_bytes: [0; 0x11c],
         },
         crate::campaign_store::load_catalog(&image, &scripts).unwrap(),
-        openmt2001::fixtures::path("TUTORIAL2_STARTUP"),
+        tutorial_two_profile,
     )
     .unwrap();
     assert_eq!(second.catalog.selected_level().unwrap().id(), 100001);
@@ -3424,7 +3427,28 @@ fn tutorial_six_management_flow(hover_only: bool) {
         adjustment_control(&mut adjustment, 41).is_none(),
         "numeric callback waits for authoritative edit"
     );
-    let action = adjustment.edit_request.take().unwrap();
+    // Opening queues an authoritative refresh before the click. The live
+    // poller drains both requests; a refresh itself is not the numeric edit
+    // that emits tutorial7 at original 0x419d3c..0x419da7.
+    let refresh = adjustment.take_edit_request().unwrap();
+    assert_eq!(refresh, crate::business_edit::Action::Refresh);
+    adjustment.edit_inflight = Some(refresh);
+    assert!(!adjustment.receive_edit(crate::business_edit::edit(
+        &mut session,
+        &assets,
+        target,
+        refresh,
+    )));
+    assert_eq!(adjustment.take_tutorial_producer(), None);
+    assert_eq!(adjustment.take_tutorial_control(), None);
+    let action = adjustment.take_edit_request().unwrap();
+    assert_eq!(
+        action,
+        crate::business_edit::Action::Price {
+            slot: 0,
+            increase: true,
+        }
+    );
     let old = session.world.ledgers.businesses[target.business];
     adjustment.edit_inflight = Some(action);
     adjustment.receive_edit(crate::business_edit::edit(
@@ -3445,17 +3469,37 @@ fn tutorial_six_management_flow(hover_only: bool) {
         host.status(&session).tutorial_message.unwrap().dismissal_id,
         16
     );
-    // Prompt 15 asks for OK only. Original 0x419938/0x40c890 OK dismisses the
-    // panel without Apply (#196): the edited term stays in the city record and
-    // no terms command is scheduled, so the record keeps its dirty byte.
+    // Native 419938 hides the panel; its 418f70 hide callback submits the
+    // player's terms through 464060 before retail tutorial callback53.
     let edited = session.world.ledgers.businesses[target.business];
-    let control = adjustment_control(&mut adjustment, 53).unwrap();
-    assert!(
-        adjustment.edit_request.is_none(),
-        "owned retail OK closes without Apply"
+    let queued = session.live_commands.snapshot().unwrap().len();
+    assert!(adjustment_control(&mut adjustment, 53).is_none());
+    assert_eq!(
+        host.status(&session).tutorial_message.unwrap().dismissal_id,
+        16,
+        "OK waits for the worker submission before advancing the lesson"
+    );
+    let action = adjustment.take_edit_request().unwrap();
+    assert_eq!(action, crate::business_edit::Action::Apply);
+    adjustment.edit_inflight = Some(action);
+    assert!(adjustment.receive_edit(crate::business_edit::edit(
+        &mut session,
+        &assets,
+        target,
+        action,
+    )));
+    let control = adjustment.take_tutorial_control().unwrap();
+    assert_eq!(control, 53);
+    assert_eq!(adjustment.take_tutorial_control(), None);
+    let submitted = session.world.ledgers.businesses[target.business];
+    assert_eq!(submitted[0x208], 0);
+    assert_eq!(&submitted[0x1ec..0x204], &edited[0x1ec..0x204]);
+    assert_eq!(
+        session.live_commands.snapshot().unwrap().len(),
+        queued + 1,
+        "the actual OK submission queues the edited business terms"
     );
     host.tutorial_event(&mut session, &assets, control).unwrap();
-    assert_eq!(session.world.ledgers.businesses[target.business], edited);
     assert_eq!(host.status(&session).tutorial_enabled_controls, vec![11]);
     let control = business_control(&mut business, 11);
     host.tutorial_event(&mut session, &assets, control).unwrap();

@@ -196,7 +196,7 @@ fn initial_margin_keeps_the_product_through_each_slot_store() {
             assert_eq!(word(&business, 0x20), expected);
             assert_eq!(
                 word(&business, 0x218),
-                stocks.iter().map(|&s| u32::from(s)).sum()
+                stocks.iter().map(|&s| u32::from(s)).sum::<u32>()
             );
             for slot in 0..values.len() {
                 assert_eq!(word(&business, 0x1c4 + slot * 4), 0);
