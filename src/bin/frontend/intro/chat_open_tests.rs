@@ -83,13 +83,15 @@ fn comparison_token_opens_chat_and_snapshot_keeps_editor() {
                 // not transport. Live two-peer delivery is checked separately.
                 let mut snapshot = crate::ui::peer_text_test::snapshot();
                 for (i, row) in snapshot.rows.iter_mut().enumerate() {
-                    row.player.kind = if i < 4 {
+                    row.player.kind = if i < 2 {
                         openmt2001::network::RowKind::Human
+                    } else if i < 4 {
+                        openmt2001::network::RowKind::Ai
                     } else {
                         openmt2001::network::RowKind::Closed
                     };
                     row.player.token = i as i8;
-                    row.peer = (i < 4).then_some(i as u8);
+                    row.peer = (i < 2).then_some(i as u8);
                 }
                 status.chat = Some(openmt2001::network::chat::View {
                     snapshot,
