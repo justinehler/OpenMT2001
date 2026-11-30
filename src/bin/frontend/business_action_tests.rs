@@ -522,3 +522,32 @@ fn supplied_action_pages_build_through_production_surface_path() {
         assert!(surfaces.iter().map(|s| s.vertices.len()).sum::<usize>() > 100);
     }
 }
+
+#[test]
+fn trade_completion_cancels_subcontrol_input_and_reloads_inspection() {
+    let assets = assets();
+    let mut view = View {
+        building: Some(17),
+        mode: 2,
+        info: 1,
+        inspection: Some(inspection()),
+        ..Default::default()
+    };
+    let p = Some([
+        (assets.layout.action[0] + assets.layout.action[2]) / 2.,
+        (assets.layout.action[1] + assets.layout.action[3]) / 2.,
+    ]);
+    view.mouse(&assets, p, true);
+    assert!(view.captured());
+    view.trade_completed(16);
+    assert!(view.captured());
+    assert!(!view.refresh);
+    view.trade_completed(17);
+    assert!(!view.captured());
+    assert_eq!(view.mode, 0);
+    assert_eq!(view.info, 0);
+    assert!(view.refresh);
+    view.mouse(&assets, p, false);
+    assert!(view.action.is_none());
+    assert_eq!(view.take_tutorial_control(), None);
+}

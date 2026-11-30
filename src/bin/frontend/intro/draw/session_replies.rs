@@ -153,6 +153,9 @@ impl Intro {
                         ) {
                             view.focus_category(category, &self.assets.selection);
                         }
+                        for &building in &status.traded_buildings {
+                            view.operations.trade_completed(building);
+                        }
                         view.apply_status_camera_events(
                             &status,
                             &self.assets.selection,
