@@ -103,3 +103,25 @@ pub(crate) fn assert_tutorial_two(
         retained.map(|(category, _)| (category, point(other).map(|v| v / 2)))
     );
 }
+
+#[test]
+fn construction_window_retains_inside_map_but_retests_after_leaving() {
+    let bounds = [0., 0., 120., 100.];
+    let blocks = [block(7, -100.), block(8, 100.)];
+    let mut hover = CaptionHover::default();
+    let ordinary = CaptionAdmission::from_status(None, false);
+    let construction = CaptionAdmission::from_status(None, true);
+    assert_eq!(
+        hover.update(bounds, &blocks, Some([100, 100]), ordinary),
+        Some((0, [50, 50]))
+    );
+    assert_eq!(
+        hover.update(bounds, &blocks, Some([140, 100]), construction),
+        Some((0, [70, 50]))
+    );
+    assert_eq!(hover.update(bounds, &blocks, None, construction), None);
+    assert_eq!(
+        hover.update(bounds, &blocks, Some([140, 100]), ordinary),
+        Some((1, [70, 50]))
+    );
+}

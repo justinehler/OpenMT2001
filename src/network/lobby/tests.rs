@@ -140,6 +140,9 @@ fn lobby_wire_round_trips_and_rejects_bad_rows() {
             token: 3,
             ready: true,
         }),
+        Message::LobbyRequest(Request::Character { direction: -1 }),
+        Message::LobbyRequest(Request::Character { direction: 1 }),
+        Message::LobbyRequest(Request::ToggleReady),
         Message::LobbyDenied,
         Message::LobbyRemoved,
     ] {
@@ -153,6 +156,55 @@ fn lobby_wire_round_trips_and_rejects_bad_rows() {
     let mut lobby = host();
     lobby.rows[1].peer = Some(0);
     assert!(lobby.validate().is_err());
+}
+
+#[test]
+fn directional_requests_validate_atomically_and_legacy_edit_bytes_stay_unchanged() {
+    use crate::network::{Frame, Message, codec};
+    let frame = Frame {
+        session: [2; 16],
+        sequence: 0,
+        message: Message::LobbyRequest(Request::Edit {
+            token: 3,
+            ready: true,
+        }),
+    };
+    assert_eq!(&codec::encode(&frame).unwrap()[codec::HEADER..], &[1, 3, 1]);
+    let mut lobby = host();
+    lobby
+        .request(
+            1,
+            Request::Join {
+                name: b"Guest".to_vec(),
+                token: 1,
+            },
+        )
+        .unwrap();
+    let before = lobby.clone();
+    for direction in [i8::MIN, -2, 0, 2, i8::MAX] {
+        let request = Request::Character { direction };
+        assert!(request.validate().is_err());
+        assert!(lobby.request(1, request.clone()).is_err());
+        assert_eq!(lobby, before);
+        let mut bytes = codec::encode(&Frame {
+            message: Message::LobbyRequest(Request::Character { direction: 1 }),
+            ..frame.clone()
+        })
+        .unwrap();
+        bytes[codec::HEADER + 1] = direction as u8;
+        assert!(codec::decode(&bytes).is_err());
+        assert!(
+            codec::encode(&Frame {
+                message: Message::LobbyRequest(request),
+                ..frame.clone()
+            })
+            .is_err()
+        );
+    }
+    for request in [Request::Character { direction: 1 }, Request::ToggleReady] {
+        assert!(lobby.request(5, request).is_err());
+        assert_eq!(lobby, before);
+    }
 }
 
 #[test]
