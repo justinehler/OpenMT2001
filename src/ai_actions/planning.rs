@@ -11,7 +11,7 @@ fn group(catalog: &BusinessCatalog, kind: u32) -> Result<usize, String> {
         .ok_or("AI planning catalog type missing")?[0x5e] as usize)
 }
 fn profile<'a>(player: &Player, profiles: &'a [[u8; 0x650]]) -> Result<&'a [u8; 0x650], String> {
-    profiles
+    crate::ai_profiles::characters(profiles)
         .get(word(&player.bytes, 0x150) as usize)
         .ok_or_else(|| "AI planning profile missing".into())
 }
@@ -32,7 +32,7 @@ pub fn preferred_area_from_catalog(
     profiles: &[[u8; 0x650]],
     catalog: &BusinessCatalog,
 ) -> Result<u32, String> {
-    Ok(*profiles
+    Ok(*crate::ai_profiles::characters(profiles)
         .get(character as usize)
         .ok_or("AI planning profile missing")?
         .get(0x42 + group(catalog, kind)? * 35)
@@ -54,7 +54,7 @@ pub fn floor_count_from_catalog(
             word(&player.bytes, 0x224),
         );
     }
-    let weights = profiles
+    let weights = crate::ai_profiles::characters(profiles)
         .get(character as usize)
         .ok_or("AI floor profile missing")?
         .get(0x36..0x40)

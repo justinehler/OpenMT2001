@@ -12,6 +12,20 @@ const COUNTS: usize = FOOTPRINTS + 52 * 8;
 /// Length of a table that is followed by a copy of those bytes.
 const EXTENDED: usize = PROFILES + FOLLOWING.div_ceil(PROFILE);
 
+/// The characters' own profiles. During a computer player's turn the table is
+/// longer than this; only `from_character`'s row reads may continue past it, so
+/// every lookup of a character goes through here and keeps rejecting one the
+/// original's table does not have.
+pub(crate) fn characters(profiles: &[[u8; PROFILE]]) -> &[[u8; PROFILE]] {
+    &profiles[..profiles.len().min(PROFILES)]
+}
+
+/// [`characters`] for a writer.
+pub(crate) fn characters_mut(profiles: &mut [[u8; PROFILE]]) -> &mut [[u8; PROFILE]] {
+    let count = profiles.len().min(PROFILES);
+    &mut profiles[..count]
+}
+
 /// Current values of the data that follows the profiles.
 pub(crate) struct Following<'a> {
     pub max_block_potential: i32,
@@ -261,6 +275,10 @@ mod tests {
             PROFILES * PROFILE + 0x2640
         );
         assert!(from_character(&table, 10).is_none());
+        // Nor do the lookups of a character's own profile.
+        assert!(table.len() > PROFILES);
+        assert_eq!(characters(&table).len(), PROFILES);
+        assert_eq!(characters_mut(&mut table).len(), PROFILES);
 
         // Writes repeated during a turn are visible to the next read.
         counts[0] = 4;

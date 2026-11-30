@@ -110,7 +110,7 @@ pub fn advance(
                 {
                     player.bytes[0x1400] = 1;
                     let character = word(&player.bytes, 0x150) as usize;
-                    let profile = profiles
+                    let profile = crate::ai_profiles::characters_mut(profiles)
                         .get_mut(character)
                         .ok_or("AI character leaves profile table")?;
                     for at in [0, 0xc, 0x10, 0x28, 0x1c] {
