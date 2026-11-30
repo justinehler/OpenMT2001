@@ -200,6 +200,14 @@ impl Profile {
         self.visible && self.name.is_some() && self.notice.is_none()
     }
 
+    /// Registration enables the full CONFIRM_TEXT input region, including its
+    /// vertical padding (0x495b50); its hit handler selects cursor1 (0x443860).
+    pub fn name_cursor_hover(&self, p: [f32; 2], button_held: bool) -> bool {
+        self.caret_pulses()
+            && !button_held
+            && openmt2001::ui_mesh::parent_hit(self.assets.confirm[3], p, [0.; 2])
+    }
+
     pub fn load(
         index: &ArchiveIndex,
         archive: &[u8],
@@ -1000,6 +1008,34 @@ mod tests {
             profile.erase();
         }
         assert_eq!(profile.name.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn registration_name_cursor_uses_full_field_and_respects_modal_and_buttons() {
+        let scratch = Scratch::new();
+        let mut profile = scratch.load();
+        profile.assets.confirm[3] = [200., 200., 440., 250.];
+        for point in [[201., 201.], [320., 225.], [439., 249.]] {
+            assert!(profile.name_cursor_hover(point, false));
+            assert!(!profile.name_cursor_hover(point, true));
+        }
+        for point in [
+            [199., 225.],
+            [441., 225.],
+            [320., 199.],
+            [320., 251.],
+            [250., 275.],
+        ] {
+            assert!(!profile.name_cursor_hover(point, false));
+        }
+        profile.notice = Some(super::Notice::Duplicate);
+        assert!(!profile.name_cursor_hover([320., 225.], false));
+        profile.notice = None;
+        profile.name = None;
+        assert!(!profile.name_cursor_hover([320., 225.], false));
+        profile.name = Some(String::new());
+        profile.visible = false;
+        assert!(!profile.name_cursor_hover([320., 225.], false));
     }
     struct Scratch(PathBuf);
     impl Scratch {
