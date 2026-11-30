@@ -163,7 +163,7 @@ impl Dialogs for NativeDialogs<'_> {
     }
     fn confirm_disc(&mut self, message: &str) -> bool {
         MessageDialog::new()
-            .set_title("OpenMT2001 disc setup")
+            .set_title("OpenMT2001 setup")
             .set_level(MessageLevel::Info)
             .set_description(message)
             .set_buttons(MessageButtons::OkCancel)
