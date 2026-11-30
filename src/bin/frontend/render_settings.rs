@@ -1,4 +1,4 @@
-//! Opt-in, engine-owned settings. Loading never writes the player's engine.ini.
+//! Opt-in engine settings; legacy engine.ini is a read-only fallback.
 //!
 //! Values use lowercase names: `preset = original|enhanced|custom`,
 //! `frame_layout = stretch|pillarbox|aspect` (Original and Enhanced default to stretch),
@@ -8,6 +8,9 @@
 //! `draw_distance_scale = 1.0..=2.0`, `texture_overrides = true|false`, `fog = true|false`.
 //! The last preset in a file selects its base; other keys override that base.
 use std::{fmt, fs, io::Write, path::Path};
+
+#[path = "render_settings/storage.rs"]
+pub mod storage;
 
 macro_rules! named_values {
     ($name:ident { $($variant:ident => $text:literal),+ $(,)? }) => {
@@ -25,6 +28,7 @@ macro_rules! named_values {
         }
     };
 }
+named_values!(WindowMode { Windowed => "windowed", Borderless => "borderless" });
 named_values!(Preset { Original => "original", Enhanced => "enhanced", Custom => "custom" });
 named_values!(FrameLayout { Stretch => "stretch", Pillarbox => "pillarbox", Aspect => "aspect" });
 named_values!(PostAa { Off => "off", Fxaa => "fxaa" });
@@ -50,6 +54,9 @@ impl fmt::Display for RenderScale {
 #[derive(Clone, Debug, PartialEq)]
 pub struct RenderSettings {
     pub preset: Preset,
+    /// None retains the existing 960x720 logical-pixel window default.
+    pub window_size: Option<(u32, u32)>,
+    pub window_mode: WindowMode,
     pub render_scale: RenderScale,
     pub frame_layout: FrameLayout,
     /// Consumed by the MSAA follow-up to #653.
@@ -78,6 +85,8 @@ impl RenderSettings {
     pub fn original() -> Self {
         Self {
             preset: Preset::Original,
+            window_size: None,
+            window_mode: WindowMode::Windowed,
             render_scale: RenderScale::Fixed,
             frame_layout: FrameLayout::Stretch,
             msaa: 1,
@@ -124,8 +133,8 @@ impl RenderSettings {
             }
         }
     }
-    /// Custom uses Original as its base, matching the loader. Presets without
-    /// overrides stay compact; Original needs no engine-owned file at all.
+    /// Legacy INI representation used for compatibility checks. Custom uses
+    /// Original as its base; an unmodified Original has an empty representation.
     pub fn to_ini(&self) -> String {
         if *self == Self::original() {
             return String::new();
@@ -217,6 +226,7 @@ impl RenderSettings {
     /// CLI precedence: file, then the selected preset, then overrides in order.
     pub fn apply_cli(&mut self, preset: Option<&str>, overrides: &[String]) {
         if let Some(value) = preset {
+            let window = (self.window_size, self.window_mode);
             *self = match value {
                 "original" => Self::original(),
                 "enhanced" => Self::enhanced(),
@@ -225,6 +235,7 @@ impl RenderSettings {
                     Self::original()
                 }
             };
+            (self.window_size, self.window_mode) = window;
         }
         for entry in overrides {
             let result = match entry.split_once('=') {
@@ -251,6 +262,15 @@ impl RenderSettings {
             };
         }
         match key {
+            "window_size" => {
+                self.window_size = storage::parse_window_size(value)?;
+                return Ok(());
+            }
+            "window_mode" => {
+                self.window_mode = WindowMode::parse(value)
+                    .ok_or_else(|| format!("invalid window_mode={value:?}"))?;
+                return Ok(());
+            }
             "frame_layout" => assign!(frame_layout, FrameLayout::parse(value)),
             "render_scale" => assign!(
                 render_scale,
@@ -282,7 +302,7 @@ impl RenderSettings {
         self.preset = Preset::Custom;
         Ok(())
     }
-    fn values(&self) -> [(&'static str, String); 10] {
+    fn values(&self) -> [(&'static str, String); 12] {
         [
             ("render_scale", self.render_scale.to_string()),
             ("msaa", self.msaa.to_string()),
@@ -294,6 +314,8 @@ impl RenderSettings {
             ("texture_overrides", self.texture_overrides.to_string()),
             ("frame_layout", self.frame_layout.to_string()),
             ("fog", self.fog.to_string()),
+            ("window_size", storage::window_size_text(self.window_size)),
+            ("window_mode", self.window_mode.to_string()),
         ]
     }
     pub fn startup_line(&self) -> String {
@@ -319,7 +341,7 @@ pub struct EnginePage {
     pressed: Option<usize>,
 }
 impl EnginePage {
-    pub const LABELS: [&'static str; 11] = [
+    pub const LABELS: [&'static str; 13] = [
         "Preset",
         "Render scale",
         "MSAA",
@@ -331,6 +353,8 @@ impl EnginePage {
         "Texture overrides",
         "Frame layout",
         "Fog",
+        "Window size",
+        "Window mode",
     ];
     pub fn new(settings: RenderSettings) -> Self {
         Self {
@@ -351,14 +375,18 @@ impl EnginePage {
         self.error = None;
         self.pressed = None;
     }
+    /// Legacy profile-owned settings route retained for isolated callers.
+    pub fn close(&mut self, profile_root: &Path) -> Result<(), String> {
+        self.close_with_store(&storage::Store::Profile(profile_root.into()))
+    }
     /// On failure keep the page and edits available for retry.
-    pub fn close(&mut self, profile_root: &Path) -> std::io::Result<()> {
+    pub fn close_with_store(&mut self, store: &storage::Store) -> Result<(), String> {
         if self
             .opened
             .as_ref()
             .is_some_and(|before| *before != self.settings)
         {
-            self.settings.save(profile_root)?;
+            store.save(&self.settings)?;
         }
         self.opened = None;
         self.pressed = None;
@@ -370,7 +398,7 @@ impl EnginePage {
             .collect()
     }
     pub fn row_bounds(row: usize) -> [f32; 4] {
-        [72., 96. + row as f32 * 24., 568., 118. + row as f32 * 24.]
+        [72., 96. + row as f32 * 20., 568., 115. + row as f32 * 20.]
     }
     pub fn pointer(&mut self, pointer: Option<[f32; 2]>) {
         self.pointer = pointer;
@@ -409,6 +437,7 @@ impl EnginePage {
         let s = &mut self.settings;
         match self.selected {
             0 => {
+                let window = (s.window_size, s.window_mode);
                 *s = match next(
                     s.preset,
                     &[Preset::Original, Preset::Enhanced, Preset::Custom],
@@ -421,6 +450,7 @@ impl EnginePage {
                         ..s.clone()
                     },
                 };
+                (s.window_size, s.window_mode) = window;
                 return;
             }
             1 => {
@@ -476,6 +506,31 @@ impl EnginePage {
                 )
             }
             10 => s.fog = !s.fog,
+            11 => {
+                s.window_size = next(
+                    s.window_size,
+                    &[
+                        None,
+                        Some((800, 600)),
+                        Some((1024, 768)),
+                        Some((1280, 720)),
+                        Some((1600, 900)),
+                        Some((1920, 1080)),
+                        Some((2560, 1440)),
+                        Some((3840, 2160)),
+                    ],
+                    direction,
+                );
+                return;
+            }
+            12 => {
+                s.window_mode = next(
+                    s.window_mode,
+                    &[WindowMode::Windowed, WindowMode::Borderless],
+                    direction,
+                );
+                return;
+            }
             _ => return,
         }
         s.preset = Preset::Custom;
@@ -513,7 +568,8 @@ mod tests {
         let root = scratch.0.join("settings");
         let mut page = EnginePage::new(RenderSettings::original());
         page.open();
-        page.close(&root).unwrap();
+        page.close_with_store(&storage::Store::Profile(root.clone()))
+            .unwrap();
         assert!(
             !root.exists(),
             "no directory or file created on an unchanged visit"
@@ -527,7 +583,8 @@ mod tests {
         .unwrap();
         fs::write(root.join("MTOPT001"), b"original options").unwrap();
         page.open();
-        page.close(&root).unwrap();
+        page.close_with_store(&storage::Store::Profile(root.clone()))
+            .unwrap();
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
             "# keep comments verbatim on no-op\npreset = original\n"
@@ -539,7 +596,8 @@ mod tests {
         page.cycle(-1);
         assert_eq!(page.settings.preset, Preset::Custom);
         assert_eq!(page.settings.msaa, 2);
-        page.close(&root).unwrap();
+        page.close_with_store(&storage::Store::Profile(root.clone()))
+            .unwrap();
         assert_eq!(RenderSettings::load(&root), page.settings);
         assert_eq!(
             fs::read(root.join("MTOPT001")).unwrap(),
@@ -554,7 +612,8 @@ mod tests {
         page.selected = 0;
         page.cycle(1); // Custom -> Original
         assert_eq!(page.settings, RenderSettings::original());
-        page.close(&root).unwrap();
+        page.close_with_store(&storage::Store::Profile(root.clone()))
+            .unwrap();
         assert!(!path.exists());
     }
     #[test]
@@ -565,7 +624,8 @@ mod tests {
         let scratch = openmt2001::fixtures::ScratchDirectory::new("fog-settings");
         let mut page = EnginePage::new(RenderSettings::load(&scratch.0));
         page.open();
-        page.selected = EnginePage::LABELS.iter().position(|s| *s == "Fog").unwrap();
+        let fog_row = EnginePage::LABELS.iter().position(|s| *s == "Fog").unwrap();
+        page.selected = fog_row;
         page.cycle(1);
         assert!(!page.settings.fog);
         page.close(&scratch.0).unwrap();
@@ -575,7 +635,7 @@ mod tests {
         );
         assert_eq!(RenderSettings::load(&scratch.0), page.settings);
         page.open();
-        page.selected = EnginePage::LABELS.len() - 1;
+        page.selected = fog_row;
         page.cycle(-1);
         page.close(&scratch.0).unwrap();
         assert!(RenderSettings::load(&scratch.0).fog);
@@ -604,11 +664,15 @@ mod tests {
         let mut page = EnginePage::new(RenderSettings::original());
         page.open();
         page.cycle(1);
-        assert!(page.close(&root).is_err());
+        assert!(
+            page.close_with_store(&storage::Store::Profile(root.clone()))
+                .is_err()
+        );
         assert!(page.visible());
         assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
         fs::remove_dir(root.join("engine.ini")).unwrap();
-        page.close(&root).unwrap();
+        page.close_with_store(&storage::Store::Profile(root.clone()))
+            .unwrap();
         assert!(!page.visible());
         assert_eq!(RenderSettings::load(&root), RenderSettings::enhanced());
     }
@@ -627,6 +691,8 @@ mod tests {
             (8, 2),
             (9, 3),
             (10, 2),
+            (11, 8),
+            (12, 2),
         ] {
             page.settings = RenderSettings::original();
             page.selected = row;

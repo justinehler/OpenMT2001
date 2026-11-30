@@ -530,47 +530,6 @@ fn per_peer_ai_offer_context_is_blanked_and_accounts_are_kept() {
     }
 }
 
-/// Construct one staged city and link it to its lobby worker exactly as
-/// `fresh_connected_joined` does.
-fn link<'s>(
-    inputs: &'s SceneInputs,
-    ticket: &Ticket,
-    stage: &Staged,
-    worker: Handle,
-) -> crate::fresh_city::Session<'s> {
-    let mut session = inputs.construct_connected(ticket, stage, None).unwrap();
-    let binding = worker
-        .bind_world(session.world.topology.epoch().serial())
-        .unwrap();
-    let commands = network::commands::Adapter::new(
-        binding,
-        ticket.view.host,
-        ticket.view.local_peer,
-        stage.peers.clone(),
-    )
-    .unwrap();
-    let mut synchronization = network::synchronization::Synchronization::new(
-        binding,
-        ticket.view.host,
-        ticket.view.local_peer,
-        stage.peers.clone(),
-    )
-    .unwrap();
-    session.network_command_timer =
-        Some(synchronization.enable(&mut session.hooks.timers).unwrap());
-    synchronization
-        .barrier
-        .open(&mut session.world.city.pause, &mut session.hooks.timers)
-        .unwrap();
-    session.connected = Some(Connection {
-        synchronization,
-        commands,
-        binding,
-        worker,
-    });
-    session
-}
-
 /// A host and a client brought up through the real lobby over loopback and
 /// linked as a connected start links them: host slot 0, client slot 1.
 fn with_linked_pair(body: impl for<'s> FnOnce(&mut LinkedPair<'s, '_>)) {
@@ -598,6 +557,17 @@ fn with_linked_pair(body: impl for<'s> FnOnce(&mut LinkedPair<'s, '_>)) {
 /// loopback and linked as a connected start links them. Peer `n` is compact
 /// player slot `n`; the host is peer 0.
 fn with_linked_peers<const PEERS: usize>(
+    body: impl for<'s> FnOnce(
+        [crate::fresh_city::Session<'s>; PEERS],
+        &crate::fresh_city::CommandAssets<'_, '_>,
+        &openmt2001::pe::PeImage<'_>,
+    ),
+) {
+    with_linked_peers_after_lobby(|_| {}, body);
+}
+
+fn with_linked_peers_after_lobby<const PEERS: usize>(
+    before_start: impl FnOnce(&[Handle]),
     body: impl for<'s> FnOnce(
         [crate::fresh_city::Session<'s>; PEERS],
         &crate::fresh_city::CommandAssets<'_, '_>,
@@ -664,6 +634,7 @@ fn with_linked_peers<const PEERS: usize>(
         matches!(u, Update::Lobby(v)
             if v.snapshot.capacity().0 == PEERS && v.snapshot.start_enabled())
     });
+    before_start(&workers);
     workers[0].action(Action::Start).unwrap();
     let inputs: [_; PEERS] = std::array::from_fn(|_| inputs());
     let staged: Vec<_> = workers
@@ -681,10 +652,18 @@ fn with_linked_peers<const PEERS: usize>(
     for worker in &workers {
         wait(worker, |u| matches!(u, Update::Validated));
     }
-    let mut peers = workers.into_iter().zip(&staged).zip(&inputs);
+    let mut peers = workers.into_iter().zip(staged).zip(&inputs);
     let sessions: [_; PEERS] = std::array::from_fn(|_| {
         let ((worker, (ticket, stage)), inputs) = peers.next().unwrap();
-        link(inputs, ticket, stage, worker)
+        inputs
+            .connect_joined(
+                Prepared {
+                    request: Request { ticket, worker },
+                    stage,
+                },
+                None,
+            )
+            .unwrap()
     });
     let image = openmt2001::pe::PeImage::parse(&inputs[0].executable).unwrap();
     let board = inputs[0].styled_board(&image).unwrap();
@@ -695,6 +674,87 @@ fn with_linked_peers<const PEERS: usize>(
         file: &file,
     };
     body(sessions, &assets, &image);
+}
+
+#[test]
+#[ignore = "requires original assets; lobby chat through real connected Start and Sessions"]
+fn connected_start_clears_lobby_chat_and_city_delivery_echo_survives_repaint() {
+    fn wait_lines(worker: &Handle, expected: &[&[u8]]) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            worker.validate().unwrap();
+            let view = worker.chat_view().unwrap();
+            if view.lines.len() == expected.len() {
+                assert_eq!(
+                    view.lines
+                        .iter()
+                        .map(|l| l.text.as_slice())
+                        .collect::<Vec<_>>(),
+                    expected
+                );
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < until,
+                "chat delivery timed out: {view:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(|| {
+            with_linked_peers_after_lobby(
+                |workers| {
+                    assert!(workers[0].submit_chat(b"lobby".to_vec(), None).unwrap());
+                    for worker in workers {
+                        wait_lines(worker, &[b"Host: lobby"]);
+                    }
+                    assert!(workers[1].submit_chat(b"ready".to_vec(), None).unwrap());
+                    for worker in workers {
+                        wait_lines(worker, &[b"Host: lobby", b"Client: ready"]);
+                    }
+                },
+                |sessions: [crate::fresh_city::Session<'_>; 2], _, _| {
+                    let mut frames = std::array::from_fn::<_, 2, _>(|_| {
+                        crate::live_host::Host::new([100., 120., 100.])
+                    });
+                    for (session, frame) in sessions.iter().zip(&mut frames) {
+                        let connection = session.connected.as_ref().unwrap();
+                        connection
+                            .worker
+                            .validate_binding(connection.binding)
+                            .unwrap();
+                        assert!(frame.status(session).chat.unwrap().lines.is_empty());
+                    }
+                    let mut recipients = network::chat::Recipients::default();
+                    recipients.all();
+                    assert!(
+                        sessions[1]
+                            .connected
+                            .as_ref()
+                            .unwrap()
+                            .worker
+                            .submit_chat(b"city".to_vec(), Some(recipients))
+                            .unwrap()
+                    );
+                    for (session, frame) in sessions.iter().zip(&mut frames) {
+                        wait_lines(
+                            &session.connected.as_ref().unwrap().worker,
+                            &[b"Client: city"],
+                        );
+                        for _ in 0..3 {
+                            let chat = frame.status(session).chat.unwrap();
+                            assert_eq!(chat.lines.len(), 1);
+                            assert_eq!(chat.lines[0].text, b"Client: city");
+                        }
+                    }
+                },
+            );
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 /// Record 12 without its activity timer list. Those timers accumulate each

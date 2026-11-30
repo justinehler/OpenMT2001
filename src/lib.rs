@@ -44,6 +44,7 @@ pub mod navigator_map;
 pub mod network;
 pub mod opening_sequence;
 pub mod panels;
+pub mod patch;
 pub mod pause;
 pub mod pavement_resource;
 pub mod pe;

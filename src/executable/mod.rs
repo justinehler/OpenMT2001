@@ -1,8 +1,10 @@
 //! The boundary between the user's executable and the engine's 1.4 data keys.
 //! All parsing is read-only; native code and addresses are never executed.
 
+pub mod known;
 pub mod notice;
 pub mod raw_pe;
+pub mod registrations;
 pub mod resolver;
 pub mod schema;
 
@@ -16,6 +18,7 @@ use schema::*;
 pub struct ExecutableData {
     raw: RawPe<'static>,
     resolution: Resolution,
+    registrations: std::sync::OnceLock<Result<registrations::Registrations, String>>,
 }
 
 impl ExecutableData {
@@ -23,7 +26,11 @@ impl ExecutableData {
         let raw = RawPe::parse_owned(bytes).map_err(ResolveError::Malformed)?;
         resolution.validate_sources(&raw)?;
         notice::Report::current().include_resolution(&resolution);
-        Ok(Self { raw, resolution })
+        Ok(Self {
+            raw,
+            resolution,
+            registrations: std::sync::OnceLock::new(),
+        })
     }
 
     pub fn raw(&self) -> &RawPe<'_> {
@@ -31,6 +38,13 @@ impl ExecutableData {
     }
     pub fn resolution(&self) -> &Resolution {
         &self.resolution
+    }
+
+    pub fn registration_data(&self) -> Result<&registrations::Registrations, ResolveError> {
+        self.registrations
+            .get_or_init(|| registrations::Registrations::discover(&self.raw))
+            .as_ref()
+            .map_err(|error| ResolveError::Malformed(error.clone()))
     }
 
     pub fn view(&self) -> crate::pe::PeImage<'_> {
@@ -52,9 +66,9 @@ impl Resolver for ExecutableData {
     }
 
     fn registrations(&self, family: RegistrationFamily) -> Result<&[Registration], ResolveError> {
-        // Registration decoders add typed products here, rather than pretending
-        // normalized instruction bytes are payload tables.
-        Err(ResolveError::UnresolvedRegistrations(family))
+        self.registration_data()?
+            .family(family)
+            .map_err(|_| ResolveError::UnresolvedRegistrations(family))
     }
 }
 
