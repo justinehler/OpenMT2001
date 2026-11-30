@@ -355,9 +355,25 @@ impl Intro {
         }
         Ok(())
     }
+    pub(crate) fn chat_text_focused(&self) -> bool {
+        self.inspection.as_ref().is_some_and(|view| {
+            view.chat_panel.open
+                && !view.options_visible()
+                && !view.settings_visible()
+                && !view.save_visible()
+                && !view.prompts.blocks_controls()
+                && !view.stats_requested
+                && view.result.is_none()
+                && view.result_pending.is_none()
+                && !view
+                    .live_status
+                    .as_ref()
+                    .is_some_and(|status| status.stats.is_some() || status.result_request.is_some())
+        })
+    }
     pub fn inspection_text(&mut self, text: &str) {
-        if let Some(view) = &mut self.inspection
-            && view.chat_panel.open
+        if self.chat_text_focused()
+            && let Some(view) = &mut self.inspection
         {
             if let Some(menu) = &self.menu {
                 view.chat_panel.text(text, |candidate| {
@@ -529,6 +545,7 @@ impl Intro {
             }
             view.cursor = Some(position);
             view.pointer = internal_pointer(position, size, self.frame_layout);
+            view.chat_panel.pointer(view.pointer);
             view.world_pointer = if self.frame_layout == crate::render_settings::FrameLayout::Aspect
             {
                 world_pointer(position, size, self.frame_layout)
@@ -2406,6 +2423,7 @@ impl Intro {
             if let Some(result) = &mut view.result {
                 result.bypass.clear();
             }
+            view.chat_panel.cancel_press();
             view.keys = [false; 4];
             view.navigation_pressed = false;
             view.details_pressed = false;

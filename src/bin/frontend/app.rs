@@ -1,3 +1,4 @@
+use crate::chat_panel::{InspectionKey, inspection_key_route};
 use crate::present::Presenter;
 use openmt2001::stall::SenderExt;
 use std::{
@@ -719,23 +720,30 @@ impl App {
             && intro.inspecting()
         {
             match &event {
-                WindowEvent::KeyboardInput { event, .. } => {
-                    if let Key::Named(key) = event.logical_key
-                        && let Err(e) = intro.inspection_keyboard(
-                            key,
-                            event.state == ElementState::Pressed,
-                            city_key_admitted,
-                        )
-                    {
-                        self.failure = Some(e);
-                        event_loop.exit();
-                    }
-                    if event.state == ElementState::Pressed
-                        && let Key::Character(text) = &event.logical_key
-                        && !self.modifiers.control_key()
-                        && !self.modifiers.super_key()
-                    {
-                        intro.inspection_text(text);
+                WindowEvent::KeyboardInput {
+                    event,
+                    is_synthetic,
+                    ..
+                } => {
+                    match inspection_key_route(
+                        &event.logical_key,
+                        event.state,
+                        self.modifiers,
+                        intro.chat_text_focused(),
+                        *is_synthetic,
+                    ) {
+                        Some(InspectionKey::Named(key)) => {
+                            if let Err(e) = intro.inspection_keyboard(
+                                key,
+                                event.state == ElementState::Pressed,
+                                city_key_admitted,
+                            ) {
+                                self.failure = Some(e);
+                                event_loop.exit();
+                            }
+                        }
+                        Some(InspectionKey::Text(text)) => intro.inspection_text(text),
+                        None => (),
                     }
                     return;
                 }
