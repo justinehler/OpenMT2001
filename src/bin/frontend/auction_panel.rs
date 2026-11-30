@@ -701,14 +701,18 @@ impl Assets {
             .get(id)
             .ok_or("Auction language index")?
             .clone();
+        // 0x4e7fe0 does not rescan bytes inserted by an earlier argument.
+        let mut start = 0;
         for value in substitutions {
-            let at = text
+            let at = text[start..]
                 .windows(2)
                 .position(|s| {
                     s[0] == b'%' - 32 && [b'd' - 32, b's' - 32, b'i' - 32].contains(&s[1])
                 })
-                .ok_or("Auction language placeholder")?;
+                .ok_or("Auction language placeholder")?
+                + start;
             text.splice(at..at + 2, value.iter().copied());
+            start = at + value.len();
         }
         self.text_content(surfaces, font, bounds, &text)
     }
