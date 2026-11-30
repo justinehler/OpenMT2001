@@ -192,6 +192,85 @@ mod tests {
     }
 
     #[test]
+    fn stock_arrow_submission_keeps_active_target_until_delayed_dispatch() {
+        let mut businesses = vec![[0; 544]; 600];
+        let row = &mut businesses[31];
+        row[0x21c] = 1;
+        row[0xa] = 1;
+        row[0x210..0x214].copy_from_slice(&31u32.to_le_bytes());
+        row[0x1b8..0x1ba].copy_from_slice(&3i16.to_le_bytes());
+        row[0x1e0..0x1e2].copy_from_slice(&3i16.to_le_bytes());
+        let mut building = [0; 64];
+        building[8] = 1;
+        openmt2001::economy::adjust_stock_target(row, &building, 10.0, &[0, u32::MAX], 1.0, 0, 2)
+            .unwrap();
+        assert_eq!(&row[0x1e0..0x1e2], &2i16.to_le_bytes());
+        assert_eq!(&row[0x1b8..0x1ba], &3i16.to_le_bytes());
+        let mut queue = openmt2001::economy::LocalBusinessCommands::default();
+        queue
+            .submit_pending(&mut businesses, 0, 10000, |_, _| {
+                panic!("applied on submit")
+            })
+            .unwrap();
+        assert_eq!(businesses[31][0x208], 0);
+        let mut seen = Vec::new();
+        for tick in [10001, 10024, 10025, 10026] {
+            queue
+                .drain(&mut [tick, tick], |command| {
+                    assert_eq!(command.terms.stock_targets[0], 2);
+                    seen.push((tick, command.business_index));
+                    Ok(())
+                })
+                .unwrap();
+            if tick < 10025 {
+                assert!(seen.is_empty());
+            }
+        }
+        assert_eq!(seen, [(10025, 31)]);
+        assert_eq!(&businesses[31][0x1b8..0x1ba], &3i16.to_le_bytes());
+    }
+
+    #[test]
+    fn rent_arrow_submits_pending_charge_and_preserves_active_until_dispatch() {
+        let mut businesses = vec![[0; 544]; 600];
+        let row = &mut businesses[31];
+        row[..4].copy_from_slice(&1u32.to_le_bytes());
+        row[0x21c] = 1;
+        row[0xa] = 1;
+        row[0x210..0x214].copy_from_slice(&31u32.to_le_bytes());
+        row[0x1dc..0x1e0].copy_from_slice(&0.4f32.to_le_bytes());
+        row[0x204..0x208].copy_from_slice(&0.4f32.to_le_bytes());
+        monetary_step(row, 0x204, true, true);
+        assert_eq!(&row[0x204..0x208], &0.5f32.to_le_bytes());
+        assert_eq!(&row[0x1dc..0x1e0], &0.4f32.to_le_bytes());
+        let mut queue = openmt2001::economy::LocalBusinessCommands::default();
+        queue
+            .submit_pending(&mut businesses, 0, 10000, |_, _| {
+                panic!("rent applied before its delay")
+            })
+            .unwrap();
+        assert_eq!(businesses[31][0x208], 0);
+        let mut applied = Vec::new();
+        for tick in [10001, 10024, 10025, 10026] {
+            queue
+                .drain(&mut [tick, tick], |command| {
+                    assert_eq!(command.terms.rent.to_bits(), 0.5f32.to_bits());
+                    applied.push((tick, command.business_index));
+                    Ok(())
+                })
+                .unwrap();
+            if tick < 10025 {
+                assert!(applied.is_empty());
+            }
+        }
+        assert_eq!(applied, [(10025, 31)]);
+        assert_eq!(&businesses[31][0x1dc..0x1e0], &0.4f32.to_le_bytes());
+        businesses[31][0x204..0x208].copy_from_slice(&0.1f32.to_le_bytes());
+        monetary_step(&mut businesses[31], 0x204, false, true);
+        assert_eq!(&businesses[31][0x204..0x208], &0.1f32.to_le_bytes());
+    }
+
+    #[test]
     #[ignore = "requires original business adjustment arrow fixture"]
     fn matches_native_monetary_arrows() {
         let bytes = std::fs::read(openmt2001::fixtures::path("NATIVE_BUSINESS_EDIT")).unwrap();

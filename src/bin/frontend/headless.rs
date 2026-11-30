@@ -62,7 +62,7 @@ connected options (--host only):
   --quit-at TICK        (any connected peer) quit through Options > Quit > Yes
                         once Total reaches TICK; it ends with quit
   --actions FILE        timed actions for the local human (local runs support
-                        price; connected peers support all listed actions).
+                        price, stock and rent; connected peers support all listed actions).
                         One `TICK ACTION ARGS...` per line: buy,
                         offer, build, price, stock, rent, sell, convert,
                         demolish, card, chat (see headless/actions.rs). Each
@@ -1897,10 +1897,14 @@ mod tests {
             10000
         );
         std::fs::write(&file, "10000 stock 30 0 +1").unwrap();
+        assert!(parse_file().is_ok());
+        std::fs::write(&file, "10000 rent 30 +1").unwrap();
+        assert!(parse_file().is_ok());
+        std::fs::write(&file, "10000 demolish 30").unwrap();
         assert!(
             parse_file()
                 .unwrap_err()
-                .contains("stock is unsupported in a local run")
+                .contains("demolish is unsupported in a local run")
         );
         std::fs::remove_file(file).unwrap();
     }

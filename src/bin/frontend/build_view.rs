@@ -1331,14 +1331,11 @@ impl State {
         if self.step > 2 && hit(STEP_BACK[2], p) {
             return Some(89);
         }
+        if let Some(step) = self.completed_choice_at(p) {
+            return Some(100 + step as u32);
+        }
         if self.step > 2 && hit(STEP_CHOICES[2], p) {
             return Some(90);
-        }
-        // Completed choices retain their caption bounds, short of the back icons.
-        for (step, bounds) in STEP_CHOICES.iter().enumerate() {
-            if step < self.step && p[0] <= 166.8038 && hit(*bounds, p) {
-                return Some(100 + step as u32);
-            }
         }
         match self.step {
             0 => self
@@ -1365,6 +1362,15 @@ impl State {
             }
             _ => None,
         }
+    }
+    fn completed_choice_at(&self, p: [f32; 2]) -> Option<usize> {
+        // 0x420f20 overlays the captions with transparent mode-3 children,
+        // ending 22 units short of the text's right edge (before the arrows).
+        // 0x423900 exposes the footprint child (tutorial102) only at stage3.
+        STEP_CHOICES
+            .iter()
+            .take(self.step)
+            .position(|&[l, t, r, b]| hit([l, t, r - 22., b], p))
     }
     fn release_reservation(&self) {
         if let Some(release) = &self.release_preview {
@@ -1651,6 +1657,9 @@ impl State {
         if let Some(i) = STEP_BACK.iter().take(self.step).position(|r| hit(*r, p)) {
             return Some(6 + i as u8);
         }
+        if let Some(i) = self.completed_choice_at(p) {
+            return Some(21 + i as u8);
+        }
         match self.step {
             0 => self
                 .type_at(p)
@@ -1855,7 +1864,11 @@ impl State {
         let previous_step = STEPS
             .iter()
             .position(|r| hit(*r, p) && hit(*r, origin))
-            .or_else(|| STEP_BACK.iter().position(|r| hit(*r, p) && hit(*r, origin)));
+            .or_else(|| STEP_BACK.iter().position(|r| hit(*r, p) && hit(*r, origin)))
+            .or_else(|| {
+                self.completed_choice_at(p)
+                    .filter(|&step| self.completed_choice_at(origin) == Some(step))
+            });
         if let Some(step) = previous_step
             && step < self.step
         {
@@ -1867,9 +1880,10 @@ impl State {
             }
             self.quote = None;
             self.reset_preview();
-            // Both native drag-back children return to footprint selection;
-            // native type/use back regions emit no tutorial callback.
-            if step == 2 && hit(STEP_BACK[2], p) {
+            // 0x4249f6..0x424a14 routes the circle, region and arrow to
+            // 0x424f23: reset, enter footprint selection, then tutorial89.
+            // Type/use back controls emit no tutorial callback.
+            if step == 2 {
                 self.tutorial_activated = Some(89);
             }
             return true;
@@ -2776,11 +2790,23 @@ pub fn verify_live_context(
     // Controlled design0 keeps this input/quote fixture independent of RNG.
     state.apply_placement_choices([0; 3]);
     assert_eq!(state.step, 3);
-    // The caption is a native 43e9a0 text child, not one of the planner's
-    // event12 back controls. Tutorial90's separate gate remains addressable.
-    state.pointer(Some([200, 210]));
+    // Text90 remains separate from the transparent mode-3 region102.
+    state.pointer(Some([370, 210]));
     assert_eq!(state.tutorial_control_at(), Some(90));
-    assert!(!click(&mut state, [200, 210]));
+    assert!(!click(&mut state, [370, 210]));
+    assert_eq!(state.step, 3);
+    state.pointer(Some([200, 210]));
+    assert_eq!(state.tutorial_control_at(), Some(102));
+    assert!(click(&mut state, [200, 210]));
+    assert_eq!(state.step, 2);
+    assert_eq!(state.take_tutorial_control(), Some(89));
+    assert_eq!(state.plate_cells, PlateCells::default());
+    state.pointer(Some(a.map(|v| v as i32)));
+    state.mouse(true);
+    state.pointer(Some(b.map(|v| v as i32)));
+    state.mouse(false);
+    assert!(state.take_placement_request());
+    state.apply_placement_choices([0; 3]);
     assert_eq!(state.step, 3);
     assert!(state.needs_quote);
     assert!(!state.can_submit());
@@ -4158,6 +4184,93 @@ mod plate_readout_tests {
         state.mouse(false);
         assert_eq!(state.step, 2);
         assert_eq!(state.plate_cells.label(), "1 x 1");
+    }
+
+    #[test]
+    fn completed_choice_region_arrow_and_circle_return_on_release() {
+        for step in 0..3 {
+            for (control, bounds) in [
+                (Some(100 + step as u32), STEP_CHOICES[step]),
+                ((step == 2).then_some(89), STEP_BACK[step]),
+                (None, STEPS[step]),
+            ] {
+                let mut state = planner();
+                state.step = 3;
+                state.plate_cells = PlateCells { first: 8, last: 24 };
+                state.preview_phase = Some(9);
+                state.preview_draws = 1;
+                let point = [
+                    (bounds[0] + bounds[2]) as i32,
+                    (bounds[1] + bounds[3]) as i32,
+                ];
+                state.pointer(Some(point));
+                if let Some(control) = control {
+                    assert_eq!(state.tutorial_control_at(), Some(control));
+                }
+                assert!(!state.mouse(true), "mode3 waits for release");
+                assert!(
+                    state.pointer_click_cue(),
+                    "transparent children cue on press"
+                );
+                assert!(!state.pointer_click_cue());
+                assert_eq!(state.step, 3);
+                assert_eq!(state.take_tutorial_control(), None);
+                assert!(state.mouse(false));
+                assert_eq!(state.step, step);
+                assert_eq!(state.preview_phase, None);
+                assert_eq!(state.preview_draws, 0);
+                assert_eq!(state.take_tutorial_control(), (step == 2).then_some(89));
+                assert_eq!(state.take_tutorial_control(), None);
+                if step == 2 {
+                    assert_eq!(state.plate_cells, PlateCells::default());
+                }
+                assert!(!state.mouse(false), "release does not repeat the callback");
+            }
+        }
+    }
+
+    #[test]
+    fn completed_footprint_region_is_separate_from_text_and_other_back_controls() {
+        let region = [200, 210];
+        let arrow = [350, 210];
+        let text = [370, 210];
+        for (press, release) in [
+            (region, text),
+            (text, region),
+            (region, arrow),
+            (arrow, region),
+            (region, [200, 155]),
+        ] {
+            let mut state = planner();
+            state.step = 3;
+            state.pointer(Some(press));
+            state.mouse(true);
+            state.pointer(Some(release));
+            assert!(
+                !state.mouse(false),
+                "cross-control release must not navigate"
+            );
+            assert_eq!(state.step, 3);
+            assert_eq!(state.take_tutorial_control(), None);
+        }
+        let mut state = planner();
+        state.step = 3;
+        state.pointer(Some(text));
+        assert_eq!(state.tutorial_control_at(), Some(90));
+        state.mouse(true);
+        assert!(!state.pointer_click_cue(), "text child is silent");
+        assert!(!state.mouse(false));
+        state.pointer(Some(region));
+        assert_eq!(state.tutorial_control_at(), Some(102));
+        for step in 0..3 {
+            state.step = step;
+            assert_eq!(state.tutorial_control_at(), None);
+            state.mouse(true);
+            assert!(!state.pointer_click_cue());
+            state.mouse(false);
+            assert_eq!(state.step, step, "footprint region is hidden before stage3");
+            assert_eq!(state.take_tutorial_control(), None);
+        }
     }
 }
 

@@ -244,6 +244,8 @@ impl Host {
                 self.pending_prompts.clear();
                 self.pending_prompt_closes.clear();
                 self.prompt_promotions_seen = 0;
+                self.prompt_closes_seen = 0;
+                self.prompt_state.lock().clear();
                 session.hooks.end_prompts();
                 self.event_list_visible = false;
                 self.event_list_opening = false;

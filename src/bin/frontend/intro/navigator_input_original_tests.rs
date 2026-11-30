@@ -28,12 +28,11 @@ fn status(intro: &mut Intro, sender: &mpsc::Sender<FreshRequest>) -> crate::live
         }
     }
 }
-fn observe(intro: &mut Intro, mut status: crate::live_host::Status) {
+fn observe(intro: &mut Intro, status: crate::live_host::Status) {
     let view = intro.inspection.as_mut().unwrap();
     view.apply_status_camera_events(&status, &intro.assets.selection, &intro.assets.navigation)
         .unwrap();
-    view.prompts
-        .apply_requests(std::mem::take(&mut status.prompts), &status.prompt_closes);
+    view.prompts = status.prompt_state.clone();
     view.live_status = Some(status);
 }
 fn wait_for_held_pass(intro: &mut Intro) {

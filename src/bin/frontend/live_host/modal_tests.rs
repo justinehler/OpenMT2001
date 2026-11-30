@@ -313,3 +313,174 @@ fn original_live_modal_keys_and_timeouts() {
         .join()
         .unwrap();
 }
+
+fn timed_modal(remaining: i32, context: u32) -> prompt_queue::Request {
+    prompt_queue::Request {
+        script: None,
+        dialog: Some(openmt2001::human_dialog::Dialog {
+            timeout_ticks: Some(remaining),
+            context,
+            ..Default::default()
+        }),
+        title: 0,
+        body: 0,
+        dismissal_id: 0,
+        card: None,
+    }
+}
+
+fn synthetic_modal_pass(
+    host: &mut Host,
+    pause: &openmt2001::pause::State,
+    mut reply: impl FnMut(&mut Host, openmt2001::human_dialog::Reply),
+) -> Vec<openmt2001::ai_messages::offers::auction::announcement::Panel> {
+    use openmt2001::ai_messages::offers::auction::announcement::Panel;
+    let mut trace = vec![];
+    host.walk_interface(pause, |host, panel| {
+        trace.push(panel);
+        if panel == Panel::Message {
+            let event = host.prompt_state.lock().timeout_event();
+            if let Some(prompt_queue::TimeoutEvent::Dialog(response)) = event {
+                assert_eq!(
+                    host.prompt_state.request().unwrap().dialog.unwrap().context,
+                    response.context,
+                    "the old slot remains active throughout its callback"
+                );
+                reply(host, response);
+                host.collect_prompt_promotions();
+                host.prompt_state.lock().finish_dismiss(vec![]);
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+    trace
+}
+
+#[test]
+fn modal_promotion_expires_one_pass_earlier_at_the_native_boundary() {
+    use openmt2001::ai_messages::offers::auction::announcement::Panel::*;
+    let pause = openmt2001::pause::State::default();
+    for remaining in [0, 1, 3, 1000] {
+        for promoting in [false, true] {
+            let mut host = Host::new([0.; 3]);
+            host.game_active = true;
+            host.pending_prompts.push(timed_modal(remaining, 17));
+            if promoting {
+                host.announcement_dispatch.show_announcement();
+            }
+            let mut closed = vec![];
+            for pass in 1..=remaining.max(1) + 1 {
+                let trace = synthetic_modal_pass(&mut host, &pause, |_, reply| {
+                    closed.push((pass, reply.context))
+                });
+                assert_eq!(trace.iter().filter(|&&p| p == Announcement).count(), 1);
+                if pass == 1 {
+                    assert_eq!(
+                        trace,
+                        if promoting {
+                            vec![Message, Announcement, Message]
+                        } else {
+                            vec![Message, Announcement]
+                        }
+                    );
+                }
+            }
+            let expected = if promoting {
+                remaining.max(1)
+            } else {
+                remaining + 1
+            };
+            assert_eq!(closed, vec![(expected, 17)]);
+            assert!(host.prompt_state.request().is_none());
+            assert!(
+                host.prompt_state.take_dialog_replies().is_empty(),
+                "worker consumed the timeout exactly once"
+            );
+        }
+    }
+}
+
+#[test]
+fn modal_promotion_revisits_the_live_queued_head_after_callback_and_close() {
+    let pause = openmt2001::pause::State::default();
+    for remaining in [0, 1] {
+        let mut host = Host::new([0.; 3]);
+        host.game_active = true;
+        host.pending_prompts
+            .extend([timed_modal(remaining, 17), timed_modal(1, 29)]);
+        host.announcement_dispatch.show_announcement();
+        let mut closed = vec![];
+        synthetic_modal_pass(&mut host, &pause, |_, reply| closed.push(reply.context));
+        assert_eq!(closed, vec![17]);
+        let state = host.prompt_state.lock();
+        assert_eq!(state.request().unwrap().dialog.unwrap().context, 29);
+        assert_eq!(state.slots[state.head.unwrap()].remaining, remaining);
+        drop(state);
+        for _ in 0..=remaining {
+            synthetic_modal_pass(&mut host, &pause, |_, reply| closed.push(reply.context));
+        }
+        assert_eq!(closed, vec![17, 29]);
+    }
+}
+
+#[test]
+fn modal_callback_admission_can_promote_again_before_the_walk_finishes() {
+    use openmt2001::ai_messages::offers::auction::announcement::Panel::*;
+    let mut host = Host::new([0.; 3]);
+    host.game_active = true;
+    host.pending_prompts
+        .extend([timed_modal(0, 17), timed_modal(0, 29)]);
+    host.announcement_dispatch.show_announcement();
+    let mut closed = vec![];
+    let trace = synthetic_modal_pass(&mut host, &Default::default(), |host, reply| {
+        closed.push(reply.context);
+        if reply.context == 17 {
+            host.pending_prompts.push(timed_modal(0, 41));
+        }
+    });
+    assert_eq!(trace, vec![Message, Announcement, Message, Announcement]);
+    assert_eq!(closed, vec![17, 29]);
+    assert_eq!(
+        host.prompt_state.request().unwrap().dialog.unwrap().context,
+        41
+    );
+}
+
+#[test]
+fn modal_promotion_waits_for_enabled_passes_but_player_pause_keeps_ui_running() {
+    use openmt2001::ai_messages::offers::auction::announcement::Panel::*;
+    for gate in 0..4 {
+        let mut host = Host::new([0.; 3]);
+        host.game_active = true;
+        host.pending_prompts.push(timed_modal(1, 17));
+        host.announcement_dispatch.show_announcement();
+        let mut pause = openmt2001::pause::State::default();
+        match gate {
+            0 => host.policy.calendar.suppress_rollover_query = true,
+            1 => pause.bytes[3] = 1,
+            2 => host.options_resume = Some(true),
+            _ => host.policy.scheduler.iterations = 0,
+        }
+        let mut closed = vec![];
+        let trace = synthetic_modal_pass(&mut host, &pause, |_, reply| closed.push(reply.context));
+        assert!(!trace.contains(&Message));
+        assert!(closed.is_empty());
+        assert_eq!(host.prompt_updates, 0);
+        host.policy.calendar.suppress_rollover_query = false;
+        pause.bytes[3] = 0;
+        host.options_resume = None;
+        host.policy.scheduler.iterations = 1;
+        // A menu-suppressed pass keeps panel order but consumes announcement
+        // promotion; request it again for the first enabled normal-group pass.
+        if gate == 2 {
+            host.announcement_dispatch.show_message();
+            host.announcement_dispatch.advance(1);
+            host.announcement_dispatch.show_announcement();
+        }
+        pause.bytes[8] = 1; // Player pause stops countdown, not modal event1.
+        synthetic_modal_pass(&mut host, &pause, |_, reply| closed.push(reply.context));
+        assert_eq!(closed, vec![17]);
+        assert_eq!(host.prompt_updates, 2);
+    }
+}

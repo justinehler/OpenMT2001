@@ -15,6 +15,7 @@ pub mod chat_ring;
 pub mod codec;
 pub mod commands;
 pub mod directory;
+pub mod discovery;
 pub mod lobby;
 pub mod map_transfer;
 pub mod stream;
@@ -24,6 +25,9 @@ mod tests;
 pub mod transport;
 
 pub const SLOTS: usize = 6;
+pub const DEFAULT_PORT: u16 = 2310;
+/// Engine LAN discovery; independent of the TCP wire protocol.
+pub const DISCOVERY_PORT: u16 = 2311;
 /// A connected city's peer binding and the lobby worker that carries it.
 pub struct SessionLink {
     pub binding: SessionBinding,

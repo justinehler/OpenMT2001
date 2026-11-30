@@ -38,10 +38,7 @@ impl<T> OutputProbe<T> {
     }
 }
 impl<T: Send + 'static> OutputProbe<T> {
-    fn poll_with<K>(
-        &mut self,
-        open: impl FnOnce() -> Option<(T, K)> + Send + 'static,
-    ) -> Option<T> {
+    fn start_with<K>(&mut self, open: impl FnOnce() -> Option<(T, K)> + Send + 'static) {
         if !self.attempted {
             // Cache failure for this bus's lifetime, as before. Repeated cues
             // must not create repeated backend probes or blocked workers.
@@ -70,6 +67,12 @@ impl<T: Send + 'static> OutputProbe<T> {
                 self.lifetime = Some(lifetime_tx);
             }
         }
+    }
+    fn poll_with<K>(
+        &mut self,
+        open: impl FnOnce() -> Option<(T, K)> + Send + 'static,
+    ) -> Option<T> {
+        self.start_with(open);
         match self.ready.as_ref()?.try_recv() {
             Ok(output) => {
                 self.ready = None;
@@ -232,41 +235,56 @@ mod tests {
     use super::*;
     #[test]
     fn unavailable_output_is_probed_once_across_repeated_cues() {
-        use std::{
-            sync::{
-                Arc,
-                atomic::{AtomicUsize, Ordering},
-            },
-            time::Duration,
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
         };
-        let attempts = Arc::new(AtomicUsize::new(0));
-        let count = attempts.clone();
-        let mut probe = OutputProbe::<()>::default();
-        assert!(
-            probe
-                .poll_with(move || {
-                    count.fetch_add(1, Ordering::SeqCst);
-                    None::<((), ())>
-                })
-                .is_none()
-        );
-        // Wait for the fake backend to fail; this wait is test-only.
-        assert!(matches!(
-            probe
-                .ready
-                .as_ref()
-                .unwrap()
-                .recv_timeout(Duration::from_secs(5)),
-            Err(mpsc::RecvTimeoutError::Disconnected)
-        ));
-        for _ in 0..1000 {
-            assert!(
-                probe
-                    .poll_with::<()>(|| panic!("failed output was retried"))
-                    .is_none()
-            );
+        for completes_before_poll in [true, false] {
+            let attempts = Arc::new(AtomicUsize::new(0));
+            let count = attempts.clone();
+            let (release_tx, release_rx) = mpsc::channel();
+            let mut probe = OutputProbe::<()>::default();
+            probe.start_with(move || {
+                release_rx.recv().unwrap();
+                count.fetch_add(1, Ordering::SeqCst);
+                None::<((), ())>
+            });
+            let reopen = || -> Option<((), ())> { panic!("failed output was retried") };
+            if completes_before_poll {
+                release_tx.send(()).unwrap();
+                // Force the worker to finish before the very first receive,
+                // including dropping its ready sender. No scheduler luck needed.
+                assert!(matches!(
+                    probe
+                        .ready
+                        .as_ref()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(5)),
+                    Err(mpsc::RecvTimeoutError::Disconnected)
+                ));
+            }
+            assert!(probe.poll_with(reopen).is_none());
+            if !completes_before_poll {
+                assert!(probe.pending());
+                release_tx.send(()).unwrap();
+            }
+            // An early failure was already consumed by poll_with. Otherwise
+            // wait for the fake backend to drop its sender; never assume the
+            // receiver survives the first poll.
+            if let Some(ready) = &probe.ready {
+                assert!(matches!(
+                    ready.recv_timeout(Duration::from_secs(5)),
+                    Err(mpsc::RecvTimeoutError::Disconnected)
+                ));
+            }
+            for _ in 0..1000 {
+                assert!(probe.poll_with(reopen).is_none());
+            }
+            assert!(!probe.pending());
+            assert!(probe.ready.is_none());
+            assert!(probe.lifetime.is_none());
+            assert_eq!(attempts.load(Ordering::SeqCst), 1);
         }
-        assert_eq!(attempts.load(Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -343,6 +361,53 @@ mod tests {
         }
         assert!(!probe.pending());
         assert!(probe.lifetime.is_some(), "the late stream must stay open");
+    }
+    #[test]
+    fn already_completed_output_connects_before_releasing_first_cue() {
+        let (output, mut source) = rodio::mixer::mixer(1, 22_050);
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (lifetime_tx, _lifetime_rx) = mpsc::channel();
+        assert!(
+            ready_tx
+                .send(OpenedOutput {
+                    mixer: output,
+                    channels: 1,
+                    sample_rate: 22_050,
+                })
+                .is_ok()
+        );
+        // The worker has delivered its mixer before the first poll. Seed the
+        // completed channel directly so this order does not depend on timing.
+        let mut bus = Bus::new();
+        bus.output = OutputProbe {
+            ready: Some(ready_rx),
+            lifetime: Some(lifetime_tx),
+            attempted: true,
+            ..OutputProbe::default()
+        };
+        bus.set_level(25);
+        let (cue_tx, cue_rx) = mpsc::channel();
+        cue_tx.send(vec![0.5; 128]).unwrap();
+        assert!(!bus.output_pending());
+        assert!(bus.output.ready.is_none());
+        assert!(bus.output.lifetime.is_some());
+        assert_eq!(bus.output_channels(), 1);
+        let child = rodio::Sink::connect_new(bus.mixer().unwrap());
+        child.append(rodio::buffer::SamplesBuffer::new(
+            1,
+            22_050,
+            cue_rx.try_recv().unwrap(),
+        ));
+        assert!(
+            (0..512)
+                .filter_map(|_| source.next())
+                .any(|sample| sample == 0.125)
+        );
+        assert!(
+            bus.output
+                .poll_with::<()>(|| panic!("successful output was retried"))
+                .is_none()
+        );
     }
     #[test]
     fn successful_probe_retains_first_cue_and_native_mixer_configuration() {

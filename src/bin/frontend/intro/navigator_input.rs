@@ -73,8 +73,7 @@ impl Inspection {
                 return Ok(false);
             }
         };
-        self.prompts
-            .apply_requests(request.prompts, &request.prompt_closes);
+        self.prompts = request.prompts;
         if let Some(status) = &mut self.live_status {
             status.tutorial_interaction = request.interaction;
         }

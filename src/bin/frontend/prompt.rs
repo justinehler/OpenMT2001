@@ -422,6 +422,24 @@ impl Assets {
     ) -> Result<PreparedScene, String> {
         self.prepare_with_button(renderer, state, true, offset)
     }
+    /// Live queue snapshots own their head, so expiry during preparation can
+    /// neither remove the request nor retain a worker queue lock here.
+    pub fn prepare_snapshot(
+        &self,
+        renderer: &Renderer,
+        snapshot: &Snapshot,
+        offset: [f32; 2],
+    ) -> Result<PreparedScene, String> {
+        let surfaces = self.snapshot_surfaces(snapshot, offset)?;
+        self.prepare_surfaces(renderer, &surfaces)
+    }
+    fn snapshot_surfaces(
+        &self,
+        snapshot: &Snapshot,
+        offset: [f32; 2],
+    ) -> Result<Vec<Surface>, String> {
+        self.message_surfaces(snapshot.state(), true, offset, None)
+    }
     /// Interface.CreateMessage shares the prompt body but does not create the
     /// OK control that CreatePrompt appends.
     pub fn prepare_message(
@@ -784,9 +802,9 @@ fn load_warning_strings(
     Field::ALL
         .into_iter()
         .map(Field::message_id)
-        .chain([WARNING_TITLE])
+        .chain([WARNING_TITLE, openmt2001::network::commands::LATE_MESSAGE])
         .map(|id| {
-            let raw = crate::ui_text::resources::ntbs(image, id, 64)?;
+            let raw = crate::ui_text::resources::ntbs(image, id, 256)?;
             Ok((id, literal_glyphs(&raw, alphabet)?))
         })
         .collect()
@@ -799,8 +817,8 @@ mod synchronization_warning_tests {
 
     #[test]
     fn warning_text_is_loaded_by_executable_id_and_mapped_through_language_row_zero() {
-        const START: u32 = 0x541900;
-        const SIZE: usize = 0x18800;
+        const START: u32 = 0x539e00;
+        const SIZE: usize = 0x20400;
         let mut bytes = vec![0; 0x200 + SIZE];
         bytes[..2].copy_from_slice(b"MZ");
         bytes[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
@@ -816,7 +834,7 @@ mod synchronization_warning_tests {
         let ids: Vec<_> = Field::ALL
             .into_iter()
             .map(Field::message_id)
-            .chain([WARNING_TITLE])
+            .chain([WARNING_TITLE, openmt2001::network::commands::LATE_MESSAGE])
             .collect();
         let alphabet: Vec<_> = (0..224u8).map(|c| c.wrapping_add(7)).collect();
         for (index, id) in ids.iter().enumerate() {
@@ -826,7 +844,7 @@ mod synchronization_warning_tests {
         }
         let image = openmt2001::pe::PeImage::parse(&bytes).unwrap();
         let strings = load_warning_strings(&image, &[&alphabet]).unwrap();
-        assert_eq!(strings.len(), 8);
+        assert_eq!(strings.len(), 9);
         for (index, id) in ids.iter().enumerate() {
             assert_eq!(
                 strings[id],

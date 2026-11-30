@@ -14,8 +14,7 @@ pub struct Request {
     pub controls: TutorialControls,
     pub enabled: Vec<u32>,
     pub interaction: crate::tutorial_two_interaction::State,
-    pub prompts: Vec<openmt2001::prompt_queue::Request>,
-    pub prompt_closes: Vec<usize>,
+    pub prompts: openmt2001::prompt_queue::SharedState,
     pub reply: mpsc::Sender<Result<(), String>>,
 }
 pub struct Worker {
@@ -117,8 +116,8 @@ impl Host {
                     // 43d1aa/48dc40 runs before 43d1b4's selection stores and
                     // 43d20c's camera call, synchronously on this same Session.
                     self.tutorial_event(session, assets, 103)?;
-                    let prompts = self.take_prompts(session);
-                    let prompt_closes = std::mem::take(&mut self.pending_prompt_closes);
+                    self.collect_script_prompts(session);
+                    self.collect_prompt_promotions();
                     let (reply, answer) = mpsc::channel();
                     if !input.handoff(
                         Request {
@@ -126,8 +125,7 @@ impl Host {
                             controls: self.tutorial_controls,
                             enabled: self.tutorial_enabled_controls.iter().copied().collect(),
                             interaction: self.tutorial_interaction,
-                            prompts,
-                            prompt_closes,
+                            prompts: self.prompt_state.clone(),
                             reply,
                         },
                         answer,
@@ -157,8 +155,7 @@ mod tests {
             controls: Default::default(),
             enabled: vec![],
             interaction: Default::default(),
-            prompts: vec![],
-            prompt_closes: vec![],
+            prompts: Default::default(),
             reply,
         }
     }
