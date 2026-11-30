@@ -512,7 +512,7 @@ static void protected_operation(lua_State *L, void *data) {
         lua_call(L, 1, 1);
         op->number = lua_tonumber(L, -1);
         break;
-    case 25: {
+    case 27: {
         int32_t delay = 0;
         int reference;
         lua_pushstring(L, op->name);
@@ -522,7 +522,7 @@ static void protected_operation(lua_State *L, void *data) {
         op->number = (double)(uint32_t)delay;
         break;
     }
-    case 26:
+    case 28:
         /* 4d5fb0: presence is true even if the handler fails; no result. */
         lua_getglobal(L, op->name);
         if (lua_type(L, -1) == LUA_TFUNCTION) {
