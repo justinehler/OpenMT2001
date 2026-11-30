@@ -137,6 +137,9 @@ impl Patch {
 
     pub fn with_limits(path: impl AsRef<Path>, limits: Limits) -> io::Result<Self> {
         let source = path.as_ref().canonicalize()?;
+        if !std::fs::metadata(&source)?.is_file() {
+            return Err(invalid("patch source is not a regular file"));
+        }
         let file = std::fs::File::open(&source)?;
         if !file.metadata()?.is_file() || file.metadata()?.len() > limits.max_source_bytes {
             return Err(invalid(
@@ -150,6 +153,7 @@ impl Patch {
             return Err(invalid("patch source exceeds size limit"));
         }
         let objects = outer::read(&bytes, limits)?;
+        drop(bytes);
         let cabinet = Cabinet::with_limits(Objects { source, objects }, limits.inner)
             .map_err(|e| context("invalid patch InstallShield payload", e))?;
         if !cabinet.file_groups().iter().any(|g| g.name == "Essential") {
