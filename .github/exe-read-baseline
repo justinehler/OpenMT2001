@@ -79,12 +79,6 @@
 5 src/business_conversion.rs
 1 src/business_report/text.rs
 3 src/demolition.rs
-3 src/event_cards/ai.rs
-4 src/event_cards/effects.rs
-1 src/event_cards/lifecycle.rs
-5 src/event_cards/selection.rs
-1 src/event_cards/targeted.rs
-1 src/human_messages.rs
 3 src/live_commands.rs
 1 src/navigator_inputs.rs
 1 src/outcome_notice.rs
@@ -92,7 +86,6 @@
 1 src/player_manager.rs
 5 src/player_metrics.rs
 1 src/process_image.rs
-1 src/prompt_queue.rs
 1 src/property_offer.rs
 2 src/session.rs
 2 src/session/business_operations.rs
