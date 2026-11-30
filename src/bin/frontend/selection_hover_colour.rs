@@ -23,7 +23,7 @@ impl State {
         prepared: &mut openmt2001::render::PreparedScene,
         scene: &Scene,
     ) -> Result<(), String> {
-        let output = self.clock.output()?;
+        let output = self.clock.output().ok().flatten();
         let active: Vec<_> = scene
             .descriptor_spans
             .iter()

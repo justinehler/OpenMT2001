@@ -508,13 +508,13 @@ impl Intro {
                 .camera_navigation
                 .as_ref()
                 .map_or(if view.strategic { 3 } else { 0 }, |n| n.mode());
-            view.hover_colour.clock.publish(
+            let _ = view.hover_colour.clock.publish(
                 colour_target,
                 view.selected
                     .map(|hit| crate::selection::hover_colour::property(hit.category)),
                 mode,
                 ui_occupied,
-            )?;
+            );
             if view.ui_graph.is_some() {
                 camera_live::focus::present(
                     view,
@@ -665,15 +665,19 @@ impl Intro {
                     .update_dynamic_vertices_batch(&mut view.prepared, &updates)?;
             }
             if view.strategic {
-                let colors = view
+                let base = view
                     .block_information
                     .as_ref()
-                    .map(|report| &report.title_colors);
+                    .map(|report| report.title_colors)
+                    .unwrap_or_else(|| {
+                        std::array::from_fn(|i| self.assets.selection.blocks[i].pavement_color)
+                    });
+                let colors = view.hover_colour.property_colours(base).unwrap_or(base);
                 let map = self.strategic_scene.prepare(
                     &self.assets.strategic_scene,
                     &self.renderer,
                     view.scene.camera,
-                    colors,
+                    Some(&colors),
                 )?;
                 self.renderer.draw_prepared(
                     &self.frame_target.world_color_view,
@@ -710,6 +714,11 @@ impl Intro {
                     view.camera,
                     view.settings_menu.graphics.distance,
                 )?;
+                // Apply descriptor colours after the other dynamic scene updates.
+                // An optional colour observation cannot terminate the frame.
+                let _ = view
+                    .hover_colour
+                    .upload(&self.renderer, &mut view.prepared, &view.scene);
                 self.renderer.draw_prepared_with_pavement_labels(
                     &self.frame_target.world_color_view,
                     &self.frame_target.world_depth_view,
