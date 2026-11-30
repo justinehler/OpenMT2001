@@ -38,6 +38,90 @@ fn rgb(color: u32) -> [f32; 3] {
 }
 
 #[test]
+fn lease_pill_uses_active_bank_art_and_integer_logical_dimensions() {
+    let mut assets = people_entry_tests::synthetic_assets();
+    assets.offer_buttons = [[88, 25], [109, 31], [150, 39]].map(|size| {
+        std::array::from_fn(|_| {
+            let mut surface = Surface::solid();
+            [surface.width, surface.height] = size;
+            surface
+        })
+    });
+    assets.offer_button_fonts = vec![Surface::solid()];
+    assets.offer_button_tab = font();
+    // 4c0e70 selects the image bank; 4c71c0 selects the divisor.
+    for (display, bank, size) in [
+        ([640, 480], 0, [88., 25.]),
+        ([800, 600], 1, [87., 24.]),
+        ([1024, 768], 2, [93., 24.]),
+        ([1280, 960], 0, [88., 25.]),
+        ([1600, 1200], 1, [87., 24.]),
+    ] {
+        assert!(assets.update_city_header(display));
+        assert!(!assets.update_city_header(display));
+        let [l, t, r, b] = assets.offer_button_bounds;
+        assert_eq!([r - l, b - t], size);
+        assert_eq!(t, 117.);
+        let expected_left = match size[0] as u32 {
+            88 => 68.,
+            87 => 69.,
+            93 => 66.,
+            _ => unreachable!(),
+        };
+        assert_eq!(l, expected_left);
+        let mut output = Vec::new();
+        assets.control_surface(
+            &mut output,
+            &assets.offer_buttons[ui::resolution_bank(display).0],
+            &crate::utility_report::View::default(),
+            35,
+            assets.offer_button_bounds,
+            false,
+        );
+        assert_eq!(output[0].width, assets.offer_buttons[bank][0].width);
+        assert_eq!(extent(&output), assets.offer_button_bounds);
+        let mut caption = assets.offer_button_fonts.clone();
+        report_text::paint_title(
+            &mut caption,
+            &assets.offer_button_tab,
+            assets.offer_button_bounds,
+            &encoded("SELL LEASE"),
+            report_text::Align::Middle,
+            0xffffffff,
+        )
+        .unwrap();
+        let [cl, ct, cr, cb] = extent(&caption);
+        assert!(((cl + cr) - (l + r)).abs() <= 2.);
+        assert!(ct >= t && cb <= b);
+        assert!(caption[0].vertices.iter().all(|v| v[3..6] == [1.; 3]));
+        // The rights page builds the same image control at main.top + 20.
+        let [rl, rt, rr, rb] = assets.rights_button_bounds;
+        assert_eq!([rl, rr - rl, rb - rt], [l, size[0], size[1]]);
+        assert_eq!(rt, assets.bounds[1] + 20.);
+    }
+}
+
+#[test]
+fn city_list_reserves_the_original_resolution_scrollbar_width() {
+    let mut assets = people_entry_tests::synthetic_assets();
+    for (display, width) in [
+        ([640, 480], 16.),
+        ([800, 600], 15.),
+        ([1024, 768], 15.),
+        ([1280, 960], 16.),
+        ([1600, 1200], 15.),
+    ] {
+        assets.update_city_header(display);
+        let layout = assets.city_report_layout();
+        assert_eq!(layout.list.bounds[0], assets.bounds[0]);
+        assert_eq!(layout.list.bounds[2], assets.bounds[2] - width);
+        assert_eq!(layout.scrollbar[2] - layout.scrollbar[0], width);
+        assert_eq!(layout.list.bounds[1], assets.bounds[1] + 40.);
+        assert_eq!(layout.list.bounds[3], assets.bounds[3] - 5.);
+    }
+}
+
+#[test]
 fn locator_and_poll_captions_are_centred_and_white() {
     for (label, bounds, middle) in [
         ("LOCATOR", [32., 7., 187., 21.], true),
