@@ -338,6 +338,16 @@ impl Player {
         self.ledger_cues.retain(|cue| !cue.sink.empty());
         self.ui_click_cues.retain(|cue| !cue.sink.empty());
         match operation {
+            Operation::StopResultFireworks => {
+                for sink in self
+                    .firework_bursts
+                    .drain(..)
+                    .chain(self.firework_whistles.drain(..))
+                {
+                    sink.stop();
+                }
+                Ok(0)
+            }
             Operation::Reset => {
                 self.audio.reset_effects();
                 for cue in self.ui_click_cues.drain(..) {
@@ -784,7 +794,7 @@ mod tests {
     }
 
     #[test]
-    fn reset_silences_sound_and_preserves_auction_release_order() {
+    fn end_fireworks_preserves_unrelated_sound_then_reset_silences_it() {
         let (mixer, mut output) = rodio::mixer::mixer(1, 22_050);
         mixer.add(rodio::source::Zero::new(1, 22_050));
         for _ in 0..512 {
@@ -825,6 +835,17 @@ mod tests {
         player.auction_withdraw_sinks[0] = Some(make_sink());
         assert!(
             (0..512)
+                .filter_map(|_| output.next())
+                .any(|sample| sample > 0.)
+        );
+        assert_eq!(player.apply(Operation::StopResultFireworks).unwrap(), 0);
+        assert!(player.firework_bursts.is_empty());
+        assert!(player.firework_whistles.is_empty());
+        assert_eq!(player.one_shots.len(), 1);
+        assert!(!player.one_shots[0].empty());
+        assert!(player.auction_bid_sinks[0].is_some());
+        assert!(
+            (0..8192)
                 .filter_map(|_| output.next())
                 .any(|sample| sample > 0.)
         );
