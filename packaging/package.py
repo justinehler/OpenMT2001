@@ -12,6 +12,7 @@ import zipfile
 
 
 TARGETS = ("linux-x86_64", "windows-x86_64", "macos-arm64")
+TARGET_TRIPLES = dict(zip(TARGETS, ("x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-apple-darwin")))
 FFMPEG_LICENSES = ("COPYING.LGPLv2.1", "FFmpeg-LICENSE.md", "buildconf.txt", "license.txt", "SOURCE.txt")
 DOCS = ("README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "COMPATIBILITY.md")
 
@@ -40,6 +41,15 @@ def identity(root):
 
 
 def stage(root, target):
+    dependency_name = f"dependencies-{target}.txt"
+    dependency_notices = root / "_dependency-licenses" / dependency_name
+    contents = dependency_notices.read_text(encoding="utf-8")
+    digest = hashlib.sha256((root / "Cargo.lock").read_bytes()).hexdigest()
+    if not contents.strip() or f"Target: {TARGET_TRIPLES[target]}\n" not in contents or f"Cargo.lock SHA256: {digest}\n" not in contents:
+        raise ValueError("Dependency notices are empty, stale or for a different target")
+    runtime_notices = root / "_dependency-licenses/Rust-runtime.html"
+    if not runtime_notices.read_text(encoding="utf-8").strip():
+        raise ValueError("Rust standard library notices are empty")
     staging = root / "_package"
     if staging.exists():
         raise ValueError("Staging directory already exists; use a clean checkout")
@@ -58,6 +68,8 @@ def stage(root, target):
     licenses.mkdir()
     shutil.copy2(root / "LICENSE", licenses / "OpenMT2001.txt")
     shutil.copy2(root / "third_party/lua4/COPYRIGHT", licenses / "Lua4.txt")
+    shutil.copy2(dependency_notices, licenses / dependency_name)
+    shutil.copy2(runtime_notices, licenses / "Rust-runtime.html")
     # D5 owns the source build and its notices. Only its binary and licenses
     # are copied, never its build tree or any user-supplied original assets.
     ffmpeg = root / "_ffmpeg"
@@ -104,7 +116,8 @@ def inspect(path):
     if target.startswith("macos-"):
         required.update({f"{base}/Contents/Info.plist", f"{resources}/OpenMT2001.icns"})
     required.update(f"{resources}/{name}" for name in DOCS)
-    required.update(f"{resources}/licenses/{name}" for name in ("OpenMT2001.txt", "Lua4.txt"))
+    required.update(f"{resources}/licenses/{name}" for name in ("OpenMT2001.txt", "Lua4.txt", "Rust-runtime.html"))
+    required.add(f"{resources}/licenses/dependencies-{target}.txt")
     decoder_licenses = f"{resources}/licenses/ffmpeg"
     required.update(f"{decoder_licenses}/{name}" for name in FFMPEG_LICENSES)
     if not required.issubset(files):

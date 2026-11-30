@@ -3,6 +3,7 @@
 //! `locator::strategic` runs the Locator over them.
 use crate::{business_pool::BusinessCatalog, pe::PeImage};
 use std::sync::Arc;
+pub mod activity;
 
 fn word(b: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(b[at..at + 4].try_into().unwrap())

@@ -61,6 +61,9 @@ mod skirmish_setup;
 #[path = "frontend/time_panel.rs"]
 pub mod time_panel;
 fn main() -> std::process::ExitCode {
+    if let Some(result) = openmt2001::player_config::disc::progress::process() {
+        return result;
+    }
     // Capture launch context before Finder redirects stderr to its log.
     let mut launch = openmt2001::player_config::native::Launch::from_process();
     #[cfg(target_os = "macos")]
@@ -185,6 +188,9 @@ mod session_save_host_tests {
     mod tests;
 }
 #[cfg(test)]
+#[path = "frontend/tutorial_completion_tests.rs"]
+mod tutorial_completion_tests;
+#[cfg(test)]
 #[path = "frontend"]
 mod fresh_city_scenarios_host_tests {
     #[allow(unused_imports)]
@@ -201,3 +207,7 @@ mod fresh_city_scenarios_host_tests {
         mod tests;
     }
 }
+
+#[cfg(test)]
+#[path = "frontend/business_trade_completion_tests.rs"]
+mod business_trade_completion_tests;

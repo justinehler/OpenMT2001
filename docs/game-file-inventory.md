@@ -2,7 +2,7 @@
 
 Inventory prepared before extending the first-run implementation. Source review:
 engine `7306f229` (2026-11-29); version smoke tests use the published Linux
-engine named below. Paths describe file names, not bundled content. The current engine never launches original game code. This PR does not extract, patch, decrypt or unpack game inputs.
+engine named below. Paths describe file names, not bundled content. The current engine never launches original game code. Disc setup now extracts the base InstallShield payload and copies loose scene/executable files; it never runs, patches, decrypts or unpacks executable code.
 
 ## Engine inputs and the five paths
 
@@ -53,9 +53,9 @@ Other executable builds are unverified, including other regional builds.
 
 | Source selected by a player | Assets, scene, executable, scripts, language | Work needed |
 | --- | --- | --- |
-| Physical disc in a drive | Observed disc-image layout: `Monopoly Tycoon/max` and pre-1.4 `Monopoly Tycoon/mc.exe`; assets/scripts/language/parameters are inside InstallShield cabinets `data1.cab`, `data2.cab`, with `data1.hdr` in that directory | Install from the disc and apply the 1.4 patch, then select the installed folder. Physical hardware/media variants have not been tested |
-| ISO file | Same file-system layout in the retained ISO; an ISO file itself is not a directory and cannot be used as `--assets` | Open/mount with the OS or extract with a user-space ISO reader, then install and patch. This PR does not mount or extract images |
-| Folder copied from disc / mounted ISO root | Same `Monopoly Tycoon/` layout and cabinets; copying does not extract InstallShield components or upgrade the executable | Install and patch. Automatic cabinet extraction is follow-up work |
+| Physical disc in a drive | Observed disc-image layout: `Monopoly Tycoon/max` and pre-1.4 `Monopoly Tycoon/mc.exe`; assets/scripts/language/parameters are inside InstallShield cabinets `data1.cab`, `data2.cab`, with `data1.hdr` in that directory | Select the disc root in setup. Read the cabinets and copy loose inputs into per-user data; physical drive variants have not been tested |
+| ISO file | Same file-system layout in the retained ISO; an ISO file itself is not a directory and cannot be used as `--assets` | Choose ISO file in setup. The read-only ISO 9660/Joliet reader feeds cabinet and loose-file streams directly; no mount is needed |
+| Folder copied from disc / mounted ISO root | Same `Monopoly Tycoon/` layout and cabinets; copying does not extract InstallShield components or upgrade the executable | Select the copied disc root in setup; it follows the same extraction plan as mounted media |
 | Installed and patched folder | `gamedata/` corresponds to extracted `Standard/`; `parameters/`, `max/`, `mc.exe`, `scripts/MAPS/intromap.lua`, `language/<locale>/tycoon.{off,bin}` live under one game root | Sufficient by itself for the engine's original inputs. Setup must map the installed asset layout to the engine's existing extracted-asset namespace; no disc or extra installer extraction is needed |
 | Existing manually extracted form (README/source workflow) | Installer extraction supplies `Standard/`, `US/language/usa` images and `parameters/`; disc supplies `max/`; extracted patch supplies `Essential/mc.exe`, `Essential/scripts/` and `US`/`EURO1`/`EURO2` language banks | Still usable via explicit flags. Automatic assembly/extraction from these parts is follow-up work |
 
@@ -66,7 +66,7 @@ Its recorded extraction is an outer MSZip CAB self-extractor followed by
 alone does not produce the required payload. Disc plus patch is
 sufficient *after* extracting/combining these components or normal installation;
 the patch alone does not contain the base archive, full sound/movie/font assets
-or parameters. Extraction and patch assembly are outside this PR.
+or parameters. Base-disc extraction is supported. Patch reading and assembly remain separate follow-up work.
 
 Copy protection: unknown from the available evidence. Both observed executable
 images have ordinary `.text`, `.rdata`, `.data`, `.idata`, `.rsrc`, `.reloc`
@@ -113,44 +113,44 @@ failures. Setup will report known older or unrecognized/mixed inputs once and at
 
 ## Design and follow-up boundaries
 
-PR 1 accepts installed folders directly and detects other source forms with
-plain next steps. It creates private directory aliases (Unix symlinks, Windows
-junctions) for `gamedata` → `Standard`; it copies no original data and changes no
-source files. Known pre-1.4, unknown executable hashes, and mixed script/text
-versions produce a once-per-input-metadata notice in interactive setup; choosing
-Continue attempts the existing engine. Path-flag runs emit advisory notices to
-stderr without dialogs, asset aliases or config writes. Complete five-path flags
-skip config lookup entirely; partial flags may read saved paths. Console launches
-never open setup automatically. `--setup` opens a picker when no path flags are
-present. Fatal dialogs are restricted to a no-argument desktop launch or a setup flow
-that actually opened its picker. On Windows, desktop detection uses
-GetConsoleProcessList: only this process attached, or no attached console. Other
-platforms retain the no-terminal-on-stderr rule. CI and test harnesses suppress
-automatic interactive detection. Missing terminal defaults/config now explain
-how to run `--setup`; an explicit `--setup` works from a shared terminal. Unsupported data can still fail later. This is explicitly
-not a claim that v1.0 runs correctly today.
+Interactive setup accepts installed folders, mounted/physical disc roots, copied
+disc folders and ISO files. Installed layout aliases retain the existing
+behavior. Disc setup plans the `Standard`, `US`/`EURO1`/`EURO2`, `parameters` and
+`scripts` cabinet groups, plus the loose `max/` tree and `mc.exe`. It excludes
+installer/support groups and loose setup programs. The resulting five paths are
+`assets = <data root>`, `scene_root = <data root>/max`,
+`executable = <data root>/mc.exe`,
+`intro_map = <data root>/scripts/MAPS/intromap.lua`, and the first complete
+supported locale under the extracted language groups.
 
-All four sources are the end-state design: installed game, copied disc folder,
-physical/mounted disc and ISO file. Installation code must never be executed.
-Extraction will target the per-user **data** directory, separate from config,
-with available-space and expanded-size checks, bounded file counts/sizes, safe
-relative names (no traversal or symlinks), progress and cancellation, and atomic
-publication only after validation. Original sources stay read-only. A future
-source choice dialog must allow one folder **or** ISO, then an optional
-user-supplied patch file; no automatic copyrighted downloads.
+The plan contains the exact sum of expanded cabinet and loose-file sizes. Setup
+queries available bytes on the destination filesystem before creating output.
+A fresh private directory under per-user `OpenMT2001/game-data/` is used for each
+attempt. A crash marker identifies interrupted output, which is never reused;
+retry performs a fresh extraction. Cancellation and recoverable errors remove
+that attempt. Cabinet MD5 checks and streamed output SHA-256 readback, planned
+lengths, and required-file validation precede atomic config replacement. Existing
+config extension sections are retained. Only the completed directory is retained
+when config save succeeds; original media is never written or executed.
 
-1. **Cabinet extraction (medium/large, roughly 2–4 implementation days):**
-   inspect permissively licensed InstallShield-capable Rust readers first;
-   a generic Microsoft CAB reader is insufficient for InstallShield data1/data2.
-   If none is sound, implement from public format documentation with tiny made-up
-   cabinet fixtures. Audit any chosen licence and add bundled components to
-   THIRD_PARTY_NOTICES.md. Discover component-to-install mappings, stream files,
-   preflight disk space, and display extraction progress/cancellation.
-2. **ISO 9660 + Joliet reader (medium, roughly 1–2 days after cabinets):**
-   bounded streaming directory/extent reader or audited permissive crate; feed
-   cabinet/disc entries through the same source abstraction. Synthetic ISO
-   fixtures cover Unicode names, invalid extents, path traversal and truncation.
-   A mounted/physical disc uses the ordinary filesystem source backend.
+Known version 1.0 disc data is saved successfully, then setup plainly explains
+that executable-table support is missing and exits before game startup. Later
+desktop launches show the same blocker. This is not a claim that version 1.0
+plays. `version_blocker` is the seam for the independent executable-version work;
+no patch installer is opened. Path-flag launches continue to use the existing
+non-modal, read-only path, and CI/test launches cannot open setup even with
+`--setup`. The native file picker has an explicit ISO-file choice.
+
+The cabinet and ISO readers are implemented. Remaining independent work:
+
+1. **Cabinet reader (implemented):** `src/installshield.rs` reads bounded
+   InstallShield metadata and streams selected groups without launching code.
+   Its format interpretation follows the MIT unshield implementation, noticed
+   in `THIRD_PARTY_NOTICES.md`. Synthetic fixtures cover malformed inputs,
+   split/compressed streams, cancellation and checksums.
+2. **ISO 9660 + Joliet reader (implemented):** `src/iso9660.rs` streams image
+   extents without mounting. Synthetic fixtures cover Unicode names, invalid
+   extents, unsafe paths, loops, truncation and cancelled copying.
 3. **Patch and multi-version executable support (large, roughly 3–7+ days):**
    support user-supplied executables for **1.0, 1.2, 1.3 and 1.4**. Accept a
    supplied patch, read its outer MSZip CAB and inner InstallShield
