@@ -15,8 +15,8 @@ pub(super) fn restore(
     let native = save.building_prefixes()?;
     for ((dst, src), prefix) in restored
         .iter_mut()
-        .zip(buildings.chunks_exact(916))
-        .zip(native.chunks_exact(64))
+        .zip(buildings.as_chunks::<916>().0)
+        .zip(native.as_chunks::<64>().0)
     {
         if prefix != &src[..64] {
             return Err("V2/native building prefixes disagree".into());
@@ -54,7 +54,12 @@ mod session_save_tests {
             buildings[slot][0x58..0x80].fill(slot as u8 + 1);
         }
         let mut payload = vec![0; 0xb270];
-        for (dst, src) in payload[..0x9600].chunks_exact_mut(64).zip(&buildings) {
+        for (dst, src) in payload[..0x9600]
+            .as_chunks_mut::<64>()
+            .0
+            .iter_mut()
+            .zip(&buildings)
+        {
             dst.copy_from_slice(&src[..64]);
         }
         let category = &mut payload[0x9600..0x9600 + 140];
