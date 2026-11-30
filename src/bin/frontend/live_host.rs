@@ -49,6 +49,7 @@ pub enum InputPhase {
 pub struct Status {
     /// Pending ordinary-UI effects. Cleanup and completion await their receipts.
     pub end_presentation: Vec<camera_bridge::EndEffect>,
+    pub direct_end_pending: bool,
     pub autosave: Option<openmt2001::save_menu::AutosaveStatus>,
     pub time_display: openmt2001::time_panel::DisplayState,
     pub cash_arrow: openmt2001::cash_arrow::State,
@@ -1685,6 +1686,7 @@ impl Host {
             }
         };
         Status {
+            direct_end_pending: self.direct_end_pending(),
             end_presentation: self.direct_end.take_presentation(),
             autosave: self.autosave_status.clone(),
             time_display,

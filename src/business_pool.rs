@@ -7,6 +7,7 @@
 //! the owner-transfer and notification behavior instead of silently dropping
 //! either call.
 
+use crate::executable::text_fields::TextEntry;
 use crate::pe::PeImage;
 
 pub const BUSINESS_COUNT: usize = 600;
@@ -77,6 +78,14 @@ impl BusinessCatalog {
                 .checked_add((index * BUSINESS_INFO_SIZE) as u32)
                 .ok_or("business catalog address overflow")?;
             row.copy_from_slice(image.at(address, BUSINESS_INFO_SIZE)?);
+            // 4616d0 / 4073a0: full and plural label fields, not row+0's type.
+            for (offset, entry) in [
+                (4, TextEntry::BusinessName(index as u32)),
+                (8, TextEntry::BusinessPlural(index as u32)),
+            ] {
+                let id = image.text_id(entry)?;
+                row[offset..offset + 4].copy_from_slice(&id.to_le_bytes());
+            }
         }
         Ok(Self { rows })
     }

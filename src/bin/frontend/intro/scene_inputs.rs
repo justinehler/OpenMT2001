@@ -332,9 +332,8 @@ impl SceneInputs {
                     host.navigator_input = navigator_worker;
                     macro_rules! cancelled_session {
                         () => {{
-                            if let Some(error) = &host.failure {
-                                camera_producer::record_exit(&exit_failures, error.clone());
-                            }
+                            host.retire_direct_end_presentation();
+                            camera_producer::record_host_exit(&exit_failures, &host);
                             if joined {
                                 match crate::process_dispatch::custody_from_session(
                                     &mut session,
@@ -1198,9 +1197,8 @@ impl SceneInputs {
                             }
                         }
                     }
-                    if let Some(error) = &host.failure {
-                        camera_producer::record_exit(&exit_failures, error.clone());
-                    }
+                    host.retire_direct_end_presentation();
+                    camera_producer::record_host_exit(&exit_failures, &host);
                 }
                 if joined {
                     match crate::process_dispatch::custody_from_session(&mut session, timing) {
