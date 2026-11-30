@@ -91,6 +91,7 @@ pub struct Assets {
     pub city_layout: ui::MppModes,
     city_header: [f32; 4],
     city_tab_heights: [u32; 3],
+    city_slider_widths: [u32; 3],
     people_selector: [f32; 4],
     /// Generic images 13..=17, the tab-row backings of `ui::TabState`.
     tab_backings: [Surface; 5],
@@ -403,6 +404,7 @@ impl Assets {
         }
         let city_layout = ui::mpp_modes(regions[9], [button.width, button.height])?;
         let mut city_tab_heights = [generic.textures[195].height, 0, 0];
+        let mut city_slider_widths = [generic.textures[105].width, 0, 0];
         let mut offer_buttons =
             vec![[76, 78, 77].map(|i| Surface::from_cached_texture(&generic.textures[i]))];
         for (bank, path) in [
@@ -415,6 +417,11 @@ impl Assets {
             let textures = TextureSet::parse(payload(path)?).map_err(|e| e.to_string())?;
             offer_buttons
                 .push([76, 78, 77].map(|i| Surface::from_cached_texture(&textures.textures[i])));
+            city_slider_widths[bank + 1] = textures
+                .textures
+                .get(105)
+                .ok_or("missing city scrollbar image")?
+                .width;
             city_tab_heights[bank + 1] = textures
                 .textures
                 .get(195)
@@ -691,6 +698,7 @@ impl Assets {
             currency_suffix: names.get(3).and_then(|s| s.first()).copied() != Some(0x4c),
             city_header: city_layout.header,
             city_tab_heights,
+            city_slider_widths,
             city_layout,
             people_selector,
             prestige_star: Surface::from_cached_texture(&generic.textures[109]),
@@ -3277,7 +3285,11 @@ impl Assets {
         }
     }
     fn city_report_layout(&self) -> navigator_report::Layout {
-        navigator_report::Layout::city(self.bounds, self.scrollbar[2] - self.scrollbar[0])
+        // 40d080 stores 432ff0(image105.width) at +b50; 40e690/40e9d0
+        // reserve that integer width, which is 15 rather than 16 at 1024.
+        let (bank, divisor) = ui::resolution_bank(self.display);
+        let width = self.city_slider_widths[bank] * 640 / divisor[0];
+        navigator_report::Layout::city(self.bounds, width as f32)
     }
     fn finance_layout(&self) -> navigator_report::Layout {
         navigator_report::Layout::new(self.bounds, self.scrollbar[2] - self.scrollbar[0])
@@ -6957,6 +6969,9 @@ mod main_title_tests {
         let [l, t, r, b] = assets.offer_button_bounds;
         assert_eq!([r - l, b - t], [93., 24.]);
         assert_eq!(assets.offer_buttons[2][0].width, 150);
+        let city = assets.city_report_layout();
+        assert_eq!(city.list.bounds[2], assets.bounds[2] - 15.);
+        assert_eq!(city.list.bounds[0], assets.bounds[0]);
         assert_eq!((assets.city_header[1] * 1.6).floor(), 88.);
         assert_eq!(assets.city_header[3] - assets.city_header[1], 14.);
         assert_eq!(

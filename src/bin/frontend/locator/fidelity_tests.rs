@@ -102,6 +102,26 @@ fn lease_pill_uses_active_bank_art_and_integer_logical_dimensions() {
 }
 
 #[test]
+fn city_list_reserves_the_original_resolution_scrollbar_width() {
+    let mut assets = people_entry_tests::synthetic_assets();
+    for (display, width) in [
+        ([640, 480], 16.),
+        ([800, 600], 15.),
+        ([1024, 768], 15.),
+        ([1280, 960], 16.),
+        ([1600, 1200], 15.),
+    ] {
+        assets.update_city_header(display);
+        let layout = assets.city_report_layout();
+        assert_eq!(layout.list.bounds[0], assets.bounds[0]);
+        assert_eq!(layout.list.bounds[2], assets.bounds[2] - width);
+        assert_eq!(layout.scrollbar[2] - layout.scrollbar[0], width);
+        assert_eq!(layout.list.bounds[1], assets.bounds[1] + 40.);
+        assert_eq!(layout.list.bounds[3], assets.bounds[3] - 5.);
+    }
+}
+
+#[test]
 fn locator_and_poll_captions_are_centred_and_white() {
     for (label, bounds, middle) in [
         ("LOCATOR", [32., 7., 187., 21.], true),

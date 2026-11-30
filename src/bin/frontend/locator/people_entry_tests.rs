@@ -46,6 +46,7 @@ pub(super) fn synthetic_assets() -> Assets {
         },
         city_header: std::array::from_fn(|_| 0.),
         city_tab_heights: std::array::from_fn(|_| 0),
+        city_slider_widths: [16, 19, 25],
         people_selector: std::array::from_fn(|_| 0.),
         tab_backings: std::array::from_fn(|_| Surface::solid()),
         strip_tabs: std::array::from_fn(|_| Surface::solid()),
