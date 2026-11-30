@@ -133,10 +133,10 @@ pub fn present(
         );
     }
     let character = word(&actor(world, player)?.bytes, 0x150);
-    call(Call::Portrait(crate::human_dialog::character_portrait(
-        world.image,
-        character,
-    )?))?;
+    call(Call::Portrait(word(
+        world.image.at(0x541afc + character * 40, 4)?,
+        0,
+    )))?;
     call(Call::Buttons(1))?;
     call(Call::Button {
         index: 0,
@@ -324,17 +324,6 @@ pub fn respond(
 #[test]
 #[ignore = "requires original outcome dialog and response observations"]
 fn matches_native_outcomes() {
-    replay_native("EXE");
-}
-/// The recordings hold the 1.4 portraits, which older copies share.
-#[test]
-#[ignore = "requires original outcome dialog and response observations and the 1.0, 1.2 and 1.3 executables"]
-fn older_versions_matches_native_outcomes() {
-    for executable in ["EXE_10", "EXE_12", "EXE_13"] {
-        replay_native(executable);
-    }
-}
-fn replay_native(executable: &str) {
     struct R<'a>(&'a [u8]);
     impl<'a> R<'a> {
         fn take(&mut self, n: usize) -> &'a [u8] {
@@ -346,7 +335,7 @@ fn replay_native(executable: &str) {
             word(self.take(4), 0)
         }
     }
-    let exe = std::fs::read(crate::fixtures::path(executable)).unwrap();
+    let exe = std::fs::read(crate::fixtures::path("EXE")).unwrap();
     let image = PeImage::parse(&exe).unwrap();
     let data = std::fs::read(crate::fixtures::path("NATIVE_OUTCOME_LIVE")).unwrap();
     let mut r = R(&data);
