@@ -37,11 +37,8 @@ impl Snapshot {
             return Ok(None);
         };
         let pool = &world.creation.auxiliary;
-        let binding = pool.bind(
-            rows[id]
-                .auxiliary_slot()
-                .ok_or("resident has no descriptor")?,
-        )?;
+        // 0x4ba860 passes this pool index directly to 0x4dfba0.
+        let binding = pool.bind(id)?;
         let descriptor = pool.resolve(&binding)?;
         let kind = u16::from_le_bytes(descriptor[0x30..0x32].try_into().unwrap());
         Self::capture(
