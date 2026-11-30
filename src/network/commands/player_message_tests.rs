@@ -258,6 +258,58 @@ fn authority_drops_a_player_message_that_speaks_for_another_peers_row() {
     client.cancellation().cancel();
 }
 
+/// A peer can send faster than a city drains its inbox. The rest waits in
+/// order instead of ending the authority's session.
+#[test]
+fn a_burst_of_player_messages_waits_for_the_inbox_without_ending_the_session() {
+    const SENT: i32 = 300;
+    let (host, client, peer) = crate::network::lobby::worker::tests::playing_pair(false);
+    let owners = vec![Some(0), Some(peer)];
+    let hb = host.bind_world(1).unwrap();
+    let cb = client.bind_world(1).unwrap();
+    let mut authority = Peer::new(Adapter::new(hb, true, 0, owners.clone()).unwrap());
+    let replica = Peer::new(Adapter::new(cb, false, peer, owners).unwrap());
+    let packet = |index| player_messages::descriptor([-1, 1, 0x31, index, 0, 0, 0, 0], 0, [0; 48]);
+    for index in 0..SENT {
+        replica
+            .adapter
+            .send_player_message(&client, Route::NetworkSend, &packet(index))
+            .unwrap();
+    }
+    let mut pump = |authority: &mut Peer| {
+        authority
+            .adapter
+            .pump(
+                &host,
+                10,
+                &mut authority.queue,
+                &mut authority.categories,
+                Targets::default(),
+                &mut authority.pause,
+                &mut authority.tasks,
+            )
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    // Several frames arrive before the inbox is read once.
+    let until = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < until {
+        pump(&mut authority);
+    }
+    let limit = Instant::now() + Duration::from_secs(20);
+    let mut received = Vec::new();
+    while received.len() < SENT as usize {
+        pump(&mut authority);
+        while let Some(packet) = authority.adapter.next_player_message() {
+            received.push(packet);
+        }
+        assert!(Instant::now() < limit, "received only {}", received.len());
+    }
+    assert_eq!(received, (0..SENT).map(packet).collect::<Vec<_>>());
+    host.cancellation().cancel();
+    client.cancellation().cancel();
+}
+
 #[test]
 fn player_message_wire_form_is_the_descriptor_and_rejects_world_kinds() {
     use crate::network::{Frame, codec};

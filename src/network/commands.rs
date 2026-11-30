@@ -51,6 +51,9 @@
 //! original quote/offer policy; a wire owner is never authority.
 mod auction;
 
+/// Player messages held for the city between two drains of its inbox.
+const RECEIVED_MESSAGES: usize = 64;
+
 /// Literal passed to the returning native warning dialog (0x450a30).
 pub const LATE_MESSAGE: u32 = 0x539efc;
 
@@ -1524,7 +1527,11 @@ impl Adapter {
                 worker.send_gameplay(self.binding, None, Message::CommandCommit(commit))?;
             }
         }
-        while let Some(item) = worker.poll_gameplay() {
+        // A full inbox leaves later input queued, in order, for the next
+        // poll: a peer may send faster than the city drains its messages.
+        while self.received_messages.len() < RECEIVED_MESSAGES
+            && let Some(item) = worker.poll_gameplay()
+        {
             let ingress = match item {
                 Gameplay::Adopted { binding, commit } => {
                     if binding != self.binding || self.host {
@@ -1627,9 +1634,6 @@ impl Adapter {
                     self.apply_deadline(after, deadline, tick, pause, tasks)?;
                 }
                 Message::PlayerMessage(packet) => {
-                    if self.received_messages.len() >= 64 {
-                        return Err("Received player message queue is full".into());
-                    }
                     self.received_messages.push_back(packet);
                 }
                 // Only a modified or broken peer is rejected. It leaves the
