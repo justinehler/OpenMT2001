@@ -1,6 +1,7 @@
 //! The boundary between the user's executable and the engine's 1.4 data keys.
 //! All parsing is read-only; native code and addresses are never executed.
 
+pub mod derived;
 pub mod identity;
 pub mod known;
 pub mod notice;
