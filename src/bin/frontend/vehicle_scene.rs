@@ -188,14 +188,23 @@ impl Layer {
     }
 
     pub fn attach(&mut self, scene: &mut openmt2001::render_scene::Scene) {
+        self.attach_draws(&mut scene.draws);
+    }
+
+    fn attach_draws(&mut self, draws: &mut Vec<OwnedDraw>) {
         // Empty material pages still need an uploadable initial vertex buffer.
         // The first reframe below replaces these placeholders before drawing.
         for surface in &mut self.surfaces {
             surface.vertices.resize(3, [0.; 8]);
-            surface.specular.as_mut().unwrap().resize(3, [0.; 3]);
+            if let Some(specular) = &mut surface.specular {
+                specular.resize(3, [0.; 3]);
+            }
+            if let Some(alpha) = &mut surface.diffuse_alpha {
+                alpha.resize(3, 0);
+            }
         }
-        self.range = scene.draws.len()..scene.draws.len() + self.surfaces.len();
-        scene.draws.append(&mut self.surfaces);
+        self.range = draws.len()..draws.len() + self.surfaces.len();
+        draws.append(&mut self.surfaces);
     }
 
     pub fn reframe(
@@ -627,6 +636,61 @@ mod tests {
             surfaces: vec![],
             range: 0..1,
             signal_lanes: vec![],
+        }
+    }
+
+    #[test]
+    fn attached_vehicle_halo_is_borrowable_before_first_reframe() {
+        use openmt2001::render::SurfaceMode;
+        let mut layer = clipping_layer(0x1001);
+        let mut halo = OwnedDraw::texture_page(SurfaceMode::LightHalos, 1, 1, vec![255; 4].into());
+        halo.diffuse_alpha = Some(Vec::new());
+        layer.surfaces = vec![
+            OwnedDraw::texture_page(SurfaceMode::StaticOpaque, 1, 1, vec![255; 4].into()),
+            halo,
+        ];
+        let mut draws = vec![OwnedDraw::texture_page(
+            SurfaceMode::StaticOpaque,
+            1,
+            1,
+            vec![255; 4].into(),
+        )];
+        // City loading attaches the materials, then borrows every draw for
+        // renderer preparation before the first vehicle visibility update.
+        layer.attach_draws(&mut draws);
+        assert_eq!(layer.range, 1..3);
+        assert!(layer.surfaces.is_empty());
+        for draw in &draws[layer.range.clone()] {
+            assert_eq!(draw.borrowed().vertices.len(), 3);
+            assert_eq!(draw.specular.as_ref().unwrap().len(), 3);
+        }
+        assert_eq!(draws[2].diffuse_alpha.as_ref().unwrap().len(), 3);
+
+        let light = layer.suncolors.sample(12, 0).unwrap();
+        for depth in [30., 5000., 30.] {
+            layer
+                .fill(
+                    &mut draws[layer.range.clone()],
+                    openmt2001::flyby::CameraSample {
+                        eye: [0., 2., -depth],
+                        target: [0., 2., 0.],
+                        up: [0., 1., 0.],
+                        vertical_fov: 45.,
+                    },
+                    100,
+                    1.,
+                    &light,
+                    [640., 480.],
+                )
+                .unwrap();
+            for draw in &draws[layer.range.clone()] {
+                let borrowed = draw.borrowed();
+                assert_eq!(borrowed.vertices.len(), draw.vertices.len());
+                assert_eq!(borrowed.specular.unwrap().len(), draw.vertices.len());
+                if let Some(alpha) = borrowed.diffuse_alpha {
+                    assert_eq!(alpha.len(), draw.vertices.len());
+                }
+            }
         }
     }
 
