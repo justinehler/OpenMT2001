@@ -7095,7 +7095,7 @@ fn peer_names_all_bytes_lengths_and_tokens_draw_in_finance_titles() {
             field[..count].copy_from_slice(&name[..count]);
             let name = finance_player_name(&state, &tab, &alphabet).unwrap();
             ui::text_widget_style4(
-                &mut vec![Surface::solid(); 2],
+                &mut [Surface::solid(), Surface::solid()],
                 &tab,
                 &name,
                 [0., 0., 200., 40.],
