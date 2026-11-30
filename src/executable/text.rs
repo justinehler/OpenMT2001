@@ -19,6 +19,7 @@ enum Binding {
 
 #[derive(Clone, Debug)]
 pub struct TextNamespace {
+    bank: Option<[u8; 32]>,
     rows: Vec<Binding>,
     native_rows: usize,
 }
@@ -26,10 +27,11 @@ pub struct TextNamespace {
 impl TextNamespace {
     /// Decoders bind only fields whose semantic role they have validated in
     /// the user's resources/registrations. Unbound keys remain unavailable.
-    pub fn unresolved(keys: usize, native_rows: usize) -> Self {
+    pub fn unresolved(keys: usize, off: &[u8], bin: &[u8]) -> Self {
         Self {
+            bank: Some(bank_identity(off, bin)),
             rows: vec![Binding::Missing; keys],
-            native_rows,
+            native_rows: off.len() / 2,
         }
     }
 
@@ -71,12 +73,14 @@ impl TextNamespace {
             .any(|r| matches!(r, Binding::Row(_)))
     }
 
-    pub(crate) fn accepts(&self, native_rows: usize) -> bool {
-        self.native_rows == native_rows
+    pub(crate) fn accepts(&self, off: &[u8], bin: &[u8]) -> bool {
+        self.native_rows == off.len() / 2
+            && self.bank.is_none_or(|bank| bank == bank_identity(off, bin))
     }
 
     pub(crate) fn identity(rows: usize) -> Self {
         Self {
+            bank: None,
             rows: (0..rows)
                 .map(|i| Binding::Row(NativeTextRow(i as u32)))
                 .collect(),
@@ -86,12 +90,24 @@ impl TextNamespace {
 
     pub(crate) fn for_bank(off: &[u8], bin: &[u8], rows: usize) -> Self {
         if super::text_banks::has_canonical_order(off, bin) {
-            Self::identity(rows)
+            let mut result = Self::identity(rows);
+            result.bank = Some(bank_identity(off, bin));
+            result
         } else {
-            let mut result = Self::unresolved(UI_TEXT_KEYS, rows);
+            let mut result = Self::unresolved(UI_TEXT_KEYS, off, bin);
             // Row zero is the format's character map, not a positional label.
             result.rows[0] = Binding::Row(NativeTextRow(0));
             result
         }
     }
+}
+
+// Private runtime identity, never persisted or printed as a content signature.
+fn bank_identity(off: &[u8], bin: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update((off.len() as u64).to_le_bytes());
+    hash.update(off);
+    hash.update(bin);
+    hash.finalize().into()
 }

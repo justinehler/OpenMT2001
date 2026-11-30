@@ -48,7 +48,7 @@ impl PackedLanguage {
         if ranges.is_empty() {
             return Err("packed language: missing character-map row0".into());
         }
-        if !namespace.accepts(ranges.len()) {
+        if !namespace.accepts(off, &bytes) {
             return Err("text namespace belongs to a different bank extent".into());
         }
         if !namespace.complete() {
@@ -71,6 +71,11 @@ impl PackedLanguage {
             fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))
         };
         Self::parse(&read("off")?, read("bin")?).map_err(|e| format!("{}: {e}", path.display()))
+    }
+    /// Install a role relationship decoded from this installation's source
+    /// data. Conflicting producers make the key unavailable, never first-wins.
+    pub fn bind(&mut self, key: TextKey, row: NativeTextRow) -> Result<(), String> {
+        self.namespace.bind(key, row)
     }
     pub fn row(&self, id: u32) -> Result<&[u8], String> {
         // Native identifiers are signed integers. Negative/sentinel bit
@@ -236,7 +241,7 @@ mod namespace_tests {
         // the third moved past inserted/repeated labels. Equal text has no role.
         let rows: &[&[u8]] = &[b"alphabet", b"inserted", b"north", b"north", b"south"];
         let (off, bin) = encoded(rows);
-        let mut namespace = TextNamespace::unresolved(4, rows.len());
+        let mut namespace = TextNamespace::unresolved(4, &off, &bin);
         namespace.bind(TextKey(0), NativeTextRow(0)).unwrap();
         namespace.bind(TextKey(1), NativeTextRow(2)).unwrap();
         namespace.bind(TextKey(3), NativeTextRow(4)).unwrap();
@@ -254,7 +259,7 @@ mod namespace_tests {
     #[test]
     fn conflicting_bindings_stay_unavailable_and_invalid_rows_are_rejected() {
         let (off, bin) = encoded(&[b"map", b"one", b"two"]);
-        let mut namespace = TextNamespace::unresolved(3, 3);
+        let mut namespace = TextNamespace::unresolved(3, &off, &bin);
         namespace.bind(TextKey(1), NativeTextRow(1)).unwrap();
         namespace.bind(TextKey(1), NativeTextRow(1)).unwrap();
         assert_eq!(namespace.native_row(TextKey(1)), Some(NativeTextRow(1)));
@@ -268,8 +273,12 @@ mod namespace_tests {
         assert_eq!(bank.row(1).unwrap(), bank.row(999).unwrap());
         assert!(bank.row_range(1).is_err());
         assert!(
-            PackedLanguage::parse_with_namespace(&off, bin, TextNamespace::unresolved(3, 4))
-                .is_err()
+            PackedLanguage::parse_with_namespace(
+                &off,
+                bin,
+                TextNamespace::unresolved(3, &off, b"different")
+            )
+            .is_err()
         );
     }
 
