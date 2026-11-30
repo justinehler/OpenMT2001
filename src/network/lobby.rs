@@ -36,6 +36,13 @@ pub enum Request {
         token: i8,
         ready: bool,
     },
+    /// Resolve one arrow against the authority's current roster. The sender's
+    /// transport identity selects the row, as with legacy Edit requests.
+    Character {
+        direction: i8,
+    },
+    /// Change only readiness, preserving intervening character selections.
+    ToggleReady,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -196,6 +203,17 @@ impl Snapshot {
                 row.peer = Some(peer);
                 Ok(())
             }
+            Request::Character { direction } => {
+                let row = next.local_row(peer).ok_or(Error::Peer)?;
+                let token = next.unused(next.rows[row].player.token, direction)?;
+                next.rows[row].player.token = token;
+                Ok(())
+            }
+            Request::ToggleReady => {
+                let row = next.local_row(peer).ok_or(Error::Peer)?;
+                next.rows[row].player.ready = !next.rows[row].player.ready;
+                Ok(())
+            }
             Request::Edit { token, ready } => {
                 let row = next.local_row(peer).ok_or(Error::Peer)?;
                 next.rows[row].player.token = token;
@@ -287,19 +305,12 @@ impl Snapshot {
     }
     pub fn client_edit(&self, peer: u8, action: Action) -> Result<Request> {
         let row = self.local_row(peer).ok_or(Error::Peer)?;
-        let player = &self.rows[row].player;
         Ok(match action {
             Action::Character {
                 row: target,
                 direction,
-            } if row == target => Request::Edit {
-                token: self.unused(player.token, direction)?,
-                ready: player.ready,
-            },
-            Action::Ready => Request::Edit {
-                token: player.token,
-                ready: !player.ready,
-            },
+            } if row == target && matches!(direction, -1 | 1) => Request::Character { direction },
+            Action::Ready => Request::ToggleReady,
             _ => return Err(Error::Peer),
         })
     }
@@ -309,6 +320,7 @@ impl Request {
         match self {
             Self::Join { name, token } if text(name, 31) && (0..10).contains(token) => Ok(()),
             Self::Edit { token, .. } if (0..10).contains(token) => Ok(()),
+            Self::Character { direction: -1 | 1 } | Self::ToggleReady => Ok(()),
             _ => Err(Error::Row),
         }
     }
