@@ -441,13 +441,7 @@ fn context(raw: &RawPe<'_>, references: &[u32], operand: u32) -> Option<[u8; 32]
         }
         i += 1;
     }
-    if mask
-        .iter()
-        .zip(&bytes)
-        .filter(|(mask, byte)| **mask == 0 && !matches!(**byte, 0 | 0x90 | 0xcc))
-        .count()
-        < 64
-    {
+    if mask.iter().filter(|&&byte| byte == 0).count() < 64 {
         return None;
     }
     let mut hash = Sha256::new();
