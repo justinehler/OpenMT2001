@@ -77,10 +77,12 @@ fn published_digests_identify_whole_files_only() {
     }
     let mut published = Digests::default();
     published.visit_file(&file);
-    assert!(
-        V13.source_length >= 64,
-        "published digest input is too short"
-    );
+    const {
+        assert!(
+            V13.source_length >= 64,
+            "published digest input is too short"
+        );
+    }
     let expected: String = V13
         .sha256
         .iter()
