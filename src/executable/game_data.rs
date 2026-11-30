@@ -58,5 +58,6 @@ pub fn extract(
             builder.unavailable(CHARACTER_NAMES, reason)?;
         }
     }
+    super::transport::extract(image.raw(), &mut builder)?;
     builder.finish()
 }
