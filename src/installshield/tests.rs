@@ -480,3 +480,65 @@ fn bounded_mutations_do_not_panic() {
         }
     }
 }
+
+#[test]
+fn unicode_header_and_incomplete_or_oversized_deflate() {
+    let mut source = fixture("file", "", b"unicode payload", true, false, None);
+    let hdr = source.0.get_mut("data1.hdr").unwrap();
+    put32(hdr, 4, 0x020006a4); // InstallShield 17.00.
+    fn wide(s: &str) -> Vec<u8> {
+        s.encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect()
+    }
+    for (at, name) in [(512 + 0x380, "Assets"), (512 + 0x390, "Base")] {
+        let bytes = wide(name);
+        hdr[at..at + bytes.len()].copy_from_slice(&bytes);
+    }
+    hdr.truncate(1536 + 91);
+    let dir = hdr.len() - 1536;
+    hdr.extend(wide(""));
+    let name = hdr.len() - 1536;
+    hdr.extend(wide("caf\u{e9}.bin"));
+    put32(hdr, 1536, dir as u32);
+    put32(hdr, 1536 + 4 + 58, name as u32);
+    let size = (hdr.len() - 1536) as u32;
+    put32(hdr, 512 + 20, size);
+    put32(hdr, 512 + 24, size);
+    put32(source.0.get_mut("data1.cab").unwrap(), 4, 0x020006a4);
+    let cab = Cabinet::open(source).unwrap();
+    assert_eq!(cab.files()[0].name, "caf\u{e9}.bin");
+    cab.extract_file(0, io::sink()).unwrap();
+
+    let mut source = fixture("file", "", b"small", true, false, None);
+    let payload = vec![42; 65537];
+    let mut encoder =
+        flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(&payload).unwrap();
+    let encoded = encoder.finish().unwrap();
+    let volume = source.0.get_mut("data1.cab").unwrap();
+    volume.truncate(84);
+    volume.extend_from_slice(&(encoded.len() as u16).to_le_bytes());
+    volume.extend(encoded);
+    let size = volume.len() - 84;
+    let hdr = source.0.get_mut("data1.hdr").unwrap();
+    put64(hdr, 1536 + 4 + 10, size as u64);
+    put64(hdr, 1536 + 4 + 2, payload.len() as u64);
+    assert!(
+        Cabinet::open(source)
+            .unwrap()
+            .extract_file(0, io::sink())
+            .is_err()
+    );
+    for bytes in [[0, 0], [2, 0]] {
+        let mut source = fixture("file", "", b"small", true, false, None);
+        source.0.get_mut("data1.cab").unwrap()[84..86].copy_from_slice(&bytes);
+        assert!(
+            Cabinet::open(source)
+                .unwrap()
+                .extract_file(0, io::sink())
+                .is_err()
+        );
+    }
+}
