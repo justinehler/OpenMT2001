@@ -79,7 +79,6 @@ pub(crate) fn float_auction_retry(raw: &RawPe<'_>) -> Result<f32, ResolveError> 
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::{
         game_data::{Absence, OFFER_RETRY},
         pe::PeImage,
