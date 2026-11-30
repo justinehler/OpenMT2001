@@ -143,12 +143,14 @@ fn saved_auction_worker_rebuilds_and_saves() {
                             panel_view
                                 .prepare(&assets, &renderer, Some(&auction), None)
                                 .unwrap();
-                            let panel = panel_view.prepared.as_ref().unwrap();
-                            crate::capture_test::capture_overlay(
+                            assert!(
+                                panel_view.prepared.is_none(),
+                                "room rebuild must wait for phase 2 to show bidding panels"
+                            );
+                            crate::capture_test::capture_standalone(
                                 &renderer,
                                 &view.scene.as_ref().unwrap().0,
-                                panel,
-                                &format!("save/auction-worker-ui-{prior}-{phase}.png"),
+                                &format!("save/auction-worker-rebuilt-{prior}-{phase}.png"),
                             );
                             done.send(()).unwrap();
                         }
@@ -235,18 +237,19 @@ fn saved_auction_worker_rebuilds_and_saves() {
             if mode == 2 {
                 let auction = status.auction.as_ref().unwrap();
                 assert_eq!(auction.controls.timer.remaining, 800);
+                // 465810 resets the phase; 465490/464aa0 rebuild the room.
+                // Only the later phase-2 action at 464ee0 opens the panels.
+                assert!(!auction.visible, "rebuilt room opens before bidding panels");
                 assert_ne!(
                     auction.info.as_ref().unwrap().actor[0],
                     0,
                     "real worker must retain named auction bidder"
                 );
-                if mode == 2 {
-                    let (done, completed) = mpsc::channel();
-                    panel_sender.send((auction.clone(), done)).unwrap();
-                    completed
-                        .recv_timeout(std::time::Duration::from_secs(60))
-                        .unwrap();
-                }
+                let (done, completed) = mpsc::channel();
+                panel_sender.send((auction.clone(), done)).unwrap();
+                completed
+                    .recv_timeout(std::time::Duration::from_secs(60))
+                    .unwrap();
             } else {
                 assert!(status.auction.is_none());
             }

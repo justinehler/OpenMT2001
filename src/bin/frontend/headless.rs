@@ -79,9 +79,9 @@ connected options (--host only):
   --hold-result FILE    keep the process alive after its result until FILE
                         exists (transport still closes at normal elimination)
   --actions FILE        timed actions for the local human (local runs support
-                        buy, offer, property-sell, price, stock, rent, sell, demolish, convert, build,
+                        buy, offer, property-sell, price, stock, rent, sell, takeover, demolish, convert, build,
                         card, card-target and rights;
-                        auction-leave scripts run separately;
+                        auction-leave, auction-bid and auction-pass scripts run separately;
                         connected peers support all listed actions).
                         One `TICK ACTION ARGS...` per line: buy,
                         offer, build, price, stock, rent, sell, convert,
@@ -1223,12 +1223,10 @@ fn advance(
     let mut still = 0;
     let mut autosaves = 0;
     let mut responder = Responder::default();
-    let auction_script = options.actions.as_ref().is_some_and(|script| {
-        script
-            .actions
-            .iter()
-            .any(|timed| matches!(timed.action, actions::Action::AuctionLeave))
-    });
+    let auction_script = options
+        .actions
+        .as_ref()
+        .is_some_and(|script| script.actions.iter().any(|timed| timed.action.is_auction()));
     let mut actions = options.actions.clone().map(actions::Runner::new);
     let end = loop {
         let tick = session.world.clock.timing[0];
@@ -1252,7 +1250,7 @@ fn advance(
                         session.world.clock.timing[0],
                         |action| {
                             if auction_script {
-                                auction_actions::leave(host, session, assets)
+                                auction_actions::apply(host, session, assets, action)
                             } else {
                                 business_actions::apply_local(session, assets, action)
                             }
