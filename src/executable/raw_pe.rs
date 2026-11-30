@@ -142,6 +142,10 @@ impl<'a> RawPe<'a> {
         })
     }
 
+    pub(crate) fn file_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
     pub fn base(&self) -> UserVa {
         self.base
     }

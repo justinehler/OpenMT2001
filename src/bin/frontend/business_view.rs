@@ -768,9 +768,11 @@ impl Assets {
                 )?;
                 if state.mode == 3 {
                     let list = self.conversion_list()?;
-                    let first = state
-                        .scroll
-                        .min(data.conversions.len().saturating_sub(list.visible_rows()));
+                    // 4326d0 includes one final blank slot; 432600 admits
+                    // that inclusive extent as the last scroll offset.
+                    let maximum =
+                        ui::list_slider_extent(data.conversions.len(), list.visible_rows());
+                    let first = state.scroll.min(maximum as usize);
                     for (i, row) in data
                         .conversions
                         .iter()
@@ -779,15 +781,18 @@ impl Assets {
                         .take(list.visible_rows())
                     {
                         let rect = list.text_bounds(i - first);
-                        if state.selected == Some(i) {
-                            let mut tint = Surface::solid();
-                            // The shared list painter 0x430b50 (called at 0x406b42) and its selection colour.
-                            tint.rect(
-                                list.highlight(i - first),
-                                [openmt2001::frontend_list::SELECTED_COLOR; 4],
-                            );
-                            surfaces.push(tint);
-                        }
+                        let mut tint = Surface::solid();
+                        // 406b42 calls 430b50: enabled hover pulses with
+                        // 822d38, and the selected band is painted over it.
+                        ui::list_highlight(
+                            &mut tint,
+                            list,
+                            i - first,
+                            state.selected == Some(i),
+                            state.hovered == Some(9 + i),
+                            state.ui_tick,
+                        );
+                        surfaces.push(tint);
                         let price = self.money(row.price)?;
                         let width = ui::text_width(&self.tabs[0], &price, 1.)? as f32;
                         text(
@@ -805,7 +810,6 @@ impl Assets {
                             self.palette[9],
                         )?;
                     }
-                    let maximum = data.conversions.len().saturating_sub(list.visible_rows());
                     let mut slider = Surface::solid();
                     let mut controls = Vec::new();
                     ui::Slider {
@@ -820,11 +824,7 @@ impl Assets {
                         &mut slider,
                         &mut controls,
                         &self.textures,
-                        if data.conversions.is_empty() {
-                            0
-                        } else {
-                            maximum as i32 + 1
-                        },
+                        maximum,
                     );
                     surfaces.push(slider);
                     surfaces.extend(controls);
@@ -858,6 +858,8 @@ pub struct View {
     pub info: usize,
     pub detail: usize,
     pub logic_tick: u32,
+    /// Original 822d38 UI clock, which continues while the world is paused.
+    pub ui_tick: u32,
     pub selected: Option<usize>,
     pub scroll: usize,
     pub action: Option<openmt2001::business_controls::Action>,
@@ -949,7 +951,8 @@ impl View {
     }
     fn scroll_to_pointer(&mut self, assets: &Assets, point: [f32; 2]) {
         if let (Some(data), Ok(list)) = (&self.inspection, assets.conversion_list()) {
-            let maximum = data.conversions.len().saturating_sub(list.visible_rows());
+            let maximum =
+                ui::list_slider_extent(data.conversions.len(), list.visible_rows()) as usize;
             self.scroll = (ui::slider_selection(
                 ui::slider_track(assets.conversion_scrollbar(), true),
                 point[1],
@@ -969,11 +972,9 @@ impl View {
     }
     fn scroll_arrow(&mut self, assets: &Assets, arrow: usize) {
         let maximum = self.inspection.as_ref().map_or(0, |data| {
-            data.conversions.len().saturating_sub(
-                assets
-                    .conversion_list()
-                    .map_or(0, |list| list.visible_rows()),
-            )
+            assets.conversion_list().map_or(0, |list| {
+                ui::list_slider_extent(data.conversions.len(), list.visible_rows()) as usize
+            })
         });
         self.scroll = if arrow == 200 {
             self.scroll.saturating_sub(1)
@@ -1030,7 +1031,7 @@ impl View {
         {
             self.scroll = self
                 .scroll
-                .min(data.conversions.len().saturating_sub(list.visible_rows()));
+                .min(ui::list_slider_extent(data.conversions.len(), list.visible_rows()) as usize);
         }
         if self.mode == 3
             && self.pressed == Some(202)
@@ -1075,18 +1076,21 @@ impl View {
             })
         })
         .flatten();
-        let scrollbar = (self.mode == 3)
-            .then(|| {
-                point.and_then(|p| {
-                    let bounds = assets.conversion_scrollbar();
-                    ui::slider_arrows(bounds, true)
-                        .into_iter()
-                        .position(|r| hit(r, p))
-                        .map(|i| 200 + i)
-                        .or_else(|| hit(ui::slider_track(bounds, true), p).then_some(202))
-                })
+        let scrollbar = (self.mode == 3
+            && assets.conversion_list().is_ok_and(|list| {
+                ui::list_slider_extent(data.conversions.len(), list.visible_rows()) > 0
+            }))
+        .then(|| {
+            point.and_then(|p| {
+                let bounds = assets.conversion_scrollbar();
+                ui::slider_arrows(bounds, true)
+                    .into_iter()
+                    .position(|r| hit(r, p))
+                    .map(|i| 200 + i)
+                    .or_else(|| hit(ui::slider_track(bounds, true), p).then_some(202))
             })
-            .flatten();
+        })
+        .flatten();
         mode.or(information.map(|i| 100 + i))
             .or(action.then_some(6))
             .or(detail.map(|i| 7 + i))
@@ -1445,7 +1449,8 @@ mod tests {
             for _ in 0..300 {
                 view.held_update(&assets);
             }
-            let maximum = 50 - assets.conversion_list().unwrap().visible_rows();
+            // 4326d0: the final step leaves one empty slot below the last choice.
+            let maximum = 50 - assets.conversion_list().unwrap().visible_rows() + 1;
             assert_eq!(view.scroll, if index == 0 { 0 } else { maximum });
             view.mouse(&assets, point, false);
             view.scroll = 10;
@@ -1467,7 +1472,8 @@ mod tests {
         view.mouse(&assets, point, true);
         assert!(view.scroll > 0);
         view.pointer(&assets, Some([track[0], track[3] + 50.]));
-        let maximum = 50 - assets.conversion_list().unwrap().visible_rows();
+        // 4326d0: the final step leaves one empty slot below the last choice.
+        let maximum = 50 - assets.conversion_list().unwrap().visible_rows() + 1;
         assert_eq!(view.scroll, maximum);
         view.mouse(&assets, None, false);
         for _ in 0..20 {

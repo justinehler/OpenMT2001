@@ -84,15 +84,12 @@ impl Intro {
                     if let Some(menu) = &self.menu {
                         menu.validate_inspection_names(&scene)?;
                     }
-                    let pulse_draw = retained_session.as_ref().map(|_| {
-                        let index = scene.draws.len();
-                        scene.draws.push(
-                            self.assets
-                                .city_pulse
-                                .empty_draw(&self.assets.result_firework_texture),
-                        );
-                        index
-                    });
+                    let pulse_draw = retained_session.as_ref()
+                        .and(self.assets.city_pulse.as_ref()).map(|assets| {
+                            let index = scene.draws.len();
+                            scene.draws.push(assets.empty_draw(&self.assets.result_firework_texture));
+                            index
+                        });
                     let smoke_draw = retained_session.as_ref().map(|_| {
                         let index = scene.draws.len();
                         scene.draws.push(crate::chimney_smoke_scene::empty(&self.assets.dust));
@@ -524,6 +521,7 @@ impl Intro {
                                 view.planning = previous.planning.take();
                                 view.planning_pending = previous.planning_pending.take();
                                 view.live_status = previous.live_status.take();
+                                view.chat_panel = std::mem::take(&mut previous.chat_panel);
                                 view.time_panel = std::mem::take(&mut previous.time_panel);
                                 view.cash_arrow = std::mem::take(&mut previous.cash_arrow);
                                 view.dust = std::mem::take(&mut previous.dust);

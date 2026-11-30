@@ -759,25 +759,9 @@ pub(crate) fn commodity_names<'a>(
     image: &'a crate::pe::PeImage<'_>,
 ) -> Result<std::collections::BTreeMap<&'a str, u8>, String> {
     let mut names = std::collections::BTreeMap::new();
-    for id in 0..32u8 {
-        let target = u32::from_le_bytes(
-            image
-                .at(0x4706e0 + u32::from(id) * 4, 4)?
-                .try_into()
-                .unwrap(),
-        );
-        let code = image.at(target, 6)?;
-        if code[0] != 0xb8 || code[5] != 0xc3 {
-            return Err("unsupported native commodity name switch".into());
-        }
-        let address = u32::from_le_bytes(code[1..5].try_into().unwrap());
-        let bytes = image.at(address, 64)?;
-        let end = bytes
-            .iter()
-            .position(|&b| b == 0)
-            .ok_or("unterminated commodity name")?;
-        let name = std::str::from_utf8(&bytes[..end]).map_err(|_| "invalid commodity name")?;
-        if names.insert(name, id).is_some() {
+    for (id, bytes) in image.demand_names()?[..32].iter().enumerate() {
+        let name = std::str::from_utf8(bytes).map_err(|_| "invalid commodity name")?;
+        if names.insert(name, id as u8).is_some() {
             return Err("duplicate native commodity name".into());
         }
     }

@@ -1,6 +1,8 @@
 use super::*;
 use crate::pe::PeImage;
 
+mod names;
+
 const BASE: u32 = 0x700000;
 const CODE: u32 = BASE + 0x1000;
 const DATA: u32 = BASE + 0x5000;

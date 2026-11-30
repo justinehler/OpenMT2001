@@ -140,6 +140,12 @@ fn lobby_wire_round_trips_and_rejects_bad_rows() {
             token: 3,
             ready: true,
         }),
+        Message::LobbyRequest(Request::Character { direction: -1 }),
+        Message::LobbyRequest(Request::Character { direction: 1 }),
+        Message::LobbyRequest(Request::ToggleReady),
+        Message::LobbyRequest(Request::Name {
+            name: b"New name".to_vec(),
+        }),
         Message::LobbyDenied,
         Message::LobbyRemoved,
     ] {
@@ -153,6 +159,55 @@ fn lobby_wire_round_trips_and_rejects_bad_rows() {
     let mut lobby = host();
     lobby.rows[1].peer = Some(0);
     assert!(lobby.validate().is_err());
+}
+
+#[test]
+fn directional_requests_validate_atomically_and_legacy_edit_bytes_stay_unchanged() {
+    use crate::network::{Frame, Message, codec};
+    let frame = Frame {
+        session: [2; 16],
+        sequence: 0,
+        message: Message::LobbyRequest(Request::Edit {
+            token: 3,
+            ready: true,
+        }),
+    };
+    assert_eq!(&codec::encode(&frame).unwrap()[codec::HEADER..], &[1, 3, 1]);
+    let mut lobby = host();
+    lobby
+        .request(
+            1,
+            Request::Join {
+                name: b"Guest".to_vec(),
+                token: 1,
+            },
+        )
+        .unwrap();
+    let before = lobby.clone();
+    for direction in [i8::MIN, -2, 0, 2, i8::MAX] {
+        let request = Request::Character { direction };
+        assert!(request.validate().is_err());
+        assert!(lobby.request(1, request.clone()).is_err());
+        assert_eq!(lobby, before);
+        let mut bytes = codec::encode(&Frame {
+            message: Message::LobbyRequest(Request::Character { direction: 1 }),
+            ..frame.clone()
+        })
+        .unwrap();
+        bytes[codec::HEADER + 1] = direction as u8;
+        assert!(codec::decode(&bytes).is_err());
+        assert!(
+            codec::encode(&Frame {
+                message: Message::LobbyRequest(request),
+                ..frame.clone()
+            })
+            .is_err()
+        );
+    }
+    for request in [Request::Character { direction: 1 }, Request::ToggleReady] {
+        assert!(lobby.request(5, request).is_err());
+        assert_eq!(lobby, before);
+    }
 }
 
 #[test]
@@ -210,4 +265,110 @@ fn authority_replaces_remote_humans_even_when_ready_and_releases_their_token() {
         assert_eq!(lobby.rows[1].player.kind, RowKind::Ai);
         assert_eq!(lobby.rows[2].player.token, 1);
     }
+}
+
+#[test]
+fn name_requests_only_change_the_senders_row_and_reject_invalid_names_atomically() {
+    let mut lobby = host();
+    lobby.action(Action::Kind(1), &names()).unwrap();
+    lobby
+        .request(
+            4,
+            Request::Join {
+                name: b"Guest".to_vec(),
+                token: 2,
+            },
+        )
+        .unwrap();
+    assert_eq!(lobby.local_row(4), Some(2));
+    let before = lobby.clone();
+    for name in [
+        vec![],
+        vec![b'x'; 32],
+        b"bad\nname".to_vec(),
+        vec![0],
+        vec![127],
+        vec![0x81],
+        vec![0x8d],
+        vec![0x8f],
+        vec![0x90],
+        vec![0x9d],
+    ] {
+        assert!(lobby.request(4, Request::Name { name }).is_err());
+        assert_eq!(lobby, before);
+    }
+    assert!(
+        lobby
+            .request(
+                5,
+                Request::Name {
+                    name: b"Other row".to_vec()
+                }
+            )
+            .is_err()
+    );
+    assert_eq!(lobby, before);
+    lobby
+        .request(
+            4,
+            Request::Name {
+                name: b"Caf\xe9 \x80".to_vec(),
+            },
+        )
+        .unwrap();
+    for row in [0, 1, 3, 4, 5] {
+        assert_eq!(lobby.rows[row], before.rows[row]);
+    }
+    assert_eq!(lobby.rows[2].peer, Some(4));
+    assert_eq!(lobby.rows[2].player.token, before.rows[2].player.token);
+    assert_eq!(lobby.rows[2].player.ready, before.rows[2].player.ready);
+    lobby.remove(4).unwrap();
+    let removed = lobby.clone();
+    assert!(
+        lobby
+            .request(
+                4,
+                Request::Name {
+                    name: b"Late".to_vec()
+                }
+            )
+            .is_err()
+    );
+    assert_eq!(lobby, removed);
+}
+
+#[test]
+fn name_request_decoder_rejects_hostile_blobs_and_extra_row_targets() {
+    use crate::network::{Frame, Message, codec, peer_text_test};
+    for name in peer_text_test::cases() {
+        let mut bytes = codec::encode(&Frame {
+            session: [7; 16],
+            sequence: 0,
+            message: Message::LobbyRequest(Request::Name {
+                name: b"A".to_vec(),
+            }),
+        })
+        .unwrap();
+        bytes[codec::HEADER + 1] = name.len().min(255) as u8;
+        bytes.splice(codec::HEADER + 2.., name.iter().copied());
+        let length = (bytes.len() - codec::HEADER) as u32;
+        bytes[8..12].copy_from_slice(&length.to_le_bytes());
+        assert_eq!(
+            codec::decode(&bytes).is_ok(),
+            super::valid_name(&name),
+            "{name:?}"
+        );
+    }
+    let mut bytes = codec::encode(&Frame {
+        session: [7; 16],
+        sequence: 0,
+        message: Message::LobbyRequest(Request::Name {
+            name: b"Valid".to_vec(),
+        }),
+    })
+    .unwrap();
+    bytes.push(0); // An attempted target-row extension is never accepted.
+    let length = (bytes.len() - codec::HEADER) as u32;
+    bytes[8..12].copy_from_slice(&length.to_le_bytes());
+    assert!(codec::decode(&bytes).is_err());
 }

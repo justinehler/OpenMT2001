@@ -49,6 +49,7 @@ pub enum InputPhase {
 pub struct Status {
     /// Pending ordinary-UI effects. Cleanup and completion await their receipts.
     pub end_presentation: Vec<camera_bridge::EndEffect>,
+    pub direct_end_pending: bool,
     pub autosave: Option<openmt2001::save_menu::AutosaveStatus>,
     pub time_display: openmt2001::time_panel::DisplayState,
     pub cash_arrow: openmt2001::cash_arrow::State,
@@ -65,6 +66,7 @@ pub struct Status {
     pub chat: Option<openmt2001::network::chat::View>,
     pub market_share: Option<openmt2001::market_share_panel::Snapshot>,
     pub result_request: Option<ResultRequest>,
+    pub result_notice: bool,
     pub result_review: Option<ResultReview>,
     /// Original normal main57e760 and player-statistics57e778 panel visibility.
     pub player_panels: [bool; 2],
@@ -1266,6 +1268,11 @@ impl Host {
         }
         let network = self.policy.scheduler.network_enabled;
         if open {
+            // 48b560 already holds the terminal modal, before 48b490 runs.
+            if self.outcome_callback_seen || self.result_request.is_some() || self.result_completed
+            {
+                return Ok(());
+            }
             if let Some(error) = &self.failure {
                 return Err(error.clone());
             }
@@ -1304,6 +1311,9 @@ impl Host {
         // A network game never holds the simulation for Options, and 49e860
         // disables its Save action, so no manual save is ever consumed there.
         !self.policy.scheduler.network_enabled
+            && !self.outcome_callback_seen
+            && self.result_request.is_none()
+            && !self.result_completed
             && !self.direct_end_started()
             && self.options_resume.is_some()
             && !self.running
@@ -1683,6 +1693,7 @@ impl Host {
             }
         };
         Status {
+            direct_end_pending: self.direct_end_pending(),
             end_presentation: self.direct_end.take_presentation(),
             autosave: self.autosave_status.clone(),
             time_display,
@@ -1701,6 +1712,7 @@ impl Host {
                 .and_then(|c| c.worker.chat_view()),
             market_share: self.market_share.snapshot.clone(),
             result_request: self.result_request,
+            result_notice: session.world.city.result_notice,
             result_review: self.result_review(&session.catalog),
             player_panels: self.player_panels,
             financial,
