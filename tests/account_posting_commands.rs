@@ -88,24 +88,7 @@ fn sale_post_is_synchronous_before_owner_transfer_and_propagates_feedback_failur
 fn takeover_keeps_both_posts_before_transfer_even_for_the_same_account() {
     for (seller, value) in [(1, 250f32), (2, 250.), (2, 0.)] {
         let bytes = image_bytes();
-        use openmt2001::game_data::{
-            SourceId, StoreBuilder,
-            world::{GROUP_MEMBERSHIP, GroupMembership},
-        };
-        let mut builder = StoreBuilder::new(Default::default());
-        builder
-            .declare(GROUP_MEMBERSHIP, SourceId(0), 0, vec![], vec![])
-            .unwrap();
-        builder
-            .insert(
-                GROUP_MEMBERSHIP,
-                GroupMembership {
-                    categories: [[0; 4]; 12],
-                },
-                false,
-            )
-            .unwrap();
-        let data = builder.finish().unwrap();
+        let data = openmt2001::game_data::testing::authored_ai(&bytes).unwrap();
         let image = PeImage::with_game_data(&bytes, &data).unwrap();
         let mut categories = [[0; 380]; 52];
         categories[0][5] = 1;
