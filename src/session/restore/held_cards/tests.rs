@@ -141,7 +141,7 @@ fn consume_ai(player: &mut Player, profiles: &mut [[u8; 0x650]], image: &PeImage
 #[test]
 fn held_card_load_queues_one_reply_per_player_and_preserves_deck_rng() {
     let bytes = image_bytes();
-    let image = PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     // Reverse the requested IDs to detect changes to deck rebuild/RNG order.
     let (mut roster, deck, _) = load(&image, &[71, 4], 1, false);
     for (slot, card) in [71, 4].into_iter().enumerate() {
@@ -171,7 +171,7 @@ fn held_card_load_queues_one_reply_per_player_and_preserves_deck_rng() {
 #[test]
 fn held_card_load_reply_precedes_later_live_replies() {
     let bytes = image_bytes();
-    let image = PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let (mut roster, _, _) = load(&image, &[71], 1, false);
     let mut messages = player_messages::Context {
         arena: player_messages::Arena { next: 0x30000000 },
@@ -198,7 +198,7 @@ fn held_card_load_reply_precedes_later_live_replies() {
 #[test]
 fn held_card_load_engine_extension_prepass_preserves_constructor_references() {
     let bytes = image_bytes();
-    let image = PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let (roster, _, _) = load(&image, &[71, 4], 1, true);
     let (without_cards, _, _) = load(&image, &[0, 0], 1, true);
     for (player, plain) in roster
@@ -230,7 +230,7 @@ fn held_card_load_engine_extension_prepass_preserves_constructor_references() {
 #[test]
 fn no_held_card_load_leaves_inbox_receiver_and_deck_unchanged() {
     let bytes = image_bytes();
-    let image = PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     for kind in [0, 1] {
         let (roster, deck, _) = load(&image, &[0], kind, false);
         let player = &roster.manager.players[0];
@@ -246,7 +246,7 @@ fn no_held_card_load_leaves_inbox_receiver_and_deck_unchanged() {
 #[test]
 fn held_card_load_human_receiver_waits_for_controller_inbox() {
     let bytes = image_bytes();
-    let image = PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let (mut roster, _, _) = load(&image, &[71], 0, false);
     let player = &mut roster.manager.players[0];
     assert_eq!(word(receiver(player), 0x18), 0);
@@ -385,7 +385,7 @@ fn held_card_load_one_tick_before_hour_waits_until_next_hour() {
     // Synthetic controller vtable for normal player_tick/ai_tick dispatch.
     put(&mut bytes, 0x525c88 - 0x400000 + 0x200 + 4, 0x469210);
     put(&mut bytes, 0x525c88 - 0x400000 + 0x200 + 8, 0x466ca0);
-    let image = PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let (mut roster, _, mut clock) = load(&image, &[1], 1, false);
     let mut controls = crate::scheduler::Controls {
         iterations: 626,

@@ -66,12 +66,12 @@ fn compare_native_saved_stream(env: &str, magic: &[u8; 8]) {
             refresh_counter: config[4] as u8,
             accounting_enabled: config[6] != 0,
             current_player: Some(config[1] as usize),
-            notification_threshold: 0.,
+            notification_threshold: Some(0.),
         };
         let mut trace = vec![];
         let mut callback = |world: &mut World<'_>, seam| {
             if let Seam::AccountPosted(posting) = seam {
-                for (address, args) in crate::live_host::account_posting_test_support::cash_calls(posting.amount, world.current_player == Some(posting.player), world.notification_threshold) {
+                for (address, args) in crate::live_host::account_posting_test_support::cash_calls(posting.amount, world.current_player == Some(posting.player), world.notification_threshold.unwrap()) {
                     trace.push(if address == 0x4ad760 {
                         if config[3] != 0 { world.categories[7][5] = 3; }
                         [0, u32::from(args[0] == 0x541cc8), 0]
