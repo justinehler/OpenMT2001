@@ -824,4 +824,159 @@ mod tests {
         // a longer capture with samples beyond this emitter.
         compare_fixture("OPENMT2001_NATIVE_RESULT_PARTICLE_FULL", 0.02);
     }
+
+    fn compare_native_bursts_and_reuse(compare_positions: bool) {
+        let executable = std::fs::read(openmt2001::fixtures::path("EXE")).unwrap();
+        let image = PeImage::parse(&executable).unwrap();
+        let fixture =
+            std::fs::read(openmt2001::fixtures::path("NATIVE_RESULT_PARTICLE_BURSTS")).unwrap();
+        assert_eq!(&fixture[..8], b"MTRSFB01");
+        let mut at = 8;
+        let mut word = || {
+            let value = u32::from_le_bytes(fixture[at..at + 4].try_into().unwrap());
+            at += 4;
+            value
+        };
+        for setting in 0..=1 {
+            assert_eq!(word(), setting);
+            let seed = word();
+            let frames = word();
+            let emitter_count = word() as usize;
+            assert!(frames > 200);
+            assert_eq!(emitter_count, if setting == 0 { 20 } else { 30 });
+            let mut effect = Fireworks::new(&image, setting, seed).unwrap();
+            let mut previous = vec![[0; 6]; emitter_count];
+            let mut penultimate = previous.clone();
+            let mut bursts = [false; 6];
+            let mut reuse_frames = Vec::new();
+            for frame in 1..=frames {
+                let rng = word();
+                let submitted = word();
+                let sampled = word() as usize;
+                let expected: Vec<[u32; 6]> = (0..emitter_count)
+                    .map(|_| std::array::from_fn(|_| word()))
+                    .collect();
+                let points = effect.tick().unwrap().to_vec();
+                assert_eq!(
+                    effect.rng_state(),
+                    rng,
+                    "setting {setting} frame {frame} RNG"
+                );
+                assert_eq!(
+                    effect.submitted_count() as u32,
+                    submitted,
+                    "setting {setting} frame {frame} submitted count"
+                );
+                assert_eq!(sampled, submitted.min(POINT_CAPACITY as u32) as usize);
+                assert_eq!(points.len(), sampled);
+                for (index, state) in expected.iter().enumerate() {
+                    let [kind, phase, _, _, launch_active, trail_active] = *state;
+                    if previous[index][1] == 1 && phase == 2 {
+                        bursts[kind as usize] = true;
+                    }
+                    if frame > emitter_count as u32 && phase == 1 && previous[index][1] != 1 {
+                        // N is the final live-particle step. N+1 clears the
+                        // previous gather; 4549e0 permits reuse only in N+2.
+                        if reuse_frames.is_empty() {
+                            assert_eq!(penultimate[index][1], 2);
+                            assert!(penultimate[index][2] + penultimate[index][3] > 0);
+                            assert_eq!(&penultimate[index][4..6], &[0; 2]);
+                            assert_eq!(previous[index][1], 2);
+                            assert_eq!(&previous[index][2..6], &[0; 4]);
+                        }
+                        reuse_frames.push(frame);
+                    }
+                    let actual = effect.emitters[index].as_ref();
+                    assert_eq!(
+                        actual.map_or(0, |e| u32::from(e.phase)),
+                        phase,
+                        "setting {setting} frame {frame} emitter {index} phase"
+                    );
+                    if phase != 0 {
+                        let actual = actual.unwrap();
+                        assert_eq!(
+                            u32::from(actual.kind),
+                            kind,
+                            "setting {setting} frame {frame} emitter {index} kind"
+                        );
+                        for (pool, active) in [
+                            (&actual.launch, launch_active),
+                            (&actual.burst, trail_active),
+                        ] {
+                            assert_eq!(
+                                pool.iter().flatten().filter(|p| p.active != 0).count() as u32,
+                                active,
+                                "setting {setting} frame {frame} emitter {index} active count"
+                            );
+                        }
+                    }
+                }
+                for (point_index, point) in points.iter().enumerate() {
+                    let emitter = word() as usize;
+                    let slot = word() as usize;
+                    assert!(emitter < emitter_count && slot < 2 * PARTICLES_PER_KIND);
+                    let position = [word(), word(), word()];
+                    let argb = word();
+                    let size = word();
+                    if compare_positions {
+                        let owner = effect.emitters[emitter].as_ref().unwrap();
+                        let particle = if slot < PARTICLES_PER_KIND {
+                            owner.launch[slot]
+                        } else {
+                            owner.burst[slot - PARTICLES_PER_KIND]
+                        }
+                        .unwrap();
+                        for (axis, bits) in position.into_iter().enumerate() {
+                            let expected = f32::from_bits(bits);
+                            assert!(
+                                (point.position[axis] - expected).abs() < 0.02,
+                                "setting {setting} frame {frame} emitter {emitter} slot {slot} point {point_index} axis {axis}: {} vs {expected}",
+                                point.position[axis]
+                            );
+                            assert_eq!(
+                                particle.position[axis], point.position[axis],
+                                "setting {setting} frame {frame} particle identity/order"
+                            );
+                        }
+                        assert_eq!(point.argb, argb, "setting {setting} frame {frame} color");
+                        assert_eq!(
+                            point.size.to_bits(),
+                            size,
+                            "setting {setting} frame {frame} size"
+                        );
+                    }
+                }
+                penultimate = previous;
+                previous = expected;
+            }
+            assert!(
+                bursts.into_iter().all(|seen| seen),
+                "recording must reach all six burst kinds"
+            );
+            assert!(
+                !reuse_frames.is_empty(),
+                "recording must reach emitter reuse"
+            );
+            assert!(
+                reuse_frames[0] + 2 <= frames,
+                "recording must continue beyond reuse"
+            );
+            eprintln!(
+                "setting {setting}: {frames} updates, all six burst kinds, reuse at {reuse_frames:?}"
+            );
+        }
+        assert_eq!(at, fixture.len());
+    }
+
+    #[test]
+    #[ignore = "requires extended v1.4 burst and emitter reuse recording"]
+    fn matches_native_burst_particles() {
+        compare_native_bursts_and_reuse(true);
+    }
+
+    #[test]
+    #[ignore = "requires extended v1.4 burst and emitter reuse recording"]
+    fn matches_native_emitter_reuse() {
+        compare_native_bursts_and_reuse(false);
+    }
 }
