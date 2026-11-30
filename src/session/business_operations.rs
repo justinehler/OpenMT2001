@@ -621,7 +621,160 @@ mod tests {
         let mut pending = gates();
         pending.pending[1] = 1;
         assert!(options(&pending, 6).is_empty());
+        let businesses = [[0; 544]];
+        for cash in [1000., 0.] {
+            let mut world = business_controls::World {
+                building_parameters: crate::building_parameters::BuildingKinds::from_image(&image)
+                    .unwrap(),
+                image: &image,
+                selected: Some(0),
+                selected_category: 0,
+                current_player: 1,
+                player_references: &[1],
+                cash,
+                allowance: 0,
+                affordability_override: false,
+                hour: 5,
+                ownership_tick: 10000,
+                categories: &categories,
+                buildings: &mut buildings,
+                businesses: &businesses,
+                catalog: &catalog,
+                products: &products,
+                commodities: &commodities,
+            };
+            world.buildings[0][0x3d] = 0;
+            let mut queue = crate::local_commands::Queue::default();
+            let mut submitted = false;
+            business_controls::activate(
+                Action::Convert {
+                    selected_label: 103,
+                },
+                &mut world,
+                |call, _| {
+                    if let Call::Convert { kind, building } = call {
+                        assert_eq!((kind, building), (3, 0));
+                        queue.submit(
+                            crate::business_conversion::Command {
+                                kind,
+                                building,
+                                owner: 1,
+                            },
+                            10000,
+                            true,
+                            |_| panic!("conversion applied at submission"),
+                        )?;
+                        submitted = true;
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(submitted, cash == 1000.);
+            assert_eq!(world.buildings[0][0x3d], u8::from(submitted));
+            let mut applied = Vec::new();
+            for tick in [10001, 10024, 10025, 10026] {
+                queue
+                    .drain(&mut [tick, tick], |command| {
+                        applied.push((tick, command.kind));
+                        Ok(())
+                    })
+                    .unwrap();
+                if tick < 10025 {
+                    assert!(applied.is_empty());
+                }
+            }
+            assert_eq!(applied, if submitted { vec![(10025, 3)] } else { vec![] });
+        }
     }
+    #[test]
+    fn demolition_button_checks_cash_and_queues_before_changing_the_building() {
+        let bytes = image_bytes();
+        let image = PeImage::parse(&bytes).unwrap();
+        let parameters = crate::building_parameters::BuildingKinds::from_image(&image).unwrap();
+        let mut categories = [[0; 380]; 52];
+        put(&mut categories[0], 0x84, 5f32.to_bits());
+        let catalog = BusinessCatalog::from_rows([[0; 116]; 45]);
+        let businesses = [[0; 544]];
+        let products = [[[0; 2]; 6]; 45];
+        let commodities = [[0; 28]; 32];
+        for cash in [200., 0.] {
+            let mut buildings = [[0; 916]];
+            buildings[0][6] = 2;
+            buildings[0][7] = 1;
+            buildings[0][8] = 2;
+            buildings[0][0x3f] = 1;
+            put(&mut buildings[0], 0x40, 0x617628);
+            let mut world = business_controls::World {
+                building_parameters: parameters,
+                image: &image,
+                selected: Some(0),
+                selected_category: 0,
+                current_player: 1,
+                player_references: &[1],
+                cash,
+                allowance: 0,
+                affordability_override: false,
+                hour: 0,
+                ownership_tick: 10000,
+                categories: &categories,
+                buildings: &mut buildings,
+                businesses: &businesses,
+                catalog: &catalog,
+                products: &products,
+                commodities: &commodities,
+            };
+            let mut queue = crate::local_commands::Queue::default();
+            let mut submitted = false;
+            business_controls::activate(Action::Demolish, &mut world, |call, _| {
+                if let Call::Demolish {
+                    category,
+                    building,
+                    amount,
+                } = call
+                {
+                    assert_eq!((category, building, amount), (0, 0, 168.));
+                    queue.submit(
+                        crate::demolition::Command {
+                            category: category as i8,
+                            building: building as u16,
+                            amount,
+                        },
+                        10000,
+                        true,
+                        |_| panic!("demolished at submission"),
+                    )?;
+                    submitted = true;
+                }
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(submitted, cash == 200.);
+            assert_eq!(world.buildings[0][0x3c], u8::from(submitted));
+            assert_eq!(world.buildings[0][0x3f], 1);
+            let mut applied = Vec::new();
+            for tick in [10001, 10024, 10025, 10026] {
+                queue
+                    .drain(&mut [tick, tick], |command| {
+                        applied.push((tick, command.amount));
+                        Ok(())
+                    })
+                    .unwrap();
+                if tick < 10025 {
+                    assert!(applied.is_empty());
+                }
+            }
+            assert_eq!(
+                applied,
+                if submitted {
+                    vec![(10025, 168.)]
+                } else {
+                    vec![]
+                }
+            );
+        }
+    }
+
     #[test]
     fn panel_value_inputs_follow_original_capital_lease_sale_and_demolition_formulas() {
         let bytes = image_bytes();

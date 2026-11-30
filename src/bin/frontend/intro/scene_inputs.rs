@@ -882,6 +882,13 @@ impl SceneInputs {
                                     host.fail(error);
                                 }
                             }
+                            FreshRequest::Citizen { query, reply } => {
+                                let _ = reply
+                                    .send(citizen::Snapshot::capture(&session, query).map(Some));
+                            }
+                            FreshRequest::NextCitizen { after, reply } => {
+                                let _ = reply.send(citizen::Snapshot::next(&session, after));
+                            }
                             FreshRequest::Residents { reply } => {
                                 let result = crate::people_scene::Layer::from_resources(
                                     &session,
@@ -1129,6 +1136,9 @@ impl SceneInputs {
                                     crate::build_panel::Context::from_session(&session, category),
                                     openmt2001::stall_site!("channel send"),
                                 );
+                            }
+                            FreshRequest::WatchStrategic(activity) => {
+                                host.watch_strategic(activity);
                             }
                             FreshRequest::WatchPlanning(activity) => {
                                 host.watch_planner(activity);

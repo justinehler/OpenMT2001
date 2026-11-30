@@ -890,6 +890,125 @@ fn city_view_notice_click_leaves_city_view_for_the_hidden_rows_block() {
 }
 
 #[test]
+fn citizen_save_during_follow_loads_both_raw_camera_kinds_without_normalization() {
+    use openmt2001::save::{SaveFile, writer};
+    let (_pool, snapshot) = super::super::citizen::snapshot_fixture();
+    for first_person in [false, true] {
+        let mut owner = new_process_owner().unwrap();
+        owner.world_reset_final_fields();
+        let mut core = Core::new(owner);
+        core.project(fresh().camera).unwrap();
+        core.select_citizen(&snapshot, first_person).unwrap();
+        let capture = core.capture();
+        let mut state = writer::State {
+            compatibility: &[0; 40],
+            level: 0,
+            difficulty: 0,
+            current_cash: 0.,
+            players: &[],
+            businesses: &[],
+            buildings: &[],
+            building_base: 0,
+            building_sentinel_next: 0,
+            categories: &mut [[0; 380]; 52],
+            residents: &[],
+            cameras: capture.records(),
+            calendar: [0; 5],
+            timing: [0; 6],
+            pending: &[0; 3588],
+            resident_accounts: &[],
+            scheduled: &[],
+            auction: None,
+            objective: &[0; 60],
+            business_info: &[[0; 116]; 45],
+            commodities: &[[0; 28]; 32],
+            history: &[0; 0x10f44],
+            session_option_word: 0,
+        };
+        // 0x483da0 emits both complete camera rows; 0x483dd0 restores
+        // the primary literally. Follow kinds remain 9/10 in the save.
+        let bytes = writer::encode(&mut state, 0x100, [0; 4]).unwrap();
+        let save = SaveFile::parse(&bytes).unwrap();
+        let restored = Capture::from_records(save.cameras().unwrap().map(|row| *row));
+        assert_eq!(restored, capture);
+        for metadata in [None, Some(0)] {
+            let initial = Initial::prepare(Some(restored), metadata, fresh()).unwrap();
+            assert_eq!(initial.imported, Some(capture));
+            assert!(!initial.strategic());
+            assert!(initial.active.same_pose(&capture.records()[0]));
+        }
+    }
+}
+
+#[test]
+fn citizen_shift_click_publishes_picked_binding_and_exit_restores_business_and_raw_pair() {
+    use camera_live::ui_selection::{RelatedKey, Selected, SelectionKey, SelectionState};
+    let (mut pool, snapshot) = super::super::citizen::snapshot_fixture();
+    let binding = snapshot.binding.clone();
+    let mut owner = new_process_owner().unwrap();
+    owner.world_reset_final_fields();
+    let selected = Selected {
+        key: SelectionKey::NativeObject(0x1234),
+        kind: 4,
+        category: 7,
+        hit: Some(crate::selection::Hit {
+            category: 3,
+            building: Some(2),
+        }),
+    };
+    owner
+        .install_ui_selection(SelectionState::installed(
+            Some(selected),
+            Some(selected),
+            Some(selected),
+            RelatedKey::from_native_cell(0x4321),
+            Some(12),
+            None,
+            3,
+            4,
+        ))
+        .unwrap();
+    let mut core = Core::new(owner);
+    let before = core.capture();
+    for first_person in [false, true] {
+        let previous = core.select_citizen(&snapshot, first_person).unwrap();
+        assert_eq!(core.kind(), if first_person { 10 } else { 9 });
+        let selection = core.owner.ui_selection().unwrap();
+        let current = core.owner.current_ui_selected().unwrap().unwrap();
+        assert_eq!((current.kind, current.category), (2, 29));
+        assert_eq!(selection.published, Some(current));
+        assert_eq!(selection.transient, Some(current));
+        assert!(selection.related.is_none() && selection.selected_building.is_none());
+        let SelectionKey::ResidentDescriptor(handle) = current.key else {
+            panic!("expected resident binding")
+        };
+        assert_eq!(
+            core.owner
+                .resident_descriptors()
+                .unwrap()
+                .binding(handle)
+                .unwrap(),
+            &binding
+        );
+        core.restore_citizen(before, previous);
+        assert_eq!(core.capture(), before);
+        let restored = core.owner.ui_selection().unwrap();
+        assert_eq!(restored.current, Some(selected));
+        assert_eq!(restored.published, Some(selected));
+        assert_eq!(restored.related.unwrap().native_key(), 0x4321);
+        assert_eq!(restored.selected_building, Some(12));
+        assert_eq!((restored.list_business, restored.list_commodity), (3, 4));
+    }
+    pool.reset_for_residents();
+    assert!(core.select_citizen(&snapshot, false).is_err());
+    assert_eq!(
+        core.capture(),
+        before,
+        "revoked allocation cannot mutate the camera"
+    );
+}
+
+#[test]
 fn picked3d_building_action_preserves_camera_before_panel_commit() {
     let assets = crate::selection::Assets::descriptor_test_assets(vec![], [0; 116]);
     let mut core = Core::new(new_process_owner().unwrap());

@@ -48,7 +48,7 @@ impl RelatedKey {
         self.0
     }
 }
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct SelectionState {
     pub current: Option<Selected>,      //822d50
     pub published: Option<Selected>,    //590f58

@@ -208,24 +208,7 @@ impl Assets {
             .strings
             .first()
             .ok_or("result title alphabet missing")?;
-        let mut glyphs = Vec::new();
-        for &byte in text {
-            let indices: &[usize] = if byte == 10 {
-                &[60, 78]
-            } else if byte < 32 {
-                break;
-            } else {
-                &[usize::from(byte) - 32]
-            };
-            for &index in indices {
-                glyphs.push(
-                    *alphabet
-                        .get(index)
-                        .ok_or("result title byte outside alphabet")?,
-                );
-            }
-        }
-        Ok(glyphs)
+        ui::literal_text(&self.tab, alphabet, text)
     }
 
     fn credit_surfaces(
@@ -281,9 +264,6 @@ fn centered_line(
     alpha: u8,
 ) -> Result<(), String> {
     let width = ui::text_width(tab, glyphs, 1.)?;
-    if width > 640 {
-        return Err("result text exceeds native screen width".into());
-    }
     // Native4b21a4/4b2230/4b2342 halves signed width with SAR before
     // subtracting from320; Font::layout applies the D3D8 half-pixel offset.
     let left = (320 - width / 2) as f32;
@@ -301,6 +281,41 @@ fn centered_line(
 mod tests {
     use super::*;
     use openmt2001::outcome_notice::Sequence;
+
+    #[test]
+    fn overwide_result_titles_keep_the_native_center_and_render_without_error() {
+        let tab = ui::synthetic_text_font(5, 8);
+        for length in [160, 161, 255, 256, 4096] {
+            let glyphs = vec![b'A' - 32; length];
+            let mut pages = [Surface::solid(), Surface::solid()];
+            centered_line(&mut pages, &tab, &glyphs, 340., 255).unwrap();
+            let vertices = &pages[0].vertices;
+            assert!(!vertices.is_empty() && vertices.len() <= length * 6);
+            assert_eq!(vertices.len() % 6, 0);
+            assert_eq!(vertices[0][0], (320 - length as i32 * 4 / 2) as f32 - 0.5);
+            assert!(vertices.iter().all(|vertex| vertex[0] <= 639.5));
+        }
+    }
+
+    #[test]
+    fn literal_result_text_all_bytes_and_lengths_draw_without_font_errors() {
+        use crate::ui::peer_text_test as peer;
+        let mut assets = Assets {
+            pages: vec![Surface::solid(); 2],
+            tab: ui::synthetic_text_font(5, 8),
+            credit_heading_pages: vec![],
+            credit_heading_tab: vec![],
+            strings: vec![peer::alphabet()],
+        };
+        for map in [peer::alphabet(), (0..95).collect()] {
+            assets.strings[0] = map;
+            for name in peer::cases() {
+                let mut result = ResultPresentation::new(Sequence::Win, (0, 1));
+                result.cut_scene_string = Some(name);
+                assets.surfaces(&result, 255).unwrap();
+            }
+        }
+    }
 
     #[test]
     fn literal_title_reaches_font4_centered_draw_model_through_the_language_alphabet() {

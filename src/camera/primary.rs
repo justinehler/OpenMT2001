@@ -54,9 +54,11 @@ impl AngularTrig for MissingTrig {
 mod block_init_tests;
 #[cfg(test)]
 mod portable_tests;
+mod resident_follow;
+pub use resident_follow::ResidentFollow;
 
 impl Primary {
-    /// Supported finite mode0/4/6/12/13/17 subset. Opaque bytes are never decoded as floats.
+    /// Supported finite mode0/4/6/9/10/12/13/17 subset. Opaque bytes are never decoded as floats.
     /// Positive divisors are required whenever a dirty flag can cause sampling.
     pub fn decode(raw: [u8; 196]) -> Result<Self> {
         let state = Self { raw };
@@ -128,8 +130,11 @@ impl Primary {
         }
     }
     fn validate(&self) -> Result<()> {
-        if !matches!(self.word(0) as i32, 0 | 3 | 4 | 6 | 11 | 12 | 13 | 15 | 17) {
-            return Err("primary core supports only mode0/3/4/6/11/12/13/15/17");
+        if !matches!(
+            self.word(0) as i32,
+            0 | 3 | 4 | 6 | 9 | 10 | 11 | 12 | 13 | 15 | 17
+        ) {
+            return Err("primary core supports only mode0/3/4/6/9/10/11/12/13/15/17");
         }
         for at in (4..0x1c)
             .step_by(4)
