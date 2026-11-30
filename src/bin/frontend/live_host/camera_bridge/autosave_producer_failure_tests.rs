@@ -432,7 +432,12 @@ fn install_camera(
     capture: Capture,
 ) -> CameraThread {
     let index = openmt2001::archive::ArchiveIndex::parse(directory, archive.len() as u64).unwrap();
-    let selection = crate::selection::Assets::load(executable, &index, archive).unwrap();
+    let selection = crate::selection::Assets::load(
+        &openmt2001::pe::PeImage::parse(executable).unwrap(),
+        &index,
+        archive,
+    )
+    .unwrap();
     let (worker, inbox) = camera_bridge::channel(session.world.topology.epoch().serial());
     let property = PropertyInstall::capture(&selection, assets.image).unwrap();
     let handle = selection.pavement_resource().binding().unwrap().handle();

@@ -73,7 +73,6 @@
 3 src/bin/frontend/result_audio.rs
 1 src/bin/frontend/result_fireworks.rs
 1 src/bin/frontend/scenario_three_play.rs
-1 src/bin/frontend/selection.rs
 1 src/bin/frontend/singleplayer.rs
 1 src/bin/frontend/skirmish_roster.rs
 5 src/bin/frontend/stats_panel.rs
@@ -85,12 +84,11 @@
 3 src/bin/frontend/utility_report.rs
 5 src/business_conversion.rs
 1 src/business_report/text.rs
-1 src/category_ownership.rs
 3 src/demolition.rs
 3 src/event_cards/ai.rs
 4 src/event_cards/effects.rs
 1 src/event_cards/lifecycle.rs
-7 src/event_cards/selection.rs
+5 src/event_cards/selection.rs
 1 src/event_cards/targeted.rs
 1 src/human_messages.rs
 3 src/live_commands.rs

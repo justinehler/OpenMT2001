@@ -2632,7 +2632,12 @@ pub fn verify_live_context(
         if let Some((prefix, renderer)) = &typed_capture {
             state.dirty = true;
             assets.prepare(renderer, &mut state).unwrap();
-            let selection = crate::selection::Assets::load(&executable, &index, &archive).unwrap();
+            let selection = crate::selection::Assets::load(
+                &openmt2001::pe::PeImage::parse(&executable).unwrap(),
+                &index,
+                &archive,
+            )
+            .unwrap();
             let build_file = read("OPENMT2001_BUILD_FILE");
             let suncols = read("OPENMT2001_SUNCOLS");
             state
@@ -2987,8 +2992,12 @@ pub fn verify_live_context(
             &crate::block_sidewalk_labels::load_style(&image, installer).unwrap(),
         )
         .unwrap();
-        let selection_assets =
-            crate::selection::Assets::load(&executable, &index, &archive).unwrap();
+        let selection_assets = crate::selection::Assets::load(
+            &openmt2001::pe::PeImage::parse(&executable).unwrap(),
+            &index,
+            &archive,
+        )
+        .unwrap();
         let (sidewalk, _) = sidewalk_assets.prepare(&renderer, scene).unwrap();
         for stage in 0..=3 {
             state.step = stage;
