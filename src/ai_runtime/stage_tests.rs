@@ -1,8 +1,6 @@
 //! The weighted stage choice reads the live manager count, not the roster size.
 //! Synthetic; no original executable or captures are needed.
-use super::income_tests::income_image;
-#[cfg(feature = "lua4")]
-use super::income_tests::{player, with_image};
+use super::income_tests::{income_image, player, with_image};
 use super::*;
 use crate::player_manager::put;
 
