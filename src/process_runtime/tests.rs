@@ -346,7 +346,7 @@ fn original_process_schema_startup_products() {
 #[test]
 #[ignore = "requires private reconstructed 1.3 executable fixture"]
 fn original_process_schema_v13_startup_products() {
-    let bytes = std::fs::read(crate::fixtures::path("EXE13")).unwrap();
+    let bytes = std::fs::read(crate::fixtures::path("EXE_13")).unwrap();
     check_original_process_schema(&bytes, false);
 }
 
