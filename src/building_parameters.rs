@@ -7,14 +7,13 @@ pub struct BuildingKinds([[u16; 3]; 3]);
 
 impl BuildingKinds {
     pub fn from_image(image: &PeImage<'_>) -> Result<Self, String> {
-        let mut rows = [[0; 3]; 3];
-        for (kind, row) in rows.iter_mut().enumerate() {
-            let bytes = image.at(0x5365f0 + kind as u32 * 46, 6)?;
-            for (value, bytes) in row.iter_mut().zip(bytes.chunks_exact(2)) {
-                *value = u16::from_le_bytes(bytes.try_into().unwrap());
-            }
-        }
-        Ok(Self(rows))
+        Ok(Self(
+            image
+                .game_data()?
+                .get(crate::game_data::economy::BUILDING_DEFAULTS)
+                .map_err(|e| e.to_string())?
+                .rows,
+        ))
     }
 
     /// Registered4379c0/437480/4375d0, limited to supported finite numeric
@@ -24,13 +23,11 @@ impl BuildingKinds {
             return Err("building parameters must be original ASCII".into());
         }
         let mut resource = Self::from_image(image)?;
-        let names: Vec<_> = (0..3)
-            .map(|kind| {
-                let bytes = image.at(0x5365d0 + kind * 46, 32)?;
-                let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
-                Ok::<_, String>(&bytes[..end])
-            })
-            .collect::<Result<_, _>>()?;
+        let names = &image
+            .game_data()?
+            .get(crate::game_data::economy::BUILDING_DEFAULTS)
+            .map_err(|e| e.to_string())?
+            .names;
         for line in source.lines() {
             let mut fields = line.split("//").next().unwrap().split_whitespace();
             let Some(command) = fields.next() else {

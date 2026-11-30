@@ -306,6 +306,7 @@ fn planning_image(kinds: &[(usize, u8)]) -> Vec<u8> {
     ] {
         put(&mut bytes, 0x100 + address - 0x400000, value.to_bits());
     }
+    synthetic_economy::complete_defaults(&mut bytes);
     bytes
 }
 fn prepare_planning(s: &mut State) {
@@ -723,4 +724,15 @@ fn housing_selector_runs_during_bootstrap_sync_and_deferred_callbacks() {
     assert_eq!(word(&players.before[0].bytes, 0x224), 0xe1d2f5da); // thirteen draws
     assert_eq!(word(&players.before[0].bytes, 0xb68), 37);
     assert_eq!(word(&players.before[0].bytes, 0xb90), 42);
+}
+
+mod synthetic_economy {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/economy_code.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/economy_defaults.rs"
+    ));
 }

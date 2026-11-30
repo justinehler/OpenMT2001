@@ -447,29 +447,29 @@ fn relocation_directory_is_bounded_and_targets_are_native() {
 
 #[test]
 fn missing_or_ambiguous_topology_names_the_required_city_dependency() {
-    for state in [DependencyState::Missing, DependencyState::Ambiguous] {
-        let binding = Binding {
-            schema: Schema {
-                id: SchemaId(900),
-                span: span(0x5366b8, 113 * 70),
-                kind: SchemaKind::Bytes,
-            },
-            source: BindingSource::Unavailable(Unavailable {
-                feature: "city topology".into(),
-                state,
-            }),
-        };
-        let data = ExecutableData::resolve(
-            fixture(0x800000, &[SECTION]),
-            Resolution::new(vec![binding], vec![]).unwrap(),
-        )
-        .unwrap();
-        let error = crate::board::Board::from_v14(&data.view()).unwrap_err();
+    // Board now requests the typed topology extractor; canonical-span failure
+    // injections no longer describe the source it reads.
+    for ambiguous in [false, true] {
+        let mut bytes = super::world::topology::tests::fixture();
+        if ambiguous {
+            bytes.copy_within(0x3001..0x4001, 0x9501);
+        } else {
+            bytes[0x3001] = 0;
+        }
+        let image = crate::pe::PeImage::parse(&bytes).unwrap();
+        let error = crate::board::Board::from_v14(&image).unwrap_err();
         assert!(
             error.contains("Required city dependency 'city topology'"),
             "{error}"
         );
-        assert!(error.contains(&format!("{state:?}")), "{error}");
+        assert!(
+            error.contains(if ambiguous {
+                "ambiguous"
+            } else {
+                "missing or malformed"
+            }),
+            "{error}"
+        );
     }
 }
 

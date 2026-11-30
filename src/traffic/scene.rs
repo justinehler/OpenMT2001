@@ -8,6 +8,7 @@ pub struct Scene {
     pub hourly: HourlyEffects,
     pub aircraft: [[u8; 304]; 8],
     pub trains: [[u8; 60]; 10],
+    pub train_motion: Option<crate::game_data::transport::TrainMotion>,
     pub environment: Environment,
     /// The per-process one-shot flag at0539d4c: while set, the next frame
     /// creates the four marina boats in effect rows 0..3 and clears it. Only
@@ -111,7 +112,7 @@ impl Scene {
             }
         }
         for row in &self.trains {
-            if super::word(row, 0) == 0 {
+            if self.train_motion.is_none() || super::word(row, 0) == 0 {
                 continue;
             }
             let mut auxiliary = prior;
@@ -167,6 +168,9 @@ impl Scene {
         if !models.crane_available() {
             return Ok(());
         }
+        if self.hourly.models.is_none() {
+            return Ok(());
+        }
         let tick = self.environment.sequence_tick;
         let mut auxiliary = prior;
         crate::resident::initialize_auxiliary(&mut auxiliary);
@@ -208,7 +212,7 @@ impl Scene {
     }
     pub fn advance_logic(
         &mut self,
-        image: &crate::pe::PeImage<'_>,
+        _image: &crate::pe::PeImage<'_>,
         models: &Models<'_>,
         tick: u32,
         camera: [f32; 3],
@@ -223,8 +227,18 @@ impl Scene {
             };
             host(LogicEvent::Environment { call, position })
         })?;
-        let constants = super::train_motion::Constants::from_original(image, camera)?;
+        let constants = self.train_motion.map(|v| super::train_motion::Constants {
+            speed_scale: v.speed_scale,
+            step: v.step,
+            zero: v.zero,
+            max_distance: v.max_distance,
+            origin: camera,
+        });
         for (index, row) in self.trains.iter_mut().enumerate() {
+            let Some(constants) = constants else {
+                super::put(row, 0, 0);
+                continue;
+            };
             if super::word(row, 0) != 0 {
                 super::train_motion::advance(
                     index,
@@ -253,6 +267,9 @@ impl Scene {
         models: &Models<'_>,
         mut callback: impl FnMut(EnvironmentCall, &mut Self) -> Result<(), String>,
     ) -> Result<(), String> {
+        if self.hourly.models.is_none() {
+            return Ok(());
+        }
         let crane_position = models.crane_position().ok();
         if let Some(position) = crane_position {
             self.environment.crane_position = position;
@@ -360,10 +377,9 @@ impl Scene {
     /// frontend's first city render and nothing re-arms it, so a game's effect
     /// bank starts empty and the noon ship takes row 0.
     pub fn fresh(image: &crate::pe::PeImage<'_>, random: [u32; 3]) -> Result<Self, String> {
-        let mut models = [0; 4];
-        for (i, model) in models.iter_mut().enumerate() {
-            *model = u32::from_le_bytes(image.at(0x539d50 + i as u32 * 4, 4)?.try_into().unwrap());
-        }
+        let data = image.game_data()?;
+        let defaults = data.get(crate::game_data::transport::AMBIENT_DEFAULTS).ok();
+        let models = defaults.map(|v| v.ships.map(models::ship_reference));
         let mut state = Self {
             hourly: HourlyEffects {
                 tier: 0,
@@ -376,17 +392,21 @@ impl Scene {
             },
             aircraft: [[0; 304]; 8],
             trains: [[0; 60]; 10],
+            train_motion: data
+                .get(crate::game_data::transport::TRAIN_MOTION)
+                .ok()
+                .copied(),
             environment: Environment {
                 crane_position: [0.; 3],
                 ship_position: [0.; 3],
                 // 0044bbdd starts transport at frame one. Locator frame zero
                 // is a reference pose at the city origin, not a water position.
                 frame: 1,
-                sequence_tick: u32::from_le_bytes(image.at(0x539b7c, 4)?.try_into().unwrap()),
+                sequence_tick: defaults.map_or(0, |v| v.sequence_tick),
                 sequence_active: 0,
                 frozen: 0,
                 rope: Rope {
-                    length: f32::from_le_bytes(image.at(0x539d48, 4)?.try_into().unwrap()),
+                    length: defaults.map_or(0., |v| v.rope_length),
                     positions: Vec::new(),
                 },
             },
@@ -420,11 +440,15 @@ impl Scene {
         camera: [f32; 3],
         mut sound: impl FnMut(RouteSound, &mut [[u8; 60]; 10]) -> Result<(), String>,
     ) -> Result<(), String> {
+        let train_available = self.train_motion.is_some();
         self.hourly.advance_with_secondary(
             &mut self.aircraft,
             inputs,
             |reference, auxiliary, _| models.bind(reference, auxiliary),
             |tier, route, _, inputs| {
+                if !train_available {
+                    return Ok(());
+                }
                 super::spawn_route(
                     &mut self.trains,
                     tier,

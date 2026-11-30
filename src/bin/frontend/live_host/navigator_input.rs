@@ -1,0 +1,234 @@
+//! Navigator input at the existing 4ba580 -> 43c8e0 primary pointer passes.
+use super::{CommandAssets, Host, Session, TutorialControls};
+use openmt2001::stall::{ReceiverExt, SenderExt};
+use std::sync::{Arc, Mutex, mpsc};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Pointer {
+    pub armed: bool,
+    pub category: Option<u32>,
+    pub modal_secondary: bool,
+}
+pub struct Request {
+    pub category: u32,
+    pub controls: TutorialControls,
+    pub enabled: Vec<u32>,
+    pub interaction: crate::tutorial_two_interaction::State,
+    pub prompts: openmt2001::prompt_queue::SharedState,
+    pub reply: mpsc::Sender<Result<(), String>>,
+}
+pub struct Worker {
+    pointer: Arc<Mutex<Pointer>>,
+    requests: mpsc::Sender<Request>,
+    previous_down: bool,
+}
+pub struct Ui {
+    pointer: Arc<Mutex<Pointer>>,
+    requests: mpsc::Receiver<Request>,
+}
+pub fn channel() -> (Worker, Ui) {
+    let pointer = Arc::new(Mutex::new(Pointer::default()));
+    let (requests, receiver) = mpsc::channel();
+    (
+        Worker {
+            pointer: pointer.clone(),
+            requests,
+            previous_down: false,
+        },
+        Ui {
+            pointer,
+            requests: receiver,
+        },
+    )
+}
+impl Ui {
+    pub fn publish(&self, pointer: Pointer) -> Result<(), String> {
+        *self
+            .pointer
+            .lock()
+            .map_err(|_| "Navigator input poisoned")? = pointer;
+        Ok(())
+    }
+    pub fn clear(&self) -> Result<(), String> {
+        self.publish(Pointer::default())
+    }
+    pub fn try_recv(&self) -> Result<Request, mpsc::TryRecvError> {
+        self.requests.try_recv()
+    }
+}
+impl Drop for Ui {
+    fn drop(&mut self) {
+        // A retired city cannot leave a held pointer in the worker's snapshot.
+        let _ = self.clear();
+    }
+}
+impl Worker {
+    fn pointer(&self) -> Result<Pointer, String> {
+        self.pointer
+            .lock()
+            .map(|v| *v)
+            .map_err(|_| "Navigator input poisoned".into())
+    }
+    fn handoff(
+        &self,
+        request: Request,
+        answer: mpsc::Receiver<Result<(), String>>,
+    ) -> Result<bool, String> {
+        if self
+            .requests
+            .stall_send(request, openmt2001::stall_site!("navigator held send"))
+            .is_err()
+        {
+            return Ok(false);
+        }
+        match answer.stall_recv(openmt2001::stall_site!("navigator held reply")) {
+            Ok(result) => result.map(|()| true),
+            // Dropping the city UI also drops an uncommitted reply. This is
+            // retirement, not a simulation fault to latch into the next city.
+            Err(_) => Ok(false),
+        }
+    }
+    fn held(&self, pointer: Pointer, admitted: bool) -> Option<u32> {
+        (self.previous_down && pointer.armed && !pointer.modal_secondary && admitted)
+            .then_some(pointer.category)
+            .flatten()
+    }
+}
+impl Host {
+    pub(super) fn navigator_pointer_passes(
+        &mut self,
+        session: &mut Session<'_>,
+        assets: &CommandAssets<'_, '_>,
+    ) -> Result<(), String> {
+        let Some(mut input) = self.navigator_input.take() else {
+            return Ok(());
+        };
+        let result = (|| {
+            let mut pass = 0;
+            // 4ba5b1..4ba5d3 rereads 541918 after EVERY primary pointer pass.
+            // Use the existing scheduler owner (1x/4x); no UI/redraw timer.
+            while pass < self.policy.scheduler.iterations {
+                let pointer = input.pointer()?;
+                let admitted = self.failure.is_none()
+                    && (!self.tutorial_controls.all_disabled
+                        || self.tutorial_enabled_controls.contains(&103));
+                if let Some(category) = input.held(pointer, admitted) {
+                    // 43d1aa/48dc40 runs before 43d1b4's selection stores and
+                    // 43d20c's camera call, synchronously on this same Session.
+                    self.tutorial_event(session, assets, 103)?;
+                    self.collect_script_prompts(session);
+                    self.collect_prompt_promotions();
+                    let (reply, answer) = mpsc::channel();
+                    if !input.handoff(
+                        Request {
+                            category,
+                            controls: self.tutorial_controls,
+                            enabled: self.tutorial_enabled_controls.iter().copied().collect(),
+                            interaction: self.tutorial_interaction,
+                            prompts: self.prompt_state.clone(),
+                            reply,
+                        },
+                        answer,
+                    )? {
+                        return Ok(());
+                    }
+                    self.player_panels[0] = true;
+                }
+                pass += 1;
+            }
+            // 43c8e0 consumes the prior/current edge as part of the existing
+            // central input poll: a press arms; only later held samples act.
+            input.previous_down = input.pointer()?.armed;
+            Ok(())
+        })();
+        self.navigator_input = Some(input);
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn request(reply: mpsc::Sender<Result<(), String>>) -> Request {
+        Request {
+            category: 7,
+            controls: Default::default(),
+            enabled: vec![],
+            interaction: Default::default(),
+            prompts: Default::default(),
+            reply,
+        }
+    }
+    #[test]
+    fn retired_ui_cancels_both_unsent_and_pending_passes_without_a_fault() {
+        let (worker, ui) = channel();
+        drop(ui);
+        let (reply, answer) = mpsc::channel();
+        assert_eq!(worker.handoff(request(reply), answer), Ok(false));
+
+        let (worker, ui) = channel();
+        let (reply, answer) = mpsc::channel();
+        let running = std::thread::spawn(move || worker.handoff(request(reply), answer));
+        let pending = ui
+            .requests
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        drop(ui);
+        drop(pending);
+        assert_eq!(running.join().unwrap(), Ok(false));
+    }
+    #[test]
+    fn cleared_and_retired_ui_cannot_leave_a_held_pointer() {
+        let (mut worker, ui) = channel();
+        worker.previous_down = true;
+        let pointer = Pointer {
+            armed: true,
+            category: Some(7),
+            modal_secondary: false,
+        };
+        ui.publish(pointer).unwrap();
+        assert_eq!(worker.held(worker.pointer().unwrap(), true), Some(7));
+        // Focus loss and opening a secondary modal share this writer.
+        ui.clear().unwrap();
+        assert_eq!(worker.held(worker.pointer().unwrap(), true), None);
+        ui.publish(pointer).unwrap();
+        drop(ui); // city teardown
+        assert_eq!(worker.pointer().unwrap(), Pointer::default());
+        assert_eq!(worker.held(worker.pointer().unwrap(), true), None);
+    }
+    #[test]
+    fn held_pointer_pass_uses_current_group_and_modal_gate() {
+        let (mut worker, ui) = channel();
+        let mut pointer = Pointer {
+            armed: true,
+            category: Some(7),
+            modal_secondary: false,
+        };
+        ui.publish(pointer).unwrap();
+        assert_eq!(
+            worker.held(worker.pointer().unwrap(), true),
+            None,
+            "press only arms"
+        );
+        worker.previous_down = true;
+        for category in [7, 7, 9] {
+            pointer.category = Some(category);
+            ui.publish(pointer).unwrap();
+            assert_eq!(worker.held(worker.pointer().unwrap(), true), Some(category));
+        }
+        pointer.modal_secondary = true;
+        assert_eq!(worker.held(pointer, true), None);
+        pointer.modal_secondary = false;
+        assert_eq!(
+            worker.held(pointer, false),
+            None,
+            "resampled tutorial admission"
+        );
+        pointer.armed = false;
+        assert_eq!(
+            worker.held(pointer, true),
+            None,
+            "release dispatches nothing"
+        );
+    }
+}

@@ -8,6 +8,9 @@ use crate::executable::{
 };
 
 pub struct PeImage<'a> {
+    native_text_rows: Option<usize>,
+    pub(crate) map_names:
+        std::sync::OnceLock<Result<crate::executable::world::map_names::MapNames, String>>,
     view: View<'a>,
     retained_data: Option<&'a crate::game_data::GameDataStore>,
     named_data: std::sync::OnceLock<Result<crate::game_data::GameDataStore, String>>,
@@ -31,8 +34,11 @@ impl<'a> PeImage<'a> {
     /// This assumes the current 1.4 layout; it does not detect or adapt a build.
     pub fn parse(bytes: &'a [u8]) -> Result<Self, String> {
         Ok(Self {
+            native_text_rows: None,
             retained_data: None,
             named_data: std::sync::OnceLock::new(),
+            map_names: std::sync::OnceLock::new(),
+
             registrations: std::sync::OnceLock::new(),
             text_namespace: std::sync::OnceLock::new(),
             names: Default::default(),
@@ -46,8 +52,11 @@ impl<'a> PeImage<'a> {
     /// Borrow validated raw/normalized/derived data from its shared owner.
     pub fn resolved(data: &'a ExecutableData) -> Self {
         Self {
+            native_text_rows: None,
             retained_data: None,
             named_data: std::sync::OnceLock::new(),
+            map_names: std::sync::OnceLock::new(),
+
             view: View::Resolved(data),
             registrations: std::sync::OnceLock::new(),
             text_namespace: std::sync::OnceLock::new(),
@@ -110,16 +119,95 @@ impl<'a> PeImage<'a> {
     /// Translate only a declared source text field. Engine constants and Lua
     /// callback numbers already inhabit their caller's namespace and bypass this.
     pub(crate) fn canonical_text_id(&self, native: u32) -> u32 {
-        use crate::executable::text::{NativeTextRow, TextNamespace};
-        let namespace = self.text_namespace.get_or_init(|| match &self.view {
-            View::Identity { bytes, .. } => TextNamespace::for_executable(bytes),
-            View::Resolved(data) => data.source_text_namespace().cloned(),
-        });
-        match namespace {
-            None => native, // Existing 1.4/1.3 and unknown input behaviour.
+        use crate::executable::text::NativeTextRow;
+        match self.source_text_namespace() {
+            None => native, // Compatibility views without a source bank.
             Some(namespace) => namespace
                 .canonical_key(NativeTextRow(native))
                 .map_or(i32::MAX as u32, |key| key.0),
+        }
+    }
+
+    fn source_text_namespace(&self) -> &Option<crate::executable::text::TextNamespace> {
+        use crate::executable::text::TextNamespace;
+        self.text_namespace.get_or_init(|| match &self.view {
+            View::Identity { bytes, .. } => TextNamespace::for_executable(bytes),
+            View::Resolved(data) => data.source_text_namespace().cloned(),
+        })
+    }
+
+    /// Pair extraction with this installation's own source bank. Known
+    /// executable bindings retain precedence; otherwise the bank's validated
+    /// namespace supplies the native-to-canonical relationship. This also
+    /// supports structurally located catalogues in unrecognized executables.
+    pub fn with_source_language(mut self, bank: &crate::packed_language::PackedLanguage) -> Self {
+        self.native_text_rows = Some(bank.native_row_count());
+        if self.source_text_namespace().is_none() {
+            self.text_namespace = std::sync::OnceLock::from(Some(bank.source_namespace().clone()));
+        }
+        self
+    }
+
+    /// The selected source bank supplies the extraction bound independently
+    /// of canonical key count (older banks can have inserted/deleted rows).
+    pub fn with_native_text_rows(mut self, rows: usize) -> Self {
+        self.native_text_rows = Some(rows);
+        self
+    }
+
+    pub(crate) fn checked_text_id(&self, native: u32) -> Option<u32> {
+        let source_rows = self
+            .source_text_namespace()
+            .as_ref()
+            .map(|ns| ns.native_row_count());
+        let limit = self
+            .native_text_rows
+            .or(source_rows)
+            .unwrap_or(crate::executable::text::UI_TEXT_KEYS);
+        if native > i32::MAX as u32 || native as usize >= limit {
+            return None;
+        }
+        let key = self.canonical_text_id(native);
+        (key != i32::MAX as u32).then_some(key)
+    }
+
+    /// A supplied resolver's family is authoritative, including explicit
+    /// absence. Structural extraction must never retry a failed located item
+    /// at the legacy native address.
+    pub(crate) fn located_family(
+        &self,
+        start: u32,
+        len: usize,
+    ) -> Option<Result<&[u8], crate::game_data::Absence>> {
+        match &self.view {
+            View::Resolved(data)
+                if data.resolution().bindings().iter().any(|b| {
+                    b.schema.span.start.0 == start && b.schema.span.len as usize == len
+                }) =>
+            {
+                use crate::{
+                    executable::{resolver::ResolveError, schema::DependencyState},
+                    game_data::Absence,
+                };
+                Some(
+                    data.span(CanonicalSpan {
+                        start: CanonicalVa(start),
+                        len: len as u32,
+                    })
+                    .map(|span| span.bytes)
+                    .map_err(|error| match error {
+                        ResolveError::Ambiguous(_) => Absence::Ambiguous,
+                        ResolveError::Unresolved(_) => Absence::Missing,
+                        ResolveError::Unavailable(value) => match value.state {
+                            DependencyState::Missing => Absence::Missing,
+                            DependencyState::Ambiguous => Absence::Ambiguous,
+                            DependencyState::Malformed => Absence::Malformed,
+                        },
+                        _ => Absence::Malformed,
+                    }),
+                )
+            }
+            _ => None,
         }
     }
 

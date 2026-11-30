@@ -7,14 +7,12 @@
 //! the owner-transfer and notification behavior instead of silently dropping
 //! either call.
 
-use crate::executable::text_fields::TextEntry;
 use crate::pe::PeImage;
 
 pub const BUSINESS_COUNT: usize = 600;
 pub const BUSINESS_RECORD_SIZE: usize = 0x220;
 pub const BUSINESS_INFO_COUNT: usize = 45;
 pub const BUSINESS_INFO_SIZE: usize = 0x74;
-const BUSINESS_INFO_BASE: u32 = 0x0053_a960;
 
 /// Live fields aliased by an unchecked business[-1] read in v1.4.
 /// The pool starts at 0x7a41a8 with stride 0x220; its preceding bytes
@@ -72,19 +70,23 @@ impl BusinessCatalog {
     /// Read the original 45-row table from an inert PE image.  The PE is read
     /// as data only; this function never loads or executes it.
     pub fn from_pe(image: &PeImage<'_>) -> Result<Self, String> {
-        let mut rows = [[0u8; BUSINESS_INFO_SIZE]; BUSINESS_INFO_COUNT];
+        let mut rows = image
+            .game_data()?
+            .get(crate::game_data::economy::BUSINESS_DEFINITIONS)
+            .map_err(|e| e.to_string())?
+            .rows;
         for (index, row) in rows.iter_mut().enumerate() {
-            let address = BUSINESS_INFO_BASE
-                .checked_add((index * BUSINESS_INFO_SIZE) as u32)
-                .ok_or("business catalog address overflow")?;
-            row.copy_from_slice(image.at(address, BUSINESS_INFO_SIZE)?);
-            // 4616d0 / 4073a0: full and plural label fields, not row+0's type.
             for (offset, entry) in [
-                (4, TextEntry::BusinessName(index as u32)),
-                (8, TextEntry::BusinessPlural(index as u32)),
+                (
+                    4,
+                    crate::executable::text_fields::TextEntry::BusinessName(index as u32),
+                ),
+                (
+                    8,
+                    crate::executable::text_fields::TextEntry::BusinessPlural(index as u32),
+                ),
             ] {
-                let id = image.text_id(entry)?;
-                row[offset..offset + 4].copy_from_slice(&id.to_le_bytes());
+                row[offset..offset + 4].copy_from_slice(&image.text_id(entry)?.to_le_bytes());
             }
         }
         Ok(Self { rows })

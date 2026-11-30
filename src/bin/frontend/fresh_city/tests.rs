@@ -2563,6 +2563,7 @@ fn exercise_calendar(
             .hourly
             .models
             .iter()
+            .flatten()
             .any(|reference| { transport_submissions.get(reference).copied().unwrap_or(0) > 0 }),
         "the noon ship must be submitted"
     );

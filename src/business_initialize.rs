@@ -66,11 +66,15 @@ pub(crate) fn initialize_before_charge(
     let kind = word(business, 0);
     if kind == 1 {
         let price = word(building, 0x28) as i32;
-        let multiplier = image.f32_at(if word(business, 4) == 43 {
-            0x525084
+        let parameters = image
+            .game_data()?
+            .get(crate::game_data::economy::BUSINESS_INITIALIZATION)
+            .map_err(|e| e.to_string())?;
+        let multiplier = if word(business, 4) == 43 {
+            parameters.special_rent_multiplier
         } else {
-            0x525214
-        })?;
+            parameters.rent_multiplier
+        };
         // Native FILD/FTOL roundtrip preserves the signed integer price.
         put_word(building, 0x28, price as u32);
         let rent = (f64::from(price) * f64::from(multiplier)) as f32;
@@ -166,9 +170,13 @@ pub(crate) fn initialize_after_charge(
             .get(..count)
             .ok_or("initializer products are truncated")?;
         put_word(business, 0x20, 0);
-        let bias = f64::from_le_bytes(image.at(0x525c38, 8)?.try_into().unwrap());
-        let ten = image.f32_at(0x5250a0)?;
-        let tenth = image.f32_at(0x52524c)?;
+        let parameters = image
+            .game_data()?
+            .get(crate::game_data::economy::BUSINESS_INITIALIZATION)
+            .map_err(|e| e.to_string())?;
+        let bias = parameters.price_bias;
+        let ten = parameters.price_scale;
+        let tenth = parameters.price_inverse_scale;
         for (slot, product) in products.iter().enumerate() {
             use crate::x87::Sum;
             // 4613f3..46140b retains wholesale * markup + binary64 bias,
