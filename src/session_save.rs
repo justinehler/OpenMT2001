@@ -950,7 +950,8 @@ impl<'data> Session<'data> {
         self.credit_random_state = r.word()?;
         self.particle_random_state = r.word()?;
         // Native AI ownership rebuilds can allocate beyond the saved arena.
-        self.allocation_next = self.allocation_next.max(r.word()?);
+        let saved_allocation_next = r.word()?;
+        self.allocation_next = self.allocation_next.max(saved_allocation_next);
         self.static_rng_tail_next = r.word()?;
         self.world.creation.initialization_rng.constructor = r.word()?;
         self.world.creation.initialization_rng.movement = r.word()?;
@@ -997,6 +998,26 @@ impl<'data> Session<'data> {
             ext.required(6)?,
             has_auction,
         )?;
+        if has_auction {
+            // Record2 replaced all native inboxes, and record6 just replaced
+            // the native ownership/target allocations. Those temporary load
+            // allocations no longer survive; continue at the saved cursor.
+            for (&reference, rows) in &self.roster.ai_ownership.lists {
+                player_allocations::validate_runtime_allocation(
+                    reference,
+                    rows.len() * 28,
+                    saved_allocation_next,
+                )?;
+            }
+            for &reference in self.roster.liquidation_targets.keys() {
+                player_allocations::validate_runtime_allocation(
+                    reference,
+                    12,
+                    saved_allocation_next,
+                )?;
+            }
+            self.allocation_next = saved_allocation_next;
+        }
         let mut a = Input::new(ext.required(7)?);
         let cursor = a.word()?;
         self.world.available.clear();

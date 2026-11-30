@@ -111,6 +111,20 @@ fn references(
     Ok(references)
 }
 
+pub(super) fn validate_runtime_allocation(
+    reference: u32,
+    size: usize,
+    arena_end: u32,
+) -> Result<(), String> {
+    let end = u32::try_from(size)
+        .ok()
+        .and_then(|size| reference.checked_add(size));
+    if reference < 0x20000000 || end.is_none_or(|end| end > arena_end) {
+        return Err("V2 runtime allocation leaves the saved arena".into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,5 +221,13 @@ mod tests {
                 .unwrap_err()
                 .contains("arena")
         );
+    }
+
+    #[test]
+    fn rewound_cursor_cannot_overlap_restored_runtime_allocations() {
+        assert!(validate_runtime_allocation(0x20003000, 56, 0x20003038).is_ok());
+        assert!(validate_runtime_allocation(0x20003000, 56, 0x20003030).is_err());
+        assert!(validate_runtime_allocation(0x1fffffff, 12, 0x20003038).is_err());
+        assert!(validate_runtime_allocation(0xfffffff0, 28, u32::MAX).is_err());
     }
 }
