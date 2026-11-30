@@ -78,6 +78,9 @@ pub struct Ticket {
 enum Command {
     #[cfg(test)]
     FlushGameplay(mpsc::Sender<()>),
+    /// Hold the worker as a stopped process would.
+    #[cfg(test)]
+    Pause(Box<dyn FnOnce() + Send>),
     Chat(Vec<u8>, Option<network::chat::Recipients>),
     Gameplay(network::SessionBinding, Option<Connection>, Box<Message>),
     /// An authority player message for the peer that owns its recipient.
@@ -1258,6 +1261,11 @@ fn run(
                 other => other,
             };
             let action = match command {
+                #[cfg(test)]
+                Command::Pause(pause) => {
+                    pause();
+                    continue;
+                }
                 #[cfg(test)]
                 Command::FlushGameplay(done) => {
                     done.send(()).map_err(|_| "Gameplay test waiter closed")?;

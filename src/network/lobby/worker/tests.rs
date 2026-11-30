@@ -2792,13 +2792,11 @@ fn wire_robustness_unexpected_client_lobby_messages_cannot_end_other_peers_sessi
 fn stall(worker: &Handle) -> mpsc::Sender<()> {
     let (entered, waiting) = mpsc::channel();
     let (release, held) = mpsc::channel();
-    worker
-        .stage(move || {
-            entered.send(()).unwrap();
-            let _ = held.recv_timeout(WAIT);
-            Err("stall ended".into())
-        })
-        .unwrap();
+    let pause = Box::new(move || {
+        entered.send(()).unwrap();
+        let _ = held.recv_timeout(WAIT);
+    });
+    assert!(worker.commands.try_send(Command::Pause(pause)).is_ok());
     waiting.recv_timeout(WAIT).unwrap();
     release
 }
