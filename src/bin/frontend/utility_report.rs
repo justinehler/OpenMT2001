@@ -1,5 +1,7 @@
 //! Original403b10 utility revenue projections, read-only over saved business pools.
 use openmt2001::{save::SaveFile, x87::Sum};
+#[path = "property_scroll.rs"]
+pub mod property_scroll;
 #[derive(Clone, Debug)]
 pub struct Report {
     pub groups: [Vec<f32>; 4],
@@ -219,6 +221,7 @@ pub struct View {
     selection_caption: Option<u32>,
     pub details: bool,
     pub scroll: usize,
+    pub report_scroll: property_scroll::Input,
     pub row_hover: Option<usize>,
     row_pressed: Option<usize>,
     pub requested_slot: Option<usize>,
@@ -251,6 +254,7 @@ impl View {
             self.selection_caption = None;
             self.details = false;
             self.scroll = 0;
+            self.report_scroll.cancel();
             self.row_hover = None;
             self.row_pressed = None;
             self.requested_slot = None;
@@ -292,6 +296,7 @@ impl View {
                 self.rights_open_category = None;
                 self.property_control_hover = None;
                 self.property_control_pressed = None;
+                self.report_scroll.cancel();
             }
         }
     }
@@ -320,6 +325,10 @@ impl View {
     /// control 91 owns the Activate Building Rights child; a visible message
     /// alone does not enable its click after DisableAllControls.
     pub fn mouse_with_rights_admission(&mut self, down: bool, rights_enabled: bool) -> bool {
+        if self.report_scroll.mouse(down, &mut self.scroll) {
+            self.dirty = true;
+            return true;
+        }
         if !rights_enabled {
             if self.property_control_hover == Some(102) {
                 self.property_control_hover = None;
@@ -395,6 +404,7 @@ impl View {
             self.details = button == 1;
             self.property_tab = button;
             self.scroll = 0;
+            self.report_scroll.cancel();
             // Original41ffc4 dispatches MPP_INFO1 + the selected tab.
             self.tutorial_activated = Some(15 + button as u32);
         }
@@ -402,7 +412,8 @@ impl View {
         consumed
     }
     pub fn tutorial_control_pressed(&self) -> bool {
-        self.pressed.is_some()
+        self.report_scroll.pressed.is_some()
+            || self.pressed.is_some()
             || self.row_pressed.is_some()
             || self.property_control_pressed.is_some()
     }
@@ -414,6 +425,7 @@ impl View {
     pub fn open_property_offer(&mut self, category: usize) {
         self.select(Some(category));
         self.close_property_rights();
+        self.report_scroll.cancel();
         self.property_offer_open = true;
         self.property_error = None;
         // Original402d10 hides both children before404d90 and401300 display.
@@ -436,6 +448,7 @@ impl View {
     pub fn open_property_rights(&mut self, category: usize, panel_mode: u8) {
         self.select(Some(category));
         self.close_property_offer();
+        self.report_scroll.cancel();
         self.property_rights_open = true;
         self.property_rights_mode = panel_mode;
         self.rights_inspection = None;
@@ -729,6 +742,37 @@ mod tests {
             assert!(!view.details);
         }
         assert_eq!(at, b.len());
+    }
+    #[test]
+    fn property_scroll_capture_consumes_mouse_without_selecting_rows_or_tabs() {
+        use property_scroll::{Control, Layout};
+        let mut view = View::default();
+        view.select(Some(1));
+        view.property_tab = 1;
+        view.details = true;
+        let layout = Layout::new([30., 40., 190., 320.], 16., false, 60);
+        view.report_scroll
+            .pointer(Some(layout), 1, Some([182., 312.]), &mut view.scroll);
+        // A linked row beneath an indicator must never receive its click.
+        view.row_hover = Some(123);
+        assert!(view.mouse(true));
+        assert_eq!(view.scroll, 1);
+        assert!(view.tutorial_control_pressed());
+        view.report_scroll
+            .pointer(Some(layout), 1, Some([500., 500.]), &mut view.scroll);
+        assert!(view.mouse(false));
+        assert_eq!(view.report_scroll.pressed, None);
+        assert_eq!(view.requested_slot, None);
+        assert_eq!(view.take_tutorial_control(), None);
+        assert_eq!(view.property_tab, 1);
+        view.row_hover = None;
+        view.report_scroll
+            .pointer(Some(layout), 1, Some([182., 200.]), &mut view.scroll);
+        assert_eq!(view.report_scroll.hover, Some(Control::Track));
+        view.mouse(true);
+        view.select(Some(2));
+        assert_eq!(view.report_scroll.pressed, None);
+        assert_eq!(view.scroll, 0);
     }
     #[test]
     fn utility_owner_section_keeps_the_full_font3_row_pitch() {

@@ -259,6 +259,33 @@ impl Intro {
                 };
                 menu.locator_assets()
                     .utility_pointer(&mut view.utility_report, point);
+                if !view.strategic
+                    && view.main_panel_visible()
+                    && view.details_visible
+                    && view.adjustment.is_none()
+                    && !view.options_visible()
+                    && view.prompts.request().is_none()
+                    && let (Some(category), Some(report)) = (
+                        view.utility_category(&self.assets.selection.blocks),
+                        &view.block_information,
+                    )
+                {
+                    menu.locator_assets().property_scroll_pointer(
+                        &mut view.utility_report,
+                        point,
+                        report,
+                        category,
+                    );
+                    let before = view.utility_report.scroll;
+                    view.utility_report
+                        .report_scroll
+                        .service(&mut view.utility_report.scroll);
+                    view.utility_report.dirty |= before != view.utility_report.scroll;
+                } else {
+                    view.utility_report.dirty |= view.utility_report.report_scroll.hover.is_some()
+                        || view.utility_report.report_scroll.pressed.is_some();
+                    view.utility_report.report_scroll.cancel();
+                }
                 if let Some(pending) = &view.property_pending {
                     let response = match pending.reply.try_recv() {
                         Ok(result) => Some(result),

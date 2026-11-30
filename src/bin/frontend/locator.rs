@@ -880,6 +880,76 @@ impl Assets {
         };
         crate::tooltip::block_tab_at(&self.city_layout.buttons, count, point)
     }
+    fn property_report_layout(
+        &self,
+        state: &crate::utility_report::View,
+        report: &crate::block_information::Report,
+        category: usize,
+    ) -> Option<crate::utility_report::property_scroll::Layout> {
+        if state.property_offer_open()
+            || state.property_rights_open()
+            || !report.categories.get(category).is_some_and(Option::is_some)
+            || !matches!(state.property_tab, 1..=4)
+        {
+            return None;
+        }
+        let count = if state.property_tab == 1 {
+            report.land_rent[category].len()
+        } else {
+            let previous = if state.property_tab == 2 {
+                state.previous_profit
+            } else {
+                state.previous_efficiency
+            };
+            let rows = report
+                .businesses
+                .as_ref()?
+                .rows(category, state.property_tab, previous);
+            if matches!(rows, [crate::block_information::business::Row::Empty]) {
+                return None;
+            }
+            rows.len()
+        };
+        Some(crate::utility_report::property_scroll::Layout::new(
+            self.bounds,
+            self.scrollbar[2] - self.scrollbar[0],
+            matches!(state.property_tab, 2 | 3),
+            count,
+        ))
+    }
+    fn property_report_scrollbar(
+        &self,
+        surfaces: &mut Vec<Surface>,
+        state: &crate::utility_report::View,
+        layout: crate::utility_report::property_scroll::Layout,
+    ) {
+        use crate::utility_report::property_scroll::Control;
+        // 4326d0 disables short reports. At exactly one full viewport the
+        // native extent is one, though the list offset remains zero.
+        let action = |control| match control {
+            Some(Control::Up) => Some(Action::Scroll(-1)),
+            Some(Control::Down) => Some(Action::Scroll(1)),
+            Some(Control::Track) => Some(Action::ScrollTrack),
+            None => None,
+        };
+        let extent = layout.extent() as usize;
+        let layout = navigator_report::Layout {
+            list: report_text::Layout {
+                bounds: layout.list,
+            },
+            scrollbar: layout.scrollbar,
+        };
+        // Reuse the native arrow textures and slider primitives. The generic
+        // list painter takes its extent as rows-visible, hence the extra row.
+        surfaces.extend(self.navigator_list().paint_scrollbar(
+            Surface::solid(),
+            &layout,
+            layout.list.visible_rows() + extent,
+            state.scroll,
+            action(state.report_scroll.hover),
+            action(state.report_scroll.pressed),
+        ));
+    }
     fn property_control_at(
         &self,
         state: &crate::utility_report::View,
@@ -946,8 +1016,11 @@ impl Assets {
         let Some(p) = point.map(|p| p.map(|v| v as f32 * 0.5)) else {
             return false;
         };
-        self.property_control_at(state, p, report, category)
-            .is_some()
+        self.property_report_layout(state, report, category)
+            .is_some_and(|layout| layout.hit(p).is_some())
+            || self
+                .property_control_at(state, p, report, category)
+                .is_some()
             || !state.property_offer_open()
                 && !state.property_rights_open()
                 && self
@@ -956,6 +1029,32 @@ impl Assets {
                     .iter()
                     .take(self.property_tab_count(report, category))
                     .any(|bounds| crate::cursor::control_hover(*bounds, Some(p)))
+    }
+    pub fn property_scroll_pointer(
+        &self,
+        state: &mut crate::utility_report::View,
+        point: Option<[i32; 2]>,
+        report: &crate::block_information::Report,
+        category: usize,
+    ) {
+        let before = (
+            state.scroll,
+            state.report_scroll.hover,
+            state.report_scroll.pressed,
+        );
+        let layout = self.property_report_layout(state, report, category);
+        state.report_scroll.pointer(
+            layout,
+            state.property_tab,
+            point.map(|p| p.map(|v| v as f32 * 0.5)),
+            &mut state.scroll,
+        );
+        state.dirty |= before
+            != (
+                state.scroll,
+                state.report_scroll.hover,
+                state.report_scroll.pressed,
+            );
     }
     /// One property pointer route serves production and original tutorial tests.
     pub fn property_pointer(
@@ -974,6 +1073,7 @@ impl Assets {
             },
             &self.city_layout.buttons,
         );
+        self.property_scroll_pointer(state, point, report, category);
         let control = point
             .map(|p| p.map(|v| v as f32 * 0.5))
             .and_then(|p| self.property_control_at(state, p, report, category));
@@ -983,7 +1083,12 @@ impl Assets {
             state.previous_efficiency
         };
         let hover = point.and_then(|p| {
-            if state.property_offer_open() || state.property_rights_open() || control.is_some() {
+            if state.property_offer_open()
+                || state.property_rights_open()
+                || control.is_some()
+                || state.report_scroll.hover.is_some()
+                || state.report_scroll.pressed.is_some()
+            {
                 return None;
             }
             let [x, y] = p.map(|v| v as f32 * 0.5);
@@ -993,7 +1098,10 @@ impl Assets {
                 } else {
                     43.
                 };
-            if x < self.bounds[0] || x > self.bounds[2] || y < top || y >= self.bounds[3] - 5. {
+            let right = self
+                .property_report_layout(state, report, category)
+                .map_or(self.bounds[2], |layout| layout.list[2]);
+            if x < self.bounds[0] || x > right || y < top || y >= self.bounds[3] - 5. {
                 return None;
             }
             let row = state.scroll + ((y - top) / report_text::ROW_PITCH) as usize;
@@ -1341,13 +1449,12 @@ impl Assets {
         state: &crate::utility_report::View,
     ) -> Result<(), String> {
         use crate::block_information::land_rent::Row;
+        let report_layout = self
+            .property_report_layout(state, report, category)
+            .unwrap();
+        self.property_report_scrollbar(surfaces, state, report_layout);
         let layout = report_text::Layout {
-            bounds: [
-                self.bounds[0],
-                self.bounds[1] + 40.,
-                self.bounds[2] - 2.,
-                self.bounds[3],
-            ],
+            bounds: report_layout.list,
         };
         let encoded = |s: &str| s.bytes().map(|b| b - 32).collect::<Vec<_>>();
         let money = |amount: f32| -> Result<Vec<u8>, String> {
@@ -1358,7 +1465,7 @@ impl Assets {
         for (i, row) in report.land_rent[category]
             .iter()
             .skip(state.scroll)
-            .take(self.land_rent_visible_rows())
+            .take(layout.visible_rows())
             .enumerate()
         {
             let mut heading = false;
@@ -1897,6 +2004,13 @@ impl Assets {
             )?;
             return Ok(());
         }
+        let report_layout = self
+            .property_report_layout(state, report, category)
+            .unwrap();
+        self.property_report_scrollbar(surfaces, state, report_layout);
+        let layout = report_text::Layout {
+            bounds: report_layout.list,
+        };
         let count = layout.visible_rows();
         for (index, row) in rows.iter().skip(state.scroll).take(count).enumerate() {
             let mut heading = false;

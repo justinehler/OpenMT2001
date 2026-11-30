@@ -784,6 +784,17 @@ impl Intro {
         pressed: bool,
     ) {
         if let Some(view) = &mut self.inspection {
+            // Property indicators retain the press even outside their panel.
+            // Release it before another control can consume the mouse edge.
+            if button == winit::event::MouseButton::Left
+                && !pressed
+                && view.utility_report.report_scroll.pressed.is_some()
+            {
+                view.utility_report.mouse(false);
+                view.mouse_buttons[0] = false;
+                view.double_click.clear();
+                return;
+            }
             if view
                 .live_status
                 .as_ref()
