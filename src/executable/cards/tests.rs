@@ -85,6 +85,37 @@ fn discovered_scale_preserves_zero_and_signed_finite_source_bits() {
     }
 }
 #[test]
+fn scale_follows_the_instruction_relationship_instead_of_table_adjacency() {
+    let mut bytes = fixture(0x400);
+    let code = 0x400 + 83 * 20 + 16;
+    let actual_scale = 0x1800;
+    put(&mut bytes, actual_scale, (-7.125f32).to_bits());
+    put(
+        &mut bytes,
+        code + 9,
+        0x700000 + 0x8000 + (actual_scale - 0x200) as u32,
+    );
+    let image = PeImage::parse(&bytes).unwrap();
+    assert_eq!(
+        image
+            .game_data()
+            .unwrap()
+            .get(AMOUNTS)
+            .unwrap()
+            .scale
+            .to_bits(),
+        (-7.125f32).to_bits()
+    );
+    let second = bytes[code..code + 13].to_vec();
+    bytes[code + 16..code + 29].copy_from_slice(&second);
+    put(&mut bytes, code + 16 + 9, 0x700000 + 0x8000 + 0x1000);
+    let image = PeImage::parse(&bytes).unwrap();
+    assert_eq!(
+        image.game_data().unwrap().get(AMOUNTS).unwrap_err().reason,
+        Absence::Ambiguous
+    );
+}
+#[test]
 fn notice_variants_translate_native_rows_before_canonical_lookup() {
     use crate::executable::{
         text::{NativeTextRow, TextKey, TextNamespace},

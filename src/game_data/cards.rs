@@ -71,6 +71,7 @@ pub fn seed_fixture(bytes: &mut [u8], table_offset: usize) {
         let row = table_offset + i * 20;
         bytes[row + 4..row + 8].copy_from_slice(&3u32.to_le_bytes());
     }
+    seed_scale_reference(bytes, table_offset);
     for (index, kind) in [(80, 1u32), (81, 2), (82, 3)] {
         let row = table_offset + index * 20;
         bytes[row..row + 4].copy_from_slice(&kind.to_le_bytes());
@@ -78,4 +79,34 @@ pub fn seed_fixture(bytes: &mut [u8], table_offset: usize) {
             bytes[row + 12..row + 16].copy_from_slice(&6u32.to_le_bytes());
         }
     }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn seed_scale_reference(bytes: &mut [u8], table_offset: usize) {
+    // An authored instruction grammar with variable registers and source VAs.
+    let raw = crate::executable::raw_pe::RawPe::parse(bytes).unwrap();
+    let (index, section) = raw
+        .sections()
+        .iter()
+        .enumerate()
+        .find(|(_, s)| table_offset >= s.raw.offset.0 && table_offset - s.raw.offset.0 < s.raw.len)
+        .unwrap();
+    let native = raw.base().0 + section.rva + (table_offset - section.raw.offset.0) as u32;
+    let header = u32::from_le_bytes(bytes[0x3c..0x40].try_into().unwrap()) as usize;
+    let optional = u16::from_le_bytes(bytes[header + 20..header + 22].try_into().unwrap()) as usize;
+    let flags = header + 24 + optional + index * 40 + 36;
+    let flags_value = u32::from_le_bytes(bytes[flags..flags + 4].try_into().unwrap()) | 0x60000020;
+    bytes[flags..flags + 4].copy_from_slice(&flags_value.to_le_bytes());
+    let code = table_offset + 83 * 20 + 16;
+    let mut register = ((table_offset / 4) % 7) as u8;
+    if register >= 4 {
+        register += 1;
+    }
+    bytes[code] = 0xdb;
+    bytes[code + 1] = 0x80 | register;
+    bytes[code + 2..code + 6].copy_from_slice(&(native + 8).to_le_bytes());
+    bytes[code + 6] = 0x50 | ((table_offset / 16) % 8) as u8;
+    bytes[code + 7] = 0xd8;
+    bytes[code + 8] = 0x0d;
+    bytes[code + 9..code + 13].copy_from_slice(&(native - 8).to_le_bytes());
 }
