@@ -979,6 +979,7 @@ struct LoadedInspection {
     camera_epoch: Option<openmt2001::level_startup::SourceEpoch>,
     camera_publisher: Option<crate::save_menu::camera_source::Publisher>,
     camera_inbox: Option<crate::live_host::camera_bridge::Inbox>,
+    camera_script_inbox: Option<crate::live_host::camera_bridge::Inbox>,
     save_profile_root: Option<PathBuf>,
     logic_tick: Option<u32>,
     construction_active: bool,
@@ -1321,6 +1322,7 @@ struct Inspection {
     camera_focus: camera_live::focus::Focus,
     navigation_click_latched: bool,
     camera_endpoint: Option<camera_live::endpoint::Endpoint>,
+    camera_script_inbox: Option<crate::live_host::camera_bridge::Inbox>,
     camera_capture_pending: Option<(
         crate::save_menu::Target,
         mpsc::Receiver<Result<openmt2001::camera::bank::Capture, String>>,
@@ -1929,6 +1931,13 @@ impl Intro {
     }
 
     fn retire_inspection(&mut self) {
+        if let Some(inbox) = self
+            .inspection
+            .as_mut()
+            .and_then(|view| view.camera_script_inbox.take())
+        {
+            inbox.retire();
+        }
         openmt2001::stall::end_session();
         self.focus.detach();
         if let Some(view) = &mut self.inspection
@@ -2785,6 +2794,7 @@ impl Intro {
                 }
                 if !view.camera_producer.as_ref().map_or(!view.strategic, |p| {
                     p.legacy_callback_enabled(view.strategic)
+                        || p.raw_camera_enabled(view.strategic)
                 }) {
                     // Passive kinds still finish the physical poll. Otherwise
                     // entering flight replays mouse motion from the old view.
@@ -2829,6 +2839,22 @@ impl Intro {
                     continue;
                 }
                 let gameplay = view.settings_menu.gameplay;
+                if let Some(producer) = &mut view.camera_producer
+                    && producer.raw_camera_enabled(view.strategic)
+                {
+                    producer.raw_central(camera_producer::script::input(
+                        input,
+                        !input_disabled,
+                        i32::from(gameplay.mouse_sensitivity),
+                        gameplay.invert_vertical,
+                        low_height,
+                    ))?;
+                    self.camera_physical.consumed();
+                    view.drag = [0; 2];
+                    view.taps = [false; 4];
+                    view.tick += 1;
+                    continue;
+                }
                 legacy_camera_callback(
                     LegacyCamera {
                         controls: &mut view.controls,
@@ -2852,15 +2878,12 @@ impl Intro {
             // Original4b9c94 samples4e0590 using the camera scheduler's remainder
             // fraction (4eb7f0). Host monotonic time supplies the50Hz interval.
             if view.camera_producer.as_ref().map_or(!view.strategic, |p| {
-                p.legacy_callback_enabled(view.strategic)
+                p.legacy_callback_enabled(view.strategic) || p.raw_camera_enabled(view.strategic)
             }) {
                 if let Some(producer) = &mut view.camera_producer
-                    && producer.kind() == 0
+                    && producer.raw_camera_enabled(view.strategic)
                 {
-                    let pose = producer.flight_sample(callback_time.fract() as f32)?;
-                    view.camera.eye = pose.eye.map(f32::from_bits);
-                    view.camera.target = pose.target.map(f32::from_bits);
-                    view.camera.up = pose.up.map(f32::from_bits);
+                    producer.sample_camera(&mut view.camera, callback_time.fract() as f32)?;
                 } else {
                     let (eye, target) = view.inertia.sample(callback_time.fract() as f32)?;
                     view.camera.eye = eye;
