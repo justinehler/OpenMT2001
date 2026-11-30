@@ -319,7 +319,13 @@ fn disc_folder_and_iso_detection_plan_extract_verify_and_save_config() {
         let config_file = scratch.0.join("config/config.json");
         let paths = staged.save(&mut config, &config_file).unwrap();
         assert_eq!(walk(&paths.assets), expected);
-        assert!(paths.assets.starts_with(&data));
+        assert!(
+            paths
+                .assets
+                .canonicalize()
+                .unwrap()
+                .starts_with(data.canonicalize().unwrap())
+        );
         assert!(!paths.assets.starts_with(config_file.parent().unwrap()));
         assert_eq!(Config::load(&config_file).unwrap().game, Some(paths));
         assert_eq!(config.extensions["engine"]["example"], true);

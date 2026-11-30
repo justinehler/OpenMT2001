@@ -451,7 +451,13 @@ mod tests {
                 })
                 .unwrap()
                 .unwrap();
-            assert!(paths.assets.starts_with(&data));
+            assert!(
+                paths
+                    .assets
+                    .canonicalize()
+                    .unwrap()
+                    .starts_with(data.canonicalize().unwrap())
+            );
             paths.validate().unwrap();
             assert_eq!(Config::load(&config).unwrap().game, Some(paths.clone()));
             assert!(!paths.assets.join(".incomplete").exists());
