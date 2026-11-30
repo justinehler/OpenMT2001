@@ -258,3 +258,34 @@ fn people_entry_original_assets_pointer_routes_and_report_reset() {
             .all(|m| m.colors[state.people_mode] == m.colors[0])
     );
 }
+
+#[test]
+fn welcome_body_keeps_native_origin_pitch_and_wrapping() {
+    let mut assets = synthetic_assets();
+    assets.welcome_body_bounds = [10., 35., 66., 300.];
+    assets.property_title_text_bounds = [10., 10., 66., 30.];
+    assets.tab = ui::synthetic_text_font(6, 9);
+    assets.property_title_tab = assets.tab.clone();
+    assets.fonts = vec![Surface::solid(); 2];
+    assets.property_title_fonts = assets.fonts.clone();
+    assets.strings = vec![Vec::new(); 1421];
+    let encode = |text: &[u8]| text.iter().map(|b| b - 32).collect::<Vec<_>>();
+    assets.strings[1417] = encode(b"Title");
+    assets.strings[1418] = encode(b"Game");
+    assets.strings[1419] = encode(b"%f");
+    assets.strings[1420] = encode(b"Select any block now");
+    let surfaces = assets.welcome_surfaces().unwrap();
+    // Empty base, icon, two title pages, then the two body pages.
+    let body = &surfaces[3];
+    let mut tops = body
+        .vertices
+        .chunks_exact(6)
+        .map(|glyph| glyph.iter().map(|v| v[1]).fold(f32::INFINITY, f32::min))
+        .collect::<Vec<_>>();
+    tops.sort_by(f32::total_cmp);
+    tops.dedup();
+    // Game, version, blank row, and the same two instruction rows.
+    assert_eq!(tops, [37.5, 48.5, 59.5, 70.5, 81.5]);
+    assert_eq!(body.vertices.len(), (4 + 3 + 1 + 10 + 9) * 6);
+    assert_eq!(body.vertices[0][0], 11.5, "keep horizontal inset");
+}
