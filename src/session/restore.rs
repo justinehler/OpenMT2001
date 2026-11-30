@@ -1475,11 +1475,12 @@ impl<'data> Session<'data> {
         if let Some(allocations) = &player_allocations
             && !allocations.retains_auction
         {
-            // Normal loads retain rebuilt ownership lists, so reserve all
-            // saved inbox/runtime identities before constructing those lists.
+            // Normal loads retain rebuilt ownership lists, so reserve the
+            // player bodies and inboxes that record2 will restore. The saved
+            // cursor can be exhausted even when those live ranges are low.
             // Auction continuation replaces the native lists in record6;
             // its temporary allocations must not advance the saved cursor.
-            self.allocation_next = self.allocation_next.max(allocations.arena_end);
+            self.allocation_next = allocations.reserve_runtime(self.allocation_next);
         }
         self.roster.status.current_player = current;
         self.roster.status.ai_count = self
