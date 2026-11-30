@@ -228,7 +228,7 @@ pub enum Align {
 /// submits the panel frame at origin 0.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LeasePage {
-    /// 405aef..405c53: Block owned by, Guide Price, then Offer/Selling Price.
+    /// 405aef..405c53: the owner, guide-price and offer or asking-price rows.
     /// Each label and its right-aligned value share one control's bounds.
     pub labels: [([f32; 4], Align); 3],
     /// 405c64..405d5b: the amount's centred title over the spinner.
