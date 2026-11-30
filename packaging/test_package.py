@@ -37,6 +37,9 @@ class PackagingTests(unittest.TestCase):
                 self.fixture(root, windows=target.startswith("windows-"))
                 with patch.dict(os.environ, OPENMT_COMMIT="a" * 40):
                     staged = package.stage(root, target)
+                if target.startswith("macos-"):
+                    (staged / "Contents/Info.plist").write_bytes(b"synthetic metadata\n")
+                    (staged / "Contents/Resources/OpenMT2001.icns").write_bytes(b"synthetic icon\n")
                 archive = package.archive(root, target)
                 with contextlib.redirect_stdout(io.StringIO()):
                     names = package.inspect(archive)
@@ -47,6 +50,22 @@ class PackagingTests(unittest.TestCase):
                 self.assertTrue(any(name.endswith("/licenses/ffmpeg/LGPL.txt") for name in names))
                 resources = staged / "Contents/Resources" if target.startswith("macos-") else staged
                 self.assertEqual((resources / "COMMIT").read_text(), "a" * 40 + "\n")
+
+    def test_macos_inspection_requires_app_metadata_and_icon(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.fixture(root)
+            with patch.dict(os.environ, OPENMT_COMMIT="c" * 40):
+                app = package.stage(root, "macos-arm64")
+            for missing in ("Info.plist", "OpenMT2001.icns"):
+                archive = package.archive(root, "macos-arm64")
+                with self.assertRaisesRegex(ValueError, missing):
+                    package.inspect(archive)
+                destination = (app / "Contents/Info.plist" if missing == "Info.plist"
+                               else app / "Contents/Resources/OpenMT2001.icns")
+                destination.write_bytes(b"synthetic fixture\n")
+            with contextlib.redirect_stdout(io.StringIO()):
+                package.inspect(package.archive(root, "macos-arm64"))
 
     def test_hook_absent_keeps_unsigned_engine_package_buildable(self):
         with tempfile.TemporaryDirectory() as directory:

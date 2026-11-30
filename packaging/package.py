@@ -98,6 +98,8 @@ def inspect(path):
     resources = f"{base}/Contents/Resources" if target.startswith("macos-") else base
     suffix = ".exe" if target.startswith("windows-") else ""
     required = {f"{binaries}/openmt2001{suffix}", f"{resources}/COMMIT"}
+    if target.startswith("macos-"):
+        required.update({f"{base}/Contents/Info.plist", f"{resources}/OpenMT2001.icns"})
     required.update(f"{resources}/{name}" for name in DOCS)
     required.update(f"{resources}/licenses/{name}" for name in ("OpenMT2001.txt", "Lua4.txt"))
     if not required.issubset(names):
