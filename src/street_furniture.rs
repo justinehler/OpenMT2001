@@ -150,6 +150,21 @@ pub enum Kind {
     LateSignal,
 }
 impl Kind {
+    #[cfg(feature = "graphics")]
+    pub(crate) fn distance_culled(self) -> bool {
+        matches!(self, Self::EarlyLamp | Self::LateLamp | Self::Bench)
+    }
+
+    /// 0x452600 selects benches' cutoff; 0x4525d0 selects lamp posts'.
+    #[cfg(any(feature = "graphics", test))]
+    pub(crate) fn far_distance(self, distance: u8, scale: f32) -> Result<f32, String> {
+        if self == Self::Bench {
+            crate::camera::object_far_distance(distance, 800., 80., scale)
+        } else {
+            crate::traffic_lights::far_distance(distance, scale)
+        }
+    }
+
     pub fn visible(self, era: u32, detail: u8) -> bool {
         match self {
             Self::EarlyLamp => era < 2,
@@ -170,6 +185,28 @@ impl Kind {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn furniture_distance_percentages_use_each_original_quantized_cutoff() {
+        for (distance, bench, lamp) in [
+            (0, 80., 120.),
+            (35, 360., 225.),
+            (50, 480., 270.),
+            (53, 527., 287.),
+            (100, 1280., 570.),
+        ] {
+            for scale in [1., 2.] {
+                assert_eq!(
+                    Kind::Bench.far_distance(distance, scale).unwrap(),
+                    bench * scale
+                );
+                for kind in [Kind::EarlyLamp, Kind::LateLamp] {
+                    assert_eq!(kind.far_distance(distance, scale).unwrap(), lamp * scale);
+                }
+            }
+        }
+        assert!(Kind::Bench.far_distance(101, 1.).is_err());
+    }
+
     #[test]
     fn synthetic_sides_place_and_orient_original_post_bases() {
         let block = Block {

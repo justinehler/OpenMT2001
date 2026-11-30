@@ -89,14 +89,8 @@ fn metadata_reader_requires_framing_and_exact_metadata_length_before_stopping() 
 #[cfg(feature = "native")]
 #[test]
 fn save_panel_entries_read_metadata_independently_of_world_payloads() {
-    let root = openmt2001::fixtures::scratch("SAVE_METADATA_PANEL").join(format!(
-        "{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let scratch = openmt2001::fixtures::ScratchDirectory::new("SAVE_METADATA_PANEL");
+    let root = scratch.0.clone();
     std::fs::create_dir_all(root.join("saves")).unwrap();
     let results = fixtures::cases()
         .into_iter()

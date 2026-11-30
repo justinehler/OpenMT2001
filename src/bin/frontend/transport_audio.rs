@@ -62,6 +62,7 @@ pub struct Assets {
     resident_crowd: Vec<f32>,
     coast: Option<Vec<f32>>,
     near_aircraft: Vec<f32>,
+    later_aircraft: Option<Vec<f32>>,
     ship_engine: Vec<f32>,
     ship_horn: Vec<f32>,
     ocean_liner: Vec<f32>,
@@ -222,6 +223,9 @@ impl Assets {
                 0x54511c,
                 "ambi_any_traff_carengine006.wav",
             )?))?,
+            // 4af788 requests this name, but some original installations
+            // omit it. A failed optional voice must not disable all city audio.
+            later_aircraft: pcm16(&directory.join(checked_name(image, 0x545114, "air.wav")?)).ok(),
             ship_engine: pcm16(&directory.join(checked_name(image, 0x5451a0, "shipengine.wav")?))?,
             ship_horn: pcm16(&directory.join(checked_name(image, 0x5451ec, "shiphorn.wav")?))?,
             ocean_liner: pcm16(&directory.join(checked_name(image, 0x5451dc, "oceanlin.wav")?))?,
@@ -264,6 +268,7 @@ pub struct Player {
     pub resident_crowd: Option<Handle>,
     pub coast: Option<Handle>,
     near_aircraft: Option<Handle>,
+    later_aircraft: Option<Handle>,
     ship_engine: Option<Handle>,
     ship_horn: Option<Handle>,
     crane_start: Option<Handle>,
@@ -292,6 +297,7 @@ impl Player {
             resident_crowd: None,
             coast: None,
             near_aircraft: None,
+            later_aircraft: None,
             ship_engine: None,
             ship_horn: None,
             crane_start: None,
@@ -455,6 +461,7 @@ impl Player {
             &mut self.resident_crowd,
             &mut self.coast,
             &mut self.near_aircraft,
+            &mut self.later_aircraft,
             &mut self.ship_engine,
             &mut self.ship_horn,
             &mut self.crane_start,
@@ -682,31 +689,60 @@ impl Player {
     }
 
     fn route(&mut self, call: RouteSound) {
-        // 4aefc0 index 0 dispatches to 4af6e0. The tier-0 aircraft bed uses
-        // the original car-engine WAV; its distance is refreshed every 5 ticks.
-        if call.id == 0 {
-            if !(call.distance.is_finite() && call.distance < 500.) {
-                if let Some(sink) = self.near_aircraft.take() {
-                    sink.stop();
-                }
+        // 4aefdc..4af0ca rejects every route ID before dispatch in these
+        // modes. Keep the strategic road bed, and mute rather than release toot.
+        if matches!(self.interface_mode, 1 | 3) {
+            self.road(0., [[0; 3]; 3]);
+            for handle in [
+                &mut self.resident_crowd,
+                &mut self.near_aircraft,
+                &mut self.later_aircraft,
+                &mut self.train_motion,
+                &mut self.coast,
+            ] {
+                stop(handle);
+            }
+            if let Some(sink) = &self.train_toot {
+                sink.set_volume(self.audio.source_gain(0));
+            }
+            self.construction([[None; 2]; 4]);
+            return;
+        }
+        // 4af0d8's aircraft dispatch includes cue IDs with no near action.
+        // Every dispatched far call releases both retained aircraft loops.
+        if matches!(call.id, 0 | 1 | 3 | 4 | 5) {
+            if !(call.distance.is_finite() && call.distance <= 500.) {
+                stop(&mut self.near_aircraft);
+                stop(&mut self.later_aircraft);
                 return;
             }
-            if self.near_aircraft.is_none() {
-                let samples = self.assets.near_aircraft.clone();
-                self.near_aircraft = self.voice(
+            let (handle, name, samples) = match call.id {
+                0 => (
+                    &mut self.near_aircraft,
                     "ambi_any_traff_carengine006.wav",
-                    &samples,
-                    false,
-                    true,
-                    true,
-                    0.,
-                );
-                return;
-            }
-            if let Some(sink) = &self.near_aircraft {
-                // 4af6e0 sends a signed, truncated gain to its backend;
-                // Rodio's nonnegative volume uses the audible portion.
+                    &self.assets.near_aircraft,
+                ),
+                3 => {
+                    let Some(samples) = &self.assets.later_aircraft else {
+                        return;
+                    };
+                    (&mut self.later_aircraft, "air.wav", samples)
+                }
+                _ => return,
+            };
+            if let Some(sink) = handle {
+                // 4af6e4 admits equality; 4af76c forwards the signed level.
                 sink.set_volume(self.audio.source_gain(aircraft_volume(call.distance)));
+            } else {
+                // 4af72e/4af788 create independent cached unique loops at
+                // level zero; the next event applies the distance level.
+                let samples = samples.clone();
+                let sink = self.voice(name, &samples, false, true, true, 0.);
+                if call.id == 0 {
+                    self.near_aircraft = sink;
+                } else {
+                    self.later_aircraft = sink;
+                }
             }
             return;
         }
@@ -985,7 +1021,7 @@ impl Player {
                     stop(&mut self.crane_loop);
                     return;
                 }
-                if self.assets.spatial_enabled && distance > 300. {
+                if distance > 300. {
                     stop(&mut self.crane_start);
                     stop(&mut self.crane_lift);
                     stop(&mut self.crane_loop);
@@ -997,9 +1033,6 @@ impl Player {
                 }
                 if id == 32 {
                     stop(&mut self.crane_loop);
-                    return;
-                }
-                if !self.assets.spatial_enabled && distance >= 300. {
                     return;
                 }
                 let (has_handle, samples, looping) = match id {
@@ -1074,14 +1107,8 @@ impl Player {
                 if self.assets.spatial_enabled {
                     return;
                 }
-                if distance >= 300. {
-                    // Native 4ae73d releases +140/+144/+148; +14c is not
-                    // visited on this branch.
-                    stop(&mut self.crane_start);
-                    stop(&mut self.crane_lift);
-                    stop(&mut self.crane_loop);
-                    return;
-                }
+                // 4ae215..4ae29a always updates all four fallback voices.
+                // Far refreshes mute retained cursors; only far cues release.
                 let gain = self.audio.source_gain(positional_level(distance, 300.));
                 for sink in [
                     &self.crane_start,
@@ -1189,6 +1216,7 @@ pub fn test_owner() -> (
         resident_crowd: samples.clone(),
         coast: Some(samples.clone()),
         near_aircraft: samples.clone(),
+        later_aircraft: Some(samples.clone()),
         ship_engine: samples.clone(),
         ship_horn: samples.clone(),
         ocean_liner: samples.clone(),
@@ -1241,6 +1269,10 @@ pub fn test_city_inputs(tick: u32) -> CityInputs {
         initial_random_state: 205,
     }
 }
+
+#[cfg(test)]
+#[path = "transport_audio_route_crane_tests.rs"]
+mod route_crane_tests;
 
 #[cfg(test)]
 mod focus_tests {
@@ -1329,6 +1361,7 @@ mod tests {
             resident_crowd: samples.clone(),
             coast: Some(samples.clone()),
             near_aircraft: samples.clone(),
+            later_aircraft: Some(samples.clone()),
             ship_engine: samples.clone(),
             ship_horn: samples.clone(),
             ocean_liner: samples.clone(),
@@ -1448,6 +1481,7 @@ mod tests {
             resident_crowd: samples.clone(),
             coast: Some(samples.clone()),
             near_aircraft: samples.clone(),
+            later_aircraft: Some(samples.clone()),
             ship_engine: samples.clone(),
             ship_horn: samples.clone(),
             ocean_liner: samples.clone(),
@@ -1669,6 +1703,7 @@ mod tests {
         assert_eq!(assets.resident_crowd.len(), 84_446);
         assert_eq!(assets.coast.as_ref().unwrap().len(), 165_184);
         assert_eq!(assets.near_aircraft.len(), 33_604);
+
         assert_eq!(assets.ship_engine.len(), 16_689);
         assert_eq!(assets.ship_horn.len(), 215_882);
         assert_eq!(assets.ocean_liner.len(), 197_866);

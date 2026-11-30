@@ -142,6 +142,56 @@ pub fn edit(
 mod tests {
     use super::*;
     #[test]
+    fn price_arrow_submission_keeps_active_price_until_delayed_dispatch() {
+        let mut businesses = vec![[0; 544]; 600];
+        for index in [31, 32, 33] {
+            let row = &mut businesses[index];
+            row[0x21c] = 1;
+            row[0xa] = if index == 33 { 2 } else { 1 };
+            row[0x210..0x214].copy_from_slice(&(index as u32).to_le_bytes());
+            row[0x1c4..0x1c8].copy_from_slice(&11f32.to_le_bytes());
+            row[0x1ec..0x1f0].copy_from_slice(&11f32.to_le_bytes());
+            monetary_step(row, 0x1ec, true, false);
+        }
+        let pending = 11.1f32.to_bits();
+        let mut queue = openmt2001::economy::LocalBusinessCommands::default();
+        queue
+            .submit_pending(&mut businesses, 0, 10000, |_, _| {
+                panic!("applied on submit")
+            })
+            .unwrap();
+        assert_eq!(businesses[31][0x208], 0);
+        assert_eq!(
+            businesses[32][0x208], 0,
+            "Apply submits every dirty record of the player"
+        );
+        assert_eq!(
+            businesses[33][0x208], 1,
+            "another player's pending edit is untouched"
+        );
+        let mut seen = Vec::new();
+        for tick in [10001, 10024, 10025, 10026] {
+            queue
+                .drain(&mut [tick, tick], |command| {
+                    assert_eq!(command.terms.prices[0].to_bits(), pending);
+                    seen.push((tick, command.business_index));
+                    Ok(())
+                })
+                .unwrap();
+            if tick < 10025 {
+                assert!(seen.is_empty());
+            }
+        }
+        assert_eq!(seen, [(10025, 31), (10025, 32)]);
+        assert_eq!(businesses[31][0x1c4..0x1c8], 11f32.to_le_bytes());
+        monetary_step(&mut businesses[31], 0x1ec, false, false);
+        assert_eq!(businesses[31][0x1ec..0x1f0], 11f32.to_le_bytes());
+        businesses[31][0x1ec..0x1f0].copy_from_slice(&0.1f32.to_le_bytes());
+        monetary_step(&mut businesses[31], 0x1ec, false, false);
+        assert_eq!(businesses[31][0x1ec..0x1f0], 0.1f32.to_le_bytes());
+    }
+
+    #[test]
     #[ignore = "requires original business adjustment arrow fixture"]
     fn matches_native_monetary_arrows() {
         let bytes = std::fs::read(openmt2001::fixtures::path("NATIVE_BUSINESS_EDIT")).unwrap();

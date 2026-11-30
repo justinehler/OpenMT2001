@@ -37,19 +37,7 @@ const LIMIT: usize = 12_000;
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
-        let parent = openmt2001::fixtures::scratch("TEST_SCRATCH");
-        assert!(parent.is_absolute());
-        fs::create_dir_all(&parent).unwrap();
-        let path = parent.join(format!(
-            "autosave-producer-failure-v1-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(openmt2001::fixtures::unique_scratch("TEST_SCRATCH"))
     }
 }
 impl Drop for Scratch {

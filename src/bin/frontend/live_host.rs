@@ -8,6 +8,8 @@ pub mod camera_bridge;
 pub mod camera_session_service;
 #[path = "live_host/direct_end.rs"]
 mod direct_end;
+#[path = "live_host/planner_activity.rs"]
+mod planner_activity;
 use auction_camera::AuctionCamera;
 #[path = "live_host/process_runtime.rs"]
 pub mod process_runtime;
@@ -330,6 +332,7 @@ pub struct Host {
     game_active: bool,
     stats: Option<openmt2001::stats_panel::State>,
     comparison: Option<openmt2001::comparison::Runtime>,
+    planner_activity: Option<std::sync::Weak<std::sync::Mutex<openmt2001::build_panel::Activity>>>,
     pub report_activity: Option<openmt2001::business_report::activity::Subscription>,
     market_share: openmt2001::market_share_panel::State,
     pub cash_arrow: openmt2001::cash_arrow::State,
@@ -449,6 +452,7 @@ impl Host {
                     self.pending_presentation.insert(0x485520);
                 }
                 Presentation::RefreshInterface => (),
+                Presentation::EventCardNotice(request) => self.admit_script_prompt(*request),
             }
         }
         Ok(())
@@ -602,6 +606,7 @@ impl Host {
             game_active: false,
             stats: None,
             comparison: None,
+            planner_activity: None,
             report_activity: None,
             market_share: Default::default(),
             cash_arrow: openmt2001::cash_arrow::State::default(),
@@ -1478,61 +1483,74 @@ impl Host {
         }
         Ok(())
     }
-    fn refresh_reports(
+    /// Tick the retained subscription independently of how its city sample is read.
+    fn tick_report_activity(
         &mut self,
-        session: &mut Session<'_>,
-        assets: &CommandAssets<'_, '_>,
-    ) -> Result<(), String> {
-        let blocked = self
+        sample: impl FnOnce(
+            &openmt2001::business_report::activity::Subscription,
+        ) -> openmt2001::business_report::activity::Update,
+    ) -> Result<bool, String> {
+        // This host never runs the media probe, so 8fca98 stays awaiting for
+        // the whole process (see intro/pause_keys.rs). No result means the
+        // media branch is not taken; it must not end the session.
+        let blocked = match self
             .process_runtime
             .as_ref()
             .map(|process| process.byte(process_runtime::Byte::Media8fca98))
-            .transpose()
-            .map_err(|e| e.to_string())?
-            .unwrap_or(0)
-            != 0;
+        {
+            None | Some(Err(process_runtime::Error::MediaProbeUnavailable)) => false,
+            Some(Ok(byte)) => byte != 0,
+            Some(Err(error)) => return Err(error.to_string()),
+        };
+        let mut closed = false;
         if let Some(report) = &self.report_activity {
-            let mut closed = false;
             let retained = report.tick(blocked, || {
-                let sample = report.sample(session);
+                let sample = sample(report);
                 closed = matches!(sample, Ok(None));
                 sample
             });
             if !retained {
                 self.report_activity = None;
             }
-            if closed {
-                // 43bed0 clears open345, then B418f70/H40c500 hide callbacks
-                // submit the current player's pending terms and restore A.
-                // Automatic invalidation emits no click sound or tutorial event.
-                let player = session
-                    .roster
-                    .manager
-                    .players
-                    .iter()
-                    .find(|p| p.reference == session.roster.status.current_player)
-                    .ok_or("Report close current player missing")?;
-                let player = i32::from(player.bytes[0x1bc]);
-                let mut commands = Vec::new();
-                openmt2001::economy::submit_business_terms(
-                    &mut session.world.ledgers.businesses,
-                    player,
-                    |command, _| {
-                        commands.push(command);
-                        Ok(())
+        }
+        Ok(closed)
+    }
+    fn refresh_reports(
+        &mut self,
+        session: &mut Session<'_>,
+        assets: &CommandAssets<'_, '_>,
+    ) -> Result<(), String> {
+        if self.tick_report_activity(|report| report.sample(session))? {
+            // 43bed0 clears open345, then B418f70/H40c500 hide callbacks
+            // submit the current player's pending terms and restore A.
+            // Automatic invalidation emits no click sound or tutorial event.
+            let player = session
+                .roster
+                .manager
+                .players
+                .iter()
+                .find(|p| p.reference == session.roster.status.current_player)
+                .ok_or("Report close current player missing")?;
+            let player = i32::from(player.bytes[0x1bc]);
+            let mut commands = Vec::new();
+            openmt2001::economy::submit_business_terms(
+                &mut session.world.ledgers.businesses,
+                player,
+                |command, _| {
+                    commands.push(command);
+                    Ok(())
+                },
+            )?;
+            for command in commands {
+                session.submit_command(
+                    openmt2001::live_commands::Command::Terms(command),
+                    assets,
+                    |event| {
+                        Err(format!(
+                            "Immediate report-close callback requires {event:?}"
+                        ))
                     },
                 )?;
-                for command in commands {
-                    session.submit_command(
-                        openmt2001::live_commands::Command::Terms(command),
-                        assets,
-                        |event| {
-                            Err(format!(
-                                "Immediate report-close callback requires {event:?}"
-                            ))
-                        },
-                    )?;
-                }
             }
         }
         Ok(())
@@ -2196,8 +2214,10 @@ impl Host {
                 level_script::Command::ResultEnd => {
                     // All Game.End routes reach4ba1d0 and clear8b22dc at4ba291.
                     // Player pause and result-sequence entry leave this byte set.
-                    self.game_active = false;
-                    self.running = false;
+                    if session.connected.is_none() {
+                        self.game_active = false;
+                        self.running = false;
+                    }
                     //4ba1df/43c690 hides visible widgets in normal manager57e710.
                     let hidden = self
                         .time_runtime
@@ -2951,6 +2971,7 @@ impl Host {
                 session.network_command_timer,
                 &mut session.hooks.timers,
             );
+            let players = &session.roster.manager.players;
             return self.reply_options_quit(
                 &mut session.catalog,
                 session.campaign_profile.as_deref(),
@@ -2959,6 +2980,7 @@ impl Host {
                 |policy| {
                     openmt2001::session::tick::end_connected(
                         connected,
+                        players,
                         timer,
                         timers,
                         &mut policy.scheduler,
@@ -3094,10 +3116,8 @@ impl Host {
     }
     /// Original 49e940 releases the modal for either answer. Only Yes calls
     /// 4ba1d0 with completed=0, won=0; it skips results and final statistics.
-    /// That finish first settles the network (0x4e10c0, then 0x450470):
-    /// `end_network` closes a connected peer's transport before anything is
-    /// written, so the authority removes a quitting client like a lost one
-    /// and a host that quits leaves its clients without a host.
+    /// Its shared End path settles the network before disabling the command
+    /// task, with session-wide termination only for the sole live human host.
     pub fn reply_options_quit(
         &mut self,
         catalog: &mut openmt2001::level_catalog::Catalog,
@@ -3141,7 +3161,20 @@ impl Host {
         name: &str,
     ) -> Result<(), String> {
         session.dispatch_result_event(name, assets)?;
+        self.collect_result_end(session)
+    }
+    fn collect_result_end(&mut self, session: &mut Session<'_>) -> Result<(), String> {
+        // Consume the UI prefix before network End; clear city-active only
+        // after network finalization and the retained command-task disable.
         self.collect_script_prompts(session);
+        if session
+            .result_presentation()
+            .is_some_and(|result| result.end_requested.is_some())
+        {
+            session.end_connected(&mut self.policy)?;
+            self.game_active = false;
+            self.running = false;
+        }
         Ok(())
     }
     fn result_review(&self, catalog: &openmt2001::level_catalog::Catalog) -> Option<ResultReview> {
@@ -3178,12 +3211,7 @@ impl Host {
         let end_requested = session
             .result_presentation()
             .and_then(|result| result.end_requested);
-        // Game.End's finish (0x4ba1d0) settles the network before it presents
-        // results: a peer still connected closes its transport now.
-        if end_requested.is_some() {
-            session.end_connected(&mut self.policy)?;
-        }
-        self.collect_script_prompts(session);
+        self.collect_result_end(session)?;
         let stats = openmt2001::stats_panel::State::show(
             session.world.objective.kind,
             false,
@@ -3644,6 +3672,19 @@ impl Host {
         assets: &CommandAssets<'_, '_>,
         elapsed: i32,
     ) {
+        self.frame_with_logic_boundary(session, assets, elapsed, |_, _| Ok(()));
+    }
+
+    /// Invoke input after a completed scheduler callback (0x481892), before
+    /// any later central/interface timer callback in this frame. Local headless
+    /// play uses one scheduler iteration per callback, as the original at 1x.
+    pub fn frame_with_logic_boundary(
+        &mut self,
+        session: &mut Session<'_>,
+        assets: &CommandAssets<'_, '_>,
+        elapsed: i32,
+        mut boundary: impl FnMut(&mut Self, &mut Session<'_>) -> Result<(), String>,
+    ) {
         if self.stop_retired_camera() || self.failure.is_some() || self.result_completed {
             return;
         }
@@ -3688,10 +3729,8 @@ impl Host {
         }
         if session.tutorial_state == 1 && !self.tutorial_started {
             self.tutorial_started = true;
-            if let Err(error) = session.enter_tutorial_level(assets) {
-                self.fail(error);
-                return;
-            }
+            // Level already ran at 4ba07d / 4bcd2f. The presenter only
+            // consumes its retained commands; it must not restart the script.
             self.collect_script_prompts(session);
             if self.settle_direct_end(session) {
                 return;
@@ -3786,6 +3825,7 @@ impl Host {
                     0x4baa10 => self
                         .refresh_reports(session, assets)
                         .and_then(|()| self.refresh_comparison(session, assets))
+                        .and_then(|()| self.refresh_planner(session, assets))
                         .map_err(camera_bridge::RequestError::Failed),
                     // All successful UI early returns converge here. One tail
                     // per actual central callback, never scheduler.iterations.
@@ -3803,7 +3843,14 @@ impl Host {
                         })
                         .map_err(camera_bridge::RequestError::Failed),
                     0x481680 => {
+                        let before = session.world.clock.timing[0];
                         self.tick(session, assets);
+                        if self.failure.is_none()
+                            && session.world.clock.timing[0] != before
+                            && let Err(error) = boundary(self, session)
+                        {
+                            self.fail(error);
+                        }
                         if let Some(error) = &self.failure {
                             Err(camera_bridge::RequestError::Failed(error.clone()))
                         } else if self.stop_retired_camera() {
@@ -5141,3 +5188,7 @@ pub(super) mod account_posting_test_support;
 
 #[path = "live_host/interface_controls.rs"]
 mod interface_controls;
+
+#[cfg(test)]
+#[path = "live_host/restored_card_tests.rs"]
+mod restored_card_tests;

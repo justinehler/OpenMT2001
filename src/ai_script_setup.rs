@@ -2,7 +2,7 @@
 //! running roster for each invocation, including deferred script events.
 use crate::{player_manager::Player, player_messages::Players};
 
-fn linked_player<'a>(
+pub(super) fn linked_player<'a>(
     profile: &[u8; 0x650],
     players: &'a mut impl Players,
 ) -> Result<&'a mut Player, String> {

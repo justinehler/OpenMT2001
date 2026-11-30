@@ -15,6 +15,25 @@ pub const LATE_POST: &str = "gamedata2/NEW_building stuff/trafficlight_small_red
 pub const GLOW_RADIUS: f32 = 2.;
 pub const GLOW_DEPTH_OFFSET: f32 = -0.4;
 
+/// 0x452470's distance percentage, then 0x4525d0 and the integer store in
+/// 0x4e0b20. The optional extension scales the quantized original cutoff,
+/// just as it does for road vehicles.
+pub fn far_distance(detail: u8, draw_distance_scale: f32) -> Result<f32, String> {
+    if detail > 100 {
+        return Err("unsupported traffic-light distance percentage".into());
+    }
+    let initial = f64::from(detail) * f64::from(0.01_f32);
+    let mut factor = initial as f32;
+    if initial > 0.5 {
+        factor = ((f64::from(factor) - 0.5) * 2. + 0.5) as f32;
+    }
+    let far = (f64::from(factor) * 300. + 120.) as f32;
+    Ok(crate::camera::scale_draw_distance(
+        far.trunc(),
+        draw_distance_scale,
+    ))
+}
+
 /// 0x44dbe0 picks model row 0x687858 for signed era < 2, otherwise 0x687868.
 /// This is not the 0/3/5 boundary used by the road-vehicle families.
 pub fn post_model(era: u32) -> &'static str {
@@ -55,6 +74,16 @@ impl Glow {
 }
 
 impl Post {
+    /// Model flag 8's origin-depth gate in 0x4e0b50, before model bounds.
+    /// Preserve its addition order, binary32 store and sign-bit tests (which
+    /// also reject negative zero). Equality at the far boundary is hidden.
+    pub fn within_distance(&self, view: &[f32; 12], far: f32) -> bool {
+        let [x, y, z] = self.position.map(f64::from);
+        let depth = (((z * f64::from(view[8]) + y * f64::from(view[5])) + f64::from(view[2]) * x)
+            + f64::from(view[11])) as f32;
+        !depth.is_sign_negative() && (depth - far).is_sign_negative()
+    }
+
     /// 0x44dbe0's per-post test of the shared crossing masks. Green wins;
     /// otherwise amber suppresses the points (the mesh is still drawn);
     /// otherwise the red points show.
@@ -204,6 +233,44 @@ mod tests {
         row[12..16].copy_from_slice(&center[0].to_le_bytes());
         row[16..20].copy_from_slice(&center[1].to_le_bytes());
         row
+    }
+
+    #[test]
+    fn signal_distance_percentage_quantizes_before_the_optional_extension() {
+        for (detail, expected) in [
+            (0, 120.),
+            (35, 225.),
+            (50, 270.),
+            (51, 276.),
+            (53, 287.),
+            (100, 570.),
+        ] {
+            assert_eq!(far_distance(detail, 1.).unwrap(), expected);
+            assert_eq!(far_distance(detail, 2.).unwrap(), expected * 2.);
+        }
+        assert!(far_distance(101, 1.).is_err());
+    }
+
+    #[test]
+    fn signal_origin_depth_uses_view_depth_and_sign_bits() {
+        let mut post = posts_from_roads(&[road(11, 15, [0., 0.])], 0).unwrap()[0];
+        let mut view = [0.; 12];
+        view[2] = 1.;
+        // Looking along +X: Euclidean distance and world Z are irrelevant.
+        post.position = [119., 0., 10_000.];
+        assert!(post.within_distance(&view, 120.));
+        for x in [120., 121., -1.] {
+            post.position[0] = x;
+            assert!(!post.within_distance(&view, 120.));
+        }
+        post.position = [-0.; 3];
+        view[5] = 1.;
+        view[8] = 1.;
+        view[11] = -0.;
+        assert!(
+            !post.within_distance(&view, 120.),
+            "negative zero is rejected"
+        );
     }
 
     #[test]

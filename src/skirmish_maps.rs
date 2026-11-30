@@ -482,15 +482,7 @@ mod tests {
     struct Fixture(PathBuf);
     impl Fixture {
         fn new() -> Self {
-            let path = std::env::temp_dir().join(format!(
-                "omt-skirmish-maps-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-            fs::create_dir(&path).unwrap();
+            let path = crate::fixtures::unique_scratch("SKIRMISH_MAPS");
             fs::create_dir(path.join("Maps")).unwrap();
             fs::create_dir(path.join("Maps/Multiplayer")).unwrap();
             Self(path)

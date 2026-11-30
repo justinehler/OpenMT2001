@@ -111,17 +111,13 @@ fn proven_tutorial_menu_rows_launch_retained_city_worker() {
                 .parent()
                 .unwrap()
                 .join("US/language/usa");
+            let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("FRONTEND");
             let inputs = Arc::new(SceneInputs {
             process_runtime: None, //legacy fixture, not a process-owner assertion
             compatibility: crate::compatibility::Mode::default(),
                 style: test_board_style(&executable),
                 time_runtime: Default::default(),
-                profile_root: openmt2001::fixtures::scratch("FRONTEND").join(format!(
-                    "tutorial-menu-worker-{}-{}",
-                    std::process::id(),
-                    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-                        .unwrap().as_nanos()
-                )),
+                profile_root: profile_scratch.0.clone(),
                 character_names: crate::fresh_city::character_names(&image, &language).unwrap(),
                 installer,
                 language,

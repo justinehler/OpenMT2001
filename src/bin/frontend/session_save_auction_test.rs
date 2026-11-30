@@ -16,9 +16,7 @@ fn strategic_auction_countdown_and_bidding_resume() {
 pub(crate) fn auction_continuation_saves(prior_mode: u32) -> Vec<std::path::PathBuf> {
     std::thread::Builder::new().stack_size(32 * 1024 * 1024).spawn(move || {
         use crate::fresh_city::{CommandAssets, Inputs, Policy};
-        let root = openmt2001::fixtures::scratch("AUCTION_SAVES").join(format!(
-            "auction-{}-{}-{prior_mode}", std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let root = openmt2001::fixtures::unique_scratch("AUCTION_SAVES");
         let mut paths = Vec::new();
         let read = |key| std::fs::read(openmt2001::fixtures::path(key)).unwrap();
         let exe = std::sync::Arc::new(read("OPENMT2001_EXE"));

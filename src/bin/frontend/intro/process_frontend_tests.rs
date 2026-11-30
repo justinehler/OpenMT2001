@@ -401,3 +401,38 @@ fn relative_motion_waits_for_foreground_and_never_fills_the_physical_suffix() {
         "a background window gets no camera motion"
     );
 }
+
+#[test]
+fn effects_only_preferences_do_not_touch_music_member_or_focus_restore_cells() {
+    let owner = owner();
+    let mut p = owner.borrow_mut();
+    let music_owner = audio::MusicOwner::new();
+    let (mixer, _output) = rodio::mixer::mixer(2, 44100);
+    let music = p
+        .audio
+        .music_sink(&mixer, music_owner.token().unwrap())
+        .unwrap();
+    music.set_source_level(40);
+    p.commit_levels(crate::settings_menu::Levels {
+        music: 63,
+        effects: 25,
+    });
+    assert_eq!(music.source_level(), 40);
+    p.restore_levels(crate::settings_menu::Levels {
+        music: 63,
+        effects: 25,
+    });
+    assert_eq!(music.source_level(), 63);
+    p.observe(false).unwrap();
+    p.commit_levels(crate::settings_menu::Levels {
+        music: 63,
+        effects: 50,
+    });
+    assert_eq!(music.source_level(), 0);
+    p.observe(true).unwrap();
+    assert_eq!(music.source_level(), 63);
+    assert_eq!(
+        p.audio.factor(),
+        crate::music_gain::normalized_percentage(25)
+    );
+}

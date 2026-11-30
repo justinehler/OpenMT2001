@@ -27,6 +27,7 @@ fn camera_zoom_height(process: &Handle) -> f32 {
     );
     owner
         .central(Input {
+            flight: Default::default(),
             mode12: Mode12Input {
                 build_visible: false,
                 enable_translation: false,

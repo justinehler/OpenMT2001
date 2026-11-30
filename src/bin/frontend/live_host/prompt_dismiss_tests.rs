@@ -167,10 +167,9 @@ fn synchronous_prompt_dismiss_error_unlinks_after_catch_and_keeps_vm_usable() {
     let mut vm = runtime();
     let mut hooks = openmt2001::session::Hooks::new();
     message(&mut hooks, 17);
-    let error = vm
-        .execute(
-            "failed catch",
-            br"
+    vm.execute(
+        "failed catch",
+        br"
         function CATCHEVENT_InterfacePromptDismiss(a)
             head_during=HeadContext()
             MissingFunction()
@@ -178,12 +177,11 @@ fn synchronous_prompt_dismiss_error_unlinks_after_catch_and_keeps_vm_usable() {
         Interface.DismissPrompt()
         after=1
     ",
-            &mut |id, args| callback(&mut hooks, id, args),
-        )
-        .unwrap_err();
-    assert!(!error.is_empty());
+        &mut |id, args| callback(&mut hooks, id, args),
+    )
+    .unwrap();
     assert_eq!(vm.number("head_during").unwrap(), Some(17.));
-    assert_eq!(vm.number("after").unwrap(), None);
+    assert_eq!(vm.number("after").unwrap(), Some(1.));
     assert!(hooks.script_prompt().is_none());
     assert_eq!(hooks.script_prompt_closes, [2]);
     vm.execute("reuse", b"after=2", &mut |id, args| {

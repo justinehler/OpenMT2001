@@ -229,9 +229,11 @@ fn check_authored_records(
         assert_ne!(binding.handle, 0);
         let model = &state.models.models[binding.handle as usize - 1];
         let prepared = openmt2001::geometry::prepare(&scene.layers);
+        // The original lot rectangle (004873b1) participates in model bounds.
         let positions: Vec<_> = openmt2001::geometry::facade_positions(&prepared)
             .into_iter()
             .chain(openmt2001::roof::mesh(&prepared).positions)
+            .chain(scene.ground_mesh().positions)
             .map(|p| scene.local_position(p))
             .collect();
         assert!(!positions.is_empty());
@@ -644,23 +646,7 @@ fn skirmish_map_cold_reload_continuation(map: &'static str) {
                 assert!(host.failure.is_none(), "{:?}", host.failure);
             }
             assert!(session.world.clock.timing[0] > initial);
-            struct Scratch(std::path::PathBuf);
-            impl Drop for Scratch {
-                fn drop(&mut self) {
-                    let _ = fs::remove_dir_all(&self.0);
-                }
-            }
-            let path = openmt2001::fixtures::scratch("SAVE").join(format!(
-                "net1-cold-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::create_dir(&path).unwrap();
-            let scratch = Scratch(path);
+            let scratch = openmt2001::fixtures::ScratchDirectory::new("SAVE");
             let bytes = session.save_v2(&image, cameras, 1).unwrap();
             let saved_path = crate::save_menu::write_new(&scratch.0, &bytes).unwrap();
             let bytes = fs::read(saved_path).unwrap();

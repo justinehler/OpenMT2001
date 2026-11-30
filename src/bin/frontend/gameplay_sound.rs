@@ -320,6 +320,19 @@ impl Player {
         self.bus.output_pending()
     }
 
+    /// Both new and restored auction activation reach this UI-owned entry.
+    pub fn enter_auction(
+        &mut self,
+        transport: &mut crate::transport_audio::Player,
+    ) -> Result<u32, String> {
+        // 464aaa -> 4af140 stops cached/streamed effects and clears city
+        // owner slots before 464ac5 requests the murmur. Music is retained.
+        transport.apply(crate::transport_audio::Operation::Reset);
+        self.apply(Operation::Reset)?;
+        self.ambient = None;
+        self.apply(Operation::AuctionAmbientCreate)
+    }
+
     pub fn apply(&mut self, operation: Operation) -> Result<u32, String> {
         self.one_shots.retain(|sink| !sink.empty());
         self.ledger_cues.retain(|cue| !cue.sink.empty());
@@ -1017,29 +1030,11 @@ mod tests {
 #[cfg(test)]
 mod portable_pcm_tests {
     use super::pcm16;
-    use std::path::PathBuf;
-
-    struct Scratch(PathBuf);
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
 
     #[test]
     fn original_pcm_loads_despite_filename_case() {
-        let base = openmt2001::fixtures::scratch("TEST_SCRATCH");
-        std::fs::create_dir_all(&base).unwrap();
-        let root = base.join(format!(
-            "pcm-case-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir(&root).unwrap();
-        let _scratch = Scratch(root.clone());
+        let scratch_root = openmt2001::fixtures::ScratchDirectory::new("TEST_SCRATCH");
+        let root = scratch_root.0.clone();
         let mut wav = vec![0u8; 46];
         wav[..4].copy_from_slice(b"RIFF");
         wav[4..8].copy_from_slice(&38u32.to_le_bytes());
@@ -1063,18 +1058,8 @@ mod portable_pcm_tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn sound_lookup_prefers_exact_name_and_rejects_ambiguous_fold() {
-        let base = openmt2001::fixtures::scratch("TEST_SCRATCH");
-        std::fs::create_dir_all(&base).unwrap();
-        let root = base.join(format!(
-            "pcm-fold-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir(&root).unwrap();
-        let _scratch = Scratch(root.clone());
+        let scratch_root = openmt2001::fixtures::ScratchDirectory::new("TEST_SCRATCH");
+        let root = scratch_root.0.clone();
         for name in ["cue.wav", "Cue.wav"] {
             std::fs::write(root.join(name), []).unwrap();
         }
@@ -1110,4 +1095,9 @@ mod card_open_gain_tests {
 #[cfg(test)]
 mod focus_tests {
     include!("gameplay_sound_focus_tests.rs");
+}
+
+#[cfg(test)]
+mod auction_entry_tests {
+    include!("gameplay_sound_auction_entry_tests.rs");
 }
