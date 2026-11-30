@@ -143,3 +143,16 @@ fn instruction(bytes: &mut [u8], at: usize, opcode: &[u8]) {
     assert!(opcode.len() <= 3);
     bytes[at..at + opcode.len()].copy_from_slice(opcode);
 }
+/// Selected category fields supplied by a test, without pretending its sparse
+/// executable is a structurally discoverable world catalog.
+pub fn category_kinds(kinds: [u8; 52], sentinel_is_utility: bool) -> super::CategoryCatalog {
+    super::CategoryCatalog {
+        rows: std::array::from_fn(|i| super::Category {
+            label: super::NativeTextRow(0),
+            district: kinds[i],
+            name: format!("Invented category {i}"),
+        }),
+        sentinel_is_utility: Some(sentinel_is_utility),
+        encoded: Vec::new(),
+    }
+}

@@ -114,15 +114,17 @@ impl Assets {
             .get(id)
             .ok_or("Notification text language")?
             .clone();
-        let mut from = 0;
+        // 0x420670 -> 0x4e7fe0 resumes in the remaining template, never
+        // interpreting formatting tokens inside an inserted participant name.
+        let mut start = 0;
         for value in parameters {
-            let at = text[from..]
+            let at = text[start..]
                 .windows(2)
                 .position(|s| s[0] == b'%' - 32 && [b's' - 32, b'i' - 32].contains(&s[1]))
-                .ok_or("Notification template placeholder")?;
-            let at = at + from;
+                .ok_or("Notification template placeholder")?
+                + start;
             text.splice(at..at + 2, value.iter().copied());
-            from = at + value.len();
+            start = at + value.len();
         }
         Ok(text)
     }
@@ -342,6 +344,7 @@ fn announcement_names_follow_selected_language() {
             [encoded(b"Andr"), vec![137]].concat(),
         ),
         (b"Dog\0ignored".as_slice(), encoded(b"Dog")),
+        (b"A%s%i<B<N\0".as_slice(), encoded(b"A%s%i<B<N")),
     ] {
         for business_kind in [None, Some(0)] {
             let notice = Notice {

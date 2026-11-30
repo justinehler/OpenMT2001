@@ -244,7 +244,7 @@ fn held_preview_survives_two_days_of_session_ticks_without_adding_population_or_
                                 if event
                                     == level_runtime::CalendarEvent::Hourly(
                                         crate::hourly::Event::Script {
-                                            name: 0x5414f0,
+                                            name: crate::game_data::ai::HourlyCallback::Day,
                                             argument: 0,
                                         },
                                     )

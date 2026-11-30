@@ -22,12 +22,14 @@ fn image_bytes() -> Vec<u8> {
     put(&mut bytes, offset(0x525058), 500.0f32.to_bits());
     // Cash-recovery action table: its mode word enables target production.
     put(&mut bytes, offset(0x53fc28 + 7 * 264 + 0x100), 7);
+    synthetic_economy::complete_defaults(&mut bytes);
     bytes
 }
 
 fn cash_recovery(links: &[i32]) -> Result<Vec<[u32; 3]>, String> {
     let bytes = image_bytes();
-    let image = PeImage::parse(&bytes)?;
+    let data = crate::game_data::testing::authored_ai(&bytes)?;
+    let image = PeImage::with_game_data(&bytes, &data)?;
     let parameters = crate::building_parameters::BuildingKinds::from_image(&image)?;
     let mut buildings = vec![[0; 916]; links.len()];
     let mut businesses = [[0; 544]; 3];
@@ -226,4 +228,16 @@ fn cash_recovery_still_rejects_other_invalid_business_links() {
                 .contains("native liquidation rent invalid business")
         );
     }
+}
+
+#[cfg(test)]
+mod synthetic_economy {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/economy_code.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/economy_defaults.rs"
+    ));
 }

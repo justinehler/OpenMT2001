@@ -233,15 +233,7 @@ pub struct ClassWeights {
 
 impl ClassWeights {
     pub fn from_parameters(source: &str, image: &crate::pe::PeImage<'_>) -> Result<Self, String> {
-        let mut rows = [[0.; 5]; 3];
-        for (class, row) in rows.iter_mut().enumerate() {
-            for (value, base) in row
-                .iter_mut()
-                .zip([0x53a6d8, 0x53a6e0, 0x53a6e4, 0x53a6dc, 0x53a6e8])
-            {
-                *value = image.f32_at(base + class as u32 * 0x54)?;
-            }
-        }
+        let mut rows = [[None; 5]; 3];
         for line in source.lines() {
             let fields: Vec<_> = line
                 .split("//")
@@ -276,9 +268,38 @@ impl ClassWeights {
             if !value.is_finite() {
                 return Err("non-finite class weight".into());
             }
-            rows[class][metric] = value;
+            rows[class][metric] = Some(value);
         }
-        Ok(Self { rows })
+        let defaults = if rows.iter().flatten().any(Option::is_none) {
+            Some(
+                image
+                    .game_data()?
+                    .get(crate::game_data::residents::CLASS_WEIGHTS)
+                    .map_err(|e| e.to_string())?,
+            )
+        } else {
+            None
+        };
+        let mut resolved = [[0.; 5]; 3];
+        for (class, row) in rows.iter().enumerate() {
+            for (metric, value) in row.iter().enumerate() {
+                resolved[class][metric] = match value {
+                    Some(value) => *value,
+                    None => {
+                        let value =
+                            defaults.ok_or("missing resident class defaults")?.rows[class][metric];
+                        if !value.is_finite() {
+                            return Err(
+                                "Game data residents.class_weights: invalid required default"
+                                    .into(),
+                            );
+                        }
+                        value
+                    }
+                };
+            }
+        }
+        Ok(Self { rows: resolved })
     }
 }
 
@@ -897,23 +918,28 @@ pub struct Resident {
 
 /// Original resident animation frame ranges,14 actions for each age model.
 pub struct ResidentAnimationSettings {
-    pub ranges: [[[u16; 2]; 14]; 5],
+    pub ranges: Vec<[[u16; 2]; 14]>,
 }
 impl ResidentAnimationSettings {
     pub fn from_image(image: &crate::pe::PeImage<'_>) -> Result<Self, String> {
-        let mut ranges = [[[0; 2]; 14]; 5];
-        for (row, base) in ranges
-            .iter_mut()
-            .zip([0x53a69c, 0x53a62c, 0x53a5f4, 0x53a664, 0x53a5f4])
+        // An empty set disables optional frame-range updates. The retained
+        // capability report already explains missing or ambiguous source data.
+        let ranges = match image
+            .game_data()?
+            .get(crate::game_data::residents::ANIMATION_RANGES)
         {
-            for (action, pair) in row.iter_mut().enumerate() {
-                let bytes = image.at(base + action as u32 * 4, 4)?;
-                *pair = [
-                    u16::from_le_bytes(bytes[..2].try_into().unwrap()),
-                    u16::from_le_bytes(bytes[2..].try_into().unwrap()),
-                ];
+            Ok(value) => value.by_age.to_vec(),
+            Err(error) => {
+                if matches!(
+                    error.reason,
+                    crate::game_data::Absence::Uncatalogued
+                        | crate::game_data::Absence::UnsupportedSchema
+                ) {
+                    return Err(error.to_string());
+                }
+                Vec::new()
             }
-        }
+        };
         Ok(Self { ranges })
     }
 }
@@ -974,10 +1000,7 @@ impl MovementSettings {
     /// Original PeopleSpeed callback00438350, with untouched image defaults.
     /// This reads literal parameters without executing the parameter file.
     pub fn from_parameters(source: &str, image: &crate::pe::PeImage<'_>) -> Result<Self, String> {
-        let mut values = [0.; 6];
-        for (i, value) in values.iter_mut().enumerate() {
-            *value = image.f32_at(0x53a5c0 + i as u32 * 4)?;
-        }
+        let mut values = [None; 6];
         for line in source.lines() {
             let fields: Vec<_> = line
                 .split("//")
@@ -1012,11 +1035,43 @@ impl MovementSettings {
             if !value.is_finite() {
                 return Err("non-finite PeopleSpeed value".into());
             }
-            values[index] = value;
+            values[index] = Some(value);
+        }
+        let defaults = if values.iter().any(Option::is_none) {
+            Some(
+                image
+                    .game_data()?
+                    .get(crate::game_data::residents::SPEED_DEFAULTS)
+                    .map_err(|e| e.to_string())?,
+            )
+        } else {
+            None
+        };
+        let mut resolved = [0.; 6];
+        for (index, value) in values.into_iter().enumerate() {
+            resolved[index] = match value {
+                Some(value) => value,
+                None => {
+                    let defaults = defaults.ok_or("missing resident speed defaults")?;
+                    let value = if index < 5 {
+                        defaults.by_age[index]
+                    } else {
+                        defaults.variation
+                    };
+                    if !value.is_finite() {
+                        return Err(
+                            "Game data residents.speed_defaults: invalid required default".into(),
+                        );
+                    }
+                    value
+                }
+            };
         }
         Ok(Self {
-            speed_by_age: values[..5].try_into().unwrap(),
-            variation: values[5],
+            speed_by_age: resolved[..5]
+                .try_into()
+                .map_err(|_| "invalid resident speed rows")?,
+            variation: resolved[5],
         })
     }
 }
@@ -1073,7 +1128,11 @@ impl Configuration {
     ) -> Result<Self, String> {
         Ok(Self {
             movement: MovementSettings::from_parameters(parameters, image)?,
-            movement_boundary: i32::from_le_bytes(image.at(0x53a814, 4)?.try_into().unwrap()),
+            movement_boundary: image
+                .game_data()?
+                .get(crate::game_data::residents::MOVEMENT_BOUNDARY)
+                .map_err(|e| e.to_string())?
+                .distance,
             class_weights: ClassWeights::from_parameters(parameters, image)?,
             preferences: Preferences::empty(),
             preference_groups: PreferenceGroups::empty(),
@@ -1090,7 +1149,11 @@ impl Configuration {
     ) -> Result<Self, String> {
         Ok(Self {
             movement: MovementSettings::from_parameters(parameters, image)?,
-            movement_boundary: i32::from_le_bytes(image.at(0x53a814, 4)?.try_into().unwrap()),
+            movement_boundary: image
+                .game_data()?
+                .get(crate::game_data::residents::MOVEMENT_BOUNDARY)
+                .map_err(|e| e.to_string())?
+                .distance,
             class_weights: ClassWeights::from_parameters(parameters, image)?,
             preferences: Preferences::from_v14_defaults(defaults, image)?,
             preference_groups: PreferenceGroups::from_v14_defaults(defaults)?,
@@ -5293,7 +5356,7 @@ mod tests {
         let word = |at| u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
         let mut at = 12;
         let mut settings = super::ResidentAnimationSettings {
-            ranges: [[[0; 2]; 14]; 5],
+            ranges: vec![[[0; 2]; 14]; 5],
         };
         for row in &mut settings.ranges {
             for pair in row {
@@ -5401,7 +5464,7 @@ mod tests {
         let word = |at| u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
         let mut at = 12;
         let mut settings = super::ResidentAnimationSettings {
-            ranges: [[[0; 2]; 14]; 5],
+            ranges: vec![[[0; 2]; 14]; 5],
         };
         for row in &mut settings.ranges {
             for pair in row {

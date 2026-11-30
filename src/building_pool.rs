@@ -559,9 +559,13 @@ pub fn center_with_precision(
     precision: crate::x87::Precision,
 ) -> Result<[f32; 2], String> {
     use crate::x87::Sum;
-    let shift = image.f32_at(0x525098)?;
-    let ten = image.f32_at(0x5250a0)?;
-    let half = image.f32_at(0x52502c)?;
+    let parameters = image
+        .game_data()?
+        .get(crate::game_data::economy::PLACEMENT_PARAMETERS)
+        .map_err(|e| e.to_string())?;
+    let shift = parameters.origin_shift;
+    let ten = parameters.grid_scale;
+    let half = parameters.midpoint_scale;
     let mut result = [0.; 2];
     for axis in 0..2 {
         let at = 0xe0 + axis * 4;
@@ -612,14 +616,9 @@ pub fn initialize(
     input: &Initialization,
     image: &crate::pe::PeImage<'_>,
 ) -> Result<(), String> {
-    let address = input
-        .kind
-        .checked_mul(0x2e)
-        .and_then(|n| n.checked_add(0x5365f0))
-        .ok_or("building type address overflow")?;
-    let unit_price = u32::from(u16::from_le_bytes(
-        image.at(address, 2)?.try_into().unwrap(),
-    ));
+    let unit_price = u32::from(
+        crate::building_parameters::BuildingKinds::from_image(image)?.row(input.kind)?[0],
+    );
     initialize_rent_word(record, input, unit_price);
     Ok(())
 }
