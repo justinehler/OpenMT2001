@@ -9,11 +9,15 @@ pub struct ProjectionSettings {
 }
 impl ProjectionSettings {
     pub fn from_v14(image: &crate::pe::PeImage<'_>) -> Result<Self, String> {
+        let data = image.game_data()?;
+        let v = data
+            .get(crate::game_data::transport::ROAD_PROJECTION)
+            .map_err(|e| e.to_string())?;
         Ok(Self {
-            midpoint: image.f32_at(0x52502c)?,
-            degrees: image.f32_at(0x525b70)?,
-            heading_offset: image.f32_at(0x5251dc)?,
-            slope_threshold: image.f32_at(0x52508c)?,
+            midpoint: v.midpoint,
+            degrees: v.degrees,
+            heading_offset: v.heading_offset,
+            slope_threshold: v.slope_threshold,
         })
     }
 }

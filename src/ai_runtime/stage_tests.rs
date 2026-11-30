@@ -37,12 +37,15 @@ fn announcement_save_load_keeps_stage_cutoff_and_lcg_draws() {
 fn auction_stage_choices(initial_countdown: u32, reload: bool) -> (Vec<u32>, usize, u32) {
     use crate::ai_messages::offers::auction::{admission::Presentation, announcement};
 
-    let mut bytes = image();
-    put(&mut bytes, 0x500004 - 0x400000 + 0x1000, 0x12345678);
+    let bytes = image();
     let mut result = None;
     with_image(&bytes, |world, image| {
         let mut chooser = player();
-        put(&mut chooser.bytes, 0, 0x500000);
+        put(
+            &mut chooser.bytes,
+            0,
+            crate::executable::identity::Controller::Ai.vtable(),
+        );
         put(&mut chooser.bytes, 4, 2000f32.to_bits());
         put(&mut chooser.bytes, 0xc, u32::MAX); // No current action.
         put(&mut chooser.bytes, 0x14 + 152, 750f32.to_bits());
@@ -208,7 +211,7 @@ fn auction_stage_choices(initial_countdown: u32, reload: bool) -> (Vec<u32>, usi
                             )?;
                         }
                         0x466fa0 | 0x47d6a0 | 0x4779b0 | 0x47b3e0 | 0x467690 | 0x467370
-                        | 0x467440 | 0x468670 | 0x12345678 => {}
+                        | 0x467440 | 0x468670 | 0x469210 => {}
                         other => panic!("unexpected controller call {other:x}"),
                     }
                     Ok(0)

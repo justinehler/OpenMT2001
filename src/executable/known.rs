@@ -36,8 +36,29 @@ pub const V13: KnownBuild = KnownBuild {
     families: V13_FAMILIES,
 };
 
+pub const V10: KnownBuild = KnownBuild {
+    sha256: digest("3547d55e1cd6fe608b7d155b9a3283534204a134668c73013215abf2e35b1a95"),
+    source_length: 1_486_890,
+    schema_version: SCHEMA_VERSION,
+    families: &[],
+};
+
 pub fn find(sha256: &[u8; 32]) -> Option<&'static KnownBuild> {
-    (*sha256 == V13.sha256).then_some(&V13)
+    [&V13, &V10]
+        .into_iter()
+        .find(|build| build.sha256 == *sha256)
+}
+
+/// Scoped compatibility for legacy PeImage readers until their shared owner
+/// is installed. Hashes identify whole files only; operands validate the value.
+pub(crate) fn auction_retry(
+    raw: &RawPe<'_>,
+    bytes: &[u8],
+) -> Result<Option<Binding>, ResolveError> {
+    if bytes.len() != V10.source_length || <[u8; 32]>::from(Sha256::digest(bytes)) != V10.sha256 {
+        return Ok(None);
+    }
+    super::derived::disc_auction_retry(raw).map(Some)
 }
 
 /// Select by the whole-file digest, then revalidate each source extent
@@ -54,6 +75,9 @@ pub fn resolve(bytes: &[u8]) -> Result<Option<Resolution>, ResolveError> {
         ));
     }
     let raw = RawPe::parse(bytes).map_err(ResolveError::Malformed)?;
+    if build.sha256 == V10.sha256 {
+        return Resolution::new(vec![super::derived::disc_auction_retry(&raw)?], vec![]).map(Some);
+    }
     resolve_families(&raw, build.families).map(Some)
 }
 

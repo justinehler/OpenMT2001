@@ -162,19 +162,13 @@ impl Tables {
     }
 
     pub fn from_v14(image: &PeImage<'_>) -> Result<Self, String> {
-        let mut angles = [0.; 8];
-        let mut multipliers = [0.; 8];
-        for i in 0..8 {
-            angles[i] = image.f32_at(0x545614 + i as u32 * 4)?;
-            multipliers[i] = image.f32_at(0x545634 + i as u32 * 4)?;
-        }
-        if !angles.iter().chain(&multipliers).all(|v| v.is_finite()) {
-            return Err("non-finite original tree variation table".into());
-        }
-        let mut colors = [0; 9];
-        for (i, color) in colors.iter_mut().enumerate() {
-            *color = u32::from_le_bytes(image.at(0x5455f0 + i as u32 * 4, 4)?.try_into().unwrap());
-        }
+        let data = image
+            .game_data()?
+            .get(crate::game_data::presentation::TREES)
+            .map_err(|e| e.to_string())?;
+        let angles = data.angles;
+        let multipliers = data.multipliers;
+        let colors = data.colors;
         Ok(Self {
             angles,
             multipliers,
@@ -305,6 +299,23 @@ pub struct Assets {
     pub locators: Vec<[f32; 3]>,
     pub attachments: Vec<Attachment>,
     pub tables: Tables,
+}
+
+/// Optional ambient tree input. Missing source tables disable trees while the
+/// rest of the city remains available; the store owns the capability notice.
+pub fn ambient_locators(
+    image: &PeImage<'_>,
+    index: &ArchiveIndex,
+    archive: &[u8],
+) -> Result<Vec<[f32; 3]>, String> {
+    if image
+        .game_data()?
+        .get(crate::game_data::presentation::TREES)
+        .is_err()
+    {
+        return Ok(Vec::new());
+    }
+    Ok(Assets::load(image, index, archive)?.locators)
 }
 
 impl Assets {

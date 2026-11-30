@@ -6,7 +6,7 @@ use crate::{
 };
 
 fn controller_image() -> Vec<u8> {
-    // Only the final virtual call needs image data in this controlled decision.
+    // The controller uses an engine role; no native vtable payload is needed.
     let mut bytes = vec![0; 0x108];
     bytes[..2].copy_from_slice(b"MZ");
     put(&mut bytes, 0x3c, 0x40);
@@ -19,7 +19,6 @@ fn controller_image() -> Vec<u8> {
     put(&mut bytes, 0x84, 0x1000);
     put(&mut bytes, 0x88, 8);
     put(&mut bytes, 0x8c, 0x100);
-    put(&mut bytes, 0x104, 0x123456);
     bytes
 }
 
@@ -31,7 +30,11 @@ fn loaded_ai_dispatches_0230_retail_and_applies_delayed_terms() {
         auxiliaries: vec![],
     };
     // Native post-load reset: initialized, idle, deadline zero.
-    put(&mut player.bytes, 0, 0x401000);
+    put(
+        &mut player.bytes,
+        0,
+        crate::executable::identity::Controller::Ai.vtable(),
+    );
     player.bytes[0x10] = 1;
     put(&mut player.bytes, 0x154, 1);
     player.bytes[0x1bc] = 1;
@@ -234,7 +237,11 @@ fn loaded_ai_prepares_auction_on_next_strategy_deadline() {
         bytes: vec![0; 0x1e50],
         auxiliaries: vec![],
     };
-    put(&mut player.bytes, 0, 0x401000);
+    put(
+        &mut player.bytes,
+        0,
+        crate::executable::identity::Controller::Ai.vtable(),
+    );
     put(&mut player.bytes, 0x154, 1);
     put(&mut player.bytes, 0x240, 2);
     player.bytes[0x1401] = 1;

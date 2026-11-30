@@ -654,8 +654,9 @@ impl Session<'_> {
             // a connected game never writes an autosave, for host or client,
             // whatever calendar controls the caller left behind.
             let mut calendar = policy.calendar;
-            calendar.autosave_disabled |=
-                policy.scheduler.network_enabled || self.connected.is_some();
+            calendar.autosave_disabled |= policy.scheduler.network_enabled
+                || self.connected.is_some()
+                || self.world.city.result_notice;
             let mut context = HourlyContext {
                 board,
                 calendar,
@@ -733,7 +734,8 @@ impl Session<'_> {
                                                         let index=year.wrapping_sub(1930)/10;
                                                         // All eight original era files contain only TexturePrestigeRanking
                                                         // and begin with RESET; these are their native-verified parsed banks.
-                                                        self.building_styles=self.era_styles.get(index as usize).ok_or("era parameter year leaves original assets")?.clone();
+                                                        // 4bc860 returns without changing the lists for absent later files.
+                                                        self.building_styles=self.era_styles[crate::building_styles::bank(index as u32)].clone();
                                                     },
                                                     crate::era::Call::Music{era,repeat}=>{boundary(Event::EraMusic{era,repeat},clock)?;},
                                                     crate::era::Call::Script{name,delay,argument}=>{
@@ -752,6 +754,7 @@ impl Session<'_> {
                                             })?;
                                         }
                                         CalendarEvent::Clock(crate::clock::Event::Autosave) => {
+                                            if city.result_notice { return Ok(false); }
                                             let projection=crate::session_save::SaveProjection {
                                                 live_commands: &self.live_commands,
                                                 city,
@@ -1300,7 +1303,7 @@ impl Session<'_> {
                                 |event, mut record| {
                                     match event {
                                         live_commands::PendingCall::World(crate::pending_world::Event::CreateEffect { arguments }) => {
-                                            return self.demolition_effects.create(arguments);
+                                            return self.demolition_effects.create_with_data(arguments,image);
                                         }
                                         live_commands::PendingCall::ReleaseEffect { index, .. } => {
                                             self.demolition_effects.release(index)?;
@@ -1364,7 +1367,7 @@ impl Session<'_> {
                             let result=crate::player_tick::advance(
                                 &mut self.roster.manager,&mut controls,image,
                                 |event,manager,controls|match event {
-                                    crate::player_tick::Event::Controller{player,target:0x48c140}=>{
+                                    crate::player_tick::Event::Controller{player,controller:crate::executable::identity::Controller::Human}=>{
                                         let actors:Vec<_>=manager.players.iter().map(|p|crate::human_messages::Actor{reference:p.reference,character:u32::from_le_bytes(p.bytes[0x150..0x154].try_into().unwrap())}).collect();
                                         let names:Vec<(u32,[u8;96])>=manager.players.iter().map(|p|(p.reference+0x158,p.bytes[0x158..0x1b8].try_into().unwrap())).collect();
                                         let player=manager.players.iter_mut().find(|p|p.reference==player).ok_or("human player unresolved")?;
@@ -1381,7 +1384,7 @@ impl Session<'_> {
                                             })
                                         })
                                     }
-                                    crate::player_tick::Event::Controller{player,target:0x466ca0}=>{
+                                    crate::player_tick::Event::Controller{player,controller:crate::executable::identity::Controller::Ai}=>{
                                         let slot=manager.players.iter().position(|p|p.reference==player).ok_or("normalAI player unresolved")?;
                                         // Auction actions below change controller/UI state only;
                                         // money transactions enter the ordered command queue.
@@ -1537,7 +1540,7 @@ impl Session<'_> {
                                                         crate::ai_business::adjust_owned(&ownership.lists[0],world.businesses,&inputs)?;
                                                         true
                                                     }else{
-                                                        let profile=profiles.get(u32::from_le_bytes(player.bytes[0x150..0x154].try_into().unwrap()) as usize).ok_or("AI rent profile missing")?;
+                                                        let profile=crate::ai_profiles::from_character(profiles,u32::from_le_bytes(player.bytes[0x150..0x154].try_into().unwrap()) as usize).ok_or("AI rent profile missing")?;
                                                         let rent=crate::ai_rent::Inputs::from_profile(&inputs,context.utilities.enabled,profile,u32::from_le_bytes(player.bytes[0x13f4..0x13f8].try_into().unwrap()) as i32)?;
                                                         crate::ai_rent::adjust_owned(&ownership.lists[0],world.businesses,&rent)?
                                                     };
