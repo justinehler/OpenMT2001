@@ -1,5 +1,6 @@
-//! City lamp glows from 00449360/004b69f0 and road lights from 004b5930.
-use crate::{board::Block, mesh::CachedMesh};
+//! City lamp glows from 00449360/004b69f0 and the road and airport landing
+//! lights from 004b5930.
+use crate::{board::Block, game_data::presentation::LandingLights, mesh::CachedMesh};
 
 pub const TEXTURES: &str = "gamedata2/billboardrepeattextures/textures.gtd";
 pub const ROAD_LIGHTS: &str = "gamedata2/road_lights/road_lights.tm";
@@ -77,6 +78,21 @@ pub fn road_lights(mesh: &CachedMesh<'_>, thresholds: &[u8; 16]) -> Result<Vec<H
         .collect()
 }
 
+/// 004b56c0 draws every landing-light point, raised by the pass's offset.
+pub fn landing_lights(positions: &[[f32; 3]], draw: &LandingLights) -> Vec<Halo> {
+    positions
+        .iter()
+        .map(|&[x, y, z]| Halo {
+            // The point collector 004ec0b0 negates the locator's Z.
+            position: [x, y + draw.y_offset, -z],
+            threshold: 0,
+            radius: draw.size,
+            depth_offset: draw.depth_offset,
+            argb: draw.color,
+        })
+        .collect()
+}
+
 #[cfg(feature = "graphics")]
 #[derive(Clone)]
 pub(crate) struct Layer {
@@ -85,6 +101,9 @@ pub(crate) struct Layer {
     pub enabled: bool,
     pub detail: u8,
     road_draw: Option<usize>,
+    /// Airport landing lights: lit at any hour and regardless of the Halos
+    /// option, hidden only at low detail.
+    landing: Option<(usize, Vec<Halo>)>,
     pools: Option<crate::light_pools::Layer>,
     pub camera: crate::flyby::CameraSample,
     pub viewport: [f32; 2],
@@ -221,6 +240,15 @@ impl Layer {
             posts,
             lanes,
         });
+        let positions = crate::city_light_locators::landing(&index, original.archive);
+        let landing = match (
+            positions,
+            data.get(crate::game_data::presentation::LANDING_LIGHTS),
+        ) {
+            // 004b5930 gives 004b56c0 the same texture as the road lights.
+            (Some(positions), Ok(draw)) => Some((page(1)?, landing_lights(&positions, draw))),
+            _ => None,
+        };
         let road_draw = groups.first().map(|(draw, _)| *draw);
         Ok(Self {
             groups,
@@ -228,6 +256,7 @@ impl Layer {
             enabled: true,
             detail: 2,
             road_draw,
+            landing,
             pools,
             camera,
             viewport: viewport.map(|v| v as f32),
@@ -241,6 +270,13 @@ impl Layer {
             furniture_distance: 35,
             draw_distance_scale: 1.,
         })
+    }
+
+    #[cfg(test)]
+    pub fn landing_draw(&self) -> Option<(usize, &[Halo])> {
+        self.landing
+            .as_ref()
+            .map(|(draw, halos)| (*draw, halos.as_slice()))
     }
 
     /// The draw holding the junction traffic-light glow points.
@@ -442,23 +478,35 @@ impl Layer {
         } else {
             Vec::new()
         };
-        for (index, halos) in &self.groups {
-            let draw = draws.get_mut(*index).ok_or("halo surface missing")?;
+        let mut submit = |index: usize, halos: &mut dyn Iterator<Item = &Halo>| {
+            let draw = draws.get_mut(index).ok_or("halo surface missing")?;
             draw.view_projection = Some(projection);
             draw.vertices.clear();
             draw.diffuse_alpha
                 .as_mut()
                 .ok_or("halo alpha missing")?
                 .clear();
-            let enabled = self.enabled && (self.road_draw != Some(*index) || self.detail != 0);
-            for halo in halos.iter().filter(|h| h.visible(self.threshold, enabled)) {
+            for halo in halos {
                 push_billboard(draw, view, near, far, *halo)?;
             }
             draw.specular
                 .as_mut()
                 .ok_or("halo specular missing")?
                 .resize(draw.vertices.len(), [0.; 3]);
-            changed.push(*index);
+            changed.push(index);
+            Ok::<_, String>(())
+        };
+        for (index, halos) in &self.groups {
+            let enabled = self.enabled && (self.road_draw != Some(*index) || self.detail != 0);
+            submit(
+                *index,
+                &mut halos.iter().filter(|h| h.visible(self.threshold, enabled)),
+            )?;
+        }
+        if let Some((index, halos)) = &self.landing {
+            // 452770 hides locator lights at low detail; 004b56c0 has no night
+            // threshold and does not consult the Halos option.
+            submit(*index, &mut halos.iter().filter(|_| self.detail != 0))?;
         }
         changed.extend(self.fill_furniture(draws, near)?);
         changed.extend(self.fill_signals(draws, view, projection, near, far)?);
@@ -609,6 +657,7 @@ mod tests {
             enabled: true,
             detail: 2,
             road_draw: None,
+            landing: None,
             pools: None,
             signals: None,
             signal_meshes: Vec::new(),
@@ -651,6 +700,81 @@ mod tests {
         }
     }
 
+    #[test]
+    fn synthetic_landing_points_keep_every_record_in_collector_coordinates() {
+        let draw = LandingLights {
+            color: 0x80402010,
+            size: 3.5,
+            y_offset: 1.25,
+            depth_offset: -0.75,
+        };
+        let halos = landing_lights(&[[12., 10., 30.], [-1., 2., -3.]], &draw);
+        assert_eq!(
+            halos.iter().map(|h| h.position).collect::<Vec<_>>(),
+            [[12., 11.25, -30.], [-1., 3.25, 3.]]
+        );
+        assert!(
+            halos
+                .iter()
+                .all(|h| (h.radius, h.depth_offset, h.argb) == (3.5, -0.75, 0x80402010))
+        );
+    }
+
+    #[cfg(feature = "graphics")]
+    #[test]
+    fn synthetic_landing_lights_follow_only_the_detail_option() {
+        use crate::{render::SurfaceMode, render_scene::OwnedDraw};
+        let mut draw = OwnedDraw::texture_page(SurfaceMode::LightHalos, 1, 1, vec![255; 4].into());
+        draw.diffuse_alpha = Some(Vec::new());
+        let mut draws = vec![draw];
+        let halo = Halo {
+            position: [0., 17., -100.],
+            threshold: 0,
+            radius: 3.,
+            depth_offset: 0.,
+            argb: 0x80402010,
+        };
+        let mut layer = Layer {
+            groups: Vec::new(),
+            threshold: 100,
+            enabled: true,
+            detail: 2,
+            road_draw: None,
+            landing: Some((0, vec![halo; 2])),
+            pools: None,
+            signals: None,
+            signal_meshes: Vec::new(),
+            signal_era: 0,
+            signal_distance: 35,
+            furniture_meshes: Vec::new(),
+            furniture_era: 0,
+            furniture_detail: 2,
+            furniture_distance: 35,
+            draw_distance_scale: 1.,
+            camera: crate::flyby::CameraSample {
+                eye: [0., 17., 0.],
+                target: [0., 17., -100.],
+                up: [0., 1., 0.],
+                vertical_fov: 53.,
+            },
+            viewport: [640., 480.],
+        };
+        // By day (255), by night and with Halos off they stay lit.
+        for (enabled, threshold) in [(true, 255), (true, 0), (false, 255), (false, 0)] {
+            layer.enabled = enabled;
+            layer.threshold = threshold;
+            for (detail, quads) in [(0, 0), (1, 2), (2, 2)] {
+                layer.detail = detail;
+                assert_eq!(layer.fill(&mut draws).unwrap(), [0]);
+                assert_eq!(draws[0].borrowed().vertices.len(), quads * 6);
+            }
+        }
+        let first = draws[0].vertices[0];
+        assert_eq!(first[..3], [-3., -3., 100.]);
+        assert_eq!(first[3..6], [64. / 255., 32. / 255., 16. / 255.]);
+        assert_eq!(draws[0].diffuse_alpha.as_ref().unwrap(), &[128; 12]);
+    }
+
     #[cfg(feature = "graphics")]
     #[test]
     fn synthetic_furniture_instances_follow_origin_distance_detail_and_era() {
@@ -681,6 +805,7 @@ mod tests {
             enabled: true,
             detail: 2,
             road_draw: None,
+            landing: None,
             pools: None,
             signals: None,
             signal_meshes: Vec::new(),
@@ -801,6 +926,7 @@ mod tests {
             enabled: false,
             detail: 0,
             road_draw: None,
+            landing: None,
             pools: None,
             camera,
             viewport: [640., 480.],

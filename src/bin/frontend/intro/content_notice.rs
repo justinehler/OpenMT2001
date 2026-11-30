@@ -54,14 +54,25 @@ mod tests {
     #[test]
     #[ignore = "requires supplied complete 1.4 asset set and ffmpeg; no window"]
     fn complete_v14_asset_load_has_no_notices() {
-        asset_load(false);
+        asset_load(None);
     }
     #[test]
     #[ignore = "requires supplied 1.4 asset set; hides optional art in a scratch index; no window"]
     fn missing_ambient_art_frontend_asset_load_has_one_notice() {
-        asset_load(true);
+        asset_load(Some((
+            openmt2001::city_light_locators::PATH,
+            "Ambient lights",
+        )));
     }
-    fn asset_load(missing_art: bool) {
+    #[test]
+    #[ignore = "requires supplied 1.4 asset set; hides optional art in a scratch index; no window"]
+    fn missing_landing_light_art_frontend_asset_load_has_one_notice() {
+        asset_load(Some((
+            openmt2001::city_light_locators::LANDING_PATH,
+            "Landing lights",
+        )));
+    }
+    fn asset_load(hidden: Option<(&'static str, &'static str)>) {
         std::thread::Builder::new()
             .stack_size(32 * 1024 * 1024)
             .spawn(move || {
@@ -79,7 +90,7 @@ mod tests {
                     profile_root: scratch.0.join("profiles"),
                     save_root: scratch.0.join("saves"),
                 };
-                if missing_art {
+                if let Some((hidden, _)) = hidden {
                     let scene = scratch.0.join("scene");
                     std::fs::create_dir_all(scene.join("BuildEditorModels")).unwrap();
                     for relative in ["archive.bin", "BuildEditorModels/BuildFile.dat"] {
@@ -92,11 +103,7 @@ mod tests {
                         .len();
                     let index =
                         openmt2001::archive::ArchiveIndex::parse(&directory, length).unwrap();
-                    let name = index
-                        .find(openmt2001::city_light_locators::PATH)
-                        .unwrap()
-                        .path
-                        .as_bytes();
+                    let name = index.find(hidden).unwrap().path.as_bytes();
                     let at = directory
                         .windows(name.len())
                         .position(|bytes| bytes == name)
@@ -107,9 +114,9 @@ mod tests {
                 }
                 let assets = super::super::Assets::load(paths).unwrap();
                 let notices = assets.inputs.capabilities.notices();
-                assert_eq!(notices.len(), usize::from(missing_art), "{notices:?}");
-                if missing_art {
-                    assert_eq!(notices[0].feature, "Ambient lights");
+                assert_eq!(notices.len(), usize::from(hidden.is_some()), "{notices:?}");
+                if let Some((_, feature)) = hidden {
+                    assert_eq!(notices[0].feature, feature);
                 }
             })
             .unwrap()

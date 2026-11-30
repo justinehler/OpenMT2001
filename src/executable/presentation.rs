@@ -10,6 +10,8 @@ use crate::game_data::{
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, sync::OnceLock};
 
+mod landing;
+
 // Whole-file identities and offsets only. Zero means no verified fast path.
 const KNOWN: [(&str, [usize; 4]); 4] = [
     (
@@ -338,6 +340,12 @@ pub(super) fn extract(raw: &RawPe<'_>, builder: &mut StoreBuilder) -> Result<(),
     let halos = source.halos(&trees);
     insert(builder, LIGHT_HALOS, "Road light halos", halos)?;
     insert(builder, TREES, "Trees", trees.map(|(v, _)| v))?;
+    insert(
+        builder,
+        LANDING_LIGHTS,
+        "Landing lights",
+        landing::discover(raw),
+    )?;
     insert(
         builder,
         MATERIALS,
