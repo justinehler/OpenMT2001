@@ -714,15 +714,15 @@ fn ended_local_player_cannot_write_manual_or_autosave() -> Result<(), String> {
             player.bytes.resize(size, 0);
             player.bytes[0x10] = 0;
             put(&mut player.bytes, 0x154, 2);
-            let error = encode(
+            let Err(error) = encode(
                 &mut world,
                 &mut roster,
                 &live_commands::Queue::default(),
                 &image,
                 autosave,
-            )
-            .err()
-            .expect("an ended local game must not produce a save");
+            ) else {
+                panic!("an ended local game must not produce a save");
+            };
             assert_eq!(
                 error,
                 "Saving after the local player's game has ended is unavailable"
