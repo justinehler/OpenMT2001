@@ -68,6 +68,9 @@ fn moved_name_families_reach_raw_and_resolved_clients() {
     for reverse in [false, true] {
         let mut f = Fixture::new();
         f.family("noise_", 8, true);
+        // A function registration immediately precedes the numeric family,
+        // as at the reference site. Its different binder ends that run.
+        f.call("invented_callback", 0, RECEIVER, CODE + 0x3800);
         languages(&mut f, reverse);
         commodities(&mut f, 0x3300, 33);
         let image = PeImage::parse(&f.bytes).unwrap();
@@ -165,6 +168,25 @@ fn commodity_names_end_at_section_boundary_without_padding() {
     );
     f.bytes[0x52ff] = b'z';
     assert!(PeImage::parse(&f.bytes).unwrap().demand_names().is_err());
+}
+
+#[test]
+fn demand_names_fit_the_copy_buffer_and_retain_opaque_tails() {
+    for length in [255, 256] {
+        let mut f = Fixture::new();
+        let stubs = commodities(&mut f, 0x3300, 33);
+        put32(&mut f.bytes, stubs[32] + 1, DATA + 0xe00);
+        f.bytes[0x5100..0x5100 + length].fill(b'q');
+        let image = PeImage::parse(&f.bytes).unwrap();
+        if length == 255 {
+            let mut demand = crate::ai_demand::State::default();
+            demand.initialize(&image).unwrap();
+            assert!(demand.rows[32][8..263].iter().all(|&b| b == b'q'));
+            assert_eq!(demand.rows[32][263], 0);
+        } else {
+            assert!(image.demand_names().is_err());
+        }
+    }
 }
 
 // Independent pre-adapter oracle: original names/values are read privately,
