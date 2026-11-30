@@ -702,7 +702,7 @@ mod campaign_picker_tests {
             completed.set_level_info(id, 1, flags);
         }
         let mut picker = panel();
-        picker.strings[0x66e] = ascii("Scenario information");
+        picker.strings[0x66e] = ascii("Chapter particulars");
         picker.scripts_root = scratch.scripts(&completed, HUMAN_ONLY);
         for catalog in [completed, Catalog::default()] {
             picker.open(false, "Player", catalog, scratch.profile());
@@ -712,7 +712,7 @@ mod campaign_picker_tests {
             assert!(picker.keyboard_enabled(1));
             assert_eq!(
                 picker.scenario_record_text(true),
-                ascii("Scenario information")
+                ascii("Chapter particulars")
             );
             assert!(picker.scenario_record_text(false).is_empty());
             picker.activate(0);
@@ -1156,7 +1156,7 @@ mod tutorial_title_tests {
         );
         panel.open(true, "Capture", catalog.clone(), fresh.clone());
         assert!(panel.character_screen && panel.sandbox);
-        assert_eq!(panel.character, 0); // Racecar on a fresh Sandbox profile.
+        assert_eq!(panel.character, 0); // The first token on a fresh Sandbox profile.
         let biography = super::CharacterBiography::new(
             &panel.scenario_list_tab,
             &panel.strings[panel.characters[panel.character].description],
@@ -1165,12 +1165,12 @@ mod tutorial_title_tests {
         .unwrap();
         assert_eq!(biography.pitch, 11.);
         assert!(biography.lines.len() <= biography.capacity());
-        let racecar = panel.draw(&renderer, None, false).unwrap();
+        let first_token = panel.draw(&renderer, None, false).unwrap();
         crate::capture_test::capture_scene_overlays_at_size(
             &renderer,
             &scene,
-            &[&racecar],
-            "frontend/sandbox-racecar-biography-city.png",
+            &[&first_token],
+            "frontend/sandbox-first-token-biography-city.png",
             [1024, 768],
         );
         panel.open(false, "Capture", catalog, fresh);
@@ -1184,7 +1184,7 @@ mod tutorial_title_tests {
         panel.activate(0); // the unlocked Starting Out row opens Character Selection
         assert!(panel.character_screen);
         panel.activate(3);
-        panel.activate(3); // right arrow reaches Dog from the new-profile Racecar
+        panel.activate(3); // right arrow twice, to token 2 from a new profile
         assert_eq!(panel.characters[panel.character].name, 1746);
         assert!(!panel.sandbox);
         let biography = super::CharacterBiography::new(
@@ -1393,7 +1393,7 @@ mod character_biography_tests {
 
     #[test]
     #[ignore = "requires original v1.4 Character biography fixture and archive"]
-    fn original_dog_biography_uses_font2_style0_and_fits() {
+    fn original_biography_uses_font2_style0_and_fits() {
         let fixture =
             std::fs::read(openmt2001::fixtures::path("NATIVE_CHARACTER_BIOGRAPHY")).unwrap();
         assert_eq!(&fixture[..8], b"MTCHBIO1");
@@ -1409,7 +1409,7 @@ mod character_biography_tests {
         let line_height = word();
         assert_eq!(line_height, 10);
         let length = word() as usize;
-        let dog = &fixture[at..at + length];
+        let biography = &fixture[at..at + length];
         assert_eq!(at + length, fixture.len());
 
         let installer = openmt2001::fixtures::path("PARAMETERS")
@@ -1419,14 +1419,13 @@ mod character_biography_tests {
             .unwrap()
             .to_path_buf();
         let font = std::fs::read(installer.join("Standard/fonts/tahoma11noantip.tab")).unwrap();
-        let lines = character_biography_lines(&font, dog, bounds[2] - bounds[0]).unwrap();
+        let lines = character_biography_lines(&font, biography, bounds[2] - bounds[0]).unwrap();
         assert_eq!(lines.len(), 11);
-        assert_eq!(
-            lines[0],
-            ascii("Dog gets her name from her favorite pet. She will")
-        );
-        assert_eq!(lines[10], ascii("shows true compassion for."));
-        let layout = CharacterBiography::new(&font, dog, bounds).unwrap();
+        // The first and last lines open and close the supplied biography.
+        assert_eq!([lines[0].len(), lines[10].len()], [49, 26]);
+        assert!(biography.starts_with(&lines[0]));
+        assert!(biography.ends_with(&lines[10]));
+        let layout = CharacterBiography::new(&font, biography, bounds).unwrap();
         assert_eq!(layout.pitch, 11.);
         assert!(layout.capacity() >= lines.len());
 
@@ -3190,12 +3189,26 @@ mod preferred_flow_tests {
             .unwrap();
         panel.activate(11 + row);
         assert!(panel.message.is_none(), "{:?}", panel.message);
-        assert_eq!(panel.scenario_record_text(true), ascii("Empire Catch Up!"));
+        let (title, text) = panel
+            .catalog
+            .as_ref()
+            .unwrap()
+            .levels
+            .iter()
+            .find(|level| level.id() == 500000)
+            .map(|level| match level.labels() {
+                openmt2001::level_catalog::Labels::Literal { title, description } => (
+                    ascii(&String::from_utf8_lossy(&title)),
+                    ascii(&String::from_utf8_lossy(&description)),
+                ),
+                _ => panic!("custom level without literal labels"),
+            })
+            .unwrap();
+        assert_eq!(panel.scenario_record_text(true), title);
         let description = panel.campaign_description().unwrap();
-        assert_eq!(
-            description.rows().nth(1).unwrap(),
-            ascii("must have the highest Empire Value by")
-        );
+        let second = description.rows().nth(1).unwrap();
+        assert_eq!(second.len(), 37);
+        assert!(text.windows(second.len()).any(|run| run == second));
         assert_eq!(description.child[2], panel.scenario.bounds[24][2] - 16.);
         assert_eq!(description.limit(), panel.scenario_description_limit());
     }
@@ -3238,7 +3251,7 @@ mod preferred_flow_tests {
     }
 
     /// Issue #438: the shipped scenarios' players.lua opponents fill
-    /// Character Selection, with the human on Racecar.
+    /// Character Selection, with the human on token 0.
     #[test]
     #[ignore = "requires supplied original assets and scripts"]
     fn shipped_scenarios_show_their_scripted_opponents() {
@@ -3275,7 +3288,7 @@ mod preferred_flow_tests {
                 0,
                 [(0, Some(0)), (1, Some(6)), locked, locked, locked, locked],
             ),
-            // The human takes Iron, so the opponent becomes the Battleship.
+            // The human takes token 6, so the opponent moves to token 7.
             (
                 compete,
                 0,

@@ -1065,17 +1065,13 @@ mod tests {
     fn original_daily_profit_description_wrap_and_objective_font() {
         let (panel, state) = daily_profit();
         let layout = panel.description(&state).unwrap();
-        let expected = [
-            "Be the first player to earn a daily",
-            "profit in excess of the selected value.",
-            "You can reduce the value to create a",
-            "shorter, easier game, or increase it to",
-            "make a longer, harder game. You can",
-            "find Daily Profit in the Player",
-            "Comparison Panel.",
-        ]
-        .map(ascii);
-        assert_eq!(layout.rows().collect::<Vec<_>>(), expected);
+        // The player's own objective description wraps into seven rows.
+        let rows = layout.rows().collect::<Vec<_>>();
+        assert_eq!(
+            rows.iter().map(|row| row.len()).collect::<Vec<_>>(),
+            [35, 39, 36, 39, 35, 31, 17]
+        );
+        assert_eq!(rows.join(&0), panel.label(1991).unwrap());
         assert_eq!(panel.limit(&state, true).unwrap(), 0);
         // Check the actual panel surface builder, including the objective font.
         let surfaces = panel.surfaces(&state, None, false, None).unwrap();
@@ -1127,7 +1123,7 @@ mod tests {
             .filter(|q| q[0][0] == panel.bounds("INFO7").unwrap()[0].trunc() + 4.5)
             .map(|q| q[2][1])
             .collect::<Vec<_>>();
-        let expected_ys = expected
+        let expected_ys = rows
             .iter()
             .enumerate()
             .map(|(line, text)| {

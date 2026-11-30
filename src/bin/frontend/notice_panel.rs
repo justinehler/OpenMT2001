@@ -251,14 +251,14 @@ fn original_notification_panel() {
             category: 33,
             category_kind: 33,
             character: 2,
-            actor: b"Dog\0".to_vec(),
+            actor: b"Pip\0".to_vec(),
             business_kind: None,
         },
         Notice {
             category: 2,
             category_kind: 2,
             character: 7,
-            actor: b"Battleship\0".to_vec(),
+            actor: b"Windflower\0".to_vec(),
             business_kind: Some(0),
         },
     ];
@@ -339,7 +339,7 @@ fn announcement_names_follow_selected_language() {
             b"Andr\xe9\0ignored".as_slice(),
             [encoded(b"Andr"), vec![137]].concat(),
         ),
-        (b"Dog\0ignored".as_slice(), encoded(b"Dog")),
+        (b"Pip\0ignored".as_slice(), encoded(b"Pip")),
         (b"A%s%i<B<N\0".as_slice(), encoded(b"A%s%i<B<N")),
     ] {
         for business_kind in [None, Some(0)] {

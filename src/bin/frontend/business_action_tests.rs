@@ -25,7 +25,7 @@ fn assets() -> Assets {
         (87, "Price for repaint:"),
         (88, "FLATTEN!"),
         (93, "Lantern Tenure"),
-        (128, "Kiosk"),
+        (128, "Kiosks"),
         (129, "Lamp Depot"),
         (130, "Ribbon Stalls"),
         (1118, "Lantern Weight"),
@@ -362,7 +362,7 @@ fn sell_draws_three_bold_rows_with_live_values_and_submits_trade() {
     let font = bold(&surfaces);
     assert_eq!(
         text(font),
-        "Business Value$1029.23Business Lease41Selling Price$411.69"
+        "Lantern Weight$1029.23Lantern Tenure41Parting Worth$411.69"
     );
     let quads = font.vertices.as_chunks::<6>().0;
     for (offset, y) in [(0, 23.), (22, 33.), (38, 43.)] {
@@ -469,7 +469,7 @@ fn refurbish_draws_centered_white_header_and_each_price() {
     let font = bold(&surfaces);
     assert_eq!(
         text(font),
-        "ref: BakeryBook Store$920.00Clothes Store$1082.00"
+        "ref: KiosksLamp Depot$920.00Ribbon Stalls$1082.00"
     );
     let header = &font.vertices[..11 * 6];
     assert!(header.iter().all(|v| v[3..6] == [1., 1., 1.]));
@@ -527,10 +527,10 @@ fn refurbish_quote_tracks_selection_and_hides_after_reset() {
         ..Default::default()
     };
     let list = assets.conversion_list().unwrap();
-    let rows = "Book Store$920.00Clothes Store$1082.00";
+    let rows = "Lamp Depot$920.00Ribbon Stalls$1082.00";
     let assert_quote = |view: &View, quote: &str| {
         let surfaces = assets.surfaces(view, 128).unwrap();
-        assert_eq!(text(bold(&surfaces)), format!("ref: Bakery{quote}{rows}"));
+        assert_eq!(text(bold(&surfaces)), format!("ref: Kiosks{quote}{rows}"));
         if !quote.is_empty() {
             let mut expected = assets.fonts[0].clone();
             ui::text_fit(
@@ -548,15 +548,15 @@ fn refurbish_quote_tracks_selection_and_hides_after_reset() {
     };
     assert_quote(&view, "");
     click(&mut view, &assets, list.highlight(0));
-    assert_quote(&view, "Cost to Refurbish:$920.00");
+    assert_quote(&view, "Price for repaint:$920.00");
     assert_eq!(view.take_tutorial_producer(), Some((40, 7)));
     click(&mut view, &assets, list.highlight(1));
-    assert_quote(&view, "Cost to Refurbish:$1082.00");
+    assert_quote(&view, "Price for repaint:$1082.00");
     assert_eq!(view.take_tutorial_producer(), Some((40, 7)));
 
     click(&mut view, &assets, assets.modes[2]);
     assert_eq!(view.selected, None);
-    assert!(!text(bold(&assets.surfaces(&view, 128).unwrap())).contains("Cost to Refurbish"));
+    assert!(!text(bold(&assets.surfaces(&view, 128).unwrap())).contains("Price for repaint"));
     click(&mut view, &assets, assets.modes[3]);
     assert_quote(&view, "");
 
@@ -593,7 +593,7 @@ fn refurbish_scrollbar_changes_visible_rows_and_hit_selection() {
     assert_eq!(view.selected, Some(1));
     let surfaces = assets.surfaces(&view, 128).unwrap();
     assert!(
-        text(bold(&surfaces)).starts_with("ref: BakeryCost to Refurbish:$101.00Book Store$101.00")
+        text(bold(&surfaces)).starts_with("ref: KiosksPrice for repaint:$101.00Lamp Depot$101.00")
     );
     let track = ui::slider_track(assets.conversion_scrollbar(), true);
     view.mouse(&assets, Some([188., track[1]]), true);
@@ -755,7 +755,7 @@ fn demolition_draws_white_header_and_quote_then_submits_demolition() {
     };
     let surfaces = assets.surfaces(&view, 128).unwrap();
     let font = bold(&surfaces);
-    assert_eq!(text(font), "ref: BakeryCost to Demolish:$252.00");
+    assert_eq!(text(font), "ref: KiosksPrice to Flatten:$252.00");
     assert!(
         font.vertices[..11 * 6]
             .iter()

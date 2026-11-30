@@ -1540,7 +1540,7 @@ fn original_human_dialog_resources() {
         .collect::<Vec<_>>();
     let assets = Assets::load(&index, &archive, installer, &strings, &image).unwrap();
     let mut name = [0; 96];
-    name[..4].copy_from_slice(b"Dog\0");
+    name[..4].copy_from_slice(b"ref\0");
     let category = u32::from_le_bytes(image.at(0x5385a0 + 33 * 88, 4).unwrap().try_into().unwrap());
     let portrait = u32::from_le_bytes(image.at(0x541afc + 2 * 40, 4).unwrap().try_into().unwrap());
     let mut dialog = crate::human_dialog::Dialog::default();
@@ -1563,10 +1563,22 @@ fn original_human_dialog_resources() {
         "{}",
         String::from_utf8(text[0].iter().map(|b| b + 32).collect()).unwrap()
     );
-    assert_eq!(
-        String::from_utf8(text[0].iter().map(|b| b + 32).collect()).unwrap(),
-        "Dog has made an offer of 1750 for ATLANTIC AVENUE. What would you like to do?"
-    );
+    // The player's own offer sentence, with the name, price and street filled in.
+    let mut rest = strings[0x6b1];
+    let mut expected = Vec::new();
+    for (kind, value) in [
+        (b's', b"ref".map(|b| b - 32).to_vec()),
+        (b'd', b"1750".map(|b| b - 32).to_vec()),
+        (b'i', strings[category as usize].to_vec()),
+    ] {
+        let marker = [b'%' - 32, kind - 32];
+        let at = rest.windows(2).position(|pair| pair == marker).unwrap();
+        expected.extend_from_slice(&rest[..at]);
+        expected.extend(value);
+        rest = &rest[at + 2..];
+    }
+    expected.extend_from_slice(rest);
+    assert_eq!(text[0], expected);
     let mut state = State::default();
     state.submit(Request {
         script: None,
@@ -2421,7 +2433,7 @@ mod card_text_tests {
     fn notice_resolves_card_name_and_affected_body_with_literal_actor() {
         let mut rows = vec![vec![]; 2449];
         rows[0] = (0..224).map(|n| n as u8).collect();
-        rows[1] = encoded(b"%s used the '%b28' token.");
+        rows[1] = encoded(b"%s waved a '%b28' token.");
         rows[2] = encoded(b"Keeper of %b21: %s.");
         rows[2243] = encoded(b"$");
         rows[2244] = vec![b'L'];
@@ -2430,7 +2442,7 @@ mod card_text_tests {
         assert_eq!(
             card_body(&request(), &rows).unwrap(),
             vec![
-                encoded(b"Sam %b2 used the 'Trinkets' token."),
+                encoded(b"Sam %b2 waved a 'Trinkets' token."),
                 encoded(b"Keeper of Lantern Workshop: $10.00."),
             ]
         );
@@ -2459,7 +2471,7 @@ mod card_text_tests {
                 b"Andr\xe9".as_slice(),
                 [encoded(b"Andr"), vec![137]].concat(),
             ),
-            (b"Dog".as_slice(), encoded(b"Dog")),
+            (b"Pip".as_slice(), encoded(b"Pip")),
         ] {
             let mut actor = [0; 96];
             actor[..name.len()].copy_from_slice(name);
