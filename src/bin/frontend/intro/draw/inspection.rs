@@ -552,7 +552,7 @@ impl Intro {
                         })
                         .unwrap_or_else(|| "none".to_owned())
                 };
-                presenter.window.set_title(&format!(
+                presenter.set_title(&format!(
                     "OpenMT2001 - {} {} / selected: {} / hover: {} / {}",
                     view.live_status
                         .as_ref()

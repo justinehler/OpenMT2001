@@ -35,8 +35,9 @@ are published every night as the
 They contain only the engine; you still need your own game files.
 
 1. Download and extract the archive for your platform.
-2. The builds are unsigned. On macOS, clear the download quarantine first:
-   `xattr -dr com.apple.quarantine openmt2001-macos-arm64`. On Windows,
+2. The builds are unsigned. On macOS, clear the download quarantine on the
+   extracted app first: `xattr -dr com.apple.quarantine "/path/to/OpenMT2001.app"`.
+   Only do this for a build you trust. On Windows,
    choose "More info", then "Run anyway" if SmartScreen warns. On Linux,
    install the ALSA and xkbcommon runtime libraries (`libasound2`,
    `libxkbcommon0`) if they are missing.
@@ -81,6 +82,35 @@ section. Resetting to Original saves explicit defaults, so legacy preferences
 do not return. Unchanged visits write nothing. `--preset`, `--render`,
 `--window-size` and `--window-mode windowed|borderless` override only the current
 run. The original game's settings screens and profile options remain separate.
+
+### macOS application
+
+Extract `OpenMT2001.app`, move it to a location of your choice (such
+as `~/Applications`), and double-click it in Finder. No Terminal window is
+needed. The app runs natively on Apple Silicon; its metadata records the
+minimum macOS version required by the packaged engine and decoder.
+
+The same game-folder setup opens from Finder. You can also launch with explicit
+absolute game paths:
+
+```sh
+open "/path/to/OpenMT2001.app" --args --menu \
+  --assets "/path/to/extracted/installer" --scene-root "/path/to/game/max" \
+  --executable "/path/to/game/mc.exe" \
+  --intro-map "/path/to/game/scripts/MAPS/intromap.lua" \
+  --language "/path/to/game/language/usa" --ffmpeg "/path/to/ffmpeg"
+```
+
+Finder starts the app without a shell and with a minimal PATH. Startup errors,
+native messages and panic output are saved to
+`~/Library/Logs/OpenMT2001/openmt2001.log`. In Finder, choose **Go → Go to
+Folder** and paste `~/Library/Logs/OpenMT2001` to find it. Logs append across
+launches; on a launch after 8 MiB, the old log becomes `openmt2001.previous.log`.
+Terminal launches retain their terminal output. Profiles, saves and engine
+settings use `~/Library/Application Support/OpenMT2001`; Alt+F5 screenshots
+are saved in its `screenshots` folder. The app never needs to write inside
+its bundle. Allow local-network access when using multiplayer; it is used
+to discover and connect to other players.
 
 ## Running a source build
 
