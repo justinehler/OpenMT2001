@@ -269,6 +269,7 @@ use super::*;
 #[cfg(target_os = "linux")]
 mod toolbar_right_dispatch_test {
     include!("../toolbar_right_dispatch_test.rs");
+    include!("../hidden_window_requests_test.rs");
 }
 
 #[cfg(feature = "capture")]

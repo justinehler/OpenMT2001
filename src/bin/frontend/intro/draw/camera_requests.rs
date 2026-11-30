@@ -3,13 +3,20 @@ use super::*;
 use openmt2001::stall::SenderExt;
 
 impl Intro {
-    /// A level script waits, for a bounded time, while the UI thread answers its
-    /// camera call. A hidden window may get no redraw (Wayland withholds them),
-    /// so the event loop answers these calls on its own turns too.
-    pub(crate) fn service_script_camera(&mut self) -> Result<(), String> {
+    /// The simulation worker blocks, mostly without a timeout, until the UI
+    /// answers its script camera, sound and auction scene requests. A hidden
+    /// window may get no redraw (Wayland withholds them), and a connected
+    /// auction keeps every player paused until each city has built its room,
+    /// so the event loop answers these on its own turns as well as `draw`.
+    pub(crate) fn service_worker_requests(&mut self) -> Result<(), String> {
         if let Some(view) = &mut self.inspection {
             let _scope = self.assets.inputs.capabilities.enter();
             camera_producer::script::service(view, &self.assets)?;
+            camera_live::audio::service_with_music_poll(
+                view,
+                self.focus.sent() == self.focus.completed(),
+            )?;
+            answer_auction_scene_requests(view, &self.renderer, &self.assets)?;
         }
         Ok(())
     }
@@ -114,48 +121,7 @@ impl Intro {
             // authoritative pre-interpolation listener during the drain above.
             camera_live::audio::service_frame(view, self.focus.sent() == self.focus.completed())?;
             Self::poll_camera_save(view);
-            while let Some(request) = view
-                .auction_requests
-                .as_ref()
-                .and_then(|r| r.try_recv().ok())
-            {
-                let result = (|| {
-                    view.auction.service_actors(&self.renderer)?;
-                    for cue in view.auction.take_cues() {
-                        view.gameplay_sound_player
-                            .apply(crate::gameplay_sound::Operation::AuctionActor(cue))?;
-                    }
-                    let inputs = &self.assets.inputs;
-                    let activate = matches!(
-                        &request.operation,
-                        crate::auction_bridge::Operation::Activate
-                    );
-                    let restore = matches!(
-                        &request.operation,
-                        crate::auction_bridge::Operation::Restore
-                    );
-                    let mut result = view.auction.present(
-                        request.operation,
-                        &self.renderer,
-                        (&inputs.executable, &inputs.directory, &inputs.archive),
-                        if view.strategic { 3 } else { 0 },
-                    )?;
-                    if let Some(producer) = &mut view.camera_producer {
-                        if activate {
-                            result = producer.activate_auction(&mut view.camera)?;
-                        } else if restore {
-                            producer.restore_auction(&mut view.camera)?;
-                        }
-                    }
-                    Ok(result)
-                })();
-                view.keys = [false; 4];
-                view.taps = [false; 4];
-                view.drag = [0; 2];
-                let _ = request
-                    .reply
-                    .stall_send(result, openmt2001::stall_site!("channel send"));
-            }
+            answer_auction_scene_requests(view, &self.renderer, &self.assets)?;
             view.auction.service_actors(&self.renderer)?;
             for cue in view.auction.take_cues() {
                 view.gameplay_sound_player
@@ -164,4 +130,54 @@ impl Intro {
         }
         Ok(())
     }
+}
+
+fn answer_auction_scene_requests(
+    view: &mut Inspection,
+    renderer: &openmt2001::render::Renderer,
+    assets: &Assets,
+) -> Result<(), String> {
+    while let Some(request) = view
+        .auction_requests
+        .as_ref()
+        .and_then(|r| r.try_recv().ok())
+    {
+        let result = (|| {
+            view.auction.service_actors(renderer)?;
+            for cue in view.auction.take_cues() {
+                view.gameplay_sound_player
+                    .apply(crate::gameplay_sound::Operation::AuctionActor(cue))?;
+            }
+            let inputs = &assets.inputs;
+            let activate = matches!(
+                &request.operation,
+                crate::auction_bridge::Operation::Activate
+            );
+            let restore = matches!(
+                &request.operation,
+                crate::auction_bridge::Operation::Restore
+            );
+            let mut result = view.auction.present(
+                request.operation,
+                renderer,
+                (&inputs.executable, &inputs.directory, &inputs.archive),
+                if view.strategic { 3 } else { 0 },
+            )?;
+            if let Some(producer) = &mut view.camera_producer {
+                if activate {
+                    result = producer.activate_auction(&mut view.camera)?;
+                } else if restore {
+                    producer.restore_auction(&mut view.camera)?;
+                }
+            }
+            Ok(result)
+        })();
+        view.keys = [false; 4];
+        view.taps = [false; 4];
+        view.drag = [0; 2];
+        let _ = request
+            .reply
+            .stall_send(result, openmt2001::stall_site!("channel send"));
+    }
+    Ok(())
 }
