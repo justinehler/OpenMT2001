@@ -25,6 +25,7 @@ struct Land {
     high: f32,
 }
 
+#[derive(Clone, Copy)]
 pub struct Quotes<'a> {
     image: &'a crate::pe::PeImage<'a>,
     parameters: &'a crate::building_parameters::BuildingKinds,
@@ -106,11 +107,6 @@ impl<'a> Quotes<'a> {
             crate::live_commands::stock_products(self.catalog, self.commodities, command.business);
         let discount = self.image.f32_at(0x53be78)?;
         let quote = |category_value, hour, utilities: u32| -> Result<ConstructionCost, String> {
-            let products = if hour >= 6 && command.kind == 0 {
-                products.clone()?
-            } else {
-                Vec::new()
-            };
             crate::building_binding::construction_cost_with_parameters(
                 &ConstructionInputs {
                     precision: Precision::Pc64,
@@ -124,7 +120,7 @@ impl<'a> Quotes<'a> {
                     // A utility the sender owns is the one it is not charged for.
                     utility_owners: std::array::from_fn(|i| u32::from(utilities & (1 << i) != 0)),
                     business: info,
-                    products: &products,
+                    products: if hour >= 6 { &products } else { &[] },
                 },
                 self.parameters,
                 self.image,
