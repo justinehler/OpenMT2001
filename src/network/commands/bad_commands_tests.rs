@@ -953,7 +953,11 @@ fn authority_drops_amounts_no_quote_gives_and_keeps_honest_ones() {
     .unwrap();
     let honest = command.components;
     assert!(honest[1] > 0. && honest[3] > 0., "{honest:?}");
-    let mut early = command.clone();
+    // A second lot, quoted before 06:00, so both honest commands are admitted.
+    let mut early = crate::construction::Command {
+        rectangle: [3, 3, 4, 4],
+        ..command.clone()
+    };
     crate::live_commands::quote(
         &mut early,
         &mut session.world.city,
@@ -1013,7 +1017,16 @@ fn authority_drops_amounts_no_quote_gives_and_keeps_honest_ones() {
             &mut session.tasks,
         )
         .unwrap();
-    // Only the two honest quotes were committed. They share a rectangle, and
-    // the first reserved it, so the second is dropped by placement.
-    assert_eq!(session.queue.snapshot().unwrap().len(), 1);
+    // Only the two honest quotes were committed, with their own amounts.
+    let committed: Vec<_> = session
+        .queue
+        .snapshot()
+        .unwrap()
+        .into_iter()
+        .map(|(.., command)| match command {
+            live_commands::Command::Build(command) => command.components,
+            other => panic!("unexpected command {other:?}"),
+        })
+        .collect();
+    assert_eq!(committed, [honest, early.components]);
 }
