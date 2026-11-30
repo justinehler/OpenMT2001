@@ -3621,10 +3621,8 @@ impl Host {
         }
         if session.tutorial_state == 1 && !self.tutorial_started {
             self.tutorial_started = true;
-            if let Err(error) = session.enter_tutorial_level(assets) {
-                self.fail(error);
-                return;
-            }
+            // Level already ran at 4ba07d / 4bcd2f. The presenter only
+            // consumes its retained commands; it must not restart the script.
             self.collect_script_prompts(session);
             if self.settle_direct_end(session) {
                 return;
