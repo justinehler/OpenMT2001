@@ -905,7 +905,9 @@ fn run_city(options: &Options, out: &mut dyn Write) -> Result<End, String> {
     let files = Files::load(&options.paths)?;
     let paths = &options.paths;
     let game_data = std::sync::Arc::new(openmt2001::executable::game_data::extract(
-        &openmt2001::pe::PeImage::parse(&files.executable)?,
+        &openmt2001::pe::PeImage::parse(&files.executable)?.with_source_language(
+            &openmt2001::packed_language::PackedLanguage::load(&paths.language.join("tycoon"))?,
+        ),
         openmt2001::executable::notice::Report::current(),
     )?);
     let image = openmt2001::pe::PeImage::with_game_data(&files.executable, &game_data)?;

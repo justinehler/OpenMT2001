@@ -11,7 +11,7 @@ pub fn extract(
     // Legacy extractor notices must join this input's retained report even
     // when a utility calls extraction outside an application report scope.
     let _scope = report.enter();
-    let mut builder = StoreBuilder::new(report);
+    let mut builder = StoreBuilder::new(report.clone());
     // The retry gate is evaluated only when requested by AI; it is not an
     // executable-admission or whole-city startup requirement.
     builder.declare(
@@ -40,6 +40,7 @@ pub fn extract(
             builder.unavailable(OFFER_RETRY, reason)?;
         }
     }
+    super::text_fields::extract(image, &mut builder, &report)?;
     super::transport::extract(image.raw(), &mut builder)?;
     super::process::extract_named(image, &mut builder)?;
     builder.finish()
