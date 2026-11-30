@@ -440,6 +440,10 @@ impl Owner {
                         )?;
                         Vec::new()
                     }
+                    16 => {
+                        state.auction_orbit(&mut trig)?;
+                        Vec::new()
+                    }
                     12 => state.mode12(input.mode12, &mut trig)?,
                     13 => state.mode13(input.mode13, &mut trig)?,
                     _ => return Err("unimplemented raw camera callback identity"),
@@ -474,6 +478,18 @@ impl Owner {
             })
             .map_err(str::to_owned)?;
         Ok(self.sampled())
+    }
+    pub fn initialize_auction(&mut self) -> Result<(), String> {
+        self.bank
+            .try_update_primary(|raw| {
+                let mut state = Primary::decode(*raw)?;
+                state.initialize_auction();
+                *raw = *state.raw();
+                Ok::<_, &'static str>(())
+            })
+            .map_err(str::to_owned)?;
+        self.set_kind(16);
+        Ok(())
     }
     pub fn adopt_script(
         &mut self,

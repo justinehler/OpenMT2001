@@ -9,6 +9,8 @@ use openmt2001::camera::{
 };
 use openmt2001::stall::{ReceiverExt, SenderExt};
 
+#[path = "camera_producer/auction.rs"]
+mod auction;
 #[path = "camera_producer/script.rs"]
 pub(super) mod script;
 
@@ -219,6 +221,7 @@ pub(super) struct Navigation {
 pub(super) struct Core {
     owner: camera_live::owner::Owner,
     script_driven: bool,
+    auction_return: Option<(RawRecord, bool)>,
 }
 impl Core {
     fn legacy_callback_enabled(&self, ui_strategic: bool) -> bool {
@@ -231,6 +234,7 @@ impl Core {
         Self {
             owner,
             script_driven: false,
+            auction_return: None,
         }
     }
     pub(super) fn capture(&self) -> Capture {
