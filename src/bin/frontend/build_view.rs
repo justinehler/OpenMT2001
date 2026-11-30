@@ -445,6 +445,7 @@ impl Assets {
             pointer: None,
             pressed: None,
             button_down: false,
+            scroll_repeat: Default::default(),
             click_latch: None,
             slider_capture: None,
             drag: None,
@@ -1115,6 +1116,7 @@ pub struct State {
     pointer: Option<[f32; 2]>,
     pressed: Option<[f32; 2]>,
     button_down: bool,
+    scroll_repeat: ui::ButtonRepeat,
     click_latch: Option<u8>,
     // Original432360 event5 retains the slider until event6, including
     // samples outside its track. A release does not sample a new value.
@@ -1608,6 +1610,9 @@ impl State {
         let p = point.map(|p| p.map(|v| v as f32 * 0.5));
         if p != self.pointer {
             self.pointer = p;
+            if !self.scroll_arrow_held() {
+                self.scroll_repeat.cancel();
+            }
             self.track_plate();
             if self.step == 1
                 && let Some(id) = self.hovered_business()
@@ -1725,6 +1730,38 @@ impl State {
             }
         }
     }
+    fn scroll_arrow_held(&self) -> bool {
+        self.step == 1
+            && self.message.is_none()
+            && self.button_down
+            && self.pointer.zip(self.pressed).is_some_and(|(p, origin)| {
+                [BUSINESS_UP, BUSINESS_DOWN]
+                    .iter()
+                    .any(|&r| hit(r, p) && hit(r, origin))
+            })
+    }
+    pub fn cancel_press(&mut self) {
+        self.scroll_repeat.cancel();
+        self.button_down = false;
+        self.pressed = None;
+        self.slider_capture = None;
+        self.click_latch = None;
+    }
+    pub fn held_update(&mut self) {
+        if self.close
+            || self.placement_choices_pending
+            || self.placement_pending.is_some()
+            || !self.scroll_arrow_held()
+        {
+            self.scroll_repeat.cancel();
+        } else if self.scroll_repeat.held() {
+            self.scroll(if hit(BUSINESS_UP, self.pointer.unwrap()) {
+                1
+            } else {
+                -1
+            });
+        }
+    }
     pub fn scroll(&mut self, delta: i32) {
         if self.step == 1 {
             self.scroll = (self.scroll as i64 - i64::from(delta)).clamp(
@@ -1786,6 +1823,7 @@ impl State {
         }
         self.button_down = down;
         if !down {
+            self.scroll_repeat.cancel();
             self.click_latch = None;
         }
         if self.placement_choices_pending || self.placement_pending.is_some() {
@@ -1805,6 +1843,11 @@ impl State {
         self.dirty = true;
         if down {
             self.pressed = Some(p);
+            if self.scroll_arrow_held() {
+                self.scroll_repeat.press();
+                self.scroll(if hit(BUSINESS_UP, p) { 1 } else { -1 });
+                return true;
+            }
             if self.step == 1 && hit(ui::slider_track(BUSINESS_SCROLL, true), p) {
                 self.slider_capture = Some(2);
                 self.sample_captured_slider();
@@ -1911,14 +1954,6 @@ impl State {
                 }
             }
             1 => {
-                if hit(BUSINESS_UP, p) && hit(BUSINESS_UP, origin) {
-                    self.scroll(1);
-                    return true;
-                }
-                if hit(BUSINESS_DOWN, p) && hit(BUSINESS_DOWN, origin) {
-                    self.scroll(-1);
-                    return true;
-                }
                 let row = |point: [f32; 2]| business_row(point).map(|row| self.scroll + row);
                 if let Some(i) = row(p).filter(|i| Some(*i) == row(origin))
                     && let Some(id) = self.display_rows.get(i).and_then(|row| row.business())
@@ -2302,8 +2337,8 @@ pub fn verify_live_context(
     assert_eq!(state.context.provides_text_ids(39).unwrap(), [1077]);
     let click = |state: &mut State, p: [i32; 2]| {
         state.pointer(Some(p));
-        assert!(!state.mouse(true));
-        state.mouse(false)
+        let pressed = state.mouse(true);
+        state.mouse(false) || pressed
     };
     // Fresh category 33 and its entire district are city-owned. Exercise
     // player-owned lists separately from the live worker's unchanged city.
@@ -3813,6 +3848,7 @@ mod plate_readout_tests {
             pointer: None,
             pressed: None,
             button_down: false,
+            scroll_repeat: Default::default(),
             click_latch: None,
             slider_capture: None,
             drag: None,
@@ -3840,6 +3876,48 @@ mod plate_readout_tests {
             message: None,
             dirty: true,
             prepared: None,
+        }
+    }
+
+    #[test]
+    fn catalogue_arrows_press_repeat_release_and_cancel() {
+        for (bounds, delta) in [(BUSINESS_UP, -1isize), (BUSINESS_DOWN, 1)] {
+            let mut state = planner();
+            state.step = 1;
+            state.display_rows = (0..30).map(BusinessRow::Business).collect();
+            state.scroll = 10;
+            let p = [
+                ((bounds[0] + bounds[2]) as i32),
+                ((bounds[1] + bounds[3]) as i32),
+            ];
+            state.pointer(Some(p));
+            assert!(state.mouse(true));
+            assert_eq!(state.scroll, (10 + delta) as usize);
+            for _ in 1..=10 {
+                state.held_update();
+            }
+            assert_eq!(state.scroll, (10 + delta) as usize);
+            state.held_update();
+            state.held_update();
+            assert_eq!(state.scroll, (10 + 3 * delta) as usize);
+            assert!(!state.mouse(false));
+            state.held_update();
+            assert_eq!(state.scroll, (10 + 3 * delta) as usize);
+            for cancel in [false, true] {
+                state.pointer(Some(p));
+                state.mouse(true);
+                let scroll = state.scroll;
+                if cancel {
+                    state.cancel_press();
+                } else {
+                    state.pointer(None);
+                }
+                for _ in 0..20 {
+                    state.held_update();
+                }
+                assert_eq!(state.scroll, scroll);
+                state.mouse(false);
+            }
         }
     }
 
@@ -4212,8 +4290,8 @@ mod type_list_tests {
 
     fn click(state: &mut State, point: [i32; 2]) -> bool {
         state.pointer(Some(point));
-        state.mouse(true);
-        state.mouse(false)
+        let pressed = state.mouse(true);
+        state.mouse(false) || pressed
     }
 
     #[test]
