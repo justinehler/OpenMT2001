@@ -33,6 +33,7 @@ pub mod game_data;
 pub mod geometry;
 pub mod hourly;
 pub mod housing;
+pub mod hover_colour;
 pub mod human_dialog;
 pub mod installshield;
 pub mod iso9660;

@@ -147,10 +147,22 @@ impl InspectionObject {
     }
 }
 
+pub use crate::hover_colour::DescriptorId;
+
+/// Vertices submitted with one descriptor's +0x3c colour (4f1c20).
+#[derive(Clone, Debug)]
+pub struct DescriptorSpan {
+    pub descriptor: DescriptorId,
+    pub draw: usize,
+    pub vertices: std::ops::Range<usize>,
+    pub base_colour: u32,
+}
+
 /// Owned surfaces retain decoded textures once per source image.
 #[derive(Clone)]
 pub struct Scene {
     pub draws: Vec<OwnedDraw>,
+    pub descriptor_spans: Vec<DescriptorSpan>,
     pub camera: [f32; 16],
     /// Logical viewport used by world projection and culling; independent of UI and attachments.
     pub world_size: [f32; 2],
@@ -729,6 +741,7 @@ fn assemble_with_style_internal(
     }));
     // Texture family 0 is diagnostic white, 1 facade, 2 roof.
     let mut batches = BTreeMap::<(usize, usize), Vec<[f32; 8]>>::new();
+    let mut descriptor_spans = Vec::<((usize, usize), DescriptorSpan)>::new();
     let mut runtime_spans = Vec::<RuntimeSpan>::new();
     let mut lighting_spans = Vec::<CityLightingSpan>::new();
     let mut fallback_texture = None;
@@ -1001,6 +1014,19 @@ fn assemble_with_style_internal(
                 // Hardware path 004b8760 copies the pavement object's color.
                 let rgb =
                     [16, 8, 0].map(|shift| ((block.pavement_color >> shift) & 255) as f32 / 255.);
+                let start = batches.get(&(3, 1)).map_or(0, Vec::len);
+                descriptor_spans.push((
+                    (3, 1),
+                    DescriptorSpan {
+                        descriptor: DescriptorId {
+                            kind: 4,
+                            id: block.id,
+                        },
+                        draw: usize::MAX,
+                        vertices: start..start + 6,
+                        base_colour: block.pavement_color,
+                    },
+                ));
                 for index in [0usize, 1, 2, 0, 2, 3] {
                     let [x, y, z] = quad.positions[index];
                     let [u, v] = quad.uvs[index];
@@ -1259,6 +1285,15 @@ fn assemble_with_style_internal(
                 .then(|| mesh.model_definition())
                 .transpose()?;
             for (instance, (pose, tint)) in instances.into_iter().enumerate() {
+                let descriptor = if mesh_path.ends_with("/pavement.tm") {
+                    board
+                        .blocks
+                        .iter()
+                        .find(|b| pose.position == [b.center[0], 0., b.center[1]])
+                        .map(|b| DescriptorId { kind: 4, id: b.id })
+                } else {
+                    None
+                };
                 let transform = pose.transform();
                 let colors = if !water_families.contains(&first_family) {
                     if let (Some(light), Some(palette)) = (&light, &palette) {
@@ -1376,6 +1411,17 @@ fn assemble_with_style_internal(
                                 u,
                                 v,
                             ]);
+                    }
+                    if let Some(descriptor) = descriptor {
+                        descriptor_spans.push((
+                            (family, 0),
+                            DescriptorSpan {
+                                descriptor,
+                                draw: usize::MAX,
+                                vertices: start..batches.get(&(family, 0)).map_or(0, Vec::len),
+                                base_colour: tint,
+                            },
+                        ));
                     }
                     if request.animated && colors.is_some() {
                         let count = batches.get(&key).map_or(0, Vec::len) - start;
@@ -2120,6 +2166,19 @@ fn assemble_with_style_internal(
         })
         .collect::<Result<Vec<_>, String>>()?;
     road_pages.retain(|draws| !draws.is_empty());
+    let descriptor_spans = descriptor_spans
+        .into_iter()
+        .map(|(key, mut span)| {
+            let vertices = batches
+                .get(&key)
+                .ok_or("descriptor material batch missing")?;
+            span.draw = draws
+                .iter()
+                .position(|draw| draw.vertices.as_ptr() == vertices.as_ptr())
+                .ok_or("descriptor material draw missing")?;
+            Ok(span)
+        })
+        .collect::<Result<Vec<_>, String>>()?;
     let draws = draws
         .into_iter()
         .map(|draw| OwnedDraw {
@@ -2145,6 +2204,7 @@ fn assemble_with_style_internal(
         .collect();
     let mut scene = Scene {
         draws,
+        descriptor_spans,
         camera: camera.to_cols_array(),
         fog,
         building_count,

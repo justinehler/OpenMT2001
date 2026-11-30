@@ -1129,6 +1129,13 @@ impl App {
             event_loop.exit();
             return;
         }
+        if let Some(intro) = &mut self.intro
+            && let Err(error) = intro.service_script_camera()
+        {
+            self.failure = Some(error);
+            event_loop.exit();
+            return;
+        }
         if self
             .exit_after
             .is_some_and(|limit| self.launched.elapsed() >= limit)

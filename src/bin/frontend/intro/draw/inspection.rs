@@ -432,7 +432,7 @@ impl Intro {
                     view.utility_report.dirty = false;
                 }
             }
-            let picking = view.world_picking();
+            let picking = view.pick_policy();
             let mode = picking.hover_mode();
             let picking_disabled = mode == openmt2001::picking::HoverMode::Disabled;
             let person_pool = mode.person_pool(view.strategic, self.camera_physical.left_shift());
@@ -440,7 +440,7 @@ impl Intro {
                 view.scene_pointer()
                     .filter(|_| !person_pool)
                     .and_then(|point| {
-                        self.assets.selection.pick_tutorial(
+                        self.assets.selection.pick_with_policy(
                             view.camera,
                             &view.scene,
                             point,
@@ -462,8 +462,7 @@ impl Intro {
             };
             let caption_pointer =
                 view.world_caption_pointer(&self.assets.time_panel, self.menu.as_ref());
-            // Common picking disabled retains the primary (0x4c2baa).
-            // Strategic fixed-block hits bypass show/clear at 0x4c2df7.
+            let mut caption_hit = None;
             if !picking_disabled
                 && !(view.strategic
                     && matches!(mode, openmt2001::picking::HoverMode::Blocks(_))
@@ -477,18 +476,22 @@ impl Intro {
                         // person pool 6899a0, never vehicles or entrances.
                         if let Some(point) = caption_pointer {
                             if view.strategic {
-                                Ok(hovered.filter(|hit| hit.building.is_some()).map(Into::into))
+                                caption_hit =
+                                    hovered.filter(|hit| hit.building.is_some()).map(Into::into);
+                                Ok(caption_hit)
                             } else if person_pool {
-                                crate::selection::person_pick(
+                                caption_hit = crate::selection::person_pick(
                                     view.people.as_ref(),
                                     view.camera,
                                     &view.scene,
                                     u32::from(view.settings_menu.graphics.distance),
                                     point,
                                     self.camera_physical.left_shift(),
-                                )
+                                )?;
+                                Ok(caption_hit)
                             } else {
-                                Ok(hovered.map(Into::into))
+                                caption_hit = hovered.map(Into::into);
+                                Ok(caption_hit)
                             }
                         } else {
                             Ok(None)
@@ -516,7 +519,39 @@ impl Intro {
                     },
                 )?;
             }
-            // Caption dwell advances independently at the central tail (0x4ba9da).
+            let colour_target =
+                caption_hit
+                    .or(hovered.map(Into::into))
+                    .map(|target| match target {
+                        crate::tooltip::world::Target::City(hit) => {
+                            crate::selection::hover_colour::property(hit.category)
+                        }
+                        crate::tooltip::world::Target::Descriptor { kind, id } => {
+                            openmt2001::render_scene::DescriptorId { kind, id }
+                        }
+                    });
+            if let Some(status) = &view.live_status {
+                view.hover_colour.clock = status.hover_colour.clone();
+            }
+            let ui_occupied = if view.ui_graph.is_some() {
+                self.assets.activity.presentation4c2bdc() != 0
+            } else {
+                view.pointer.is_some()
+                    && view
+                        .world_caption_pointer(&self.assets.time_panel, self.menu.as_ref())
+                        .is_none()
+            };
+            let mode = view
+                .camera_navigation
+                .as_ref()
+                .map_or(if view.strategic { 3 } else { 0 }, |n| n.mode());
+            let _ = view.hover_colour.clock.publish(
+                colour_target,
+                view.selected
+                    .map(|hit| crate::selection::hover_colour::property(hit.category)),
+                mode,
+                ui_occupied,
+            );
             if view.ui_graph.is_some() {
                 camera_live::focus::present(
                     view,
@@ -672,15 +707,19 @@ impl Intro {
                 .as_ref()
                 .filter(|_| view.strategic)
             {
-                let colors = view
+                let base = view
                     .block_information
                     .as_ref()
-                    .map(|report| &report.title_colors);
+                    .map(|report| report.title_colors)
+                    .unwrap_or_else(|| {
+                        std::array::from_fn(|i| self.assets.selection.blocks[i].pavement_color)
+                    });
+                let colors = view.hover_colour.property_colours(base).unwrap_or(base);
                 let map = self.strategic_scene.prepare(
                     map_assets,
                     &self.renderer,
                     view.scene.camera,
-                    colors,
+                    Some(&colors),
                 )?;
                 self.renderer.draw_prepared(
                     &self.frame_target.world_color_view,
@@ -717,6 +756,11 @@ impl Intro {
                     view.camera,
                     view.settings_menu.graphics.distance,
                 )?;
+                // Apply descriptor colours after the other dynamic scene updates.
+                // An optional colour observation cannot terminate the frame.
+                let _ = view
+                    .hover_colour
+                    .upload(&self.renderer, &mut view.prepared, &view.scene);
                 self.renderer.draw_prepared_with_pavement_labels(
                     &self.frame_target.world_color_view,
                     &self.frame_target.world_depth_view,
