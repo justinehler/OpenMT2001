@@ -1,4 +1,6 @@
 //! Re-form the playing star before releasing the ordered promotion event.
+mod arrivals;
+
 use super::*;
 use network::{
     Frame, SessionBinding, codec,
@@ -255,36 +257,26 @@ impl Coordinator<'_> {
             .map(|e| e.0)
             .filter(|&p| p != self.local_peer && !self.departed[usize::from(p)])
             .collect();
+        let mut arrivals = arrivals::Arrivals::default();
+        // Complete handshakes not yet examined.
+        let mut ready = VecDeque::new();
         while resumed.len() + gave_up.len() < expected.len() && Instant::now() < end {
             pulse::beat();
             if self.cancel.load(Ordering::Relaxed) {
                 return Err("Migration cancelled".into());
             }
-            let Some(mut socket) = self
-                .owner
-                .accept_standby(self.binding)
-                .map_err(|e| e.to_string())?
-            else {
+            if ready.is_empty() {
+                let accept = || self.owner.accept_standby(self.binding);
+                ready.extend(
+                    arrivals
+                        .poll(accept, self.timeout)
+                        .map_err(|e| e.to_string())?,
+                );
+            }
+            let Some((mut socket, bytes)) = ready.pop_front() else {
                 thread::sleep(Duration::from_millis(5));
                 continue;
             };
-            let remaining = end.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                break;
-            }
-            // Resume has a fixed 13-byte payload. Read exactly it, leaving any
-            // following standby messages unread.
-            let mut bytes = [0; codec::HEADER + 13];
-            if read_until(
-                &mut socket,
-                &mut bytes,
-                end.min(Instant::now() + self.timeout),
-                self.cancel,
-            )
-            .is_err()
-            {
-                continue;
-            }
             let Ok(frame) = codec::decode(&bytes) else {
                 continue;
             };
@@ -307,8 +299,10 @@ impl Coordinator<'_> {
             // A survivor sends nothing more until asked, except to say that
             // it stopped waiting. That is already here if this peer stalled.
             if socket.peek(&mut [0]).is_ok_and(|count| count > 0) {
+                // It was sent in one write, so do not wait long for the rest.
+                let notice = end.min(Instant::now() + Duration::from_millis(250));
                 if matches!(
-                    read_message(&mut socket, session, end, self.cancel),
+                    read_message(&mut socket, session, notice, self.cancel),
                     Ok(Message::ResumeVerdict { follow: false })
                 ) {
                     gave_up.push(slot);
@@ -668,7 +662,7 @@ mod tests {
         let start = Instant::now();
         let error = read_until(
             &mut server,
-            &mut [0; codec::HEADER + 13],
+            &mut [0; arrivals::RESUME],
             start + Duration::from_millis(40),
             &AtomicBool::new(false),
         )
@@ -832,6 +826,77 @@ mod loopback_tests {
         for survivor in survivors {
             survivor.join().unwrap();
         }
+    }
+
+    #[test]
+    fn silent_standby_connections_do_not_keep_survivors_from_resuming() {
+        let (_host, clients) = super::super::tests::playing_peers(3);
+        let (successor, local_peer) = &clients[0];
+        let binding = successor.bind_world(1).unwrap();
+        let owner = successor.gameplay_owner();
+        let (entries, session) = {
+            let state = owner.lock().unwrap();
+            (state.directory.clone(), state.session.unwrap())
+        };
+        let address = entries.iter().find(|e| e.0 == *local_peer).unwrap().2;
+        // Queued ahead of the survivors, and more of them than are held at once.
+        let silent: Vec<_> = (0..100)
+            .map(|_| TcpStream::connect(address).unwrap())
+            .collect();
+        let resume = |slot| {
+            codec::encode(&Frame {
+                session,
+                sequence: 0,
+                message: Message::Resume {
+                    slot,
+                    next_enqueued: 0,
+                    deadline: 25,
+                },
+            })
+            .unwrap()
+        };
+        // One survivor on a slow link: its Resume arrives in two pieces.
+        let mut slow = TcpStream::connect(address).unwrap();
+        let bytes = resume(clients[1].1);
+        slow.write_all(&bytes[..10]).unwrap();
+        let slow = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(500));
+            slow.write_all(&bytes[10..]).unwrap();
+            follow_when_offered(&slow, session).join().unwrap();
+            slow
+        });
+        // One claims that survivor's neighbour and stops inside a second frame.
+        let mut stuck = TcpStream::connect(address).unwrap();
+        stuck.write_all(&resume(clients[2].1)).unwrap();
+        stuck.write_all(b"O").unwrap();
+        let mut socket = TcpStream::connect(address).unwrap();
+        socket.write_all(&resume(clients[2].1)).unwrap();
+        let prompt = follow_when_offered(&socket, session);
+        let mut peers = [None; SLOTS];
+        let mut departed = [false; SLOTS];
+        let (gameplay, _ingress) = ingress::channel(GAMEPLAY_CAPACITY);
+        let start = Instant::now();
+        Coordinator {
+            owner,
+            binding,
+            local_peer: *local_peer,
+            peers: &mut peers,
+            departed: &mut departed,
+            history: &mut History::default(),
+            cancel: &AtomicBool::new(false),
+            // Longer than the whole resume window, as a patient setting is.
+            timeout: Duration::from_secs(20),
+            gameplay: &gameplay,
+        }
+        .collect(&entries, session, None)
+        .unwrap();
+        for (_, slot) in &clients[1..] {
+            assert!(peers[usize::from(*slot)].is_some(), "slot {slot} split off");
+        }
+        assert!(start.elapsed() < RESUME_WINDOW / 2);
+        slow.join().unwrap();
+        prompt.join().unwrap();
+        drop(silent);
     }
 
     #[test]
