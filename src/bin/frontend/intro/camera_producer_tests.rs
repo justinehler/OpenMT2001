@@ -350,6 +350,7 @@ fn worker_terminal_disconnect_is_not_clean_completion_and_is_consumed_once() {
     let mut worker = WorkerExit {
         receiver: Some(answer),
         custody: None,
+        end_failure: None,
     };
     assert!(worker.poll().is_none());
     drop(sender);
@@ -384,6 +385,74 @@ fn off_ui_join_reports_callback_failure_and_panic_without_releasing_startup() {
         let failure = outcome.err();
         slot = None;
         assert!(!startup_ready(&slot, &failure));
+    }
+}
+
+#[test]
+fn end_presentation_diagnostic_returns_menu_custody_without_weakening_fatal_gates() {
+    for (fatal, missing_custody) in [(false, false), (true, false), (false, true)] {
+        let (process, receipt) = crate::live_host::process_runtime::test_frontend_startup();
+        let owner = super::super::process_frontend::ProcessFrontend::new(
+            receipt,
+            process,
+            winit::window::WindowId::from(7),
+            crate::settings_menu::Levels {
+                music: 63,
+                effects: 83,
+            },
+        )
+        .unwrap();
+        let mut custody = owner.borrow_mut().take_custody(true).unwrap();
+        owner.borrow_mut().draining();
+        owner.borrow_mut().observe(false).unwrap(); // loss while worker is retiring
+        let failures = ExitFailures::default();
+        let errors = std::sync::Arc::clone(&failures);
+        let worker = std::thread::spawn(move || {
+            custody.retire_session().unwrap();
+            errors.lock().unwrap().push(ExitFailure::EndPresentation(
+                "Direct End Frontend: presenter failed".into(),
+            ));
+            if fatal {
+                // Wording alone must never turn an unrelated failure into
+                // recoverable presentation retirement.
+                let mut host = crate::live_host::Host::new([0.; 3]);
+                host.fail("Direct End: unrelated teardown failure".into());
+                record_host_exit(&errors, &host);
+            }
+            (!missing_custody).then_some(custody)
+        });
+        let mut worker = supervise_worker(worker, failures, "end-recovery-fixture", joined_custody);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let result = loop {
+            if let Some(result) = worker.poll() {
+                break result;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        };
+        if fatal || missing_custody {
+            let error = result.unwrap_err();
+            assert!(worker.take_custody().is_none());
+            assert!(worker.take_end_failure().is_none());
+            owner.borrow_mut().fail(error);
+            assert!(owner.borrow_mut().menu_event1_steps().is_err());
+        } else {
+            result.unwrap();
+            assert_eq!(
+                worker.take_end_failure().as_deref(),
+                Some("Direct End Frontend: presenter failed")
+            );
+            owner
+                .borrow_mut()
+                .return_custody(worker.take_custody().unwrap())
+                .unwrap();
+            // Exercise the same process services that App calls on the next
+            // event: the notice must not be followed by a fatal process error.
+            owner.borrow_mut().observe(false).unwrap();
+            owner.borrow_mut().observe(true).unwrap();
+            owner.borrow_mut().menu_event1_steps().unwrap();
+            assert!(owner.borrow_mut().take_custody(true).is_ok());
+        }
     }
 }
 

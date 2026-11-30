@@ -165,6 +165,8 @@ fn moved_sections_and_different_base_use_explicit_schema_bindings() {
 
 #[test]
 fn derived_and_normalized_slices_borrow_the_owner() {
+    let report = super::notice::Report::default();
+    let _scope = report.enter();
     let bytes = fixture(0x700000, &[SECTION]);
     let bindings = vec![
         Binding {
@@ -193,6 +195,15 @@ fn derived_and_normalized_slices_borrow_the_owner() {
     ];
     let data =
         ExecutableData::resolve(bytes.clone(), Resolution::new(bindings, vec![]).unwrap()).unwrap();
+    let states: Vec<_> = report.snapshot().into_iter().map(|row| row.state).collect();
+    assert_eq!(
+        states,
+        [
+            super::notice::State::Derived,
+            super::notice::State::Resolved
+        ]
+    );
+    assert!(report.notices().is_empty());
     drop(bytes); // both raw bytes and derived storage now belong to this owner
     fn borrow<'a>(view: &PeImage<'a>) -> &'a [u8] {
         view.at(0x402000, 4).unwrap()
@@ -432,4 +443,70 @@ fn relocation_directory_is_bounded_and_targets_are_native() {
         put32(&mut malformed, at, value);
         assert!(RawPe::parse(&malformed).is_err());
     }
+}
+
+#[test]
+fn missing_or_ambiguous_topology_names_the_required_city_dependency() {
+    // Board now requests the typed topology extractor; canonical-span failure
+    // injections no longer describe the source it reads.
+    for ambiguous in [false, true] {
+        let mut bytes = super::world::topology::tests::fixture();
+        if ambiguous {
+            bytes.copy_within(0x3001..0x4001, 0x9501);
+        } else {
+            bytes[0x3001] = 0;
+        }
+        let image = crate::pe::PeImage::parse(&bytes).unwrap();
+        let error = crate::board::Board::from_v14(&image).unwrap_err();
+        assert!(
+            error.contains("Required city dependency 'city topology'"),
+            "{error}"
+        );
+        assert!(
+            error.contains(if ambiguous {
+                "ambiguous"
+            } else {
+                "missing or malformed"
+            }),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn unknown_executable_payload_does_not_gate_optional_capabilities() {
+    use super::notice::{Report, State};
+    let mut bytes = fixture(0x800000, &[SECTION]);
+    bytes[0x220..0x240].fill(0xad);
+    let data = ExecutableData::resolve(
+        bytes,
+        Resolution::new(
+            vec![Binding {
+                schema: Schema {
+                    id: SchemaId(901),
+                    span: span(0x600000, 4),
+                    kind: SchemaKind::Bytes,
+                },
+                source: BindingSource::Raw(source(0x200, 4)),
+            }],
+            vec![],
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let report = Report::default();
+    for _ in 0..3 {
+        assert!(
+            report
+                .optional::<()>(
+                    "Ambient art",
+                    "optional mesh",
+                    State::Missing,
+                    Err("absent".into())
+                )
+                .is_none()
+        );
+    }
+    assert_eq!(data.view().at(0x600000, 4).unwrap().len(), 4);
+    assert_eq!(report.snapshot().len(), 1);
 }

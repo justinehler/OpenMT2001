@@ -10,6 +10,13 @@ impl Intro {
         event: &winit::event::WindowEvent,
         size: [u32; 2],
     ) -> bool {
+        let _scope = self.assets.inputs.capabilities.enter();
+        if self.end_failure.is_some() {
+            if end_failure::dismisses(event) {
+                self.end_failure = None;
+            }
+            return end_failure::consumes(event);
+        }
         use winit::{
             event::{ElementState, MouseButton, WindowEvent},
             keyboard::{KeyCode, PhysicalKey},
@@ -714,6 +721,11 @@ impl Intro {
                 }
             }
         }
+        if let Err(error) = self.navigator_pointer_pass()
+            && let Some(view) = &mut self.inspection
+        {
+            view.save_dialog.fail(error);
+        }
     }
     pub fn inspection_scroll(&mut self, delta: i32) {
         if let Some(view) = &mut self.inspection
@@ -819,6 +831,11 @@ impl Intro {
     pub fn inspection_mouse(&mut self, button: winit::event::MouseButton, pressed: bool) {
         self.service_camera_turns();
         self.inspection_mouse_inner(button, pressed);
+        if let Err(error) = self.navigator_pointer_pass()
+            && let Some(view) = &mut self.inspection
+        {
+            view.save_dialog.fail(error);
+        }
         if let Some(view) = &mut self.inspection {
             view.commit_camera();
         }
@@ -829,6 +846,13 @@ impl Intro {
         pressed: bool,
     ) {
         if let Some(view) = &mut self.inspection {
+            if button == winit::event::MouseButton::Left && !pressed {
+                let captured = navigator_input::button(&mut view.navigator_pressed, false, false);
+                if captured {
+                    view.mouse_buttons[0] = false;
+                    return;
+                }
+            }
             if view
                 .live_status
                 .as_ref()
@@ -1226,6 +1250,13 @@ impl Intro {
                             .is_some_and(|a| a.tutorial_control_pressed())
                         || view.operations.tutorial_control_pressed()
                 });
+            let tutorial_navigator_hit = button == winit::event::MouseButton::Left
+                && !prompt_input_occupied
+                && view.over_navigator()
+                && view
+                    .live_status
+                    .as_ref()
+                    .is_some_and(|status| status.tutorial_enabled_controls.contains(&103));
             // The clock's Options button stays live over a prompt and with
             // the tutorial's controls disabled: in the original it opens In-Game
             // Options over Tutorial 1's first prompt.
@@ -1239,6 +1270,7 @@ impl Intro {
                 && !tutorial_planning_hit
                 && !tutorial_business_hit
                 && !tutorial_auction_hit
+                && !tutorial_navigator_hit
             {
                 if let Some(menu) = &self.menu
                     && let Some(snapshot) = view.prompts.snapshot(
@@ -1944,72 +1976,16 @@ impl Intro {
                         }
                         return;
                     }
+                    let over_navigator = view.over_navigator();
                     if view.ui_graph.is_none()
-                        && pressed
-                        && view.over_navigator()
                         && !view.mouse_buttons[1]
+                        && navigator_input::button(
+                            &mut view.navigator_pressed,
+                            pressed,
+                            over_navigator,
+                        )
                     {
-                        view.navigator_pressed = true;
                         view.double_click.clear();
-                        return;
-                    }
-                    if view.ui_graph.is_none() && !pressed && view.navigator_pressed {
-                        view.navigator_pressed = false;
-                        if view.over_navigator()
-                            && let Some(point) = view.pointer
-                            && let Some((category, _)) = self
-                                .assets
-                                .navigator
-                                .pick_inspection(&self.assets.selection.blocks, point)
-                        {
-                            if view.camera_producer.is_some() {
-                                let event = camera_producer::Event::Block {
-                                    category: self.assets.selection.blocks[category].id as u32,
-                                    selected: crate::selection::Hit {
-                                        category,
-                                        building: None,
-                                    },
-                                    origin: camera_producer::BlockOrigin::Navigator,
-                                };
-                                let post = view.camera_control_post(103);
-                                match view.queue_camera_event(event, None, None, false) {
-                                    Ok(pending) => pending.posts.extend(post),
-                                    Err(error) => view.save_dialog.fail(error),
-                                }
-                                return;
-                            }
-                            view.selected = Some(crate::selection::Hit {
-                                category,
-                                building: None,
-                            });
-                            if view.strategic {
-                                view.inertia = openmt2001::camera::BlockCameraInertia::new(
-                                    view.camera.eye,
-                                    view.camera.target,
-                                );
-                            }
-                            view.hovered = None;
-                            view.controls.center = self.assets.selection.center(category);
-                            view.controls.height = 120.;
-                            view.controls.radius = 80.;
-                            view.building_camera = false;
-                            view.strategic = false;
-                            view.return_camera = None;
-                            view.reframe_pending = true;
-                            view.title_state = None;
-                            view.keys = [false; 4];
-                            view.taps = [false; 4];
-                            view.drag = [0; 2];
-                            eprintln!(
-                                "Navigator category {} -> mode12",
-                                self.assets.selection.blocks[category].id
-                            );
-                            if view.live_status.as_ref().is_some_and(|status| {
-                                status.tutorial_enabled_controls.contains(&103)
-                            }) {
-                                view.send_tutorial_control(103);
-                            }
-                        }
                         return;
                     }
                     if !view.strategic
@@ -2167,12 +2143,12 @@ impl Intro {
                     }
                     if pressed
                         && !view.mouse_buttons[1]
-                        && self.camera_physical.left_shift()
-                        && !view.strategic
-                        && !view
-                            .live_status
-                            .as_ref()
-                            .is_some_and(|s| s.tutorial_controls.picking_disabled)
+                        // Tutorial restrictions take precedence over the
+                        // Shift person pool, and disabled picking admits none.
+                        && view
+                            .world_picking()
+                            .hover_mode()
+                            .person_pool(view.strategic, self.camera_physical.left_shift())
                         && let Some(point) = view.scene_pointer()
                     {
                         let picked = crate::selection::person_pick(
@@ -2202,7 +2178,10 @@ impl Intro {
                     }
                     if pressed
                         && !view.mouse_buttons[1]
-                        && (!self.camera_physical.left_shift() || view.strategic)
+                        && !view
+                            .world_picking()
+                            .hover_mode()
+                            .person_pool(view.strategic, self.camera_physical.left_shift())
                         && !view
                             .live_status
                             .as_ref()
@@ -2210,14 +2189,13 @@ impl Intro {
                         && view.scene_pointer().is_some()
                     {
                         let mut picked = view.scene_pointer().and_then(|point| {
-                            self.assets.selection.pick_restricted(
+                            self.assets.selection.pick_tutorial(
                                 view.camera,
                                 &view.scene,
                                 point,
                                 view.selected,
-                                view.live_status.as_ref().and_then(|status| {
-                                    status.tutorial_interaction.building_restriction()
-                                }),
+                                view.world_picking(),
+                                view.strategic,
                             )
                         });
                         if let Err(error) = view.close_citizen() {
@@ -2480,6 +2458,8 @@ impl Intro {
             view.toolbar_right_held = false;
             view.settings_menu.cancel_input();
             view.game_options.quit_prompt.cancel_press();
+            view.utility_report.cancel_press();
+            view.operations.cancel_press();
             if let Some(comparison) = &mut view.comparison {
                 comparison.cancel_press();
             }
@@ -2499,7 +2479,7 @@ impl Intro {
             view.keys = [false; 4];
             view.navigation_pressed = false;
             view.details_pressed = false;
-            view.navigator_pressed = false;
+            let _ = view.cancel_navigator_input();
             view.double_click.clear();
             view.stats_panel.cancel_input();
             view.time_panel.cancel_input();

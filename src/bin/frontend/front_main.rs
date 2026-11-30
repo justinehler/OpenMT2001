@@ -37,6 +37,19 @@ pub(crate) struct Clock {
 }
 
 impl Clock {
+    /// 4ba580 increments 822d38 before checking the simulation pause gates.
+    pub(crate) fn advance_process_counter(
+        &mut self,
+        elapsed: Duration,
+        city: bool,
+        process: &openmt2001::process_runtime::Handle,
+    ) -> Result<(), String> {
+        for _ in 0..self.delivered(elapsed, city) {
+            process.increment_count4ba580().map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn delivered(&mut self, elapsed: Duration, enabled: bool) -> u32 {
         if !enabled {
             self.remainder = Duration::ZERO;
@@ -83,6 +96,36 @@ mod tests {
         main.shown(true);
         assert!(!main.event1());
         assert_eq!(main.updates, 1);
+    }
+
+    #[test]
+    fn city_ui_counter_advances_without_simulation_updates_and_preserves_reset() {
+        let process = crate::live_host::process_runtime::test_fixture();
+        let mut clock = Clock::default();
+        // A paused world still receives the central callback's independent UI count.
+        for _ in 0..10 {
+            clock
+                .advance_process_counter(Duration::from_millis(100), true, &process)
+                .unwrap();
+        }
+        assert_eq!(process.count822d38().unwrap(), 50);
+        process.world_reset_post_camera4b9eb1().unwrap();
+        clock
+            .advance_process_counter(Duration::from_millis(19), true, &process)
+            .unwrap();
+        assert_eq!(process.count822d38().unwrap(), 0);
+        clock
+            .advance_process_counter(Duration::from_millis(1), true, &process)
+            .unwrap();
+        assert_eq!(process.count822d38().unwrap(), 1);
+        clock
+            .advance_process_counter(Duration::from_secs(10), false, &process)
+            .unwrap();
+        assert_eq!(
+            process.count822d38().unwrap(),
+            1,
+            "the menu owns its own deliveries"
+        );
     }
 
     #[test]

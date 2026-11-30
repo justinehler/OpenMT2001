@@ -1391,11 +1391,19 @@ impl<'data> Session<'data> {
         self.roster = level_startup::Roster::new([0; 0x28])?;
         // Player constructors continue the caller-owned process registry.
         self.allocation_next = 0x20000000;
+        let player_allocations = crate::session_save::native_player_allocations(save)?;
         self.static_rng_tail_next = 0;
         let mut ready = self.world.ai_demand.ready;
         let mut current = 0;
         let deck = &mut self.event_cards;
-        for player in &saved_players {
+        for (index, player) in saved_players.iter().enumerate() {
+            // Inbox allocations made while importing an original save can sit
+            // between player constructors. They need not be replayed by an
+            // engine load, but its checked constructors must use the retained
+            // identities so every runtime link still names the same owner.
+            if let Some(allocations) = &player_allocations {
+                self.allocation_next = allocations.references[index];
+            }
             let allocation_next = &mut self.allocation_next;
             let static_tail = &mut self.static_rng_tail_next;
             let mut constructor = player_constructor::RosterConstruction {
@@ -1463,6 +1471,15 @@ impl<'data> Session<'data> {
                 )?;
                 self.allocation_next = messages.arena.next;
             }
+        }
+        if let Some(allocations) = &player_allocations
+            && !allocations.retains_auction
+        {
+            // Normal loads retain rebuilt ownership lists, so reserve all
+            // saved inbox/runtime identities before constructing those lists.
+            // Auction continuation replaces the native lists in record6;
+            // its temporary allocations must not advance the saved cursor.
+            self.allocation_next = self.allocation_next.max(allocations.arena_end);
         }
         self.roster.status.current_player = current;
         self.roster.status.ai_count = self

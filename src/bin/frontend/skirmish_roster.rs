@@ -169,6 +169,7 @@ pub struct Presentation<'a> {
     pub start_enabled: bool,
     pub local_row: usize,
     pub name_focused: bool,
+    pub chat_focused: bool,
     pub closed: [bool; 6],
 }
 fn inside(b: [f32; 4], p: [f32; 2]) -> bool {
@@ -221,6 +222,22 @@ impl RosterPanel {
             highlight: ui::LobbyHighlight::default(),
             ui_tick: 0,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_name_fields(&mut self) {
+        for row in 0..6 {
+            self.regions.push(Region {
+                name: format!("NETWORK_CHAT_NAMESLOT_P{}", row + 1),
+                part: 0,
+                bounds: [100., 100. + row as f32 * 30., 200., 120. + row as f32 * 30.],
+            });
+        }
+        self.regions.push(Region {
+            name: "NETWORK_CHAT_CHAT_TYPEAREA".into(),
+            part: 0,
+            bounds: [300., 300., 500., 320.],
+        });
     }
 
     pub fn new(
@@ -438,6 +455,7 @@ impl RosterPanel {
                 start_enabled: state.roster.start_enabled(),
                 local_row: 0,
                 name_focused: state.name_focused,
+                chat_focused: false,
                 closed: [false; 6],
             },
             panel_alpha,
@@ -678,7 +696,7 @@ impl RosterPanel {
                     )?,
                     chat_input,
                     false,
-                    true,
+                    view.chat_focused,
                     self.ui_tick,
                 )?;
             }
@@ -935,6 +953,7 @@ mod tests {
                             start_enabled: false,
                             local_row: 1,
                             name_focused: false,
+                            chat_focused: true,
                             closed: [false; 6],
                         },
                         255,
@@ -1036,6 +1055,7 @@ mod tests {
                     start_enabled: enabled,
                     local_row: local,
                     name_focused: false,
+                    chat_focused: true,
                     closed: [false; 6],
                 },
                 255,
@@ -1176,6 +1196,7 @@ mod tests {
                             start_enabled: snapshot.start_enabled(),
                             local_row: local,
                             name_focused: false,
+                            chat_focused: phase == 2,
                             closed: [false; 6],
                         },
                         255,
@@ -1277,7 +1298,7 @@ mod tests {
                     &[],
                     panel.bounds("CHAT_TYPEAREA").unwrap(),
                     false,
-                    true,
+                    phase == 2,
                     panel.ui_tick,
                 )
                 .unwrap();
@@ -1289,7 +1310,7 @@ mod tests {
                     .map(|(v, _)| *v)
                     .collect::<Vec<_>>();
                 assert_eq!(actual, caret.vertices);
-                assert_eq!(actual.len(), 6);
+                assert_eq!(actual.len(), if phase == 2 { 6 } else { 0 });
             }
         }
         // The offline renderer keeps its passive chat input and AI token controls.
