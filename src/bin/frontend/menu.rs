@@ -943,7 +943,12 @@ impl Menu {
         if self.skirmish.visible() {
             return self.skirmish.hit(p).is_some();
         }
-        if self.profile.visible || self.single_mode {
+        if self.profile.visible {
+            return self
+                .profile
+                .name_cursor_hover(p, self.pressed || self.desktop_quit.blocked_by_right());
+        }
+        if self.single_mode {
             return false;
         }
         if self.load.visible {
