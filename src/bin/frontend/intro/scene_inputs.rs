@@ -1,6 +1,5 @@
 //! `impl SceneInputs`, split out of `intro.rs` (#99). Behaviour lives here unchanged.
 use super::*;
-use openmt2001::content_path::ContentPath as _;
 use openmt2001::stall::{ReceiverExt, SenderExt};
 
 impl SceneInputs {

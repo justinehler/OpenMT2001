@@ -1,6 +1,5 @@
 //! Main menu -> shared opening presentation -> retained main menu.
 use super::*;
-use openmt2001::content_path::ContentPath as _;
 use process_frontend::PhysicalSample;
 use winit::{
     event::MouseButton,

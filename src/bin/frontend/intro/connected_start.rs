@@ -3,7 +3,6 @@
 //! qualified; auction barriers, chat, other command families and peer-loss
 //! handling remain follow-ons.
 use super::*;
-use openmt2001::content_path::ContentPath as _;
 use openmt2001::network::{
     self, Content, RowKind,
     lobby::worker::{Handle, Ticket, Update},

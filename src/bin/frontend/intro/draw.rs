@@ -1,6 +1,5 @@
 //! `impl Intro`: draw_result .. draw, split out of `intro.rs` (#99).
 use super::*;
-use openmt2001::content_path::ContentPath as _;
 use openmt2001::stall::SenderExt;
 #[path = "draw/adjustment.rs"]
 mod adjustment;
