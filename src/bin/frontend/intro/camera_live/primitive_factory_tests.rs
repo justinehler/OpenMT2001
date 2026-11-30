@@ -1,8 +1,12 @@
 //! Source-backed synthetic regressions.
-//! Fixtures construct PE/TM wire formats; production has no fake providers.
+//! Fixtures construct TM wire formats and authored named inputs; production
+//! has no fake providers.
 use super::super::panel_models::CpuModel;
 use super::*;
+use crate::intro::camera_live::construction_data::ConstructionData;
+use openmt2001::game_data::interface::{PanelLayout, PanelMetrics, PanelModels};
 use openmt2001::{archive::ArchiveEntry, mesh::CachedMesh};
+use std::sync::Arc;
 const F: u32 = 0x58cdb0;
 const CAP: u32 = F + 0x188;
 fn put(b: &mut [u8], i: usize, v: u32) {
@@ -11,38 +15,33 @@ fn put(b: &mut [u8], i: usize, v: u32) {
 fn half(b: &mut [u8], i: usize, v: u16) {
     b[i..i + 2].copy_from_slice(&v.to_le_bytes())
 }
-fn pe() -> Vec<u8> {
-    //One synthetic file-backed section and its known virtual zero tail. No
-    //original executable bytes are embedded. Heap test storage is separate.
-    let mut b = vec![0; 0x24200];
-    b[..2].copy_from_slice(b"MZ");
-    put(&mut b, 0x3c, 0x80);
-    b[0x80..0x84].copy_from_slice(b"PE\0\0");
-    half(&mut b, 0x84, 0x14c);
-    half(&mut b, 0x86, 1);
-    half(&mut b, 0x94, 64);
-    half(&mut b, 0x98, 0x10b);
-    put(&mut b, 0xb4, 0x400000);
-    put(&mut b, 0xe0, 0x100000);
-    put(&mut b, 0xe4, 0x125000);
-    put(&mut b, 0xe8, 0x24000);
-    put(&mut b, 0xec, 0x200);
-    let at = |va: u32| 0x200 + (va - 0x525000) as usize;
-    put(&mut b, at(0x525934), 0x43b370);
-    put(&mut b, at(0x52557c), 0x43d010);
-    put(&mut b, at(0x525264), (-1f32).to_bits());
-    put(&mut b, at(0x525034), 1f32.to_bits());
-    for (va, s) in [
-        (
-            0x5473b8,
-            b"gamedata2/brand_new_panels/new_nav_top.tm\0".as_slice(),
-        ),
-        (0x5364ac, b"WINDOW\0".as_slice()),
-        (0x534ed0, b"BACK\0".as_slice()),
-    ] {
-        b[at(va)..at(va) + s.len()].copy_from_slice(s)
-    }
-    b
+/// Authored named inputs; only the consumed fields carry values.
+fn data() -> Arc<ConstructionData> {
+    let name = |text: &str| text.as_bytes().to_vec();
+    let mut primary = std::array::from_fn(|_| Vec::new());
+    primary[0] = name("authored/navigator.tm");
+    primary[4] = name("authored/main.tm");
+    primary[12] = name("authored/main.tm");
+    let mut metrics = PanelMetrics::default();
+    metrics.model_depth_factor = -1.;
+    metrics.edge_margin = 1.;
+    let mut layout = PanelLayout {
+        metrics,
+        ..Default::default()
+    };
+    layout.names.navigator_window = name("WINDOW");
+    layout.names.navigator_back = name("BACK");
+    Arc::new(ConstructionData {
+        models: PanelModels {
+            primary,
+            frontend: std::array::from_fn(|_| Vec::new()),
+            auction: std::array::from_fn(|_| Vec::new()),
+        },
+        layout,
+        property: Default::default(),
+        space: name(" "),
+        text_colors: [0; 4],
+    })
 }
 fn wire(frames: u16) -> Vec<u8> {
     let mut b = vec![0; 164];
@@ -94,7 +93,7 @@ fn model(frames: u16) -> CpuModel {
     metadata[1] = 123;
     metadata[2] = bytes.len() as u32;
     let entry = ArchiveEntry {
-        path: "gamedata2/brand_new_panels/new_nav_top.tm".into(),
+        path: "authored/navigator.tm".into(),
         offset: 123,
         length: bytes.len() as u64,
         metadata,
@@ -102,17 +101,17 @@ fn model(frames: u16) -> CpuModel {
     CpuModel::parsed(PanelId::F, &entry, &mesh).unwrap()
 }
 fn builder(frames: u16) -> Builder {
-    let mut b = Builder::new(Cells::process_allocation(&pe()).unwrap());
+    let mut b = Builder::new(Cells::interface_birth(), data());
     b.add_primary_model(model(frames)).unwrap();
     b.navigator().unwrap();
     b
 }
 #[test]
 fn unknown_heap_preimage_rejects_and_nondefault_constructor_retains_unwritten_cells() {
-    let mut c = Cells::process_allocation(&pe()).unwrap();
-    let p = 0x700000;
+    let mut c = Cells::interface_birth();
+    let p = 0x1000_0000;
     c.heap_allocation(p, 0x388).unwrap();
-    let mut b = Builder::new(c);
+    let mut b = Builder::new(c, data());
     assert!(b.panel(p).unwrap_err().contains("producer"));
     assert!(b.cells.word(p).is_err());
     b.cells.set_word(p + 0x188 + 0x140, 37).unwrap();
@@ -138,11 +137,11 @@ fn unknown_heap_preimage_rejects_and_nondefault_constructor_retains_unwritten_ce
 }
 #[test]
 fn whole_node_preserves_context_and_unknown_padding_and_rejects_reconstruction() {
-    let mut c = Cells::process_allocation(&pe()).unwrap();
-    let p = 0x700000;
+    let mut c = Cells::interface_birth();
+    let p = 0x1000_0000;
     c.heap_allocation(p, 0x138).unwrap();
     c.set_word(p + 0x24, 0x12345678).unwrap();
-    let mut b = Builder::new(c);
+    let mut b = Builder::new(c, data());
     b.node(p).unwrap();
     assert_eq!(b.cells.word(p + 0x24).unwrap(), 0x12345678);
     assert!(b.cells.half(p + 0x1e).is_err());
@@ -292,7 +291,7 @@ fn missing_descriptor_wrong_alias_resource_and_definition_reject_without_startin
     assert_eq!(b.resources.models[&PanelId::F].frames[0][0][2], before);
     let mut wrong = model(2);
     wrong.source.path = "different.tm".into();
-    let mut b = Builder::new(Cells::process_allocation(&pe()).unwrap());
+    let mut b = Builder::new(Cells::interface_birth(), data());
     assert!(b.add_primary_model(wrong).unwrap_err().contains("path"));
     assert!(b.resources.model(PanelId::F).is_err());
 }
@@ -412,14 +411,11 @@ fn name_null_entries_and_independent_byte_preserve_nondefault_caption_fields() {
 }
 #[test]
 fn duplicate_asset_paths_still_own_distinct_primary_models() {
-    let mut c = Cells::process_allocation(&pe()).unwrap();
-    let path = b"gamedata2/brand_new_panels/main_panel.tm\0";
-    c.write(0x547314, path).unwrap();
-    let mut b = Builder::new(c);
+    let mut b = Builder::new(Cells::interface_birth(), data());
     for id in [PanelId::A, PanelId::G] {
         let mut m = model(2);
         m.source.panel = id;
-        m.source.path = "gamedata2/brand_new_panels/main_panel.tm".into();
+        m.source.path = "authored/main.tm".into();
         b.add_primary_model(m).unwrap()
     }
     b.resources.models.get_mut(&PanelId::A).unwrap().frames[0][0][2] = 91.;
@@ -435,7 +431,7 @@ fn duplicate_asset_paths_still_own_distinct_primary_models() {
 }
 #[test]
 fn actual_factory_entry_creates_retained_owner_and_rejects_unprovided_text_and_graph() {
-    let mut owned = Primitives::navigator(&pe(), model(2)).unwrap();
+    let mut owned = Primitives::navigator(data(), model(2)).unwrap();
     assert_eq!(owned.panels[&F].phase, Phase::Bound);
     assert_eq!(
         owned.panels[&F].descriptor,
@@ -446,7 +442,7 @@ fn actual_factory_entry_creates_retained_owner_and_rejects_unprovided_text_and_g
     assert_eq!(
         owned.cells().word(CAP + 0x24).unwrap(),
         0,
-        "only synthetic PE virtual allocation proves this zero"
+        "only the interface birth storage proves this zero"
     );
     assert!(
         owned
