@@ -29,7 +29,8 @@ fn fixture(shift: u32) -> Vec<u8> {
     }
     for (index, address) in [
         0x52502c, 0x525034, 0x525098, 0x5250a0, 0x525b10, 0x5251e8, 0x525084, 0x525214, 0x52524c,
-        0x52508c, 0x525b60, 0x525210, 0x52aef0,
+        0x52508c, 0x525b60, 0x525210, 0x52aef0, 0x525020, 0x525088, 0x525080, 0x52507c, 0x525048,
+        0x525c50, 0x5250e0, 0x525af4, 0x525040, 0x525058,
     ]
     .into_iter()
     .enumerate()
@@ -40,7 +41,7 @@ fn fixture(shift: u32) -> Vec<u8> {
             (index as f32 + 17.125).to_bits(),
         );
     }
-    for (index, address) in [0x525b00, 0x525b08, 0x525c40, 0x525c38, 0x5267e0]
+    for (index, address) in [0x525b00, 0x525b08, 0x525c40, 0x525c38, 0x5267e0, 0x5250e8]
         .into_iter()
         .enumerate()
     {
@@ -63,6 +64,30 @@ fn fixture(shift: u32) -> Vec<u8> {
         bytes[at..at + 116].fill(row as u8 + 7);
     }
     put(&mut bytes, 0x200 + 0x1cc7c, 311);
+    bytes[0x200 + 0x19db8..0x200 + 0x19db8 + 6].copy_from_slice(b"MAPLE\0");
+    bytes[0x200 + 0x1aa18..0x200 + 0x1aa18 + 264].fill(0x39);
+    bytes[0x200 + 0x1b570..0x200 + 0x1b570 + 264].fill(0x63);
+    crate::executable::world::testing::write_catalogs(&mut bytes, 0x200 + 0x135a0, 0x200 + 0x14780);
+    // Authored groups contain two members; all unused slots stay explicit.
+    for group in 0..12 {
+        for slot in 0..4 {
+            put(
+                &mut bytes,
+                0x200 + 0x14780 + group * 60 + 0x2c + slot * 4,
+                u32::MAX,
+            );
+        }
+        put(
+            &mut bytes,
+            0x200 + 0x14780 + group * 60 + 0x2c,
+            group as u32,
+        );
+        put(
+            &mut bytes,
+            0x200 + 0x14780 + group * 60 + 0x30,
+            group as u32 + 12,
+        );
+    }
     code::append(&mut bytes, true, true);
     let raw = 0x1d200;
     // Move only data, leaving code at an unrelated native location.
@@ -345,5 +370,190 @@ fn structural_economy_discovery_matches_known_products() {
         equal!(BUSINESS_DEFINITIONS);
         equal!(CONSTRUCTION_ALLOWANCE);
         equal!(DEMOLITION_PARAMETERS);
+        equal!(BUSINESS_VALUATION);
+        equal!(REPORT_GRAPH_PARAMETERS);
+        equal!(PROPERTY_VOLUME);
+        assert!(
+            actual
+                .get(crate::game_data::player::AI_RESET_TEMPLATES)
+                .unwrap()
+                == expected
+                    .get(crate::game_data::player::AI_RESET_TEMPLATES)
+                    .unwrap()
+        );
     }
+}
+
+#[test]
+fn moved_report_valuation_and_reset_products_reach_consumers() {
+    for shift in [0x38000, 0x1c0000] {
+        let bytes = fixture(shift);
+        let image = PeImage::parse(&bytes).unwrap();
+        let data = image.game_data().unwrap();
+        let p = data.get(BUSINESS_VALUATION).unwrap();
+        assert_eq!(p.profit_factor, 28.0625);
+        assert_eq!(p.sale_scale, 35.125);
+        let graph = data.get(REPORT_GRAPH_PARAMETERS).unwrap();
+        assert_eq!(graph.left, 30.125);
+        assert_eq!(graph.top, 31.125);
+        assert_eq!(graph.padding, 34.125);
+        let result =
+            crate::business_report::graph(&[0; 544], [0, 0], [10., 20., 400., 300.], &image)
+                .unwrap();
+        assert_eq!(result.rect[..3], [40., 51., 366.]);
+        let mut business = [0; 544];
+        business[0x20..0x24].copy_from_slice(&2f32.to_le_bytes());
+        let base = crate::ai_actions::liquidation_score::business_base_value(
+            &business,
+            &[[0; 916]],
+            &image,
+        )
+        .unwrap();
+        assert_eq!(base.to_f64(), 56.125);
+        let reset = data
+            .get(crate::game_data::player::AI_RESET_TEMPLATES)
+            .unwrap();
+        assert_eq!(reset.name, b"MAPLE\0");
+        assert_eq!(reset.strategy, [0x39; 264]);
+        assert_eq!(reset.finance, [0x63; 264]);
+        assert_eq!(crate::ai_ownership::group_mapping(&image).unwrap()[17], 5);
+        assert_eq!(
+            crate::build_panel::special_residential_group(&image, 17).unwrap(),
+            [5, 17, -1, -1]
+        );
+        let mut state = crate::ai_ownership::State::from_v14(&image).unwrap();
+        state.groups[5][7] = 0x31;
+        state.reset_from_v14(&image).unwrap();
+        assert_eq!(state.groups[5][..7], [0, 5, 17, 255, 255, 2, 2]);
+        assert_eq!(state.groups[5][7], 0x31);
+        let mut player = crate::player_manager::Player {
+            reference: 0x11000000,
+            bytes: vec![0x5a; 0x1e50],
+            auxiliaries: vec![],
+        };
+        player.reset_ai(&image, &mut 1, &mut |_| Ok(())).unwrap();
+        assert_eq!(&player.bytes[0xe3c..0xe42], b"MAPLE\0");
+        assert_eq!(player.bytes[0xe42], 0x5a);
+        assert_eq!(&player.bytes[0xf40..0x1048], &[0x39; 264]);
+        assert_eq!(&player.bytes[0x1048..0x1150], &[0x63; 264]);
+    }
+}
+#[test]
+#[ignore = "requires supplied 1.4 and genuine 1.3 executables; compares their own source cells"]
+fn original_residual_products_equal_each_executables_own_data() {
+    for (fixture, older) in [("EXE", false), ("EXE_13", true)] {
+        let bytes = std::fs::read(crate::fixtures::path(fixture)).unwrap();
+        let raw = RawPe::parse(&bytes).unwrap();
+        let image = PeImage::parse(&bytes).unwrap();
+        let data = image.game_data().unwrap();
+        let f = |at| u32::from_le_bytes(oracle(&bytes, &raw, older, at, 4).try_into().unwrap());
+        let p = data.get(BUSINESS_VALUATION).unwrap();
+        assert!(p.profit_factor.to_le_bytes() == oracle(&bytes, &raw, older, 0x5250e8, 8));
+        for (value, at) in [
+            (p.sale_scale, 0x525c50),
+            (p.prestige_scale, 0x52502c),
+            (p.prestige_offset, 0x525034),
+            (p.age_scale, 0x5250e0),
+            (p.monopoly_scale, 0x525af4),
+            (p.empty_value, 0x525040),
+            (p.liquidation_cash_goal, 0x525058),
+        ] {
+            assert!(value.to_bits() == f(at), "valuation field {at:x} {fixture}");
+        }
+        let p = data.get(REPORT_GRAPH_PARAMETERS).unwrap();
+        for (value, at) in [
+            (p.left, 0x525020),
+            (p.top, 0x525088),
+            (p.width_inset, 0x525084),
+            (p.plot_left, 0x525080),
+            (p.plot_inset, 0x52507c),
+            (p.padding, 0x525048),
+        ] {
+            assert!(value.to_bits() == f(at), "graph field {at:x} {fixture}");
+        }
+        assert!(data.get(PROPERTY_VOLUME).unwrap().scale.to_bits() == f(0x52508c));
+        let p = data
+            .get(crate::game_data::player::AI_RESET_TEMPLATES)
+            .unwrap();
+        let name = oracle(&bytes, &raw, older, 0x53edb8, 260);
+        let end = name.iter().position(|b| *b == 0).unwrap();
+        assert!(p.name == name[..=end]);
+        assert!(p.strategy == oracle(&bytes, &raw, older, 0x53fa18, 264));
+        assert!(p.finance == oracle(&bytes, &raw, older, 0x540570, 264));
+        let mapping = crate::ai_ownership::group_mapping(&image).unwrap();
+        for (i, value) in mapping.into_iter().enumerate() {
+            assert!(value == oracle(&bytes, &raw, older, 0x5385a4 + i as u32 * 88, 1)[0]);
+        }
+        for group in 0..12 {
+            let actual = crate::ai_strategy_queries::group(&image, group).unwrap();
+            for (slot, value) in actual.into_iter().enumerate() {
+                assert!(
+                    value.to_le_bytes()
+                        == oracle(
+                            &bytes,
+                            &raw,
+                            older,
+                            0x5397ac + group * 60 + slot as u32 * 4,
+                            4
+                        )
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn ambiguous_valuation_disables_only_its_named_feature() {
+    let shift = 0x38000;
+    let mut bytes = fixture(shift);
+    // Add a second authored capital-value site with a different source cell.
+    let code_start = 0x1d200;
+    let at = (code_start..bytes.len() - 18)
+        .find(|&at| bytes[at..at + 3] == [0xd9, 0x42, 0x20])
+        .unwrap();
+    let mut duplicate = bytes[at..at + 18].to_vec();
+    put(&mut duplicate, 5, 0x5250f0 + shift);
+    bytes.extend(duplicate);
+    let length = (bytes.len() - code_start) as u32;
+    put(&mut bytes, 0x1a8, length);
+    put(&mut bytes, 0x1b0, length);
+    let image = PeImage::parse(&bytes).unwrap();
+    let data = image.game_data().unwrap();
+    assert_eq!(
+        data.get(BUSINESS_VALUATION).unwrap_err().reason,
+        Absence::Ambiguous
+    );
+    assert!(data.get(REPORT_GRAPH_PARAMETERS).is_ok());
+    assert!(data.get(PROPERTY_VOLUME).is_ok());
+    assert!(data.require_city("unrelated city").is_ok());
+}
+
+#[test]
+fn missing_reset_template_reports_once_without_inventing_a_record() {
+    let mut bytes = fixture(0x38000);
+    let at = (0x1d200..bytes.len() - 12)
+        .find(|&at| bytes[at] == 0xbf && bytes[at + 10..at + 12] == [0xf2, 0xae])
+        .unwrap();
+    bytes[at] = 0x90;
+    let report = crate::executable::notice::Report::default();
+    let _scope = report.enter();
+    let image = PeImage::parse(&bytes).unwrap();
+    let data = image.game_data().unwrap();
+    for _ in 0..3 {
+        assert_eq!(
+            data.get(crate::game_data::player::AI_RESET_TEMPLATES)
+                .unwrap_err()
+                .reason,
+            Absence::Missing
+        );
+    }
+    assert_eq!(
+        report
+            .notices()
+            .iter()
+            .filter(|n| n.feature == "AI player reset")
+            .count(),
+        1
+    );
+    assert!(data.get(BUSINESS_VALUATION).is_ok());
 }
