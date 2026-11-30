@@ -145,6 +145,33 @@ pub fn authored_ai(bytes: &[u8]) -> Result<GameDataStore, String> {
     builder.finish()
 }
 
+/// Native observations that set their own category kinds. Every other input is
+/// still discovered from the original executable they were made with.
+pub fn original_with_category_kinds(
+    original: &[u8],
+    kinds: [u8; 52],
+) -> Result<GameDataStore, String> {
+    use world::CATEGORY_CATALOG;
+    let image = crate::pe::PeImage::parse(original)?;
+    let mut builder = StoreBuilder {
+        store: crate::executable::game_data::extract(&image, Report::default())?,
+    };
+    let sentinel = builder
+        .store
+        .get(CATEGORY_CATALOG)
+        .map_err(|e| e.to_string())?
+        .sentinel_is_utility
+        .ok_or("original sentinel classification missing")?;
+    builder.store.entries.remove(&CATEGORY_CATALOG.id());
+    builder.declare(CATEGORY_CATALOG, SourceId(0), 0, vec![], vec![])?;
+    builder.insert(
+        CATEGORY_CATALOG,
+        crate::executable::world::testing::category_kinds(kinds, sentinel),
+        false,
+    )?;
+    builder.finish()
+}
+
 /// Constructor/identity tests supply preimages through an explicit resolved
 /// mapping rather than a discoverable executable. Keep that fixture seam here.
 pub fn authored_ai_reset(image: &crate::pe::PeImage<'_>) -> Result<GameDataStore, String> {

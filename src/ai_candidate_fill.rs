@@ -288,12 +288,13 @@ mod tests {
             // The fixture snapshots exactly the native active prefix.
             let resident_kinds: Vec<u32> =
                 pairs[4].0.chunks_exact(336).map(|r| word(r, 0)).collect();
-            let mut exe = original.clone();
-            let image = PeImage::parse(&exe).unwrap();
-            let offset = image.at(0x5385a4, pairs[5].0.len()).unwrap().as_ptr() as usize
-                - exe.as_ptr() as usize;
-            exe[offset..offset + pairs[5].0.len()].copy_from_slice(pairs[5].0);
-            let image = PeImage::parse(&exe).unwrap();
+            // The observation's category records begin at their kind byte.
+            let data = crate::game_data::testing::original_with_category_kinds(
+                &original,
+                std::array::from_fn(|i| pairs[5].0[i * 88]),
+            )
+            .unwrap();
+            let image = PeImage::with_game_data(&original, &data).unwrap();
             let mut count = word(pairs[6].0, 0) as i32;
             let mut rows = std::array::from_fn(|i| Candidate {
                 category: word(pairs[6].0, 4 + i * 8) as i32,

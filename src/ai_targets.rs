@@ -393,12 +393,13 @@ mod tests {
                 .map(|b| b.try_into().unwrap())
                 .collect();
             let _groups = r.blob();
-            let mut exe = original.clone();
-            let image = PeImage::parse(&exe).unwrap();
-            let offset =
-                image.at(0x5385a4, types.len()).unwrap().as_ptr() as usize - exe.as_ptr() as usize;
-            exe[offset..offset + types.len()].copy_from_slice(types);
-            let image = PeImage::parse(&exe).unwrap();
+            // The observation's category records begin at their kind byte.
+            let data = crate::game_data::testing::original_with_category_kinds(
+                &original,
+                std::array::from_fn(|i| types[i * 88]),
+            )
+            .unwrap();
+            let image = PeImage::with_game_data(&original, &data).unwrap();
             let mut cursor = 0;
             let mut replay = |call: Call, player: &mut Player| {
                 let (header, args, pb, pa) = &trace[cursor];
