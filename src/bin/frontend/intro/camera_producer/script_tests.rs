@@ -130,6 +130,7 @@ fn image_bytes() -> Vec<u8> {
             bytes[offset(address)] = 0xc3;
         }
     }
+    openmt2001::executable::world::testing::write_city_inputs(&mut bytes, 0x1368b8);
     bytes
 }
 struct Geometry;
