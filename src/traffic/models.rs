@@ -44,17 +44,27 @@ impl<'a> Models<'a> {
         index: &ArchiveIndex,
         archive: &'a [u8],
     ) -> Result<Self, String> {
-        let mut entries = Vec::with_capacity(REGISTRATIONS.len());
-        for (reference, address) in REGISTRATIONS {
-            let path = image.at(address, 256)?;
-            let end = path
-                .iter()
-                .position(|&b| b == 0)
-                .ok_or("unterminated transport path")?;
-            let path = std::str::from_utf8(&path[..end]).map_err(|_| "invalid transport path")?;
-            let entry = index
-                .find(path)
-                .ok_or_else(|| format!("missing transport model {path}"))?;
+        let references =
+            crate::executable::model_references::TransportModelReferences::extract(image.raw())?;
+        let mut entries = Vec::with_capacity(45);
+        for (slot, (reference, path)) in REGISTRATIONS
+            .into_iter()
+            .zip(references.vehicles.into_iter().chain(references.crane))
+            .enumerate()
+        {
+            let Some(entry) = index.find(&path) else {
+                if slot < 34 {
+                    return Err(
+                        "transport.vehicle_model_references: required transport model unavailable"
+                            .into(),
+                    );
+                }
+                crate::content_notice::once(
+                    crate::content_notice::Feature::TransportModels,
+                    "transport.vehicle_model_references: harbour crane unavailable; check source assets.",
+                );
+                continue;
+            };
             let start = usize::try_from(entry.offset).map_err(|_| "transport offset overflow")?;
             let end = usize::try_from(
                 entry
@@ -76,6 +86,13 @@ impl<'a> Models<'a> {
             });
         }
         Ok(Self { entries })
+    }
+    pub fn crane_available(&self) -> bool {
+        REGISTRATIONS[34..].iter().all(|reference| {
+            self.entries
+                .iter()
+                .any(|entry| entry.reference == *reference)
+        })
     }
     pub fn mesh(&self, reference: u32) -> Result<&CachedMesh<'a>, String> {
         Ok(&self.entry(reference)?.mesh)
@@ -144,57 +161,53 @@ pub fn locator_matrix(mesh: &CachedMesh<'_>, tick: u32) -> Result<[f32; 12], Str
     Ok(result)
 }
 
-// (registration identity, original filename operand), in004be960 call order.
-const REGISTRATIONS: [(u32, u32); 45] = [
-    (0x6887e0, 0x54953c),
-    (0x6887f0, 0x549520),
-    (0x688800, 0x549504),
-    (0x685cc8, 0x5494dc),
-    (0x685cd8, 0x5494b8),
-    (0x687550, 0x54949c),
-    (0x687560, 0x54947c),
-    (0x687570, 0x54945c),
-    (0x687c58, 0x549438),
-    (0x688880, 0x549418),
-    (0x688890, 0x5493f8),
-    (0x6888a0, 0x5493d8),
-    (0x6860e8, 0x5493b0),
-    (0x6860f8, 0x549384),
-    (0x686108, 0x549358),
-    (0x686118, 0x54932c),
-    (0x686128, 0x549304),
-    (0x686138, 0x5492d8),
-    (0x686148, 0x5492ac),
-    (0x686158, 0x54927c),
-    (0x688db0, 0x54925c),
-    (0x688dc0, 0x54923c),
-    (0x688dd0, 0x54921c),
-    (0x688de0, 0x5491fc),
-    (0x687790, 0x5491d8),
-    (0x6877a0, 0x5491b4),
-    (0x6877b0, 0x549190),
-    (0x6877c0, 0x54916c),
-    (0x689970, 0x549148),
-    (0x6896e8, 0x549124),
-    (0x688b98, 0x549100),
-    (0x687830, 0x5490e0),
-    (0x687690, 0x5490b4),
-    (0x6876a0, 0x549084),
-    // Harbour crane, registered separately by4bda50: base (also read by
-    // 44ec50 every tick for the crane's audio position), arm, hook, the three
-    // cargo models at0x6899c0 + cargo * 16, the rope and the four locators
-    // that place them.
-    (CRANE_ARM, 0x547688),
-    (CRANE_BASE, 0x547668),
-    (CRANE_HOOK, 0x547648),
-    (CRANE_CARGO, 0x547628),
-    (CRANE_CARGO + 0x10, 0x547604),
-    (CRANE_CARGO + 0x20, 0x5475e4),
-    (CRANE_ROPE, 0x5475c8),
-    (CRANE_ARM_LOCATOR, 0x5475a0),
-    (CRANE_CARGO_LOCATOR, 0x547578),
-    (CRANE_HOOK_LOCATOR, 0x547550),
-    (CRANE_ROPE_LOCATOR, 0x547528),
+// Engine registration roles, in 004be960 and 004bda50 call order.
+const REGISTRATIONS: [u32; 45] = [
+    0x6887e0,
+    0x6887f0,
+    0x688800,
+    0x685cc8,
+    0x685cd8,
+    0x687550,
+    0x687560,
+    0x687570,
+    0x687c58,
+    0x688880,
+    0x688890,
+    0x6888a0,
+    0x6860e8,
+    0x6860f8,
+    0x686108,
+    0x686118,
+    0x686128,
+    0x686138,
+    0x686148,
+    0x686158,
+    0x688db0,
+    0x688dc0,
+    0x688dd0,
+    0x688de0,
+    0x687790,
+    0x6877a0,
+    0x6877b0,
+    0x6877c0,
+    0x689970,
+    0x6896e8,
+    0x688b98,
+    0x687830,
+    0x687690,
+    0x6876a0,
+    CRANE_ARM,
+    CRANE_BASE,
+    CRANE_HOOK,
+    CRANE_CARGO,
+    CRANE_CARGO + 0x10,
+    CRANE_CARGO + 0x20,
+    CRANE_ROPE,
+    CRANE_ARM_LOCATOR,
+    CRANE_CARGO_LOCATOR,
+    CRANE_HOOK_LOCATOR,
+    CRANE_ROPE_LOCATOR,
 ];
 
 /// Harbour crane registrations from4bda50, drawn by44e8c0.
@@ -208,6 +221,18 @@ pub const CRANE_ARM_LOCATOR: u32 = 0x687888;
 pub const CRANE_CARGO_LOCATOR: u32 = 0x6885e0;
 pub const CRANE_HOOK_LOCATOR: u32 = 0x6871a0;
 pub const CRANE_ROPE_LOCATOR: u32 = 0x6885d0;
+
+/// Stable engine model handles are selected only after source referents have
+/// been checked against their model registration roles.
+pub(crate) fn ship_reference(role: crate::game_data::transport::ShipModel) -> u32 {
+    use crate::game_data::transport::ShipModel;
+    REGISTRATIONS[match role {
+        ShipModel::Liner => 28,
+        ShipModel::Cruise => 29,
+        ShipModel::Cargo => 30,
+        ShipModel::Tanker => 31,
+    }]
+}
 
 #[cfg(test)]
 mod tests {

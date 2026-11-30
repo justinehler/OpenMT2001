@@ -109,6 +109,8 @@ pub struct City {
     pub configuration: crate::resident::Configuration,
     pub welfare: crate::resident::Welfare,
     pub pause: crate::pause::State,
+    /// Terminal 48b560 notice has taken its pause, before the ending sequence.
+    pub result_notice: bool,
     pub buildings: Vec<[u8; 0x394]>,
     pub ledgers: crate::economy::Ledgers,
     pub categories: [[u8; 0x17c]; 52],
@@ -191,13 +193,20 @@ impl World {
         let mut ai_neighbors = crate::ai_neighbors::Cache::default();
         ai_neighbors.refresh(&categories, image)?;
         let (roads, road_segment_count) = board.traffic_roads()?;
-        let road_network = crate::traffic::road::construction::RoadNetwork::build(
-            &roads,
-            road_segment_count,
-            &mut categories,
-            52,
-            &crate::traffic::road::construction::ConstructionSettings::from_v14(image)?,
-        )?;
+        let road_network =
+            match crate::traffic::road::construction::ConstructionSettings::from_v14(image) {
+                Ok(settings) => crate::traffic::road::construction::RoadNetwork::build(
+                    &roads,
+                    road_segment_count,
+                    &mut categories,
+                    52,
+                    &settings,
+                )?,
+                Err(_) => crate::traffic::road::construction::RoadNetwork::unavailable(
+                    roads,
+                    road_segment_count,
+                ),
+            };
         Ok(Self {
             clock,
             city: City {
@@ -211,6 +220,7 @@ impl World {
                     amounts: [[0.; 5]; 3],
                 },
                 pause: crate::pause::State::default(),
+                result_notice: false,
                 buildings,
                 ledgers: crate::economy::Ledgers {
                     businesses,

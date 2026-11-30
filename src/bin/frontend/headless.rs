@@ -44,6 +44,8 @@ mod construction_actions;
 #[cfg(test)]
 #[path = "headless/full_day_tests.rs"]
 mod full_day_tests;
+#[path = "headless/property_actions.rs"]
+mod property_actions;
 
 const USAGE: &str = "\
 usage: game headless (--scenario TOKEN | --save FILE) [options]
@@ -77,8 +79,9 @@ connected options (--host only):
   --hold-result FILE    keep the process alive after its result until FILE
                         exists (transport still closes at normal elimination)
   --actions FILE        timed actions for the local human (local runs support
-                        price, stock, rent, sell, demolish, convert, build, card, card-target and rights;
-                        auction-leave scripts run separately;
+                        buy, offer, property-sell, price, stock, rent, sell, takeover, demolish, convert, build,
+                        card, card-target and rights;
+                        auction-leave, auction-bid and auction-pass scripts run separately;
                         connected peers support all listed actions).
                         One `TICK ACTION ARGS...` per line: buy,
                         offer, build, price, stock, rent, sell, convert,
@@ -892,9 +895,20 @@ impl Files {
 
 /// Run one headless city and write JSON lines to `out`.
 pub fn run(options: &Options, out: &mut dyn Write) -> Result<End, String> {
+    let capabilities = openmt2001::executable::notice::Report::default();
+    let _scope = capabilities.enter();
+    let result = run_city(options, out);
+    capabilities.write_json(out)?;
+    result
+}
+fn run_city(options: &Options, out: &mut dyn Write) -> Result<End, String> {
     let files = Files::load(&options.paths)?;
     let paths = &options.paths;
-    let image = openmt2001::pe::PeImage::parse(&files.executable)?;
+    let game_data = std::sync::Arc::new(openmt2001::executable::game_data::extract(
+        &openmt2001::pe::PeImage::parse(&files.executable)?,
+        openmt2001::executable::notice::Report::current(),
+    )?);
+    let image = openmt2001::pe::PeImage::with_game_data(&files.executable, &game_data)?;
     // The default board, as the game's block_sidewalk_labels::load_style.
     let style = openmt2001::board_style::Style::load(
         &image,
@@ -909,6 +923,7 @@ pub fn run(options: &Options, out: &mut dyn Write) -> Result<End, String> {
     let index =
         openmt2001::archive::ArchiveIndex::parse(&files.directory, files.archive.len() as u64)
             .map_err(|e| e.to_string())?;
+    let _ = openmt2001::city_light_locators::optional(&index, &files.archive);
     let names = crate::fresh_city::character_names(&image, &paths.language)?;
     let compatibility = crate::compatibility::Mode::default();
     let (process, mut activity) =
@@ -918,7 +933,11 @@ pub fn run(options: &Options, out: &mut dyn Write) -> Result<End, String> {
     // A connected start first runs the lobby and validates the staged content
     // with every peer, as the windowed game does before its session worker.
     let connected_inputs = match options.start.connected() {
-        true => Some(connected::inputs(paths, process.clone())?),
+        true => Some(connected::inputs(
+            paths,
+            process.clone(),
+            game_data.clone(),
+        )?),
         false => None,
     };
     let (mut connected_start, mut peer) = (None, None);
@@ -1106,6 +1125,13 @@ pub fn run(options: &Options, out: &mut dyn Write) -> Result<End, String> {
         (Err(error), _) => Ok(End::Failure(error)),
     };
     let saved = match (&end, &options.write_save) {
+        (Ok(End::Result { .. }), _)
+            if options.write_save.is_some()
+                || options.autosave_dir.is_some()
+                || options.checkpoint_saves.is_some() =>
+        {
+            line(out, "{\"save\":\"skipped\",\"reason\":\"game ended\"}")
+        }
         (Ok(_), Some(path)) => write_save(&host, &mut session, &image, path),
         _ => Ok(()),
     };
@@ -1152,7 +1178,9 @@ fn report_checkpoint(
     if options.rng {
         line(out, &rng_report(session, tick))?;
     }
-    if let Some(dir) = &options.checkpoint_saves {
+    if let Some(dir) = &options.checkpoint_saves
+        && !session.world.city.result_notice
+    {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         write_save(
             host,
@@ -1193,12 +1221,10 @@ fn advance(
     let mut still = 0;
     let mut autosaves = 0;
     let mut responder = Responder::default();
-    let auction_script = options.actions.as_ref().is_some_and(|script| {
-        script
-            .actions
-            .iter()
-            .any(|timed| matches!(timed.action, actions::Action::AuctionLeave))
-    });
+    let auction_script = options
+        .actions
+        .as_ref()
+        .is_some_and(|script| script.actions.iter().any(|timed| timed.action.is_auction()));
     let mut actions = options.actions.clone().map(actions::Runner::new);
     let end = loop {
         let tick = session.world.clock.timing[0];
@@ -1222,7 +1248,7 @@ fn advance(
                         session.world.clock.timing[0],
                         |action| {
                             if auction_script {
-                                auction_actions::leave(host, session, assets)
+                                auction_actions::apply(host, session, assets, action)
                             } else {
                                 business_actions::apply_local(session, assets, action)
                             }
@@ -2011,15 +2037,19 @@ mod tests {
             "10000 card-target 30 31",
             "10000 rights 30",
             "10000 sell 30",
+            "10000 buy 30",
+            "10000 offer 30 3000",
+            "10000 property-sell 30",
+            "10000 takeover 30",
         ] {
             std::fs::write(&file, action).unwrap();
             assert!(parse_file().is_ok());
         }
-        std::fs::write(&file, "10000 buy 30").unwrap();
+        std::fs::write(&file, "10000 chat hello").unwrap();
         assert!(
             parse_file()
                 .unwrap_err()
-                .contains("buy is unsupported in a local run")
+                .contains("chat is unsupported in a local run")
         );
         std::fs::remove_file(file).unwrap();
     }
@@ -2097,6 +2127,33 @@ mod tests {
             });
             assert_eq!(queued, offset < 25, "tick {tick}");
         }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires original assets and the in-progress original save"]
+    fn session_save_result_skips_write_without_failing_run() {
+        let root = openmt2001::fixtures::scratch("HEADLESS_RESULT_SAVE");
+        std::fs::create_dir_all(&root).unwrap();
+        let output = root.join("ended.sav");
+        let mut options = fixture_options(
+            Start::Save {
+                path: openmt2001::fixtures::path("SAVE_ONE"),
+                seed: 0,
+            },
+            5000,
+        );
+        options.auctions = AuctionPolicy::Wait;
+        options.write_save = Some(output.clone());
+        options.autosave_dir = Some(root.join("autosaves"));
+        let (end, report) = run_once(&options);
+        assert!(matches!(end, End::Result { context: 0 }), "{report}");
+        assert!(
+            report.contains("{\"save\":\"skipped\",\"reason\":\"game ended\"}"),
+            "{report}"
+        );
+        assert!(!output.exists());
+        assert!(!root.join("autosaves/autosave-1.sav").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 

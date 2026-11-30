@@ -18,7 +18,7 @@ mod planning;
 #[path = "draw/selection.rs"]
 mod selection;
 #[path = "draw/session_replies.rs"]
-mod session_replies;
+pub(super) mod session_replies;
 #[path = "draw/start_routes.rs"]
 mod start_routes;
 #[path = "draw/world_sessions.rs"]
@@ -632,8 +632,12 @@ impl Intro {
     }
 
     pub fn draw(&mut self, presenter: &Presenter) -> Result<(), String> {
+        let _scope = self.assets.inputs.capabilities.enter();
         let saved_city = self.presenting_saved_city();
-        let result = self.draw_inner(presenter);
+        let result = {
+            let _scope = self.assets.inputs.capabilities.enter();
+            self.draw_inner(presenter)
+        };
         if saved_city || self.presenting_saved_city() {
             result.map_err(|error| format!("Load Game: present saved city: {error}"))
         } else {
