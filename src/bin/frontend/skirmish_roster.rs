@@ -240,6 +240,32 @@ impl RosterPanel {
         });
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_lobby_controls(&mut self) {
+        self.test_name_fields();
+        for row in 0..6 {
+            for (part, prefix) in ["LEFT_BUTT_P", "RIGHT_BUTT_P", "SLOT_TOGGLE_P", "CHECKBOX_P"]
+                .into_iter()
+                .enumerate()
+            {
+                let x = 220. + part as f32 * 50.;
+                let y = 100. + row as f32 * 30.;
+                self.regions.push(Region {
+                    name: format!("NETWORK_CHAT_{prefix}{}", row + 1),
+                    part: 0,
+                    bounds: [x, y, x + 20., y + 20.],
+                });
+            }
+        }
+        for (i, name) in ["CANCEL_BUTTON", "START_BUTTON"].into_iter().enumerate() {
+            self.regions.push(Region {
+                name: format!("NETWORK_CHAT_{name}"),
+                part: 0,
+                bounds: [200. + i as f32 * 100., 400., 280. + i as f32 * 100., 430.],
+            });
+        }
+    }
+
     pub fn new(
         index: &ArchiveIndex,
         archive: &[u8],

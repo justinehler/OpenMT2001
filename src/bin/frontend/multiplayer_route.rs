@@ -618,7 +618,10 @@ impl Route {
                     // arrives, rather than flashing the previous name.
                     self.name_input = None;
                 }
-                self.clear_join_prompt();
+                // Ordinary roster refreshes must not cancel a held lobby button.
+                if self.join_prompt.is_some() {
+                    self.clear_join_prompt();
+                }
                 self.view = Some(view);
                 self.page = Page::Lobby;
             }
@@ -2142,6 +2145,89 @@ mod tests {
         client.back();
         host.back();
     }
+    #[test]
+    fn roster_refresh_preserves_held_character_and_ready_clicks() {
+        let mut host = host_route();
+        host.roster_panel.test_lobby_controls();
+        let probe =
+            Handle::open_isolated(Open::Probe(host.view.as_ref().unwrap().address), None).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let selection = loop {
+            match probe.poll() {
+                Some(Update::Probed(selection)) => break selection,
+                Some(Update::Failed(error)) => panic!("{error}"),
+                _ => (),
+            }
+            assert!(std::time::Instant::now() < deadline, "probe did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        drop(probe);
+        let mut client = test_route();
+        client.roster_panel.test_lobby_controls();
+        client.worker = Some(
+            Handle::open_isolated(
+                Open::Join {
+                    selection,
+                    name: b"Guest".to_vec(),
+                    token: 2,
+                },
+                None,
+            )
+            .unwrap(),
+        );
+        poll_lobby_until(&mut client, |_| true);
+        poll_lobby_until(&mut host, |v| v.snapshot.rows[1].peer.is_some());
+        let point = |route: &Route, id| {
+            let [l, t, r, b] = route.roster_panel.action_bounds(id).unwrap();
+            [(l + r) / 2., (t + b) / 2.]
+        };
+
+        // A peer's Ready publication can arrive between mouse down and up.
+        let arrow = point(&host, 1);
+        host.mouse(Some(arrow), true);
+        client
+            .activate_inner(Some(Target::Lobby(19)), None)
+            .unwrap();
+        poll_lobby_until(&mut host, |v| v.snapshot.rows[1].player.ready);
+        assert!(matches!(host.press, Some(Target::Lobby(1))));
+        host.mouse(Some(arrow), false);
+        poll_lobby_until(&mut host, |v| v.snapshot.rows[0].player.token == 3);
+        poll_lobby_until(&mut client, |v| v.snapshot.rows[0].player.token == 3);
+
+        client
+            .activate_inner(Some(Target::Lobby(19)), None)
+            .unwrap();
+        poll_lobby_until(&mut host, |v| !v.snapshot.rows[1].player.ready);
+        let revision = host.view.as_ref().unwrap().snapshot.revision;
+        poll_lobby_until(&mut client, |v| v.snapshot.revision >= revision);
+        let arrow = point(&client, 3);
+        client.mouse(Some(arrow), true);
+        host.activate_inner(Some(Target::Lobby(18)), None).unwrap();
+        poll_lobby_until(&mut client, |v| v.snapshot.revision > revision);
+        assert!(matches!(client.press, Some(Target::Lobby(3))));
+        client.mouse(Some(arrow), false);
+        poll_lobby_until(&mut host, |v| v.snapshot.rows[1].player.token == 4);
+        poll_lobby_until(&mut client, |v| v.snapshot.rows[1].player.token == 4);
+
+        // Ready is another release-activated control on the same route.
+        let ready = point(&client, 19);
+        client.mouse(Some(ready), true);
+        host.activate_inner(Some(Target::Lobby(1)), None).unwrap();
+        poll_lobby_until(&mut client, |v| v.snapshot.rows[0].player.token == 5);
+        assert!(matches!(client.press, Some(Target::Lobby(19))));
+        client.mouse(Some(ready), false);
+        poll_lobby_until(&mut host, |v| v.snapshot.rows[1].player.ready);
+        assert!(client.view.as_ref().unwrap().snapshot.rows[1].player.ready);
+
+        // Explicit focus cancellation must still retire a pending click.
+        client.mouse(Some(ready), true);
+        client.cancel_input();
+        client.mouse(Some(ready), false);
+        assert!(client.view.as_ref().unwrap().snapshot.rows[1].player.ready);
+        client.back();
+        host.back();
+    }
+
     #[test]
     fn rapid_ready_clicks_update_arrow_gating_before_acknowledgement() {
         let mut host = host_route();
