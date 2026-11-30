@@ -2997,12 +2997,6 @@ impl Host {
                     Ok(0)
                 }
                 Event::Pending(
-                    openmt2001::live_commands::PendingCall::Refresh, None,
-                ) => {
-                    omitted.insert(0x41f410);
-                    Ok(0)
-                }
-                Event::Pending(
                     openmt2001::live_commands::PendingCall::World(
                         openmt2001::pending_world::Event::Progress { group, .. },
                     ),
@@ -5453,3 +5447,7 @@ mod picked3d_tests;
 #[cfg(test)]
 #[path = "live_host/restored_card_tests.rs"]
 mod restored_card_tests;
+
+#[cfg(test)]
+#[path = "live_host/removal_footprint_tests.rs"]
+mod removal_footprint_tests;
