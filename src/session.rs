@@ -2017,7 +2017,12 @@ impl<'data> Session<'data> {
         };
         let mut allocation_next = 0x20000000_u32;
         let mut static_rng_tail_next = 0;
-        let mut saved_player_metadata = [[0u8; 48]; 6];
+        // Original 48ce60 leaves an unregistered setup row with character and
+        // kind -1. A save holds rows only for its players, so a load keeps
+        // this state in the others, as a new city does.
+        let mut unregistered = [0u8; 48];
+        unregistered[..8].fill(0xff);
+        let mut saved_player_metadata = [unregistered; 6];
         if !load_mode {
             let mut pending = crate::player_script::PendingRoster::default();
             if let Some(launch) = &skirmish {
