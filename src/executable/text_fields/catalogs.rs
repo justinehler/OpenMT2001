@@ -1,5 +1,6 @@
 //! Source-only label projection. Row ordinals and consumer strides identify
 //! the two catalogues; neither names, label values nor byte signatures do.
+//! Field consumers include business 0x4616d0 and commodity 0x406d00.
 use super::super::{known, text::TextKey};
 use crate::{
     game_data::{

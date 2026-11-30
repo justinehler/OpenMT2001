@@ -47,9 +47,8 @@ pub(crate) fn read(image: &PeImage<'_>, entry: TextEntry<'_>) -> Result<u32, Str
             .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     };
     let native = match entry {
-        // Original 4138b0/43e0a0: category row+0 and business full/plural.
+        // Original 4138b0/43e0a0: category row+0.
         TextEntry::CategoryLabel(i) => field(i, 52, 0x5385a0, 88)?,
-        // Original 4baa10 / strategic commodity poll labels.
         TextEntry::BusinessName(_)
         | TextEntry::BusinessPlural(_)
         | TextEntry::CommodityName(_)
