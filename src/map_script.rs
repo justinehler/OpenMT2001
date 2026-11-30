@@ -29,26 +29,11 @@ fn number(args: &[Value], at: usize) -> Result<i32, String> {
         _ => Err("map callback requires Lua-coerced numeric arguments".into()),
     }
 }
-fn lookup(
-    image: &PeImage<'_>,
-    name: &[u8],
-    base: u32,
-    stride: u32,
-    count: u32,
-    length: usize,
-) -> Result<Option<u32>, String> {
-    let mut found = None;
-    for i in 0..count {
-        let row = image.at(base + i * stride, length)?;
-        let end = row
-            .iter()
-            .position(|&b| b == 0)
-            .ok_or("unterminated original map name")?;
-        if row[..end].eq_ignore_ascii_case(name) {
-            found = Some(i);
-        }
-    }
-    Ok(found)
+fn lookup(name: &[u8], rows: &[String]) -> Option<u32> {
+    // Native lookup retains the last match, including duplicate category names.
+    rows.iter()
+        .rposition(|row| row.as_bytes().eq_ignore_ascii_case(name))
+        .map(|i| i as u32)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -63,7 +48,8 @@ pub struct Building {
 }
 impl Building {
     pub fn from_arguments(args: &[Value], image: &PeImage<'_>) -> Result<Option<Self>, String> {
-        let Some(category) = lookup(image, &name(args.first())?, 0x5385a5, 0x58, 52, 64)? else {
+        let names = image.world_map_names()?;
+        let Some(category) = lookup(&name(args.first())?, &names.categories) else {
             return Ok(None);
         };
         let [x, y, width, depth, height] = [
@@ -73,11 +59,11 @@ impl Building {
             number(args, 4)?,
             number(args, 5)?,
         ];
-        let Some(kind) = lookup(image, &name(args.get(6))?, 0x5365d0, 0x2e, 3, 32)? else {
+        let Some(kind) = lookup(&name(args.get(6))?, &names.building_kinds) else {
             return Ok(None);
         };
         let variation = number(args, 7)? as u32;
-        let Some(quality) = lookup(image, &name(args.get(8))?, 0x53a6b8, 0x54, 3, 32)? else {
+        let Some(quality) = lookup(&name(args.get(8))?, &names.resident_classes) else {
             return Ok(None);
         };
         Ok(Some(Self {
@@ -276,7 +262,12 @@ impl State<'_, '_> {
         hooks: &mut impl Hooks,
     ) -> Result<i32, String> {
         let category = &self.world.categories[request.category];
-        let center = building_pool::center(category, request.rectangle, self.image)?;
+        let center = building_pool::center_with_precision(
+            category,
+            request.rectangle,
+            self.image,
+            self.precision,
+        )?;
         building_pool::initialize_with_parameters(
             &mut self.world.buildings[slot],
             &building_pool::Initialization {
@@ -296,13 +287,14 @@ impl State<'_, '_> {
             .category_base
             .checked_add((request.category * 0x17c) as u32)
             .ok_or("category reference overflow")?;
-        building_pool::bind_category(
+        building_pool::bind_category_with_precision(
             &mut self.world.categories[request.category],
             self.world.buildings,
             slot,
             self.runtime.building_base,
             reference,
             geometry,
+            self.precision,
         )?;
         let record = &mut self.world.buildings[slot];
         record[0x2d] = self.world.categories[request.category][5];
@@ -934,6 +926,7 @@ mod tests {
                         ai_neighbors: _,
                         ai_demand: _,
                         building_parameters: _,
+                        result_notice: _,
                     },
             } = world;
             let crate::level_startup::Scripts {
@@ -2081,9 +2074,7 @@ mod tests {
                                                     manager.update_cash_status(clock.hour(), &mut objective.cash_statuses, &mut cash_controls, |event, _, _, _| Err(format!("unexpected first-hour cash event {event:?}")))?;
                                                 }
                                                 crate::hourly::Event::Script { name, argument } => {
-                                                    let bytes = image.at(name, 32)?;
-                                                    let end = bytes.iter().position(|&b| b == 0).ok_or("unterminated hourly event name")?;
-                                                    let name = std::str::from_utf8(&bytes[..end]).map_err(|_| "invalid hourly event name")?;
+                                                    let name = image.game_data()?.get(crate::game_data::ai::SCRIPT_CALLBACKS).map_err(|e| e.to_string())?.name(name);
                                                     context.update_clock(clock);
                                                     // Optional event handlers are resolved in the retained
                                                     // original scenario VM; no synthetic script body.
@@ -2323,7 +2314,7 @@ mod tests {
                 expected_hourly.extend([
                     crate::hourly::Event::Query,
                     crate::hourly::Event::Script {
-                        name: 0x5414fc,
+                        name: crate::game_data::ai::HourlyCallback::Hour,
                         argument: hour,
                     },
                     crate::hourly::Event::Helper(0x4895b0),
@@ -2332,7 +2323,7 @@ mod tests {
                 ]);
                 if hour == 10 {
                     expected_hourly.push(crate::hourly::Event::Script {
-                        name: 0x5414e4,
+                        name: crate::game_data::ai::HourlyCallback::Era,
                         argument: 0,
                     });
                 }

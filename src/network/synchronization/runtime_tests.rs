@@ -9,7 +9,7 @@ fn promoted_synchronization_compares_remote_samples_and_stops_sending_its_own() 
         time::{Duration, Instant},
     };
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut session = TestSession::new(&image, &board);
     let roads = empty_roads(&image);
@@ -112,7 +112,7 @@ fn promoted_synchronization_compares_remote_samples_and_stops_sending_its_own() 
 #[test]
 fn sample_reads_each_resident_through_its_auxiliary_slot() {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut session = TestSession::new(&image, &board);
     let roads = empty_roads(&image);
@@ -132,7 +132,7 @@ fn sample_reads_each_resident_through_its_auxiliary_slot() {
 #[test]
 fn sample_rejects_a_counted_resident_without_an_auxiliary() {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut session = TestSession::new(&image, &board);
     let roads = empty_roads(&image);
@@ -162,7 +162,7 @@ fn loopback_live_scheduler_crosses_200_and_keeps_running_after_desync_to_1000() 
         time::{Duration, Instant},
     };
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut left = TestSession::new(&image, &board);
     let mut right = TestSession::new(&image, &board);
@@ -177,6 +177,11 @@ fn loopback_live_scheduler_crosses_200_and_keeps_running_after_desync_to_1000() 
         assert_eq!(session.add_residents(&[[12.9, -2.9], [7.5, 3.2]]), 20);
         let city = &mut session.world.city;
         let graph = &mut city.road_network;
+        // Supply this checksum test's graph explicitly; the synthetic PE has
+        // no executable-derived vehicle construction or motion parameters.
+        graph.available = true;
+        graph.segments = vec![[0; 108]; 1];
+        graph.nodes = vec![[0; 44]; 2];
         graph.segments[0][0x22] = 1;
         put(&mut graph.segments[0], 0x5c, 1f32.to_bits());
         put(&mut graph.segments[0], 0x60, NODE_BASE);

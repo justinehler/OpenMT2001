@@ -14,7 +14,7 @@ pub struct Controls {
 pub enum Event {
     Query,
     Script {
-        name: u32,
+        name: crate::game_data::ai::HourlyCallback,
         argument: u32,
     },
     StopSound(u32),
@@ -328,7 +328,7 @@ pub fn advance_world<W: World>(
     }
     callback(
         Event::Script {
-            name: 0x5414fc,
+            name: crate::game_data::ai::HourlyCallback::Hour,
             argument: clock.hour(),
         },
         clock,
@@ -360,7 +360,7 @@ pub fn advance_world<W: World>(
         }
         callback(
             Event::Script {
-                name: 0x5414f0,
+                name: crate::game_data::ai::HourlyCallback::Day,
                 argument: 0,
             },
             clock,
@@ -374,7 +374,7 @@ pub fn advance_world<W: World>(
     if clock.hour() == 10 {
         callback(
             Event::Script {
-                name: 0x5414e4,
+                name: crate::game_data::ai::HourlyCallback::Era,
                 argument: clock.calendar[4],
             },
             clock,
@@ -476,7 +476,18 @@ mod tests {
                 |event, clock, controls, ledgers| {
                     let (target, controller, arguments) = match event {
                         Event::Query => (0x48dbf0, 0, [0; 2]),
-                        Event::Script { name, argument } => (0x4d5fb0, 0, [name, argument]),
+                        Event::Script { name, argument } => (
+                            0x4d5fb0,
+                            0,
+                            [
+                                match name {
+                                    crate::game_data::ai::HourlyCallback::Hour => 0x5414fc,
+                                    crate::game_data::ai::HourlyCallback::Day => 0x5414f0,
+                                    crate::game_data::ai::HourlyCallback::Era => 0x5414e4,
+                                },
+                                argument,
+                            ],
+                        ),
                         Event::StopSound(sound) => (0x4af3a0, 0, [sound, 0]),
                         Event::Businesses => (0x464100, 0, [0; 2]),
                         Event::Categories => (0x447e20, 0, [0; 2]),

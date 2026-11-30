@@ -1,6 +1,9 @@
 //! Static registration extraction. Only a bounded x86 instruction grammar is
 //! decoded; the supplied code is never executed or copied into engine code.
 
+pub mod names;
+pub(crate) mod script_numbers;
+
 use std::collections::BTreeSet;
 
 use super::{raw_pe::RawPe, schema::*};

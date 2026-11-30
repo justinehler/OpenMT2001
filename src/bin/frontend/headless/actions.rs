@@ -1,5 +1,5 @@
 //! `--actions FILE`: timed actions for the local human.
-//! Local cities support `price`, `stock`, `rent`, and standalone `auction-leave` scripts.
+//! Local cities support business and property actions, or standalone auction-leave scripts.
 //!
 //! One action per line, `TICK ACTION ARGS...`, where TICK is the Total tick
 //! (clock timing word 0) at or after which the action runs. Blank lines and
@@ -14,6 +14,7 @@
 //! 1400  stock 12 0 -2       # two stock arrow clicks on product 0, then Apply
 //! 1800  auction-leave       # press the enabled no-bid button once
 //! 1400  rent 12 +1          # apartment rent arrow, then Apply
+//! 1900  property-sell 12    # sell property through its Lease/Sell panel
 //! 2000  sell 12             # sell the first business this player owns on 12
 //! 2000  convert 12 3        # convert it to business type 3
 //! 2400  demolish 12         # demolish it
@@ -54,6 +55,10 @@ pub enum Action {
         category: u32,
         amount: Option<u32>,
     },
+    /// Sell a property through its Lease/Sell panel.
+    PropertySell {
+        category: u32,
+    },
     Build {
         category: u32,
         business: u32,
@@ -79,6 +84,10 @@ pub enum Action {
         steps: i32,
     },
     Sell {
+        category: u32,
+    },
+    /// Buy out a foreign business on a property this player owns.
+    Takeover {
         category: u32,
     },
     Demolish {
@@ -107,8 +116,20 @@ pub enum Action {
     },
     /// Press the auction room's no-bid button once, if enabled.
     AuctionLeave,
+    /// Click one of the authored bid increments: 50, 100 or 500.
+    AuctionBid {
+        increment: u32,
+    },
+    /// Pass this turn while remaining in the auction.
+    AuctionPass,
 }
 impl Action {
+    pub fn is_auction(&self) -> bool {
+        matches!(
+            self,
+            Self::AuctionLeave | Self::AuctionBid { .. } | Self::AuctionPass
+        )
+    }
     pub fn name(&self) -> &'static str {
         match self {
             Self::Buy { .. } => "buy",
@@ -118,6 +139,8 @@ impl Action {
             Self::Stock { .. } => "stock",
             Self::Rent { .. } => "rent",
             Self::Sell { .. } => "sell",
+            Self::PropertySell { .. } => "property-sell",
+            Self::Takeover { .. } => "takeover",
             Self::Demolish { .. } => "demolish",
             Self::Convert { .. } => "convert",
             Self::Card { .. } => "card",
@@ -125,6 +148,8 @@ impl Action {
             Self::Rights { .. } => "rights",
             Self::Chat { .. } => "chat",
             Self::AuctionLeave => "auction-leave",
+            Self::AuctionBid { .. } => "auction-bid",
+            Self::AuctionPass => "auction-pass",
         }
     }
 }
@@ -184,6 +209,18 @@ fn parse_action(name: &str, args: &[&str], rest: &str) -> Result<Action, String>
         }
     };
     Ok(match name {
+        "auction-bid" => {
+            arity(1, 1)?;
+            let increment = number(args[0], "bid increment")?;
+            if !matches!(increment, 50 | 100 | 500) {
+                return Err("bid increment must be 50, 100 or 500".into());
+            }
+            Action::AuctionBid { increment }
+        }
+        "auction-pass" => {
+            arity(0, 0)?;
+            Action::AuctionPass
+        }
         "auction-leave" => {
             arity(0, 0)?;
             Action::AuctionLeave
@@ -256,11 +293,19 @@ fn parse_action(name: &str, args: &[&str], rest: &str) -> Result<Action, String>
                 steps: steps(args[1])?,
             }
         }
-        "sell" | "demolish" => {
+        "property-sell" => {
+            arity(1, 1)?;
+            Action::PropertySell {
+                category: category(args[0])?,
+            }
+        }
+        "sell" | "takeover" | "demolish" => {
             arity(1, 1)?;
             let category = category(args[0])?;
             if name == "sell" {
                 Action::Sell { category }
+            } else if name == "takeover" {
+                Action::Takeover { category }
             } else {
                 Action::Demolish { category }
             }
@@ -413,11 +458,22 @@ impl Runner {
     pub fn run_due(
         &mut self,
         tick: u32,
+        apply: impl FnMut(&Action) -> Result<Outcome, String>,
+        print: impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.run_due_where(tick, |_| true, apply, print)
+    }
+
+    /// Keep file order while waiting for the next action's input phase.
+    pub fn run_due_where(
+        &mut self,
+        tick: u32,
+        mut ready: impl FnMut(&Action) -> bool,
         mut apply: impl FnMut(&Action) -> Result<Outcome, String>,
         mut print: impl FnMut(&str) -> Result<(), String>,
     ) -> Result<(), String> {
         while let Some(timed) = self.script.actions.get(self.next) {
-            if timed.tick > tick {
+            if timed.tick > tick || !ready(&timed.action) {
                 break;
             }
             self.next += 1;
@@ -459,6 +515,34 @@ impl Runner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mixed_actions_wait_for_their_own_phase_without_reordering() {
+        let mut runner =
+            Runner::new(Script::parse("10 price 30 0 +1\n20 auction-pass\n20 rent 8 +1").unwrap());
+        let mut applied = Vec::new();
+        for (tick, auction_phase) in [
+            (10, false),
+            (20, false),
+            (20, true),
+            (20, true),
+            (20, false),
+        ] {
+            runner
+                .run_due_where(
+                    tick,
+                    |a| a.is_auction() == auction_phase,
+                    |a| {
+                        applied.push(a.name());
+                        Ok(Outcome::Applied(String::new()))
+                    },
+                    |_| Ok(()),
+                )
+                .unwrap();
+        }
+        assert_eq!(applied, ["price", "auction-pass", "rent"]);
+        assert_eq!(runner.pending(), 0);
+    }
 
     #[test]
     fn auction_leave_runs_once_at_its_total_tick() {

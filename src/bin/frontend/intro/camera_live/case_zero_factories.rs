@@ -477,6 +477,7 @@ pub fn font_manager(
         temporary: group(c, p + 0x5b8)?,
         error,
         selector: super::case_zero_text::SelectorState {
+            source_available: true,
             cached: c.word(0x6aad08)?,
             pending: [c.word(0x6aad00)?, c.word(0x6aad0c)?],
             notify: c.word(p + 0x5f4)?,

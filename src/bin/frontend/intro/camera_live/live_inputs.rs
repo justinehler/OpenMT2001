@@ -2,6 +2,7 @@
 //! Invoke at the live session boundary while its actual world is available.
 //! This does not query/wait for Host and does not infer a mode from a camera.
 use super::ui_graph::{Building, Property, ReportInputs};
+use openmt2001::executable::text_fields::TextEntry;
 use openmt2001::{level_startup::World, pe::PeImage, player_manager::Manager};
 pub struct Inputs {
     pub reports: ReportInputs,
@@ -74,11 +75,7 @@ pub fn capture(
         }
     });
     let titles = (0..46)
-        .map(|i| {
-            image
-                .at(0x5385a0 + i * 88, 4)
-                .map(|bytes| u32::from_le_bytes(bytes.try_into().unwrap()))
-        })
+        .map(|i| image.text_id(TextEntry::CategoryLabel(i)))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Inputs {
         reports: ReportInputs {

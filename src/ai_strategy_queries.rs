@@ -7,20 +7,44 @@ use crate::{
 
 /// Original5397ac, four signed category IDs within each60-byte group row.
 pub fn group(image: &PeImage<'_>, index: u32) -> Result<[i32; 4], String> {
-    let at = index
-        .checked_mul(60)
-        .and_then(|v| v.checked_add(0x5397ac))
-        .ok_or("AI group address overflow")?;
-    let row = image.at(at, 16)?;
-    Ok(std::array::from_fn(|i| word(row, i * 4) as i32))
+    image
+        .game_data()?
+        .get(crate::game_data::world::GROUP_MEMBERSHIP)
+        .map_err(|e| e.to_string())?
+        .categories
+        .get(index as usize)
+        .copied()
+        .ok_or_else(|| "AI group index leaves membership catalog".into())
+}
+
+/// Checked category-to-district identity shared by AI query aliases.
+pub fn category_district(image: &PeImage<'_>, category: u32) -> Result<u8, String> {
+    image
+        .game_data()?
+        .get(crate::game_data::world::CATEGORY_CATALOG)
+        .map_err(|e| e.to_string())?
+        .rows
+        .get(category as usize)
+        .map(|row| row.district)
+        .ok_or_else(|| "AI category index leaves catalog".into())
 }
 
 ///476920 classifies the original property definition, not current ownership.
 pub fn utility_or_transport(image: &PeImage<'_>, category: u32) -> Result<bool, String> {
-    // Scoring passes the -1 group sentinel too. Original LEA arithmetic wraps
-    // into the preceding PE bytes (53854c), with no range-check callback.
-    let at = category.wrapping_mul(88).wrapping_add(0x5385a4);
-    Ok(matches!(image.at(at, 1)?[0], 10 | 11))
+    let data = image.game_data()?;
+    let catalog = data
+        .get(crate::game_data::world::CATEGORY_CATALOG)
+        .map_err(|e| e.to_string())?;
+    if category == u32::MAX {
+        return catalog
+            .sentinel_is_utility
+            .ok_or_else(|| "world.category_catalog: sentinel classification unavailable".into());
+    }
+    let row = catalog
+        .rows
+        .get(category as usize)
+        .ok_or("AI category index leaves catalog")?;
+    Ok(matches!(row.district, 10 | 11))
 }
 
 ///46e380 counts nonnegative IDs;48a770 instead excludes only literal -1.
@@ -223,7 +247,18 @@ mod tests {
                     - exe.as_ptr() as usize;
                 exe[offset..offset + bytes.len()].copy_from_slice(bytes);
             }
-            let image = PeImage::parse(&exe).unwrap();
+            let data = crate::game_data::testing::authored_ai(&exe).unwrap();
+            let image = PeImage::with_game_data(&exe, &data).unwrap();
+            // This observation also probes -2, outside the checked catalog
+            // domain. Preserve -1's real group-sentinel alias, but reject other
+            // invalid IDs rather than reading neighboring executable objects.
+            if entry == 0x476920 && args[0] >= 52 && args[0] != u32::MAX {
+                assert!(
+                    utility_or_transport(&image, args[0]).is_err(),
+                    "{name} invalid category"
+                );
+                continue;
+            }
             let player = Player {
                 reference: receiver,
                 bytes: before[0].to_vec(),

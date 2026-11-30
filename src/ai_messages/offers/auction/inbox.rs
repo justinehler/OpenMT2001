@@ -126,8 +126,7 @@ fn random(player: &mut Player) -> u32 {
 }
 ///47d730 reads the retained character's difficulty byte before advancing RNG.
 pub fn history_age(player: &mut Player, profiles: &[[u8; 0x650]]) -> Result<u32, String> {
-    let profile = profiles
-        .get(word(&player.bytes, 0x150) as usize)
+    let profile = crate::ai_profiles::from_character(profiles, word(&player.bytes, 0x150) as usize)
         .ok_or("auction history character unresolved")?;
     let at = (word(&player.bytes, 0x13f4) as usize)
         .checked_mul(36)
@@ -147,8 +146,25 @@ pub fn retry(
     image: &PeImage<'_>,
 ) -> Result<i32, String> {
     let cash = f32::from_bits(word(&player.bytes, 4));
-    if loan && (cash.is_nan() || cash < image.f32_at(0x525cc0)?) {
-        return Ok(0);
+    if loan {
+        let data = image.game_data()?;
+        let retry = match data.get(crate::game_data::OFFER_RETRY) {
+            Ok(retry) => retry,
+            Err(error)
+                if matches!(
+                    error.reason,
+                    crate::game_data::Absence::Uncatalogued
+                        | crate::game_data::Absence::UnsupportedSchema
+                ) =>
+            {
+                return Err(error.to_string());
+            }
+            // Missing source data disables this offer, without inventing a cap.
+            Err(_) => return Ok(0),
+        };
+        if cash.is_nan() || cash < retry.loan_cash_cutoff {
+            return Ok(0);
+        }
     }
     let mut chance = Sum::from_i32(crate::ai_profiles::reserve(word(&player.bytes, 0x150)));
     chance.mul_f32(image.f32_at(0x525210)?)?;
