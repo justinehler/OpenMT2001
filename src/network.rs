@@ -223,6 +223,7 @@ impl State {
             | Message::Lobby(_)
             | Message::LobbyRequest(_)
             | Message::LobbyDenied
+            | Message::LobbyRemoved
             | Message::MapRequest(_)
             | Message::MapChunk(_) => self.phase(Phase::Lobby)?,
             Message::Directory { .. }
@@ -534,6 +535,9 @@ pub enum Message {
     /// Host metadata and six-row revision; distinct from verified startup content.
     Lobby(lobby::Snapshot),
     LobbyDenied,
+    /// Authority-directed lobby removal; the recipient leaves silently after
+    /// its current receive pass, as with original immediate command kind 11.
+    LobbyRemoved,
     /// Only the adopted client connection identifies the requester.
     LobbyRequest(lobby::Request),
     Start(Start),
