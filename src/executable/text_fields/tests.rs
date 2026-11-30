@@ -52,6 +52,7 @@ fn fixture() -> Vec<u8> {
             }
         }
     }
+    crate::game_data::cards::seed_fixture(&mut bytes, 0x4408);
     // Complete invented descriptors for the named world-family extractor.
     for i in 0..52 {
         let row = 0x85a0 + 0x200 + i * 88;

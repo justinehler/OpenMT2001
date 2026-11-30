@@ -683,6 +683,7 @@ impl Intro {
                 }
             }
             if view.auction_visible()
+                && !view.options_visible()
                 && let (Some(menu), Some(auction)) = (
                     &self.menu,
                     view.live_status
@@ -1608,6 +1609,42 @@ impl Intro {
                         view.focus_category(category, &self.assets.selection);
                     }
                     view.mouse_buttons = [false; 2];
+                    view.double_click.clear();
+                    return;
+                }
+            }
+            if view.citizen.active.is_some() {
+                let point = view.pointer.filter(|_| {
+                    view.main_panel_visible()
+                        && view.details_visible
+                        && !view.strategic
+                        && !view.toolbar_right_held
+                });
+                // Only the link owns its gesture. scene_pointer excludes the
+                // report body from world picking; sibling controls keep input.
+                let (consumed, link) = view.citizen.link_mouse(
+                    button,
+                    point.map(|p| p.map(|v| v as f32 * 0.5)),
+                    pressed,
+                );
+                if let Some(link) = link
+                    && let Some(hit) = super::citizen::link_hit(
+                        &link,
+                        &self.assets.selection.blocks,
+                        &view.scene.inspection_buildings,
+                    )
+                    && let Err(error) = view.queue_actor_camera(
+                        hit,
+                        &self.assets.selection,
+                        camera_producer::ActorOrigin::Hyperlink,
+                        None,
+                        false,
+                    )
+                {
+                    view.save_dialog.fail(error);
+                }
+                if consumed {
+                    view.mouse_buttons[0] = false;
                     view.double_click.clear();
                     return;
                 }

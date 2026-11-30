@@ -232,7 +232,7 @@ fn restore(
 #[test]
 fn openings_and_construction_restore_once_in_saved_order_with_live_stock_cash_and_appearance() {
     let bytes = image();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     for reverse in [false, true] {
         let (mut world, mut roster) = world(&image);
         let (first, last) = if reverse {
@@ -342,7 +342,7 @@ fn openings_and_construction_restore_once_in_saved_order_with_live_stock_cash_an
 #[test]
 fn openings_preserve_future_deadlines_and_readmission() {
     let bytes = image();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     for (domain, outer, inner, expected_domain, expected_due) in [
         (ClockDomain::Total, 101, 90, ClockDomain::Total, 101),
         (ClockDomain::Total, 99, 90, ClockDomain::Total, 99),
@@ -368,7 +368,7 @@ fn openings_preserve_future_deadlines_and_readmission() {
 #[test]
 fn opening_reports_the_unverified_renderer_identity() {
     let bytes = image();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let (mut world, mut roster) = world(&image);
     let bytes = save(
         &mut world,
