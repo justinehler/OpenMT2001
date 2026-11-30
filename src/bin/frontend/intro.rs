@@ -1998,11 +1998,13 @@ impl Intro {
             [window.width, window.height],
         );
         frame_target.set_post_aa(&renderer, settings.post_aa);
-        // Seed the page from engine.ini, not the effective settings, so that
+        // Seed the page from saved preferences, not the effective settings, so that
         // --preset/--render overrides are never written back to the file.
-        let engine_page = crate::render_settings::EnginePage::new(
-            crate::render_settings::RenderSettings::load(&assets.inputs.profile_root),
-        );
+        let engine_page =
+            crate::render_settings::EnginePage::new(crate::render_settings::storage::load(
+                &assets.inputs.profile_root,
+                &openmt2001::player_config::config_path()?,
+            )?);
         Ok(Self {
             software_cursor,
             camera_worker: None,

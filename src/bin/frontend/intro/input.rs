@@ -76,9 +76,9 @@ impl Intro {
                 if !is_synthetic && event.state == ElementState::Pressed && !event.repeat {
                     match event.physical_key {
                         PhysicalKey::Code(KeyCode::F10 | KeyCode::Escape) => {
-                            if let Err(error) =
-                                self.engine_page.close(&self.assets.inputs.profile_root)
-                            {
+                            let result = openmt2001::player_config::config_path()
+                                .and_then(|path| self.engine_page.close(&path));
+                            if let Err(error) = result {
                                 eprintln!("Engine settings: {error}");
                                 self.engine_page.error = Some(error.to_string());
                             }

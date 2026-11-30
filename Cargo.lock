@@ -1541,6 +1541,7 @@ dependencies = [
  "png",
  "pollster 1.0.1",
  "rodio",
+ "serde_json",
  "sha2",
  "wgpu",
  "windows-sys 0.61.2",

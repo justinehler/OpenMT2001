@@ -923,6 +923,31 @@ mod render_settings_gpu_tests {
                 .rgba
         };
         let original = Blit::new(&device, wgpu::TextureFormat::Rgba8Unorm);
+        // Loading the shared configuration must preserve every Original pixel,
+        // both on first run and after an explicit reset with legacy settings.
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("original-config-pixels");
+        let config = scratch.0.join("config.json");
+        for saved in [false, true] {
+            if saved {
+                std::fs::write(scratch.0.join("engine.ini"), "preset=enhanced").unwrap();
+                crate::render_settings::storage::save(&config, &RenderSettings::original())
+                    .unwrap();
+            }
+            let settings = crate::render_settings::storage::load(&scratch.0, &config).unwrap();
+            assert_eq!(settings, RenderSettings::original());
+            let mut configured = Blit::with_filter(
+                &device,
+                wgpu::TextureFormat::Rgba8Unorm,
+                settings.present_filter,
+            );
+            configured.frame_layout = settings.frame_layout;
+            for [width, height] in [[12, 9], [640, 480], [1280, 720]] {
+                assert_eq!(
+                    render(&configured, width, height),
+                    render(&original, width, height)
+                );
+            }
+        }
         // The former presentation path is exactly this centred 4:3 viewport
         // with the unchanged Original sampler/shader. Compare every RGBA byte.
         let mut previous = Blit::new(&device, wgpu::TextureFormat::Rgba8Unorm);
