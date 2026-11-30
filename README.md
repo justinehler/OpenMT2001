@@ -46,7 +46,8 @@ They contain the engine and a minimal LGPL FFmpeg decoder; you still need your o
 3. Choose your own patch file if your copy is older than 1.4 or is missing files,
    or choose **Skip patch**. Setup reads the patch payload itself, checks space
    and copies the selected game inputs into a separate overlay. Your source and
-   patch are never modified or executed. Only a verified result is saved.
+   patch are never modified or executed. Patch results and version notices appear
+   in one final setup report. Only a verified result is saved.
    Rules target 1.4 for every copy; older and unknown copies are not yet fully
    supported. The known unpatched 1.0 disc executable still cannot initialize:
    setup saves the extracted files and explains how to supply a patch instead of

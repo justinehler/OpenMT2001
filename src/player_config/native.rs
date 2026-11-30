@@ -107,6 +107,9 @@ trait Dialogs {
         plan.extract(data, super::disc::available_space, |_| true)
     }
     fn continue_version(&mut self, message: &str) -> bool;
+    fn final_report(&mut self, message: &str, _warning: bool) -> bool {
+        self.continue_version(message)
+    }
     fn confirm_disc(&mut self, message: &str) -> bool {
         self.continue_version(message)
     }
@@ -191,9 +194,16 @@ impl Dialogs for NativeDialogs<'_> {
         retry(message)
     }
     fn continue_version(&mut self, message: &str) -> bool {
+        self.final_report(message, true)
+    }
+    fn final_report(&mut self, message: &str, warning: bool) -> bool {
         MessageDialog::new()
-            .set_title("OpenMT2001 game version")
-            .set_level(MessageLevel::Warning)
+            .set_title("OpenMT2001 setup report")
+            .set_level(if warning {
+                MessageLevel::Warning
+            } else {
+                MessageLevel::Info
+            })
             .set_description(message)
             .set_buttons(MessageButtons::OkCancel)
             .show()
@@ -205,6 +215,7 @@ fn finish(
     config: &mut Config,
     file: &Path,
     save_game: bool,
+    summary: Option<&str>,
     dialogs: &mut impl Dialogs,
 ) -> Result<Option<GamePaths>, String> {
     paths.validate()?;
@@ -213,10 +224,12 @@ fn finish(
             config.game = Some(paths);
             config.save(file)?;
         }
+        let message = summary.map_or(message.clone(), |summary| format!("{summary}\n\n{message}"));
         dialogs.disc_complete(&message);
         return Ok(None);
     }
     let mut changed = save_game;
+    let mut reported = false;
     if let Some(notice) = version_notice(&paths)? {
         let acknowledged = config
             .extensions
@@ -228,9 +241,13 @@ fn finish(
                     .any(|v| v.as_str() == Some(&notice.fingerprint))
             });
         if !acknowledged {
-            if !dialogs.continue_version(&notice.message) {
+            let message = summary.map_or(notice.message.clone(), |summary| {
+                format!("{summary}\n\n{}", notice.message)
+            });
+            if !dialogs.final_report(&message, true) {
                 return Ok(None);
             }
+            reported = true;
             let items = config
                 .extensions
                 .entry("acknowledged_inputs".to_owned())
@@ -245,6 +262,12 @@ fn finish(
             }
             changed = true;
         }
+    }
+    if !reported
+        && let Some(summary) = summary
+        && !dialogs.final_report(&format!("{summary}\n\nContinue with these files?"), false)
+    {
+        return Ok(None);
     }
     super::asset_view::prepare(
         &mut paths,
@@ -271,17 +294,21 @@ fn optional_patch(
 ) -> Result<Option<GamePaths>, String> {
     match dialogs.pick_patch() {
         PatchChoice::Cancel => Ok(None),
-        PatchChoice::Skip => finish(paths, config, file, true, dialogs),
+        PatchChoice::Skip => finish(paths, config, file, true, None, dialogs),
         PatchChoice::File(patch) => {
             let plan = super::patch_overlay::OverlayPlan::open(&paths, &patch)?;
             let data = data_directory()?;
-            if !dialogs.confirm_disc(&plan.description(&data)) {
-                return Ok(None);
-            }
             let staged = dialogs.extract_patch(&plan, &data)?;
             let mut updated = config.clone();
             staged.record(&mut updated);
-            let result = finish(staged.paths.clone(), &mut updated, file, true, dialogs)?;
+            let result = finish(
+                staged.paths.clone(),
+                &mut updated,
+                file,
+                true,
+                Some(&staged.report()),
+                dialogs,
+            )?;
             // A blocked executable is also saved so setup can be resumed. Keep
             // the view whenever finish successfully published its paths.
             if updated
@@ -403,7 +430,7 @@ fn resolve_setup_with_data(
         let paths = config.game.clone().unwrap_or(defaults);
         match paths.validate() {
             Ok(()) => {
-                return finish(paths, &mut config, path, false, dialogs);
+                return finish(paths, &mut config, path, false, None, dialogs);
             }
             Err(error) if config.game.is_some() && !dialogs.retry(&error) => return Ok(None),
             Err(_) => {}
@@ -491,6 +518,7 @@ mod tests {
         accept: bool,
         patch: Option<PathBuf>,
         patch_picks: usize,
+        reports: Vec<String>,
         cancel_patch: bool,
     }
     impl Ui {
@@ -503,6 +531,7 @@ mod tests {
                 accept: true,
                 patch: None,
                 patch_picks: 0,
+                reports: Vec::new(),
                 cancel_patch: false,
             }
         }
@@ -526,6 +555,10 @@ mod tests {
         fn retry(&mut self, message: &str) -> bool {
             self.errors.push(message.into());
             !self.folders.is_empty()
+        }
+        fn final_report(&mut self, message: &str, _: bool) -> bool {
+            self.reports.push(message.into());
+            self.continue_version(message)
         }
         fn continue_version(&mut self, _: &str) -> bool {
             self.warnings += 1;
@@ -557,6 +590,14 @@ mod tests {
             .unwrap()
             .unwrap();
         paths.validate().unwrap();
+        assert_eq!(
+            ui.reports.len(),
+            1,
+            "patch result and version notice share one report"
+        );
+        assert_eq!(ui.warnings, 1, "no separate patch confirmation");
+        assert!(ui.reports[0].contains("Verified overlay"));
+        assert!(ui.reports[0].contains("Unrecognized executable build"));
         let config = Config::load(&file).unwrap();
         assert_eq!(config.game, Some(paths.clone()));
         assert_eq!(

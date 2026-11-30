@@ -263,6 +263,15 @@ impl OverlayPlan {
     }
 }
 impl StagedOverlay {
+    /// The caller can combine this result with source/version or later validation
+    /// findings. This extraction step never opens a dialog or saves config.
+    pub fn report(&self) -> String {
+        format!(
+            "Patch: '{}'.\nVerified overlay: '{}'.\nThe selected runtime files and language passed setup validation. The game source and patch are unchanged; no installer was run.",
+            self.patch_file.display(),
+            self.paths.assets.display()
+        )
+    }
     pub fn record(&self, config: &mut Config) {
         config.extensions.insert("patch_overlay".into(), serde_json::json!({"patch": self.patch_file, "source": self.source, "assets": self.paths.assets}));
     }
