@@ -83,7 +83,7 @@ connected options (--host only):
   --actions FILE        timed actions for the local human (local runs support
                         buy, offer, property-sell, price, stock, rent, sell, takeover, demolish, convert, build,
                         card, card-target and rights;
-                        auction-leave, auction-bid and auction-pass scripts run separately;
+                        auction-leave, auction-bid and auction-pass can be mixed with city actions;
                         connected peers support all listed actions).
                         One `TICK ACTION ARGS...` per line: buy,
                         offer, build, price, stock, rent, sell, convert,
@@ -1230,10 +1230,6 @@ fn advance(
     let mut still = 0;
     let mut autosaves = 0;
     let mut responder = Responder::default();
-    let auction_script = options
-        .actions
-        .as_ref()
-        .is_some_and(|script| script.actions.iter().any(|timed| timed.action.is_auction()));
     let mut actions = options.actions.clone().map(actions::Runner::new);
     let mut incoming = options.incoming_offers.clone();
     incoming.sort_by_key(|offer| offer.tick);
@@ -1262,18 +1258,18 @@ fn advance(
                         next_incoming += 1;
                     }
                 }
-                let wanted = if auction_script {
-                    crate::live_host::InputPhase::Interface
-                } else {
-                    crate::live_host::InputPhase::Logic
-                };
-                if phase == wanted
-                    && let Some(runner) = &mut actions
-                {
-                    runner.run_due(
+                if let Some(runner) = &mut actions {
+                    runner.run_due_where(
                         session.world.clock.timing[0],
                         |action| {
-                            if auction_script {
+                            phase == if action.is_auction() {
+                                crate::live_host::InputPhase::Interface
+                            } else {
+                                crate::live_host::InputPhase::Logic
+                            }
+                        },
+                        |action| {
+                            if action.is_auction() {
                                 auction_actions::apply(host, session, assets, action)
                             } else {
                                 business_actions::apply_local(session, assets, action)
