@@ -82,7 +82,13 @@ const PROJECTION: [f32; 16] = [
 ];
 /// 41b800 calls 441150/441220, both using 4e8410 -> 4e7fe0 before wrapping.
 fn body_text(strings: &[Vec<u8>], panel: Panel) -> Result<Vec<u8>, String> {
-    let body = strings.get(panel.body as usize).ok_or("Card body")?;
+    let Some(body) = strings.get(panel.body as usize) else {
+        openmt2001::content_notice::once(
+            openmt2001::content_notice::Feature::Labels,
+            "An event-card label is unavailable in the supplied language bank; leaving its text empty.",
+        );
+        return Ok(Vec::new());
+    };
     let value = if let Some(amount) = panel.amount {
         let digits = ui::decimal2(f32::from_bits(amount))?
             .bytes()
@@ -314,6 +320,29 @@ impl Assets {
 mod tests {
     use super::*;
     use openmt2001::{pe::PeImage, player_manager::Player};
+    #[test]
+    fn missing_body_keeps_the_panel_available_and_reports_labels_once() {
+        let report = openmt2001::executable::notice::Report::default();
+        let _scope = report.enter();
+        let mut panel = panel(Some(17.25));
+        panel.body = i32::MAX as u32;
+        for _ in 0..3 {
+            assert!(
+                body_text(&text_rows(b"Invented"), panel)
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        assert_eq!(panel.amount, Some(17.25f32.to_bits()));
+        assert_eq!(
+            report
+                .notices()
+                .iter()
+                .filter(|n| n.feature == "Labels")
+                .count(),
+            1
+        );
+    }
     fn encoded(text: &[u8]) -> Vec<u8> {
         text.iter().map(|b| b - 32).collect()
     }

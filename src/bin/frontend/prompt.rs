@@ -19,13 +19,18 @@ fn card_body(request: &Request, strings: &[Vec<u8>]) -> Result<Vec<Vec<u8>>, Str
         &card.actor[..end],
         strings.first().ok_or("card language map missing")?,
     );
+    let Some(template) = strings.get(request.body as usize) else {
+        openmt2001::content_notice::once(
+            openmt2001::content_notice::Feature::Labels,
+            "An event-card label is unavailable in the supplied language bank; leaving its text empty.",
+        );
+        return Ok(Vec::new());
+    };
     // 41c906/41c947 use 441150 -> 4e8410 -> 4e7fe0, just as 41b800 does.
     // This also expands block references inside the card name in the notice.
     let mut body = vec![
         openmt2001::prompt_format::resource(
-            strings
-                .get(request.body as usize)
-                .ok_or("card body language missing")?,
+            template,
             strings,
             &[openmt2001::prompt_format::Argument::Glyphs(&name)],
         )
@@ -46,11 +51,19 @@ fn card_body(request: &Request, strings: &[Vec<u8>]) -> Result<Vec<Vec<u8>>, Str
         } else {
             [value.as_slice(), symbol.as_slice()].concat()
         };
+        let affected = card
+            .affected_body
+            .unwrap_or_else(|| request.body.wrapping_add(1));
+        let Some(template) = strings.get(affected as usize) else {
+            openmt2001::content_notice::once(
+                openmt2001::content_notice::Feature::Labels,
+                "An event-card label is unavailable in the supplied language bank; leaving its text empty.",
+            );
+            return Ok(body);
+        };
         body.push(
             openmt2001::prompt_format::resource(
-                strings
-                    .get(request.body.wrapping_add(1) as usize)
-                    .ok_or("card affected language missing")?,
+                template,
                 strings,
                 &[openmt2001::prompt_format::Argument::Glyphs(&currency)],
             )
@@ -71,6 +84,7 @@ fn card_body(request: &Request, strings: &[Vec<u8>]) -> Result<Vec<Vec<u8>>, Str
 #[allow(clippy::too_many_arguments)]
 fn text_quads(
     tab: &[u8],
+    language: &[u8],
     paragraphs: &[Vec<u8>],
     bounds: [f32; 4],
     center: bool,
@@ -87,7 +101,7 @@ fn text_quads(
             .try_into()
             .unwrap(),
     );
-    let rows = text_rows(tab, paragraphs, bounds, x_margin)?;
+    let rows = text_rows(tab, language, paragraphs, bounds, x_margin)?;
     let count = rows.len().max(1) as f64;
     let pitch = height + line_gap;
     let top = (f64::from(bounds[1]) + f64::from(y_margin)).trunc() as f32
@@ -131,17 +145,19 @@ const BODY_LINE_GAP: i32 = 2;
 
 fn text_rows(
     tab: &[u8],
+    language: &[u8],
     paragraphs: &[Vec<u8>],
     bounds: [f32; 4],
     x_margin: i32,
 ) -> Result<Vec<Vec<u8>>, String> {
     let mut rows = Vec::new();
     for text in paragraphs {
-        let (offsets, copy) = wrap_with_gap(
+        let (offsets, copy) = wrap_with_language(
             tab,
             text,
             (f64::from(bounds[2]) - f64::from(bounds[0]) - f64::from(x_margin) * 2.).trunc() as i32,
             -1,
+            language,
         )?;
         for pair in offsets.windows(2) {
             let end = pair[1].saturating_sub(1).min(copy.len());
@@ -776,6 +792,7 @@ impl Assets {
             let mut pages = self.fonts[font].clone();
             for quad in text_quads(
                 &self.tabs[font],
+                &self.strings[0],
                 &paragraphs,
                 bounds,
                 center,
@@ -1127,6 +1144,7 @@ mod tests {
             }
             let quads = super::text_quads(
                 fonts[&font],
+                &super::test_probe_language_map(),
                 &paragraphs,
                 bounds,
                 style == 4,
@@ -1459,7 +1477,14 @@ mod tests {
                 .collect::<Vec<_>>();
             let copy = &bytes[at..at + len];
             at += len;
-            let actual = super::wrap_with_gap(fonts[font], text, width as i32, gap).unwrap();
+            let actual = super::wrap_with_language(
+                fonts[font],
+                text,
+                width as i32,
+                gap,
+                &super::test_probe_language_map(),
+            )
+            .unwrap();
             assert_eq!(actual.0, expected, "case{case} id{id} width{width}");
             assert_eq!(actual.1, copy);
         }
@@ -1830,6 +1855,7 @@ mod resource_format_tests {
         // Real field resolution -> wrap -> Font::layout, body first, then centered title.
         let body = text_quads(
             &tab,
+            &test_language_map(),
             &script_field(&r, 1, &[row.clone()]).unwrap().unwrap(),
             [0., 0., 100., 24.],
             false,
@@ -1841,6 +1867,7 @@ mod resource_format_tests {
         .unwrap();
         let title = text_quads(
             &tab,
+            &test_language_map(),
             &script_field(&r, 0, &[row]).unwrap().unwrap(),
             [0., 0., 100., 24.],
             true,
@@ -1973,6 +2000,7 @@ mod desktop_quit_assets_tests {
         ];
         let body = text_quads(
             &assets.tabs[0],
+            &assets.strings[0],
             &[assets.strings[1766].clone()],
             body_bounds,
             true,
@@ -2298,11 +2326,30 @@ mod card_text_tests {
             body: 1,
             dismissal_id: 0,
             card: Some(CardText {
+                affected_body: None,
                 portrait: 0,
                 actor,
                 amount: Some(10f32.to_bits()),
             }),
         }
+    }
+    #[test]
+    fn missing_notice_body_does_not_fail_card_presentation() {
+        let report = openmt2001::executable::notice::Report::default();
+        let _scope = report.enter();
+        let mut request = request();
+        request.body = i32::MAX as u32;
+        for _ in 0..3 {
+            assert!(card_body(&request, &[Vec::new()]).unwrap().is_empty());
+        }
+        assert_eq!(
+            report
+                .notices()
+                .iter()
+                .filter(|n| n.feature == "Labels")
+                .count(),
+            1
+        );
     }
     #[test]
     fn peer_names_all_bytes_lengths_and_tokens_draw_in_card_and_human_dialogs() {
@@ -2340,6 +2387,7 @@ mod card_text_tests {
                         .collect::<Vec<_>>();
                     text_quads(
                         &tab,
+                        &rows[0],
                         &paragraphs,
                         [0., 0., 300., 120.],
                         false,
@@ -2454,4 +2502,20 @@ mod card_text_tests {
             }
         }
     }
+}
+
+#[cfg(test)]
+fn test_language_map() -> Vec<u8> {
+    (0..224).map(|glyph| glyph as u8).collect()
+}
+
+#[cfg(test)]
+fn test_probe_language_map() -> Vec<u8> {
+    // The original wrap probes injected these row0 entries. The geometry
+    // probe prefixed row0 with 32 zero bytes; it has the same three controls.
+    // They differ from the shipped alphabet used by the running game.
+    let mut row = vec![0; 256];
+    row[0x3c] = 28;
+    row[0x4e] = 46;
+    row
 }

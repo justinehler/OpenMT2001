@@ -88,7 +88,8 @@ fn sale_post_is_synchronous_before_owner_transfer_and_propagates_feedback_failur
 fn takeover_keeps_both_posts_before_transfer_even_for_the_same_account() {
     for (seller, value) in [(1, 250f32), (2, 250.), (2, 0.)] {
         let bytes = image_bytes();
-        let image = PeImage::parse(&bytes).unwrap();
+        let data = openmt2001::game_data::testing::authored_ai(&bytes).unwrap();
+        let image = PeImage::with_game_data(&bytes, &data).unwrap();
         let mut categories = [[0; 380]; 52];
         categories[0][5] = 1;
         let mut buildings = [[0; 916]];
@@ -179,7 +180,7 @@ fn property_posts_precede_owner_stores_and_keep_each_payment_separate() {
             refresh_counter: 0,
             accounting_enabled: false,
             current_player: None,
-            notification_threshold: 0.,
+            notification_threshold: Some(0.),
         };
         let mut postings = Vec::new();
         let result = world.apply(0, 0, value, &mut |world, call| {

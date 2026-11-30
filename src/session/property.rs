@@ -181,7 +181,12 @@ impl Session<'_> {
             categories: &mut self.world.city.categories,
             current,
             selected: Some(category),
-            allowance: i32::from_le_bytes(assets.image.at(0x541c7c, 4)?.try_into().unwrap()),
+            allowance: assets
+                .image
+                .game_data()?
+                .get(crate::game_data::economy::CONSTRUCTION_ALLOWANCE)
+                .map_err(|e| e.to_string())?
+                .amount,
             affordability_override: false,
         };
         property_offer::refresh(&mut panel, &mut world, assets.image, |_, _, _| Ok(()))?;
@@ -272,7 +277,12 @@ impl Session<'_> {
             categories: &mut self.world.city.categories,
             current,
             selected: Some(category),
-            allowance: i32::from_le_bytes(assets.image.at(0x541c7c, 4)?.try_into().unwrap()),
+            allowance: assets
+                .image
+                .game_data()?
+                .get(crate::game_data::economy::CONSTRUCTION_ALLOWANCE)
+                .map_err(|e| e.to_string())?
+                .amount,
             affordability_override: false,
         };
         // In a connected game a client's offer goes to the authority, and the

@@ -322,18 +322,19 @@ impl Assets {
             self.language(2243)?,
             self.language(2244)?.first() != Some(&0x4c),
         );
-        let mut text = self.language(1567)?.to_vec();
-        let mut from = 0;
-        for value in [&actor, &amount] {
-            let at = text[from..]
-                .windows(2)
-                .position(|p| p == [b'%' - 32, b's' - 32])
-                .ok_or("Auction bid substitution missing")?;
-            let at = at + from;
-            text.splice(at..at + 2, value.iter().copied());
-            from = at + value.len();
+        // 0x4e7fe0 scans the template once; an inserted name stays literal.
+        let output = openmt2001::prompt_format::resource(
+            self.language(1567)?,
+            &self.strings,
+            &[
+                openmt2001::prompt_format::Argument::Glyphs(&actor),
+                openmt2001::prompt_format::Argument::Glyphs(&amount),
+            ],
+        );
+        if !output.complete {
+            return Err("Auction bid substitution missing".into());
         }
-        Ok(text)
+        Ok(output.glyphs)
     }
     fn language(&self, id: u32) -> Result<&[u8], String> {
         self.strings
@@ -351,10 +352,12 @@ impl Assets {
         height: f32,
     ) -> Result<(), String> {
         let text = ui::supported_text(&self.tabs[font], text)?;
-        let (offsets, copy) = openmt2001::prompt_queue::wrap(
+        let (offsets, copy) = openmt2001::prompt_queue::wrap_with_language(
             &self.tabs[font],
             &text,
             (bounds[2] - bounds[0]).trunc() as i32,
+            0,
+            self.language(0)?,
         )?;
         let top = (bounds[1] + (bounds[3] - bounds[1] - (offsets.len() - 1) as f32 * height) * 0.5)
             .trunc();
@@ -477,6 +480,7 @@ fn announcement_names_follow_selected_language() {
             [ascii("Andr").unwrap(), vec![137]].concat(),
         ),
         (b"Dog".as_slice(), ascii("Dog").unwrap()),
+        (b"A%s%i<B<N".as_slice(), ascii("A%s%i<B<N").unwrap()),
     ] {
         let mut actor = [0; 96];
         actor[..name.len()].copy_from_slice(name);
