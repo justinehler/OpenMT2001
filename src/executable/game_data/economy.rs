@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 mod locate;
+mod residual;
 
 struct Source<'a, 'b> {
     raw: &'a RawPe<'b>,
@@ -262,6 +263,7 @@ pub(super) fn extract(image: &PeImage<'_>, builder: &mut StoreBuilder) -> Result
             }
         })(),
     )?;
+    residual::extract(&source, builder)?;
     Ok(())
 }
 

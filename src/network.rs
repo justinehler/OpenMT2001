@@ -301,6 +301,12 @@ pub fn process() -> &'static Owner {
 }
 
 impl Owner {
+    /// A retained process owner for multi-peer, multi-city integration tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn isolated_for_test() -> Result<&'static Self> {
+        Ok(Box::leak(Box::new(Self::new()?)))
+    }
+
     fn new() -> Result<Self> {
         let owner = OWNER_IDS
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
