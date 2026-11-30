@@ -119,7 +119,8 @@ fn original_tutorial_ten_navigator_held_pointer_passes() {
             intro.open_menu();
             let mut launch = super::super::camera_producer_live_tests::setup(&source);
             launch.preview = crate::singleplayer::Preview::Scenario(100010);
-            let (camera, _) = fresh_city_camera();
+            let (camera, controls) = fresh_city_camera();
+            let fixture_inputs = source.clone();
             let (tx, rx) = mpsc::channel();
             let worker = std::thread::Builder::new()
                 .stack_size(32 * 1024 * 1024)
@@ -135,17 +136,51 @@ fn original_tutorial_ten_navigator_held_pointer_passes() {
                 })
                 .unwrap();
             let mut loaded = rx.recv_timeout(Duration::from_secs(90)).unwrap().unwrap();
-            // This input test retains the already assembled scene. A separate
-            // existing daylight-refresh failure rejects some supplied normals.
-            loaded.environment_time = None;
-            loaded.logic_tick = None;
             let sender = loaded.fresh_session.as_ref().unwrap().clone();
-            let (tx, rx) = mpsc::channel();
-            tx.send(Ok(loaded)).unwrap();
-            intro.menu.as_mut().unwrap().load.visible = true;
-            intro.loading = Some(rx);
-            intro.draw(&presenter).unwrap();
-            assert!(intro.inspection.as_ref().unwrap().camera_producer.is_some());
+            // Use the shared CPU Inspection constructor for this input test.
+            // The original city/worker, navigator hit geometry and raw camera
+            // producer remain real; preparing city lighting is tested separately.
+            let initial = camera_producer::Initial::from_loaded(
+                &loaded,
+                camera_producer::Controls {
+                    camera,
+                    controls,
+                    inertia: openmt2001::camera::BlockCameraInertia::new(camera.eye, camera.target),
+                    saved: false,
+                    building: false,
+                    building_angle: 0.,
+                    selected: None,
+                },
+            )
+            .unwrap();
+            let publisher = loaded.camera_publisher.take().unwrap();
+            let mut view = Inspection::camera_refresh_test_fixture(
+                &fixture_inputs,
+                loaded.scene,
+                &intro.assets.navigation,
+            );
+            view.camera_ui = None;
+            view.navigator_bounds = intro.assets.navigator.bounds;
+            view.navigator_input = loaded.navigator_input;
+            view.camera_epoch = loaded.camera_epoch;
+            view.camera_producer = Some(
+                camera_producer::Producer::attach(&mut intro.camera_parked, publisher, &initial)
+                    .unwrap(),
+            );
+            initial.active.put(&mut view);
+            view._fresh_session = loaded.fresh_session;
+            view.auction_requests = loaded.auction_requests;
+            view.auction_audio_requests = loaded.auction_audio_requests;
+            view.transport_audio_requests = loaded.transport_audio_requests;
+            view.era_audio_requests = loaded.era_audio_requests;
+            view.gameplay_sound_requests = loaded.gameplay_sound_requests;
+            intro.inspection = Some(view);
+            let (reply, ready) = mpsc::channel();
+            sender.send(FreshRequest::UiCameraReady { reply }).unwrap();
+            ready
+                .recv_timeout(Duration::from_secs(30))
+                .unwrap()
+                .unwrap();
             sender.send(FreshRequest::Run(false)).unwrap();
             let _ = status(&mut intro, &sender);
             // Bootstrap the preceding lesson stages. The two consecutive utility
