@@ -1,6 +1,7 @@
 //! Player-local texture export. Sources supply the exact RGBA bytes used at upload,
 //! including complete atlas pages rather than their individual source rectangles.
 
+use crate::content_path::ContentPath as _;
 use crate::{archive::ArchiveIndex, pe::PeImage, scene_assets, texture::TextureSet};
 use image::{GrayImage, RgbaImage, imageops::FilterType};
 use std::{
@@ -150,7 +151,11 @@ impl TextureSource for OriginalTextures<'_> {
             .map_err(|_| "roads mesh must have two pages")?;
         let mut roads = crate::road_textures::Loader::default();
         for era in 0..=crate::road_textures::LAST_ERA {
-            let pages = roads.pages(&self.assets.join("Standard/roadtextures"), era, widths)?;
+            let pages = roads.pages(
+                &self.assets.content_join("Standard/roadtextures"),
+                era,
+                widths,
+            )?;
             for (i, rgba) in pages.iter().enumerate() {
                 visit(Texture {
                     name: &crate::road_textures::file_names(era)[i],
