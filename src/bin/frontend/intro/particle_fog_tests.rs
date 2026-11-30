@@ -52,14 +52,14 @@ fn assert_fog_tints_the_particles(clear: &[u8], unfogged: &[u8], fogged: &[u8]) 
         .zip(fogged.chunks_exact(4))
     {
         if clear == unfogged {
-            assert_eq!(fogged, clear, "fog must not touch uncovered pixels");
+            assert!(fogged == clear, "fog must not touch uncovered pixels");
         } else {
             covered += 1;
             assert!(fogged[2] >= unfogged[2]);
         }
     }
     assert!(covered > 0, "the particles must draw");
-    assert_ne!(fogged, unfogged, "the particles must take the fog");
+    assert!(fogged != unfogged, "the particles must take the fog");
 }
 
 /// A square synthetic model, enough to build a real `Scene` without originals.
@@ -150,7 +150,10 @@ fn chimney_smoke_takes_the_city_fog() {
     let unfogged = submit(&mut scene, None, "smoke-fog-off");
     let fogged = submit(&mut scene, Some(FOG), "smoke-fog-on");
     assert_fog_tints_the_particles(&clear, &unfogged, &fogged);
-    assert_eq!(submit(&mut scene, None, "smoke-fog-off-again"), unfogged);
+    assert!(
+        submit(&mut scene, None, "smoke-fog-off-again") == unfogged,
+        "switching fog off must restore the unfogged smoke"
+    );
 }
 
 #[test]
@@ -181,5 +184,8 @@ fn demolition_dust_takes_the_city_fog() {
     let unfogged = submit(None, "dust-fog-off");
     let fogged = submit(Some(FOG), "dust-fog-on");
     assert_fog_tints_the_particles(&clear, &unfogged, &fogged);
-    assert_eq!(first_fogged, fogged);
+    assert!(
+        first_fogged == fogged,
+        "preparing and refilling the dust must fog alike"
+    );
 }
