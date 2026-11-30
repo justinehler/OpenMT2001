@@ -69,6 +69,8 @@ pub struct Ticket {
     pub expected: Option<network::Content>,
 }
 enum Command {
+    #[cfg(test)]
+    FlushGameplay(mpsc::Sender<()>),
     Chat(Vec<u8>, Option<network::chat::Recipients>),
     Gameplay(network::SessionBinding, Option<Connection>, Box<Message>),
     /// An authority player message for the peer that owns its recipient.
@@ -1184,6 +1186,11 @@ fn run(
                 other => other,
             };
             let action = match command {
+                #[cfg(test)]
+                Command::FlushGameplay(done) => {
+                    done.send(()).map_err(|_| "Gameplay test waiter closed")?;
+                    continue;
+                }
                 Command::Authority(binding, peer) => {
                     owner.validate_binding(binding).map_err(|e| e.to_string())?;
                     if snapshot.as_ref().and_then(|s| s.local_row(peer)).is_none() {

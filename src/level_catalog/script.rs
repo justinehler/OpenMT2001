@@ -3,6 +3,7 @@
 use super::{Catalog, Labels, Registration};
 use crate::{
     economy::ftol_low_word,
+    executable::text_fields::TextEntry,
     lua4::{Runtime, Value},
     pe::PeImage,
 };
@@ -11,7 +12,7 @@ pub fn register_language(runtime: &mut Runtime, image: &PeImage<'_>) -> Result<(
     for binding in image.language_bindings()? {
         runtime.set_number(
             std::str::from_utf8(&binding.name).map_err(|e| e.to_string())?,
-            f64::from(binding.native_id),
+            f64::from(image.text_id(TextEntry::LanguageConstant(&binding.name))?),
         )?;
     }
     Ok(())
