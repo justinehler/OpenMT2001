@@ -3,6 +3,8 @@
 //! the live panel state Host publishes. The binary's `auction_panel` module
 //! draws it.
 
+pub mod map_hover;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Info {
     pub category: u32,
