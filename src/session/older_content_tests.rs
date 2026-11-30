@@ -69,7 +69,12 @@ fn exercise(root_key: &'static str) {
             )
             .unwrap();
             packed.overlay(2242, &board_language).unwrap();
-            assert!(!packed.row(u32::MAX).unwrap().is_empty());
+            assert!(
+                !packed
+                    .row(packed.row_count() as u32 + 20)
+                    .unwrap()
+                    .is_empty()
+            );
             let style =
                 crate::board_style::Style::load(&image, &root.join("Standard/fonts/board/usa"))
                     .unwrap();

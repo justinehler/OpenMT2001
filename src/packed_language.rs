@@ -50,6 +50,11 @@ impl PackedLanguage {
         Self::parse(&read("off")?, read("bin")?).map_err(|e| format!("{}: {e}", path.display()))
     }
     pub fn row(&self, id: u32) -> Result<&[u8], String> {
+        // Native identifiers are signed integers. Negative/sentinel bit
+        // patterns are malformed metadata, not absent optional labels.
+        if id > i32::MAX as u32 {
+            return Err(format!("actual language identifier{id} is negative"));
+        }
         match self.ranges.get(id as usize) {
             Some(range) => Ok(&self.bytes[range.clone()]),
             None => {
@@ -176,6 +181,7 @@ mod older_content_tests {
         let short = PackedLanguage::test_rows(vec![vec![], b"replacement".to_vec()]);
         base.overlay(2, &short).unwrap();
         assert_eq!(base.row(3).unwrap(), base.row(999).unwrap());
+        assert!(base.row(u32::MAX).is_err());
         assert!(base.overlay(0, &short).is_err());
         assert!(base.overlay(99, &short).is_err());
         assert!(PackedLanguage::parse(&[2, 0], vec![0]).is_err());
