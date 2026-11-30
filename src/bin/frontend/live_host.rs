@@ -37,9 +37,8 @@ fn synchronization_dialog_active(session: &Session<'_>) -> bool {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Status {
-    /// Ordered one-shot effects for the ordinary UI, which has no private
-    /// camera-review channel. Applied before publishing its ending screen.
-    pub end_presentation: Vec<camera_bridge::EndPresentation>,
+    /// Pending ordinary-UI effects. Cleanup and completion await their receipts.
+    pub end_presentation: Vec<camera_bridge::EndEffect>,
     pub autosave: Option<openmt2001::save_menu::AutosaveStatus>,
     pub time_display: openmt2001::time_panel::DisplayState,
     pub cash_arrow: openmt2001::cash_arrow::State,

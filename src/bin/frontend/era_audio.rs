@@ -135,6 +135,8 @@ pub struct Player {
     pending_token: Option<crate::audio_bus::focus::MusicToken>,
     prepared: Option<(bool, Vec<f32>)>,
     change_queued: bool,
+    frontend_pending: bool,
+    frontend_result: Option<Result<(), String>>,
     pub before_six: Option<(u32, crate::audio_bus::effects::Handle)>,
     next_handle: u32,
     warned_before_six_release: bool,
@@ -153,6 +155,8 @@ impl Player {
             pending_token: None,
             prepared: None,
             change_queued: false,
+            frontend_pending: false,
+            frontend_result: None,
             before_six: None,
             next_handle: 1,
             warned_before_six_release: false,
@@ -214,7 +218,21 @@ impl Player {
         self.pending_token = Some(self.music_owner.token()?);
         self.prepared = None;
         self.change_queued = false;
+        self.frontend_pending = true;
+        self.frontend_result = None;
         Ok(())
+    }
+    /// End waits for decode and attachment, not merely decoder creation. Keep
+    /// failures even when the ordinary draw audio service observes them first.
+    pub fn frontend_music_ready(&mut self) -> Result<bool, String> {
+        if let Some(result) = &self.frontend_result {
+            return result.clone().map(|()| true);
+        }
+        self.poll()?;
+        match &self.frontend_result {
+            Some(result) => result.clone().map(|()| true),
+            None => Ok(false),
+        }
     }
     fn start_song(
         &mut self,
@@ -240,6 +258,19 @@ impl Player {
     /// Poll decoding without advancing the per-frame fade. Camera request drains
     /// can call this several times in one draw; they are not audio services.
     pub fn poll(&mut self) -> Result<(), String> {
+        let result = self.poll_inner();
+        if self.frontend_pending {
+            if let Err(error) = &result {
+                self.frontend_result = Some(Err(error.clone()));
+                self.frontend_pending = false;
+            } else if self.pending.is_none() && self.prepared.is_none() {
+                self.frontend_result = Some(Ok(()));
+                self.frontend_pending = false;
+            }
+        }
+        result
+    }
+    fn poll_inner(&mut self) -> Result<(), String> {
         let Some((_, receiver)) = &self.pending else {
             if !self.change_queued {
                 self.replace_song()?;

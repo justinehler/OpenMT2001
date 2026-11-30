@@ -23,8 +23,17 @@ pub(in crate::intro) fn legacy(
     view: &mut Inspection,
     assets: &mut Assets,
     step: EndPresentation,
-) -> Result<(), String> {
-    present_inner(view, assets, None, step)
+    first: bool,
+) -> Result<bool, String> {
+    let frontend = step == EndPresentation::Frontend;
+    if first {
+        present_inner(view, assets, None, step)?;
+    }
+    if frontend {
+        view.era_audio_player.frontend_music_ready()
+    } else {
+        Ok(true)
+    }
 }
 fn present_inner(
     view: &mut Inspection,

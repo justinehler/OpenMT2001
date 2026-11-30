@@ -11,7 +11,9 @@ pub(super) struct State {
     applied: bool,
     next_step: usize,
     menu: Option<ResultMenu>,
-    presentation: Vec<camera_bridge::EndPresentation>,
+    presentation: Vec<camera_bridge::EndEffect>,
+    pending: Option<camera_bridge::EndEffect>,
+    public_ui: bool,
 }
 struct Played {
     index: usize,
@@ -23,7 +25,7 @@ struct Played {
     statistics_menu: ResultMenu,
 }
 impl State {
-    pub(super) fn take_presentation(&mut self) -> Vec<camera_bridge::EndPresentation> {
+    pub(super) fn take_presentation(&mut self) -> Vec<camera_bridge::EndEffect> {
         std::mem::take(&mut self.presentation)
     }
 
@@ -91,6 +93,12 @@ const STEPS: [Step; 15] = [
 ];
 
 impl Host {
+    /// The ordinary Intro presenter consumes End effects through Status.
+    /// Headless sessions have no UI effects; the camera bridge has its own ack.
+    pub fn enable_direct_end_presentation(&mut self) {
+        self.direct_end.public_ui = true;
+    }
+
     pub(super) fn bind_direct_end(&mut self, session: &Session<'_>) {
         if session.connected.is_none() && session.result_presentation().is_none() {
             session.scripts.runtime.retire_on_end(true);
@@ -115,7 +123,7 @@ impl Host {
         }
     }
     /// Worker boundary for direct endings. Sequence and connected requests keep
-    /// their existing paths. This is still after the Lua callback returns.
+    /// their existing paths. Pending UI effects suspend this transaction.
     pub(super) fn settle_direct_end(
         &mut self,
         session: &mut Session<'_>,
@@ -144,14 +152,16 @@ impl Host {
         }
         true
     }
-    /// Advance after applying a worker effect or admitting a UI effect to its
-    /// ordered publication. A retry never samples history or awards twice.
+    /// Advance only after each effect completes. Pending presentation yields to
+    /// the worker request loop; a retry never samples history or awards twice.
     fn run_end_steps(
         &mut self,
-        mut apply: impl FnMut(&mut Host, Step) -> Result<(), String>,
+        mut apply: impl FnMut(&mut Host, Step) -> Result<bool, String>,
     ) -> Result<(), String> {
         while let Some(&step) = STEPS.get(self.direct_end.next_step) {
-            apply(self, step)?;
+            if !apply(self, step)? {
+                break;
+            }
             self.direct_end.next_step += 1;
         }
         Ok(())
@@ -160,26 +170,45 @@ impl Host {
         &mut self,
         session: &Session<'_>,
         step: camera_bridge::EndPresentation,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         if self.camera_bridge.is_none() {
-            // Ordinary gameplay has no private camera-review channel. Carry
-            // its ordered UI effects with the next real status publication.
-            self.direct_end.presentation.push(step);
-            return Ok(());
+            return self.poll_end_presentation(step);
         }
         self.request_camera(camera_bridge::Operation::Apply {
             operation: camera_bridge::NativeOperation::EndPresentation(step),
             admission: self.camera_admission(session),
         })
-        .map(|_| ())
+        .map(|_| true)
         .map_err(|e| e.to_string())
+    }
+    fn poll_end_presentation(
+        &mut self,
+        step: camera_bridge::EndPresentation,
+    ) -> Result<bool, String> {
+        if !self.direct_end.public_ui {
+            return Ok(true);
+        }
+        if let Some(pending) = &self.direct_end.pending {
+            if pending.step() != &step {
+                return Err("End presentation acknowledgement out of order".into());
+            }
+            if !pending.completed()? {
+                return Ok(false);
+            }
+            self.direct_end.pending = None;
+            return Ok(true);
+        }
+        let effect = camera_bridge::EndEffect::new(step);
+        self.direct_end.presentation.push(effect.clone());
+        self.direct_end.pending = Some(effect);
+        Ok(false)
     }
     fn apply_end_step(
         &mut self,
         session: &mut Session<'_>,
         assets: &CommandAssets<'_, '_>,
         step: Step,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         use camera_bridge::EndPresentation as Ui;
         match step {
             Step::History => {
@@ -192,10 +221,14 @@ impl Host {
                 )?;
             }
             Step::StopFireworks => {
-                self.end_presentation(session, Ui::StopFireworks)?;
+                if !self.end_presentation(session, Ui::StopFireworks)? {
+                    return Ok(false);
+                }
             }
             Step::HideScenes => {
-                self.end_presentation(session, Ui::HideScenes)?;
+                if !self.end_presentation(session, Ui::HideScenes)? {
+                    return Ok(false);
+                }
                 self.time_runtime
                     .lock()
                     .map_err(|_| "Time runtime poisoned")?
@@ -208,7 +241,9 @@ impl Host {
                 self.event_list_opening = false;
             }
             Step::ResetTransport => {
-                self.end_presentation(session, Ui::ResetTransport)?;
+                if !self.end_presentation(session, Ui::ResetTransport)? {
+                    return Ok(false);
+                }
             }
             Step::InputPause => {
                 //4ba1f3: unlike Pause(), this increments reason0 only if the
@@ -221,17 +256,23 @@ impl Host {
                 }
             }
             Step::Mode0 => {
-                self.end_presentation(session, Ui::Mode0)?;
+                if !self.end_presentation(session, Ui::Mode0)? {
+                    return Ok(false);
+                }
             }
             Step::Mode4 => {
-                self.end_presentation(session, Ui::Mode4)?;
+                if !self.end_presentation(session, Ui::Mode4)? {
+                    return Ok(false);
+                }
             }
             Step::Inactive => {
                 self.game_active = false;
                 self.running = false;
             }
             Step::Frontend => {
-                self.end_presentation(session, Ui::Frontend)?;
+                if !self.end_presentation(session, Ui::Frontend)? {
+                    return Ok(false);
+                }
             }
             Step::Destination => {
                 let needs_stats = self.direct_end.requested.is_some_and(|r| r.0)
@@ -273,7 +314,7 @@ impl Host {
                 self.complete_direct_end();
             }
         }
-        Ok(())
+        Ok(true)
     }
     fn apply_direct_end(
         &mut self,

@@ -156,6 +156,70 @@ pub enum EndPresentation {
     Mode4,
     Frontend,
 }
+/// One ordinary-UI effect and its actual application result. Publishing a
+/// Status only transfers the request; it never authorizes the next End step.
+#[derive(Clone, Debug)]
+pub struct EndEffect {
+    step: EndPresentation,
+    result: Arc<std::sync::Mutex<EndReceipt>>,
+}
+#[derive(Debug, Default)]
+struct EndReceipt {
+    started: bool,
+    result: Option<Result<(), String>>,
+}
+impl PartialEq for EndEffect {
+    fn eq(&self, other: &Self) -> bool {
+        self.step == other.step && Arc::ptr_eq(&self.result, &other.result)
+    }
+}
+impl EndEffect {
+    pub fn new(step: EndPresentation) -> Self {
+        Self {
+            step,
+            result: Arc::new(std::sync::Mutex::new(EndReceipt::default())),
+        }
+    }
+    pub fn step(&self) -> &EndPresentation {
+        &self.step
+    }
+    /// Only the UI runs this closure. Even a cloned publication cannot replay
+    /// a completed effect; errors are acknowledged just as successes are.
+    pub fn apply(
+        &self,
+        apply: impl FnOnce(EndPresentation, bool) -> Result<bool, String>,
+    ) -> Result<bool, String> {
+        let mut receipt = self
+            .result
+            .lock()
+            .map_err(|_| "End presentation receipt poisoned")?;
+        if let Some(result) = &receipt.result {
+            return result.clone().map(|()| true);
+        }
+        let first = !receipt.started;
+        receipt.started = true;
+        let result = apply(self.step.clone(), first);
+        match &result {
+            Ok(false) => {} // e.g. frontend decoding is still in progress.
+            Ok(true) => receipt.result = Some(Ok(())),
+            Err(error) => receipt.result = Some(Err(error.clone())),
+        }
+        result
+    }
+    /// The worker never waits for the draw thread, including during an effect.
+    pub fn completed(&self) -> Result<bool, String> {
+        match self.result.try_lock() {
+            Ok(receipt) => match &receipt.result {
+                Some(result) => result.clone().map(|()| true),
+                None => Ok(false),
+            },
+            Err(std::sync::TryLockError::WouldBlock) => Ok(false),
+            Err(std::sync::TryLockError::Poisoned(_)) => {
+                Err("End presentation receipt poisoned".into())
+            }
+        }
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NativeOperation {
     EndPresentation(EndPresentation),

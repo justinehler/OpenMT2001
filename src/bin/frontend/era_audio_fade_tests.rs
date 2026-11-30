@@ -256,3 +256,25 @@ fn effects_only_commit_preserves_outgoing_member_and_next_fade_sample() {
     player.audio.commit_levels(None, previous, true);
     assert_eq!(player.song.as_ref().unwrap().source_level(), 63);
 }
+
+#[test]
+fn frontend_music_completion_waits_for_decode_and_retains_a_service_failure() {
+    let (mut player, _output) = owner(100);
+    let (sender, receiver) = mpsc::channel();
+    player.frontend_with(receiver).unwrap();
+    assert!(!player.frontend_music_ready().unwrap());
+    sender.send(Err("frontend decode refused".into())).unwrap();
+    assert_eq!(player.poll(), Err("frontend decode refused".into()));
+    // The normal audio drain may have logged the error before End polls it.
+    player.poll().unwrap();
+    assert_eq!(
+        player.frontend_music_ready(),
+        Err("frontend decode refused".into())
+    );
+    let (sender, receiver) = mpsc::channel();
+    player.frontend_with(receiver).unwrap();
+    assert!(!player.frontend_music_ready().unwrap());
+    sender.send(Ok(vec![0.25; 32768])).unwrap();
+    assert!(player.frontend_music_ready().unwrap());
+    assert!(player.song.is_some());
+}

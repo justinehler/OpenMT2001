@@ -23,6 +23,7 @@ typedef struct {
     int business_tag;
     int retire_on_end;
     int session_ended;
+    struct lua_longjmp *end_boundary;
     char error[512];
 } mt4_runtime;
 typedef struct {
@@ -262,7 +263,17 @@ static int host_result_end(lua_State *L) {
     lua_insert(L, 2);
     lua_pop(L, 1);
     result = host_call(L);
-    if (runtime->retire_on_end) runtime->session_ended = 1;
+    if (runtime->retire_on_end) {
+        /* Terminal offline End must not execute Lua against a half-finished
+         * city while the worker awaits public UI receipts. The Rust callback
+         * has returned. Unwind only C frames to our outer protected boundary,
+         * bypassing nested optional-initializer/error-recovery calls. This is
+         * retirement, not a script error; perform() reports it separately.
+         * Native4dab70 instead returns after its synchronous4ba1d0 transaction. */
+        runtime->session_ended = 1;
+        L->errorJmp = runtime->end_boundary;
+        luaD_breakrun(L, LUA_ERRRUN);
+    }
     return result;
 }
 
@@ -467,6 +478,7 @@ static void identity_proto(lua_State *L, mt4_operation *op, Proto *p, int depth)
 static void protected_operation(lua_State *L, void *data) {
     mt4_operation *op = (mt4_operation *)data;
     size_t i;
+    op->runtime->end_boundary = L->errorJmp;
     switch (op->action) {
     case 0:
         lua_pushuserdata(L, op->runtime);
@@ -726,6 +738,8 @@ static int perform(mt4_operation *op) {
     runtime->error[0] = 0;
     status = luaD_runprotected(runtime->state, protected_operation, op);
     lua_settop(runtime->state, 0);
+    runtime->end_boundary = NULL;
+    if (runtime->session_ended) return 0;
     return status ? status : op->status;
 }
 

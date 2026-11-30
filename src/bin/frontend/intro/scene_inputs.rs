@@ -317,6 +317,7 @@ impl SceneInputs {
                     .is_ok()
                 {
                     let mut host = crate::live_host::Host::new(host_eye);
+                    host.enable_direct_end_presentation();
                     macro_rules! cancelled_session {
                         () => {{
                             if let Some(error) = &host.failure {
