@@ -65,7 +65,6 @@
 1 src/bin/frontend/result_fireworks.rs
 2 src/bin/frontend/save_appearance.rs
 1 src/bin/frontend/scenario_three_play.rs
-1 src/bin/frontend/selection.rs
 1 src/bin/frontend/strategic_labels.rs
 8 src/bin/frontend/strategic_scene.rs
 1 src/bin/frontend/ui_text/resources.rs
@@ -73,13 +72,12 @@
 5 src/business_conversion.rs
 1 src/business_report/text.rs
 3 src/camera/script_api.rs
-1 src/category_ownership.rs
 2 src/city_people.rs
 3 src/demolition.rs
 3 src/event_cards/ai.rs
 4 src/event_cards/effects.rs
 1 src/event_cards/lifecycle.rs
-7 src/event_cards/selection.rs
+5 src/event_cards/selection.rs
 1 src/event_cards/targeted.rs
 1 src/human_messages.rs
 3 src/live_commands.rs

@@ -30,6 +30,31 @@ pub struct QueryHit {
     pub building: Option<usize>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Restriction {
+    #[default]
+    None,
+    Block(Option<u32>),
+    Building(Option<u32>),
+}
+
+/// Compatibility projection of the retained script restriction into the shared picker.
+pub fn restricted_hover(
+    projection: &QueryProjection,
+    categories: &[QueryCategory],
+    selected: Option<usize>,
+    mouse: [i32; 2],
+    restriction: Restriction,
+    strategic: bool,
+) -> Result<Option<QueryHit>, String> {
+    let mode = match restriction {
+        Restriction::None => HoverMode::Unrestricted(None),
+        Restriction::Block(id) => HoverMode::Blocks(id),
+        Restriction::Building(id) => HoverMode::SelectedBuildings(id),
+    };
+    hover_mode(projection, categories, selected, mouse, mode, strategic)
+}
+
 /// The branches preceding ordinary world/person picking at 0x4c2c3c.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HoverMode {
@@ -135,13 +160,12 @@ pub fn hover(
     hover_restricted(projection, categories, selected, mouse, None)
 }
 
-/// The tutorial's runtime building ID is applied in 4c3020 before screen_pick.
 pub fn hover_restricted(
     projection: &QueryProjection,
     categories: &[QueryCategory],
     selected: Option<usize>,
     mouse: [i32; 2],
-    only_building: Option<u32>,
+    only_id: Option<u32>,
 ) -> Result<Option<QueryHit>, String> {
     let mut nearest = f32::from_bits(0x497423f0);
     let mut category = None;
@@ -167,7 +191,7 @@ pub fn hover_restricted(
         if !item.visible {
             continue;
         }
-        building = nearest_building(projection, &item.buildings, mouse, only_building)?;
+        building = nearest_building(projection, &item.buildings, mouse, only_id)?;
         if building.is_some() {
             category = Some(index);
         }
@@ -536,6 +560,10 @@ pub fn block_markers(
         color,
     }))
 }
+
+#[cfg(test)]
+#[path = "picking_restriction_tests.rs"]
+mod restriction_tests;
 
 #[cfg(test)]
 mod tests {

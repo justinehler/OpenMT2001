@@ -3696,6 +3696,7 @@ fn original_construction_lifecycle_body() {
             }
             session
                 .advance_pending(
+                    &image,
                     &board,
                     &mut openmt2001::pending_world::Controls {
                         network_enabled: false,
@@ -3836,6 +3837,7 @@ fn original_construction_lifecycle_body() {
             session.world.clock.timing[0] += 1;
             session
                 .advance_pending(
+                    &image,
                     &board,
                     &mut openmt2001::pending_world::Controls {
                         network_enabled: false,
@@ -3850,8 +3852,7 @@ fn original_construction_lifecycle_body() {
                         | live_commands::PendingCall::World(
                             openmt2001::pending_world::Event::CreateEffect { .. },
                         )
-                        | live_commands::PendingCall::ReleaseEffect { .. }
-                        | live_commands::PendingCall::Refresh => Ok(0),
+                        | live_commands::PendingCall::ReleaseEffect { .. } => Ok(0),
                         live_commands::PendingCall::ReleaseBuilding { building, .. } => {
                             assert_eq!(building, slot);
                             released = true;

@@ -276,3 +276,99 @@ fn settings_reset_original_defaults_and_controls() {
         }
     }
 }
+
+#[test]
+fn graphics_radios_select_on_press_and_held_entry_without_release_activation() {
+    let assets = synthetic_assets();
+    let mut audio = Levels::default();
+    for in_game in [false, true] {
+        let mut view = View::default();
+        if in_game {
+            view.open_in_game();
+        } else {
+            view.open();
+        }
+        view.page = Some(Page::Graphics);
+        for (button, expected) in [
+            (Button::DetailLow, (0, 1)),
+            (Button::DetailMedium, (1, 1)),
+            (Button::DetailHigh, (2, 1)),
+            (Button::Bilinear, (2, 0)),
+            (Button::Trilinear, (2, 1)),
+        ] {
+            let p = point(&assets, Page::Graphics, button);
+            view.mouse(&assets, Some(p), true, &mut audio);
+            assert_eq!((view.graphics.detail, view.graphics.filtering), expected);
+            assert!(view.pointer_click_cue(&assets, Some(p)));
+            assert!(!view.pointer_click_cue(&assets, Some(p)), "held latch");
+            view.drag(&assets, None, &mut audio);
+            assert!(!view.pointer_click_cue(&assets, None));
+            view.mouse(&assets, None, false, &mut audio);
+            assert_eq!((view.graphics.detail, view.graphics.filtering), expected);
+            assert!(!view.pointer_click_cue(&assets, None), "silent release");
+        }
+        // Press outside, then enter two peers without releasing.
+        view.mouse(&assets, None, true, &mut audio);
+        for (button, detail) in [(Button::DetailLow, 0), (Button::DetailMedium, 1)] {
+            let p = point(&assets, Page::Graphics, button);
+            view.drag(&assets, Some(p), &mut audio);
+            assert_eq!(view.graphics.detail, detail);
+            assert!(view.pointer_click_cue(&assets, Some(p)));
+            assert!(!view.pointer_click_cue(&assets, Some(p)));
+        }
+        view.mouse(&assets, None, false, &mut audio);
+        assert_eq!(view.graphics.detail, 1);
+    }
+}
+
+#[test]
+fn gameplay_checkboxes_toggle_on_press_and_each_held_reentry() {
+    let assets = synthetic_assets();
+    let mut audio = Levels::default();
+    for in_game in [false, true] {
+        for button in [
+            Button::AutoRotate,
+            Button::InvertVertical,
+            Button::HardwareCursor,
+        ] {
+            let mut view = View::default();
+            if in_game {
+                view.open_in_game();
+            } else {
+                view.open();
+            }
+            view.page = Some(Page::Gameplay);
+            let initial = view.gameplay;
+            let p = point(&assets, Page::Gameplay, button);
+            view.mouse(&assets, Some(p), true, &mut audio);
+            let toggled = view.gameplay;
+            assert_ne!(toggled, initial, "{button:?} applies at press");
+            assert!(view.pointer_click_cue(&assets, Some(p)));
+            assert!(!view.pointer_click_cue(&assets, Some(p)));
+            assert_eq!(
+                view.gameplay, toggled,
+                "stationary hold does not toggle again"
+            );
+            view.drag(&assets, None, &mut audio);
+            assert!(!view.pointer_click_cue(&assets, None));
+            view.drag(&assets, Some(p), &mut audio);
+            assert_eq!(view.gameplay, initial, "held re-entry toggles again");
+            assert!(view.pointer_click_cue(&assets, Some(p)));
+            assert!(!view.pointer_click_cue(&assets, Some(p)));
+            view.mouse(&assets, Some(p), false, &mut audio);
+            assert_eq!(view.gameplay, initial, "release does not toggle");
+            assert!(!view.pointer_click_cue(&assets, Some(p)));
+            view.mouse(&assets, Some(p), true, &mut audio);
+            assert!(view.pointer_click_cue(&assets, Some(p)));
+            view.mouse(&assets, None, false, &mut audio);
+            assert_eq!(
+                view.gameplay, toggled,
+                "drag-off release retains the choice"
+            );
+            view.mouse(&assets, None, true, &mut audio);
+            view.cancel_input();
+            view.drag(&assets, Some(p), &mut audio);
+            assert_eq!(view.gameplay, toggled, "cancel ends held input");
+        }
+    }
+}
