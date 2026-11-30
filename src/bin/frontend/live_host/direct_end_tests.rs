@@ -624,6 +624,7 @@ fn lost_public_end_delivery_fails_without_awarding_or_replaying() {
         assert!(!host.poll_end_presentation(step.clone()).unwrap());
         drop(last_ui_copy); // UI torn down or a Status reply receiver was dropped.
         let error = host.poll_end_presentation(step).unwrap_err();
+        assert!(host.direct_end_presentation_failed());
         assert!(error.contains("UI delivery dropped before acknowledgement"));
         host.fail(error);
         assert!(!host.running && host.failure.is_some());
@@ -673,6 +674,7 @@ fn slow_or_unserviced_end_keeps_its_owner_and_completed_receipts_survive_drop() 
     drop(effects);
     assert!(host.poll_end_presentation(Ui::Frontend).unwrap());
     assert!(host.failure.is_none());
+    assert!(!host.direct_end_presentation_failed());
 }
 
 #[test]
@@ -685,6 +687,7 @@ fn retiring_end_owner_cancels_even_an_unpublished_status() {
         assert!(!host.poll_end_presentation(Ui::StopFireworks).unwrap());
         let delivery = published.then(|| host.direct_end.take_presentation());
         host.retire_direct_end_presentation();
+        assert!(host.direct_end_presentation_failed());
         assert!(
             host.failure
                 .as_ref()

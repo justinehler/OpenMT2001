@@ -14,6 +14,7 @@ pub(super) struct State {
     presentation: Vec<camera_bridge::EndEffect>,
     pending: Option<camera_bridge::EndAcknowledgement>,
     public_ui: bool,
+    presentation_failed: bool,
 }
 struct Played {
     index: usize,
@@ -107,6 +108,12 @@ impl Host {
         self.direct_end.public_ui = true;
     }
 
+    /// Presentation failed, but the process dispatch controllers may still be
+    /// returned after the Session and all of its owners have been retired.
+    pub fn direct_end_presentation_failed(&self) -> bool {
+        self.direct_end.presentation_failed
+    }
+
     /// Called when the owning UI/session is retired, including before its first
     /// Status delivery. Never infer retirement from a delay or lack of focus.
     pub fn retire_direct_end_presentation(&mut self) {
@@ -121,6 +128,7 @@ impl Host {
                     ),
                 },
             );
+            self.direct_end.presentation_failed = true;
             self.fail(error);
         }
     }
@@ -218,10 +226,14 @@ impl Host {
             if pending.step() != &step {
                 return Err("End presentation acknowledgement out of order".into());
             }
-            if !pending
-                .completed()
-                .map_err(|error| format!("Direct End {step:?}: {error}"))?
-            {
+            let completed = match pending.completed() {
+                Ok(completed) => completed,
+                Err(error) => {
+                    self.direct_end.presentation_failed = true;
+                    return Err(format!("Direct End {step:?}: {error}"));
+                }
+            };
+            if !completed {
                 return Ok(false);
             }
             self.direct_end.pending = None;
