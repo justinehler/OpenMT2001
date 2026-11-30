@@ -632,6 +632,7 @@ impl Intro {
     }
 
     pub fn draw(&mut self, presenter: &Presenter) -> Result<(), String> {
+        let _scope = self.assets.inputs.capabilities.enter();
         let saved_city = self.presenting_saved_city();
         let result = {
             let _scope = self.assets.inputs.capabilities.enter();

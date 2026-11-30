@@ -13,6 +13,7 @@ fn saved_auction_worker_rebuilds_and_saves() {
     let scratch = scratch_owner.0.clone();
     let selected = crate::save_menu::selected_profile_root(&scratch, b"Auction worker");
     let inputs = Arc::new(SceneInputs {
+        game_data: test_game_data(&executable),
         capabilities: openmt2001::executable::notice::Report::current(),
             process_runtime: None, //legacy fixture, not a process-owner assertion
             compatibility: crate::compatibility::Mode::StrictV14,

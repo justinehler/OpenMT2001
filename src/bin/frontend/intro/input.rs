@@ -10,6 +10,7 @@ impl Intro {
         event: &winit::event::WindowEvent,
         size: [u32; 2],
     ) -> bool {
+        let _scope = self.assets.inputs.capabilities.enter();
         if self.end_failure.is_some() {
             if end_failure::dismisses(event) {
                 self.end_failure = None;

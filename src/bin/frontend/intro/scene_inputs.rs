@@ -3,6 +3,9 @@ use super::*;
 use openmt2001::stall::{ReceiverExt, SenderExt};
 
 impl SceneInputs {
+    pub(super) fn image(&self) -> Result<openmt2001::pe::PeImage<'_>, String> {
+        openmt2001::pe::PeImage::with_game_data(&self.executable, &self.game_data)
+    }
     pub(super) fn styled_board(
         &self,
         image: &openmt2001::pe::PeImage<'_>,
@@ -359,7 +362,8 @@ impl SceneInputs {
                     if let Some((worker, capture, pavement)) = camera_connection {
                         // Host already classifies the typed install result;
                         // explicit retirement is not an incomplete simulation.
-                        match openmt2001::pe::PeImage::parse(&self.executable)
+                        match self
+                            .image()
                             .map_err(crate::live_host::camera_bridge::RequestError::from)
                             .and_then(|image| {
                                 host.install_camera_bridge(
@@ -421,7 +425,7 @@ impl SceneInputs {
                     {
                         host.fail(error);
                     }
-                    let image = match openmt2001::pe::PeImage::parse(&self.executable) {
+                    let image = match self.image() {
                         Ok(value) => value,
                         Err(error) => {
                             eprintln!("{error}");
@@ -1158,7 +1162,7 @@ impl SceneInputs {
                                             "Stopped session cannot submit construction".into()
                                         );
                                     }
-                                    let image = openmt2001::pe::PeImage::parse(&self.executable)?;
+                                    let image = self.image()?;
                                     let board = self.styled_board(&image)?;
                                     let file =
                                         openmt2001::build_file::BuildFile::parse(&self.build_file)?;
@@ -1233,7 +1237,7 @@ impl SceneInputs {
         let directory = request.launch.directory.clone();
         let profile_name = request.launch.participants[0].name.clone();
         let difficulty = request.launch.difficulty;
-        let image = openmt2001::pe::PeImage::parse(&self.executable)?;
+        let image = self.image()?;
         let board = self.styled_board(&image)?;
         let file = openmt2001::build_file::BuildFile::parse(&self.build_file)?;
         let index =
@@ -1362,7 +1366,7 @@ impl SceneInputs {
                 "level {scenario_id} is absent from the selected profile catalog"
             ));
         }
-        let image = openmt2001::pe::PeImage::parse(&self.executable)?;
+        let image = self.image()?;
         let board = self.styled_board(&image)?;
         let file = openmt2001::build_file::BuildFile::parse(&self.build_file)?;
         let index =
@@ -1510,7 +1514,7 @@ impl SceneInputs {
         let bytes =
             openmt2001::stall::read(path, openmt2001::stall_site!("scenario/audio file read"))
                 .map_err(|e| format!("{}: {e}", path.display()))?;
-        let image = openmt2001::pe::PeImage::parse(&self.executable)?;
+        let image = self.image()?;
         let scripts = self.maps.parent().ok_or("script directory missing")?;
         let catalog = crate::campaign_store::load_catalog(&image, scripts)?;
         let (save, index, [id, _, _, difficulty]) =
@@ -1916,7 +1920,7 @@ impl SceneInputs {
             scene::SceneBuilding,
         };
         self.ensure_appearance_assets(cache)?;
-        let image = openmt2001::pe::PeImage::parse(&self.executable)?;
+        let image = self.image()?;
         let board = self.styled_board(&image)?;
         let file = openmt2001::build_file::BuildFile::parse(&self.build_file)?;
         let mut prepared = std::collections::BTreeMap::new();
@@ -2051,7 +2055,7 @@ impl SceneInputs {
         }) {
             return Ok(());
         }
-        let image = openmt2001::pe::PeImage::parse(&self.executable)?;
+        let image = self.image()?;
         let board = self.styled_board(&image)?;
         let file = openmt2001::build_file::BuildFile::parse(&self.build_file)?;
         let mut prepared = std::collections::BTreeMap::new();
@@ -2195,7 +2199,7 @@ impl SceneInputs {
         cache: &mut SnapshotCache,
     ) -> Result<LoadedInspection, String> {
         let started = Instant::now();
-        let image = openmt2001::pe::PeImage::parse(&self.executable)?;
+        let image = self.image()?;
         let index =
             openmt2001::archive::ArchiveIndex::parse(&self.directory, self.archive.len() as u64)
                 .map_err(|e| e.to_string())?;

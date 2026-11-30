@@ -9,8 +9,9 @@ use crate::executable::{
 
 pub struct PeImage<'a> {
     view: View<'a>,
+    retained_data: Option<&'a crate::game_data::GameDataStore>,
+    named_data: std::sync::OnceLock<Result<crate::game_data::GameDataStore, String>>,
     text_namespace: std::sync::OnceLock<Option<crate::executable::text::TextNamespace>>,
-    auction_retry_cutoff: std::sync::OnceLock<Result<f32, String>>,
     names: crate::executable::registrations::names::Names,
     registrations:
         std::sync::OnceLock<Result<crate::executable::registrations::Registrations, String>>,
@@ -30,7 +31,8 @@ impl<'a> PeImage<'a> {
     /// This assumes the current 1.4 layout; it does not detect or adapt a build.
     pub fn parse(bytes: &'a [u8]) -> Result<Self, String> {
         Ok(Self {
-            auction_retry_cutoff: std::sync::OnceLock::new(),
+            retained_data: None,
+            named_data: std::sync::OnceLock::new(),
             registrations: std::sync::OnceLock::new(),
             text_namespace: std::sync::OnceLock::new(),
             names: Default::default(),
@@ -44,7 +46,8 @@ impl<'a> PeImage<'a> {
     /// Borrow validated raw/normalized/derived data from its shared owner.
     pub fn resolved(data: &'a ExecutableData) -> Self {
         Self {
-            auction_retry_cutoff: std::sync::OnceLock::new(),
+            retained_data: None,
+            named_data: std::sync::OnceLock::new(),
             view: View::Resolved(data),
             registrations: std::sync::OnceLock::new(),
             text_namespace: std::sync::OnceLock::new(),
@@ -160,24 +163,85 @@ impl<'a> PeImage<'a> {
         Ok(f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
     }
 
-    /// Typed parameter read, including the disc's checked integer conversion.
-    /// Resolved owners already carry this scalar under its canonical schema.
-    pub fn auction_retry_cutoff(&self) -> Result<f32, String> {
-        self.auction_retry_cutoff
+    /// Transitional PE facade: migrated consumers use named products while
+    /// later subsystem tasks remove the remaining address reads.
+    pub fn with_game_data(
+        bytes: &'a [u8],
+        data: &'a crate::game_data::GameDataStore,
+    ) -> Result<Self, String> {
+        let mut image = Self::parse(bytes)?;
+        image.retained_data = Some(data);
+        Ok(image)
+    }
+
+    pub fn game_data(&self) -> Result<&crate::game_data::GameDataStore, String> {
+        if let Some(data) = self.retained_data {
+            return Ok(data);
+        }
+        if let View::Resolved(data) = &self.view {
+            return data.game_data();
+        }
+        // Compatibility constructors used by isolated tools/tests. The live
+        // Assets/SceneInputs and headless path supply a retained store instead.
+        self.named_data
             .get_or_init(|| {
-                if let View::Identity { raw, bytes } = &self.view
-                    && let Some(binding) = crate::executable::known::auction_retry(raw, bytes)
-                        .map_err(|error| error.to_string())?
-                    && let crate::executable::resolver::BindingSource::Derived { bytes, .. } =
-                        binding.source
-                {
-                    let scalar: [u8; 4] = bytes
-                        .try_into()
-                        .map_err(|_| "invalid auction scalar length")?;
-                    return Ok(f32::from_le_bytes(scalar));
-                }
-                self.f32_at(crate::executable::schema::AUCTION_RETRY_CUTOFF.span.start.0)
+                crate::executable::game_data::extract(
+                    self,
+                    crate::executable::notice::Report::current(),
+                )
             })
-            .clone()
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    pub fn auction_retry_cutoff(&self) -> Result<f32, String> {
+        Ok(self
+            .game_data()?
+            .get(crate::game_data::OFFER_RETRY)
+            .map_err(|e| e.to_string())?
+            .loan_cash_cutoff)
+    }
+
+    /// Extract once; this source-only hook cannot be reached through GameData.
+    pub(crate) fn extract_auction_retry_cutoff(
+        &self,
+    ) -> Result<(f32, bool), crate::executable::resolver::ResolveError> {
+        use crate::executable::{
+            resolver::{BindingSource, ResolveError, Resolver},
+            schema::*,
+        };
+        if let View::Identity { raw, bytes } = &self.view
+            && let Some(binding) = crate::executable::known::auction_retry(raw, bytes)?
+            && let BindingSource::Derived { bytes, .. } = binding.source
+        {
+            let scalar: [u8; 4] = bytes
+                .try_into()
+                .map_err(|_| ResolveError::Malformed("invalid auction scalar length".into()))?;
+            return Ok((f32::from_le_bytes(scalar), true));
+        }
+        match &self.view {
+            View::Resolved(data) => {
+                let product = data.span(AUCTION_RETRY_CUTOFF.span)?;
+                let scalar: [u8; 4] = product
+                    .bytes
+                    .try_into()
+                    .map_err(|_| ResolveError::Malformed("invalid auction scalar length".into()))?;
+                Ok((
+                    f32::from_le_bytes(scalar),
+                    matches!(product.provenance, Provenance::Derived { .. }),
+                ))
+            }
+            View::Identity { raw, .. } => {
+                let scalar = raw
+                    .at(UserVa(AUCTION_RETRY_CUTOFF.span.start.0), 4)
+                    .map_err(|_| ResolveError::Unresolved(AUCTION_RETRY_CUTOFF.span))?;
+                Ok((
+                    f32::from_le_bytes(scalar.try_into().map_err(|_| {
+                        ResolveError::Malformed("invalid auction scalar length".into())
+                    })?),
+                    false,
+                ))
+            }
+        }
     }
 }

@@ -67,6 +67,14 @@ fn invented_operands_resolve_to_a_typed_scalar_with_provenance() {
             .unwrap();
         let view = data.view();
         assert_eq!(
+            view.game_data()
+                .unwrap()
+                .info(&crate::game_data::OFFER_RETRY.id())
+                .unwrap()
+                .availability,
+            crate::game_data::Availability::Derived
+        );
+        assert_eq!(
             view.auction_retry_cutoff().unwrap().to_bits(),
             (value as f32).to_bits()
         );
