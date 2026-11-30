@@ -5,6 +5,7 @@ use openmt2001::executable::text_fields::TextEntry;
 pub mod activity;
 #[path = "locator/citizen_panel.rs"]
 mod citizen_panel;
+pub use citizen_panel::CitizenTarget;
 #[path = "locator/navigator_report.rs"]
 mod navigator_report;
 #[path = "locator/report_text.rs"]

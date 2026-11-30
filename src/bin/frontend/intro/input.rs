@@ -1579,6 +1579,37 @@ impl Intro {
                     return;
                 }
             }
+            if view.citizen.active.is_some()
+                && view.main_panel_visible()
+                && view.details_visible
+                && !view.strategic
+                && view
+                    .pointer
+                    .is_some_and(|[x, y]| (0..392).contains(&x) && (0..640).contains(&y))
+            {
+                if button == winit::event::MouseButton::Left
+                    && let Some(link) = view
+                        .citizen
+                        .link_mouse(view.pointer.map(|p| p.map(|v| v as f32 * 0.5)), pressed)
+                    && let Some(hit) = super::citizen::link_hit(
+                        &link,
+                        &self.assets.selection.blocks,
+                        &view.scene.inspection_buildings,
+                    )
+                    && let Err(error) = view.queue_actor_camera(
+                        hit,
+                        &self.assets.selection,
+                        camera_producer::ActorOrigin::Hyperlink,
+                        None,
+                        false,
+                    )
+                {
+                    view.save_dialog.fail(error);
+                }
+                view.mouse_buttons = [false; 2];
+                view.double_click.clear();
+                return;
+            }
             if button == winit::event::MouseButton::Left
                 && let Some(policy) = self
                     .menu

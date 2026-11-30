@@ -214,3 +214,112 @@ fn citizen_async_pick_poll_follow_and_close_restores_entry_camera() {
     assert_eq!(producer.capture(), before);
     assert_eq!(reader.read(epoch).unwrap().capture(), before);
 }
+
+#[test]
+fn citizen_shortcut_queries_selected_level_not_session_tutorial_state() {
+    use openmt2001::level_catalog::{Catalog, Level, RECORD_SIZE};
+    let mut catalog = Catalog::default();
+    assert_eq!(selected_level_busy(&catalog), 0);
+    catalog.levels.push(Level {
+        bytes: [0; RECORD_SIZE],
+    });
+    catalog.selected = Some(0);
+    for (byte, busy) in [(0, 0), (1, 1), (2, 1), (255, 1)] {
+        catalog.levels[0].bytes[0x85c] = byte;
+        assert_eq!(selected_level_busy(&catalog), busy);
+    }
+    catalog.selected = None;
+    assert_eq!(selected_level_busy(&catalog), 0);
+}
+
+#[test]
+fn citizen_links_resolve_original_slots_instead_of_render_indices() {
+    use openmt2001::{board::Block, citizen::Link, render_scene::InspectionBuilding};
+    let blocks = [Block {
+        id: 4,
+        name: String::new(),
+        text_id: 0,
+        kind: 0,
+        center: [0.; 2],
+        size: [1.; 2],
+        pavement_color: 0,
+        flags: 0,
+        street_sides: 0,
+    }];
+    let building = |category, runtime_slot, saved_slot| InspectionBuilding {
+        category,
+        runtime_slot,
+        saved_slot,
+        lot: [0; 4],
+        height: 1,
+        kind: 0,
+        quality: 0,
+        saved_business: None,
+        initialized_business: None,
+        initialized_apartment: None,
+        saved_owner_character: None,
+        camera_entrance: None,
+        bounds: [[0.; 3]; 8],
+        center: [0.; 3],
+        radius: 1.,
+        translation: [0.; 3],
+    };
+    let buildings = [
+        building(9, Some(37), None),
+        building(4, Some(37), Some(99)),
+        building(4, None, Some(82)),
+    ];
+    let mut home = Link {
+        category: 4,
+        building: 37,
+        category_kind: 0,
+        business_kind: None,
+    };
+    assert_eq!(
+        link_hit(&home, &blocks, &buildings),
+        Some(crate::selection::Hit {
+            category: 0,
+            building: Some(1)
+        })
+    );
+    home.building = 82;
+    assert_eq!(
+        link_hit(&home, &blocks, &buildings).unwrap().building,
+        Some(2)
+    );
+    home.building = 99;
+    assert!(link_hit(&home, &blocks, &buildings).is_none());
+    home.category = 9;
+    assert!(link_hit(&home, &blocks, &buildings).is_none());
+}
+
+#[test]
+fn citizen_home_and_workplace_links_require_matching_press_and_release() {
+    use openmt2001::citizen::Link;
+    let home = Link {
+        category: 2,
+        building: 27,
+        business_kind: None,
+        category_kind: 1,
+    };
+    let workplace = Link {
+        category: 7,
+        building: 94,
+        business_kind: Some(5),
+        category_kind: 3,
+    };
+    let mut held = None;
+    for link in [&home, &workplace] {
+        assert!(activate_link(&mut held, Some(link.clone()), false).is_none());
+        assert!(activate_link(&mut held, Some(link.clone()), true).is_none());
+        assert_eq!(
+            activate_link(&mut held, Some(link.clone()), false),
+            Some(link.clone())
+        );
+        assert!(held.is_none());
+    }
+    activate_link(&mut held, Some(home.clone()), true);
+    assert!(activate_link(&mut held, Some(workplace.clone()), false).is_none());
+    activate_link(&mut held, Some(home), true);
+    assert!(activate_link(&mut held, None, false).is_none());
+}
