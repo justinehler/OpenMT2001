@@ -357,7 +357,16 @@ fn optional_art_and_labels_preserve_synthetic_city_ticks_with_one_notice_each() 
     }
     // The retry capability is resolved, so it is not a degradation. Blank
     // catalogues may independently lack their business and commodity labels.
-    let rows = report.notices();
+    let rows: Vec<_> = report
+        .notices()
+        .into_iter()
+        .filter(|row| {
+            matches!(
+                row.feature.as_str(),
+                "Ambient lights" | "Labels" | "Business labels" | "Commodity labels"
+            )
+        })
+        .collect();
     let data = image.game_data().unwrap();
     let mut missing_catalogues = 0;
     for (key, feature) in [

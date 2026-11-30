@@ -38,5 +38,6 @@ pub fn extract(
         }
     }
     super::text_fields::extract(image, &mut builder, &report)?;
+    super::transport::extract(image.raw(), &mut builder)?;
     builder.finish()
 }
