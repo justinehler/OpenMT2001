@@ -35,6 +35,11 @@ fn fixture(base: u32, shift: usize) -> (Vec<u8>, [Anchor; 5], [usize; 5]) {
         for (index, byte) in bytes[code..code + CONTEXT_SIZE].iter_mut().enumerate() {
             *byte = [0x40, 0x48, 0x41, 0x49, 0x42, 0x4a, 0x43, 0x4b][index % 8];
         }
+        // Both the image base/data operand and a relative call operand vary.
+        bytes[code + 16] = 0xe8;
+        let call_end = base + 0x1100 + i as u32 * 0x100 + 21;
+        let helper = base + 0x1f00 - shift as u32;
+        put(&mut bytes, code + 17, helper.wrapping_sub(call_end));
         bytes[code] = 0x6a;
         bytes[code + 1] = i as u8;
         bytes[code + PREFIX - 1] = 0xb8;
