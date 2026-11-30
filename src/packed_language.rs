@@ -296,7 +296,7 @@ mod namespace_tests {
 
     #[test]
     fn unknown_short_and_long_banks_preserve_rows_and_structural_bindings_can_override() {
-        for count in [3, 2428, 2450] {
+        for count in [1, 3, 2428, 2440, 2450] {
             // Format directives/repeated row shapes alone do not identify a role.
             let rows: Vec<Vec<u8>> = (0..count)
                 .map(|i| format!("value %i {i}").into_bytes())
@@ -311,6 +311,14 @@ mod namespace_tests {
                 rows.iter().map(Vec::as_slice).collect::<Vec<_>>()
             );
             assert_eq!(bank.row_count(), count);
+            let mut at = 0;
+            for (id, row) in rows.iter().enumerate() {
+                assert_eq!(bank.row_range(id as u32).unwrap(), at..at + row.len());
+                at += row.len();
+            }
+            if count < 3 {
+                continue;
+            }
             bank.bind(TextKey(1), NativeTextRow(2)).unwrap();
             assert_eq!(bank.row(1).unwrap(), rows[2]);
             bank.bind(TextKey(1), NativeTextRow(1)).unwrap();
@@ -339,24 +347,79 @@ mod namespace_tests {
         );
     }
 
-    #[test]
-    #[ignore = "requires LANGUAGE_OFF and LANGUAGE_BIN"]
-    fn supplied_canonical_bank_retains_every_row_byte() {
-        let off = fs::read(crate::fixtures::path("LANGUAGE_OFF")).unwrap();
-        let bin = fs::read(crate::fixtures::path("LANGUAGE_BIN")).unwrap();
-        let bank = PackedLanguage::parse(&off, bin.clone()).unwrap();
+    fn check_positional_bank(path: &Path) {
+        let off = fs::read(path.with_extension("off")).unwrap();
+        let bin = fs::read(path.with_extension("bin")).unwrap();
+        let mut bank = PackedLanguage::parse(&off, bin.clone()).unwrap();
         assert_eq!(bank.native_row_count(), off.len() / 2);
+        assert_eq!(bank.row_count(), off.len() / 2);
+        let projected = bank.rows();
         let mut at = 0;
         for (id, n) in off.as_chunks::<2>().0.iter().enumerate() {
-            let end = at + usize::from(u16::from_le_bytes([n[0], n[1]]));
-            assert_eq!(
-                bank.row(id as u32).unwrap(),
-                &bin[at..end],
-                "canonical key {id}"
-            );
+            let end = at + usize::from(u16::from_le_bytes(*n));
+            // Report identities only: failing tests must not print supplied text.
+            assert!(bank.row(id as u32).unwrap() == &bin[at..end], "key {id}");
+            assert!(projected[id] == &bin[at..end], "vector key {id}");
+            assert_eq!(bank.row_range(id as u32).unwrap(), at..end);
             at = end;
         }
         assert_eq!(at, bin.len());
+        drop(projected);
+        // Board projection must retain every prefix row and use each supplied
+        // suffix row, even when board row counts differ from the default bank.
+        for count in [1, 3, 210] {
+            let rows: Vec<Vec<u8>> = (0..count)
+                .map(|id| format!("invented board {id}").into_bytes())
+                .collect();
+            let board_off: Vec<_> = rows
+                .iter()
+                .flat_map(|r| (r.len() as u16).to_le_bytes())
+                .collect();
+            let board = PackedLanguage::parse(&board_off, rows.concat()).unwrap();
+            let mut expected: Vec<_> = bank.rows().iter().map(|r| r.to_vec()).collect();
+            let start = 2242;
+            let neutral = neutral_label(&expected[0]);
+            expected.resize_with(expected.len().max(start + count - 1), || neutral.clone());
+            for (id, row) in expected.iter_mut().enumerate().skip(start) {
+                *row = rows
+                    .get(id - start + 1)
+                    .cloned()
+                    .unwrap_or_else(|| neutral.clone());
+            }
+            let mut frontend_copy: Vec<_> = bank.rows().iter().map(|r| r.to_vec()).collect();
+            overlay_rows(&mut frontend_copy, start, &board).unwrap();
+            bank.overlay(start as u32, &board).unwrap();
+            assert!(frontend_copy == expected, "frontend board count {count}");
+            assert!(
+                bank.rows()
+                    .iter()
+                    .copied()
+                    .eq(expected.iter().map(Vec::as_slice)),
+                "retained board count {count}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires LANGUAGE"]
+    fn supplied_canonical_bank_retains_every_row_byte() {
+        check_positional_bank(&crate::fixtures::path("LANGUAGE").join("tycoon"));
+    }
+
+    #[test]
+    #[ignore = "requires PROMPT_LANGUAGE_EURO1 and PROMPT_LANGUAGE_EURO2"]
+    fn supplied_locale_banks_retain_rows_ranges_and_board_overlays() {
+        let mut checked = 0;
+        for fixture in ["PROMPT_LANGUAGE_EURO1", "PROMPT_LANGUAGE_EURO2"] {
+            for entry in fs::read_dir(crate::fixtures::path(fixture)).unwrap() {
+                let base = entry.unwrap().path().join("tycoon");
+                if base.with_extension("off").is_file() {
+                    check_positional_bank(&base);
+                    checked += 1;
+                }
+            }
+        }
+        assert_eq!(checked, 11);
     }
 
     fn check_older_bank(
