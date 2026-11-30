@@ -15,6 +15,9 @@ use winit::{
 };
 type Error = Box<dyn std::error::Error>;
 const FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 60);
+#[cfg(test)]
+#[path = "app/ffmpeg_decode_tests.rs"]
+mod ffmpeg_decode_tests;
 #[path = "app/physical_input.rs"]
 pub(crate) mod physical_input;
 
@@ -1167,9 +1170,7 @@ pub fn run() -> Result<(), Error> {
     let _diagnostic = openmt2001::stall::register("main/winit-render");
     let _stage = openmt2001::stall_stage!("winit event loop");
     let mut root = PathBuf::from("assets");
-    let mut ffmpeg = std::env::var_os("OPENMT2001_FFMPEG")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("ffmpeg"));
+    let mut ffmpeg = None;
     let mut scene_root = PathBuf::from("max");
     let mut executable = PathBuf::from("mc.exe");
     let mut intro_map = PathBuf::from("scripts/MAPS/intromap.lua");
@@ -1262,10 +1263,9 @@ pub fn run() -> Result<(), Error> {
                     .into()
             }
             "--ffmpeg" => {
-                ffmpeg = args
-                    .next()
-                    .ok_or("--ffmpeg requires executable path")?
-                    .into()
+                ffmpeg = Some(PathBuf::from(
+                    args.next().ok_or("--ffmpeg requires executable path")?,
+                ))
             }
             "--exit-after" => {
                 exit_after = Some(Duration::try_from_secs_f64(
@@ -1320,6 +1320,7 @@ pub fn run() -> Result<(), Error> {
         &intro_map,
         &language,
     )?;
+    let ffmpeg = openmt2001::ffmpeg_path::resolve(ffmpeg);
     openmt2001::player_startup::check_ffmpeg(&ffmpeg)?;
     let assets = Assets::load(&root, &ffmpeg, skip_splash)?;
     let music_path = root.join("Standard/sound/music/music_intro.wma");

@@ -11,10 +11,32 @@ TeCGraf, PUC-Rio. Its full notice is retained in
 The source origin and marked portability alterations are documented in
 [third_party/lua4/README.md](third_party/lua4/README.md).
 
-Cargo dependencies retain their respective licenses. FFmpeg is an external
-program supplied by the user; this repository does not bundle it. Original
-Monopoly Tycoon files are supplied by the player and are not covered by the
-project's license.
+Cargo dependencies retain their respective licenses. Original Monopoly Tycoon
+files are supplied by the player and are not covered by the project's license.
+
+## FFmpeg 8.0.3
+
+Packages include FFmpeg as a separate executable, copyright (c) 2000–2026
+FFmpeg developers, under LGPL 2.1 or later. The engine remains MIT licensed.
+The upstream license inventory and LGPL text are in `licenses/FFmpeg-LICENSE.md`
+and `licenses/FFmpeg-LGPL-2.1.txt`.
+
+Unmodified source: https://ffmpeg.org/releases/ffmpeg-8.0.3.tar.xz
+
+SHA-256: `6136812ea6d4e68bdba27e33c2a94382711cdf4f8602ffef056ff792bd6f9818`.
+
+`packaging/build-ffmpeg.sh` contains the complete configure allowlist and platform
+flags. Every binary package includes the exact configure line, `-buildconf`,
+`-L`, license inventory, LGPL text, and complete corresponding upstream source
+archive under `licenses/ffmpeg/`. FFmpeg libraries are linked statically;
+platform C/runtime libraries remain system dependencies. GPL, nonfree, version-3,
+network and autodetected external components are disabled.
+
+The allowlist supports MPEG-PS / MPEG-1 video + MP2 audio and ASF / WMA v2
+music, decoded to RGBA rawvideo or stereo 44.1 kHz float PCM. It enables only
+file/pipe I/O, MPEG video/audio parsers, scale/fps/format and audio conversion
+filters (plus the filter graph's null endpoints). Original WAV effects are
+uncompressed PCM decoded by the engine without FFmpeg.
 
 ## MMPX
 
