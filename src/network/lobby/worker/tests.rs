@@ -2844,12 +2844,12 @@ fn given_up_survivor_loses_its_session(stalled_successor: bool) {
     let (second, _) = clients.pop().unwrap();
     let (first, _) = clients.pop().unwrap();
     host.bind_world(1).unwrap();
-    first.bind_world(2).unwrap();
-    second.bind_world(3).unwrap();
-    let (stalled, other) = if stalled_successor {
-        (first, second)
+    let first_binding = first.bind_world(2).unwrap();
+    let second_binding = second.bind_world(3).unwrap();
+    let (stalled, binding, other) = if stalled_successor {
+        (first, first_binding, second)
     } else {
-        (second, first)
+        (second, second_binding, first)
     };
     let release = stall(&stalled);
     drop(host);
@@ -2863,6 +2863,9 @@ fn given_up_survivor_loses_its_session(stalled_successor: bool) {
         "a given-up survivor became a second authority"
     );
     assert!(!other.host_lost());
+    // Its city still has granted ticks to play, and their samples to send.
+    thread::sleep(Duration::from_millis(100));
+    stalled.validate_binding(binding).unwrap();
 }
 
 #[test]

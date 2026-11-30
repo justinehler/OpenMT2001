@@ -537,6 +537,12 @@ impl Drop for Handle {
         retire(self.owner, self.attempt);
     }
 }
+/// Keep the attempt's transport valid until its Handle is dropped.
+fn wait_for_drop(cancel: &AtomicBool) {
+    while !cancel.load(Ordering::Relaxed) {
+        thread::sleep(Duration::from_millis(10));
+    }
+}
 struct Retirement {
     owner: &'static Owner,
     attempt: Attempt,
@@ -1155,9 +1161,7 @@ fn run(
                             // NetworkFinalize drops the Handle at its due tick.
                             // Returning now would retire the owner before the
                             // simulation can consume the removal and its grant.
-                            while !cancel.load(Ordering::Relaxed) {
-                                thread::sleep(Duration::from_millis(10));
-                            }
+                            wait_for_drop(cancel);
                             return Ok(());
                         }
                         if !lost_authority {
@@ -1188,6 +1192,9 @@ fn run(
                                  responding while the host was replaced."
                             );
                             host_lost.store(true, Ordering::Relaxed);
+                            // The city still plays out its granted ticks and
+                            // their state samples before it drops the Handle.
+                            wait_for_drop(cancel);
                             return Ok(());
                         };
                         authority = successor;
