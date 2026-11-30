@@ -461,3 +461,9 @@ pub const COMMODITY_LABELS: ItemKey<CatalogLabels> =
 
 #[cfg(test)]
 mod tests;
+
+pub mod ai;
+pub mod world;
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;

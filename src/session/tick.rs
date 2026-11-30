@@ -801,13 +801,9 @@ impl Session<'_> {
                                             name,
                                             argument,
                                         }) => {
-                                            let bytes = image.at(name, 32)?;
-                                            let end = bytes
-                                                .iter()
-                                                .position(|&b| b == 0)
-                                                .ok_or("hourly event name unterminated")?;
-                                            let name = std::str::from_utf8(&bytes[..end])
-                                                .map_err(|e| e.to_string())?;
+                                            let data = image.game_data()?;
+                                            let Ok(callbacks) = data.get(crate::game_data::ai::SCRIPT_CALLBACKS) else { return Ok(false); };
+                                            let name = callbacks.name(name);
                                             script_context.update_clock(clock);
                                             let players: Vec<_> = self
                                                 .roster

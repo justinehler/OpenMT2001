@@ -6,6 +6,8 @@ use crate::game_data::{
     Absence, GameDataStore, OFFER_RETRY, OfferRetry, Requirement, SourceId, StoreBuilder,
 };
 
+mod category;
+
 pub fn extract(
     image: &crate::pe::PeImage<'_>,
     report: super::notice::Report,
@@ -63,5 +65,7 @@ pub fn extract(
     super::text_fields::extract(image, &mut builder, &report)?;
     economy::extract(image, &mut builder)?;
     super::transport::extract(image.raw(), &mut builder)?;
+    category::register(image, &mut builder)?;
+    super::ai::register(image, &mut builder)?;
     builder.finish()
 }
