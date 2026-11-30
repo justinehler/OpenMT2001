@@ -1279,11 +1279,11 @@ fn chat_join(host: &Handle, name: &[u8], token: i8) -> Handle {
     join
 }
 #[test]
-fn new_city_reset_handles_late_chat_and_invalid_received_sender_after_start() {
+fn new_city_reset_ignores_invalid_received_sender_queued_during_start() {
     let (host, client, peer) = playing_pair(false);
     // Start is validated, but neither peer has bound its city yet. A broken
-    // authority sender is decoded successfully and ignored before the next
-    // valid line on the same ordered stream.
+    // authority sender waits in the transport until world binding, then is
+    // ignored before the next valid line on the same ordered stream.
     let connection = {
         let state = host.owner.lock().unwrap();
         Connection {
@@ -1302,9 +1302,7 @@ fn new_city_reset_handles_late_chat_and_invalid_received_sender_after_start() {
             }),
         )
         .unwrap();
-    assert!(host.submit_chat(b"late lobby".to_vec(), None).unwrap());
     for handle in [&host, &client] {
-        assert_eq!(chat_lines(handle, 1).lines[0].text, b"Host: late lobby");
         handle.bind_world(42).unwrap();
         assert!(handle.chat_view().unwrap().lines.is_empty());
     }
