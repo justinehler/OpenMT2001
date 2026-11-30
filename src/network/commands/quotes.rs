@@ -46,9 +46,7 @@ impl<'a> Quotes<'a> {
         base_values: [u32; CATEGORIES],
     ) -> Result<Self, String> {
         let scale = image
-            .game_data()?
-            .get(crate::game_data::economy::PROPERTY_VOLUME)
-            .map_err(|e| e.to_string())?
+            .item(crate::game_data::economy::PROPERTY_VOLUME)?
             .scale
             .abs();
         // The tallest landscape business the catalog allows.
@@ -111,9 +109,7 @@ impl<'a> Quotes<'a> {
         };
         let discount = self
             .image
-            .game_data()?
-            .get(crate::game_data::economy::CONSTRUCTION_ALLOWANCE)
-            .map_err(|e| e.to_string())?
+            .item(crate::game_data::economy::CONSTRUCTION_ALLOWANCE)?
             .discount;
         let quote = |category_value, hour, utilities: u32| -> Result<ConstructionCost, String> {
             crate::building_binding::construction_cost_with_parameters(

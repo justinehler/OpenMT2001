@@ -431,85 +431,46 @@ fn has_cut_scene_end_handler(runtime: &mut crate::lua4::Runtime) -> Result<bool,
 }
 
 /// Original4b1bc0 constructs one opening title, eleven shuffled programmer
-/// names from the table at545274, then these twenty fixed credit records.
+/// names, then twenty fixed credit records.
 /// The RNG at8b06e8 is separate from Lua Random.ZeroTo's93aee8 node.
-pub fn credit_descriptors(
-    image: &crate::pe::PeImage<'_>,
-    random_state: &mut u32,
-) -> Result<Vec<[u32; 6]>, String> {
-    const FIXED: [[u32; 6]; 20] = [
-        [0, 0x545544, 0, 0, 0, 0],
-        [0, 0x545534, 0, 0, 0, 0],
-        [0x6fc, 0x5454f0, 0x5454fc, 0x545514, 0x545528, 0],
-        [0x6ec, 0, 0, 0, 0, 0],
-        [0x6ee, 0x5454e0, 0, 0, 0, 0],
-        [0x6ef, 0x5454d0, 0, 0, 0, 0],
-        [0x6f0, 0x5454c0, 0, 0, 0, 0],
-        [0x6f1, 0x5454ac, 0, 0, 0, 0],
-        [0x6f2, 0x5454a0, 0, 0, 0, 0],
-        [0x6f3, 0x545484, 0x545490, 0, 0, 0],
-        [0x6f4, 0x545474, 0, 0, 0, 0],
-        [0x6f5, 0x545464, 0, 0, 0, 0],
-        [0x6f6, 0x545414, 0x545424, 0x545434, 0x545444, 0x545454],
-        [0x6f6, 0x5453e8, 0x5453f8, 0x545408, 0, 0],
-        [0x6f7, 0x5453d4, 0, 0, 0, 0],
-        [0x6f8, 0x5453c4, 0, 0, 0, 0],
-        [0x6f9, 0x5453b0, 0, 0, 0, 0],
-        [0x6fa, 0x5453a4, 0, 0, 0, 0],
-        [0x6fb, 0x54537c, 0x545388, 0x545394, 0, 0],
-        [0x704, 0x545344, 0x545364, 0x545370, 0, 0],
-    ];
-    let mut order = [0u32; 11];
-    for (slot, value) in order.iter_mut().enumerate() {
-        *value = slot as u32;
-    }
-    for i in 0..11 {
-        *random_state = random_state.wrapping_mul(0x343fd).wrapping_add(0x269ec3);
-        let pick = ((*random_state >> 16) & 0x7fff) as usize % 11;
-        order.swap(i, pick);
-    }
-    let mut rows = Vec::with_capacity(32);
-    rows.push([0x6eb, 0, 0, 0, 0, 0]);
-    for position in order {
-        let address = 0x545274 + position * 4;
-        let name = u32::from_le_bytes(image.at(address, 4)?.try_into().unwrap());
-        rows.push([0, name, 0, 0, 0, 0]);
-    }
-    rows.extend(FIXED);
-    Ok(rows)
-}
-
 pub fn credit_lines(
     image: &crate::pe::PeImage<'_>,
     random_state: &mut u32,
 ) -> Result<Vec<CreditRow>, String> {
-    credit_descriptors(image, random_state)?
-        .into_iter()
-        .map(|row| {
-            let mut names = Vec::new();
-            for address in row[1..].iter().copied().filter(|&address| address != 0) {
-                let bytes = image.at(address, 96)?;
-                let end = bytes
-                    .iter()
-                    .position(|&value| value == 0)
-                    .ok_or("credit name lacks original terminator")?;
-                let encoded = bytes[..end]
-                    .iter()
-                    .map(|&value| {
-                        value
-                            .checked_sub(32)
-                            .filter(|&value| value < 95)
-                            .ok_or_else(|| "credit name has unsupported font glyph".to_string())
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                names.push(encoded);
-            }
-            Ok(CreditRow {
-                heading_id: (row[0] != 0).then_some(row[0]),
-                names,
+    let credits = image.item(crate::game_data::credits::CREDITS)?;
+    let mut order: [usize; 11] = std::array::from_fn(|slot| slot);
+    for i in 0..order.len() {
+        *random_state = random_state.wrapping_mul(0x343fd).wrapping_add(0x269ec3);
+        let pick = ((*random_state >> 16) & 0x7fff) as usize % order.len();
+        order.swap(i, pick);
+    }
+    let glyphs = |name: &Vec<u8>| {
+        name.iter()
+            .map(|&value| {
+                value
+                    .checked_sub(32)
+                    .filter(|&value| value < 95)
+                    .ok_or_else(|| "credit name has unsupported font glyph".to_string())
             })
-        })
-        .collect()
+            .collect::<Result<Vec<_>, _>>()
+    };
+    let mut rows = vec![CreditRow {
+        heading_id: Some(credits.opening.0),
+        names: Vec::new(),
+    }];
+    for position in order {
+        rows.push(CreditRow {
+            heading_id: None,
+            names: vec![glyphs(&credits.programmers[position])?],
+        });
+    }
+    for record in &credits.records {
+        rows.push(CreditRow {
+            heading_id: record.heading.map(|heading| heading.0),
+            names: record.names.iter().map(glyphs).collect::<Result<_, _>>()?,
+        });
+    }
+    Ok(rows)
 }
 
 #[cfg(test)]

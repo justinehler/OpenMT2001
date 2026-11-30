@@ -80,7 +80,9 @@ impl Session<'_> {
                             player,
                             1,
                             city.auction.offer_view().map(|a| a.category),
-                            image.f32_at(0x5250e0)?,
+                            image
+                                .item(crate::game_data::ai::VALUATION_LIMITS)?
+                                .final_percent,
                             &mut amount,
                             |call, player| scoring.dispatch(call, player),
                         )?;

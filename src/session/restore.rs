@@ -9,6 +9,8 @@ mod event_cards;
 mod held_cards;
 mod openings;
 pub mod presentation;
+#[cfg(test)]
+mod profile_table_tests;
 use construction::QueuedCommand;
 
 /// Presentation emitted synchronously by native saved actions. State has
@@ -775,7 +777,11 @@ impl<'data> Session<'data> {
                 .players
                 .iter()
                 .any(|player| word(&player.bytes, 0x154) != 0)
-            || assets.image.f32_at(0x525040)? != 0.
+            || assets
+                .image
+                .item(crate::game_data::economy::PROPERTY_RELEASE)?
+                .city_price
+                != 0.
         {
             return Err("saved immediate property release requires native zero-price City/self-buyer human-only branch or priced self-buyer presentation owner".into());
         }
@@ -995,12 +1001,12 @@ impl<'data> Session<'data> {
         let mut introductions = Vec::new();
         crate::era::advance(era, &mut self.world.clock, |call, _| {
             if let crate::era::Call::Script {
-                name,
+                introduction,
                 delay,
                 argument,
             } = call
             {
-                introductions.push((name, delay, argument));
+                introductions.push((introduction, delay, argument));
             }
             Ok(())
         })?;
@@ -1042,13 +1048,11 @@ impl<'data> Session<'data> {
         let mut geometry =
             BuildingGeometry::new(assets.board, assets.file, std::mem::take(&mut self.models));
         let result = (|| {
-            for (name, delay, argument) in introductions {
-                let raw = assets.image.at(name, 32)?;
-                let length = raw
-                    .iter()
-                    .position(|&byte| byte == 0)
-                    .ok_or("era event name unterminated")?;
-                let name = std::str::from_utf8(&raw[..length]).map_err(|e| e.to_string())?;
+            let events = assets
+                .image
+                .item(crate::game_data::scripts::ERA_INTRODUCTIONS)?;
+            for (introduction, delay, argument) in introductions {
+                let name = events.names[introduction].as_str();
                 self.scripts.trigger_event(
                     (name, delay, argument),
                     &mut self
@@ -1989,6 +1993,9 @@ impl<'data> Session<'data> {
                 0x591318,
             )?;
             let hour = self.world.clock.hour() as i32;
+            let construction = assets
+                .image
+                .item(crate::game_data::economy::CONSTRUCTION_ALLOWANCE)?;
             let city = &mut self.world.city;
             let mut planner = crate::ai_script::planning::World {
                 image: assets.image,
@@ -2002,14 +2009,8 @@ impl<'data> Session<'data> {
                 components: &mut city.construction_components,
                 hour,
                 mode: city.objective.kind as u32,
-                allowance: i32::from_le_bytes(
-                    assets
-                        .image
-                        .at(0x541c7c, 4)?
-                        .try_into()
-                        .map_err(|_| "AI allowance truncated")?,
-                ),
-                discount: assets.image.f32_at(0x53be78)?,
+                allowance: construction.amount,
+                discount: construction.discount,
                 affordability_override: false,
             };
             self.roster.scripts.initialize_loaded(

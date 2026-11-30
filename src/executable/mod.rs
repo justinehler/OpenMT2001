@@ -23,6 +23,7 @@ pub mod resident_testing;
 mod residents;
 pub mod resolver;
 pub mod schema;
+mod session_text;
 pub mod text;
 mod text_banks;
 pub mod text_fields;

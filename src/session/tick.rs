@@ -783,9 +783,9 @@ impl Session<'_> {
                                                         self.building_styles=self.era_styles[crate::building_styles::bank(index as u32)].clone();
                                                     },
                                                     crate::era::Call::Music{era,repeat}=>{boundary(Event::EraMusic{era,repeat},clock)?;},
-                                                    crate::era::Call::Script{name,delay,argument}=>{
-                                                        let raw=image.at(name,32)?;let n=raw.iter().position(|b|*b==0).ok_or("era event name unterminated")?;
-                                                        let name=std::str::from_utf8(&raw[..n]).map_err(|e|e.to_string())?;
+                                                    crate::era::Call::Script{introduction,delay,argument}=>{
+                                                        let events=image.game_data()?.get(crate::game_data::scripts::ERA_INTRODUCTIONS).map_err(|e|e.to_string())?;
+                                                        let name=events.names[introduction].as_str();
                                                         script_context.update_clock(clock);
                                                         let players:Vec<_>=self.roster.manager.players.iter().map(|p|Some(business_binding::Player{identity:p.reference,kind:u32::from_le_bytes(p.bytes[0x154..0x158].try_into().unwrap())})).collect();
                                                         std::mem::swap(context.utilities,&mut self.hooks.utilities);
