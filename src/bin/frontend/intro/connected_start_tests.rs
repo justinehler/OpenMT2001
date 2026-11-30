@@ -5,27 +5,34 @@ use openmt2001::network::{
 };
 
 #[test]
-fn per_peer_economy_blanks_authority_footprint_cache_but_keeps_shared_fields() {
+fn per_peer_economy_blanks_reported_byte241_and_cache_but_keeps_shared_fields() {
     let make = |cached_max: u32| {
         let mut record = vec![7; 80]; // Utility and property state.
         record.extend_from_slice(&[0; 9 + 12]); // Pause and frequency words.
-        record.extend_from_slice(&40u32.to_le_bytes());
-        record.extend_from_slice(&[3; 40]); // Two process timer records.
+        record.extend_from_slice(&100u32.to_le_bytes());
+        record.extend_from_slice(&[3; 100]); // Five process timer records.
         record.extend_from_slice(&[5; 8]); // Building selection pair.
         record.extend_from_slice(&[9; 16]); // Construction quote scratch.
-        for _ in 0..52 {
+        for category in 0..52 {
             record.extend_from_slice(&1u32.to_le_bytes());
-            record.extend_from_slice(&cached_max.to_le_bytes());
+            let maximum = if category == 0 { 36 } else { cached_max };
+            record.extend_from_slice(&maximum.to_le_bytes());
         }
         record
     };
-    let (mut host, mut client) = (make(15), make(8));
-    assert_ne!(host, client);
+    // This is the connected five-timer layout: byte 241 is the low byte
+    // of category 1's maximum vacant area, not a utility/property balance.
+    let (mut host, mut client) = (make(30), make(20));
+    assert_eq!((host[241], client[241]), (30, 20));
+    assert_eq!(
+        host.iter().zip(&client).position(|(a, b)| a != b),
+        Some(241)
+    );
     per_peer_economy(&mut host, 80).unwrap();
     per_peer_economy(&mut client, 80).unwrap();
     assert_eq!(host, client);
     assert_eq!(&host[..80], &[7; 80]);
-    let end = 80 + 9 + 12 + 4 + 40;
+    let end = 80 + 9 + 12 + 4 + 100;
     assert_eq!(&host[end..end + 8], &[5; 8]);
     client[0] ^= 1;
     assert_ne!(host, client, "utility state must still be compared");
@@ -223,6 +230,68 @@ fn two_sessions_share_gameplay_and_live_rng_with_native_ai_and_distinct_local_hu
         .join()
         .unwrap();
 }
+#[test]
+#[ignore = "requires original assets; live tag-12 serializer and native-style samples"]
+fn economy_cache_capture_preserves_live_state_saves_and_native_samples() {
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(|| {
+            let inputs = inputs();
+            let ticket = ticket();
+            let stage = inputs.stage_connected(&ticket).unwrap();
+            let mut session = inputs.construct_connected(&ticket, &stage, None).unwrap();
+            let image = openmt2001::pe::PeImage::parse(&inputs.executable).unwrap();
+            let raw_economy = |session: &mut crate::fresh_city::Session<'_>| {
+                let cameras = crate::save_menu::cameras(None, fresh_city_camera().0).unwrap();
+                let bytes = session.save_v2(&image, cameras, 1).unwrap();
+                let save = openmt2001::save::SaveFile::parse(&bytes).unwrap();
+                openmt2001::save::extension::Extension::parse(&save)
+                    .unwrap()
+                    .unwrap()
+                    .required(12)
+                    .unwrap()
+                    .to_vec()
+            };
+            let native_sample = |session: &mut crate::fresh_city::Session<'_>| {
+                openmt2001::network::synchronization::sample::capture(
+                    0,
+                    0,
+                    &mut session.world.city,
+                    &session.road_traffic,
+                    &session.roster.manager.players,
+                )
+                .unwrap()
+            };
+            session.world.category_footprints[1][1] = 20;
+            let raw_before = raw_economy(&mut session);
+            let sample_before = native_sample(&mut session);
+            let shared_before = shared_state(&mut session, &image);
+            assert_eq!(session.world.category_footprints[1][1], 20);
+            assert_eq!(raw_economy(&mut session), raw_before);
+
+            session.world.category_footprints[1][1] = 30;
+            let raw_after = raw_economy(&mut session);
+            let mut input = openmt2001::session_save::Input::new(&raw_after[80..]);
+            openmt2001::session_save::skip_saved_dispatch(&mut input).unwrap();
+            let maximum = 80 + input.position() + 24 + 8 + 4;
+            assert_eq!((raw_before[maximum], raw_after[maximum]), (20, 30));
+            assert_eq!(
+                raw_before.iter().zip(&raw_after).position(|(a, b)| a != b),
+                Some(maximum)
+            );
+            assert_eq!(shared_state(&mut session, &image), shared_before);
+            assert_eq!(native_sample(&mut session), sample_before);
+            assert_eq!(session.world.category_footprints[1][1], 30);
+            assert_eq!(raw_economy(&mut session), raw_after);
+
+            session.hooks.utilities.totals[0] += 1.;
+            assert_ne!(shared_state(&mut session, &image), shared_before);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
 #[test]
 #[ignore = "requires original connected content validation"]
 fn rejects_missing_map_bad_parameters_version_and_compact_registration_mismatch() {
