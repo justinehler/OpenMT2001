@@ -334,27 +334,52 @@ fn ordinary_frontend_receipt_is_single_use_and_rejects_changed_loader_mode() {
     assert!(startup_from_loader(&cells, "").is_err());
 }
 
-/// Reads private inputs only. No extracted bytes or short-region fingerprints
-/// are stored in the test. EXE can name either the 1.4 or 1.3 private fixture.
+/// Reads private inputs only; no extracted bytes or short fingerprints are
+/// stored in the test. Compare the 1.4 fast path and general discovery.
 #[test]
 #[ignore = "requires private executable fixture"]
 fn original_process_schema_startup_products() {
     let bytes = std::fs::read(crate::fixtures::path("EXE")).unwrap();
-    let raw = RawPe::parse(&bytes).unwrap();
+    check_original_process_schema(&bytes, true);
+}
+
+#[test]
+#[ignore = "requires private reconstructed 1.3 executable fixture"]
+fn original_process_schema_v13_startup_products() {
+    let bytes = std::fs::read(crate::fixtures::path("EXE13")).unwrap();
+    check_original_process_schema(&bytes, false);
+}
+
+fn check_original_process_schema(bytes: &[u8], expected_canonical: bool) {
+    let raw = RawPe::parse(bytes).unwrap();
     let schema = ProcessSchema::discover(&raw).unwrap();
     assert_eq!(
         schema.bindings().len(),
         crate::executable::process::ROOTS.len()
     );
+    assert_eq!(schema, ProcessSchema::discover_references(&raw).unwrap());
     let products = schema.products(&raw).unwrap();
+    // Removing the directory/COFF marker in memory leaves the known supplied
+    // code and its field references unchanged. The source file is never edited.
+    let mut stripped = bytes.to_vec();
+    let pe = u32::from_le_bytes(stripped[0x3c..0x40].try_into().unwrap()) as usize;
+    stripped[pe + 22] |= 1;
+    let directory = pe + 24 + 96 + 5 * 8;
+    stripped[directory..directory + 8].fill(0);
+    let stripped_raw = RawPe::parse(&stripped).unwrap();
+    assert!(stripped_raw.relocations().is_empty());
+    assert_eq!(schema, ProcessSchema::discover(&stripped_raw).unwrap());
+    assert_eq!(products, schema.products(&stripped_raw).unwrap());
+    assert!(ProcessSchema::discover_references(&stripped_raw).is_err());
     // The previous loader path is the independent oracle for a canonical 1.4
     // image. Other layouts compare to the same already-owned startup contracts.
     let canonical = schema
         .bindings()
         .iter()
         .all(|binding| binding.canonical == binding.native.0);
+    assert_eq!(canonical, expected_canonical);
     if canonical {
-        let old = Cells::process_allocation(&bytes).unwrap();
+        let old = Cells::process_allocation(bytes).unwrap();
         assert_eq!(products, LoaderProducts::read(&old).unwrap());
         for binding in schema.bindings() {
             assert_eq!(
@@ -368,7 +393,8 @@ fn original_process_schema_startup_products() {
         }
     }
     for command in ["", "-debugstuff -testmode"] {
-        let (actual, mut activity) = startup(&bytes, command).unwrap();
+        let (actual, mut activity) = startup(bytes, command).unwrap();
+        let (stripped_process, _) = startup(&stripped, command).unwrap();
         let (expected, mut expected_activity) = startup(&synthetic_loader(), command).unwrap();
         let snapshot = |process: &Handle| {
             process
@@ -401,6 +427,7 @@ fn original_process_schema_startup_products() {
                 .unwrap()
         };
         assert_eq!(snapshot(&actual), snapshot(&expected));
+        assert_eq!(snapshot(&stripped_process), snapshot(&expected));
         assert_eq!(
             (activity.a4(), activity.a8()),
             (expected_activity.a4(), expected_activity.a8())

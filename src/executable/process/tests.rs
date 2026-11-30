@@ -265,3 +265,47 @@ fn loader_copy_zero_tail_boundary_and_aliases_are_checked() {
     // storage fabricated to make a missing root pass.
     assert!(!raw.contains_virtual(UserVa(raw.base().0 + 0x30000), 1));
 }
+
+#[test]
+fn known_code_survives_stripped_relocations_and_still_checks_fields() {
+    let (mut bytes, _, fields) = fixture(false, false);
+    let raw = RawPe::parse(&bytes).unwrap();
+    let code = &raw.sections()[0];
+    let layout = KnownCode {
+        start: raw.base().0 + code.rva,
+        len: code.raw.len,
+        digest: Sha256::digest(raw.file_at(code.raw).unwrap()).into(),
+        fields: fields
+            .iter()
+            .map(|field| field.native.0)
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap(),
+    };
+    bytes[0x96] |= 1;
+    bytes[0x120..0x128].fill(0);
+    let raw = RawPe::parse(&bytes).unwrap();
+    assert!(raw.relocations().is_empty());
+    let schema = known_layout(&raw, std::slice::from_ref(&layout))
+        .unwrap()
+        .unwrap();
+    assert_eq!(schema.bindings(), fields);
+    assert!(schema.products(&raw).is_ok());
+    assert!(
+        ProcessSchema::discover(&raw)
+            .unwrap_err()
+            .contains("no base relocations")
+    );
+    let invalid = KnownCode {
+        fields: [0xffff_fffe; 22],
+        ..layout
+    };
+    assert!(known_layout(&raw, &[invalid]).is_err());
+    bytes[0x400] ^= 1;
+    let changed = RawPe::parse(&bytes).unwrap();
+    assert!(
+        known_layout(&changed, std::slice::from_ref(&layout))
+            .unwrap()
+            .is_none()
+    );
+}

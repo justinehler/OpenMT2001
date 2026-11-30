@@ -44,6 +44,13 @@ const WRITE: u32 = 0x8000_0000;
 // Bound scanning even for malicious images containing millions of relocations.
 const MAX_REFERENCES: usize = 200_000;
 
+struct KnownCode {
+    start: u32,
+    len: usize,
+    digest: [u8; 32],
+    fields: [u32; 22],
+}
+
 struct Anchor {
     root: usize,
     operand: u32,
@@ -62,13 +69,26 @@ pub struct ProcessBinding {
 
 /// Only declared startup fields are materialized at canonical keys. This is
 /// deliberately not a canonical copy of an older build's entire .data section.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProcessSchema {
     bindings: Vec<ProcessBinding>,
 }
 
 impl ProcessSchema {
     pub fn discover(raw: &RawPe<'_>) -> Result<Self, String> {
+        if let Some(schema) = known_layout(raw, contexts::KNOWN_CODE)? {
+            return Ok(schema);
+        }
+        Self::discover_references(raw)
+    }
+
+    /// Exercise structural discovery without the known-code shortcut. A
+    /// relocation-stripped unknown image has no trustworthy operand evidence;
+    /// name that dependency rather than fabricate loader preimages.
+    pub fn discover_references(raw: &RawPe<'_>) -> Result<Self, String> {
+        if raw.relocations().is_empty() {
+            return Err("executable process startup unavailable: no base relocations or recognized code layout".into());
+        }
         discover(raw, contexts::ANCHORS)
     }
 
@@ -161,6 +181,42 @@ impl LoaderProducts {
             },
         })
     }
+}
+
+/// A digest covers an entire initialized executable section (well over 64
+/// bytes), never a scalar or a short object. Matching code pins its absolute
+/// field references even when a distributor removes the relocation directory.
+/// File headers and .reloc contents do not participate in this shortcut.
+fn known_layout(raw: &RawPe<'_>, layouts: &[KnownCode]) -> Result<Option<ProcessSchema>, String> {
+    for section in raw
+        .sections()
+        .iter()
+        .filter(|section| section.characteristics & EXECUTE != 0)
+    {
+        for layout in layouts {
+            if layout.len < 64
+                || section.raw.len != layout.len
+                || raw.base().0.checked_add(section.rva) != Some(layout.start)
+            {
+                continue;
+            }
+            let hash: [u8; 32] = Sha256::digest(raw.file_at(section.raw)?).into();
+            if hash != layout.digest {
+                continue;
+            }
+            let bindings = ROOTS
+                .iter()
+                .zip(layout.fields)
+                .map(|(&(canonical, len), native)| ProcessBinding {
+                    canonical,
+                    native: UserVa(native),
+                    len,
+                })
+                .collect();
+            return ProcessSchema::from_bindings(raw, bindings).map(Some);
+        }
+    }
+    Ok(None)
 }
 
 fn discover(raw: &RawPe<'_>, anchors: &[Anchor]) -> Result<ProcessSchema, String> {

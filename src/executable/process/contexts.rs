@@ -1,7 +1,7 @@
 //! Process reference metadata: addresses and digests of 192-byte code contexts.
 //! Relocation operands and relative-transfer encodings are masked. No payloads.
 
-use super::Anchor;
+use super::{Anchor, KnownCode};
 
 pub(super) const ANCHORS: &[Anchor] = &[
     Anchor {
@@ -276,3 +276,28 @@ const fn nibble(byte: u8) -> u8 {
         _ => panic!("invalid context digest"),
     }
 }
+
+// Whole initialized code-section fingerprints and native field addresses only.
+// These shortcuts also work when a copy's base-relocation directory is stripped.
+pub(super) const KNOWN_CODE: &[KnownCode] = &[
+    KnownCode {
+        start: 0x401000,
+        len: 1_187_840,
+        digest: digest("ea04eb7860bec4fab2c3a5230835a2ba5c086cecc9afc6b85d27c6bb0fa475c8"),
+        fields: [
+            0x89f5d1, 0x89f5dd, 0x89f5d4, 0x8e9cae, 0x8e9cb0, 0x928ccd, 0x90daa8, 0x90daa9,
+            0x90daaa, 0x90dab0, 0x92164c, 0x89f8e4, 0x820328, 0x8e9cbc, 0x8e9cc0, 0x89c452,
+            0x89f5d2, 0x89f4e8, 0x89c619, 0x89f58c, 0x89f4f5, 0x9296d0,
+        ],
+    },
+    KnownCode {
+        start: 0x401000,
+        len: 1_196_032,
+        digest: digest("27c835cb2e59a8a13543619be3bec38df4ce257a4785de0f1e9faea8f1caaead"),
+        fields: [
+            0x8b23b9, 0x8b23c5, 0x8b23bc, 0x8fca96, 0x8fca98, 0x93bbb9, 0x920888, 0x920889,
+            0x92088a, 0x920890, 0x93442c, 0x8b26cc, 0x822d38, 0x8fcaa4, 0x8fcaa8, 0x8af23a,
+            0x8b23ba, 0x8b22d0, 0x8af401, 0x8b2374, 0x8b22dd, 0x93c5c0,
+        ],
+    },
+];
