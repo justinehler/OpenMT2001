@@ -2397,6 +2397,9 @@ impl Intro {
             if let Some(comparison) = &mut view.comparison {
                 comparison.cancel_press();
             }
+            if let Some(planning) = &mut view.planning {
+                planning.cancel_press();
+            }
             if let Some(adjustment) = &mut view.adjustment {
                 adjustment.cancel_press();
             }
