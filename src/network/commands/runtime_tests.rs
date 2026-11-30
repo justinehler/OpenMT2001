@@ -1946,7 +1946,8 @@ fn loopback_authority_completes_remote_human_building_without_client_rebroadcast
             )
             .is_err()
     );
-    // A closed authority window defers submission and stamps the next Total+25.
+    // A promoted authority behind an inherited window still defers submission.
+    authority.inherited_deadline = Some(124);
     authority.deadline = 124;
     authority
         .submit_completion(
@@ -2172,7 +2173,7 @@ fn lifecycle_loopback_submits_remote_human_and_host_ai_without_rebroadcast() {
 /// peers; the second is dropped with sender success and its owner receives
 /// inbox message 0x30. A client's request for a taken rectangle is dropped
 /// without failing either peer, and a construction admitted after the tick's
-/// deadline is published commits on the next tick without a second check.
+/// deadline is published commits immediately without a second check.
 #[test]
 fn authority_drops_constructions_on_a_reserved_rectangle_like_the_original() {
     use std::{
@@ -2332,12 +2333,12 @@ fn authority_drops_constructions_on_a_reserved_rectangle_like_the_original() {
     pump(&mut authority, &mut replica, &mut left, &mut right, 100, 2);
 
     // Tick 100's deadline is published: a computer construction admitted now
-    // keeps its reservation and commits at tick 101 without being rechecked.
+    // keeps its reservation and commits immediately with the original due.
     authority.deadline = 125;
     let mut late = construction(4);
     late.category = 9;
     assert!(build(&mut authority, &mut left, &late, 100));
-    assert_eq!(left.queue.snapshot().unwrap().len(), 2);
+    assert_eq!(left.queue.snapshot().unwrap().len(), 3);
     assert_eq!(left.world.categories[9][0x9c], 2);
     pump(&mut authority, &mut replica, &mut left, &mut right, 101, 3);
 
@@ -2354,7 +2355,7 @@ fn authority_drops_constructions_on_a_reserved_rectangle_like_the_original() {
                 (due, build.owner, build.category)
             })
             .collect();
-        assert_eq!(queued, [(125, 3, 7), (125, 2, 8), (126, 4, 9)]);
+        assert_eq!(queued, [(125, 3, 7), (125, 2, 8), (125, 4, 9)]);
         // Only the first construction reserved category 7: cells (0,0),(0,1),
         // (1,0),(1,1) with its height; the rejected (2,0),(2,1) stay free.
         let occupancy = &session.world.categories[7][0x9c..0xcd];
