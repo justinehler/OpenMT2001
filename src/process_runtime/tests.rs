@@ -333,3 +333,115 @@ fn ordinary_frontend_receipt_is_single_use_and_rejects_changed_loader_mode() {
     cells.set_byte(0x8af23b, 1).unwrap();
     assert!(startup_from_loader(&cells, "").is_err());
 }
+
+/// Reads private inputs only. No extracted bytes or short-region fingerprints
+/// are stored in the test. EXE can name either the 1.4 or 1.3 private fixture.
+#[test]
+#[ignore = "requires private executable fixture"]
+fn original_process_schema_startup_products() {
+    let bytes = std::fs::read(crate::fixtures::path("EXE")).unwrap();
+    let raw = RawPe::parse(&bytes).unwrap();
+    let schema = ProcessSchema::discover(&raw).unwrap();
+    assert_eq!(
+        schema.bindings().len(),
+        crate::executable::process::ROOTS.len()
+    );
+    let products = schema.products(&raw).unwrap();
+    // The previous loader path is the independent oracle for a canonical 1.4
+    // image. Other layouts compare to the same already-owned startup contracts.
+    let canonical = schema
+        .bindings()
+        .iter()
+        .all(|binding| binding.canonical == binding.native.0);
+    if canonical {
+        let old = Cells::process_allocation(&bytes).unwrap();
+        assert_eq!(products, LoaderProducts::read(&old).unwrap());
+        for binding in schema.bindings() {
+            assert_eq!(
+                schema
+                    .loader_cells(&raw)
+                    .unwrap()
+                    .read(binding.canonical, binding.len as usize)
+                    .unwrap(),
+                old.read(binding.canonical, binding.len as usize).unwrap()
+            );
+        }
+    }
+    for command in ["", "-debugstuff -testmode"] {
+        let (actual, mut activity) = startup(&bytes, command).unwrap();
+        let (expected, mut expected_activity) = startup(&synthetic_loader(), command).unwrap();
+        let snapshot = |process: &Handle| {
+            process
+                .with(|r| {
+                    let sequence = r.sequence.as_ref().ok_or(Error::UnbornSequence)?;
+                    Ok((
+                        [
+                            r.options.quit_on_escape,
+                            r.options.debug,
+                            r.options.test,
+                            r.options.test_b,
+                            r.network.enabled,
+                            r.alternative,
+                            r.media.byte,
+                            r.quit.requested,
+                        ],
+                        [
+                            sequence.active,
+                            sequence.second,
+                            sequence.bypass,
+                            sequence.bypass_tail,
+                        ],
+                        r.performance.value,
+                        r.performance.producer,
+                        r.picking,
+                        r.count,
+                        r.media.producer,
+                    ))
+                })
+                .unwrap()
+        };
+        assert_eq!(snapshot(&actual), snapshot(&expected));
+        assert_eq!(
+            (activity.a4(), activity.a8()),
+            (expected_activity.a4(), expected_activity.a8())
+        );
+        let frontend = activity.take_frontend_startup().unwrap();
+        let expected_frontend = expected_activity.take_frontend_startup().unwrap();
+        assert_eq!(frontend.input, expected_frontend.input);
+        assert_eq!(frontend.pause, expected_frontend.pause);
+        assert_eq!(
+            (
+                frontend.suspended,
+                frontend.disable_sound,
+                frontend.disable_music,
+                frontend.sound
+            ),
+            (
+                expected_frontend.suspended,
+                expected_frontend.disable_sound,
+                expected_frontend.disable_music,
+                expected_frontend.sound
+            )
+        );
+        actual.set_performance8b26cc(-7).unwrap();
+        actual
+            .with(|r| {
+                r.sequence.as_mut().unwrap().active = 1;
+                Ok(())
+            })
+            .unwrap();
+        let retained = actual.clone();
+        actual.world_controller_reset4c2b80().unwrap();
+        actual.world_reset_post_camera4b9eb1().unwrap();
+        actual.source_fresh_world().unwrap();
+        assert_eq!(
+            retained.byte(Byte::Debug8b23c5).unwrap(),
+            u8::from(!command.is_empty())
+        );
+        assert_eq!(retained.byte(Byte::Suppressed8b0700).unwrap(), 1);
+        assert_eq!(retained.performance8b26cc().unwrap(), -7);
+    }
+    eprintln!(
+        "resolved 22 process loader fields; canonical layout: {canonical}; typed constructor and retained-owner products match"
+    );
+}
