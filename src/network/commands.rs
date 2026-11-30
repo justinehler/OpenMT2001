@@ -17,7 +17,7 @@
 //! | 0a player removal | zero-based player u32 (4 bytes) | Authority only; follows the player's status | 0x48cc50; removal 0x48ca40 |
 //! | 0f construction | category/rectangle/height, variation/business/kind, quality/owner, quote components (`construction::Command::packet`, 40 bytes) | Bound participant, or authority for AI; retained quote, authority admits occupancy | 0x4517f2; consumer 0x450ffe |
 //! | 10 demolition | category i8, padding u8, building u16, amount f32 (8 bytes) | Bound participant, or authority for AI; linked business owner (building owner if unlinked), not landlord; retained quote | 0x48ad20; consumer 0x451458 |
-//! | 11 business open | kind/building/owner u32, stock_argument u8, `padding[3]` (16 bytes) | Bound building owner, or authority for AI; authority alone generates pending-world completions, including remote humans' buildings | 0x48ad80; consumer 0x45110e..0x451263 |
+//! | 11 business open | kind/building/owner u32, stock_argument u8, `padding[3]` (16 bytes) | Bound building owner, or authority for AI refurbishment of its own linked business; authority alone generates pending-world completions, including remote humans' buildings | 0x48ad80; consumer 0x45110e..0x451263 |
 //! | 12 conversion | kind/building/owner u32 (12 bytes) | Bound participant, or authority for AI; linked business owner | 0x48adf0 |
 //! | 13 business sale | business u32, zero-based player u8, `padding[3]` (8 bytes) | Bound business owner, or authority for AI | 0x48ae60; consumer 0x451366 |
 //! | 15 takeover | building u32 (4 bytes) | Bound category landlord as buyer, or authority for AI | 0x445300; consumer 0x451264 |
@@ -359,7 +359,7 @@ impl Request {
         }
         Ok(command)
     }
-    pub(super) fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         if self.is_auction() {
             return self.auction_payload().map(|_| ());
         }
@@ -566,10 +566,10 @@ impl<'a> Targets<'a> {
     /// default arm and 0x450a30 case 25 starts the wait without testing the
     /// landlord, so a raced request still applies on every peer, clearing the
     /// requester's pending +0x6d like any other.
-    fn stale(&self, request: &Request) -> bool {
-        request.kind != 0x19 && self.check(request).is_err()
+    fn stale(&self, request: &Request, refurbishment: bool) -> bool {
+        request.kind != 0x19 && self.check(request, refurbishment).is_err()
     }
-    fn check(&self, request: &Request) -> Result<()> {
+    fn check(&self, request: &Request, refurbishment: bool) -> Result<()> {
         match request.kind {
             0x10 => {
                 if self.demolition_owner(&request.demolition_payload()?)? != request.owner {
@@ -583,10 +583,19 @@ impl<'a> Targets<'a> {
                 if row[0x2d] != request.owner {
                     return Err(Error::Peer);
                 }
-                if crate::player_manager::word(row, 0x14) != 4
-                    || crate::player_manager::word(row, 0x1c) != u32::MAX
-                {
+                if crate::player_manager::word(row, 0x14) != 4 {
                     return Err(Error::Row);
+                }
+                if crate::player_manager::word(row, 0x1c) != u32::MAX {
+                    // 469bf0 action 6 uses kind 17 with stock_argument=0.
+                    // 463560 removes the old business only at delayed apply.
+                    // Pending-world completions still require an empty building.
+                    if !refurbishment || command.stock_argument != 0 {
+                        return Err(Error::Row);
+                    }
+                    if self.linked_business(command.building)?[0xa] != request.owner {
+                        return Err(Error::Peer);
+                    }
                 }
             }
             0x12 => {
@@ -816,6 +825,16 @@ impl Adapter {
         request.validate()?;
         Ok(())
     }
+    /// Only the authority can submit for an AI row (authorize/authorize_local).
+    /// Human requests and pending-world completions keep fresh-open validation.
+    fn refurbishment(&self, request: &Request, completion: bool) -> bool {
+        !completion
+            && request.kind == 0x11
+            && request
+                .owner
+                .checked_sub(1)
+                .is_some_and(|slot| self.owners.get(usize::from(slot)) == Some(&None))
+    }
     /// Client only sends a request. Authority assigns Total+25 exactly once,
     /// then its local queue consumes the very same commit as every client.
     pub fn request(
@@ -827,7 +846,7 @@ impl Adapter {
     ) -> Result<Message> {
         owner.validate_binding(self.binding)?;
         self.authorize(self.local_peer, &request)?;
-        targets.check(&request)?;
+        targets.check(&request, self.refurbishment(&request, false))?;
         if self.host && self.commit_deferred(tick) {
             return Err(Error::Phase);
         }
@@ -897,7 +916,7 @@ impl Adapter {
                 // 0x451720 has no refusal: it applies and broadcasts. Here a
                 // target that changed in flight drops the request instead,
                 // and only its sender is told.
-                if targets.stale(&request) {
+                if targets.stale(&request, self.refurbishment(&request, false)) {
                     self.requests[usize::from(peer)] = Some(request.serial);
                     return Ok(Message::CommandDropped(request));
                 }
@@ -1044,11 +1063,11 @@ impl Adapter {
         }
         worker.validate_binding(self.binding)?;
         let binding = self.binding;
-        self.remove_departed_with(players, queue, categories, tick, |message| {
-            worker.send_gameplay(binding, None, message)
+        self.remove_departed_try_with(players, queue, categories, tick, |message| {
+            worker.try_send_gameplay(binding, None, message)
         })
     }
-    #[cfg(feature = "lua4")]
+    #[cfg(all(test, feature = "lua4"))]
     fn remove_departed_with(
         &mut self,
         players: &[crate::player_manager::Player],
@@ -1057,12 +1076,33 @@ impl Adapter {
         tick: u32,
         mut publish: impl FnMut(Message) -> std::result::Result<(), String>,
     ) -> std::result::Result<(), String> {
+        self.remove_departed_try_with(players, queue, categories, tick, |message| {
+            publish(message).map(|()| true)
+        })
+    }
+    /// Pause simulation while an unpublished pair holds its original due tick.
+    /// Receive-time dispatch must still finish a retained late command first.
+    #[cfg(feature = "lua4")]
+    pub fn publication_blocked(&self) -> bool {
+        self.pending_departure.is_some() && self.late.is_none()
+    }
+    #[cfg(feature = "lua4")]
+    fn remove_departed_try_with(
+        &mut self,
+        players: &[crate::player_manager::Player],
+        queue: &mut crate::live_commands::Queue,
+        categories: &mut [[u8; 0x17c]; 52],
+        tick: u32,
+        mut publish: impl FnMut(Message) -> std::result::Result<bool, String>,
+    ) -> std::result::Result<(), String> {
         while let Some(&peer) = self.departures.front() {
             if self.late.is_some() {
                 return Ok(());
             }
             if self.pending_departure.is_some() {
-                self.publish_departure(queue, categories, tick, &mut publish)?;
+                if !self.publish_departure(queue, categories, tick, &mut publish)? {
+                    return Ok(());
+                }
                 continue;
             }
             if self.commit_deferred(tick) {
@@ -1114,7 +1154,9 @@ impl Adapter {
             self.next_request = next_request;
             self.next_commit = next_commit;
             self.requests[usize::from(self.local_peer)] = Some(next_request - 1);
-            self.publish_departure(queue, categories, tick, &mut publish)?;
+            if !self.publish_departure(queue, categories, tick, &mut publish)? {
+                return Ok(());
+            }
         }
         Ok(())
     }
@@ -1124,15 +1166,15 @@ impl Adapter {
         queue: &mut crate::live_commands::Queue,
         categories: &mut [[u8; 0x17c]; 52],
         tick: u32,
-        mut publish: impl FnMut(Message) -> std::result::Result<(), String>,
-    ) -> std::result::Result<(), String> {
+        mut publish: impl FnMut(Message) -> std::result::Result<bool, String>,
+    ) -> std::result::Result<bool, String> {
         while let Some(pending) = &self.pending_departure {
             let commit = pending.commits[pending.published].clone();
             if !pending.enqueued {
                 // A retained commit can become late across a retry. Finish its
                 // warning dispatch before admitting the pair's next command.
                 if self.late.is_some() {
-                    return Ok(());
+                    return Ok(false);
                 }
                 self.enqueue(&commit, queue, categories, tick)
                     .map_err(|e| e.to_string())?;
@@ -1140,7 +1182,9 @@ impl Adapter {
                     pending.enqueued = true;
                 }
             }
-            publish(Message::CommandCommit(commit))?;
+            if !publish(Message::CommandCommit(commit))? {
+                return Ok(false);
+            }
             if let Some(pending) = &mut self.pending_departure {
                 pending.published += 1;
                 pending.enqueued = false;
@@ -1150,7 +1194,7 @@ impl Adapter {
                 }
             }
         }
-        Ok(())
+        Ok(true)
     }
     /// Kind8 shares commit ordering: it may only be published after the host
     /// has emitted every preceding commit to each ordered transport stream.
@@ -1378,10 +1422,13 @@ impl Adapter {
         worker.validate_binding(self.binding)?;
         self.authorize_local(&request, completion)
             .map_err(|e| e.to_string())?;
-        targets.check(&request).map_err(|e| e.to_string())?;
+        targets
+            .check(&request, self.refurbishment(&request, completion))
+            .map_err(|e| e.to_string())?;
         if self.host
             && ((self.commit_deferred(tick)
                 && request.command_due(tick).map_err(|e| e.to_string())? != 0)
+                || self.pending_departure.is_some()
                 || !self.pending_local.is_empty())
         {
             if self.pending_local.len() >= 64 {
@@ -1445,9 +1492,11 @@ impl Adapter {
         // or deadlines onto the same ordered stream. These commits already
         // have their due ticks; retrying does not stamp a received decision.
         let binding = self.binding;
-        self.publish_departure(queue, categories, tick, |message| {
-            worker.send_gameplay(binding, None, message)
-        })?;
+        if !self.publish_departure(queue, categories, tick, |message| {
+            worker.try_send_gameplay(binding, None, message)
+        })? {
+            return Ok(());
+        }
         if self.late.is_some() {
             return Ok(());
         }
@@ -1460,7 +1509,7 @@ impl Adapter {
             self.authorize_local(&request, completion)
                 .map_err(|e| e.to_string())?;
             // Commits applied since submission may have moved its target.
-            if targets.stale(&request) {
+            if targets.stale(&request, self.refurbishment(&request, completion)) {
                 self.drop_own(request)?;
                 continue;
             }
@@ -1700,7 +1749,7 @@ impl Adapter {
         self.enqueue(commit, queue, categories, tick)
             .map_err(|e| e.to_string())
     }
-    /// Resume the suspended receive-time dispatch after the native warning.
+    /// Resume receive-time dispatch, after a warning only for a late command.
     /// This command bypasses the timed queue and keeps the current Total.
     #[cfg(feature = "lua4")]
     pub fn take_late_ready(&mut self) -> Option<crate::live_commands::Command> {
@@ -1725,10 +1774,7 @@ impl Adapter {
         // Authority incremented its order when minting this commit. Clients
         // advance only after admitting it into the actual live queue.
         let expected = self.next_enqueued;
-        if commit.order != expected
-            || (commit.due != 0 && commit.due == tick)
-            || commit.due == u32::MAX
-        {
+        if commit.order != expected || commit.due == u32::MAX {
             return Err(Error::Sequence);
         }
         if self.late.is_some() {
@@ -1800,14 +1846,18 @@ impl Adapter {
                 _ => return Err(Error::Unsupported),
             }
         };
-        if commit.due != 0 && commit.due < tick {
-            // 450a30 warns, then applies on return from the dialog, ahead of
-            // the next 480ec0 drain. Never restamp or hide a sync difference.
-            eprintln!(
-                "[multiplayer] received a message after its due tick (due {}, Total {tick})",
-                commit.due
-            );
-            self.late_notice.push(LATE_MESSAGE);
+        if commit.due != 0 && commit.due <= tick {
+            // 450a30 applies due-now commands at the retained Total, ahead of
+            // the next 480ec0 drain. Only a strictly late command warns first.
+            // A client can reach a granted ceiling before the host's decision
+            // on the grant tick arrives; that is not a sequence violation.
+            if commit.due < tick {
+                eprintln!(
+                    "[multiplayer] received a message after its due tick (due {}, Total {tick})",
+                    commit.due
+                );
+                self.late_notice.push(LATE_MESSAGE);
+            }
             self.late = Some(command);
         } else {
             queue.restore_queued(

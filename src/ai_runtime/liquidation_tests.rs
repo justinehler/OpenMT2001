@@ -22,13 +22,38 @@ fn image_bytes() -> Vec<u8> {
     put(&mut bytes, offset(0x525058), 500.0f32.to_bits());
     // Cash-recovery action table: its mode word enables target production.
     put(&mut bytes, offset(0x53fc28 + 7 * 264 + 0x100), 7);
-    put(&mut bytes, offset(0x500004), 0x12345678);
+    synthetic_economy::complete_defaults(&mut bytes);
     bytes
 }
 
 fn cash_recovery(links: &[i32]) -> Result<Vec<[u32; 3]>, String> {
+    cash_recovery_with_availability(links, false)
+}
+
+fn cash_recovery_with_availability(
+    links: &[i32],
+    missing_valuation: bool,
+) -> Result<Vec<[u32; 3]>, String> {
     let bytes = image_bytes();
-    let image = PeImage::parse(&bytes)?;
+    let report = crate::executable::notice::Report::default();
+    let data = if missing_valuation {
+        crate::game_data::testing::authored_ai_without_business_valuation(&bytes, report.clone())?
+    } else {
+        crate::game_data::testing::authored_ai(&bytes)?
+    };
+    if missing_valuation {
+        assert_eq!(
+            data.get(crate::game_data::economy::BUSINESS_VALUATION)
+                .unwrap_err()
+                .reason,
+            crate::game_data::Absence::Missing
+        );
+        assert!(data.get(crate::game_data::ai::OFFER_VALUATION).is_ok());
+        assert!(data.get(crate::game_data::ai::NEIGHBOR_PARAMETERS).is_ok());
+        assert!(data.get(crate::game_data::world::CATEGORY_CATALOG).is_ok());
+        assert!(data.get(crate::game_data::world::GROUP_MEMBERSHIP).is_ok());
+    }
+    let image = PeImage::with_game_data(&bytes, &data)?;
     let parameters = crate::building_parameters::BuildingKinds::from_image(&image)?;
     let mut buildings = vec![[0; 916]; links.len()];
     let mut businesses = [[0; 544]; 3];
@@ -81,7 +106,11 @@ fn cash_recovery(links: &[i32]) -> Result<Vec<[u32; 3]>, String> {
             bytes: [0; 48],
         }],
     };
-    put(&mut player.bytes, 0, 0x500000);
+    put(
+        &mut player.bytes,
+        0,
+        crate::executable::identity::Controller::Ai.vtable(),
+    );
     put(&mut player.bytes, 4, (-100.0f32).to_bits());
     put(&mut player.bytes, 8, 1); // No pending offers to service this tick.
     put(&mut player.bytes, 0x21c, 1);
@@ -158,32 +187,43 @@ fn cash_recovery(links: &[i32]) -> Result<Vec<[u32; 3]>, String> {
         auction_state: None,
         cash_statuses: &[0; 6],
     };
-    let mut completed_tick = false;
-    advance(
-        0,
-        &mut manager,
-        &mut [[0; 0x650]],
-        &mut ai_tick::Controls {
-            normal_tick: 0,
-            day_tick: 0,
-            event_gate: false,
-        },
-        &mut crate::ai_script::AiScript::new()?,
-        &mut crate::script_events::Events::default(),
-        &image,
-        &mut world,
-        |call, _, _, _| match call {
-            Call::Decision(ai_tick::Call {
-                address: 0x12345678,
-                ..
-            }) => {
-                completed_tick = true;
-                Ok(Default::default())
-            }
-            other => Err(format!("unexpected live controller callback: {other:?}")),
-        },
-    )?;
-    assert!(completed_tick);
+    let before = manager.players[0].bytes.clone();
+    let manager_before = manager.bytes;
+    let allocation_before = *world.allocation_next;
+    for _ in 0..if missing_valuation { 3 } else { 1 } {
+        advance(
+            0,
+            &mut manager,
+            &mut [[0; 0x650]],
+            &mut ai_tick::Controls {
+                normal_tick: 0,
+                day_tick: 0,
+                event_gate: false,
+            },
+            &mut crate::ai_script::AiScript::new()?,
+            &mut crate::script_events::Events::default(),
+            &image,
+            &mut world,
+            // The real AI inbox handler completes an empty queue synchronously.
+            // Any externally requested operation is unexpected in this scenario.
+            |call, _, _, _| Err(format!("unexpected live controller callback: {call:?}")),
+        )?;
+    }
+    if missing_valuation {
+        assert_eq!(manager.players[0].bytes, before);
+        assert_eq!(manager.bytes, manager_before);
+        assert_eq!(*world.allocation_next, allocation_before);
+        assert!(world.liquidation_targets.is_empty());
+        assert_eq!(
+            report
+                .notices()
+                .iter()
+                .filter(|n| n.feature == "business valuation")
+                .count(),
+            1
+        );
+        return Ok(vec![]);
+    }
     let player = &manager.players[0];
     assert_eq!(word(&player.bytes, 0x240), 3);
     // Selection clears the category; production restores it after traversal.
@@ -195,6 +235,17 @@ fn cash_recovery(links: &[i32]) -> Result<Vec<[u32; 3]>, String> {
             [word(row, 0), word(row, 4), word(row, 8)]
         })
         .collect())
+}
+
+#[test]
+fn missing_valuation_disables_live_ai_decisions_with_one_notice() {
+    for links in [&[][..], &[0, 1, 2][..]] {
+        assert!(
+            cash_recovery_with_availability(links, true)
+                .unwrap()
+                .is_empty()
+        );
+    }
 }
 
 #[test]
@@ -232,4 +283,16 @@ fn cash_recovery_still_rejects_other_invalid_business_links() {
                 .contains("native liquidation rent invalid business")
         );
     }
+}
+
+#[cfg(test)]
+mod synthetic_economy {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/economy_code.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/economy_defaults.rs"
+    ));
 }

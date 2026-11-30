@@ -48,6 +48,14 @@ impl Layout {
     }
 }
 
+/// 405dca..405e4a: truncate the centred offset after integer half-width.
+pub fn offer_button_bounds(main: [f32; 4], top: f32, size: [u32; 2]) -> [f32; 4] {
+    let [l, _, r, _] = main;
+    let [width, height] = size;
+    let left = (((r - l) * 0.5) - (width / 2) as f32).trunc() + l;
+    [left, top, left + width as f32, top + height as f32]
+}
+
 /// City Information's People list (40dc09..40dd05) uses the same font3,
 /// style0/2 columns as the block lists, starting at main.top + 70.
 pub struct PeoplePage {

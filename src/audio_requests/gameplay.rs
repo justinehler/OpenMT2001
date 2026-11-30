@@ -77,8 +77,8 @@ pub fn enqueue(sender: &Option<mpsc::Sender<Request>>, operation: Operation) -> 
 }
 
 pub fn card_open_positive(image: &PeImage<'_>, card: u32) -> Result<bool, String> {
-    let row = crate::event_cards::lifecycle::card_row(image, card)?;
-    Ok(i32::from_le_bytes(row[12..16].try_into().unwrap()) <= 6)
+    let row = crate::event_cards::lifecycle::card(image, card)?;
+    Ok(row.effect() as i32 <= 6)
 }
 
 /// Original 4532c0 branch names and the kind-3 4549a9 launch cue.

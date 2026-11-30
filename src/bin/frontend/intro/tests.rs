@@ -12,6 +12,8 @@ fn retired_camera_host_keeps_world_clock_and_committed_timers() {
             let executable = read("OPENMT2001_EXE");
             let exe_path = openmt2001::fixtures::path("EXE");
             let inputs = SceneInputs {
+                game_data: test_game_data(&executable),
+                capabilities: openmt2001::executable::notice::Report::current(),
                 process_runtime: None,
                 compatibility: crate::compatibility::Mode::StrictV14,
                 style: test_board_style(&executable),
@@ -2321,6 +2323,8 @@ fn sandbox_and_bonus_launch_use_retained_hubs() {
             let exe_path = openmt2001::fixtures::path("EXE");
             let image = openmt2001::pe::PeImage::parse(&executable).unwrap();
             let inputs = SceneInputs {
+                game_data: test_game_data(&executable),
+                capabilities: openmt2001::executable::notice::Report::current(),
                 process_runtime: None,
                 compatibility: crate::compatibility::Mode::StrictV14,
                 style: test_board_style(&executable),
@@ -2479,6 +2483,8 @@ fn building_tree_saved_snapshot_retention() {
             let executable = read("OPENMT2001_EXE");
             let exe_path = openmt2001::fixtures::path("EXE");
             let inputs = SceneInputs {
+        game_data: test_game_data(&executable),
+        capabilities: openmt2001::executable::notice::Report::current(),
                 process_runtime:None,
                 compatibility: crate::compatibility::Mode::Modern,
                 style: test_board_style(&executable), time_runtime: Default::default(),
@@ -2614,6 +2620,8 @@ fn load_menu_uses_retained_original_session() {
         let executable = read("OPENMT2001_EXE");
         let exe_path = openmt2001::fixtures::path("EXE");
         let inputs = SceneInputs {
+        game_data: test_game_data(&executable),
+        capabilities: openmt2001::executable::notice::Report::current(),
                 process_runtime:None,
             compatibility: crate::compatibility::Mode::StrictV14,
                 style: test_board_style(&executable),
@@ -2883,6 +2891,8 @@ fn capture_saved_appearance_against_plain_city() {
             let language = installer.join("US/language/usa");
             let executable = read("OPENMT2001_EXE");
             let inputs = SceneInputs {
+                game_data: test_game_data(&executable),
+                capabilities: openmt2001::executable::notice::Report::current(),
                 process_runtime: None,
                 compatibility: crate::compatibility::Mode::StrictV14,
                 style: test_board_style(&executable),
@@ -2961,6 +2971,8 @@ fn capture_static_details_against_fresh_city() {
             let executable = read("OPENMT2001_EXE");
             let image = openmt2001::pe::PeImage::parse(&executable).unwrap();
             let inputs = SceneInputs {
+        game_data: test_game_data(&executable),
+        capabilities: openmt2001::executable::notice::Report::current(),
                 process_runtime:None,
             compatibility: crate::compatibility::Mode::StrictV14,
                 style: test_board_style(&executable),
@@ -3049,6 +3061,8 @@ fn custom_fresh_save_and_cold_selected_profile_ownership() {
                 .unwrap()
                 .join("US/language/usa");
             let inputs = SceneInputs {
+                game_data: test_game_data(&executable),
+                capabilities: openmt2001::executable::notice::Report::current(),
                 process_runtime: None,
                 compatibility: crate::compatibility::Mode::Modern,
                 style: test_board_style(&executable),
@@ -3178,6 +3192,8 @@ fn fresh_preview_worker_retains_session_until_inspection_closes_body() {
     let executable = read("OPENMT2001_EXE");
     let exe_path = openmt2001::fixtures::path("EXE");
     let inputs = SceneInputs {
+        game_data: test_game_data(&executable),
+        capabilities: openmt2001::executable::notice::Report::current(),
         process_runtime: None,
         compatibility: crate::compatibility::Mode::StrictV14,
         style: test_board_style(&executable),
@@ -4554,6 +4570,8 @@ fn starting_out_early_controls_and_options_remain_live() {
     let executable = read("OPENMT2001_EXE");
     let exe_path = openmt2001::fixtures::path("EXE");
     let inputs = SceneInputs {
+        game_data: test_game_data(&executable),
+        capabilities: openmt2001::executable::notice::Report::current(),
         process_runtime: None,
         compatibility: crate::compatibility::Mode::StrictV14,
         style: test_board_style(&executable),
@@ -4817,6 +4835,13 @@ fn starting_out_early_controls_and_options_remain_live() {
         after.running && !after.script_paused && after.failure.is_none(),
         "{after:?}"
     );
+    // Original 429b50 -> 481910(0) selects 1x when a tip opens.
+    // Reselect fast speed explicitly; dismissal does not restore it.
+    assert_eq!(
+        after.speed, 1,
+        "the first tip must select original 1x speed"
+    );
+    sender.send(FreshRequest::ToggleSpeed).unwrap();
     let deadline = Instant::now() + std::time::Duration::from_secs(5);
     loop {
         let next = status();
@@ -4855,14 +4880,22 @@ fn starting_out_early_controls_and_options_remain_live() {
                     Some(reply),
                 ))
                 .unwrap();
-            answer.recv().unwrap();
+            retained_prompts.borrow_mut().extend(answer.recv().unwrap());
+            let dismissed = status();
+            assert_eq!(dismissed.speed, 1, "every original tip selects 1x");
+            assert!(!dismissed.script_paused, "{dismissed:?}");
+            sender.send(FreshRequest::ToggleSpeed).unwrap();
         }
         if next.ticks >= 2000 {
             break;
         }
         assert!(
             Instant::now() < deadline,
-            "Starting Out failed to reach its first hourly ship"
+            "Starting Out failed to reach its first hourly ship: ticks={}, speed={}, running={}, paused={}",
+            next.ticks,
+            next.speed,
+            next.running,
+            next.script_paused
         );
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
@@ -4946,6 +4979,8 @@ fn normal_city_draws_landlord_corner_medallions() {
                 .unwrap()
                 .join("US/language/usa");
             let inputs = SceneInputs {
+                game_data: test_game_data(&executable),
+                capabilities: openmt2001::executable::notice::Report::current(),
                 process_runtime: None,
                 compatibility: crate::compatibility::Mode::Modern,
                 style: test_board_style(&executable),
@@ -5073,6 +5108,8 @@ fn capture_landlord_medallions_at_saved_camera() {
                 .unwrap()
                 .join("US/language/usa");
             let inputs = SceneInputs {
+                game_data: test_game_data(&executable),
+                capabilities: openmt2001::executable::notice::Report::current(),
                 process_runtime: None,
                 compatibility: crate::compatibility::Mode::Modern,
                 style: test_board_style(&executable),

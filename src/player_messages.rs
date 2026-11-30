@@ -1,6 +1,23 @@
 //! Original48b1d0/48b240 player inbox. Opaque allocation identities are host supplied.
 use crate::player_manager::{Auxiliary, Player, put, word};
 pub type Packet = [u8; 0x30];
+
+/// Bounds for arguments dereferenced by the connected inbox consumers. Pool
+/// slots are retained after demolition/closure: do not repeat active, owner or
+/// identity checks here, including for messages delayed behind another action.
+pub(crate) fn connected_arguments(packet: &Packet, buildings: usize, businesses: usize) -> bool {
+    let argument = word(packet, 0x18);
+    match word(packet, 4) {
+        0x22..=0x24 | 0x26 | 0x27 | 0x29 | 0x2a => argument < 52,
+        0x32..=0x34 => argument < crate::event_cards::COUNT as u32,
+        0x2e => (argument as usize) < buildings,
+        0x2f => (argument as usize) < businesses,
+        // 472620 uses a flattened table and wrapping arithmetic. Preserve its
+        // in-allocation aliases rather than imposing a new category/type rule.
+        0x30 => argument.wrapping_mul(45).wrapping_add(word(packet, 0x1c)) < 52 * 45,
+        _ => true,
+    }
+}
 fn auxiliary(player: &Player, reference: u32) -> Result<usize, String> {
     player
         .auxiliaries
@@ -281,6 +298,16 @@ pub fn receive<P: Players>(
     current_player: u32,
     mut external: impl FnMut(Route, &Packet, &mut P) -> Result<(), String>,
 ) -> Result<bool, String> {
+    // This entry is exclusively the connected receive boundary. Unlike local
+    // producer dispatch, a peer's arguments have not passed UI/AI selection.
+    if !connected_arguments(packet, crate::building_pool::COUNT, 600)
+        || [packet[0x14], packet[0x15]]
+            .iter()
+            .any(|&slot| slot != 0xff && players.get(usize::from(slot)).is_none())
+        || (!authority && packet[0x15] == 0xff)
+    {
+        return Ok(false);
+    }
     if authority {
         return route(
             packet,

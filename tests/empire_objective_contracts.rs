@@ -78,7 +78,7 @@ impl Fixture {
             refresh_counter: 0,
             accounting_enabled: true,
             current_player: None, // No presentation is part of this component.
-            notification_threshold: 0.,
+            notification_threshold: Some(0.),
         };
         // Since #228 every player account posting reports through the seam.
         let mut postings = Vec::new();

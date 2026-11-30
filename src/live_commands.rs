@@ -36,6 +36,7 @@ pub enum Command {
     Terms(economy::PendingBusinessTerms),
 }
 pub type Queue = crate::local_commands::Queue<Command>;
+mod connected_validation;
 
 /// Snapshot original445720's live quote into a command. Placement/admission
 /// policy belongs to the submitting UI/AI; the original consumer does not
@@ -394,6 +395,9 @@ impl Runtime<'_> {
             ai_messages::offers::auction,
             player_manager::{put, word},
         };
+        if network[0] && !self.connected_auction_phase(d) {
+            return Ok(());
+        }
         match word(d, 4) {
             0x1e => {
                 if self.city.auction.controller.record[0x7d] == 0 {
@@ -432,20 +436,36 @@ impl Runtime<'_> {
                 if network[0] && word(d, 20) <= 2 {
                     let controller = &self.city.auction.controller;
                     let participant = word(d, 24) as usize;
-                    // Authorization binds the sender to a row; the live consumer
-                    // must also reject stale or hostile actions for a missing,
-                    // closed or different turn. Discard them without ending the city.
+                    // 0x464610 consumes repeated passes/withdrawals even after
+                    // the turn moved or this row withdrew. Only bids retain
+                    // the turn/eligibility policy; authorization binds the row.
                     if controller.reference == 0
                         || controller.active_count == 0
                         || word(&controller.record, 0x74) != 2
+                        || !(1..=6).contains(&count)
                         || participant >= count as usize
-                        || word(&controller.record, 0x58) as usize != participant
-                        || controller.record[participant * 12 + 8] == 0
+                        || word(&controller.record, 0x58) >= count as u32
+                        || word(&controller.record, 0x60) != u32::MAX
+                        || controller.record[0x70] != 0
                         || (word(d, 20) == 0
-                            && (word(d, 28) as i32 <= 0
+                            && (word(&controller.record, 0x58) as usize != participant
+                                || controller.record[participant * 12 + 8] == 0
+                                || word(d, 28) as i32 <= 0
                                 || word(d, 28) <= word(&controller.record, 0x6c)))
                     {
                         return Ok(());
+                    }
+                    if word(d, 20) == 2 {
+                        // Withdrawal can leave fewer eligible rows than passes.
+                        // Clamp to a no-sale tie instead of letting the native
+                        // unsigned subtraction wrap and strand the auction.
+                        let remaining = (0..count as usize)
+                            .filter(|&i| i != participant && controller.record[i * 12 + 8] != 0)
+                            .count() as u32;
+                        let passes = word(&controller.record, 0x64);
+                        if passes > remaining {
+                            put(&mut self.city.auction.controller.record, 0x64, remaining);
+                        }
                     }
                 }
                 let cash = self.current_player_cash()?;
@@ -1038,6 +1058,9 @@ impl Runtime<'_> {
         announcement: Option<&mut dyn TutorialAnnouncement>,
         mut event: impl FnMut(Event, &crate::clock::Clock) -> Result<(), String>,
     ) -> Result<(), String> {
+        if context.network_enabled && !self.connected_command(command, context.image) {
+            return Ok(());
+        }
         let result = match command {
             Command::CategoryReady { category } => {
                 crate::category_ownership::end_wait(
@@ -1168,6 +1191,7 @@ impl Runtime<'_> {
                     },
                     |call| {
                         if call == crate::outcome_notice::Call::Pause {
+                            self.city.result_notice = true;
                             self.city.pause.pause(0, |timers, _| {
                                 event(
                                     Event::Outcome(crate::outcome_notice::Call::Timers(timers)),
@@ -1390,7 +1414,7 @@ pub fn expire_leases(
         refresh_counter: city.ownership_refresh_counter,
         accounting_enabled: context.accounting_enabled,
         current_player: Some(current),
-        notification_threshold: context.image.f32_at(0x525040)?,
+        notification_threshold: context.image.player_notification_threshold()?,
     };
     let broadcast = word(&roster.manager.bytes, 12);
     let result =
@@ -1517,7 +1541,7 @@ pub fn property_transfer(
         refresh_counter: city.ownership_refresh_counter,
         accounting_enabled: context.accounting_enabled,
         current_player: current,
-        notification_threshold: context.image.f32_at(0x525040)?,
+        notification_threshold: context.image.player_notification_threshold()?,
     };
     let mut seam = |world: &mut World<'_>, call| match call {
         Seam::AiOwnershipLists { player } => crate::ai_ownership::maintain_player(

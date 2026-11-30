@@ -8,9 +8,11 @@ impl Intro {
             let size = presenter.window.inner_size();
             if let Some(menu) = &mut self.menu
                 && menu.update_city_header([size.width, size.height])
-                && let Some(locator) = &mut view.locator
             {
-                locator.dirty = true;
+                view.utility_report.dirty = true;
+                if let Some(locator) = &mut view.locator {
+                    locator.dirty = true;
+                }
             }
             if view.tutorial_start.holds_loading(
                 view.tutorial_camera_seen,
@@ -51,7 +53,7 @@ impl Intro {
                 let navigator_point = view.pointer.filter(|_| view.over_navigator());
                 let admission = crate::navigator::CaptionAdmission::from_status(
                     view.live_status.as_ref(),
-                    view.prompts.blocks_controls(),
+                    view.planning.is_some(),
                 );
                 let navigator_tooltip = view
                     .navigator_hover
@@ -121,8 +123,13 @@ impl Intro {
                     })
                     .map(|(_, id)| id)
                     .zip(view.pointer.map(crate::tooltip::pointer_anchor))
-                    .or(navigator_tooltip)
-                    .or_else(|| visible_icon.zip(view.pointer.map(crate::tooltip::pointer_anchor)));
+                    .or_else(|| {
+                        crate::tooltip::ordinary_hover_caption(
+                            navigator_tooltip,
+                            target.is_some(),
+                            visible_icon.zip(view.pointer.map(crate::tooltip::pointer_anchor)),
+                        )
+                    });
                 if tooltip_state != view.tooltip_state {
                     view.tooltip = tooltip_state
                         .map(|(text_id, point)| {
@@ -295,6 +302,36 @@ impl Intro {
                         view.property_pending = None;
                     }
                 }
+                if view.utility_report.property_offer_open()
+                    && !view.strategic
+                    && view.main_panel_visible()
+                    && view.details_visible
+                    && view.adjustment.is_none()
+                    && view.planning.is_none()
+                    && !view.options_visible()
+                    && !view.settings_visible()
+                    && !view.save_visible()
+                    && !view.prompts.blocks_controls()
+                    && !view.stats_requested
+                    && !view.chat_panel.open
+                    && let Some((report, category)) = view
+                        .block_information
+                        .as_ref()
+                        .zip(view.utility_category(&self.assets.selection.blocks))
+                {
+                    // Body input clears the camera's mouse button state when
+                    // consumed; the amount control retains its own press.
+                    // Refresh its hit before servicing drag-off or re-entry.
+                    menu.locator_assets().property_pointer(
+                        &mut view.utility_report,
+                        view.pointer,
+                        report,
+                        category,
+                    );
+                    view.utility_report.held_update();
+                } else {
+                    view.utility_report.cancel_amount_press();
+                }
                 if view.property_pending.is_none()
                     && let Some(request) = view.utility_report.take_property_request()
                 {
@@ -395,21 +432,24 @@ impl Intro {
                     view.utility_report.dirty = false;
                 }
             }
-            let person_pool = self.camera_physical.left_shift() && !view.strategic;
-            let hovered = view
-                .scene_pointer()
-                .filter(|_| !person_pool)
-                .and_then(|point| {
-                    self.assets.selection.pick_restricted(
-                        view.camera,
-                        &view.scene,
-                        point,
-                        view.selected,
-                        view.live_status
-                            .as_ref()
-                            .and_then(|status| status.tutorial_interaction.building_restriction()),
-                    )
-                });
+            let picking = view.world_picking();
+            let mode = picking.hover_mode();
+            let picking_disabled = mode == openmt2001::picking::HoverMode::Disabled;
+            let person_pool = mode.person_pool(view.strategic, self.camera_physical.left_shift());
+            let hovered = mode.update_hover(view.hovered, || {
+                view.scene_pointer()
+                    .filter(|_| !person_pool)
+                    .and_then(|point| {
+                        self.assets.selection.pick_tutorial(
+                            view.camera,
+                            &view.scene,
+                            point,
+                            view.selected,
+                            picking,
+                            view.strategic,
+                        )
+                    })
+            });
             // 4ba6b2 supplies UI occupancy to 4c2bdc. Native groups retain
             // the actual operand; the existing presentation uses its panel
             // regions until that graph is installed.
@@ -422,52 +462,61 @@ impl Intro {
             };
             let caption_pointer =
                 view.world_caption_pointer(&self.assets.time_panel, self.menu.as_ref());
-            view.camera_focus.update_world(
-                activity,
-                view.strategic,
-                || {
-                    // 4c2ba0 walks property pool 688740 or the left-Shift
-                    // person pool 6899a0, never vehicles or entrances.
-                    if let Some(point) = caption_pointer {
-                        if view.strategic {
-                            Ok(hovered.filter(|hit| hit.building.is_some()).map(Into::into))
-                        } else if person_pool {
-                            crate::selection::person_pick(
-                                view.people.as_ref(),
-                                view.camera,
-                                &view.scene,
-                                u32::from(view.settings_menu.graphics.distance),
-                                point,
-                                self.camera_physical.left_shift(),
-                            )
+            // Common picking disabled retains the primary (0x4c2baa).
+            // Strategic fixed-block hits bypass show/clear at 0x4c2df7.
+            if !picking_disabled
+                && !(view.strategic
+                    && matches!(mode, openmt2001::picking::HoverMode::Blocks(_))
+                    && hovered.is_some())
+            {
+                view.camera_focus.update_world(
+                    activity,
+                    view.strategic,
+                    || {
+                        // 4c2ba0 walks property pool 688740 or the left-Shift
+                        // person pool 6899a0, never vehicles or entrances.
+                        if let Some(point) = caption_pointer {
+                            if view.strategic {
+                                Ok(hovered.filter(|hit| hit.building.is_some()).map(Into::into))
+                            } else if person_pool {
+                                crate::selection::person_pick(
+                                    view.people.as_ref(),
+                                    view.camera,
+                                    &view.scene,
+                                    u32::from(view.settings_menu.graphics.distance),
+                                    point,
+                                    self.camera_physical.left_shift(),
+                                )
+                            } else {
+                                Ok(hovered.map(Into::into))
+                            }
                         } else {
-                            Ok(hovered.map(Into::into))
+                            Ok(None)
                         }
-                    } else {
-                        Ok(None)
-                    }
-                },
-                |caption_hit| {
-                    if let Some(crate::tooltip::world::Target::Descriptor { kind: 1 | 2, id }) =
-                        caption_hit
-                    {
-                        view.people.as_ref().map_or(Ok(None), |people| {
-                            people.caption(id, &self.assets.ui_text.fonts().language)
-                        })
-                    } else {
-                        crate::tooltip::world::caption(
-                            caption_hit,
-                            &self.assets.selection.blocks,
-                            &view.scene.inspection_buildings,
-                            view.locator
-                                .as_ref()
-                                .map(|l| l.financial_records())
-                                .unwrap_or(&view.scene.saved_players),
-                            &self.assets.ui_text.fonts().language,
-                        )
-                    }
-                },
-            )?;
+                    },
+                    |caption_hit| {
+                        if let Some(crate::tooltip::world::Target::Descriptor { kind: 1 | 2, id }) =
+                            caption_hit
+                        {
+                            view.people.as_ref().map_or(Ok(None), |people| {
+                                people.caption(id, &self.assets.ui_text.fonts().language)
+                            })
+                        } else {
+                            crate::tooltip::world::caption(
+                                caption_hit,
+                                &self.assets.selection.blocks,
+                                &view.scene.inspection_buildings,
+                                view.locator
+                                    .as_ref()
+                                    .map(|l| l.financial_records())
+                                    .unwrap_or(&view.scene.saved_players),
+                                &self.assets.ui_text.fonts().language,
+                            )
+                        }
+                    },
+                )?;
+            }
+            // Caption dwell advances independently at the central tail (0x4ba9da).
             if view.ui_graph.is_some() {
                 camera_live::focus::present(
                     view,
@@ -1158,112 +1207,7 @@ impl Intro {
                     );
                 }
             }
-            if view.options_visible() {
-                if view.save_visible() {
-                    let panel = self.assets.save_dialog.prepare(
-                        &self.renderer,
-                        &view.save_dialog,
-                        view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
-                        view.secondary_fade.alpha(),
-                    )?;
-                    self.renderer.draw_overlay(
-                        &self.frame_target.color_view,
-                        &self.frame_target.depth_view,
-                        &panel,
-                    );
-                    if let Some(modal) = self.assets.save_dialog.prepare_name_modal(
-                        &self.renderer,
-                        &view.save_dialog,
-                        view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
-                    )? {
-                        self.renderer.draw_overlay(
-                            &self.frame_target.color_view,
-                            &self.frame_target.depth_view,
-                            &modal,
-                        );
-                    }
-                    if let Some((dialog, pressed_button)) = view.save_dialog.generic_prompt()
-                        && let Some(menu) = &self.menu
-                    {
-                        let panel = menu.frontend_prompt_assets().prepare_screen_confirmation(
-                            &self.renderer,
-                            dialog,
-                            view.pointer
-                                .map(|p| p.map(|v| v as f32 * 0.5))
-                                .unwrap_or([-1.; 2]),
-                            pressed_button,
-                        )?;
-                        self.renderer.draw_overlay(
-                            &self.frame_target.color_view,
-                            &self.frame_target.depth_view,
-                            &panel,
-                        );
-                    }
-                } else if view.settings_visible() {
-                    view.settings_menu.update_levels(
-                        &self.assets.settings_menu,
-                        &self.renderer,
-                        view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
-                        self.audio_levels,
-                    )?;
-                    if let Some(panel) = &view.settings_menu.prepared {
-                        self.renderer.draw_overlay(
-                            &self.frame_target.color_view,
-                            &self.frame_target.depth_view,
-                            panel,
-                        );
-                    }
-                } else {
-                    view.game_options.update(
-                        &self.assets.game_options,
-                        &self.renderer,
-                        view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
-                        view.secondary_fade.alpha(),
-                    )?;
-                    if let Some(panel) = &view.game_options.prepared {
-                        self.renderer.draw_overlay(
-                            &self.frame_target.color_view,
-                            &self.frame_target.depth_view,
-                            panel,
-                        );
-                    }
-                }
-            }
-            if view.game_options.quit_prompt.request().is_some()
-                && let Some(menu) = &self.menu
-            {
-                view.game_options.quit_prompt.cursor(
-                    view.pointer
-                        .map(|p| p.map(|v| v as f32 * 0.5))
-                        .unwrap_or([-1.; 2]),
-                );
-                let panel = menu
-                    .frontend_prompt_assets()
-                    .prepare_frontend_prompt(&self.renderer, &view.game_options.quit_prompt)?;
-                self.renderer.draw_overlay(
-                    &self.frame_target.color_view,
-                    &self.frame_target.depth_view,
-                    &panel,
-                );
-            }
-            // 4b4dae draws the pause banner after every interface group.
-            if let Some(banner) = view.pause_banner.update(
-                &self.assets.pause_banner,
-                &self.renderer,
-                view.live_status.as_ref().and_then(|s| s.pause_banner),
-            )? {
-                self.renderer.draw_overlay(
-                    &self.frame_target.color_view,
-                    &self.frame_target.depth_view,
-                    banner,
-                );
-            }
-            self.draw_engine_page()?;
-            // 0x458af0 captures the fully painted frame, interface included.
-            if self.screenshot.take_pending() {
-                screenshot::capture(presenter, &self.frame_target.binding);
-            }
-            self.present_frame(presenter)?;
+            self.present_city_frame(presenter)?;
             return Ok(true);
         }
         Ok(false)

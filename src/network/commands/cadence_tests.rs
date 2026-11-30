@@ -162,7 +162,8 @@ fn ingress_timeline(grant_tick: bool) {
         (left.adapter.next_commit, right.adapter.next_commit),
         (2, 2)
     );
-    // The ordinary future-due admission rule (#572) still rejects due-now.
+    // A command arriving exactly at Total uses receive-time dispatch, without
+    // the warning reserved for a command whose due tick is already behind us.
     let commit = Commit {
         order: 2,
         due: 10050,
@@ -176,12 +177,12 @@ fn ingress_timeline(grant_tick: bool) {
             },
         ),
     };
-    assert_eq!(
-        right
-            .adapter
-            .enqueue(&commit, &mut right.queue, &mut right.categories, 10050),
-        Err(Error::Sequence)
-    );
+    right
+        .adapter
+        .enqueue(&commit, &mut right.queue, &mut right.categories, 10050)
+        .unwrap();
+    assert!(!right.adapter.late_notice.is_waiting());
+    assert!(right.adapter.take_late_ready().is_some());
     host.cancellation().cancel();
     client.cancellation().cancel();
 }
@@ -192,6 +193,130 @@ fn received_acceptance_waits_for_maintenance_while_host_acceptance_is_immediate(
 #[test]
 fn grant_tick_preserves_received_then_local_acceptance_dues_and_order() {
     ingress_timeline(true);
+}
+
+#[test]
+fn client_at_granted_ceiling_admits_a_same_tick_host_decision_due_now() {
+    let (host, client, slot) = worker::tests::playing_pair(false);
+    let hb = host.bind_world(1).unwrap();
+    let cb = client.bind_world(2).unwrap();
+    let owners = vec![Some(0), Some(slot)];
+    let mut left = Peer::new(Adapter::new(hb, true, 0, owners.clone()).unwrap());
+    let mut right = Peer::new(Adapter::new(cb, false, slot, owners).unwrap());
+    let until = Instant::now() + Duration::from_secs(10);
+    left.adapter.grant(&host, 25).unwrap();
+    while right.adapter.deadline() != 50 {
+        right.poll(&client, 25, false);
+        assert!(Instant::now() < until, "grant never arrived");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    // Hold the authority at its grant tick while the client reaches the
+    // already-granted ceiling. TCP still preserves every message's order.
+    pause_at_limit(&mut right.pause, &mut right.tasks).unwrap();
+    left.accept(&host, 25, 7);
+    left.adapter.grant(&host, 50).unwrap();
+    while right.adapter.next_enqueued != 1 {
+        right.poll(&client, 50, false);
+        assert!(Instant::now() < until, "commit never arrived");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(right.queue.snapshot().unwrap().is_empty());
+    assert_eq!(right.pause.bytes[1], 1);
+    assert_eq!(right.adapter.deadline(), 50);
+    assert!(!right.adapter.late_notice.is_waiting());
+    let command = right.adapter.take_late_ready().unwrap();
+    let mut applied = 0;
+    right
+        .queue
+        .apply_immediate(&command, &[50, 0], |_, _| {
+            applied += 1;
+            Ok(())
+        })
+        .unwrap();
+    assert!(right.adapter.take_late_ready().is_none());
+    while right.adapter.deadline() != 75 {
+        right.poll(&client, 50, false);
+        assert!(Instant::now() < until, "following grant never arrived");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(right.pause.bytes[1], 0);
+    right
+        .queue
+        .drain(&mut [51, 0], |_| panic!("command replayed"))
+        .unwrap();
+    assert_eq!(applied, 1);
+    host.cancellation().cancel();
+    client.cancellation().cancel();
+}
+
+#[test]
+fn invalid_peer_sequences_do_not_end_the_authority_game() {
+    for transport_sequence in [false, true] {
+        let (host, client, slot) = worker::tests::playing_pair(false);
+        let hb = host.bind_world(1).unwrap();
+        let cb = client.bind_world(2).unwrap();
+        let mut left = Peer::new(Adapter::new(hb, true, 0, vec![Some(0), Some(slot)]).unwrap());
+        let request = Message::CommandRequest(Request::transfer(
+            9,
+            Transfer {
+                category: 7,
+                owner: 2,
+                amount: 100,
+                due: 0,
+            },
+        ));
+        let until = Instant::now() + Duration::from_secs(10);
+        client.send_gameplay(cb, None, request.clone()).unwrap();
+        while left.adapter.next_commit != 1 {
+            left.poll(&host, 100, true);
+            assert!(Instant::now() < until, "first command never arrived");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        if transport_sequence {
+            crate::network::transport::tests::send_with_skipped_sequence(
+                client.gameplay_owner(),
+                request,
+            );
+            while !left.adapter.departed[usize::from(slot)] {
+                left.poll(&host, 100, true);
+                assert!(
+                    Instant::now() < until,
+                    "bad transport sequence was not retired"
+                );
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        } else {
+            client.send_gameplay(cb, None, request).unwrap();
+            loop {
+                left.poll(&host, 100, true);
+                if let Some(Gameplay::Frame(ingress)) = client.poll_gameplay()
+                    && matches!(ingress.message, Message::CommandRejected { serial: 9, .. })
+                {
+                    break;
+                }
+                assert!(
+                    Instant::now() < until,
+                    "bad command serial was not rejected"
+                );
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert!(!left.adapter.departed[usize::from(slot)]);
+        }
+        assert_eq!(left.adapter.next_commit, 1);
+        assert_eq!(
+            host.gameplay_owner().phase(),
+            Ok(crate::network::Phase::Playing)
+        );
+        assert!(host.validate_binding(hb).is_ok());
+        assert!(!host.host_lost());
+        left.accept(&host, 100, 8);
+        left.adapter.grant(&host, 125).unwrap();
+        assert_eq!(left.adapter.next_commit, 2);
+        assert_eq!(left.adapter.deadline(), 150);
+        assert_eq!(left.queue.snapshot().unwrap().len(), 2);
+        host.cancellation().cancel();
+        client.cancellation().cancel();
+    }
 }
 #[test]
 fn maintenance_uses_elapsed_time_while_logic_is_paused_at_a_nonmultiple_of_five() {

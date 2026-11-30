@@ -44,6 +44,24 @@ fn retains_one_group_zero_task_and_reenables_without_resetting_accumulator() {
     assert_eq!(tasks[3][0], 0);
 }
 #[test]
+fn new_session_reuses_the_process_command_timer() {
+    let (_, binding, _) = owner();
+    let mut tasks = crate::timers::startup_tasks([0x5a; 20]);
+    let mut previous = Synchronization::new(binding, true, 0, vec![Some(0), Some(4)]).unwrap();
+    let id = previous.enable(&mut tasks).unwrap();
+    crate::player_elimination::finish_local(Some(id), &mut tasks).unwrap();
+    tasks[id][12..16].copy_from_slice(&123f32.to_le_bytes());
+    let retained = tasks.clone();
+    drop(previous);
+    let mut next = Synchronization::new(binding, false, 4, vec![Some(0), Some(4)]).unwrap();
+    assert_eq!(next.enable(&mut tasks).unwrap(), id);
+    assert_eq!(tasks.len(), retained.len());
+    assert_eq!(&tasks[id][1..], &retained[id][1..]);
+    assert_eq!(tasks[id][0], 1);
+    assert!(!next.barrier.active);
+}
+
+#[test]
 fn barrier_waits_for_real_ack_excludes_inactive_and_uses_send_result() {
     let mut barrier = Barrier::default();
     let mut pause = crate::pause::State::default();
@@ -198,6 +216,31 @@ fn ring_reuse_matching_ticks_individual_diagnostics_and_placeholders() {
     samples.retain(sample(2600));
     assert_eq!(samples.retained(2600), Some(sample(2600)));
 }
+#[test]
+fn delayed_divergence_is_detected_inside_the_native_window_but_not_after_reuse() {
+    let mut samples = sample::Samples::default();
+    for tick in (200..=2000).step_by(200) {
+        samples.retain(sample(tick));
+    }
+    let mut remote = sample(200);
+    remote.sums[0] = remote.sums[0].wrapping_add(1);
+    // A sample 1800 ticks behind still detects a real difference.
+    samples.compare(remote);
+    assert_eq!(samples.status.mismatch_count, 1);
+    assert!(samples.comparisons.since(0).last().unwrap().local);
+    // 0x481340 reuses this exact ring slot after 2000 ticks; 0x481520
+    // then discards even a differing sample without comparing its fields.
+    samples.retain(sample(2200));
+    samples.compare(remote);
+    assert_eq!(samples.status.mismatch_count, 1);
+    assert!(!samples.comparisons.since(1).last().unwrap().local);
+    // A continuing divergence is caught by a newer, retained sample.
+    remote.tick = 2200;
+    samples.compare(remote);
+    assert_eq!(samples.status.mismatch_count, 2);
+    assert!(samples.comparisons.since(2).last().unwrap().local);
+}
+
 #[test]
 fn different_ticks_are_ignored_until_a_matching_sample_arrives() {
     let mut samples = sample::Samples::default();

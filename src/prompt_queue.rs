@@ -1,4 +1,5 @@
 //! Original prompt text wrapping (4e7a90), retained separately from host input.
+use crate::executable::text_fields::TextEntry;
 mod shared;
 pub use shared::{SharedState, Snapshot};
 pub fn wrap(tab: &[u8], text: &[u8], width: i32) -> Result<(Vec<usize>, Vec<u8>), String> {
@@ -11,6 +12,31 @@ pub fn wrap_with_gap(
     text: &[u8],
     width: i32,
     gap: i32,
+) -> Result<(Vec<usize>, Vec<u8>), String> {
+    // The shipped alphabet maps the space, backslash and lowercase n slots
+    // to 0, 60 and 78. Callers with a language row can supply it explicitly.
+    wrap_with_controls(tab, text, width, gap, [0, 60, 78])
+}
+/// 0x4e7ba1/0x4e7c84 compare glyphs against row0[0x3c] and row0[0x4e],
+/// the mapped backslash/lowercase-n pair, rather than less-than/uppercase-N.
+pub fn wrap_with_language(
+    tab: &[u8],
+    text: &[u8],
+    width: i32,
+    gap: i32,
+    row: &[u8],
+) -> Result<(Vec<usize>, Vec<u8>), String> {
+    let space = *row.first().ok_or("prompt language map truncated")?;
+    let slash = *row.get(0x3c).ok_or("prompt language map truncated")?;
+    let n = *row.get(0x4e).ok_or("prompt language map truncated")?;
+    wrap_with_controls(tab, text, width, gap, [space, slash, n])
+}
+fn wrap_with_controls(
+    tab: &[u8],
+    text: &[u8],
+    width: i32,
+    gap: i32,
+    [space, slash, n]: [u8; 3],
 ) -> Result<(Vec<usize>, Vec<u8>), String> {
     crate::font::Font::parse(tab)?;
     if width <= 0 {
@@ -37,10 +63,10 @@ pub fn wrap_with_gap(
                 break;
             }
             pos += 1;
-            if text.get(pos) == Some(&0) {
+            if text.get(pos) == Some(&space) {
                 last_space = Some(pos);
             }
-            if text.get(pos..pos + 2) == Some(&[28, 46]) {
+            if text.get(pos..pos + 2) == Some(&[slash, n]) {
                 forced = Some(pos + 2);
                 break;
             }
@@ -61,8 +87,8 @@ pub fn wrap_with_gap(
     }
     let mut copy = text.to_vec();
     for i in 0..copy.len().saturating_sub(1) {
-        if copy[i] == 28 {
-            copy[i] = 0;
+        if copy[i] == slash {
+            copy[i] = space;
         }
     }
     Ok((offsets, copy))
@@ -212,6 +238,7 @@ pub fn script_field(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CardText {
     pub portrait: u32,
+    pub affected_body: Option<u32>,
     pub actor: [u8; 96],
     pub amount: Option<u32>,
 }
@@ -231,15 +258,18 @@ pub fn card_request(
     if character >= 10 {
         return Err("card notice character outside original portrait registry".into());
     }
-    let row = crate::event_cards::lifecycle::card_row(image, notice.card)?;
-    let text = u32::from_le_bytes(row[4..8].try_into().unwrap());
+    let text = image.text_id(TextEntry::EventNotice(notice.card))?;
     Ok(Request {
         script: None,
         dialog: None,
         title: 1488,
-        body: text.wrapping_add(1),
+        body: text,
         dismissal_id: 0,
         card: Some(CardText {
+            affected_body: notice
+                .affected
+                .then(|| image.text_id(TextEntry::EventAffected(notice.card)))
+                .transpose()?,
             portrait: u32::from_le_bytes(
                 image.at(0x541afc + character * 40, 4)?.try_into().unwrap(),
             ),
@@ -829,5 +859,73 @@ mod modal_update_tests {
             state.finish_dismiss(vec![]);
             assert!(state.request().is_none());
         }
+    }
+}
+
+#[cfg(test)]
+mod wrap_tests {
+    use super::*;
+
+    fn encode(text: &[u8]) -> Vec<u8> {
+        text.iter().map(|b| b - 32).collect()
+    }
+
+    fn font() -> Vec<u8> {
+        let mut tab = 128u32.to_le_bytes().to_vec();
+        for _ in 0..128 {
+            tab.extend([0; 32]);
+            tab.extend(5i32.to_le_bytes());
+            tab.extend(9i32.to_le_bytes());
+            tab.extend(0i32.to_le_bytes());
+        }
+        tab
+    }
+    fn rows(offsets: &[usize], copy: &[u8]) -> Vec<Vec<u8>> {
+        offsets
+            .windows(2)
+            .map(|r| copy[r[0]..(r[1] - 1).min(copy.len())].to_vec())
+            .collect()
+    }
+    #[test]
+    fn wrapped_names_keep_less_than_and_uppercase_n_literal() {
+        for text in [b"A<B<N".as_slice(), b"<N", b"A<"] {
+            let encoded = encode(text);
+            let (offsets, copy) = wrap(&font(), &encoded, 500).unwrap();
+            assert_eq!(offsets, [0, encoded.len() + 1]);
+            assert_eq!(copy, encoded);
+        }
+    }
+    #[test]
+    fn wrapped_explicit_breaks_consume_both_control_glyphs() {
+        let row: Vec<u8> = (0..224).map(|g| g as u8).collect();
+        for raw in [b"A\\nB\\nC".as_slice(), b"A\nB\nC"] {
+            let text = crate::prompt_format::map_text(raw, &row).unwrap();
+            let (offsets, copy) = wrap(&font(), &text, 500).unwrap();
+            assert_eq!(offsets, [0, 3, 6, 8]);
+            assert_eq!(
+                rows(&offsets, &copy),
+                [encode(b"A "), encode(b"B "), encode(b"C")]
+            );
+        }
+    }
+    #[test]
+    fn wrapped_explicit_breaks_use_the_selected_language_map() {
+        let mut row: Vec<u8> = (0..224).map(|g| g as u8).collect();
+        row[0] = 95;
+        row[0x3c] = 96;
+        row[0x4e] = 97;
+        let text = crate::prompt_format::map_text(b"A\\nB C", &row).unwrap();
+        let (offsets, copy) = wrap_with_language(&font(), &text, 500, 0, &row).unwrap();
+        assert_eq!(offsets, [0, 3, 7]);
+        assert_eq!(rows(&offsets, &copy), [vec![33, 95], vec![34, 95, 35]]);
+    }
+    #[test]
+    fn wrapping_still_breaks_on_spaces_with_the_requested_gap() {
+        let text = encode(b"AB CD EF");
+        let (offsets, copy) = wrap_with_gap(&font(), &text, 14, -1).unwrap();
+        assert_eq!(
+            rows(&offsets, &copy),
+            [encode(b"AB"), encode(b"CD"), encode(b"EF")]
+        );
     }
 }

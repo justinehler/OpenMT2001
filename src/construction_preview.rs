@@ -289,6 +289,7 @@ mod tests {
         put(&mut bytes, 0xb4, 0x400000);
         put(&mut bytes, 0xc8, 0x200000);
         put(&mut bytes, 0xcc, 0x200);
+        synthetic_economy::complete_defaults(&mut bytes);
         bytes
     }
 
@@ -439,4 +440,16 @@ mod tests {
         assert!(available(&categories, 0, 0));
         assert!(!available(&categories, 0, 4));
     }
+}
+
+#[cfg(test)]
+mod synthetic_economy {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/economy_code.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/economy_defaults.rs"
+    ));
 }
