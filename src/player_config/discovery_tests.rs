@@ -177,3 +177,18 @@ fn a_partial_gamedata_folder_beside_standard_is_read_as_one_folder() {
     let expected = paths.assets.join("Standard").join("infogrames.mpg");
     assert!(error.contains(&expected.display().to_string()), "{error}");
 }
+
+#[test]
+fn an_extracted_copy_keeps_its_language_under_a_cabinet_group() {
+    for group in ["US", "EURO1", "EURO2"] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        tree(root);
+        let language = root.join(group).join("language/usa");
+        fs::create_dir_all(language.parent().unwrap()).unwrap();
+        fs::rename(root.join("language/usa"), &language).unwrap();
+        let paths = discover(root, None).unwrap();
+        assert_eq!(paths.language, fs::canonicalize(language).unwrap());
+        paths.validate().unwrap();
+    }
+}

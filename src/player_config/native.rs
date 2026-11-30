@@ -349,14 +349,7 @@ fn finish(
 
 fn language_choices(paths: &GamePaths) -> Vec<PathBuf> {
     super::languages()
-        .flat_map(|code| {
-            [
-                paths.assets.join("language").join(code),
-                paths.assets.join("US/language").join(code),
-                paths.assets.join("EURO1/language").join(code),
-                paths.assets.join("EURO2/language").join(code),
-            ]
-        })
+        .flat_map(|code| super::discovery::language_directories(&paths.assets, code))
         // A selected patch may repair missing language files. Final validation
         // happens after that step; selecting a locale must not preempt it.
         .filter(|p| p.is_dir())
@@ -891,6 +884,8 @@ mod tests {
             source.assets.join("Standard"),
         )
         .unwrap();
+        std::fs::create_dir_all(source.assets.join("US/language")).unwrap();
+        std::fs::rename(&source.language, source.assets.join("US/language/usa")).unwrap();
         let added = source.assets.join("gamedata/BuildTextures");
         std::fs::create_dir_all(&added).unwrap();
         std::fs::write(added.join("added.tga"), b"synthetic").unwrap();
@@ -905,6 +900,8 @@ mod tests {
         ] {
             assert!(paths.assets.join(name).is_file(), "{name}");
         }
+        assert!(paths.language.ends_with("US/language/usa"));
+        // The saved view still finds everything on the next launch.
         let again = resolve_setup_at(false, &file, missing(root), &mut ui)
             .unwrap()
             .unwrap();
