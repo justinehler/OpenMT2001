@@ -88,9 +88,24 @@ fn console() -> Console {
     }
 }
 
+enum PatchChoice {
+    Skip,
+    File(PathBuf),
+    Cancel,
+}
 trait Dialogs {
     fn pick_folder(&mut self) -> Option<PathBuf>;
     fn retry(&mut self, message: &str) -> bool;
+    fn pick_patch(&mut self) -> PatchChoice {
+        PatchChoice::Skip
+    }
+    fn extract_patch(
+        &mut self,
+        plan: &super::patch_overlay::OverlayPlan,
+        data: &Path,
+    ) -> Result<super::patch_overlay::StagedOverlay, String> {
+        plan.extract(data, super::disc::available_space, |_| true)
+    }
     fn continue_version(&mut self, message: &str) -> bool;
     fn confirm_disc(&mut self, message: &str) -> bool {
         self.continue_version(message)
@@ -122,6 +137,29 @@ impl Dialogs for NativeDialogs<'_> {
             MessageDialogResult::Custom(choice) if choice == "ISO file" => FileDialog::new().set_title("Select your game disc ISO").add_filter("ISO disc image", &["iso"]).pick_file(),
             _ => None,
         }
+    }
+    fn pick_patch(&mut self) -> PatchChoice {
+        match MessageDialog::new()
+            .set_title("OpenMT2001 optional patch")
+            .set_description("If your copy is older than 1.4 or has missing files, you can supply your own patch file. Setup reads its payload without running it and builds a separate copy under your user data directory. Your source and patch stay unchanged. You can also skip this step.")
+            .set_buttons(MessageButtons::YesNoCancelCustom("Choose patch".into(), "Skip patch".into(), "Cancel setup".into()))
+            .show()
+        {
+            MessageDialogResult::Custom(choice) if choice == "Choose patch" => FileDialog::new()
+                .set_title("Select your own patch file (read only, never run)")
+                .add_filter("Patch archive", &["exe"]).pick_file()
+                .map(PatchChoice::File).unwrap_or(PatchChoice::Cancel),
+            MessageDialogResult::Custom(choice) if choice == "Skip patch" => PatchChoice::Skip,
+            _ => PatchChoice::Cancel,
+        }
+    }
+    fn extract_patch(
+        &mut self,
+        plan: &super::patch_overlay::OverlayPlan,
+        data: &Path,
+    ) -> Result<super::patch_overlay::StagedOverlay, String> {
+        let mut window = super::disc::progress::ProgressWindow::open()?;
+        plan.extract(data, super::disc::available_space, |p| window.update(p))
     }
     fn confirm_disc(&mut self, message: &str) -> bool {
         MessageDialog::new()
@@ -170,6 +208,14 @@ fn finish(
     dialogs: &mut impl Dialogs,
 ) -> Result<Option<GamePaths>, String> {
     paths.validate()?;
+    if let Some(message) = super::disc::version_blocker(&paths)? {
+        if save_game {
+            config.game = Some(paths);
+            config.save(file)?;
+        }
+        dialogs.disc_complete(&message);
+        return Ok(None);
+    }
     let mut changed = save_game;
     if let Some(notice) = version_notice(&paths)? {
         let acknowledged = config
@@ -212,6 +258,43 @@ fn finish(
         config.save(file)?;
     }
     Ok(Some(paths))
+}
+
+/// Stage all changes before saving config. Dropping a cancelled/failed stage
+/// removes its private files and leaves the previous configuration untouched.
+fn optional_patch(
+    paths: GamePaths,
+    config: &mut Config,
+    file: &Path,
+    dialogs: &mut impl Dialogs,
+    data_directory: &impl Fn() -> Result<PathBuf, String>,
+) -> Result<Option<GamePaths>, String> {
+    match dialogs.pick_patch() {
+        PatchChoice::Cancel => Ok(None),
+        PatchChoice::Skip => finish(paths, config, file, true, dialogs),
+        PatchChoice::File(patch) => {
+            let plan = super::patch_overlay::OverlayPlan::open(&paths, &patch)?;
+            let data = data_directory()?;
+            if !dialogs.confirm_disc(&plan.description(&data)) {
+                return Ok(None);
+            }
+            let staged = dialogs.extract_patch(&plan, &data)?;
+            let mut updated = config.clone();
+            staged.record(&mut updated);
+            let result = finish(staged.paths.clone(), &mut updated, file, true, dialogs)?;
+            // A blocked executable is also saved so setup can be resumed. Keep
+            // the view whenever finish successfully published its paths.
+            if updated
+                .game
+                .as_ref()
+                .is_some_and(|p| p.assets == staged.paths.assets)
+            {
+                staged.retain();
+                *config = updated;
+            }
+            Ok(result)
+        }
+    }
 }
 
 const PATH_FLAGS: [&str; 5] = [
@@ -320,17 +403,6 @@ fn resolve_setup_with_data(
         let paths = config.game.clone().unwrap_or(defaults);
         match paths.validate() {
             Ok(()) => {
-                if config
-                    .extensions
-                    .get("disc_import")
-                    .and_then(|v| v.get("assets"))
-                    .and_then(|v| v.as_str())
-                    == paths.assets.to_str()
-                    && let Some(message) = super::disc::version_blocker(&paths)?
-                {
-                    dialogs.disc_complete(&message);
-                    return Ok(None);
-                }
                 return finish(paths, &mut config, path, false, dialogs);
             }
             Err(error) if config.game.is_some() && !dialogs.retry(&error) => return Ok(None),
@@ -352,7 +424,10 @@ fn resolve_setup_with_data(
         };
         let result = match detected {
             super::disc::Detected::Installed(paths) => {
-                finish(paths, &mut config, path, true, dialogs)
+                let mut updated = config.clone();
+                updated.extensions.remove("patch_overlay");
+                updated.extensions.remove("disc_import");
+                optional_patch(paths, &mut updated, path, dialogs, &data_directory)
             }
             super::disc::Detected::Disc(plan) => {
                 let mut import = || -> Result<Option<GamePaths>, String> {
@@ -364,21 +439,27 @@ fn resolve_setup_with_data(
                         return Ok(None);
                     }
                     let staged = dialogs.extract_disc(&plan, &data)?;
-                    if let Some(message) = super::disc::version_blocker(&staged.paths)? {
-                        staged.save(&mut config, path)?;
-                        dialogs.disc_complete(&message);
-                        return Ok(None);
-                    }
                     let mut updated = config.clone();
                     updated.extensions.insert(
                         "disc_import".into(),
                         serde_json::json!({"assets": staged.paths.assets}),
                     );
-                    let result = finish(staged.paths.clone(), &mut updated, path, true, dialogs)?;
-                    if result.is_some() {
+                    updated.extensions.remove("patch_overlay");
+                    let result = optional_patch(
+                        staged.paths.clone(),
+                        &mut updated,
+                        path,
+                        dialogs,
+                        &data_directory,
+                    )?;
+                    if updated
+                        .game
+                        .as_ref()
+                        .is_some_and(|p| p.assets == staged.paths.assets)
+                    {
                         staged.retain();
-                        config = updated;
                     }
+                    config = updated;
                     Ok(result)
                 };
                 import()
@@ -408,6 +489,9 @@ mod tests {
         warnings: usize,
         picks: usize,
         accept: bool,
+        patch: Option<PathBuf>,
+        patch_picks: usize,
+        cancel_patch: bool,
     }
     impl Ui {
         fn new(folders: Vec<PathBuf>) -> Self {
@@ -417,10 +501,24 @@ mod tests {
                 warnings: 0,
                 picks: 0,
                 accept: true,
+                patch: None,
+                patch_picks: 0,
+                cancel_patch: false,
             }
         }
     }
     impl Dialogs for Ui {
+        fn pick_patch(&mut self) -> PatchChoice {
+            self.patch_picks += 1;
+            if self.cancel_patch {
+                PatchChoice::Cancel
+            } else {
+                self.patch
+                    .take()
+                    .map(PatchChoice::File)
+                    .unwrap_or(PatchChoice::Skip)
+            }
+        }
         fn pick_folder(&mut self) -> Option<PathBuf> {
             self.picks += 1;
             self.folders.pop_front()
@@ -433,6 +531,111 @@ mod tests {
             self.warnings += 1;
             self.accept
         }
+    }
+    #[test]
+    fn patch_setup_repairs_missing_files_and_rerun_replaces_saved_paths() {
+        let scratch = crate::fixtures::ScratchDirectory::new("PATCH_SETUP_UI");
+        let root = &scratch.0;
+        let source = install(&root.join("source"));
+        for path in ["parameters/example.prm", "scripts/DEFAULT/example.lua"] {
+            std::fs::write(source.assets.join(path), b"synthetic").unwrap();
+        }
+        std::fs::remove_file(source.language.join("tycoon.bin")).unwrap();
+        let patch = root.join("patch.exe");
+        crate::patch::tests::synthetic_patch(&patch);
+        let file = root.join("config/config.json");
+        let mut ui = Ui::new(vec![source.assets.clone()]);
+        ui.patch = Some(patch.clone());
+        let paths =
+            resolve_setup_with_data(
+                true,
+                &file,
+                missing(root),
+                &mut ui,
+                || Ok(root.join("data")),
+            )
+            .unwrap()
+            .unwrap();
+        paths.validate().unwrap();
+        let config = Config::load(&file).unwrap();
+        assert_eq!(config.game, Some(paths.clone()));
+        assert_eq!(
+            config.extensions["patch_overlay"]["patch"],
+            serde_json::json!(patch)
+        );
+        assert_eq!(
+            config.extensions["patch_overlay"]["source"],
+            serde_json::json!(source)
+        );
+        let saved = std::fs::read(&file).unwrap();
+        assert_eq!(
+            resolve_setup_with_data(false, &file, missing(root), &mut ui, || panic!(
+                "no repeated extraction"
+            ))
+            .unwrap(),
+            Some(paths.clone())
+        );
+        assert_eq!(ui.patch_picks, 1);
+        assert_eq!(std::fs::read(&file).unwrap(), saved);
+        ui.folders.push_back(source.assets.clone());
+        ui.cancel_patch = true;
+        assert!(
+            resolve_setup_with_data(true, &file, missing(root), &mut ui, || panic!(
+                "no extraction on cancel"
+            ))
+            .unwrap()
+            .is_none()
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), saved);
+        let replacement = install(&root.join("replacement"));
+        ui.cancel_patch = false;
+        ui.folders.push_back(replacement.assets);
+        assert!(
+            resolve_setup_with_data(true, &file, missing(root), &mut ui, || panic!(
+                "skip needs no data directory"
+            ))
+            .unwrap()
+            .is_some()
+        );
+        assert!(
+            !Config::load(&file)
+                .unwrap()
+                .extensions
+                .contains_key("patch_overlay")
+        );
+        assert!(
+            paths.executable.exists(),
+            "previously completed overlay is preserved"
+        );
+    }
+    #[test]
+    fn patch_setup_failure_keeps_existing_config_and_cleans_staging() {
+        let scratch = crate::fixtures::ScratchDirectory::new("PATCH_SETUP_UI");
+        let root = &scratch.0;
+        let source = install(&root.join("source"));
+        // The patch cannot supply this required base file.
+        std::fs::remove_file(source.scene_root.join("archive.bin")).unwrap();
+        let patch = root.join("patch.exe");
+        crate::patch::tests::synthetic_patch(&patch);
+        let file = root.join("config/config.json");
+        Config::default().save(&file).unwrap();
+        let before = std::fs::read(&file).unwrap();
+        let mut ui = Ui::new(vec![source.assets]);
+        ui.patch = Some(patch);
+        assert!(
+            resolve_setup_with_data(
+                true,
+                &file,
+                missing(root),
+                &mut ui,
+                || Ok(root.join("data"))
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert_eq!(ui.errors.len(), 1);
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        assert_eq!(std::fs::read_dir(root.join("data")).unwrap().count(), 0);
     }
     #[test]
     fn disc_folder_and_iso_use_the_interactive_setup_path_and_private_data_directory() {

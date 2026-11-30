@@ -1,0 +1,196 @@
+use super::*;
+
+fn inputs(root: &Path) -> GamePaths {
+    let paths = super::super::discovery::tests::tree(root);
+    fs::write(root.join("parameters/example.prm"), b"synthetic").unwrap();
+    fs::write(root.join("scripts/DEFAULT/example.lua"), b"synthetic").unwrap();
+    paths
+}
+fn patch(root: &Path) -> PathBuf {
+    let path = root.join("patch.exe");
+    crate::patch::tests::synthetic_patch(&path);
+    path
+}
+#[test]
+fn overlay_repairs_missing_files_matches_case_and_keeps_sources_unchanged() {
+    let scratch = crate::fixtures::ScratchDirectory::new("PATCH_OVERLAY");
+    let source = inputs(&scratch.0.join("source"));
+    fs::rename(&source.executable, source.assets.join("MC.EXE")).unwrap();
+    fs::remove_file(source.language.join("tycoon.bin")).unwrap();
+    let patch = patch(&scratch.0);
+    let before = fs::read(&patch).unwrap();
+    let plan = OverlayPlan::open(&source, &patch).unwrap();
+    let mut done = Vec::new();
+    let staged = plan
+        .extract(
+            &scratch.0.join("data"),
+            |_| Ok(u64::MAX),
+            |p| {
+                assert_eq!(p.total_bytes, plan.total_bytes);
+                done.push(p.completed_bytes);
+                true
+            },
+        )
+        .unwrap();
+    staged.paths.validate().unwrap();
+    assert_eq!(fs::read(&staged.paths.executable).unwrap(), vec![17; 70000]);
+    assert_eq!(
+        fs::read(staged.paths.language.join("tycoon.bin")).unwrap(),
+        b"synthetic text"
+    );
+    assert!(!staged.paths.assets.join("EURO1").exists());
+    assert!(!staged.paths.assets.join("support.dll").exists());
+    assert!(done.windows(2).all(|p| p[0] <= p[1]));
+    assert_eq!(done.last(), Some(&plan.total_bytes));
+    assert_eq!(fs::read(&patch).unwrap(), before);
+    assert_eq!(
+        fs::read(source.assets.join("MC.EXE")).unwrap(),
+        b"synthetic"
+    );
+    assert!(!source.language.join("tycoon.bin").exists());
+}
+#[test]
+fn no_space_cancellation_and_unpublished_drop_leave_no_overlay() {
+    let scratch = crate::fixtures::ScratchDirectory::new("PATCH_OVERLAY");
+    let source = inputs(&scratch.0.join("source"));
+    let patch = patch(&scratch.0);
+    let plan = OverlayPlan::open(&source, &patch).unwrap();
+    let data = scratch.0.join("data");
+    assert!(
+        plan.extract(&data, |_| Ok(0), |_| panic!("must not copy"))
+            .is_err()
+    );
+    assert!(!data.exists());
+    for stop in [0, 100, plan.total_bytes - 1] {
+        assert!(
+            plan.extract(&data, |_| Ok(u64::MAX), |p| p.completed_bytes < stop)
+                .is_err()
+        );
+        assert_eq!(fs::read_dir(&data).map(|r| r.count()).unwrap_or(0), 0);
+    }
+    let staged = plan.extract(&data, |_| Ok(u64::MAX), |_| true).unwrap();
+    let output = staged.paths.assets.clone();
+    drop(staged);
+    assert!(!output.exists());
+    assert_eq!(fs::read_dir(data).unwrap().count(), 0);
+}
+#[test]
+fn rejects_traversal_collisions_and_sources_inside_destination() {
+    let scratch = crate::fixtures::ScratchDirectory::new("PATCH_OVERLAY");
+    let source = inputs(&scratch.0.join("source"));
+    let patch = patch(&scratch.0);
+    let plan = OverlayPlan::open(&source, &patch).unwrap();
+    assert!(
+        plan.extract(&source.assets.join("output"), |_| Ok(u64::MAX), |_| true)
+            .is_err()
+    );
+    for path in [
+        "../outside",
+        "/absolute",
+        "CON",
+        "bad:name",
+        "dir/../../outside",
+    ] {
+        let mut files = BTreeMap::new();
+        assert!(
+            insert(
+                &mut files,
+                File {
+                    source: patch.clone(),
+                    target: path.into(),
+                    bytes: 1,
+                    patch: false
+                },
+                true
+            )
+            .is_err()
+        );
+    }
+    let mut files = BTreeMap::new();
+    insert(
+        &mut files,
+        File {
+            source: patch.clone(),
+            target: "parent/child".into(),
+            bytes: 1,
+            patch: false,
+        },
+        false,
+    )
+    .unwrap();
+    assert!(
+        insert(
+            &mut files,
+            File {
+                source: patch,
+                target: "PARENT".into(),
+                bytes: 1,
+                patch: true
+            },
+            true
+        )
+        .is_err()
+    );
+}
+#[cfg(unix)]
+#[test]
+fn rejects_source_symlinks_and_destination_aliases() {
+    let scratch = crate::fixtures::ScratchDirectory::new("PATCH_OVERLAY");
+    let source = inputs(&scratch.0.join("source"));
+    let patch = patch(&scratch.0);
+    let alias = scratch.0.join("alias");
+    std::os::unix::fs::symlink(&source.assets, &alias).unwrap();
+    let plan = OverlayPlan::open(&source, &patch).unwrap();
+    assert!(
+        plan.extract(&alias.join("output"), |_| Ok(u64::MAX), |_| true)
+            .is_err()
+    );
+    std::os::unix::fs::symlink(&patch, source.scene_root.join("link")).unwrap();
+    assert!(OverlayPlan::open(&source, &patch).is_err());
+}
+
+#[test]
+#[ignore = "requires PATCH12, INSTALLER, ARCHIVE_DIR, EXE and LANGUAGE private fixtures"]
+fn original_patch_overlay_preserves_base_and_matches_every_selected_payload() {
+    let source = GamePaths {
+        assets: crate::fixtures::path("INSTALLER"),
+        scene_root: crate::fixtures::path("ARCHIVE_DIR")
+            .parent()
+            .unwrap()
+            .to_owned(),
+        executable: crate::fixtures::path("EXE"),
+        intro_map: crate::fixtures::path("INSTALLER").join("scripts/MAPS/intromap.lua"),
+        language: crate::fixtures::path("LANGUAGE"),
+    };
+    let patch = crate::fixtures::path("PATCH12");
+    let before = disc::hash(&patch).unwrap();
+    let scratch = crate::fixtures::ScratchDirectory::new("PATCH_OVERLAY_ORIGINAL");
+    let plan = OverlayPlan::open(&source, &patch).unwrap();
+    let staged = plan
+        .extract(&scratch.0.join("data"), disc::available_space, |_| true)
+        .unwrap();
+    staged.paths.validate().unwrap();
+    let selected = plan.patch.plan(selection(&plan.indices)).unwrap();
+    let payload = scratch.0.join("expected");
+    plan.patch
+        .extract_to(&payload, selection(&plan.indices), |_| true)
+        .unwrap();
+    let mut compared = 0;
+    for f in plan.files.values() {
+        let expected = if f.patch {
+            payload.join(&f.source)
+        } else {
+            f.source.clone()
+        };
+        assert_eq!(
+            disc::hash(&staged.paths.assets.join(&f.target)).unwrap(),
+            disc::hash(&expected).unwrap()
+        );
+        compared += 1;
+    }
+    assert_eq!(disc::hash(&patch).unwrap(), before);
+    eprintln!(
+        "verified {compared} overlay files and {} selected patch payload files",
+        selected.files.len()
+    );
+}

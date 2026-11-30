@@ -34,50 +34,38 @@ are published every night as the
 [`nightly` pre-release](https://github.com/justinehler/OpenMT2001/releases/tag/nightly).
 They contain the engine and a minimal LGPL FFmpeg decoder; you still need your own game files.
 
-1. Download and extract the archive for your platform.
-2. The builds are unsigned. On macOS, clear the download quarantine on the
-   extracted app first: `xattr -dr com.apple.quarantine "/path/to/OpenMT2001.app"`.
-   Only do this for a build you trust. On Windows,
-   choose "More info", then "Run anyway" if SmartScreen warns. On Linux,
-   install the ALSA and xkbcommon runtime libraries (`libasound2`,
-   `libxkbcommon0`) if they are missing.
-3. Double-click `OpenMT2001.app` on macOS, or open `openmt2001`
-   (`openmt2001.exe` on Windows), and select one source: an installed Monopoly
-   Tycoon folder, a mounted/physical disc root, a copied disc folder, or an ISO
-   file. Choose **Folder or disc** or **ISO file** in setup, then pick the source.
-   Installed folders contain `mc.exe`, `gamedata/`, `max/`, `scripts/` and
-   `language/`. Disc sources are read directly without running the installer.
-   Setup previews the exact expanded byte count and destination, checks free
-   space, copies/extracts with a progress bar, verifies files, and saves the paths.
-   Escape or closing the progress window cancels; config is saved only after
-   successful verification. Interrupted extractions are detected and redone in
-   a fresh directory. The source is never modified.
+1. Download and extract the archive for your platform from the nightly link above.
+   Builds are unsigned: macOS may need
+   `xattr -dr com.apple.quarantine "/path/to/OpenMT2001.app"` for a build you trust;
+   Windows may show SmartScreen. Linux needs ALSA, xkbcommon and an XDG Desktop
+   Portal backend, plus `zenity` for setup messages.
+2. Open `OpenMT2001.app`, `openmt2001.exe` or `openmt2001`. Choose **Folder or disc**
+   for an installed game folder, mounted physical disc or copied disc folder;
+   choose **ISO file** for a `.iso` image. Disc files are read directly without
+   running an installer. Setup checks space, shows extraction progress and verifies
+   the private copy. Escape or closing the progress window cancels.
+3. Choose your own patch file if your copy is older than 1.4 or is missing files,
+   or choose **Skip patch**. Setup reads the patch payload itself, checks space
+   and copies the selected game inputs into a separate overlay. Your source and
+   patch are never modified or executed. Only a verified result is saved.
+   Rules target 1.4 for every copy; older and unknown copies are not yet fully
+   supported. The known unpatched 1.0 disc executable still cannot initialize:
+   setup saves the extracted files and explains how to supply a patch instead of
+   launching into that failure. Other unrecognized inputs receive a one-time
+   advisory notice; individual features may still fail.
+4. Setup saves paths and patch metadata in `OpenMT2001/config.json` under
+   `$XDG_CONFIG_HOME` or `~/.config` (Linux), `~/Library/Application Support`
+   (macOS), or `%APPDATA%` (Windows). Imported data and patch overlays live under
+   `OpenMT2001/game-data/` in `$XDG_DATA_HOME` or `~/.local/share` (Linux),
+   `~/Library/Application Support` (macOS), or `%LOCALAPPDATA%` (Windows).
+   Installed assets use small aliases under the config directory. Run with
+   `--setup` to choose the source and optional patch again (macOS:
+   `open "/path/to/OpenMT2001.app" --args --setup`). Existing completed copies
+   are kept. Missing saved files reopen setup on the next desktop launch.
 
-   The known base disc supplies version 1.0. Setup extracts and saves it, then
-   explains that this engine cannot yet load its executable tables. Playing that
-   copy needs the separate version-support update. Reading your own patch file
-   inside setup is a later task. Installed older or unrecognized copies retain
-   the existing advisory notice and best-effort behavior. On Linux, the picker
-   uses XDG Desktop Portal (GTK/GNOME/KDE backend), with `zenity` required for
-   message dialogs and fallback picking.
-4. Setup stores the five paths in `OpenMT2001/config.json` under the user config
-   directory: `$XDG_CONFIG_HOME` or `~/.config` on Linux,
-   `~/Library/Application Support` on macOS, `%APPDATA%` on Windows. It creates
-   small directory aliases there for the installed asset layout. Disc extraction
-   instead uses the per-user data location: `$XDG_DATA_HOME` or `~/.local/share`
-   on Linux, `~/Library/Application Support` on macOS, `%LOCALAPPDATA%` on Windows,
-   under `OpenMT2001/game-data/`. Original files stay untouched. Run with `--setup` to choose again. Moving/removing the saved
-   game files brings setup back automatically on the next double-click launch.
-   Existing path flags override saved paths for that run and use stderr for
-   notices/errors, without dialogs or config writes. Supplying all five path
-   flags bypasses config entirely. Partial flags may read saved paths. An explicit
-   `--setup` opens the picker only when no path flags are supplied. Without saved
-   paths, complete relative defaults still work: `assets/`, `max/`, `mc.exe`,
-   `scripts/MAPS/intromap.lua` and `language/usa/`. Otherwise a double-click launch
-   opens setup; terminal/script launches report the missing paths on stderr and
-   explain how to run `--setup`. On Windows, a no-argument launch with its own
-   console (or no console) opens setup; a shared terminal does not. `CI` and test
-   harnesses disable interactive setup, including an explicit `--setup`.
+Path flags override saved paths for that run without dialogs or config writes;
+all five bypass config entirely. Terminal/script launches use stderr for errors.
+`CI` and test harnesses disable setup windows, even with `--setup`.
 
 FFmpeg is included beside the game (inside `Contents/MacOS` on macOS). To
 override it, pass `--ffmpeg /path/to/ffmpeg` or set `OPENMT2001_FFMPEG`. Movies
