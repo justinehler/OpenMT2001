@@ -25,7 +25,6 @@ pub struct Assets {
     title_bounds: [f32; 4],
     special_residential_groups: [[i32; 4]; 52],
     text_colors: [u32; 17],
-    business_list_color: u32,
     pub entry_bounds: [f32; 4],
     input_bounds: [f32; 4],
 }
@@ -361,8 +360,6 @@ impl Assets {
                 let colors = image.at(0x536288, 17 * 4)?;
                 std::array::from_fn(|i| word(colors, i * 4))
             },
-            // 423156/423160 set color index9 on both native list widgets.
-            business_list_color: word(image.at(0x536288 + 9 * 4, 4)?, 0),
             entry_bounds: regions[16],
             input_bounds: openmt2001::ui_mesh::parent_bounds(&mesh, 9)?,
         })
@@ -697,17 +694,14 @@ impl Assets {
                                 .ok_or("Planning business label")?,
                             bounds,
                             false,
-                            self.business_list_color,
+                            self.text_colors[row.text_color_index()],
                         )?;
                     }
                     ui::Slider {
                         bounds: BUSINESS_SCROLL,
                         vertical: true,
                         value: state.scroll as f32,
-                        range: [
-                            0.,
-                            state.display_rows.len().saturating_sub(BUSINESS_ROWS) as f32,
-                        ],
+                        range: [0., state.business_scroll_maximum() as f32],
                         pointer: state.pointer,
                         pressed: state.pressed,
                     }
@@ -1049,6 +1043,15 @@ enum BusinessRow {
 }
 
 impl BusinessRow {
+    fn text_color_index(self) -> usize {
+        // 4317f0 -> 431ba0 assigns heading style16. Business rows receive
+        // cyan style9 from 4229f0 -> 431b70 after their append.
+        match self {
+            Self::Heading(_) => 16,
+            Self::Business(_) | Self::Separator => 9,
+        }
+    }
+
     fn business(self) -> Option<u32> {
         match self {
             Self::Business(id) => Some(id),
@@ -1713,7 +1716,7 @@ impl State {
             return;
         };
         if slider == 2 && self.step == 1 {
-            let maximum = self.display_rows.len().saturating_sub(BUSINESS_ROWS) as i32;
+            let maximum = self.business_scroll_maximum() as i32;
             let value =
                 ui::slider_selection(ui::slider_track(BUSINESS_SCROLL, true), p[1], maximum, true)
                     as usize;
@@ -1751,6 +1754,12 @@ impl State {
             }
         }
     }
+    fn business_scroll_maximum(&self) -> usize {
+        // 431ba0 -> 4326d0 sets max(column rows) - visible rows + 1.
+        // The inclusive maximum leaves one empty slot after the final row;
+        // 432360 permits it for both the arrows and the wheel.
+        ui::list_slider_extent(self.display_rows.len(), BUSINESS_ROWS) as usize
+    }
     fn scroll_arrow_held(&self) -> bool {
         self.step == 1
             && self.message.is_none()
@@ -1781,10 +1790,8 @@ impl State {
     }
     pub fn scroll(&mut self, delta: i32) {
         if self.step == 1 {
-            self.scroll = (self.scroll as i64 - i64::from(delta)).clamp(
-                0,
-                self.display_rows.len().saturating_sub(BUSINESS_ROWS) as i64,
-            ) as usize;
+            self.scroll = (self.scroll as i64 - i64::from(delta))
+                .clamp(0, self.business_scroll_maximum() as i64) as usize;
             self.dirty = true;
         }
     }
@@ -2223,8 +2230,8 @@ fn verify_native_list_color(assets: &Assets, data: &[u8]) {
     assert_eq!(&data[..8], b"MTPLCOL1");
     let word_at = |at: usize| u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
     assert_eq!(word_at(40), 9);
-    assert_eq!(word_at(44), assets.business_list_color);
-    assert_eq!(assets.business_list_color, 0xff6ed1e1);
+    assert_eq!(word_at(44), assets.text_colors[9]);
+    assert_eq!(assets.text_colors[9], 0xff6ed1e1);
     let mut at = 48;
     for offset in [0x13c, 0x2f0] {
         assert_eq!(word_at(at), offset);
@@ -2715,8 +2722,10 @@ pub fn verify_live_context(
     assert!(click(&mut state, [356, 160]));
     assert_eq!(state.scroll, 0, "up arrow reverses the business list");
     state.scroll(-100);
-    assert_eq!(state.scroll, business_count - BUSINESS_ROWS);
+    assert_eq!(state.scroll, business_count - BUSINESS_ROWS + 1);
     state.pointer(Some(business_row_points().last().unwrap()));
+    assert_eq!(state.hovered_business(), None, "final slot is empty");
+    state.pointer(Some(business_row_points().nth(BUSINESS_ROWS - 2).unwrap()));
     assert_eq!(
         state.hovered_business(),
         state.display_rows.last().and_then(|row| row.business())
@@ -2740,12 +2749,12 @@ pub fn verify_live_context(
     state.pointer(Some([360, 200]));
     assert!(!state.mouse(true));
     state.pointer(Some([360, 600]));
-    assert_eq!(state.scroll, business_count - BUSINESS_ROWS);
+    assert_eq!(state.scroll, business_count - BUSINESS_ROWS + 1);
     state.pointer = Some([180., 100.]);
     assert!(!state.mouse(false));
     assert_eq!(
         state.scroll,
-        business_count - BUSINESS_ROWS,
+        business_count - BUSINESS_ROWS + 1,
         "scrollbar release preserves last held sample"
     );
     state.scroll(100);
@@ -4619,7 +4628,6 @@ mod type_list_tests {
             title_bounds: [30., 5., 190., 28.],
             special_residential_groups: [[-1; 4]; 52],
             text_colors: [0; 17],
-            business_list_color: 0,
             entry_bounds: [0.; 4],
             input_bounds: [0., 0., 200., 300.],
         }
@@ -4834,6 +4842,82 @@ mod type_list_tests {
     }
 
     #[test]
+    fn retail_group_captions_use_mint_and_business_names_stay_cyan() {
+        let mut assets = assets();
+        assets.text_colors[16] = 0xff3afd87;
+        assets.text_colors[9] = 0xff6ed1e1;
+        for heading in [1526, 1527] {
+            assert_eq!(
+                assets.text_colors[BusinessRow::Heading(heading).text_color_index()],
+                0xff3afd87
+            );
+        }
+        for id in 0..45 {
+            assert_eq!(
+                assets.text_colors[BusinessRow::Business(id).text_color_index()],
+                0xff6ed1e1
+            );
+        }
+    }
+
+    #[test]
+    fn retail_scroll_arrows_wheel_and_drag_reach_the_final_empty_slot() {
+        let mut state = planner(1);
+        state.step = 1;
+        state.display_rows = vec![BusinessRow::Heading(1526)];
+        state.display_rows.extend((0..7).map(BusinessRow::Business));
+        state.display_rows.push(BusinessRow::Separator);
+        state.display_rows.push(BusinessRow::Heading(1527));
+        state
+            .display_rows
+            .extend((7..12).map(BusinessRow::Business));
+        // Fifteen real rows: the old last viewport was offset 7. Native
+        // 4326d0 permits offset 8, with business11 in the penultimate slot.
+        assert_eq!(state.business_scroll_maximum(), 8);
+        state.scroll(-7);
+        assert_eq!(state.scroll, 7);
+        assert!(click(&mut state, [360, 312]));
+        assert_eq!(state.scroll, 8);
+        assert!(click(&mut state, [360, 312]));
+        assert_eq!(state.scroll, 8, "down arrow clamps at the final slot");
+        state.pointer(Some(business_row_points().last().unwrap()));
+        assert_eq!(state.hovered_business(), None);
+        assert!(!click(&mut state, business_row_points().last().unwrap()));
+        assert_eq!(state.step, 1);
+        state.pointer(Some(business_row_points().nth(6).unwrap()));
+        assert_eq!(state.hovered_business(), Some(11));
+        state.scroll(100);
+        assert_eq!(state.scroll, 0);
+        state.pointer(Some([360, 200]));
+        state.mouse(true);
+        state.pointer(Some([360, 298]));
+        assert_eq!(state.scroll, 8, "held scrollbar reaches the same maximum");
+        state.mouse(false);
+        state.scroll(-100);
+        assert_eq!(state.scroll, 8, "wheel clamps at the same maximum");
+        let track = ui::slider_track(BUSINESS_SCROLL, true);
+        let handle = ui::slider_handle(
+            track,
+            state.scroll as i32,
+            state.business_scroll_maximum() as i32,
+            true,
+        );
+        assert_eq!(track[3] - track[1], 59.);
+        assert!(
+            (handle[3] - handle[1] - 59. / 9.).abs() < 0.00001,
+            "thumb uses nine offset bins"
+        );
+        assert_eq!(handle[3], track[3]);
+        state.scroll = 8 - 5;
+        assert!(!click(&mut state, business_row_points().nth(5).unwrap()));
+        assert_eq!(state.step, 1, "separator stays disabled after scrolling");
+        state.display_rows.truncate(7);
+        assert_eq!(state.business_scroll_maximum(), 0);
+        state.display_rows.push(BusinessRow::Business(7));
+        assert_eq!(state.business_scroll_maximum(), 1, "exactly full list");
+    }
+
+    #[test]
     fn business_group_rows_keep_full_width_green_bands_after_scrolling() {
         for id in [1526, 1527] {
             for visible in 0..BUSINESS_ROWS {
@@ -4868,10 +4952,13 @@ mod type_list_tests {
         state.pointer(Some([200, 326]));
         assert_eq!(state.hovered_business(), None);
         state.scroll(-100);
-        assert_eq!(state.scroll, 7);
+        assert_eq!(state.scroll, 8);
         state.pointer(Some([200, 310]));
+        assert_eq!(state.hovered_business(), None, "final slot is empty");
+        assert!(!click(&mut state, [200, 310]));
+        state.pointer(Some([200, 288]));
         assert_eq!(state.hovered_business(), Some(13));
-        assert!(click(&mut state, [200, 310]));
+        assert!(click(&mut state, [200, 288]));
         assert_eq!((state.business, state.step), (Some(13), 2));
         state.step = 1;
         state.scroll(100);
