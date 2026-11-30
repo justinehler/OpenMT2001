@@ -32,6 +32,9 @@ pub(super) fn timer_indices(
 
 impl Host {
     pub(super) fn strategic_controller(&mut self) -> Result<(), String> {
+        let Some(activity) = self.strategic_activity.as_ref().and_then(Weak::upgrade) else {
+            return Ok(());
+        };
         let Some(process) = &self.process_runtime else {
             return Ok(());
         };
@@ -48,17 +51,21 @@ impl Host {
         {
             return Ok(());
         }
-        if let Some(activity) = self.strategic_activity.as_ref().and_then(Weak::upgrade) {
-            activity
-                .lock()
-                .map_err(|_| "C activity poisoned")?
-                .world
-                .controller(true);
-        }
+        activity
+            .lock()
+            .map_err(|_| "C activity poisoned")?
+            .world
+            .controller(true);
         Ok(())
     }
 
     pub(super) fn strategic_interface(&mut self, admitted: bool, count: u32) -> Result<(), String> {
+        if !admitted || count == 0 {
+            return Ok(());
+        }
+        let Some(activity) = self.strategic_activity.as_ref().and_then(Weak::upgrade) else {
+            return Ok(());
+        };
         if let Some(process) = &self.process_runtime {
             use process_runtime::{Byte, Error};
             if process
@@ -74,13 +81,10 @@ impl Host {
                 Err(error) => return Err(error.to_string()),
             }
         }
-        if admitted && let Some(activity) = self.strategic_activity.as_ref().and_then(Weak::upgrade)
-        {
-            let mut activity = activity.lock().map_err(|_| "C activity poisoned")?;
-            activity.world.message(count);
-            if activity.admitted {
-                activity.world.report_message();
-            }
+        let mut activity = activity.lock().map_err(|_| "C activity poisoned")?;
+        activity.world.message(count);
+        if activity.admitted {
+            activity.world.report_message();
         }
         Ok(())
     }
