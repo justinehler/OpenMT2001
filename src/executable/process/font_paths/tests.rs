@@ -116,19 +116,21 @@ fn original(name: &str, positions: &[u32]) {
     )
     .unwrap();
     assert_eq!(store.get(FONT_PATHS).unwrap(), &expected);
-    if positions[10] != 0 {
-        let bytes = raw.at(UserVa(positions[10]), 260).unwrap();
-        let expected = &bytes[..bytes.iter().position(|&b| b == 0).unwrap()];
-        assert_eq!(store.get(BOARD_FONT_PATH).unwrap().format, expected);
-        assert_eq!(
-            ntbs(
-                &raw,
-                single(&locate(&raw, ANCHORS, false).unwrap()[10]).unwrap()
-            )
-            .unwrap(),
-            expected
-        );
-    }
+    let bytes = raw.at(UserVa(positions[10]), 260).unwrap();
+    let expected = &bytes[..bytes.iter().position(|&b| b == 0).unwrap()];
+    assert_eq!(store.get(BOARD_FONT_PATH).unwrap().format, expected);
+    assert_eq!(
+        ntbs(
+            &raw,
+            single(&locate(&raw, ANCHORS, false).unwrap()[10]).unwrap()
+        )
+        .unwrap(),
+        expected
+    );
+    // Every release names the board font exactly as 1.4 does.
+    let reference = std::fs::read(crate::fixtures::path("EXE")).unwrap();
+    let reference = ntbs(&RawPe::parse(&reference).unwrap(), KNOWN[0].1[10]).unwrap();
+    assert_eq!(expected, reference);
 }
 #[test]
 #[ignore = "requires supplied 1.4 executable"]
