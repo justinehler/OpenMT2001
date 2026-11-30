@@ -4,6 +4,10 @@ use openmt2001::stall::SenderExt;
 
 impl Intro {
     pub(super) fn draw_inspection(&mut self, presenter: &Presenter) -> Result<bool, String> {
+        let mut stages = crate::frame_profile::SceneStages::new(
+            presenter.frame_profile.as_ref(),
+            "draw_navigation_selection",
+        );
         if let Some(view) = &mut self.inspection {
             let size = presenter.window.inner_size();
             if let Some(menu) = &mut self.menu
@@ -620,6 +624,7 @@ impl Intro {
                     }
                 ));
             }
+            stages.next("draw_world_effects");
             if let Some(detail) = view.normal_star_detail() {
                 let changed = view.scene.apply_normal_star_detail(detail, view.camera)?;
                 let updates = changed
@@ -667,6 +672,7 @@ impl Intro {
                     &mut view.scene,
                     &mut view.prepared,
                 )?;
+                stages.next("draw_sidewalk_labels");
                 self.assets.sidewalk_labels.update(
                     &self.renderer,
                     &mut self.sidewalk_labels,
@@ -675,6 +681,7 @@ impl Intro {
                     view.camera,
                     view.settings_menu.graphics.distance,
                 )?;
+                stages.next("draw_world_overlays");
                 self.renderer.draw_prepared_with_pavement_labels(
                     &self.frame_target.world_color_view,
                     &self.frame_target.world_depth_view,
@@ -769,6 +776,7 @@ impl Intro {
             if view.strategic {
                 self.frame_target.finish_world(&self.renderer);
             }
+            stages.next("draw_hud");
             if view.city_layers().hud_visible()
                 && let (Some(menu), Some(status)) = (&self.menu, &view.live_status)
             {
@@ -1275,6 +1283,7 @@ impl Intro {
             if self.screenshot.take_pending() {
                 screenshot::capture(presenter, &self.frame_target.binding);
             }
+            stages.next("draw_present_composite");
             self.present_frame(presenter)?;
             return Ok(true);
         }

@@ -650,6 +650,10 @@ impl Intro {
     }
 
     fn draw_inner(&mut self, presenter: &Presenter) -> Result<(), String> {
+        let mut stages = crate::frame_profile::SceneStages::new(
+            presenter.frame_profile.as_ref(),
+            "main_setup_options",
+        );
         let _stage = openmt2001::stall_stage!("Intro draw");
         let now = Instant::now();
         self.city_ui_clock.advance_process_counter(
@@ -722,6 +726,7 @@ impl Intro {
             graphics,
             self.fog_enabled,
         )?;
+        stages.next("main_camera_loading");
         // App serviced focus and fed admitted physical samples at redraw entry.
         self.service_camera_turns();
         self.poll_camera_worker()?;
@@ -813,11 +818,14 @@ impl Intro {
             self.inspection_update()
                 .map_err(|error| format!("Update city camera: {error}"))?;
         }
+        stages.next("main_world_replies");
         self.poll_world_sessions()?;
         self.poll_adjustment()?;
         self.sync_management_selection()?;
         self.poll_planning()?;
+        stages.next("main_session_replies");
         let refresh = self.poll_session_replies()?;
+        stages.next("main_ui_world_draw");
         let counter = self
             .assets
             .process_runtime

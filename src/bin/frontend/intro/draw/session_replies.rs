@@ -32,6 +32,9 @@ impl Intro {
     }
 
     fn poll_session_replies_inner(&mut self) -> Result<bool, ReplyError> {
+        let profile = crate::frame_profile::Profile::from_env();
+        let mut status_stages =
+            crate::frame_profile::SceneStages::new(profile.as_ref(), "reply_status");
         let mut refresh = false;
         let mut tutorial_completed = false;
         if let Some(view) = &mut self.inspection {
@@ -361,6 +364,7 @@ impl Intro {
                 view.status_pending = Some(result);
                 view.last_status_query = Instant::now();
             }
+            status_stages.next("reply_clock");
             if let Some(reply) = &view.environment_pending {
                 match reply.try_recv() {
                     Ok(clock) => {
@@ -383,13 +387,20 @@ impl Intro {
                         if tick != view.environment_tick
                             || view.environment_time != Some((hour, counter))
                         {
+                            let profile = crate::frame_profile::Profile::from_env();
+                            let mut stages = crate::frame_profile::SceneStages::new(
+                                profile.as_ref(),
+                                "session_environment",
+                            );
                             let mut changed =
                                 view.scene.advance_environment(tick, view.camera.eye)?;
+                            stages.next("session_daylight");
                             changed.extend(view.scene.advance_daylight(
                                 hour,
                                 counter,
                                 view.camera,
                             )?);
+                            stages.next("session_trees");
                             if let Some(trees) = &mut view.trees {
                                 changed.extend(trees.reframe(
                                     &mut view.scene,
@@ -397,6 +408,7 @@ impl Intro {
                                     view.settings_menu.graphics.detail,
                                 )?);
                             }
+                            stages.next("session_people");
                             if let Some(people) = &view.people {
                                 changed.extend(people.reframe(
                                     &mut view.scene,
@@ -404,6 +416,7 @@ impl Intro {
                                     u32::from(view.settings_menu.graphics.distance),
                                 )?);
                             }
+                            stages.next("session_vehicles_transport");
                             let distance = u32::from(view.settings_menu.graphics.distance);
                             if let Some(vehicles) = &view.vehicles {
                                 changed.extend(vehicles.reframe(
@@ -419,6 +432,7 @@ impl Intro {
                                     distance,
                                 )?);
                             }
+                            stages.next("session_policy_sort");
                             let star_detail = view.normal_star_detail();
                             let changed = normal_city_scene_updates(
                                 &mut view.scene,
@@ -426,6 +440,7 @@ impl Intro {
                                 star_detail,
                                 changed,
                             )?;
+                            stages.next("session_vertex_uploads");
                             for index in changed {
                                 let draw = &view.scene.draws[index];
                                 self.renderer.update_dynamic_vertices(
@@ -434,6 +449,7 @@ impl Intro {
                                     &draw.borrowed(),
                                 )?;
                             }
+                            stages.next("session_camera_uploads");
                             let cameras = view
                                 .scene
                                 .draws
@@ -453,6 +469,7 @@ impl Intro {
                     Err(mpsc::TryRecvError::Disconnected) => view.environment_pending = None,
                 }
             }
+            status_stages.next("reply_requests");
             if view.environment_pending.is_none()
                 && view.auction.scene.is_none()
                 && view.result.is_none()

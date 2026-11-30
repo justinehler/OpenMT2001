@@ -9,6 +9,10 @@ impl Intro {
         inspection_camera: CameraSample,
         inspection_controls: openmt2001::camera::BlockCamera,
     ) -> Result<(), String> {
+        let mut stages = crate::frame_profile::SceneStages::new(
+            presenter.frame_profile.as_ref(),
+            "loading_poll",
+        );
         if let Some(rx) = &self.loading {
             let result = match rx.try_recv() {
                 Ok(r) => Some(r),
@@ -16,6 +20,7 @@ impl Intro {
                 Err(e) => Some(Err(e.to_string().into())),
             };
             if let Some(result) = result {
+                stages.next("loading_scene_setup");
                 self.loading = None;
                 let refreshing = self.refreshing_fresh;
                 self.refreshing_fresh = false;
@@ -101,7 +106,9 @@ impl Intro {
                     let draws = scene.draws.iter().map(|d| d.borrowed()).collect::<Vec<_>>();
                     let profile_prepare = std::env::var_os("OPENMT2001_PROFILE_SNAPSHOTS")
                         .map(|_| Instant::now());
+                    stages.next("loading_gpu_prepare");
                     let mut prepared = self.renderer.prepare(&draws, scene.camera, scene.fog)?;
+                    stages.next("loading_vertex_updates");
                     if let Some(started) = profile_prepare {
                         eprintln!(
                             "Snapshot frontend tick{:?} refreshing{refreshing} reuse_city{} full_prepare{} draws{} detached_prepare host elapsed {:?}; includes waits, excludes subsequent updates and GPU execution",
@@ -146,6 +153,7 @@ impl Intro {
                         self.renderer.update_dynamic_vertices(&mut prepared, i,
                             &scene.draws[i].borrowed())?;
                     }
+                    stages.next("loading_actor_updates");
                     if let Some(trees) = &mut trees {
                         for i in trees.reframe(&mut scene, inspection_camera, graphics_levels.detail)? {
                             let draw = &scene.draws[i];
@@ -190,6 +198,7 @@ impl Intro {
                             )?;
                         }
                     }
+                    stages.next("loading_ui_setup");
                     let capacity = self.assets.selection.marker_surface(
                         Some(crate::selection::Hit {
                             category: 0,

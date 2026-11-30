@@ -4,6 +4,8 @@ use openmt2001::stall::SenderExt;
 
 impl Intro {
     pub(super) fn poll_world_sessions(&mut self) -> Result<(), String> {
+        let profile = crate::frame_profile::Profile::from_env();
+        let mut stages = crate::frame_profile::SceneStages::new(profile.as_ref(), "world_people");
         if let Some(view) = &mut self.inspection {
             view.poll_citizen()?;
             let draw_distance = u32::from(view.settings_menu.graphics.distance);
@@ -52,6 +54,7 @@ impl Intro {
                 view.people_pending = Some(answer);
                 view.last_people_query = Instant::now();
             }
+            stages.next("world_vehicles");
             if let Some(receiver) = &view.vehicles_pending {
                 match receiver.try_recv() {
                     Ok(result) => {
@@ -108,6 +111,7 @@ impl Intro {
                     .map_err(|e| e.to_string())?;
                 view.vehicles_pending = Some(answer);
             }
+            stages.next("world_transport");
             if let Some(receiver) = &view.transport_pending {
                 match receiver.try_recv() {
                     Ok(result) => {

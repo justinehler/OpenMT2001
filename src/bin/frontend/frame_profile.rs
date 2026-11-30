@@ -15,6 +15,7 @@
 //! may run zero or several Host::frame calls during one draw. Reports detach
 //! the interval under the lock, then sort and log without blocking that worker.
 use std::{
+    collections::BTreeMap,
     sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
@@ -36,6 +37,7 @@ struct Window {
     intervals: Vec<Duration>,
     phases: [Vec<Duration>; PHASES],
     presents: usize,
+    scene_stages: BTreeMap<&'static str, Vec<Duration>>,
 }
 impl Window {
     fn accumulate(&mut self, mut frame: Frame, elapsed: Duration) {
@@ -46,6 +48,9 @@ impl Window {
         if let Some(interval) = frame.interval {
             self.intervals.push(interval);
         }
+        for (label, elapsed) in frame.scene_stages {
+            self.scene_stages.entry(label).or_default().push(elapsed);
+        }
         for (samples, elapsed) in self.phases.iter_mut().zip(frame.phases) {
             if let Some(elapsed) = elapsed {
                 samples.push(elapsed);
@@ -54,11 +59,26 @@ impl Window {
     }
 }
 struct Frame {
+    scene_stages: BTreeMap<&'static str, Duration>,
     started: Instant,
     phases: [Option<Duration>; PHASES],
     presented: bool,
     interval: Option<Duration>,
 }
+impl Frame {
+    fn record_scene_stage(
+        &mut self,
+        label: &'static str,
+        elapsed: Duration,
+        prior_excluded: Duration,
+    ) -> Duration {
+        let excluded: Duration = self.phases.iter().flatten().copied().sum();
+        *self.scene_stages.entry(label).or_default() +=
+            elapsed.saturating_sub(excluded.saturating_sub(prior_excluded));
+        excluded
+    }
+}
+
 #[derive(Default)]
 struct State {
     windows: [Window; 2],
@@ -81,6 +101,7 @@ impl Profile {
             return;
         };
         state.frame = Some(Frame {
+            scene_stages: BTreeMap::new(),
             started: Instant::now(),
             phases: [None; PHASES],
             presented: false,
@@ -184,7 +205,68 @@ impl Profile {
                 phases[5],
                 window.phases[Phase::Host as usize].len(),
             );
+            for (stage, samples) in &window.scene_stages {
+                let elapsed: Duration = samples.iter().copied().sum();
+                eprintln!(
+                    "SCENESTAGE {label} stage={stage} draw_n={} observed_n={} mean={:.3}ms",
+                    window.draws.len(),
+                    samples.len(),
+                    elapsed.as_secs_f64() * 1000. / window.draws.len().max(1) as f64
+                );
+            }
         }
+    }
+}
+
+/// Consecutive main_* stages partition draw preparation. Nested stage labels
+/// diagnose their parent separately; they are not added to the main partition.
+/// Renderer encode/submit and surface acquire/present are excluded from every
+/// stage, exactly as they are excluded from PHASES scene.
+pub struct SceneStages<'a> {
+    profile: Option<&'a Profile>,
+    label: &'static str,
+    started: Option<Instant>,
+    excluded: Duration,
+}
+impl<'a> SceneStages<'a> {
+    pub fn new(profile: Option<&'a Profile>, label: &'static str) -> Self {
+        let excluded = profile
+            .and_then(|profile| profile.0.lock().ok())
+            .and_then(|state| {
+                state
+                    .frame
+                    .as_ref()
+                    .map(|frame| frame.phases.iter().flatten().copied().sum())
+            })
+            .unwrap_or_default();
+        Self {
+            profile,
+            label,
+            started: profile.map(|_| Instant::now()),
+            excluded,
+        }
+    }
+    pub fn next(&mut self, label: &'static str) {
+        let (Some(profile), Some(started)) = (self.profile, self.started) else {
+            return;
+        };
+        let now = Instant::now();
+        if let Ok(mut state) = profile.0.lock()
+            && let Some(frame) = &mut state.frame
+        {
+            self.excluded = frame.record_scene_stage(
+                self.label,
+                now.saturating_duration_since(started),
+                self.excluded,
+            );
+        }
+        self.started = Some(now);
+        self.label = label;
+    }
+}
+impl Drop for SceneStages<'_> {
+    fn drop(&mut self) {
+        self.next("");
     }
 }
 
@@ -237,6 +319,7 @@ mod tests {
         let profile = Profile::default();
         let ms = Duration::from_millis;
         let frame = |presented, interval| Frame {
+            scene_stages: BTreeMap::new(),
             started: Instant::now(),
             phases: [
                 None,
@@ -277,6 +360,43 @@ mod tests {
             assert!(window.phases.iter().all(Vec::is_empty));
             assert_eq!(window.presents, 0);
         }
+    }
+
+    #[test]
+    fn scene_stages_exclude_renderer_work_and_keep_nested_labels_separate() {
+        let ms = Duration::from_millis;
+        let mut frame = Frame {
+            scene_stages: BTreeMap::new(),
+            started: Instant::now(),
+            phases: [
+                None,
+                None,
+                Some(ms(3)),
+                Some(ms(2)),
+                Some(ms(4)),
+                Some(ms(1)),
+            ],
+            presented: false,
+            interval: None,
+        };
+        assert_eq!(
+            frame.record_scene_stage("main_session", ms(25), ms(2)),
+            ms(10)
+        );
+        assert_eq!(frame.scene_stages["main_session"], ms(17));
+        assert_eq!(
+            frame.record_scene_stage("session_uploads", ms(12), ms(6)),
+            ms(10)
+        );
+        assert_eq!(frame.scene_stages["session_uploads"], ms(8));
+        frame.phases[Phase::Encode as usize] = Some(ms(8));
+        assert_eq!(frame.record_scene_stage("main_ui", ms(9), ms(10)), ms(15));
+        assert_eq!(frame.scene_stages["main_ui"], ms(4));
+        let mut window = Window::default();
+        window.accumulate(frame, ms(40));
+        assert_eq!(window.scene_stages["main_session"], [ms(17)]);
+        assert_eq!(window.scene_stages["session_uploads"], [ms(8)]);
+        assert_eq!(window.phases[Phase::Scene as usize], [ms(25)]);
     }
 
     #[test]
