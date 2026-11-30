@@ -1201,3 +1201,28 @@ fn comparison_token_click_selects_the_ranked_player_on_matching_release() {
         assert_eq!(view.chat_mouse(&assets, Some([36, 824]), false), None);
     }
 }
+
+#[test]
+fn comparison_token_press_survives_refresh_but_still_checks_the_released_player() {
+    let mut assets = synthetic_assets();
+    for regions in &mut assets.regions {
+        regions[59] = [6., 328., 29., 352.];
+    }
+    let mut old = View::new(Data {
+        objective: 0,
+        rows: vec![(1, [200.; 9]), (0, [100.; 9])],
+    });
+    let point = Some([36, 680]);
+    assert_eq!(old.chat_mouse(&assets, point, true), None);
+    let mut refreshed = View::new(old.data.clone());
+    refreshed.retain_ui_from(&old);
+    assert_eq!(refreshed.chat_mouse(&assets, point, false), Some(1));
+
+    // A rank change must not redirect a held gesture to another player.
+    let mut reordered = View::new(Data {
+        objective: 0,
+        rows: vec![(1, [100.; 9]), (0, [300.; 9])],
+    });
+    reordered.retain_ui_from(&old);
+    assert_eq!(reordered.chat_mouse(&assets, point, false), None);
+}

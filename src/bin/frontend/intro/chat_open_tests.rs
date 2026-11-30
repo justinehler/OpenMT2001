@@ -179,6 +179,15 @@ fn comparison_token_opens_chat_and_snapshot_keeps_editor() {
             let panel = &intro.inspection.as_ref().unwrap().chat_panel;
             assert!(!panel.open);
             assert_eq!(panel.input, b"retained draft");
+            // A replacement can also land between the window's two mouse edges.
+            intro.inspection_cursor([18., 336.], [640, 480]);
+            intro.inspection_mouse(MouseButton::Left, true);
+            publish(&mut intro, true);
+            assert!(!intro.inspection.as_ref().unwrap().chat_panel.open);
+            intro.inspection_mouse(MouseButton::Left, false);
+            let panel = &intro.inspection.as_ref().unwrap().chat_panel;
+            assert!(panel.open, "a city snapshot must not cancel a held token");
+            assert_eq!(panel.input, b"retained draft");
         })
         .unwrap()
         .join()
