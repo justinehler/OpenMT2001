@@ -1,7 +1,8 @@
 //! Missing native process products. The shared handle shares identity, never a
 //! flag snapshot. Every method releases its mutex before returning/callbacks.
-use crate::executable::process::{FrontendLoader, LoaderProducts, startup_loader};
+#[cfg(test)]
 use crate::executable::raw_pe::RawPe;
+use crate::game_data::process::{FrontendLoader, LoaderProducts, STARTUP};
 #[cfg(test)]
 use crate::process_image::Cells;
 use std::sync::{Arc, Mutex};
@@ -303,8 +304,18 @@ pub fn startup(pe: &[u8], command: &str) -> std::result::Result<(Handle, Activit
         let cells = crate::process_image::Cells::process_allocation(pe)?;
         return startup_products(LoaderProducts::read(&cells)?, command);
     }
-    let raw = RawPe::parse(pe)?;
-    startup_products(startup_loader(&raw)?, command)
+    let image = crate::pe::PeImage::parse(pe)?;
+    startup_from_data(image.game_data()?, command)
+}
+
+/// A retained store can also be supplied by the pack reader. Process creation
+/// needs no source executable once the named startup input has been extracted.
+pub fn startup_from_data(
+    data: &crate::game_data::GameDataStore,
+    command: &str,
+) -> std::result::Result<(Handle, Activity), String> {
+    let loader = data.get(STARTUP).map_err(|error| error.to_string())?;
+    startup_products(loader.clone(), command)
 }
 #[cfg(test)]
 fn startup_from_loader(

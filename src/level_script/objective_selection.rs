@@ -27,16 +27,12 @@ impl Selection {
 /// remaining constants use binary32 immediate operands.
 pub fn register_constants(vm: &mut Runtime, image: &PeImage<'_>) -> Result<(), String> {
     vm.set_number("OBJECTIVE_NONE", 0.)?;
-    for (name, immediate) in [
-        ("OBJECTIVE_FIRST_TO_BE_MAYOR", 0x4db13f),
-        ("OBJECTIVE_WEAKEST_LINK", 0x4db153),
-        ("OBJECTIVE_PROFIT", 0x4db167),
-        ("OBJECTIVE_PAPERWEALTH_BY_DATE", 0x4db17b),
-        ("OBJECTIVE_PAPERWEALTH_BY_AMOUNT", 0x4db18f),
-        ("OBJECTIVE_SALES", 0x4db1a3),
-    ] {
-        vm.set_number(name, f64::from(image.f32_at(immediate)?))?;
-    }
+    super::numeric_bindings::register(
+        vm,
+        image,
+        crate::game_data::scripts::OBJECTIVES,
+        crate::game_data::scripts::OBJECTIVE_SYMBOLS,
+    )?;
     Ok(())
 }
 

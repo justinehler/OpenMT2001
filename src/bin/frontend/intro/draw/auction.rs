@@ -33,7 +33,9 @@ impl Intro {
                 self.assets.process_runtime.byte(Byte::Media8fca98),
                 Ok(0) | Err(Error::Absent | Error::MediaProbeUnavailable)
             );
+            // Options disables the tertiary group, so the map takes no samples.
             let admitted = media_admitted
+                && !view.options_visible()
                 && view
                     .auction
                     .scene
@@ -58,6 +60,34 @@ impl Intro {
                 .as_ref()
                 .is_some_and(|(_, active)| *active)
         {
+            // 4e02d0/4e0590 also run while interface mode 2 presents the room.
+            // Use the ordinary owner's requested/current/sampled records.
+            let callback_time = view.started.elapsed().as_secs_f64() * 50.;
+            if let Some(producer) = &mut view.camera_producer
+                && producer.raw_camera_enabled(false)
+            {
+                while view.tick <= callback_time.floor() as usize {
+                    producer.raw_central(camera_producer::script::input(
+                        CameraCallbackInput {
+                            keys: [false; 4],
+                            drag: [0; 2],
+                            buttons: [false; 2],
+                        },
+                        false,
+                        50,
+                        false,
+                        false,
+                    ))?;
+                    view.tick += 1;
+                }
+                producer.sample_camera(&mut view.camera, callback_time.fract() as f32)?;
+            } else {
+                view.tick = callback_time.floor() as usize + 1;
+            }
+            let camera = CameraSample {
+                vertical_fov: crate::auction_scene::initial_camera().vertical_fov,
+                ..view.camera
+            };
             // Preparation is synchronous, while the completed controller cut
             // arrives through Status. Present the room only with that cut.
             let Some(auction) = view
@@ -71,7 +101,8 @@ impl Intro {
                     .map_err(|e| e.to_string())?;
                 return Ok(true);
             };
-            view.auction.reframe(&self.renderer, self.world_size)?;
+            view.auction
+                .reframe(&self.renderer, self.world_size, camera)?;
             view.auction
                 .update_participants(&self.renderer, &auction.participants)?;
             view.auction
@@ -82,6 +113,11 @@ impl Intro {
                     self.frame_layout,
                     self.frame_target.physical_size(),
                 ));
+            view.auction_panel
+                .set_camera(crate::auction_scene::Assets::camera_matrix_for_pose(
+                    camera,
+                    self.world_size,
+                )?);
             view.auction
                 .update_spotlights(&self.renderer, &auction.spotlights)?;
             let scene = &view
@@ -103,113 +139,120 @@ impl Intro {
                 );
             }
             self.frame_target.finish_world(&self.renderer);
-            if let Some(status) = &view.live_status {
-                if view.prompts.request().is_some()
-                    || view.stats_requested
-                    || status.stats.is_some()
-                {
-                    view.time_panel.cancel_input();
-                    view.time_pressed = None;
-                }
-                view.time_panel
-                    .update(&self.assets.time_panel, &self.renderer, status)?;
-                if let Some(panel) = &view.time_panel.prepared {
-                    self.renderer.draw_overlay(
-                        &self.frame_target.color_view,
-                        &self.frame_target.depth_view,
-                        panel,
-                    );
-                }
-            }
-            if let Some(menu) = &self.menu {
-                if let Some(sender) = &view._fresh_session
-                    && let Some(activity) = view.auction_panel.watch_map()
-                {
-                    sender
-                        .stall_send(
-                            FreshRequest::WatchAuctionMap(activity),
-                            openmt2001::stall_site!("channel send"),
-                        )
-                        .map_err(|_| "Auction map activity session disconnected")?;
-                }
-                let admitted = view.auction_panel.map_admitted();
-                let picking = self.assets.process_runtime.picking_projection().ok();
-                let request = openmt2001::auction_panel::map_hover::Request {
-                    bounds: menu.auction_panel_assets().map_bounds()?,
-                    pointer: view.pointer.map(|p| p.map(|v| v / 2)),
-                    blocked: view.mouse_buttons[1],
-                    modal: view.prompts.visible(),
-                    restricted: picking.filter(|p| p.block == 1).map(|p| p.block_id),
-                };
-                view.auction_panel.update_map_hover(
-                    request,
-                    admitted,
-                    view.live_status
-                        .as_ref()
-                        .and_then(|s| s.auction.as_ref())
-                        .and_then(|a| a.maps.as_ref()),
-                )?;
-                let hover = view.auction_panel.map_hover();
-                if admitted {
-                    if hover.reset_cursor
-                        && let Some(state) = &mut view.camera_ui
+            // 465490 runs the room in interface mode 1 (the tertiary group).
+            // Options switches to mode 4 (49e860/4b5370), which keeps the room
+            // drawn and disables that group.
+            if !view.options_visible() {
+                if let Some(status) = &view.live_status {
+                    if view.prompts.request().is_some()
+                        || view.stats_requested
+                        || status.stats.is_some()
                     {
-                        state.ui_cursor(openmt2001::camera::primary::CursorRequest {
-                            state: 0,
-                            priority: 1,
-                        })?;
+                        view.time_panel.cancel_input();
+                        view.time_pressed = None;
                     }
-                    // 0x4159a0 calls 0x43d290: the hovered descriptor supplies
-                    // the shared primary caption; the lot highlight is separate.
-                    let block = hover
-                        .category
-                        .and_then(|id| self.assets.selection.blocks.iter().find(|b| b.id == id));
-                    map_caption(
-                        &mut view.camera_focus,
-                        block.map(|b| (b.id, b.text_id)),
-                        request.inside(),
-                    );
+                    view.time_panel
+                        .update(&self.assets.time_panel, &self.renderer, status)?;
+                    if let Some(panel) = &view.time_panel.prepared {
+                        self.renderer.draw_overlay(
+                            &self.frame_target.color_view,
+                            &self.frame_target.depth_view,
+                            panel,
+                        );
+                    }
                 }
-                let next = admitted
-                    .then_some(view.camera_focus.caption())
-                    .flatten()
-                    .zip(request.pointer)
-                    .filter(|_| request.inside() && !request.modal);
-                if view.tooltip_state != next {
-                    view.tooltip = next
-                        .map(|(id, point)| self.assets.tooltip.prepare(&self.renderer, id, point))
-                        .transpose()?;
-                    view.tooltip_state = next;
+                if let Some(menu) = &self.menu {
+                    if let Some(sender) = &view._fresh_session
+                        && let Some(activity) = view.auction_panel.watch_map()
+                    {
+                        sender
+                            .stall_send(
+                                FreshRequest::WatchAuctionMap(activity),
+                                openmt2001::stall_site!("channel send"),
+                            )
+                            .map_err(|_| "Auction map activity session disconnected")?;
+                    }
+                    let admitted = view.auction_panel.map_admitted();
+                    let picking = self.assets.process_runtime.picking_projection().ok();
+                    let request = openmt2001::auction_panel::map_hover::Request {
+                        bounds: menu.auction_panel_assets().map_bounds()?,
+                        pointer: view.pointer.map(|p| p.map(|v| v / 2)),
+                        blocked: view.mouse_buttons[1],
+                        modal: view.prompts.visible(),
+                        restricted: picking.filter(|p| p.block == 1).map(|p| p.block_id),
+                    };
+                    view.auction_panel.update_map_hover(
+                        request,
+                        admitted,
+                        view.live_status
+                            .as_ref()
+                            .and_then(|s| s.auction.as_ref())
+                            .and_then(|a| a.maps.as_ref()),
+                    )?;
+                    let hover = view.auction_panel.map_hover();
+                    if admitted {
+                        if hover.reset_cursor
+                            && let Some(state) = &mut view.camera_ui
+                        {
+                            state.ui_cursor(openmt2001::camera::primary::CursorRequest {
+                                state: 0,
+                                priority: 1,
+                            })?;
+                        }
+                        // 0x4159a0 calls 0x43d290: the hovered descriptor supplies
+                        // the shared primary caption; the lot highlight is separate.
+                        let block = hover.category.and_then(|id| {
+                            self.assets.selection.blocks.iter().find(|b| b.id == id)
+                        });
+                        map_caption(
+                            &mut view.camera_focus,
+                            block.map(|b| (b.id, b.text_id)),
+                            request.inside(),
+                        );
+                    }
+                    let next = admitted
+                        .then_some(view.camera_focus.caption())
+                        .flatten()
+                        .zip(request.pointer)
+                        .filter(|_| request.inside() && !request.modal);
+                    if view.tooltip_state != next {
+                        view.tooltip = next
+                            .map(|(id, point)| {
+                                self.assets.tooltip.prepare(&self.renderer, id, point)
+                            })
+                            .transpose()?;
+                        view.tooltip_state = next;
+                    }
+                    view.auction_panel.prepare(
+                        menu.auction_panel_assets(),
+                        &self.renderer,
+                        view.live_status.as_ref().and_then(|s| s.auction.as_ref()),
+                        view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
+                    )?;
+                    if let Some(panel) = &view.auction_panel.prepared {
+                        self.renderer.draw_overlay(
+                            &self.frame_target.color_view,
+                            &self.frame_target.depth_view,
+                            panel,
+                        );
+                    }
+                    if let Some(tooltip) = &view.tooltip {
+                        self.renderer.draw_overlay(
+                            &self.frame_target.color_view,
+                            &self.frame_target.depth_view,
+                            tooltip,
+                        );
+                    }
                 }
-                view.auction_panel.prepare(
-                    menu.auction_panel_assets(),
+                Self::draw_tutorial_visual(
+                    &self.assets,
+                    &self.menu,
                     &self.renderer,
-                    view.live_status.as_ref().and_then(|s| s.auction.as_ref()),
-                    view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
+                    &self.frame_target.color_view,
+                    &self.frame_target.depth_view,
+                    view,
                 )?;
-                if let Some(panel) = &view.auction_panel.prepared {
-                    self.renderer.draw_overlay(
-                        &self.frame_target.color_view,
-                        &self.frame_target.depth_view,
-                        panel,
-                    );
-                }
-                if let Some(tooltip) = &view.tooltip {
-                    self.renderer.draw_overlay(
-                        &self.frame_target.color_view,
-                        &self.frame_target.depth_view,
-                        tooltip,
-                    );
-                }
             }
-            Self::draw_tutorial_visual(
-                &self.assets,
-                &self.menu,
-                &self.renderer,
-                &self.frame_target.color_view,
-                &self.frame_target.depth_view,
-                view,
-            )?;
             if let Some(menu) = &self.menu {
                 view.stats_panel.update(
                     menu.stats_assets(),
@@ -272,7 +315,7 @@ impl Intro {
                         .map_or(String::new(), |e| format!(" - stopped: {e}"))
                 ));
             }
-            self.present_frame(presenter)?;
+            self.present_city_frame(presenter)?;
             return Ok(true);
         }
         Ok(false)

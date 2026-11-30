@@ -43,8 +43,13 @@ enum Outgoing {
 
 /// The transport admits six possible slots; the city may have fewer players.
 /// Check the fields read by routing/broadcast consumers before inbox mutation.
-fn valid_packet(packet: &Packet, roster_len: usize, authority: bool) -> bool {
-    use crate::player_manager::word;
+fn valid_packet(
+    packet: &Packet,
+    roster_len: usize,
+    authority: bool,
+    buildings: usize,
+    businesses: usize,
+) -> bool {
     if [packet[0x14], packet[0x15]]
         .iter()
         .any(|&slot| slot != 0xff && usize::from(slot) >= roster_len)
@@ -62,11 +67,7 @@ fn valid_packet(packet: &Packet, roster_len: usize, authority: bool) -> bool {
     if !authority && packet[0x15] == 0xff {
         return false;
     }
-    match word(packet, 4) {
-        0x22 | 0x23 | 0x26 => word(packet, 0x18) < 52,
-        0x32 | 0x34 => word(packet, 0x18) < crate::event_cards::COUNT as u32,
-        _ => true,
-    }
+    player_messages::connected_arguments(packet, buildings, businesses)
 }
 
 impl Session<'_> {
@@ -101,7 +102,13 @@ impl Session<'_> {
         };
         let result = (|| {
             while let Some(packet) = connection.commands.next_player_message() {
-                if !valid_packet(&packet, players.len(), authority) {
+                if !valid_packet(
+                    &packet,
+                    players.len(),
+                    authority,
+                    world.city.buildings.len(),
+                    world.city.ledgers.businesses.len(),
+                ) {
                     continue;
                 }
                 let broadcast = std::cell::Cell::new(None);
@@ -291,17 +298,20 @@ mod tests {
                 message[0x14] = 1;
                 message[0x15] = 0;
                 put(&mut message, 0x18, 7);
-                assert!(valid_packet(&message, 2, authority), "kind {kind:x}");
+                assert!(
+                    valid_packet(&message, 2, authority, 600, 600),
+                    "kind {kind:x}"
+                );
                 for at in [0x14, 0x15] {
                     let mut bad = message;
                     bad[at] = 5;
-                    assert!(!valid_packet(&bad, 2, authority));
+                    assert!(!valid_packet(&bad, 2, authority, 600, 600));
                 }
                 if matches!(kind, 0x22 | 0x23 | 0x26 | 0x32 | 0x34) {
                     for argument in [u32::MAX, i32::MAX as u32, 600] {
                         let mut bad = message;
                         put(&mut bad, 0x18, argument);
-                        assert!(!valid_packet(&bad, 2, authority));
+                        assert!(!valid_packet(&bad, 2, authority, 600, 600));
                     }
                 }
             }
@@ -314,7 +324,7 @@ mod tests {
         // This error used to propagate from receive_connected_messages, ending
         // the authority's city. Preflight now discards the packet first.
         assert!(deck.release(u32::MAX).is_err());
-        assert!(!valid_packet(&release, 2, true));
+        assert!(!valid_packet(&release, 2, true, 600, 600));
         assert_eq!(deck.used, before);
     }
 }
@@ -329,15 +339,15 @@ mod routing_preflight_tests {
             request[4..8].copy_from_slice(&kind.to_le_bytes());
             request[0x14] = 1;
             request[0x15] = 0xff;
-            assert!(valid_packet(&request, 2, true));
-            assert!(!valid_packet(&request, 2, false));
+            assert!(valid_packet(&request, 2, true, 600, 600));
+            assert!(!valid_packet(&request, 2, false, 600, 600));
         }
         for kind in 0x21u32..=0x34 {
             let mut reply = [0; 48];
             reply[4..8].copy_from_slice(&kind.to_le_bytes());
             reply[0x14] = 0xff;
             reply[0x15] = 1;
-            assert!(valid_packet(&reply, 2, false));
+            assert!(valid_packet(&reply, 2, false, 600, 600));
         }
     }
 }

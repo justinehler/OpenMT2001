@@ -324,7 +324,7 @@ mod tests {
             let expected_categories = r.take(52 * 380);
             let expected_auction = r.take(344);
             let mut state = State {
-                compatibility: image.at(0x545d1c, 40).unwrap().try_into().unwrap(),
+                compatibility: &image.session_save_compatibility().unwrap(),
                 level,
                 difficulty,
                 current_cash,

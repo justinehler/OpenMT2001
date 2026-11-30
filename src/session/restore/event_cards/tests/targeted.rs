@@ -224,7 +224,7 @@ fn image() -> Vec<u8> {
 #[test]
 fn native_targeted_save_matches_live_effects_in_saved_order() {
     let bytes = image();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     for (domain, outer, inner) in [
         (ClockDomain::Total, 100, 100),
         (ClockDomain::Normal, 79, 90),
@@ -328,7 +328,7 @@ fn native_targeted_save_matches_live_effects_in_saved_order() {
 #[test]
 fn targeted_rival_modal_matches_live_effect_and_follows_sound() {
     let bytes = image();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let mut state = State::new(&image);
     let mut live = State::new(&image);
     let command = event_cards::lifecycle::Command {
@@ -356,7 +356,7 @@ fn targeted_rival_modal_matches_live_effect_and_follows_sound() {
 fn rival_without_modal_retains_other_actor_sound() {
     let mut bytes = image();
     bytes[0x534208 - 0x400000 + 0x200 + 20 + 16] = 0;
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let mut loaded = State::new(&image);
     let mut live = State::new(&image);
     let command = event_cards::lifecycle::Command {
