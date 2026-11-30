@@ -134,8 +134,7 @@ pub fn advance(
         {
             let character = word(&player.bytes, 0x150) as usize;
             let index = word(&player.bytes, 0x13f4) as usize;
-            let profile = profiles
-                .get(character)
+            let profile = crate::ai_profiles::from_character(profiles, character)
                 .ok_or("AI character leaves delayed profile table")?;
             let at = index
                 .checked_mul(20)
