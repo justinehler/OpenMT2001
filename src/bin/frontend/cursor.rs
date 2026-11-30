@@ -2,6 +2,7 @@
 //! images. The native host owns cursor presentation; no OS cursor API enters shared
 //! assets or simulation.
 use crate::render_settings::{FrameLayout, UiFilter};
+use openmt2001::content_path::ContentPath as _;
 use openmt2001::{archive::ArchiveIndex, texture::TextureSet};
 use winit::{event_loop::ActiveEventLoop, window::CustomCursor};
 struct Image {
@@ -39,8 +40,8 @@ impl Images {
             .into_iter()
             .map(|name| {
                 let path = installer
-                    .join("Standard/cursors")
-                    .join(format!("mono_cursor_{name}.cur"));
+                    .content_join("Standard/cursors")
+                    .content_join(format!("mono_cursor_{name}.cur"));
                 let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
                 Image::from_cur(&bytes)
             })

@@ -1,6 +1,7 @@
 //! UI owner for v1.4 card/ledger cues and the auction ambient handle.
 //! Original 4ad760 accepts a high-sound filename and five playback words.
 use crate::audio_bus::effects::{Handle, Request as VoiceRequest};
+use openmt2001::content_path::ContentPath as _;
 use openmt2001::{game_data::audio::AuctionVoice, pe::PeImage};
 #[cfg(test)]
 use rodio::Source;
@@ -82,20 +83,22 @@ impl Assets {
                 Self::load_effects(image, installer),
             )
             .unwrap_or_else(|| Self {
-                script_directory: installer.join("Standard/sound/high"),
+                script_directory: installer.content_join("Standard/sound/high"),
                 ..Self::default()
             });
         if let Ok(voices) = data.get(AUCTION_VOICES) {
-            let directory = installer.join("Standard/sound/high").join("auction");
+            let directory = installer
+                .content_join("Standard/sound/high")
+                .content_join("auction");
             let load = || -> Result<Vec<[Vec<f32>; 3]>, String> {
                 voices
                     .rows
                     .iter()
                     .map(|row| {
                         Ok([
-                            pcm16(&directory.join(&row[0]))?,
-                            pcm16(&directory.join(&row[1]))?,
-                            pcm16(&directory.join(&row[2]))?,
+                            pcm16(&directory.content_join(&row[0]))?,
+                            pcm16(&directory.content_join(&row[1]))?,
+                            pcm16(&directory.content_join(&row[2]))?,
                         ])
                     })
                     .collect()
@@ -136,24 +139,24 @@ impl Assets {
         ] {
             names.require(name)?;
         }
-        let directory = installer.join("Standard/sound/high");
+        let directory = installer.content_join("Standard/sound/high");
         Ok(Self {
-            weapon: pcm16(&directory.join("weaponfired.wav"))?,
-            spell: pcm16(&directory.join("spell.wav"))?,
-            auction_murmur: pcm16(&directory.join("auction/auctionmurmer.wav"))?,
-            positive_pluck: pcm16(&directory.join("Positivepluck.wav"))?,
-            negative_boing: pcm16(&directory.join("Negativeboing.wav"))?,
-            firework_launch1: pcm16(&directory.join("launch1.wav"))?,
-            firework_launch2: pcm16(&directory.join("launch2.wav"))?,
-            firework_echo_crackle: pcm16(&directory.join("echocrackle.wav"))?,
-            firework_echo_single: pcm16(&directory.join("echosingle.wav"))?,
-            firework_whistle: pcm16(&directory.join("launchwhistle.wav"))?,
+            weapon: pcm16(&directory.content_join("weaponfired.wav"))?,
+            spell: pcm16(&directory.content_join("spell.wav"))?,
+            auction_murmur: pcm16(&directory.content_join("auction/auctionmurmer.wav"))?,
+            positive_pluck: pcm16(&directory.content_join("Positivepluck.wav"))?,
+            negative_boing: pcm16(&directory.content_join("Negativeboing.wav"))?,
+            firework_launch1: pcm16(&directory.content_join("launch1.wav"))?,
+            firework_launch2: pcm16(&directory.content_join("launch2.wav"))?,
+            firework_echo_crackle: pcm16(&directory.content_join("echocrackle.wav"))?,
+            firework_echo_single: pcm16(&directory.content_join("echosingle.wav"))?,
+            firework_whistle: pcm16(&directory.content_join("launchwhistle.wav"))?,
             auction_voices: Vec::new(),
             auction_voice_names: Vec::new(),
-            auction_applause: pcm16(&directory.join("auction/ambi_any_applausehigh.wav"))?,
-            buy: pcm16(&directory.join("spot_any_buy.wav"))?,
-            sell: pcm16(&directory.join("spot_any_sell.wav"))?,
-            ui_light_click: pcm16(&directory.join("spot_any_ui_lightclick.wav"))?,
+            auction_applause: pcm16(&directory.content_join("auction/ambi_any_applausehigh.wav"))?,
+            buy: pcm16(&directory.content_join("spot_any_buy.wav"))?,
+            sell: pcm16(&directory.content_join("spot_any_sell.wav"))?,
+            ui_light_click: pcm16(&directory.content_join("spot_any_ui_lightclick.wav"))?,
             script_directory: directory,
         })
     }
@@ -610,7 +613,7 @@ impl Player {
                     return Err("script sound name is outside original high-sound catalog".into());
                 }
                 if !self.scripted.contains_key(&name) {
-                    let samples = pcm16(&self.assets.script_directory.join(&name))?;
+                    let samples = pcm16(&self.assets.script_directory.content_join(&name))?;
                     self.scripted.insert(name.clone(), samples);
                 }
                 let samples = self.scripted.get(&name).unwrap().clone();

@@ -1,5 +1,6 @@
 //! Original41b800 event-card presentation, independent of the retained card lifecycle.
 use crate::ui::{self, Surface};
+use openmt2001::content_path::ContentPath as _;
 use openmt2001::{
     archive::ArchiveIndex,
     render::{PreparedScene, Renderer},
@@ -169,8 +170,10 @@ impl Assets {
             .map_err(|e| e.to_string())?;
         let font = TextureSet::parse(payload("gamedata2/font640/textures.gtd")?)
             .map_err(|e| e.to_string())?;
-        let read =
-            |n: &str| fs::read(installer.join("Standard/fonts").join(n)).map_err(|e| e.to_string());
+        let read = |n: &str| {
+            fs::read(installer.content_join("Standard/fonts").content_join(n))
+                .map_err(|e| e.to_string())
+        };
         Ok(Self {
             main: regions[0],
             base,

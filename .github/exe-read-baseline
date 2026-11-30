@@ -43,13 +43,7 @@
 1 src/bin/frontend/headless/auction_actions.rs
 3 src/bin/frontend/intro/camera_live/case_zero_factories.rs
 1 src/bin/frontend/intro/camera_live/live_inputs.rs
-2 src/bin/frontend/intro/camera_live/main_business_construction.rs
-2 src/bin/frontend/intro/camera_live/main_child_five_construction.rs
-30 src/bin/frontend/intro/camera_live/main_construction.rs
 1 src/bin/frontend/intro/camera_live/main_model.rs
-1 src/bin/frontend/intro/camera_live/main_parent_tail_construction.rs
-1 src/bin/frontend/intro/camera_live/main_property_construction.rs
-1 src/bin/frontend/intro/camera_live/primitive_factory.rs
 1 src/bin/frontend/intro/camera_live/property_descriptors.rs
 11 src/bin/frontend/intro/camera_live/property_inputs.rs
 1 src/bin/frontend/landlord_medallions.rs

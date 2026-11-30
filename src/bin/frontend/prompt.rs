@@ -1,4 +1,5 @@
 use crate::ui::{self, Surface};
+use openmt2001::content_path::ContentPath as _;
 pub use openmt2001::prompt_queue::*;
 use openmt2001::{
     archive::ArchiveIndex,
@@ -332,7 +333,10 @@ impl Assets {
         ];
         let tabs = ["cust640p.tab", "tahoma10bldnoantip.tab"]
             .iter()
-            .map(|n| fs::read(installer.join("Standard/fonts").join(n)).map_err(|e| e.to_string()))
+            .map(|n| {
+                fs::read(installer.content_join("Standard/fonts").content_join(n))
+                    .map_err(|e| e.to_string())
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let main = layout.main;
         // Original5254c0+10 ->42a150 draws this PE-backed body before

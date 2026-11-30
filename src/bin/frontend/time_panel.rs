@@ -1,5 +1,6 @@
 //! Original top-right clock bounds and retained time controls in the live city.
 use crate::ui::{self, Surface};
+use openmt2001::content_path::ContentPath as _;
 use openmt2001::{
     archive::ArchiveIndex,
     render::{PreparedScene, Renderer},
@@ -439,10 +440,11 @@ impl Assets {
                     .ok_or("Original UI font texture outside archive")?,
             )
             .map_err(|e| e.to_string())?;
-            let tab = fs::read(installer.join("Standard/fonts/tahoma11noantip.tab"))
+            let tab = fs::read(installer.content_join("Standard/fonts/tahoma11noantip.tab"))
                 .map_err(|e| e.to_string())?;
-            let button_tab = fs::read(installer.join("Standard/fonts/tahoma10bldnoantip.tab"))
-                .map_err(|e| e.to_string())?;
+            let button_tab =
+                fs::read(installer.content_join("Standard/fonts/tahoma10bldnoantip.tab"))
+                    .map_err(|e| e.to_string())?;
             (
                 font.textures
                     .get(4..6)
@@ -464,8 +466,9 @@ impl Assets {
         let packed = match shared {
             Some(text) => &text.fonts().language,
             None => {
-                loaded =
-                    openmt2001::packed_language::PackedLanguage::load(&language.join("tycoon"))?;
+                loaded = openmt2001::packed_language::PackedLanguage::load(
+                    &language.content_join("tycoon"),
+                )?;
                 &loaded
             }
         };
