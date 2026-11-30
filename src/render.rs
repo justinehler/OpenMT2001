@@ -1019,6 +1019,14 @@ impl Renderer {
         Ok(())
     }
 
+    /// Whether the current layout and renderer settings allow resource reuse.
+    /// Individual material changes are still checked during the refresh.
+    pub fn can_retain_scene(&self, scene: &PreparedScene, draw_count: usize) -> bool {
+        self.texture_overrides.is_none()
+            && scene.draws.len() == draw_count
+            && scene.material_revision == self.material_revision
+    }
+
     /// Refresh a world snapshot using the sources of the retained materials.
     /// Unchanged image bytes keep their GPU resources even after the bounded
     /// texture cache has evicted them. Vertex and camera values are refreshed
@@ -1034,11 +1042,7 @@ impl Renderer {
     ) -> Result<(), String> {
         // Replacement files are loaded on upload-cache misses and can change
         // independently of the source RGBA. Preserve that lookup path.
-        if self.texture_overrides.is_some()
-            || scene.draws.len() != draws.len()
-            || previous.len() != draws.len()
-            || scene.material_revision != self.material_revision
-        {
+        if previous.len() != draws.len() || !self.can_retain_scene(scene, draws.len()) {
             *scene = self.prepare(draws, camera, fog)?;
             return Ok(());
         }

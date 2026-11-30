@@ -113,7 +113,8 @@ impl Intro {
                     // refresh_prepared_from replaces changed materials/layouts exactly.
                     let reuse_prepared = refreshing && loaded.reuse_city
                         && self.inspection.as_ref().is_some_and(|previous|
-                            previous.scene.draws.len() == draws.len());
+                            previous.scene.draws.len() == draws.len()
+                                && self.renderer.can_retain_scene(&previous.prepared, draws.len()));
                     let mut prepared = if reuse_prepared {
                         let previous = self.inspection.as_mut()
                             .ok_or("refresh has no retained inspection")?;
