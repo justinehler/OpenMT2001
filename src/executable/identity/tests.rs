@@ -350,6 +350,14 @@ fn v14_record_and_save_runtime_bytes_remain_canonical() {
         for auction in [false, true] {
             crate::session_save::restore_player_runtime(&mut adapted, &old.bytes, auction).unwrap();
             assert_eq!(adapted.bytes, old.bytes);
+            assert_eq!(
+                Controller::from_record(&adapted.bytes).unwrap(),
+                if kind == 0 {
+                    Controller::Human
+                } else {
+                    Controller::Ai
+                }
+            );
         }
         assert_eq!(old.auxiliaries.len(), adapted.auxiliaries.len());
         for (old, adapted) in old.auxiliaries.iter().zip(&adapted.auxiliaries) {

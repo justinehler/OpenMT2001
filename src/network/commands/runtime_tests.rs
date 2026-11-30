@@ -671,9 +671,7 @@ fn loopback_client_and_host_ai_construction_apply_once_at_125_with_original_quot
         thread,
         time::{Duration, Instant},
     };
-    let mut bytes = image_bytes();
-    // Synthetic vtable for the periodic player dispatcher.
-    put(&mut bytes, 0x308, 0x466ca0);
+    let bytes = image_bytes();
     let image = crate::pe::PeImage::parse(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut left = TestSession::new(&image, &board);
@@ -725,8 +723,14 @@ fn loopback_client_and_host_ai_construction_apply_once_at_125_with_original_quot
     ai.category = 8;
     ai.components = [200., 30., 4., 1.];
     for session in [&mut left, &mut right] {
+        // Keep the Human seats and the authority-owned AI as distinct roles.
         for player in &mut session.roster.manager.players {
-            put(&mut player.bytes, 0, 0x400100);
+            let controller = if player.bytes[0x1bc] == 2 {
+                crate::executable::identity::Controller::Ai
+            } else {
+                crate::executable::identity::Controller::Human
+            };
+            put(&mut player.bytes, 0, controller.vtable());
         }
     }
     for (session, adapter, worker, expected) in [
@@ -924,8 +928,7 @@ fn loopback_client_and_host_ai_construction_apply_once_at_125_with_original_quot
 #[test]
 fn connected_hour_boundary_keeps_shared_accounts_and_rng_with_ai_on_both_peers() {
     use crate::{clock, hourly, player_manager::word};
-    let mut bytes = image_bytes();
-    put(&mut bytes, 0x308, 0x466ca0);
+    let bytes = image_bytes();
     let image = crate::pe::PeImage::parse(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut left = TestSession::new(&image, &board);
@@ -951,7 +954,12 @@ fn connected_hour_boundary_keeps_shared_accounts_and_rng_with_ai_on_both_peers()
             auxiliaries: vec![],
         });
         for (slot, player) in session.roster.manager.players.iter_mut().enumerate() {
-            put(&mut player.bytes, 0, 0x400100);
+            let controller = if slot == 2 {
+                crate::executable::identity::Controller::Ai
+            } else {
+                crate::executable::identity::Controller::Human
+            };
+            put(&mut player.bytes, 0, controller.vtable());
             put(&mut player.bytes, 4, 10000f32.to_bits());
             player.bytes[0x10] = 1;
             player.bytes[0x1bc] = slot as u8;
