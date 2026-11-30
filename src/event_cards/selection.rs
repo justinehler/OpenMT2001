@@ -715,8 +715,20 @@ mod tests {
     #[test]
     #[ignore = "requires complete original event-selector observations"]
     fn matches_native_selection() {
+        replay_native("EXE");
+    }
+    /// Older copies hold the same card values at other positions, so the 1.4
+    /// observations hold for them too.
+    #[test]
+    #[ignore = "requires complete original event-selector observations and the 1.0, 1.2 and 1.3 executables"]
+    fn older_versions_matches_native_selection() {
+        for executable in ["EXE_10", "EXE_12", "EXE_13"] {
+            replay_native(executable);
+        }
+    }
+    fn replay_native(executable: &str) {
         let data = std::fs::read(crate::fixtures::path("NATIVE_EVENT_SELECTION")).unwrap();
-        let exe = std::fs::read(crate::fixtures::path("EXE")).unwrap();
+        let exe = std::fs::read(crate::fixtures::path(executable)).unwrap();
         let image = PeImage::parse(&exe).unwrap();
         let mut r = Reader(&data);
         assert_eq!(r.take(8), b"MTECSE01");
