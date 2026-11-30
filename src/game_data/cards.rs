@@ -62,7 +62,7 @@ pub const AMOUNTS: ItemKey<CardAmounts> = ItemKey::new("cards", "amounts", 1);
 /// Complete invented table for tests that exercise one row in a larger PE.
 /// Call before setting the row under test. Production extraction never uses it.
 #[cfg(any(test, feature = "test-support"))]
-pub fn seed_fixture(bytes: &mut [u8], table_offset: usize) {
+pub fn seed_fixture(bytes: &mut Vec<u8>, table_offset: usize) {
     // Distinguish the authored allocation from its zero-filled surroundings.
     bytes[table_offset - 4..table_offset].fill(0xcd);
     bytes[table_offset + 83 * 20..table_offset + 83 * 20 + 4].fill(0xcd);
@@ -82,22 +82,43 @@ pub fn seed_fixture(bytes: &mut [u8], table_offset: usize) {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-fn seed_scale_reference(bytes: &mut [u8], table_offset: usize) {
+fn seed_scale_reference(bytes: &mut Vec<u8>, table_offset: usize) {
     // An authored instruction grammar with variable registers and source VAs.
     let raw = crate::executable::raw_pe::RawPe::parse(bytes).unwrap();
-    let (index, section) = raw
+    let section = raw
         .sections()
         .iter()
-        .enumerate()
-        .find(|(_, s)| table_offset >= s.raw.offset.0 && table_offset - s.raw.offset.0 < s.raw.len)
+        .find(|s| table_offset >= s.raw.offset.0 && table_offset - s.raw.offset.0 < s.raw.len)
         .unwrap();
     let native = raw.base().0 + section.rva + (table_offset - section.raw.offset.0) as u32;
+    // A separate code section keeps data-only fixtures out of unrelated
+    // instruction discovery scans, including resident-input locators.
+    let count = raw.sections().len();
+    let first_raw = raw.sections().iter().map(|s| s.raw.offset.0).min().unwrap();
+    let code_rva = raw
+        .sections()
+        .iter()
+        .map(|s| u64::from(s.rva) + s.mapped_len())
+        .max()
+        .unwrap()
+        .next_multiple_of(4096);
     let header = u32::from_le_bytes(bytes[0x3c..0x40].try_into().unwrap()) as usize;
     let optional = u16::from_le_bytes(bytes[header + 20..header + 22].try_into().unwrap()) as usize;
-    let flags = header + 24 + optional + index * 40 + 36;
-    let flags_value = u32::from_le_bytes(bytes[flags..flags + 4].try_into().unwrap()) | 0x60000020;
-    bytes[flags..flags + 4].copy_from_slice(&flags_value.to_le_bytes());
-    let code = table_offset + 83 * 20 + 16;
+    let entry = header + 24 + optional + count * 40;
+    assert!(entry + 40 <= first_raw);
+    let code = bytes.len().next_multiple_of(512);
+    bytes.resize(code + 512, 0);
+    bytes[header + 6..header + 8].copy_from_slice(&((count + 1) as u16).to_le_bytes());
+    bytes[entry..entry + 40].fill(0);
+    for (field, value) in [
+        (8, 512),
+        (12, code_rva as u32),
+        (16, 512),
+        (20, code as u32),
+        (36, 0x60000020),
+    ] {
+        bytes[entry + field..entry + field + 4].copy_from_slice(&value.to_le_bytes());
+    }
     let mut register = ((table_offset / 4) % 7) as u8;
     if register >= 4 {
         register += 1;

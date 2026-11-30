@@ -87,7 +87,14 @@ fn discovered_scale_preserves_zero_and_signed_finite_source_bits() {
 #[test]
 fn scale_follows_the_instruction_relationship_instead_of_table_adjacency() {
     let mut bytes = fixture(0x400);
-    let code = 0x400 + 83 * 20 + 16;
+    let code = RawPe::parse(&bytes)
+        .unwrap()
+        .sections()
+        .last()
+        .unwrap()
+        .raw
+        .offset
+        .0;
     let actual_scale = 0x1800;
     put(&mut bytes, actual_scale, (-7.125f32).to_bits());
     put(
