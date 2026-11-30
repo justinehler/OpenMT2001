@@ -76,6 +76,7 @@ struct TestSession {
     controls: scheduler::Controls,
     postings: Vec<economy::AccountPosting>,
     applied: Vec<u8>,
+    applied_auction: Vec<[u32; 3]>,
     deck: crate::event_cards::Deck,
     /// Removals of the current player that ended the network (0x4e1db0).
     network_ended: u32,
@@ -195,6 +196,7 @@ impl TestSession {
             applied: vec![],
             deck: crate::event_cards::Deck::new([17, 214013, 2531011]),
             network_ended: 0,
+            applied_auction: Vec::new(),
         }
     }
     fn tick(&mut self, image: &crate::pe::PeImage<'_>, board: &crate::board::Board) {
@@ -318,6 +320,16 @@ impl TestSession {
                     };
                     let mut clocks = [clock.timing[0], clock.timing[1]];
                     self.queue.drain(&mut clocks, |command| {
+                        if let live_commands::Command::Auction { descriptor } = command
+                            && matches!(player_manager::word(descriptor, 4), 0x1e..=0x20)
+                        {
+                            return runtime.auction_phase(
+                                descriptor,
+                                clock,
+                                [true, controls.network_override],
+                                |_, _| Ok(0),
+                            );
+                        }
                         self.applied.push(match command {
                             live_commands::Command::Demolish(_) => 0x10,
                             live_commands::Command::Open(_) => 0x11,
