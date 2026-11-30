@@ -35,28 +35,28 @@ pub fn covers(item: ItemId) -> bool {
 /// (rounding, precision, people, traffic, buildings, businesses, players).
 pub fn multiplayer_warnings() -> MultiplayerWarnings {
     MultiplayerWarnings {
-        title: b"Peers have drifted".to_vec(),
+        title: b"Games out of step".to_vec(),
         differences: [
-            "Peers differ: FPU rounding.",
-            "Peers differ: FPU width.",
-            "Peers differ: townsfolk.",
-            "Peers differ: cars.",
-            "Peers differ: houses.",
-            "Peers differ: firms.",
-            "Peers differ: tycoons.",
+            "Games differ: rounding mode.",
+            "Games differ: precision.",
+            "Games differ: people.",
+            "Games differ: traffic.",
+            "Games differ: buildings.",
+            "Games differ: businesses.",
+            "Games differ: players.",
         ]
         .map(|line| line.as_bytes().to_vec()),
-        late_command: b"A peer's order missed its tick.".to_vec(),
+        late_command: b"A player's action arrived too late.".to_vec(),
     }
 }
 
 /// Lines for sending a multiplayer map to a joining player.
 pub fn map_transfer_notices() -> MapTransferNotices {
     MapTransferNotices {
-        downloading: b"Copying map: host to you".to_vec(),
+        downloading: b"Downloading the host's map...".to_vec(),
         overwrite: b"Replace your copy of this map?".to_vec(),
-        missing: b"Host lacks the chosen map.".to_vec(),
-        write_failed: b"Disk refused the map copy.".to_vec(),
+        missing: b"The host does not have this map.".to_vec(),
+        write_failed: b"The map could not be saved.".to_vec(),
     }
 }
 
@@ -64,16 +64,16 @@ pub fn map_transfer_notices() -> MapTransferNotices {
 /// level number.
 pub fn missing_level_notice() -> Notice {
     Notice {
-        title: b"Saved level not found".to_vec(),
-        body: b"Save wants level %d; not found.".to_vec(),
+        title: b"Level not found".to_vec(),
+        body: b"This save needs level %d, not found.".to_vec(),
     }
 }
 
 /// Load Game refusal for a save from a version that cannot be read.
 pub fn incompatible_save_notice() -> Notice {
     Notice {
-        title: b"Outdated save".to_vec(),
-        body: b"Older edition's save; unreadable.".to_vec(),
+        title: b"Save too old".to_vec(),
+        body: b"This save is from an older version.".to_vec(),
     }
 }
 
@@ -81,17 +81,17 @@ pub fn incompatible_save_notice() -> Notice {
 /// take their captions from the language bank.
 pub fn descriptor_caption(kind: u16) -> Option<&'static [u8]> {
     Some(match kind {
-        3 => b"Vehicle on the move",
-        5 => b"Tube halt",
-        6 => b"Car park below the street",
-        12 => b"Owner's flag",
+        3 => b"Moving vehicle",
+        5 => b"Subway stop",
+        6 => b"Parking garage",
+        12 => b"Player marker",
         _ => return None,
     })
 }
 
 /// Labels shown in place of the turn countdown: the usual one, then the one
 /// for an auction that found no buyer.
-pub const AUCTION_TIMER_LABELS_TEXT: [&[u8]; 2] = [b"Turn ended", b"No buyer"];
+pub const AUCTION_TIMER_LABELS_TEXT: [&[u8]; 2] = [b"Turn over", b"No buyer"];
 
 /// Format of the front-end version label; takes the two version numbers.
 pub const VERSION_LABEL: &[u8] = b"Rules %d.%d";
@@ -106,7 +106,7 @@ pub fn version_label(supplied: &[u8]) -> &[u8] {
 }
 
 /// Name of a player who was given none.
-pub const DEFAULT_PLAYER_NAME: &[u8] = b"Nameless owner";
+pub const DEFAULT_PLAYER_NAME: &[u8] = b"Unnamed player";
 
 /// The copy's default player name, even an empty one, or the engine's.
 pub fn default_player_name(supplied: Option<&[u8]>) -> &[u8] {
@@ -115,9 +115,9 @@ pub fn default_player_name(supplied: Option<&[u8]>) -> &[u8] {
 
 /// Stands in for the credit names, which are not carried by the engine.
 pub const CREDITS_NOTE: [&str; 3] = [
-    "Who made it? Your copy knows.",
-    "Its credit list stayed unread,",
-    "so no names show up here.",
+    "The original credit names",
+    "could not be read from",
+    "your game files.",
 ];
 
 #[cfg(test)]
