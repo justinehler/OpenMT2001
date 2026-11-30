@@ -7,7 +7,14 @@ use std::collections::BTreeSet;
 mod ambient;
 pub(crate) use ambient::extract as ambient_defaults;
 mod roofs;
+mod scaffolds;
 pub(super) use roofs::extract as extract_roofs;
+mod auction;
+mod startup;
+mod static_models;
+pub(super) use scaffolds::extract as extract_scaffolds;
+pub(super) use startup::extract as extract_startup;
+pub(super) use static_models::extract as extract_static;
 
 const EXECUTE: u32 = 0x2000_0000;
 const WRITE: u32 = 0x8000_0000;
@@ -94,6 +101,7 @@ pub(super) enum Family {
     Transport,
     Actors,
     Roofs,
+    Players,
 }
 impl Family {
     fn name(self) -> &'static str {
@@ -102,6 +110,7 @@ impl Family {
             Self::Road | Self::RoadTextures => RoadModelReferences::NAME,
             Self::Transport | Self::Actors => TransportModelReferences::NAME,
             Self::Roofs => "render.roof_models",
+            Self::Players => "render.auction_models",
         }
     }
     fn count(self) -> usize {
@@ -112,6 +121,7 @@ impl Family {
             Self::Transport => 34,
             Self::Actors => 19,
             Self::Roofs => 20,
+            Self::Players => 30,
         }
     }
     // Checked routine locations for 1.0, 1.2, 1.3 and 1.4; never a section delta.
@@ -124,6 +134,7 @@ impl Family {
             Self::Actors => [0x4b8680, 0x4b9ef0, 0x4bc8b0, 0x4bda50],
             // 004bde10: twenty roof handles at a sixteen-byte stride.
             Self::Roofs => [0x4b8a40, 0x4ba2b0, 0x4bcc70, 0x4bde10],
+            Self::Players => [0x4b7f30, 0x4b97a0, 0x4bc160, 0x4bd300],
         }
     }
 }
@@ -272,6 +283,17 @@ fn matches_family(routine: &Routine, family: Family) -> bool {
                     .all(|(i, v)| v.flag == u32::from(i == 17))
                 && r[16].handle == r[17].handle
                 && (0..3).all(|i| Some(r[8 + i].handle) == r[8].handle.checked_add(i as u32 * 16))
+        }
+        Family::Players => {
+            routine.transfers.is_empty()
+                && r.iter().all(|v| v.flag == 0)
+                && (0..3).all(|group| {
+                    (0..10).all(|row| {
+                        r[group * 10].handle.checked_add(row as u32 * 16)
+                            == Some(r[group * 10 + row].handle)
+                    })
+                })
+                && r.iter().map(|v| v.handle).collect::<BTreeSet<_>>().len() == 30
         }
         Family::Roofs => {
             routine.transfers.is_empty()
@@ -437,7 +459,7 @@ fn word(b: &[u8], at: usize) -> Option<u32> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 fn source_sha256(raw: &RawPe<'_>) -> [u8; 32] {
     use sha2::{Digest, Sha256};

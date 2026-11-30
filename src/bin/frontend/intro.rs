@@ -1,3 +1,4 @@
+use openmt2001::content_path::ContentPath as _;
 use openmt2001::stall::SenderExt;
 #[path = "intro/connected_start.rs"]
 pub(crate) mod connected_start;
@@ -206,7 +207,7 @@ pub struct Assets {
     sidewalk_labels: crate::block_sidewalk_labels::Assets,
     tutorial_visual: crate::tutorial_visual::Overlay,
     city_pulse: Option<crate::city_pulse_scene::Assets>,
-    strategic_scene: crate::strategic_scene::Assets,
+    strategic_scene: Option<crate::strategic_scene::Assets>,
 }
 impl Assets {
     pub(crate) fn set_spatial_audio(&mut self, enabled: bool) {
@@ -230,11 +231,13 @@ impl Assets {
             openmt2001::stall::read(&path, openmt2001::stall_site!("frontend asset file read"))
                 .map_err(|e| format!("{}: {e}", path.display()))
         };
-        let build_file = read(paths.scene.join("BuildEditorModels/BuildFile.dat"))?;
+        let build_file = read(paths.scene.content_join("BuildEditorModels/BuildFile.dat"))?;
         let executable = read(paths.executable)?;
         let game_data = Arc::new(openmt2001::executable::game_data::extract(
             &openmt2001::pe::PeImage::parse(&executable)?.with_source_language(
-                &openmt2001::packed_language::PackedLanguage::load(&paths.language.join("tycoon"))?,
+                &openmt2001::packed_language::PackedLanguage::load(
+                    &paths.language.content_join("tycoon"),
+                )?,
             ),
             capabilities.clone(),
         )?);
@@ -244,8 +247,8 @@ impl Assets {
             &openmt2001::pe::PeImage::parse(&executable)?,
             &paths.installer,
         )?;
-        let directory = read(paths.scene.join("archive.DIR"))?;
-        let archive = read(paths.scene.join("archive.bin"))?;
+        let directory = read(paths.scene.content_join("archive.DIR"))?;
+        let archive = read(paths.scene.content_join("archive.bin"))?;
         let maps = paths.map.parent().ok_or("intro map parent")?.to_path_buf();
         let scripts = maps.parent().ok_or("script directory missing")?;
         let map = read(paths.map)?;
@@ -260,19 +263,31 @@ impl Assets {
         )?;
         let cursors = Some(crate::cursor::Images::load(&index, &archive)?);
         let hardware_cursors = Some(crate::cursor::Images::load_hardware(&paths.installer)?);
-        let mut ui_images =
-            camera_live::process_images::Images::load(&executable, &index, &archive, [640, 480])?;
+        let mut ui_images = camera_live::process_images::Images::load_from_image(
+            &openmt2001::pe::PeImage::with_game_data(&executable, &game_data)?,
+            &index,
+            &archive,
+            [640, 480],
+        )?;
         let navigation =
             crate::navigation::Navigation::load_shared(&index, &archive, &executable, &ui_images)?;
-        let mut selection = crate::selection::Assets::load(&executable, &index, &archive)?;
+        let mut selection = crate::selection::Assets::load(
+            &openmt2001::pe::PeImage::with_game_data(&executable, &game_data)?,
+            &index,
+            &archive,
+        )?;
         style.apply_blocks(&mut selection.blocks)?;
-        let mut navigator =
-            crate::navigator::Navigator::load(&index, &archive, &selection.blocks, &executable)?;
+        let mut navigator = crate::navigator::Navigator::load_from_image(
+            &index,
+            &archive,
+            &selection.blocks,
+            &executable,
+            &openmt2001::pe::PeImage::with_game_data(&executable, &game_data)?,
+        )?;
         //The current frontend selects the supplied USA board here.
         ui_text.install_usa_board(&executable, &paths.installer)?;
         let primary_products = {
             let mut prefix = Some(camera_live::main_construction::Prefix::load(
-                &executable,
                 &index,
                 &archive,
                 [640, 480],
@@ -283,7 +298,6 @@ impl Assets {
             let mut child5 = Some(
                 camera_live::main_construction::AwaitingChild5::continue_child1(
                     &mut prefix,
-                    &executable,
                     &mut ui_text,
                     navigator.process_primitives_mut(),
                     &mut ui_images,
@@ -292,7 +306,6 @@ impl Assets {
             let mut child2 = Some(
                 camera_live::main_construction::AwaitingChild2::continue_child5(
                     &mut child5,
-                    &executable,
                     &mut ui_text,
                     navigator.process_primitives_mut(),
                     &mut ui_images,
@@ -301,7 +314,6 @@ impl Assets {
             let mut parent_tail = Some(
                 camera_live::main_construction::AwaitingParentTail::continue_child2(
                     &mut child2,
-                    &executable,
                     &mut ui_text,
                     navigator.process_primitives_mut(),
                     &mut ui_images,
@@ -310,7 +322,6 @@ impl Assets {
             let main_prefix =
                 camera_live::main_construction::CompletedMainLayout::continue_parent_tail(
                     &mut parent_tail,
-                    &executable,
                     &mut ui_text,
                     navigator.process_primitives_mut(),
                     &mut ui_images,
@@ -404,7 +415,7 @@ impl Assets {
         let city_pulse = crate::city_pulse_scene::Assets::load_optional(&index, &archive);
         let result_firework_texture =
             crate::result_presentation::particles_gpu::FireworkTexture::load(&index, &archive)?;
-        let strategic_scene = crate::strategic_scene::Assets::load(
+        let strategic_scene = crate::strategic_scene::Assets::load_optional(
             &openmt2001::pe::PeImage::parse(&executable)?,
             &index,
             &archive,
@@ -422,8 +433,8 @@ impl Assets {
             &executable,
             &ui_text,
         )?);
-        let suncols = read(paths.installer.join("Standard/SUNCOLS.tga"))?;
-        let hub = read(scripts.join("FLYBY1/hub.lua"))?;
+        let suncols = read(paths.installer.content_join("Standard/SUNCOLS.tga"))?;
+        let hub = read(scripts.content_join("FLYBY1/hub.lua"))?;
         // Offline original startup reseeds the static registry from CRT time.
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -438,8 +449,8 @@ impl Assets {
         let track = read(
             paths
                 .installer
-                .join("Standard/Cut_scenes")
-                .join(&backdrop.track),
+                .content_join("Standard/Cut_scenes")
+                .content_join(&backdrop.track),
         )?;
         let track = Flyby::parse(&track)?;
         let flyby = Playback::new(&track)?;
@@ -1266,6 +1277,9 @@ enum FreshRequest {
         reply: mpsc::Sender<Result<[u8; 544], String>>,
     },
     ReportActivity(openmt2001::business_report::activity::Subscription),
+    WatchAuctionMap(
+        std::sync::Weak<std::sync::Mutex<openmt2001::auction_panel::map_hover::Activity>>,
+    ),
     Run(bool),
     Focus(focus::Event),
     Options {
@@ -1410,6 +1424,7 @@ struct Inspection {
     prepared: PreparedScene,
     markers: PreparedScene,
     marker_state: Option<crate::selection::MarkerState>,
+    hover_colour: crate::selection::hover_colour::State,
     navigator: PreparedScene,
     navigator_owners: Vec<Option<crate::navigator::Owner>>,
     navigator_bounds: [f32; 4],
@@ -2337,6 +2352,20 @@ impl Intro {
             if let Some(state) = &view.camera_ui {
                 return state.cursor_index();
             }
+            if view
+                .auction
+                .scene
+                .as_ref()
+                .is_some_and(|(_, active)| *active)
+                && view
+                    .live_status
+                    .as_ref()
+                    .and_then(|s| s.auction.as_ref())
+                    .is_some_and(|a| a.visible)
+                && view.auction_panel.map_hover().reset_cursor
+            {
+                return 0;
+            }
             if view.secondary_enabled()
                 && let Some(page) = view.settings_menu.page
             {
@@ -2380,7 +2409,7 @@ impl Intro {
             // Otherwise the pass shows what the cached world pick holds; a
             // pointer over a panel leaves that pick empty.
             let pick = if view
-                .world_picking()
+                .pick_policy()
                 .hover_mode()
                 .person_pool(view.strategic, self.camera_physical.left_shift())
             {
@@ -3146,6 +3175,10 @@ mod static_detail_tests;
 #[cfg(test)]
 #[path = "intro/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "intro/skirmish_reload_tests.rs"]
+mod skirmish_reload_tests;
 
 #[cfg(test)]
 #[path = "intro/focus_worker_tests.rs"]

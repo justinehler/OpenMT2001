@@ -1,5 +1,6 @@
 //! Navigator, strategic and ordinary-panel tooltips:43e0a0/43e3c0, font0.
 use crate::ui::Surface;
+use openmt2001::content_path::ContentPath as _;
 use openmt2001::{
     archive::ArchiveIndex,
     font::{Font, Layout},
@@ -68,7 +69,7 @@ impl Tooltip {
                 .iter()
                 .map(Surface::from_cached_texture)
                 .collect();
-            let tab = fs::read(installer.join("Standard/fonts/cust640p.tab"))
+            let tab = fs::read(installer.content_join("Standard/fonts/cust640p.tab"))
                 .map_err(|e| e.to_string())?;
             Font::parse(&tab)?;
             (pages, tab)
@@ -78,8 +79,9 @@ impl Tooltip {
         let packed = match shared {
             Some(text) => &text.fonts().language,
             None => {
-                loaded =
-                    openmt2001::packed_language::PackedLanguage::load(&language.join("tycoon"))?;
+                loaded = openmt2001::packed_language::PackedLanguage::load(
+                    &language.content_join("tycoon"),
+                )?;
                 &loaded
             }
         };
@@ -401,8 +403,9 @@ fn rectangle(point: [i32; 2], size: [f32; 2]) -> [f32; 4] {
 pub(crate) fn board_strings(installer: &Path) -> Result<Vec<Vec<u8>>, String> {
     //4922e0 installs USA board strings at2242, skipping the source character map.
     //The current native inspection host uses the supplied USA board.
-    let path = installer.join("Standard/fonts/board/usa");
-    let packed = openmt2001::packed_language::PackedLanguage::load_board(&path.join("tycoon"))?;
+    let path = installer.content_join("Standard/fonts/board/usa");
+    let packed =
+        openmt2001::packed_language::PackedLanguage::load_board(&path.content_join("tycoon"))?;
     Ok(packed.rows().into_iter().map(<[u8]>::to_vec).collect())
 }
 
@@ -410,7 +413,7 @@ pub(crate) fn board_strings(installer: &Path) -> Result<Vec<Vec<u8>>, String> {
 /// currency and property labels. The current frontend selects supplied USA.
 pub fn localized_strings(installer: &Path, base: &[&[u8]]) -> Result<Vec<Vec<u8>>, String> {
     let mut strings: Vec<_> = base.iter().map(|s| s.to_vec()).collect();
-    let path = installer.join("Standard/fonts/board/usa/tycoon");
+    let path = installer.content_join("Standard/fonts/board/usa/tycoon");
     let board = openmt2001::packed_language::PackedLanguage::load_board(&path)?;
     crate::board_selection::overlay(&mut strings, &board)?;
     Ok(strings)

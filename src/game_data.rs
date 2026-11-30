@@ -7,6 +7,7 @@
 //! # }
 //! ```
 pub mod economy;
+pub mod interface;
 pub mod player;
 
 use crate::executable::notice::{Report, State};
@@ -471,11 +472,13 @@ pub const COMMODITY_LABELS: ItemKey<CatalogLabels> =
 mod tests;
 
 pub mod ai;
+pub mod ai_behaviour;
 pub mod cards;
 
 pub mod audio;
 pub mod world;
 
+pub mod notices;
 pub mod presentation;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;

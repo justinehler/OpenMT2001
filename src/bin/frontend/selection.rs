@@ -1,4 +1,6 @@
 //! City inspection selection using original pavement bounds and box narrow phase.
+#[path = "selection_hover_colour.rs"]
+pub mod hover_colour;
 use openmt2001::{
     archive::ArchiveIndex,
     board::{Block, Board},
@@ -8,10 +10,20 @@ use openmt2001::{
 
 pub use openmt2001::pavement_resource;
 
+/// 483030 aims at the first three category identities of a district record.
+/// Only district camera targets need them, so absence is reported at that use.
+fn district_camera_categories(image: &PeImage<'_>) -> Result<[[i32; 3]; 12], String> {
+    let membership = image
+        .game_data()?
+        .get(openmt2001::game_data::world::GROUP_MEMBERSHIP)
+        .map_err(|e| e.to_string())?;
+    Ok(membership.categories.map(|[a, b, c, _]| [a, b, c]))
+}
+
 pub struct Assets {
     pub blocks: Vec<Block>,
     center: [f32; 3],
-    camera_districts: [[i32; 3]; 12],
+    camera_districts: Result<[[i32; 3]; 12], String>,
     camera_category_centers: [[f32; 2]; 52],
     pavement: pavement_resource::Directory,
     marker: crate::ui::Surface,
@@ -20,6 +32,60 @@ pub struct Assets {
 pub struct Hit {
     pub category: usize,
     pub building: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PickPolicy {
+    pub disabled: bool,
+    pub restriction: openmt2001::picking::Restriction,
+}
+
+impl PickPolicy {
+    pub fn from_projection(source: openmt2001::process_runtime::PickingProjection) -> Self {
+        let id = |value: i32| (value != -1).then_some(value as u32);
+        Self {
+            disabled: source.common == 0,
+            restriction: if source.block != 0 {
+                openmt2001::picking::Restriction::Block(id(source.block_id))
+            } else if source.building != 0 {
+                openmt2001::picking::Restriction::Building(id(source.building_id))
+            } else {
+                openmt2001::picking::Restriction::None
+            },
+        }
+    }
+
+    pub fn hover_mode(self) -> openmt2001::picking::HoverMode {
+        use openmt2001::picking::{HoverMode, Restriction};
+        if self.disabled {
+            HoverMode::Disabled
+        } else {
+            match self.restriction {
+                Restriction::None => HoverMode::Unrestricted(None),
+                Restriction::Block(id) => HoverMode::Blocks(id),
+                Restriction::Building(id) => HoverMode::SelectedBuildings(id),
+            }
+        }
+    }
+
+    pub fn restricted(self) -> bool {
+        self.restriction != openmt2001::picking::Restriction::None
+    }
+
+    /// Script restrictions take precedence over the Shift resident pool.
+    pub fn person_pool(self, left_shift: bool, strategic: bool) -> bool {
+        left_shift && !strategic && !self.disabled && !self.restricted()
+    }
+
+    /// The disabled controller leaves primary untouched. Otherwise 4c2ded
+    /// reaches the footer without showing primary on a fixed hit;
+    /// 4c2e6f clears it on miss. Do not manufacture a business caption.
+    pub fn retains_caption(self, strategic: bool, hit: Option<Hit>) -> bool {
+        self.disabled
+            || strategic
+                && matches!(self.restriction, openmt2001::picking::Restriction::Block(_))
+                && hit.is_some()
+    }
 }
 
 /// Cross from the UI canvas to the matching world projection only for picking.
@@ -154,25 +220,14 @@ pub fn pick_objects(
 
 impl Assets {
     pub fn load(
-        executable: &[u8],
+        image: &PeImage<'_>,
         directory: &ArchiveIndex,
         archive: &[u8],
     ) -> Result<Self, String> {
-        let image = PeImage::parse(executable)?;
-        let board = Board::from_v14(&image)?;
+        let board = Board::from_v14(image)?;
         let camera_category_centers = board.category_geometry().centers;
         let blocks = board.blocks;
-        let mut camera_districts = [[-1; 3]; 12];
-        for (district, row) in camera_districts.iter_mut().enumerate() {
-            for (slot, value) in row.iter_mut().enumerate() {
-                *value = i32::from_le_bytes(
-                    image
-                        .at(0x5397ac + district as u32 * 60 + slot as u32 * 4, 4)?
-                        .try_into()
-                        .map_err(|_| "district field width")?,
-                );
-            }
-        }
+        let camera_districts = district_camera_categories(image);
         let entry = directory
             .find("gamedata2/New_building stuff/pavement.tm")
             .ok_or("missing pavement selection bounds")?;
@@ -257,7 +312,7 @@ impl Assets {
         Self {
             blocks,
             center,
-            camera_districts: [[0, -1, -1]; 12],
+            camera_districts: Ok([[0, -1, -1]; 12]),
             camera_category_centers,
             marker: crate::ui::Surface::solid(),
             pavement: pavement_resource::Directory::synthetic(definition),
@@ -429,6 +484,8 @@ impl Assets {
         use openmt2001::x87::Sum;
         let row = self
             .camera_districts
+            .as_ref()
+            .map_err(Clone::clone)?
             .get(district as usize)
             .ok_or("district index outside original table")?;
         let mut x = Sum::from_i32(0);
@@ -469,10 +526,10 @@ impl Assets {
         point: [i32; 2],
         previous: Option<Hit>,
     ) -> Option<Hit> {
-        self.pick_restricted(camera, scene, point, previous, None)
+        self.pick_with_policy(camera, scene, point, previous, PickPolicy::default(), false)
     }
 
-    /// Both hover brackets and click selection use the original 4c3020 gate.
+    /// Compatibility entry point for callers applying only a runtime building filter.
     pub fn pick_restricted(
         &self,
         camera: openmt2001::flyby::CameraSample,
@@ -510,6 +567,25 @@ impl Assets {
         )
     }
 
+    pub fn pick_with_policy(
+        &self,
+        camera: openmt2001::flyby::CameraSample,
+        scene: &openmt2001::render_scene::Scene,
+        point: [i32; 2],
+        previous: Option<Hit>,
+        policy: PickPolicy,
+        strategic: bool,
+    ) -> Option<Hit> {
+        self.pick_mode(
+            camera,
+            scene,
+            point,
+            previous,
+            policy.hover_mode(),
+            strategic,
+        )
+    }
+
     fn pick_mode(
         &self,
         camera: openmt2001::flyby::CameraSample,
@@ -520,6 +596,9 @@ impl Assets {
         strategic: bool,
     ) -> Option<Hit> {
         use openmt2001::{camera as cpu, picking};
+        if mode == picking::HoverMode::Disabled {
+            return None;
+        }
         let frustum = CategoryFrustum::with_distance_scale(
             camera,
             scene.draw_distance_scale(),
@@ -554,7 +633,17 @@ impl Assets {
             {
                 let transform = cpu::translated_scene_view(view, b.translation);
                 buildings.push(picking::QueryBox {
-                    id: b.runtime_slot.or(b.saved_slot).unwrap_or(i) as u32,
+                    // Only 4c3020's optional filter consumes this ID. Returned
+                    // hits use building_indices below, never a pool/save slot.
+                    id: if matches!(
+                        mode,
+                        picking::HoverMode::Unrestricted(Some(_))
+                            | picking::HoverMode::SelectedBuildings(_)
+                    ) {
+                        b.runtime_slot.or(b.saved_slot).unwrap_or(i)
+                    } else {
+                        b.saved_slot.unwrap_or(i)
+                    } as u32,
                     bounds: b.bounds.map(|p| cpu::transform_scene_point(transform, p)),
                     center: cpu::transform_scene_point(transform, b.center),
                     radius: b.radius,
@@ -585,6 +674,140 @@ impl Assets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// See `VERSION_SETS` in the executable text-field tests.
+    #[test]
+    #[ignore = "requires VERSION_SETS, ARCHIVE_DIR and ARCHIVE_BIN"]
+    fn supplied_releases_aim_district_cameras_like_1_4() {
+        use openmt2001::{fixtures, packed_language::PackedLanguage};
+        let Some(root) = fixtures::optional("VERSION_SETS") else {
+            eprintln!("skipped: private release sets not configured");
+            return;
+        };
+        let directory = std::fs::read(fixtures::path("ARCHIVE_DIR")).unwrap();
+        let archive = std::fs::read(fixtures::path("ARCHIVE_BIN")).unwrap();
+        let index = ArchiveIndex::parse(&directory, archive.len() as u64).unwrap();
+        let mut reference = None;
+        for version in ["v14", "v10", "v12", "v13"] {
+            let release = root.join(version);
+            let bytes = std::fs::read(release.join("mc.exe")).unwrap();
+            let bank = PackedLanguage::load(&release.join("language/tycoon")).unwrap();
+            let source = PeImage::parse(&bytes).unwrap().with_source_language(&bank);
+            // As the city loads it: a retained store behind the same file.
+            let image = PeImage::with_game_data(&bytes, source.game_data().unwrap()).unwrap();
+            let assets = Assets::load(&image, &index, &archive).unwrap();
+            let rows = district_camera_categories(&image).unwrap();
+            // A district without members has no centre on any release.
+            let centers: Vec<_> = (0..12)
+                .map(|district| assets.camera_district_center(district).ok())
+                .collect();
+            for (district, row) in rows.iter().enumerate() {
+                let populated = row.iter().any(|&id| id != -1);
+                assert_eq!(
+                    centers[district].is_some(),
+                    populated,
+                    "{version}: district {district}"
+                );
+            }
+            let aimed = centers.iter().flatten().count();
+            match &reference {
+                None => {
+                    // On 1.4 these are the very cells read before.
+                    for (district, row) in rows.iter().enumerate() {
+                        for (slot, &id) in row.iter().enumerate() {
+                            let at = 0x5397ac + district as u32 * 60 + slot as u32 * 4;
+                            assert_eq!(id.to_le_bytes(), image.at(at, 4).unwrap());
+                        }
+                    }
+                    reference = Some(centers);
+                }
+                Some(expected) => assert!(&centers == expected, "{version}: district centres"),
+            }
+            println!("{version}: 12 district results agree ({aimed} centres)");
+        }
+    }
+
+    #[test]
+    fn district_camera_categories_come_from_named_membership() {
+        // The image holds nothing where 1.4 keeps its district table.
+        let mut bytes = vec![0; 0x200];
+        bytes[..2].copy_from_slice(b"MZ");
+        bytes[0x3c] = 0x80;
+        bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
+        bytes[0x84..0x86].copy_from_slice(&0x14cu16.to_le_bytes());
+        bytes[0x94] = 32;
+        bytes[0x98..0x9a].copy_from_slice(&0x10bu16.to_le_bytes());
+        bytes[0xb4..0xb8].copy_from_slice(&0x400000u32.to_le_bytes());
+        let membership =
+            std::array::from_fn(|i| std::array::from_fn(|j| ((i + j * 12) % 52) as i32));
+        let data =
+            openmt2001::game_data::testing::authored_membership([0; 52], membership).unwrap();
+        let image = PeImage::with_test_game_data(&bytes, data).unwrap();
+        let rows = district_camera_categories(&image).unwrap();
+        for (district, row) in rows.iter().enumerate() {
+            assert_eq!(row[..], membership[district][..3]);
+        }
+    }
+
+    #[test]
+    fn resident_pool_requires_enabled_unrestricted_normal_picking() {
+        let mut policy = PickPolicy::default();
+        assert!(policy.person_pool(true, false));
+        assert!(!policy.person_pool(false, false));
+        assert!(!policy.person_pool(true, true));
+        policy.disabled = true;
+        assert!(!policy.person_pool(true, false));
+        policy.disabled = false;
+        for restriction in [
+            openmt2001::picking::Restriction::Block(Some(8)),
+            openmt2001::picking::Restriction::Building(None),
+        ] {
+            policy.restriction = restriction;
+            assert!(!policy.person_pool(true, false));
+        }
+    }
+
+    #[test]
+    fn script_projection_replaces_restrictions_and_world_reset_clears_them() {
+        use openmt2001::{picking::Restriction, process_runtime::PickingWrite};
+        let process = openmt2001::process_runtime::test_fixture();
+        let policy = || PickPolicy::from_projection(process.picking_projection().unwrap());
+        process.picking_write(PickingWrite::Block(Some(8))).unwrap();
+        assert_eq!(policy().restriction, Restriction::Block(Some(8)));
+        assert!(policy().retains_caption(
+            true,
+            Some(Hit {
+                category: 8,
+                building: None
+            })
+        ));
+        assert!(!policy().retains_caption(true, None));
+        assert!(!policy().retains_caption(
+            false,
+            Some(Hit {
+                category: 8,
+                building: None
+            })
+        ));
+        process.picking_write(PickingWrite::DisableAll).unwrap();
+        assert!(policy().disabled);
+        process.picking_write(PickingWrite::EnableAll).unwrap();
+        assert!(!policy().disabled);
+        assert_eq!(policy().restriction, Restriction::Block(Some(8)));
+        process
+            .picking_write(PickingWrite::Block(Some(-1)))
+            .unwrap();
+        assert_eq!(policy().restriction, Restriction::Block(None));
+        process.picking_write(PickingWrite::Building(None)).unwrap();
+        assert_eq!(policy().restriction, Restriction::Building(None));
+        process
+            .picking_write(PickingWrite::Building(Some(42)))
+            .unwrap();
+        assert_eq!(policy().restriction, Restriction::Building(Some(42)));
+        process.world_controller_reset4c2b80().unwrap();
+        assert_eq!(policy().restriction, Restriction::None);
+        assert!(!policy().disabled);
+    }
 
     #[test]
     fn frame_layout_wide_projection_picks_the_right_edge() {
@@ -733,6 +956,87 @@ mod tests {
             animated: false,
         })
         .unwrap()
+    }
+
+    #[test]
+    fn building_filter_uses_runtime_identity_but_hits_keep_scene_indices() {
+        use openmt2001::{picking::Restriction, render_scene::InspectionBuilding};
+        let mut scene = synthetic_scene();
+        let assets = Assets::descriptor_test_assets(
+            vec![Block {
+                id: 0,
+                name: "Block".into(),
+                text_id: 1,
+                kind: 0,
+                center: [0.; 2],
+                size: [82.; 2],
+                pavement_color: 0,
+                flags: 0,
+                street_sides: 0,
+            }],
+            [0; 116],
+        );
+        let camera = openmt2001::flyby::CameraSample {
+            eye: [0., 5., -100.],
+            target: [0., 5., 0.],
+            up: [0., 1., 0.],
+            vertical_fov: 45.,
+        };
+        let bounds = std::array::from_fn(|i| {
+            [
+                if i & 1 == 0 { -5. } else { 5. },
+                if i & 2 == 0 { 0. } else { 10. },
+                if i & 4 == 0 { -5. } else { 5. },
+            ]
+        });
+        scene.inspection_buildings = vec![InspectionBuilding {
+            category: 0,
+            saved_slot: Some(9),
+            runtime_slot: Some(42),
+            lot: [0; 4],
+            height: 10,
+            kind: 0,
+            quality: 0,
+            saved_business: None,
+            initialized_business: None,
+            initialized_apartment: None,
+            saved_owner_character: None,
+            camera_entrance: None,
+            bounds,
+            center: [0., 5., 0.],
+            radius: 9.,
+            translation: [0.; 3],
+        }];
+        let expected = Some(Hit {
+            category: 0,
+            building: Some(0),
+        });
+        let selected = Some(Hit {
+            category: 0,
+            building: None,
+        });
+        let pick = |restriction| {
+            assets.pick_with_policy(
+                camera,
+                &scene,
+                [640, 480],
+                selected,
+                PickPolicy {
+                    disabled: false,
+                    restriction,
+                },
+                false,
+            )
+        };
+        assert_eq!(assets.pick(camera, &scene, [640, 480], selected), expected);
+        assert_eq!(pick(Restriction::Building(None)), expected);
+        assert_eq!(pick(Restriction::Building(Some(42))), expected);
+        assert_eq!(pick(Restriction::Building(Some(9))), None);
+        // Neither pool slot is a presentation-vector index. Every admitted
+        // pick still identifies the same row that panels/captions consume.
+        let hit = assets.pick(camera, &scene, [640, 480], selected).unwrap();
+        let row = &scene.inspection_buildings[hit.building.unwrap()];
+        assert_eq!((row.saved_slot, row.runtime_slot), (Some(9), Some(42)));
     }
 
     fn non_property_draw_does_not_capture_hover(kind: u16) {

@@ -535,6 +535,8 @@ fn migration_messages_round_trip_and_reject_invalid_slots() {
         Message::ResumeTail { from: 275 },
         Message::ResumeRejected { ahead: true },
         Message::ResumeRejected { ahead: false },
+        Message::ResumeVerdict { follow: true },
+        Message::ResumeVerdict { follow: false },
     ] {
         let frame = Frame {
             session: [5; 16],

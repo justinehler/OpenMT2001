@@ -1,6 +1,7 @@
 //! Native profile store and original login/registration panel presentation.
 //! Original profiles stay private immutable inputs; this host writes only V2 data.
 use crate::ui::{self, Surface};
+use openmt2001::content_path::ContentPath as _;
 use openmt2001::{
     archive::ArchiveIndex,
     mesh::CachedMesh,
@@ -289,9 +290,9 @@ impl Profile {
             .iter()
             .map(Surface::from_cached_texture)
             .collect();
-        let tab = fs::read(installer.join("Standard/fonts/tahoma12bldnoantip.tab"))
+        let tab = fs::read(installer.content_join("Standard/fonts/tahoma12bldnoantip.tab"))
             .map_err(|e| e.to_string())?;
-        let list_tab = fs::read(installer.join("Standard/fonts/tahoma10bldnoantip.tab"))
+        let list_tab = fs::read(installer.content_join("Standard/fonts/tahoma10bldnoantip.tab"))
             .map_err(|e| e.to_string())?;
         let list_fonts = TextureSet::parse(payload("gamedata2\\font640\\textures.gtd")?)
             .map_err(|e| e.to_string())?
@@ -1245,6 +1246,66 @@ mod tests {
     }
 
     #[test]
+    fn opening_selection_reveals_the_saved_active_profile() {
+        let scratch = Scratch::new();
+        for current in 0..12 {
+            Profiles {
+                names: (1..=12).map(|i| format!("Player{i}")).collect(),
+                current: Some(current),
+                path: scratch.0.join("profiles.txt"),
+            }
+            .save()
+            .unwrap();
+            let mut profile = scratch.load();
+            assert_eq!(profile.assets.list_layout.visible_rows(), 7);
+            profile.open_selection();
+            assert_eq!(profile.first, (current + 1).saturating_sub(7));
+            assert_eq!(profile.chosen, Some(current));
+            assert!(profile.visible && profile.name.is_none());
+            assert!(current >= profile.first && current < profile.first + 7);
+            if current >= 7 {
+                assert_eq!(current - profile.first, 6, "active row is last visible");
+            }
+        }
+    }
+
+    #[test]
+    fn reopening_selection_restores_active_highlight_and_viewport_after_scrolling() {
+        let scratch = Scratch::new();
+        for current in [Some(0), Some(6), Some(7), Some(11), None] {
+            let mut profile = Profile::from_store(
+                synthetic_assets(),
+                Profiles {
+                    names: (1..=12).map(|i| format!("Player{i}")).collect(),
+                    current,
+                    path: scratch.0.join("profiles.txt"),
+                },
+            );
+            profile.open_selection();
+            let initial_first = profile.first;
+            profile.scroll(if initial_first == 0 { 5 } else { -5 });
+            assert_ne!(profile.first, initial_first);
+            // 498a00 clears selection but only an active-name match in
+            // 498850 writes the scroll position; no match keeps the viewport.
+            let expected_first = if current.is_some() {
+                initial_first
+            } else {
+                profile.first
+            };
+            let target = profile.first + 4;
+            assert!(profile.list_mouse(true, Some(target)));
+            assert_ne!(profile.chosen, current);
+            profile.back();
+            assert!(!profile.visible);
+            profile.open_selection();
+            assert_eq!(profile.first, expected_first);
+            assert_eq!(profile.chosen, current);
+            assert_eq!(profile.store.current, current);
+            assert!(!profile.list_held);
+        }
+    }
+
+    #[test]
     fn selection_back_without_a_highlight_preserves_active_profile_and_panel() {
         let scratch = Scratch::new();
         let mut profile = Profile::from_store(
@@ -1331,6 +1392,30 @@ mod tests {
                 .unwrap(),
             "52656ee965204142.lua"
         );
+    }
+
+    #[test]
+    fn new_registration_reveals_the_active_profile_when_returning_to_selection() {
+        let scratch = Scratch::new();
+        for count in [1, 7, 8, 12] {
+            Profiles {
+                names: (1..=count).map(|i| format!("Player{i}")).collect(),
+                current: Some(0),
+                path: scratch.0.join("profiles.txt"),
+            }
+            .save()
+            .unwrap();
+            let mut profile = scratch.load();
+            profile.open_selection();
+            profile.activate(0);
+            profile.input("New player");
+            profile.activate(0);
+            assert!(profile.error.is_none());
+            assert!(profile.visible && profile.name.is_none());
+            assert_eq!(profile.chosen, Some(count));
+            assert_eq!(profile.first, (count + 1).saturating_sub(7));
+            assert_eq!(scratch.load().store.current, Some(count));
+        }
     }
 
     #[test]
@@ -1948,7 +2033,7 @@ mod tests {
         let root = scratch.0.clone();
         let mut profile = Profile::load(&index, &archive, &installer, &refs, root.clone()).unwrap();
         profile.store.names = vec!["Justin".into()];
-        profile.chosen = Some(0);
+        profile.store.current = Some(0);
         profile.open_selection();
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         if cfg!(windows) {

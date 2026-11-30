@@ -1,5 +1,6 @@
 //! Original auction announcement41d3d0/41d700/41d870, using its two mesh frames.
 use crate::ui::{self, Surface};
+use openmt2001::content_path::ContentPath as _;
 use openmt2001::executable::text_fields::TextEntry;
 use openmt2001::{
     archive::ArchiveIndex,
@@ -217,9 +218,9 @@ impl Assets {
                     .collect(),
             ],
             tabs: [
-                fs::read(installer.join("Standard/fonts/cust640p.tab"))
+                fs::read(installer.content_join("Standard/fonts/cust640p.tab"))
                     .map_err(|e| e.to_string())?,
-                fs::read(installer.join("Standard/fonts/tahoma10bldnoantip.tab"))
+                fs::read(installer.content_join("Standard/fonts/tahoma10bldnoantip.tab"))
                     .map_err(|e| e.to_string())?,
             ],
             strings: crate::tooltip::localized_strings(installer, strings)?,

@@ -231,6 +231,7 @@ pub struct View {
     pub property_tab_count: usize,
     pub previous_profit: bool,
     pub previous_efficiency: bool,
+    report_tick: u32,
     property_rights_open: bool,
     property_rights_mode: u8,
     rights_inspection: Option<openmt2001::property_rights::Inspection>,
@@ -252,6 +253,23 @@ impl View {
             .map(|id| id as usize)
             .or_else(|| self.row_hover.map(|slot| 1000 + slot))
             .or_else(|| self.hover.map(|tab| 15 + tab))
+    }
+    /// 4419f0 alternates accented values at (822d40 & 31) > 16.
+    /// Invalidate the retained panel only when that visible phase changes.
+    pub fn observe_report_tick(&mut self, tick: u32) {
+        if (tick & 31 > 16) != (self.report_tick & 31 > 16)
+            && self.category.is_some()
+            && matches!(self.property_tab, 2 | 3)
+            && !self.property_offer_open
+            && !self.property_rights_open
+            && self.selection_caption.is_none()
+        {
+            self.dirty = true;
+        }
+        self.report_tick = tick;
+    }
+    pub fn report_tick(&self) -> u32 {
+        self.report_tick
     }
     pub fn select(&mut self, category: Option<usize>) {
         if self.category != category {
@@ -703,6 +721,43 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn block_report_blink_invalidates_retained_panel_at_phase_boundaries() {
+        for tab in 0..5 {
+            let mut view = View::default();
+            view.select(Some(2));
+            view.property_tab = tab;
+            for (tick, changed) in [
+                (0, false),
+                (16, false),
+                (17, true),
+                (18, false),
+                (31, false),
+                (32, true),
+            ] {
+                view.dirty = false;
+                view.observe_report_tick(tick);
+                assert_eq!(view.report_tick(), tick);
+                assert_eq!(view.dirty, changed && matches!(tab, 2 | 3));
+            }
+            for overlay in 0..3 {
+                view.property_offer_open = overlay == 0;
+                view.property_rights_open = overlay == 1;
+                view.selection_caption = (overlay == 2).then_some(58);
+                view.dirty = false;
+                view.observe_report_tick(17);
+                assert!(!view.dirty);
+                view.observe_report_tick(32);
+                assert!(!view.dirty);
+            }
+            view.select(None);
+            view.dirty = false;
+            view.observe_report_tick(17);
+            assert!(!view.dirty);
+        }
+    }
+
     fn offer_view() -> View {
         let mut view = View::default();
         view.open_property_offer(0);

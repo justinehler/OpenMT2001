@@ -7,9 +7,14 @@ use sha2::{Digest, Sha256};
 use super::{raw_pe::RawPe, schema::UserVa};
 use crate::process_image::Cells;
 
+mod construction;
 mod contexts;
 mod font_paths;
 mod font_selector;
+mod front_effects;
+mod interface;
+mod property_reset;
+mod warnings;
 
 /// Canonical keys describe fields, not offsets from a relocated section base.
 /// The ordinary constructors at 0x4b9140, 0x4c2b60 and 0x4bab70 supersede
@@ -306,6 +311,12 @@ pub(crate) fn extract_named(
         Err(reason) => builder.unavailable(FONT_SELECTOR, reason)?,
     }
     font_paths::extract_named(image.raw(), builder)?;
+    interface::extract_named(image.raw(), builder)?;
+    front_effects::extract_named(image.raw(), builder)?;
+    crate::executable::model_references::extract_scaffolds(image.raw(), builder)?;
+    construction::extract_named(image, builder)?;
+    property_reset::extract_named(image.raw(), builder)?;
+    warnings::extract_named(image.raw(), builder)?;
     Ok(())
 }
 

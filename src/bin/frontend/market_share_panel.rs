@@ -1,5 +1,6 @@
 //! Nightly voting widget (57e770), distinct from the statistics history graph.
 use crate::ui::{self, Surface};
+use openmt2001::content_path::ContentPath as _;
 use openmt2001::{
     archive::ArchiveIndex,
     mesh::CachedMesh,
@@ -101,7 +102,8 @@ impl Assets {
         ]
         .iter()
         .map(|name| {
-            fs::read(installer.join("Standard/fonts").join(name)).map_err(|e| e.to_string())
+            fs::read(installer.content_join("Standard/fonts").content_join(name))
+                .map_err(|e| e.to_string())
         })
         .collect::<Result<Vec<_>, _>>()?;
         let image = PeImage::parse(executable)?;

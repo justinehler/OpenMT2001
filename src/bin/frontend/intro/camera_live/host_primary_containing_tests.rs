@@ -163,6 +163,7 @@ pub(crate) fn inspection_products(
         selected: None,
         title_state: None,
         marker_state: None,
+        hover_colour: Default::default(),
         started: now,
         tick: 0,
     }

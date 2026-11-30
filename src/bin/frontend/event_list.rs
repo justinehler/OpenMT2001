@@ -1,6 +1,7 @@
 //! Normal Event List subtype41cdc0/41cfb0/41d000 over original resources.
 //! The caller supplies authoritative settled visibility; nativeShow keeps offset−100.
 use crate::ui::{self, Surface};
+use openmt2001::content_path::ContentPath as _;
 use openmt2001::{
     archive::ArchiveIndex,
     font::{Font, Layout},
@@ -164,7 +165,7 @@ impl Assets {
         let (border, _) = ui::panel_frame_base(index, archive, name, &[0, 12, 13, 14, 15], 0)?;
         let font = TextureSet::parse(payload("gamedata2/font640/textures.gtd")?)
             .map_err(|e| e.to_string())?;
-        let tab = fs::read(installer.join("Standard/fonts/tahoma10bldnoantip.tab"))
+        let tab = fs::read(installer.content_join("Standard/fonts/tahoma10bldnoantip.tab"))
             .map_err(|e| e.to_string())?;
         Font::parse(&tab)?;
         Ok(Self {

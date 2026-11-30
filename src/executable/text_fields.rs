@@ -52,17 +52,20 @@ pub(crate) fn read(image: &PeImage<'_>, entry: TextEntry<'_>) -> Result<u32, Str
             .map(|row| row[field].0)
             .ok_or_else(|| format!("Malformed named label catalogue {}", key.id()));
     }
-    let field = |index: u32, count: u32, base: u32, stride: u32| {
-        if index >= count {
-            return Err("named text entry index outside table".to_owned());
-        }
-        image
-            .at(base + index * stride, 4)
-            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-    };
     let native = match entry {
-        // Original 4138b0/43e0a0: category row+0.
-        TextEntry::CategoryLabel(i) => field(i, 52, 0x5385a0, 88)?,
+        // Original 4138b0/43e0a0: category row+0. The named catalogue holds the
+        // rows of this installation's own table, wherever its version puts it.
+        TextEntry::CategoryLabel(i) => {
+            image
+                .game_data()?
+                .get(crate::game_data::world::CATEGORY_CATALOG)
+                .map_err(|e| e.to_string())?
+                .rows
+                .get(i as usize)
+                .ok_or("named text entry index outside table")?
+                .label
+                .0
+        }
         TextEntry::BusinessName(_)
         | TextEntry::BusinessPlural(_)
         | TextEntry::CommodityName(_)

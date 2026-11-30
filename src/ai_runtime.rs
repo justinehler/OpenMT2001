@@ -50,6 +50,8 @@ pub struct World<'a> {
     pub offer_auction: Option<ai_messages::offers::Auction>,
     pub auction_state: Option<&'a mut ai_messages::offers::auction::admission::Controller>,
     pub cash_statuses: &'a [u8; 6],
+    /// Roster count of computer players, original 0x7fd224.
+    pub computer_players: u32,
 }
 #[derive(Clone, Copy, Debug)]
 pub enum Call {
@@ -498,7 +500,9 @@ fn offer_predecision(
                         player,
                         1,
                         world.offer_auction.map(|a| a.category),
-                        image.f32_at(0x5250e0)?,
+                        image
+                            .item(crate::game_data::ai::VALUATION_LIMITS)?
+                            .final_percent,
                         &mut amount,
                         |call, player| scoring.dispatch(call, player),
                     )?;
@@ -943,6 +947,8 @@ fn maintain_businesses(
     };
     crate::ai_maintenance::maintain(selling, player, &mut maintenance, |player, mode, w| {
         let counts = *w.counts;
+        crate::ai_profiles::set_counts(profiles, &counts);
+        let ranking_profiles = crate::ai_profiles::with_counts(&profile_view, &counts);
         let ranking = crate::ai_business_ranking::World {
             image,
             catalog: w.catalog,
@@ -978,7 +984,7 @@ fn maintain_businesses(
         };
         crate::ai_business_ranking::rank(
             player,
-            &profile_view,
+            &ranking_profiles,
             mode,
             &ranking,
             |player, outputs| {
@@ -1003,7 +1009,9 @@ fn maintain_businesses(
                 result
             },
         )
-    })
+    })?;
+    crate::ai_profiles::set_counts(profiles, world.category_counts);
+    Ok(())
 }
 
 fn portfolio_value(
@@ -1285,7 +1293,10 @@ fn dispatch(
                 .map(|_| 0)
             } else if event == crate::ai_dispatch::Event::Helper(0x471d00) {
                 crate::ai_space::refresh_all(world.category_footprints, world.categories, image)
-                    .map(|_| 0)
+                    .map(|_| {
+                        crate::ai_profiles::set_footprints(profiles, world.category_footprints);
+                        0
+                    })
             } else if event == crate::ai_dispatch::Event::Helper(0x468de0) {
                 business_kind(player, profiles, image, peers, world).map(u32::from)
             } else if matches!(
@@ -1349,12 +1360,9 @@ fn script_event(
     hour: i32,
     world: &mut World<'_>,
 ) -> Result<u32, String> {
-    let raw = image.at(address, 128)?;
-    let len = raw
-        .iter()
-        .position(|&b| b == 0)
-        .ok_or("AI script name unterminated")?;
-    let name = std::str::from_utf8(&raw[..len]).map_err(|error| error.to_string())?;
+    let name = image
+        .item(crate::game_data::ai_behaviour::STRATEGY_SCRIPTS)?
+        .name(crate::ai_strategy::script(address)?);
     let mut planner = crate::ai_script::planning::World {
         image,
         parameters: world.building_parameters,
@@ -1388,13 +1396,79 @@ fn script_event(
         hour,
         Some(&mut context),
     )?;
+    crate::ai_profiles::set_script_thresholds(
+        profiles,
+        scripts.globals.max_block_potential,
+        scripts.globals.block_profit_threshold,
+    );
     scripts.apply_twiddle_thumbs(players.current)?;
     Ok(0)
 }
 
+/// Run one computer player's controller. Its profile row reads can reach past
+/// the table, so for the turn the table is followed by the live data the
+/// original keeps there.
 #[cfg(feature = "lua4")]
 #[allow(clippy::too_many_arguments)]
 pub fn advance(
+    slot: usize,
+    manager: &mut Manager,
+    profiles: &mut [[u8; 0x650]],
+    controls: &mut ai_tick::Controls,
+    scripts: &mut crate::ai_script::AiScript,
+    events: &mut crate::script_events::Events,
+    image: &PeImage<'_>,
+    world: &mut World<'_>,
+    callback: impl FnMut(
+        Call,
+        &mut Player,
+        &mut [[u8; 0x650]],
+        &mut World<'_>,
+    ) -> Result<ai_messages::Reply, String>,
+) -> Result<(), String> {
+    let following = |scripts: &crate::ai_script::AiScript, world: &World<'_>, table: &_| {
+        crate::ai_profiles::extend(
+            table,
+            &crate::ai_profiles::Following {
+                max_block_potential: scripts.globals.max_block_potential,
+                block_profit_threshold: scripts.globals.block_profit_threshold,
+                computer_players: world.computer_players,
+                footprints: world.category_footprints,
+                counts: world.category_counts,
+            },
+        )
+    };
+    let Some(mut extended) = following(scripts, world, profiles) else {
+        return advance_controller(
+            slot, manager, profiles, controls, scripts, events, image, world, callback,
+        );
+    };
+    let result = advance_controller(
+        slot,
+        manager,
+        &mut extended,
+        controls,
+        scripts,
+        events,
+        image,
+        world,
+        callback,
+    );
+    let (table, copy) = extended.split_at(profiles.len());
+    profiles.copy_from_slice(table);
+    // A write made during the turn without its repeat would leave this stale.
+    debug_assert!(
+        result.is_err()
+            || following(scripts, world, table)
+                .is_some_and(|current| &current[table.len()..] == copy),
+        "the data following the AI profiles changed without being repeated"
+    );
+    result
+}
+
+#[cfg(feature = "lua4")]
+#[allow(clippy::too_many_arguments)]
+fn advance_controller(
     slot: usize,
     manager: &mut Manager,
     profiles: &mut [[u8; 0x650]],
@@ -1421,6 +1495,7 @@ pub fn advance(
         || data.get(crate::game_data::ai::NEIGHBOR_PARAMETERS).is_err()
         || data.get(crate::game_data::world::CATEGORY_CATALOG).is_err()
         || data.get(crate::game_data::world::GROUP_MEMBERSHIP).is_err()
+        || !crate::game_data::ai_behaviour::available(data)
     {
         // Decision making needs these source products. Keep the city and
         // human controls available; extraction reports the missing feature once.
@@ -1769,7 +1844,7 @@ pub fn advance(
                                 state.insert(call.arguments[1] as usize,call.arguments[0] as i32,|id|crate::ai_ownership::live_entry_value_from_catalog(id,world.businesses,world.buildings,world.categories,world.catalog))
                             })?;0
                         },
-                        0x472620=>{crate::ai_business::remove_category_count(world.category_counts,call.arguments[0],call.arguments[1])?;0},
+                        0x472620=>{crate::ai_business::remove_category_count(world.category_counts,call.arguments[0],call.arguments[1])?;crate::ai_profiles::set_counts(context.profiles,world.category_counts);0},
                         0x47d730=>inbox::history_age(player,context.profiles)?,
                         0x445cc0=>{
                             let offset=call.object.checked_sub(0x617628).ok_or("auction wait category precedes pool")?;

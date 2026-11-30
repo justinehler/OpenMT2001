@@ -1,5 +1,6 @@
 //! Original413de0/4141a0 bid controls and415aa0/415bd0 turn timer geometry.
 use crate::ui::{self, Surface};
+use openmt2001::content_path::ContentPath as _;
 use openmt2001::executable::text_fields::TextEntry;
 use openmt2001::{
     archive::ArchiveIndex,
@@ -331,6 +332,11 @@ pub struct Assets {
 }
 #[derive(Default)]
 pub struct View {
+    pub map_activity:
+        std::sync::Arc<std::sync::Mutex<openmt2001::auction_panel::map_hover::Activity>>,
+    map_watched: bool,
+    map_request: Option<openmt2001::auction_panel::map_hover::Request>,
+    map_hover: openmt2001::auction_panel::map_hover::Hover,
     pressed: Option<usize>,
     held: bool,
     cue_latch: Option<usize>,
@@ -339,6 +345,65 @@ pub struct View {
     projection: Projection,
 }
 impl View {
+    pub fn watch_map(
+        &mut self,
+    ) -> Option<std::sync::Weak<std::sync::Mutex<openmt2001::auction_panel::map_hover::Activity>>>
+    {
+        if self.map_watched {
+            return None;
+        }
+        self.map_watched = true;
+        Some(std::sync::Arc::downgrade(&self.map_activity))
+    }
+
+    pub fn set_map_admitted(&self, admitted: bool) {
+        if let Ok(mut activity) = self.map_activity.lock() {
+            activity.admitted = admitted;
+        }
+    }
+    pub fn map_admitted(&self) -> bool {
+        self.map_activity
+            .lock()
+            .is_ok_and(|activity| activity.admitted)
+    }
+
+    pub fn map_hover(&self) -> openmt2001::auction_panel::map_hover::Hover {
+        self.map_hover
+    }
+
+    pub fn update_map_hover(
+        &mut self,
+        request: openmt2001::auction_panel::map_hover::Request,
+        admitted: bool,
+        maps: Option<&openmt2001::auction_panel::Maps>,
+    ) -> Result<(), String> {
+        let Ok(mut activity) = self.map_activity.lock() else {
+            return Ok(());
+        };
+        activity.admitted = admitted;
+        activity.request = Some(request);
+        if !admitted {
+            return Ok(());
+        }
+        // Input messages have the same 0x415a80 prelude as message 11.
+        // An idle pointer consumes only the worker's two-second sample.
+        if self.map_request != Some(request) {
+            self.map_hover = openmt2001::auction_panel::map_hover::track(
+                request,
+                self.map_hover,
+                maps.into_iter().flat_map(|m| &m.blocks),
+            );
+            activity.hover = self.map_hover;
+            activity.refresh = None;
+            self.map_request = Some(request);
+        } else if let Some((sampled_request, hover)) = activity.refresh.take()
+            && sampled_request == request
+        {
+            self.map_hover = hover;
+        }
+        Ok(())
+    }
+
     pub fn set_camera(&mut self, camera: [f32; 16]) {
         if self.projection.camera != Some(camera) {
             self.projection.camera = Some(camera);
@@ -608,7 +673,8 @@ impl Assets {
         let font = TextureSet::parse(payload("gamedata2/font640/textures.gtd")?)
             .map_err(|e| e.to_string())?;
         let tabs = ["tahoma12bldnoantip.tab", "tahoma10bldnoantip.tab"].map(|name| {
-            fs::read(installer.join("Standard/fonts").join(name)).map_err(|e| e.to_string())
+            fs::read(installer.content_join("Standard/fonts").content_join(name))
+                .map_err(|e| e.to_string())
         });
         let [title, body] = tabs;
         let timer_labels = [0x533a5c, 0x533a74].map(|address| {
@@ -662,7 +728,7 @@ impl Assets {
                 .iter()
                 .map(Surface::from_cached_texture)
                 .collect(),
-            label_tab: fs::read(installer.join("Standard/fonts/cust640p.tab"))
+            label_tab: fs::read(installer.content_join("Standard/fonts/cust640p.tab"))
                 .map_err(|e| e.to_string())?,
             text_colors: (0..18)
                 .map(|i| {
@@ -1527,4 +1593,32 @@ fn toggle_indicator_tracks_live_state_and_network_suppression() {
     assert_eq!(toggle_indicator(true, true), Some(276));
     assert_eq!(toggle_indicator(false, false), None);
     assert_eq!(toggle_indicator(false, true), None);
+}
+
+#[test]
+fn auction_map_renderer_skips_poisoned_observation_without_changing_hover() {
+    let mut view = View::default();
+    let other = view.map_activity.clone();
+    let _ = std::thread::spawn(move || {
+        let _guard = other.lock().unwrap();
+        panic!("intentional renderer observation poison");
+    })
+    .join();
+    view.set_map_admitted(true);
+    assert!(!view.map_admitted());
+    let before = view.map_hover();
+    view.update_map_hover(
+        openmt2001::auction_panel::map_hover::Request {
+            bounds: [0., 0., 100., 100.],
+            pointer: Some([50, 50]),
+            blocked: false,
+            modal: false,
+            restricted: None,
+        },
+        true,
+        None,
+    )
+    .unwrap();
+    assert_eq!(view.map_hover(), before);
+    assert!(view.map_request.is_none());
 }

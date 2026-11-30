@@ -199,6 +199,7 @@ fn inspection(assets: &Assets) -> Inspection {
         selected: None,
         title_state: None,
         marker_state: None,
+        hover_colour: Default::default(),
         started: std::time::Instant::now(),
         tick: Default::default(),
     }

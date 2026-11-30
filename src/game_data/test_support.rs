@@ -14,11 +14,27 @@ pub fn session_defaults_for_image(image: &crate::pe::PeImage<'_>) -> GameDataSto
     if let Ok(mut ai) = super::testing::authored_ai(image.raw().file_bytes()) {
         // The AI helper also retains source declarations. Replace only the
         // inputs that helper explicitly authors, preserving session defaults.
+        use super::ai_behaviour::*;
         let keys = [
+            CONTROLLER_PARAMETERS.id(),
+            FINANCE_PARAMETERS.id(),
+            MAINTENANCE_PARAMETERS.id(),
+            CONSTRUCTION_CHOICE.id(),
+            OFFER_PARAMETERS.id(),
+            PROFILE_FACTORS.id(),
+            STRATEGY_SCRIPTS.id(),
+            PLAN_RECORDS.id(),
+            super::player::AI_RESET_TEMPLATES.id(),
             super::ai::OFFER_VALUATION.id(),
             super::economy::BUSINESS_VALUATION.id(),
             super::ai::NEIGHBOR_PARAMETERS.id(),
             super::ai::SCRIPT_CALLBACKS.id(),
+            super::ai::VALUATION_CLASSES.id(),
+            super::ai::VALUATION_LIMITS.id(),
+            super::ai::VALUATION_SCORES.id(),
+            super::ai::TARGET_PARAMETERS.id(),
+            super::ai::CANDIDATE_PARAMETERS.id(),
+            super::ai::STRATEGY_TEMPLATES.id(),
             super::world::CATEGORY_CATALOG.id(),
             super::world::GROUP_MEMBERSHIP.id(),
             OFFER_RETRY.id(),
