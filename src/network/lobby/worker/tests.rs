@@ -901,6 +901,15 @@ pub(super) fn preparing_peers_with_buffers(
     count: usize,
     small: bool,
 ) -> (Handle, Vec<(Handle, u8)>, network::Content) {
+    preparing_peers_with(count, small, WAIT)
+}
+
+/// `client_timeout` also bounds how long a survivor waits for a successor.
+fn preparing_peers_with(
+    count: usize,
+    small: bool,
+    client_timeout: Duration,
+) -> (Handle, Vec<(Handle, u8)>, network::Content) {
     let host = spawn_worker(owner(), host_open(settings())).unwrap();
     let Update::Lobby(initial) = wait(&host, |u| matches!(u, Update::Lobby(_))) else {
         panic!()
@@ -916,15 +925,12 @@ pub(super) fn preparing_peers_with_buffers(
         client_owner
             .small_socket_buffers
             .store(small, Ordering::Relaxed);
-        let client = spawn_worker(
-            client_owner,
-            Open::Join {
-                selection,
-                name: format!("Client {token}").into_bytes(),
-                token,
-            },
-        )
-        .unwrap();
+        let open = Open::Join {
+            selection,
+            name: format!("Client {token}").into_bytes(),
+            token,
+        };
+        let client = Handle::spawn_with_timeout(client_owner, open, client_timeout, None).unwrap();
         let Update::Lobby(view) = wait(&client, |u| matches!(u, Update::Lobby(_))) else {
             panic!()
         };
@@ -950,7 +956,12 @@ pub(super) fn preparing_peers_with_buffers(
 }
 
 fn starting_peers(count: usize) -> (Handle, Vec<(Handle, u8)>, network::Content) {
-    let (host, clients, content) = preparing_peers(count);
+    start_peers(preparing_peers(count))
+}
+
+fn start_peers(
+    (host, clients, content): (Handle, Vec<(Handle, u8)>, network::Content),
+) -> (Handle, Vec<(Handle, u8)>, network::Content) {
     host.prepared(Ok(content)).unwrap();
     for (client, _) in &clients {
         wait(client, |u| matches!(u, Update::Prepare(_)));
@@ -960,7 +971,12 @@ fn starting_peers(count: usize) -> (Handle, Vec<(Handle, u8)>, network::Content)
 
 /// A started host with `count` joined human clients, each with its peer slot.
 pub(crate) fn playing_peers(count: usize) -> (Handle, Vec<(Handle, u8)>) {
-    let (host, clients, content) = starting_peers(count);
+    validate_peers(starting_peers(count))
+}
+
+fn validate_peers(
+    (host, clients, content): (Handle, Vec<(Handle, u8)>, network::Content),
+) -> (Handle, Vec<(Handle, u8)>) {
     for (client, _) in &clients {
         client.prepared(Ok(content)).unwrap();
     }
@@ -2821,7 +2837,10 @@ fn migration_outcome(worker: &Handle) -> Option<network::commands::Gameplay> {
 /// Three humans: one survivor stops while the host is lost, long enough for the
 /// other to give it up and carry on alone. Only the other may be authority.
 fn given_up_survivor_loses_its_session(stalled_successor: bool) {
-    let (host, mut clients) = playing_peers(2);
+    // Long enough for admission on a busy machine, short enough that the
+    // stalled peer is given up on well within the test's own bounds.
+    let peers = preparing_peers_with(2, false, Duration::from_secs(10));
+    let (host, mut clients) = validate_peers(start_peers(peers));
     let (second, _) = clients.pop().unwrap();
     let (first, _) = clients.pop().unwrap();
     host.bind_world(1).unwrap();
