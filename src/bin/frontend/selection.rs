@@ -45,6 +45,11 @@ impl PickPolicy {
         self.restriction != openmt2001::picking::Restriction::None
     }
 
+    /// Script restrictions take precedence over the Shift resident pool.
+    pub fn person_pool(self, left_shift: bool, strategic: bool) -> bool {
+        left_shift && !strategic && !self.disabled && !self.restricted()
+    }
+
     /// The disabled controller leaves primary untouched. Otherwise 4c2ded
     /// reaches the footer without showing primary on a fixed hit;
     /// 4c2e6f clears it on miss. Do not manufacture a business caption.
@@ -579,6 +584,24 @@ impl Assets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resident_pool_requires_enabled_unrestricted_normal_picking() {
+        let mut policy = PickPolicy::default();
+        assert!(policy.person_pool(true, false));
+        assert!(!policy.person_pool(false, false));
+        assert!(!policy.person_pool(true, true));
+        policy.disabled = true;
+        assert!(!policy.person_pool(true, false));
+        policy.disabled = false;
+        for restriction in [
+            openmt2001::picking::Restriction::Block(Some(8)),
+            openmt2001::picking::Restriction::Building(None),
+        ] {
+            policy.restriction = restriction;
+            assert!(!policy.person_pool(true, false));
+        }
+    }
 
     #[test]
     fn script_projection_replaces_restrictions_and_world_reset_clears_them() {

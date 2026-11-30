@@ -13,6 +13,8 @@ mod camera_keys;
 pub(crate) mod camera_live;
 #[path = "intro/camera_producer.rs"]
 mod camera_producer;
+#[path = "intro/citizen.rs"]
+mod citizen;
 #[path = "intro/city_keys.rs"]
 mod city_keys;
 #[path = "intro/city_ui.rs"]
@@ -1209,6 +1211,14 @@ enum FreshRequest {
     Residents {
         reply: mpsc::Sender<Result<crate::people_scene::Layer, String>>,
     },
+    Citizen {
+        query: citizen::Query,
+        reply: mpsc::Sender<Result<Option<citizen::Snapshot>, String>>,
+    },
+    NextCitizen {
+        after: Option<usize>,
+        reply: mpsc::Sender<Result<Option<citizen::Snapshot>, String>>,
+    },
     Vehicles {
         reply: mpsc::Sender<Result<crate::vehicle_scene::Layer, String>>,
     },
@@ -1266,6 +1276,7 @@ enum FreshRequest {
 #[path = "intro/scene_inputs.rs"]
 mod scene_inputs;
 struct Inspection {
+    citizen: citizen::State,
     tutorial_start: camera_producer::TutorialStart,
     music_admission: Option<focus::MusicAdmission>,
     camera_epoch: Option<openmt2001::level_startup::SourceEpoch>,
@@ -1879,6 +1890,11 @@ impl Intro {
     fn retire_inspection(&mut self) {
         openmt2001::stall::end_session();
         self.focus.detach();
+        if let Some(view) = &mut self.inspection
+            && let Err(error) = view.close_citizen()
+        {
+            eprintln!("Citizen inspection exit failed: {error}");
+        }
         if let Some(process) = &self.process_frontend {
             process.borrow_mut().draining();
         }
@@ -2299,7 +2315,7 @@ impl Intro {
             let policy = view.pick_policy();
             let pick = if policy.disabled {
                 None
-            } else if self.camera_physical.left_shift() && !view.strategic && !policy.restricted() {
+            } else if policy.person_pool(self.camera_physical.left_shift(), view.strategic) {
                 view.world_caption_pointer(&self.assets.time_panel, self.menu.as_ref())
                     .and_then(|point| {
                         crate::selection::person_pick(
@@ -2458,6 +2474,7 @@ impl Intro {
                     winit::keyboard::KeyCode::Tab
                         | winit::keyboard::KeyCode::Home
                         | winit::keyboard::KeyCode::KeyF
+                        | winit::keyboard::KeyCode::KeyG
                 ),
                 down: true,
                 repeat: false,
@@ -2482,6 +2499,22 @@ impl Intro {
                 .as_ref()
                 .is_none_or(|n| n.mode() != 1)
                 && (view.ui_graph.is_none() || view.graph_input(camera_live::ui_graph::PanelId::E));
+            // 0x4ba7c9 requires ordinary frame mode0; camera sequences and
+            // media suppression bypass central keyboard dispatch entirely.
+            gates.resident_cycle = view._fresh_session.is_some()
+                && view.camera_producer.is_some()
+                && !self.engine_page.visible()
+                && !view.strategic
+                && !view
+                    .live_status
+                    .as_ref()
+                    .is_some_and(|s| s.tutorial_session)
+                && view
+                    .camera_navigation
+                    .as_ref()
+                    .is_none_or(|n| n.mode() == 0)
+                && pause_keys::suppressed(&self.assets.process_runtime)
+                    .is_ok_and(|blocked| !blocked);
             if let Some(graph) = &view.ui_graph {
                 // The installed UI owns text focus on this route, including
                 // chat. The native continuation is not the live input route.
@@ -2506,6 +2539,7 @@ impl Intro {
                 // The compass transaction owns both raw records and the return pose.
                 camera_keys::Action::CityView => view.toggle_navigation(&self.assets.navigation),
                 camera_keys::Action::ParentBlock => view.focus_parent_block(&self.assets.selection),
+                camera_keys::Action::NextResident => view.citizen.queue_next(),
                 camera_keys::Action::FreeCamera => {
                     if let Err(error) = view.queue_camera_event(
                         camera_producer::Event::FreeCamera,
@@ -2589,6 +2623,17 @@ impl Intro {
             }
             let callback_time = view.started.elapsed().as_secs_f64() * 50.;
             let tick = callback_time.floor() as usize;
+            if view.citizen.active.is_some() {
+                while view.tick <= tick {
+                    view.update_citizen_camera(&self.assets.selection, 0.)?;
+                    view.tick += 1;
+                }
+                if let Some(producer) = &mut view.camera_producer {
+                    view.camera = producer.sample_citizen(callback_time.fract() as f32)?;
+                }
+                view.reframe_pending = true;
+                return self.refresh_inspection_projection();
+            }
             let previous = view.camera;
             // Interface.DisableCameraControl clears the camera-input byte at
             // 0x920889, but the camera callback keeps running: it still eases

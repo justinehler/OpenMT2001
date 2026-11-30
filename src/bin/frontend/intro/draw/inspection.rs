@@ -396,10 +396,8 @@ impl Intro {
                 }
             }
             let pick_policy = view.pick_policy();
-            let person_pool = self.camera_physical.left_shift()
-                && !view.strategic
-                && !pick_policy.restricted()
-                && !pick_policy.disabled;
+            let person_pool =
+                pick_policy.person_pool(self.camera_physical.left_shift(), view.strategic);
             let hovered = view
                 .scene_pointer()
                 .filter(|_| !person_pool)
@@ -788,6 +786,19 @@ impl Intro {
                 let base_panel_visible = view.main_panel_visible() && view.planning.is_none();
                 if base_panel_visible
                     && view.details_visible
+                    && view.citizen.active.is_some()
+                    && let Some(menu) = &self.menu
+                {
+                    let panel = view.citizen.panel(menu.locator_assets(), &self.renderer)?;
+                    self.renderer.draw_overlay(
+                        &self.frame_target.color_view,
+                        &self.frame_target.depth_view,
+                        panel,
+                    );
+                }
+                if view.citizen.active.is_none()
+                    && base_panel_visible
+                    && view.details_visible
                     && !view.strategic
                     && view.operations.building.is_none()
                     && let Some((panel, _)) = &view.information
@@ -798,7 +809,8 @@ impl Intro {
                         panel,
                     );
                 }
-                if base_panel_visible
+                if view.citizen.active.is_none()
+                    && base_panel_visible
                     && view.details_visible
                     && !view.strategic
                     && view.adjustment.is_none()
