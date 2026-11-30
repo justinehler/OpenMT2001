@@ -11,6 +11,7 @@ const WAIT: Duration = Duration::from_secs(40);
 
 fn route() -> Route {
     let mut route = test_route();
+    route.strings[0] = route.map.clone();
     for (id, text) in [
         (0x8bb, b"Synthetic title".as_slice()),
         (0x8ba, b"Synthetic progress"),

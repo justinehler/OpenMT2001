@@ -1143,8 +1143,11 @@ impl Assets {
         version_text.extend(b"1.4".iter().map(|b| b - 32));
         version_text.extend_from_slice(&version[at + 2..]);
         let [l, mut y, r, b] = self.welcome_body_bounds;
+        // 0x41f895..0x41f8ee gives the font3 list style0 a three-unit Y
+        // inset and a two-unit line gap. 0x4406a0 adds its nine-unit W height:
+        // 11 UI units per row (17.6 pixels at 1024x768).
+        y += 3.;
         //40a850 appends game name, version, a blank row, then instructions.
-        //The original font3 list keeps its ten-pixel row pitch when wrapping.
         for text in [
             &self.strings[1418][..],
             &version_text,
@@ -1166,7 +1169,7 @@ impl Assets {
                     [l, y, r, b],
                     self.text_palette[0],
                 )?;
-                y += 10.;
+                y += report_text::ROW_PITCH;
             }
         }
         surfaces.extend(title);
