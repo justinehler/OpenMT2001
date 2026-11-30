@@ -24,6 +24,7 @@ pub fn add_inputs(bytes: &mut Vec<u8>) {
     let base = raw.base().0;
     let data_rva = code_rva.checked_add(0x10000).unwrap();
     let data_va = base.checked_add(data_rva).unwrap();
+    let commodity = raw.file_offset(UserVa(0x53be98), 32 * 28).unwrap().0;
     let mut data = vec![0; 0x1000];
     // These are metadata for existing authored fixture cells, never instruction
     // operands. Relocate their contents into an independently authored section.
@@ -33,12 +34,8 @@ pub fn add_inputs(bytes: &mut Vec<u8>) {
         (0x53a5f4, 224, 0x400),
         (0x53a814, 4, 0x600),
         (0x53a54c, 4, 0x900),
-        (0x53be98, 32 * 28, 0xa00),
     ] {
         data[offset..offset + len].copy_from_slice(raw.at(UserVa(canonical), len).unwrap());
-    }
-    for i in 0..32 {
-        put(&mut data, 0xa00 + i * 28, i as u32);
     }
     let pe = word(bytes, 0x3c) as usize;
     let count = u16::from_le_bytes(bytes[pe + 6..pe + 8].try_into().unwrap());
@@ -61,6 +58,11 @@ pub fn add_inputs(bytes: &mut Vec<u8>) {
     put(bytes, entry + 20, data_offset as u32);
     put(bytes, entry + 36, 0xc0000040);
     bytes[data_offset..].copy_from_slice(&data);
+    // Labels and numeric defaults share one authored commodity catalogue.
+    // Preserve that table rather than introducing a competing ordinal run.
+    for i in 0..32 {
+        put(bytes, commodity + i * 28, i as u32);
+    }
     write_code(
         bytes,
         code,

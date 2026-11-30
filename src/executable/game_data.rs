@@ -1,5 +1,7 @@
 //! Source-only projection into named products. Consumers never receive this
 //! module's PE view, canonical schemas, native locations or provenance spans.
+mod economy;
+
 use crate::game_data::{
     Absence, GameDataStore, OFFER_RETRY, OfferRetry, Requirement, SourceId, StoreBuilder,
 };
@@ -8,7 +10,7 @@ pub fn extract(
     image: &crate::pe::PeImage<'_>,
     report: super::notice::Report,
 ) -> Result<GameDataStore, String> {
-    let mut builder = StoreBuilder::new(report);
+    let mut builder = StoreBuilder::new(report.clone());
     // The retry gate is evaluated only when requested by AI; it is not an
     // executable-admission or whole-city startup requirement.
     builder.declare(
@@ -37,6 +39,10 @@ pub fn extract(
             builder.unavailable(OFFER_RETRY, reason)?;
         }
     }
+    super::text_fields::extract(image, &mut builder, &report)?;
+    economy::extract(image, &mut builder)?;
+    super::transport::extract(image.raw(), &mut builder)?;
+    super::presentation::extract(image.raw(), &mut builder)?;
     super::residents::extract(image.raw(), &mut builder)?;
     builder.finish()
 }

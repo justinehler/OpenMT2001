@@ -283,7 +283,6 @@ fn name_requests_only_change_the_senders_row_and_reject_invalid_names_atomically
     assert_eq!(lobby.local_row(4), Some(2));
     let before = lobby.clone();
     for name in [
-        vec![],
         vec![b'x'; 32],
         b"bad\nname".to_vec(),
         vec![0],
@@ -335,6 +334,69 @@ fn name_requests_only_change_the_senders_row_and_reject_invalid_names_atomically
             .is_err()
     );
     assert_eq!(lobby, removed);
+}
+
+#[test]
+fn empty_owned_names_round_trip_but_block_start_until_replaced() {
+    use crate::network::{Frame, Message, codec};
+    let mut lobby = host();
+    lobby
+        .request(
+            4,
+            Request::Join {
+                name: b"Guest".to_vec(),
+                token: 2,
+            },
+        )
+        .unwrap();
+    lobby.request(4, Request::ToggleReady).unwrap();
+    assert!(lobby.start_enabled());
+    for peer in [0, 4] {
+        let row = lobby.local_row(peer).unwrap();
+        let before = lobby.clone();
+        let request = Request::Name { name: vec![] };
+        let frame = Frame {
+            session: [7; 16],
+            sequence: 0,
+            message: Message::LobbyRequest(request.clone()),
+        };
+        assert_eq!(
+            codec::decode(&codec::encode(&frame).unwrap()).unwrap(),
+            frame
+        );
+        lobby.request(peer, request).unwrap();
+        assert!(lobby.rows[row].player.name.is_empty());
+        assert!(lobby.validate().is_ok());
+        let frame = Frame {
+            session: [7; 16],
+            sequence: 1,
+            message: Message::Lobby(lobby.clone()),
+        };
+        assert_eq!(
+            codec::decode(&codec::encode(&frame).unwrap()).unwrap(),
+            frame
+        );
+        assert!(!lobby.start_enabled());
+        assert!(lobby.action(Action::Start, &names()).is_err());
+        // Bad peer edits remain atomic after the row has become empty.
+        let empty = lobby.clone();
+        for name in [vec![b'x'; 32], vec![0], vec![31], vec![127], vec![0x81]] {
+            assert!(lobby.request(peer, Request::Name { name }).is_err());
+            assert_eq!(lobby, empty);
+            let mut invalid = lobby.clone();
+            invalid.rows[row].player.name = vec![0];
+            assert!(invalid.validate().is_err());
+        }
+        lobby
+            .request(
+                peer,
+                Request::Name {
+                    name: before.rows[row].player.name.clone(),
+                },
+            )
+            .unwrap();
+        assert!(lobby.start_enabled());
+    }
 }
 
 #[test]

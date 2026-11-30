@@ -460,7 +460,15 @@ fn city_fixture_code_uses_relocated_authored_data() {
         .file_offset(super::super::schema::UserVa(0x53a5c0), 4)
         .unwrap()
         .0;
+    let commodity = raw
+        .file_offset(super::super::schema::UserVa(0x53be98), 32 * 28)
+        .unwrap()
+        .0;
     put(&mut bytes, speed, 169.25_f32.to_bits());
+    // Main's economy/label fixture already supplies this shared catalogue.
+    for row in 0..32 {
+        put(&mut bytes, commodity + row * 28, row as u32);
+    }
     crate::executable::resident_testing::add_inputs(&mut bytes);
     let raw = RawPe::parse(&bytes).unwrap();
     let source = Source::new(&raw);

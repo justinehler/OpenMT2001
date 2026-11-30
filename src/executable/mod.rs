@@ -8,6 +8,7 @@ pub(crate) mod instruction_shape;
 pub mod known;
 pub mod model_references;
 pub mod notice;
+pub mod presentation;
 pub mod process;
 pub mod raw_pe;
 pub mod registrations;
@@ -19,6 +20,7 @@ pub mod schema;
 pub mod text;
 mod text_banks;
 pub mod text_fields;
+pub mod transport;
 pub mod world;
 
 use raw_pe::RawPe;

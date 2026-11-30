@@ -25,6 +25,7 @@ pub(in crate::session::restore) fn image_bytes() -> Vec<u8> {
             bytes[0x1368b8 + y * 113 + x] = b'+';
         }
     }
+    synthetic_economy::complete_defaults(&mut bytes);
     crate::executable::world::testing::write_catalogs(&mut bytes, 0x1387a0, 0x139980);
     crate::executable::world::testing::write_city_inputs(&mut bytes, 0x1368b8);
     crate::executable::resident_testing::add_inputs(&mut bytes);
@@ -615,3 +616,15 @@ fn native_load_rejects_queue_after_saved_catalog_tail() {
 }
 
 mod session_save;
+
+#[cfg(test)]
+mod synthetic_economy {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/economy_code.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/economy_defaults.rs"
+    ));
+}

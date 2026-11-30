@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 mod outer;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use installshield::{Component, FileGroup, Plan, Progress};
 

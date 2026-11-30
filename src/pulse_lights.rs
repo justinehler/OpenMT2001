@@ -78,9 +78,10 @@ impl PulseLights {
                 size: word(5),
             }
         });
-        if rows
-            .iter()
-            .any(|r| r.period == 0 || !(0..=255).contains(&r.level))
+        if bytes.iter().any(|b| *b != 0)
+            && rows
+                .iter()
+                .any(|r| r.period == 0 || !(0..=255).contains(&r.level))
         {
             return Err("V2 pulse-light state invalid".into());
         }
@@ -88,36 +89,29 @@ impl PulseLights {
     }
     /// The four 24-byte original rows at 00545588, including period and RGB.
     pub fn from_original(image: &PeImage<'_>) -> Result<Self, String> {
-        let bytes = image.at(0x545588, 96)?;
-        let rows = std::array::from_fn(|i| {
-            let word = |n: usize| {
-                u32::from_le_bytes(
-                    bytes[i * 24 + n * 4..i * 24 + n * 4 + 4]
-                        .try_into()
-                        .unwrap(),
-                )
-            };
-            Row {
-                counter: word(0),
-                period: word(1),
-                level: word(2) as i32,
-                rising: bytes[i * 24 + 12] != 0,
-                color: word(4),
-                size: word(5),
-            }
-        });
-        if rows
-            .iter()
-            .any(|row| row.period == 0 || row.level != 0 || row.color >> 24 != 0)
-        {
-            return Err("unsupported original pulse-light initializer".into());
-        }
-        Ok(Self { rows })
+        let data = image.game_data()?;
+        let Ok(initial) = data.get(crate::game_data::presentation::PULSE_LIGHTS) else {
+            // An all-zero retained state explicitly disables this optional effect.
+            return Self::from_bytes(&[0; 96]);
+        };
+        Ok(Self {
+            rows: initial.rows.map(|r| Row {
+                counter: r.counter,
+                period: r.period,
+                level: r.level,
+                rising: r.rising,
+                color: r.color,
+                size: r.size,
+            }),
+        })
     }
 
     /// One ordered scheduler Helper(004b5d50) call, only in simulation mode 1.
     pub fn tick(&mut self) {
         for row in &mut self.rows {
+            if row.period == 0 {
+                continue;
+            }
             row.counter = row.counter.wrapping_add(1);
             if row.counter != row.period {
                 continue;

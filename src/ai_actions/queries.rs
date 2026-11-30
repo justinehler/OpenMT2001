@@ -14,8 +14,7 @@ pub fn trouble_hours(player: &Player, statuses: &[u8; 6], hour: i32) -> Result<i
 }
 ///47d700/47d990 read adjacent bytes in the live profile's difficulty group.
 pub fn limit(player: &Player, profiles: &[[u8; 0x650]], cash: bool) -> Result<u32, String> {
-    let profile = profiles
-        .get(word(&player.bytes, 0x150) as usize)
+    let profile = crate::ai_profiles::from_character(profiles, word(&player.bytes, 0x150) as usize)
         .ok_or("AI continuation profile missing")?;
     let at = 0x5a8usize
         .checked_add(
