@@ -30,10 +30,16 @@ pub struct RoadTraffic {
     pub signals: Signals,
     pub proximity: super::audio::Proximity,
     auxiliary_base: u32,
-    controller: ControllerSettings,
-    projection: ProjectionSettings,
+    controller: Option<ControllerSettings>,
+    projection: Option<ProjectionSettings>,
 }
 impl RoadTraffic {
+    fn available(&self, network: &RoadNetwork) -> bool {
+        network.available
+            && self.controller.is_some()
+            && self.projection.is_some()
+            && self.signals.patterns.is_some()
+    }
     pub fn fresh(
         image: &crate::pe::PeImage<'_>,
         entry_count: usize,
@@ -66,8 +72,8 @@ impl RoadTraffic {
             signals: Signals::from_v14(image, 0)?,
             proximity: crate::traffic::road::audio::Proximity::default(),
             auxiliary_base,
-            controller: ControllerSettings::from_v14(image)?,
-            projection: ProjectionSettings::from_v14(image)?,
+            controller: ControllerSettings::from_v14(image).ok(),
+            projection: ProjectionSettings::from_v14(image).ok(),
         })
     }
     /// Original44c210 simulation sequence, including camera proximity ranking.
@@ -79,6 +85,12 @@ impl RoadTraffic {
         tick: Tick<'_>,
         models: &mut impl VehicleModels,
     ) -> Result<(), String> {
+        if !self.available(network) {
+            return Ok(());
+        }
+        let Some(controller) = &self.controller else {
+            return Ok(());
+        };
         self.admission.entries =
             i32::try_from(network.entry_count).map_err(|_| "entry count exceeds signed range")?;
         self.admission
@@ -126,7 +138,7 @@ impl RoadTraffic {
                     index,
                     graph,
                     &mut crossings,
-                    &self.controller,
+                    controller,
                     counts,
                     |request| routes.choose(request, roads),
                 )
@@ -153,6 +165,11 @@ impl RoadTraffic {
     /// Original 0x44d2d0 evaluates the live front path at +2c, without the
     /// render interpolation fraction, and adds all three stored float bits.
     pub fn position_checksum(&self, network: &mut RoadNetwork) -> Result<u32, String> {
+        // This supplier evaluates retained positions, independently of motion,
+        // projection and signal parameters. It needs only its actual graph.
+        if !network.available {
+            return Ok(0);
+        }
         let graph = network.graph();
         let mut sum = 0u32;
         for auxiliary in &self.auxiliaries.slots()[..self.auxiliaries.used()] {
@@ -171,6 +188,15 @@ impl RoadTraffic {
         Ok(sum)
     }
     pub fn project(&mut self, network: &mut RoadNetwork, fraction: f32) -> Result<(), String> {
+        if !self.available(network) {
+            for row in self.auxiliaries.slots_mut() {
+                row[0xb8] &= !2;
+            }
+            return Ok(());
+        }
+        let Some(projection) = &self.projection else {
+            return Ok(());
+        };
         let graph = network.graph();
         let used = self.auxiliaries.used();
         projection::project(
@@ -179,7 +205,7 @@ impl RoadTraffic {
             &mut self.auxiliaries.slots_mut()[..used],
             self.auxiliary_base,
             fraction,
-            &self.projection,
+            projection,
         )
     }
     /// Run after the ordered vehicle tick, using the most recently projected
@@ -273,8 +299,8 @@ mod tests {
             signals: Signals::from_v14(&image, state[7]).unwrap(),
             proximity: crate::traffic::road::audio::Proximity::default(),
             auxiliary_base: 0x10020000,
-            controller: ControllerSettings::from_v14(&image).unwrap(),
-            projection: ProjectionSettings::from_v14(&image).unwrap(),
+            controller: Some(ControllerSettings::from_v14(&image).unwrap()),
+            projection: Some(ProjectionSettings::from_v14(&image).unwrap()),
         };
         struct Models<'a> {
             tick: u32,

@@ -159,7 +159,12 @@ No-argument era callbacks retain their simulation writes. When the host supplies
 the restoration bypass, it suppresses their prompt and sound callbacks. Result
 handlers may omit callback arguments and supply a literal title. Missing income
 properties use the existing common v1.4 defaults. Optional loose texture files
-are not setup requirements. Feature degradation emits one notice per process.
+are not setup requirements. Feature degradation records one notice per feature for the loaded file set.
+The game shows these notices in a noninteractive banner; headless runs append
+one structured `capabilities` JSON line. Complete supported files add no banner.
+Missing or malformed ambient-light locator art disables only ambient lights.
+Missing or ambiguous required city topology remains a named city dependency
+error; the executable hash alone is not an admission gate.
 
 Numeric language ID translation remains work for the executable adapter. The
 current code paths needing that translation include:

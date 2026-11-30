@@ -436,20 +436,36 @@ impl Runtime<'_> {
                 if network[0] && word(d, 20) <= 2 {
                     let controller = &self.city.auction.controller;
                     let participant = word(d, 24) as usize;
-                    // Authorization binds the sender to a row; the live consumer
-                    // must also reject stale or hostile actions for a missing,
-                    // closed or different turn. Discard them without ending the city.
+                    // 0x464610 consumes repeated passes/withdrawals even after
+                    // the turn moved or this row withdrew. Only bids retain
+                    // the turn/eligibility policy; authorization binds the row.
                     if controller.reference == 0
                         || controller.active_count == 0
                         || word(&controller.record, 0x74) != 2
+                        || !(1..=6).contains(&count)
                         || participant >= count as usize
-                        || word(&controller.record, 0x58) as usize != participant
-                        || controller.record[participant * 12 + 8] == 0
+                        || word(&controller.record, 0x58) >= count as u32
+                        || word(&controller.record, 0x60) != u32::MAX
+                        || controller.record[0x70] != 0
                         || (word(d, 20) == 0
-                            && (word(d, 28) as i32 <= 0
+                            && (word(&controller.record, 0x58) as usize != participant
+                                || controller.record[participant * 12 + 8] == 0
+                                || word(d, 28) as i32 <= 0
                                 || word(d, 28) <= word(&controller.record, 0x6c)))
                     {
                         return Ok(());
+                    }
+                    if word(d, 20) == 2 {
+                        // Withdrawal can leave fewer eligible rows than passes.
+                        // Clamp to a no-sale tie instead of letting the native
+                        // unsigned subtraction wrap and strand the auction.
+                        let remaining = (0..count as usize)
+                            .filter(|&i| i != participant && controller.record[i * 12 + 8] != 0)
+                            .count() as u32;
+                        let passes = word(&controller.record, 0x64);
+                        if passes > remaining {
+                            put(&mut self.city.auction.controller.record, 0x64, remaining);
+                        }
                     }
                 }
                 let cash = self.current_player_cash()?;
@@ -1175,6 +1191,7 @@ impl Runtime<'_> {
                     },
                     |call| {
                         if call == crate::outcome_notice::Call::Pause {
+                            self.city.result_notice = true;
                             self.city.pause.pause(0, |timers, _| {
                                 event(
                                     Event::Outcome(crate::outcome_notice::Call::Timers(timers)),

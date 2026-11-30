@@ -1,16 +1,28 @@
 //! The boundary between the user's executable and the engine's 1.4 data keys.
 //! All parsing is read-only; native code and addresses are never executed.
 
+pub mod ai;
 pub mod derived;
+pub mod game_data;
 pub mod identity;
+pub(crate) mod instruction_shape;
 pub mod known;
+pub mod model_references;
+pub mod notice;
+pub mod presentation;
 pub mod process;
 pub mod raw_pe;
 pub mod registrations;
+#[cfg(any(test, feature = "test-support"))]
+pub mod resident_testing;
+mod residents;
 pub mod resolver;
 pub mod schema;
 pub mod text;
 mod text_banks;
+pub mod text_fields;
+pub mod transport;
+pub mod world;
 
 use raw_pe::RawPe;
 use resolver::{Resolution, ResolveError, ResolvedSpan, Resolver};
@@ -20,22 +32,32 @@ use schema::*;
 /// can share this owner (e.g. via Arc) and issue cheap PeImage views. There is no
 /// global cache or lifetime extension; derived bytes live exactly as long as it.
 pub struct ExecutableData {
+    named_data: std::sync::OnceLock<Result<crate::game_data::GameDataStore, String>>,
     raw: RawPe<'static>,
     resolution: Resolution,
+    text_namespace: Option<text::TextNamespace>,
     pub(crate) names: registrations::names::Names,
     registrations: std::sync::OnceLock<Result<registrations::Registrations, String>>,
 }
 
 impl ExecutableData {
     pub fn resolve(bytes: Vec<u8>, resolution: Resolution) -> Result<Self, ResolveError> {
+        let text_namespace = text::TextNamespace::for_executable(&bytes);
         let raw = RawPe::parse_owned(bytes).map_err(ResolveError::Malformed)?;
         resolution.validate_sources(&raw)?;
+        notice::Report::current().include_resolution(&resolution);
         Ok(Self {
+            named_data: std::sync::OnceLock::new(),
             raw,
             resolution,
+            text_namespace,
             names: Default::default(),
             registrations: std::sync::OnceLock::new(),
         })
+    }
+
+    pub(crate) fn source_text_namespace(&self) -> Option<&text::TextNamespace> {
+        self.text_namespace.as_ref()
     }
 
     pub fn raw(&self) -> &RawPe<'_> {
@@ -54,6 +76,13 @@ impl ExecutableData {
 
     pub fn view(&self) -> crate::pe::PeImage<'_> {
         crate::pe::PeImage::resolved(self)
+    }
+
+    pub fn game_data(&self) -> Result<&crate::game_data::GameDataStore, String> {
+        self.named_data
+            .get_or_init(|| game_data::extract(&self.view(), notice::Report::current()))
+            .as_ref()
+            .map_err(Clone::clone)
     }
 }
 

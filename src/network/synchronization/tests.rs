@@ -199,6 +199,31 @@ fn ring_reuse_matching_ticks_individual_diagnostics_and_placeholders() {
     assert_eq!(samples.retained(2600), Some(sample(2600)));
 }
 #[test]
+fn delayed_divergence_is_detected_inside_the_native_window_but_not_after_reuse() {
+    let mut samples = sample::Samples::default();
+    for tick in (200..=2000).step_by(200) {
+        samples.retain(sample(tick));
+    }
+    let mut remote = sample(200);
+    remote.sums[0] = remote.sums[0].wrapping_add(1);
+    // A sample 1800 ticks behind still detects a real difference.
+    samples.compare(remote);
+    assert_eq!(samples.status.mismatch_count, 1);
+    assert!(samples.comparisons.since(0).last().unwrap().local);
+    // 0x481340 reuses this exact ring slot after 2000 ticks; 0x481520
+    // then discards even a differing sample without comparing its fields.
+    samples.retain(sample(2200));
+    samples.compare(remote);
+    assert_eq!(samples.status.mismatch_count, 1);
+    assert!(!samples.comparisons.since(1).last().unwrap().local);
+    // A continuing divergence is caught by a newer, retained sample.
+    remote.tick = 2200;
+    samples.compare(remote);
+    assert_eq!(samples.status.mismatch_count, 2);
+    assert!(samples.comparisons.since(2).last().unwrap().local);
+}
+
+#[test]
 fn different_ticks_are_ignored_until_a_matching_sample_arrives() {
     let mut samples = sample::Samples::default();
     samples.compare(Sample {
