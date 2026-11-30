@@ -1210,8 +1210,9 @@ fn property_title_same_block_reinitializes_camera_without_resetting_yaw() {
     let selected = view.active.selected;
     let mut moved = camera.capture().into_records();
     // A pan, orbit and zoom after selection. 4c38d0 preserves yaw when the
-    // title's 404460 path re-runs the block initializer.
-    for (at, value) in [(0x7c, 0.75f32), (0x38, 300.), (0xb0, 160.), (0xb4, 900.)] {
+    // title's 404460 path re-runs the block initializer. The live callback
+    // orbits only the UI controls, so the owner's heading word stays stale.
+    for (at, value) in [(0x38, 300.), (0xb0, 160.), (0xb4, 900f32)] {
         moved[0][at..at + 4].copy_from_slice(&value.to_le_bytes());
     }
     camera = core(Capture::from_records(moved));
@@ -1243,6 +1244,7 @@ fn property_title_same_block_reinitializes_camera_without_resetting_yaw() {
         assert_eq!(view.active.selected, selected);
         assert_eq!(view.active.controls.center, center);
         assert_eq!(view.active.controls.angle, 0.75);
+        assert_eq!(scalar(&camera.capture().records()[0], 0x7c), Ok(0.75));
         assert_eq!(view.active.controls.height, 120.);
         assert_eq!(view.active.controls.radius, 80.);
         assert_eq!(camera.kind(), 12);
