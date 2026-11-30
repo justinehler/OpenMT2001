@@ -78,9 +78,8 @@ impl Intro {
                 if !is_synthetic && event.state == ElementState::Pressed && !event.repeat {
                     match event.physical_key {
                         PhysicalKey::Code(KeyCode::F10 | KeyCode::Escape) => {
-                            if let Err(error) =
-                                self.engine_page.close(&self.assets.inputs.profile_root)
-                            {
+                            let result = self.engine_page.close_with_store(&self.engine_store);
+                            if let Err(error) = result {
                                 eprintln!("Engine settings: {error}");
                                 self.engine_page.error = Some(error.to_string());
                             }
