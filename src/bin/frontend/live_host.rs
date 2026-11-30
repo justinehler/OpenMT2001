@@ -3522,6 +3522,7 @@ impl Host {
         }
         self.navigator_pointer_passes(session, assets)?;
         let mode = self.interface_mode();
+        self.strategic_interface(mode == 0, self.policy.scheduler.iterations)?;
         //465490 switches GUI8b1050 to1 before any auction widget is shown.
         //Normal GUI0/2/3 share the other manager. Hidden Time widgets do not
         //receive428dc0, and their Chance caches survive subsequent city loads.
@@ -3865,37 +3866,16 @@ impl Host {
             self.fail(error);
             return;
         }
-        let indices: Vec<_> = session
-            .hooks
-            .timers
-            .iter()
-            .enumerate()
-            .filter_map(|(index, task)| {
-                matches!(
-                    u32::from_le_bytes(task[16..20].try_into().unwrap()),
-                    0x4baa10 | 0x4ba580 | 0x481680 | 0x450410
-                )
-                .then_some(index)
-            })
-            .collect();
-        if indices.len() != 3 + usize::from(session.connected.is_some())
-            || [0x4baa10, 0x4ba580, 0x481680].into_iter().any(|address| {
-                indices
-                    .iter()
-                    .filter(|i| {
-                        u32::from_le_bytes(session.hooks.timers[**i][16..20].try_into().unwrap())
-                            == address
-                    })
-                    .count()
-                    != 1
-            })
-        {
-            self.fail("Missing unique original activity/interface/logic timer registration".into());
-            return;
-        }
-        // The omitted presentation row does not accumulate or dispatch here.
-        // Keep original indices/order and stop on unsupported structural
-        // edits rather than silently dropping/reidentifying task registrations.
+        let indices = match strategic_activity::timer_indices(
+            &session.hooks.timers,
+            session.connected.is_some(),
+        ) {
+            Ok(indices) => indices,
+            Err(error) => {
+                self.fail(error);
+                return;
+            }
+        };
         let identities: Vec<[u8; 4]> = session
             .hooks
             .timers
@@ -3940,6 +3920,9 @@ impl Host {
                 Err(camera_bridge::RequestError::Retired)
             } else {
                 match address {
+                    0x4ba4d0 => self
+                        .strategic_controller()
+                        .map_err(camera_bridge::RequestError::Failed),
                     // 4baa10 delivers event11 every two seconds, independent
                     // of logic speed, rendering, and asynchronous status polls.
                     0x4baa10 => self

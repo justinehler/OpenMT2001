@@ -2,7 +2,89 @@ use super::*;
 use openmt2001::strategic_inputs::activity::{Activity, Sample};
 use std::sync::{Mutex, Weak};
 
+// Admit the existing registration once; never create a second timer. #969
+// uses this same row for its separate colour consumer.
+pub(super) fn timer_indices(
+    tasks: &[openmt2001::timers::Task],
+    connected: bool,
+) -> Result<Vec<usize>, String> {
+    let address =
+        |task: &openmt2001::timers::Task| u32::from_le_bytes(task[16..20].try_into().unwrap());
+    let controller = tasks.iter().filter(|t| address(t) == 0x4ba4d0).count() == 1;
+    let indices: Vec<_> = tasks
+        .iter()
+        .enumerate()
+        .filter_map(|(i, t)| {
+            (matches!(address(t), 0x4baa10 | 0x4ba580 | 0x481680 | 0x450410)
+                || controller && address(t) == 0x4ba4d0)
+                .then_some(i)
+        })
+        .collect();
+    if indices.len() != 3 + usize::from(connected) + usize::from(controller)
+        || [0x4baa10, 0x4ba580, 0x481680]
+            .into_iter()
+            .any(|a| indices.iter().filter(|&&i| address(&tasks[i]) == a).count() != 1)
+    {
+        return Err("Missing unique original activity/interface/logic timer registration".into());
+    }
+    Ok(indices)
+}
+
 impl Host {
+    pub(super) fn strategic_controller(&mut self) -> Result<(), String> {
+        let Some(process) = &self.process_runtime else {
+            return Ok(());
+        };
+        use process_runtime::Byte;
+        if process
+            .byte(Byte::Suppressed8b0700)
+            .map_err(|e| e.to_string())?
+            != 0
+            || process
+                .byte(Byte::Controller920888)
+                .map_err(|e| e.to_string())?
+                == 0
+            || self.interface_mode() == 4
+        {
+            return Ok(());
+        }
+        if let Some(activity) = self.strategic_activity.as_ref().and_then(Weak::upgrade) {
+            activity
+                .lock()
+                .map_err(|_| "C activity poisoned")?
+                .world
+                .controller(true);
+        }
+        Ok(())
+    }
+
+    pub(super) fn strategic_interface(&mut self, admitted: bool, count: u32) -> Result<(), String> {
+        if let Some(process) = &self.process_runtime {
+            use process_runtime::{Byte, Error};
+            if process
+                .byte(Byte::Suppressed8b0700)
+                .map_err(|e| e.to_string())?
+                != 0
+            {
+                return Ok(());
+            }
+            match process.byte(Byte::Media8fca98) {
+                Ok(0) | Err(Error::MediaProbeUnavailable) => {}
+                Ok(_) => return Ok(()),
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        if admitted && let Some(activity) = self.strategic_activity.as_ref().and_then(Weak::upgrade)
+        {
+            let mut activity = activity.lock().map_err(|_| "C activity poisoned")?;
+            activity.world.message(count);
+            if activity.admitted {
+                activity.world.report_message();
+            }
+        }
+        Ok(())
+    }
+
     pub fn watch_strategic(&mut self, activity: Weak<Mutex<Activity>>) {
         self.strategic_activity = Some(activity);
     }
@@ -47,6 +129,65 @@ mod tests {
     use super::*;
     use openmt2001::strategic_inputs::activity::Page;
     use std::sync::Arc;
+
+    #[test]
+    fn strategic_timers_deliver_controller_and_all_paused_d_messages() {
+        let mut host = Host::new([0.; 3]);
+        host.game_active = true;
+        host.process_runtime = Some(process_runtime::test_fixture());
+        assert!(!host.running);
+        let activity = Arc::new(Mutex::new(Activity::default()));
+        {
+            let mut activity = activity.lock().unwrap();
+            activity.world.visible = true;
+            activity.world.pointer.strategic = true;
+            activity.world.pointer.property = Some(7);
+        }
+        host.watch_strategic(Arc::downgrade(&activity));
+        let tasks = openmt2001::timers::startup_tasks([0; 20]);
+        let mut tasks = timer_indices(&tasks, false)
+            .unwrap()
+            .iter()
+            .map(|&i| tasks[i])
+            .collect();
+        let mut controllers = 0;
+        openmt2001::timers::dispatch(&mut tasks, 2000, |_, address, _| {
+            match address {
+                0x4ba4d0 => {
+                    controllers += 1;
+                    host.strategic_controller()?;
+                }
+                0x4ba580 => host.strategic_interface(true, 4)?,
+                0x4baa10 => host.tick_strategic_activity(|_| panic!("C closed"))?,
+                _ => {}
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(controllers, 20);
+        assert_eq!(activity.lock().unwrap().world.category, Some(7));
+        assert_eq!(activity.lock().unwrap().world.messages, 401);
+        host.strategic_interface(false, 100).unwrap();
+        assert_eq!(activity.lock().unwrap().world.messages, 401);
+        host.game_active = false;
+        activity.lock().unwrap().world.pointer.property = Some(3);
+        host.strategic_controller().unwrap();
+        assert_eq!(
+            activity.lock().unwrap().world.category,
+            Some(7),
+            "mode 4 retains"
+        );
+    }
+
+    #[test]
+    fn duplicate_or_missing_controller_never_creates_a_second_delivery() {
+        for copies in [0, 2] {
+            let mut tasks = openmt2001::timers::startup_tasks([0; 20]);
+            let controller = tasks.remove(1);
+            tasks.extend(std::iter::repeat_n(controller, copies));
+            assert_eq!(timer_indices(&tasks, false).unwrap().len(), 3);
+        }
+    }
 
     #[test]
     fn strategic_activity_ticks_while_paused_with_a_fresh_process_runtime() {

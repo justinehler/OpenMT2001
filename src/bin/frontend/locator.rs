@@ -133,6 +133,7 @@ pub struct Assets {
     title_labels: [Vec<u8>; 52],
     board_currency: Vec<u8>,
     bounds: [f32; 4],
+    report_bounds: [[f32; 4]; 2],
     list: [f32; 4],
     scrollbar: [f32; 4],
     scrollbar_textures: [[Surface; 4]; 2],
@@ -766,6 +767,7 @@ impl Assets {
             commodity_order,
             memberships,
             bounds,
+            report_bounds: [openmt2001::ui_mesh::parent_bounds(&panel_mesh, 9)?, strip],
             list,
             scrollbar,
             scrollbar_textures: [105, 93].map(|first| {
@@ -2325,6 +2327,8 @@ impl Assets {
             people_mode: 0,
             polls: None,
             poll_category: None,
+            world_hover_category: None,
+            bracket_visible: true,
             poll_info: false,
             ownership: None,
             rights: None,
@@ -2369,7 +2373,11 @@ impl Assets {
         scene: &Scene,
     ) -> Result<PreparedScene, String> {
         {
-            let mut counter = 0;
+            let mut activity = state
+                .activity
+                .shared
+                .lock()
+                .map_err(|_| "C activity poisoned")?;
             self.prepare_graph(
                 renderer,
                 state,
@@ -2378,7 +2386,7 @@ impl Assets {
                 true,
                 None,
                 state.navigation_report_mode(),
-                &mut counter,
+                &mut activity.world.messages,
             )
         }
     }
@@ -2647,7 +2655,11 @@ impl Assets {
             labels.append(&mut surfaces);
             surfaces = labels;
         }
-        if let Some(id) = state.poll_category.filter(|_| d_body)
+        if let Some(id) = state
+            .strategic_state
+            .as_ref()
+            .map_or(state.world_hover_category, |_| state.poll_category)
+            .filter(|_| d_body)
             && state
                 .prestige
                 .as_ref()
@@ -3561,6 +3573,8 @@ pub struct Locator {
     people_mode: usize,
     polls: Option<[openmt2001::consumer_poll::Poll; 52]>,
     poll_category: Option<usize>,
+    world_hover_category: Option<usize>,
+    bracket_visible: bool,
     poll_info: bool,
     pub ownership: Option<crate::city_ownership::Ownership>,
     ownership_mode: bool,
@@ -3868,7 +3882,9 @@ impl Locator {
         self.animation_tick = old.animation_tick;
         self.hover_tick = old.hover_tick;
         self.pending_category = None;
-        self.poll_category = None; // Recomputed from the remapped Inspection hit.
+        self.poll_category = old.poll_category;
+        self.world_hover_category = old.world_hover_category;
+        self.bracket_visible = old.bracket_visible;
         self.pressed = None;
         self.hover = None;
         self.tutorial_activated = None;
@@ -6469,6 +6485,8 @@ pub mod refresh_ui_tests {
             people_mode: 0,
             polls: None,
             poll_category: None,
+            world_hover_category: None,
+            bracket_visible: true,
             poll_info: false,
             ownership: None,
             rights: None,

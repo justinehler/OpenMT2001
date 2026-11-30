@@ -80,6 +80,7 @@ fn synthetic_assets() -> Assets {
         title_labels: std::array::from_fn(|_| Vec::new()),
         board_currency: Vec::new(),
         bounds: std::array::from_fn(|_| 0.),
+        report_bounds: [[0.; 4]; 2],
         list: std::array::from_fn(|_| 0.),
         scrollbar: std::array::from_fn(|_| 0.),
         scrollbar_textures: std::array::from_fn(|_| std::array::from_fn(|_| Surface::solid())),
@@ -97,6 +98,25 @@ fn synthetic_assets() -> Assets {
         })
     });
     assets
+}
+
+#[test]
+fn strategic_cache_uses_parent_rectangle_including_closed_strip_and_strict_x_edges() {
+    let mut assets = synthetic_assets();
+    assets.report_bounds = [[5., 5., 200., 300.], [5., 50., 30., 150.]];
+    let mut state = super::refresh_ui_tests::fresh();
+    assert!(assets.report_contains(&state, Some([40, 200])));
+    assert!(!assets.report_contains(&state, Some([200, 200])));
+    assert!(!assets.report_contains(&state, Some([10, 200])));
+    assert!(!assets.report_contains(&state, Some([60, 200])));
+    assert!(assets.report_contains(&state, Some([40, 100])));
+    assert!(assets.report_contains(&state, Some([40, 300])));
+    assert!(!assets.report_contains(&state, None));
+    state.open = true;
+    assert!(assets.report_contains(&state, Some([200, 200])));
+    assert!(!assets.report_contains(&state, Some([400, 200])));
+    state.open = false;
+    assert!(!assets.report_contains(&state, Some([200, 200])));
 }
 
 fn center(b: [f32; 4]) -> [i32; 2] {

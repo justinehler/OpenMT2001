@@ -140,6 +140,26 @@ impl Intro {
                             .is_some_and(|p| menu.locator_assets().contains(locator, p))
                     })
                 });
+            let picking = view.world_picking();
+            let mode = picking.hover_mode();
+            let picking_disabled = mode == openmt2001::picking::HoverMode::Disabled;
+            let person_pool = mode.person_pool(view.strategic, self.camera_physical.left_shift());
+            let hovered = mode.update_hover(view.hovered, || {
+                view.scene_pointer()
+                    .filter(|_| !person_pool)
+                    .and_then(|point| {
+                        self.assets.selection.pick_tutorial(
+                            view.camera,
+                            &view.scene,
+                            point,
+                            view.selected,
+                            picking,
+                            view.strategic,
+                        )
+                    })
+            });
+            let world_occupied =
+                view.world_caption_panel_occupied(&self.assets.time_panel, self.menu.as_ref());
             if let (Some(locator), Some(menu)) = (&mut view.locator, &self.menu) {
                 if let Some(session) = &view._fresh_session
                     && let Some(activity) = locator.activity_frame(
@@ -165,6 +185,23 @@ impl Intro {
                         .get(hit.category)
                         .map(|block| block.id)
                 }));
+                if view.ui_graph.is_none() {
+                    let inside_report =
+                        menu.locator_assets().report_contains(locator, view.pointer);
+                    locator.world_frame(
+                        view.strategic && view.adjustment.is_none() && view.planning.is_none(),
+                        openmt2001::strategic_inputs::activity::WorldPointer {
+                            strategic: view.strategic,
+                            occupied: world_occupied,
+                            inside_report,
+                            property: hovered.and_then(|hit| {
+                                self.assets.selection.blocks.get(hit.category).map(|b| b.id)
+                            }),
+                            list_category: locator.report_cache_category(),
+                            clear_list_cache: locator.poll_info_visible(),
+                        },
+                    )?;
+                }
                 locator.pointer(
                     menu.locator_assets(),
                     if view.strategic
@@ -395,24 +432,6 @@ impl Intro {
                     view.utility_report.dirty = false;
                 }
             }
-            let picking = view.world_picking();
-            let mode = picking.hover_mode();
-            let picking_disabled = mode == openmt2001::picking::HoverMode::Disabled;
-            let person_pool = mode.person_pool(view.strategic, self.camera_physical.left_shift());
-            let hovered = mode.update_hover(view.hovered, || {
-                view.scene_pointer()
-                    .filter(|_| !person_pool)
-                    .and_then(|point| {
-                        self.assets.selection.pick_tutorial(
-                            view.camera,
-                            &view.scene,
-                            point,
-                            view.selected,
-                            picking,
-                            view.strategic,
-                        )
-                    })
-            });
             // 4ba6b2 supplies UI occupancy to 4c2bdc. Native groups retain
             // the actual operand; the existing presentation uses its panel
             // regions until that graph is installed.
