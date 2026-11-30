@@ -62,7 +62,7 @@
 1 src/bin/frontend/navigator.rs
 2 src/bin/frontend/notice_panel.rs
 4 src/bin/frontend/ownership_badges.rs
-2 src/bin/frontend/prompt.rs
+1 src/bin/frontend/prompt.rs
 1 src/bin/frontend/property_business.rs
 3 src/bin/frontend/result_audio.rs
 1 src/bin/frontend/result_fireworks.rs
@@ -74,7 +74,6 @@
 4 src/bin/frontend/time_panel.rs
 19 src/bin/frontend/transport_audio.rs
 1 src/bin/frontend/ui.rs
-1 src/bin/frontend/ui_text/resources.rs
 3 src/bin/frontend/utility_report.rs
 5 src/business_conversion.rs
 1 src/business_report/text.rs

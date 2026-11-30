@@ -365,14 +365,6 @@ pub(crate) fn write_filename(
     }
     Ok(())
 }
-pub fn ntbs(pe: &PeImage<'_>, address: u32, max: usize) -> Result<Vec<u8>, String> {
-    let b = pe.at(address, max)?;
-    let n = b
-        .iter()
-        .position(|&b| b == 0)
-        .ok_or_else(|| format!("PE text resource{address:x} unterminated"))?;
-    Ok(b[..n].to_vec())
-}
 pub fn expand_one(format: &[u8], value: &[u8]) -> Result<Vec<u8>, String> {
     let at = format
         .windows(2)
