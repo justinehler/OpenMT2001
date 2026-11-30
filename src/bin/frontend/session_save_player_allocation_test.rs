@@ -178,6 +178,7 @@ fn session_save_player_allocations_survive_native_import_and_auction() {
                         .apply_restored_presentation(presentation)
                         .unwrap();
                     loaded_host.activate_saved_auction(&mut cold).unwrap();
+                    let retains_auction = metadata.auction.is_some();
                     if let Some(auction) = metadata.auction {
                         let state = auction
                             .apply_with_mode(&mut cold, AuctionLoadMode::ExactContinuation)
@@ -196,7 +197,13 @@ fn session_save_player_allocations_survive_native_import_and_auction() {
                         .zip(&cold.roster.manager.players)
                     {
                         assert_eq!(live.reference, loaded.reference);
-                        assert_eq!(&live.bytes[4..0x220], &loaded.bytes[4..0x220]);
+                        if retains_auction {
+                            assert_eq!(live.bytes, loaded.bytes);
+                        } else {
+                            // Normal native loads reset AI planning state;
+                            // account and common runtime state still agree.
+                            assert_eq!(&live.bytes[4..0x220], &loaded.bytes[4..0x220]);
+                        }
                         assert_eq!(
                             live.auxiliaries
                                 .iter()
