@@ -16,6 +16,9 @@ pub fn produce(
         &BTreeMap<u32, [u8; 12]>,
     ) -> Result<u32, String>,
 ) -> Result<(), String> {
+    if liquidation_pool::lost_to_offer_history(player, records) {
+        return Ok(());
+    }
     let old = word(&player.bytes, 0xb68);
     put(&mut player.bytes, 0xb68, u32::MAX);
     let mut descriptor = prior;

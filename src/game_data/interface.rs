@@ -145,3 +145,11 @@ pub struct PropertyPanel {
 }
 impl GameItem for PropertyPanel {}
 pub const PROPERTY_PANEL: ItemKey<PropertyPanel> = ItemKey::new("interface", "property_panel", 1);
+
+/// Float bit patterns of the transform a property descriptor is reset to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PropertyReset {
+    pub transform: [u32; 12],
+}
+impl GameItem for PropertyReset {}
+pub const PROPERTY_RESET: ItemKey<PropertyReset> = ItemKey::new("interface", "property_reset", 1);
