@@ -67,5 +67,6 @@ compatibility requirements; startup is deliberately unchanged here.
 Synthetic tests use invented values only. The ignored private round-trip test
 extracts the supplied executable through the existing extractor, writes a
 private generation under fixture scratch in `/var/tmp`, reloads it, compares
-items and float bits, and deletes the generation. Packs and source payloads
-must never be committed, uploaded, or produced by CI.
+items and float bits, and deletes the generation. Original-backed packs and
+source payloads must never be committed, uploaded, or produced by CI. Synthetic
+file tests use temporary invented payloads and remove their generations.
