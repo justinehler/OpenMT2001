@@ -33,6 +33,38 @@ fn wait(handle: &Handle, mut accept: impl FnMut(&Update) -> bool) -> Update {
         }
     }
 }
+/// Leave gameplay unconsumed at the receiver, but prove every prior queued
+/// send arrived. Chat uses a separate worker queue and can overtake gameplay.
+pub(crate) fn gameplay_fence(sender: &Handle, binding: network::SessionBinding, receiver: &Handle) {
+    let (done, flushed) = mpsc::channel();
+    sender
+        .gameplay_commands
+        .send(Command::FlushGameplay(done))
+        .unwrap();
+    flushed.recv_timeout(WAIT).expect("gameplay sends stalled");
+    // Synchronization sends enter the reliable transport directly. Only send
+    // the marker once the worker has queued the entire gameplay prefix there.
+    let marker = Message::Barrier {
+        sender: 0,
+        complete: 0,
+    };
+    let peer = receiver.chat_view().unwrap().local_peer;
+    assert!(
+        sender
+            .send_synchronization(binding, Some(peer), marker.clone())
+            .unwrap()
+    );
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if let Some(ingress) = receiver.poll_synchronization() {
+            assert_eq!(ingress.message, marker);
+            return;
+        }
+        receiver.validate().unwrap();
+        assert!(Instant::now() < deadline, "gameplay prefix did not arrive");
+        thread::sleep(Duration::from_millis(2));
+    }
+}
 fn host_open(settings: Settings) -> Open {
     Open::Host {
         address: "127.0.0.1:0".parse().unwrap(),
@@ -778,6 +810,48 @@ pub(crate) fn playing_pair(with_ai: bool) -> (Handle, Handle, u8) {
     wait(&host, |u| matches!(u, Update::Validated));
     wait(&client, |u| matches!(u, Update::Validated));
     (host, client, view.local_peer)
+}
+
+#[cfg(feature = "lua4")]
+#[test]
+fn gameplay_fence_retains_requests_across_multiple_worker_batches() {
+    use network::{
+        Transfer,
+        commands::{Gameplay, Request},
+    };
+    let (host, client, _) = playing_pair(false);
+    host.bind_world(1).unwrap();
+    let binding = client.bind_world(2).unwrap();
+    // The worker takes at most 32 queued commands per pass. The marker must
+    // follow all passes, while leaving the receiver's gameplay FIFO intact.
+    for serial in 0..96 {
+        client
+            .send_gameplay(
+                binding,
+                None,
+                Message::CommandRequest(Request::transfer(
+                    serial,
+                    Transfer {
+                        category: 7,
+                        owner: 2,
+                        amount: 500,
+                        due: 0,
+                    },
+                )),
+            )
+            .unwrap();
+    }
+    gameplay_fence(&client, binding, &host);
+    for serial in 0..96 {
+        let Some(Gameplay::Frame(ingress)) = host.poll_gameplay() else {
+            panic!("request {serial} did not precede the fence");
+        };
+        let Message::CommandRequest(request) = ingress.message else {
+            panic!("expected request {serial}");
+        };
+        assert_eq!(request.serial, serial);
+    }
+    assert!(host.poll_gameplay().is_none());
 }
 
 /// Pause after Start is sent, before any client reports its content ready.

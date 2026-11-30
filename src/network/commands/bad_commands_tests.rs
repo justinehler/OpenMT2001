@@ -208,10 +208,6 @@ fn all_kinds() -> Vec<Request> {
 
 #[test]
 fn every_command_schema_rejects_bad_extents_and_rows_without_ending_the_host_city() {
-    use std::{
-        thread,
-        time::{Duration, Instant},
-    };
     let bytes = image_bytes();
     let image = crate::pe::PeImage::parse(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
@@ -243,18 +239,7 @@ fn every_command_schema_rejects_bad_extents_and_rows_without_ending_the_host_cit
             serial += 1;
         }
     }
-    client
-        .submit_chat(b"bad command table complete".to_vec(), None)
-        .unwrap();
-    let until = Instant::now() + Duration::from_secs(20);
-    while !host.chat_view().is_some_and(|v| {
-        v.lines
-            .iter()
-            .any(|l| l.text.ends_with(b"bad command table complete"))
-    }) {
-        assert!(Instant::now() < until, "bad command burst stalled");
-        thread::sleep(Duration::from_millis(2));
-    }
+    crate::network::lobby::worker::tests::gameplay_fence(&client, cb, &host);
     adapter
         .pump(
             &host,
