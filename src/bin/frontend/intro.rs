@@ -1196,7 +1196,11 @@ enum FreshRequest {
     },
     Citizen {
         query: citizen::Query,
-        reply: mpsc::Sender<Result<citizen::Snapshot, String>>,
+        reply: mpsc::Sender<Result<Option<citizen::Snapshot>, String>>,
+    },
+    NextCitizen {
+        after: Option<usize>,
+        reply: mpsc::Sender<Result<Option<citizen::Snapshot>, String>>,
     },
     Vehicles {
         reply: mpsc::Sender<Result<crate::vehicle_scene::Layer, String>>,
@@ -2405,6 +2409,7 @@ impl Intro {
                     winit::keyboard::KeyCode::Tab
                         | winit::keyboard::KeyCode::Home
                         | winit::keyboard::KeyCode::KeyF
+                        | winit::keyboard::KeyCode::KeyG
                 ),
                 down: true,
                 repeat: false,
@@ -2429,6 +2434,22 @@ impl Intro {
                 .as_ref()
                 .is_none_or(|n| n.mode() != 1)
                 && (view.ui_graph.is_none() || view.graph_input(camera_live::ui_graph::PanelId::E));
+            // 0x4ba7c9 requires ordinary frame mode0; camera sequences and
+            // media suppression bypass central keyboard dispatch entirely.
+            gates.resident_cycle = view._fresh_session.is_some()
+                && view.camera_producer.is_some()
+                && !self.engine_page.visible()
+                && !view.strategic
+                && !view
+                    .live_status
+                    .as_ref()
+                    .is_some_and(|s| s.tutorial_session)
+                && view
+                    .camera_navigation
+                    .as_ref()
+                    .is_none_or(|n| n.mode() == 0)
+                && pause_keys::suppressed(&self.assets.process_runtime)
+                    .is_ok_and(|blocked| !blocked);
             if let Some(graph) = &view.ui_graph {
                 // The installed UI owns text focus on this route, including
                 // chat. The native continuation is not the live input route.
@@ -2453,6 +2474,7 @@ impl Intro {
                 // The compass transaction owns both raw records and the return pose.
                 camera_keys::Action::CityView => view.toggle_navigation(&self.assets.navigation),
                 camera_keys::Action::ParentBlock => view.focus_parent_block(&self.assets.selection),
+                camera_keys::Action::NextResident => view.citizen.queue_next(),
                 camera_keys::Action::FreeCamera => {
                     if let Err(error) = view.queue_camera_event(
                         camera_producer::Event::FreeCamera,

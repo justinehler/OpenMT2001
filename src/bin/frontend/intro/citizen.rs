@@ -21,6 +21,39 @@ pub(super) struct Snapshot {
     pub indoor_category: Option<u32>,
 }
 impl Snapshot {
+    /// Read eligibility and the descriptor from the same Session World.
+    pub(super) fn next(
+        session: &crate::fresh_city::Session<'_>,
+        after: Option<usize>,
+    ) -> Result<Option<Self>, String> {
+        let world = &session.world;
+        let rows = world
+            .ledgers
+            .residents
+            .nodes
+            .get(..world.ledgers.residents.active_count as usize)
+            .ok_or("resident prefix leaves pool")?;
+        let Some(id) = openmt2001::citizen::next_resident(rows, after) else {
+            return Ok(None);
+        };
+        let pool = &world.creation.auxiliary;
+        let binding = pool.bind(
+            rows[id]
+                .auxiliary_slot()
+                .ok_or("resident has no descriptor")?,
+        )?;
+        let descriptor = pool.resolve(&binding)?;
+        let kind = u16::from_le_bytes(descriptor[0x30..0x32].try_into().unwrap());
+        Self::capture(
+            session,
+            Query {
+                id,
+                kind,
+                binding: Some(binding),
+            },
+        )
+        .map(Some)
+    }
     /// Runs on the Session worker. Re-read the actual allocation on refresh;
     /// neither a model vector index nor a reused resident number is identity.
     pub fn capture(session: &crate::fresh_city::Session<'_>, query: Query) -> Result<Self, String> {
@@ -84,7 +117,7 @@ pub(super) struct Active {
     pub prior: Return,
 }
 struct Pending {
-    result: mpsc::Receiver<Result<Snapshot, String>>,
+    result: mpsc::Receiver<Result<Option<Snapshot>, String>>,
     select: Option<bool>,
     epoch: openmt2001::level_startup::SourceEpoch,
 }
@@ -100,10 +133,22 @@ pub(super) struct State {
     pending: Option<Pending>,
     last_query: Option<Instant>,
     panel: Option<Panel>,
+    next_presses: usize,
 }
 impl State {
     pub(super) fn cancel_pending(&mut self) {
         self.pending = None;
+        self.next_presses = 0;
+    }
+    pub(super) fn queue_next(&mut self) {
+        self.next_presses += 1;
+    }
+    fn next_request(&mut self) -> Option<Option<usize>> {
+        if self.pending.is_some() || self.next_presses == 0 {
+            return None;
+        }
+        self.next_presses -= 1;
+        Some(self.active.as_ref().map(|active| active.snapshot.query.id))
     }
     fn select(&mut self, snapshot: Snapshot, first_person: bool, prior: Return) {
         let prior = self.active.take().map_or(prior, |active| active.prior);
@@ -122,7 +167,7 @@ impl State {
     fn take_reply(
         &mut self,
         epoch: Option<openmt2001::level_startup::SourceEpoch>,
-    ) -> Option<(Result<Snapshot, String>, Option<bool>)> {
+    ) -> Option<(Result<Option<Snapshot>, String>, Option<bool>)> {
         let pending = self.pending.as_ref()?;
         let result = match pending.result.try_recv() {
             Ok(result) => result,
@@ -167,6 +212,7 @@ impl Inspection {
         if self.camera_producer.is_none() {
             return Err("citizen selection requires live camera producer".into());
         }
+        self.citizen.cancel_pending();
         self.request_citizen(
             Query {
                 id,
@@ -197,7 +243,7 @@ impl Inspection {
     pub(super) fn poll_citizen(&mut self) -> Result<(), String> {
         if let Some((result, select)) = self.citizen.take_reply(self.camera_epoch) {
             match result {
-                Ok(snapshot) => {
+                Ok(Some(snapshot)) => {
                     if let Some(first_person) = select {
                         let controls = camera_producer::Controls::read(self);
                         let producer = self
@@ -229,11 +275,29 @@ impl Inspection {
                         active.snapshot = snapshot;
                     }
                 }
+                Ok(None) => (), // No eligible resident: retain selection and camera.
                 Err(error) => {
                     self.close_citizen()?;
                     self.save_dialog.message = Some(error);
                 }
             }
+        }
+        if let Some(after) = self.citizen.next_request() {
+            let epoch = self
+                .camera_epoch
+                .ok_or("citizen selection has no World origin")?;
+            let (reply, result) = mpsc::channel();
+            self._fresh_session
+                .as_ref()
+                .ok_or("citizen Session closed")?
+                .send(FreshRequest::NextCitizen { after, reply })
+                .map_err(|e| e.to_string())?;
+            self.citizen.pending = Some(Pending {
+                result,
+                select: Some(false),
+                epoch,
+            });
+            self.citizen.last_query = Some(Instant::now());
         }
         if self.citizen.pending.is_none()
             && self

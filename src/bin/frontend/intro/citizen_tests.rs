@@ -47,7 +47,7 @@ fn request(
     state: &mut State,
     epoch: openmt2001::level_startup::SourceEpoch,
     select: Option<bool>,
-) -> mpsc::Sender<Result<Snapshot, String>> {
+) -> mpsc::Sender<Result<Option<Snapshot>, String>> {
     let (reply, result) = mpsc::channel();
     state.pending = Some(Pending {
         result,
@@ -67,7 +67,7 @@ fn citizen_escape_cancels_pending_and_already_queued_selection_before_options() 
         assert!(state.take_reply(Some(epoch)).is_none());
         if already_queued {
             reply
-                .send(Ok(snapshot))
+                .send(Ok(Some(snapshot)))
                 .unwrap_or_else(|_| panic!("reply closed"));
         }
         // The Escape press cancels before any modal route can open Options.
@@ -93,10 +93,10 @@ fn citizen_worker_reply_is_polled_once_for_selection_refresh_and_retired_world()
         let reply = request(&mut state, epoch, select);
         assert!(state.take_reply(Some(epoch)).is_none());
         reply
-            .send(Ok(snapshot))
+            .send(Ok(Some(snapshot)))
             .unwrap_or_else(|_| panic!("reply closed"));
         let (snapshot, received_select) = state.take_reply(Some(epoch)).unwrap();
-        assert_eq!(snapshot.unwrap().binding, binding);
+        assert_eq!(snapshot.unwrap().unwrap().binding, binding);
         assert_eq!(received_select, select);
         assert!(state.take_reply(Some(epoch)).is_none());
     }
@@ -109,6 +109,48 @@ fn citizen_worker_reply_is_polled_once_for_selection_refresh_and_retired_world()
     drop(request(&mut state, epoch, Some(false)));
     assert!(state.take_reply(Some(epoch)).unwrap().0.is_err());
     assert!(state.pending.is_none());
+}
+
+#[test]
+fn citizen_cycle_serializes_presses_after_selection_and_preserves_empty_reply() {
+    let epoch = epoch();
+    let mut state = State::default();
+    state.queue_next();
+    state.queue_next();
+    assert_eq!(state.next_request(), Some(None));
+    let reply = request(&mut state, epoch, Some(false));
+    assert_eq!(state.next_request(), None);
+    let (_pool, snapshot) = snapshot_fixture();
+    let id = snapshot.query.id;
+    let (camera, controls) = super::super::fresh_city_camera();
+    state.select(
+        snapshot,
+        false,
+        Return {
+            controls: camera_producer::Controls {
+                camera,
+                controls,
+                inertia: openmt2001::camera::BlockCameraInertia::new(camera.eye, camera.target),
+                saved: false,
+                building: false,
+                building_angle: 0.,
+                selected: None,
+            },
+            raw: Capture::from_records([[0; 196]; 2]),
+            selection: None,
+            details: false,
+        },
+    );
+    reply
+        .send(Ok(None))
+        .unwrap_or_else(|_| panic!("reply closed"));
+    assert!(state.take_reply(Some(epoch)).unwrap().0.unwrap().is_none());
+    assert_eq!(state.next_request(), Some(Some(id)));
+    assert_eq!(state.next_request(), None);
+    assert_eq!(state.active.as_ref().unwrap().snapshot.query.id, id);
+    state.queue_next();
+    state.cancel_pending();
+    assert_eq!(state.next_request(), None);
 }
 
 #[test]
@@ -135,10 +177,10 @@ fn citizen_async_pick_poll_follow_and_close_restores_entry_camera() {
     let reply = request(&mut state, epoch, Some(false));
     assert!(state.take_reply(Some(epoch)).is_none());
     reply
-        .send(Ok(snapshot))
+        .send(Ok(Some(snapshot)))
         .unwrap_or_else(|_| panic!("reply closed"));
     let (snapshot, first_person) = state.take_reply(Some(epoch)).unwrap();
-    let snapshot = snapshot.unwrap();
+    let snapshot = snapshot.unwrap().unwrap();
     let first_person = first_person.unwrap();
     let selection = producer.select_citizen(&snapshot, first_person).unwrap();
     state.select(

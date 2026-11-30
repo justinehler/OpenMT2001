@@ -1,4 +1,44 @@
 //! Individual resident fields read by the mode-5 panel (0x409f60).
+/// 0x4ba7ec..0x4ba85e: scan the live resident prefix in allocation order,
+/// excluding +7e bit0 and the currently selected resident itself.
+pub fn next_resident(
+    residents: &[crate::resident::Resident],
+    selected: Option<usize>,
+) -> Option<usize> {
+    let count = residents.len();
+    let selected = selected.filter(|&id| id < count);
+    let start = selected.map_or(0, |id| (id + 1) % count);
+    (0..count.saturating_sub(usize::from(selected.is_some())))
+        .map(|offset| (start + offset) % count)
+        .find(|&id| residents[id].as_bytes()[0x7e] & 1 == 0)
+}
+
+#[cfg(test)]
+mod cycling_tests {
+    use super::next_resident;
+    use crate::resident::Resident;
+
+    #[test]
+    fn resident_cycle_skips_flagged_entries_wraps_and_excludes_current() {
+        let rows = [1, 0, 1, 0, 0].map(|flags| {
+            let mut bytes = [0; 0x14a];
+            bytes[0x7e] = flags;
+            Resident::from_bytes(bytes)
+        });
+        assert_eq!(next_resident(&rows, None), Some(1));
+        assert_eq!(next_resident(&rows, Some(1)), Some(3));
+        assert_eq!(next_resident(&rows, Some(3)), Some(4));
+        assert_eq!(next_resident(&rows, Some(4)), Some(1));
+        assert_eq!(next_resident(&rows, Some(2)), Some(3));
+        assert_eq!(next_resident(&rows, Some(99)), Some(1));
+        assert_eq!(next_resident(&[], None), None);
+        assert_eq!(next_resident(&rows[..1], None), None);
+        assert_eq!(next_resident(&rows[1..2], None), Some(0));
+        assert_eq!(next_resident(&rows[1..2], Some(0)), None);
+        assert_eq!(next_resident(&rows[..3], Some(1)), None);
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Link {
     pub category: usize,
