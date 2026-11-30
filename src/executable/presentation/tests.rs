@@ -230,6 +230,13 @@ fn retained_consumers_use_the_named_product() {
     }
     assert!(!crate::sky::stars(&image).unwrap().is_empty());
 }
+/// File offset of the first coordinate store in each build's 004b5760.
+const FLASHING_ROUTINE_POINTS: [(&str, usize); 4] = [
+    ("EXE", 0xb57ed),
+    ("EXE_13", 0xb46ad),
+    ("EXE_12", 0xb1edd),
+    ("EXE_10", 0xb07ed),
+];
 fn verify_original(key: &str) {
     let bytes = std::fs::read(crate::fixtures::path(key)).unwrap();
     let image = PeImage::parse(&bytes).unwrap();
@@ -242,6 +249,24 @@ fn verify_original(key: &str) {
     assert!(data.get(TREES).unwrap() == &decode_trees(at(offsets[0], 100)).unwrap());
     assert!(data.get(PULSE_LIGHTS).unwrap() == &decode_lights(at(offsets[0] - 104, 96)).unwrap());
     assert!(data.get(LIGHT_HALOS).unwrap().thresholds.as_slice() == at(offsets[0] - 136, 16));
+    // Independent read of the flashing lights' constants where each identified
+    // build stores them, against the shape search.
+    let routine = FLASHING_ROUTINE_POINTS
+        .iter()
+        .find(|(exe, _)| *exe == key)
+        .unwrap()
+        .1;
+    let number = |delta| float(at(routine + delta, 4));
+    let flashing = data.get(FLASHING_LIGHTS).unwrap();
+    let bits = |values: &[f32]| values.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+    assert_eq!(
+        bits(flashing.placed.as_flattened()),
+        bits(&[0x04, 0x0c, 0x14, 0x32, 0x44, 0x4c].map(number))
+    );
+    assert_eq!(
+        bits(&[flashing.size, flashing.y_offset]),
+        bits(&[0x1be, 0x1b9].map(number))
+    );
     // The landing-light draw is found by instruction shape in every build.
     let landing = data.get(LANDING_LIGHTS).unwrap();
     assert!(landing.size > 0. && landing.color >> 24 != 0);
