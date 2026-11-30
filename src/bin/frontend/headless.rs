@@ -28,6 +28,8 @@ mod connected;
 // `--actions FILE`: shared script format and production business edits.
 #[path = "headless/actions.rs"]
 mod actions;
+#[path = "headless/auction_actions.rs"]
+mod auction_actions;
 #[path = "headless/business_actions.rs"]
 mod business_actions;
 #[cfg(feature = "native")]
@@ -62,10 +64,11 @@ connected options (--host only):
   --quit-at TICK        (any connected peer) quit through Options > Quit > Yes
                         once Total reaches TICK; it ends with quit
   --actions FILE        timed actions for the local human (local runs support
-                        price, stock and rent; connected peers support all listed actions).
+                        price, stock and rent, or standalone auction-leave scripts;
+                        connected peers support all listed actions).
                         One `TICK ACTION ARGS...` per line: buy,
                         offer, build, price, stock, rent, sell, convert,
-                        demolish, card, chat (see headless/actions.rs). Each
+                        demolish, card, chat, auction-leave (see headless/actions.rs). Each
                         goes through the windowed game's entry point for the
                         same clicks; a refused action prints a refusal line
 `game headless --compare [--lost N]... HOST_LOG CLIENT_LOG...` checks connected outputs
@@ -1142,22 +1145,46 @@ fn advance(
     let mut still = 0;
     let mut autosaves = 0;
     let mut responder = Responder::default();
+    let auction_script = options.actions.as_ref().is_some_and(|script| {
+        script
+            .actions
+            .iter()
+            .any(|timed| matches!(timed.action, actions::Action::AuctionLeave))
+    });
     let mut actions = options.actions.clone().map(actions::Runner::new);
     let end = loop {
         let tick = session.world.clock.timing[0];
         if tick >= target {
             break End::Ticks;
         }
-        host.frame_with_logic_boundary(session, assets, options.frame_ms, |_, session| {
-            if let Some(runner) = &mut actions {
-                runner.run_due(
-                    session.world.clock.timing[0],
-                    |action| business_actions::apply_local(session, assets, action),
-                    |text| line(out, text),
-                )?;
-            }
-            Ok(())
-        });
+        host.frame_with_input_boundary(
+            session,
+            assets,
+            options.frame_ms,
+            |host, session, phase| {
+                let wanted = if auction_script {
+                    crate::live_host::InputPhase::Interface
+                } else {
+                    crate::live_host::InputPhase::Logic
+                };
+                if phase == wanted
+                    && let Some(runner) = &mut actions
+                {
+                    runner.run_due(
+                        session.world.clock.timing[0],
+                        |action| {
+                            if auction_script {
+                                auction_actions::leave(host, session, assets)
+                            } else {
+                                business_actions::apply_local(session, assets, action)
+                            }
+                        },
+                        |text| line(out, text),
+                    )?;
+                }
+                Ok(())
+            },
+        );
         if let Some(error) = &host.failure {
             break End::Failure(error.clone());
         }

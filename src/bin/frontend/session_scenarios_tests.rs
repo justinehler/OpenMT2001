@@ -1151,8 +1151,16 @@ fn exercise_original_bonus_initialization() {
         if dismissal < 11 {
             assert_eq!(status.prompts[0].dismissal_id, (dismissal + 1) as u32);
         } else {
-            assert_eq!(status.tutorial_message.unwrap().dismissal_id, 12);
+            assert_eq!(status.tutorial_message.as_ref().unwrap().dismissal_id, 12);
             assert_eq!(status.tutorial_enabled_controls, vec![14, 103]);
+            let navigator =
+                crate::navigator::Navigator::load(&index, &archive, &board.blocks, &executable)
+                    .unwrap();
+            crate::navigator::hover_tests::assert_tutorial_two(
+                &status,
+                navigator.bounds,
+                &board.blocks,
+            );
             assert_eq!(
                 status
                     .tutorial_interaction
@@ -3078,6 +3086,16 @@ fn tutorial_three_to_five_body(
 #[test]
 #[ignore = "requires original Tutorial6 scripts, models and management assets"]
 fn original_tutorial_six_management_flow() {
+    tutorial_six_management_flow(false);
+}
+
+#[test]
+#[ignore = "requires shipped Tutorial6 scripts, scene and management assets"]
+fn original_tutorial_six_hover_restrictions() {
+    tutorial_six_management_flow(true);
+}
+
+fn tutorial_six_management_flow(hover_only: bool) {
     let _warnings = openmt2001::lua4::deny_warnings();
     let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
     let executable = read("OPENMT2001_EXE");
@@ -3236,11 +3254,12 @@ fn original_tutorial_six_management_flow() {
         .flat_map(|y| (0..1280).step_by(4).map(move |x| [x, y]))
         .find_map(|point| {
             selection
-                .pick(camera, &scene, point, None)
+                .pick_restricted(camera, &scene, point, None, gate.building_restriction())
                 .and_then(|hit| hit.building)
                 .filter(|&building| scene.inspection_buildings[building].runtime_slot == Some(8))
         })
         .expect("original City cafe8 is actually pickable in the Pacific scene");
+    assert_tutorial_building_hover(&selection, &scene, camera, gate, 8, 7);
     let selected = scene.inspection_buildings[picked].runtime_slot.unwrap();
     assert!(
         host.tutorial_pick(
@@ -3342,12 +3361,14 @@ fn original_tutorial_six_management_flow() {
         host.status(&session).tutorial_message.unwrap().dismissal_id,
         12
     );
+    let gate = host.status(&session).tutorial_interaction;
+    assert_tutorial_building_hover(&selection, &scene, camera, gate, 7, 8);
     let owned = (0..960)
         .step_by(4)
         .flat_map(|y| (0..1280).step_by(4).map(move |x| [x, y]))
         .find_map(|point| {
             selection
-                .pick(camera, &scene, point, None)
+                .pick_restricted(camera, &scene, point, None, gate.building_restriction())
                 .and_then(|hit| hit.building)
                 .filter(|&building| scene.inspection_buildings[building].runtime_slot == Some(7))
         })
@@ -3361,6 +3382,14 @@ fn original_tutorial_six_management_flow() {
         )
         .unwrap()
     );
+    assert_eq!(
+        host.status(&session).prompts.last().unwrap().dismissal_id,
+        13
+    );
+    if hover_only {
+        fs::remove_file(profile).unwrap();
+        return;
+    }
     session
         .dispatch_session_event("InterfacePromptDismiss", 13, &assets, false)
         .unwrap();
@@ -5731,4 +5760,42 @@ fn all_original_campaign_scenarios_initialize() {
         "{successes}/48 initialized; remaining:\n{}",
         failures.join("\n")
     );
+}
+
+// Production picker over the shipped Tutorial 6 scene, for both reversed gates.
+fn assert_tutorial_building_hover(
+    selection: &crate::selection::Assets,
+    scene: &openmt2001::render_scene::Scene,
+    camera: openmt2001::flyby::CameraSample,
+    gate: crate::tutorial_two_interaction::State,
+    permitted: usize,
+    forbidden: usize,
+) {
+    assert_eq!(gate.building_restriction(), Some(permitted as u32));
+    for slot in [permitted, forbidden] {
+        let point = (0..960)
+            .step_by(8)
+            .flat_map(|y| (0..1280).step_by(8).map(move |x| [x, y]))
+            .find(|&point| {
+                selection
+                    .pick(camera, scene, point, None)
+                    .and_then(|hit| hit.building)
+                    .is_some_and(|i| scene.inspection_buildings[i].runtime_slot == Some(slot))
+            })
+            .expect("shipped Tutorial 6 building has an unrestricted hit");
+        let hit =
+            selection.pick_restricted(camera, scene, point, None, gate.building_restriction());
+        let building = hit
+            .and_then(|hit| hit.building)
+            .and_then(|i| scene.inspection_buildings[i].runtime_slot);
+        if slot == permitted {
+            assert_eq!(building, Some(permitted));
+            assert_eq!(
+                gate.callback(crate::tutorial_two_interaction::Pick::Building { slot }),
+                Some(2)
+            );
+        } else {
+            assert_ne!(building, Some(forbidden));
+        }
+    }
 }

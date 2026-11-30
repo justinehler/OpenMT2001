@@ -1951,6 +1951,26 @@ fn camera_uniform(camera: [f32; 16], fog: Option<EyeFog>) -> Result<[f32; 24], S
     Ok(values)
 }
 
+#[test]
+fn fog_uniform_switch_preserves_enabled_bytes_and_disables_blending() {
+    let camera = [1.; 16];
+    let fog = EyeFog {
+        color: 0xff4080c0,
+        start: 100.,
+        end: 3000.,
+    };
+    let mut expected = [0.; 24];
+    expected[..16].copy_from_slice(&camera);
+    expected[16..22].copy_from_slice(&[64. / 255., 128. / 255., 192. / 255., 1., 100., 3000.]);
+    assert_eq!(
+        camera_uniform(camera, Some(fog)).unwrap().map(f32::to_bits),
+        expected.map(f32::to_bits)
+    );
+    let off = camera_uniform(camera, None).unwrap();
+    assert_eq!(off[..16], camera);
+    assert_eq!(off[16..], [0.; 8]);
+}
+
 fn expand_vertices(draw: &TexturedDraw<'_>) -> Result<Vec<[f32; 14]>, String> {
     if draw
         .specular

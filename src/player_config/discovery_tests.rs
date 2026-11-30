@@ -1,0 +1,112 @@
+use super::*;
+
+pub(in crate::player_config) fn tree(root: &Path) -> GamePaths {
+    for directory in [
+        "gamedata",
+        "parameters",
+        "scripts/DEFAULT",
+        "language/usa",
+        "max/BuildEditorModels",
+    ] {
+        fs::create_dir_all(root.join(directory)).unwrap();
+    }
+    for name in [
+        "mc.exe",
+        "scripts/MAPS/intromap.lua",
+        "language/usa/tycoon.off",
+        "language/usa/tycoon.bin",
+        "language/usa/Warning.tga",
+        "language/usa/loading.tga",
+        "max/archive.DIR",
+        "max/archive.bin",
+        "max/BuildEditorModels/BuildFile.dat",
+        "gamedata/Screens/DeepRed.tga",
+        "gamedata/infogrames.mpg",
+        "gamedata/sound/high/spot_any_ui_lightclick.wav",
+    ] {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"synthetic").unwrap();
+    }
+    discover(root, None).unwrap()
+}
+#[test]
+fn installed_folder_derives_all_paths_and_does_not_modify_sources() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = tree(temp.path());
+    assert_eq!(paths.assets, fs::canonicalize(temp.path()).unwrap());
+    assert_eq!(paths.scene_root, paths.assets.join("max"));
+    assert_eq!(paths.executable, paths.assets.join("mc.exe"));
+    assert_eq!(
+        paths.intro_map,
+        paths.assets.join("scripts/MAPS/intromap.lua")
+    );
+    assert_eq!(paths.language, paths.assets.join("language/usa"));
+    paths.validate().unwrap();
+    assert!(!temp.path().join("Standard").exists());
+}
+#[test]
+fn all_supported_locale_codes_are_discoverable() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    tree(root);
+    for code in languages() {
+        let language = root.join("language").join(code);
+        fs::create_dir_all(&language).unwrap();
+        for name in ["tycoon.off", "tycoon.bin"] {
+            fs::write(language.join(name), b"synthetic").unwrap();
+        }
+        assert_eq!(
+            discover(root, Some(code)).unwrap().language,
+            fs::canonicalize(language).unwrap()
+        );
+    }
+    assert_eq!(languages().count(), 11);
+    assert_eq!(
+        discover(root, None).unwrap().language.file_name().unwrap(),
+        "usa"
+    );
+}
+#[test]
+fn older_and_unrecognized_metadata_is_advisory_and_changes_notice_identity() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = tree(temp.path());
+    paths.validate().unwrap();
+    let first = version_notice(&paths).unwrap().unwrap();
+    assert!(first.message.contains("Unrecognized executable build"));
+    assert!(first.message.contains("script fixes may be absent"));
+    fs::write(&paths.executable, b"another synthetic executable").unwrap();
+    let second = version_notice(&paths).unwrap().unwrap();
+    assert_ne!(first.fingerprint, second.fingerprint);
+    // No hard hash gate: this tree remains structurally valid.
+    paths.validate().unwrap();
+}
+#[test]
+fn missing_file_error_names_the_exact_location() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = tree(temp.path());
+    fs::remove_file(paths.scene_root.join("archive.bin")).unwrap();
+    let error = paths.validate().unwrap_err();
+    assert!(error.contains(&paths.scene_root.join("archive.bin").display().to_string()));
+}
+#[test]
+fn sources_needing_extraction_get_specific_next_steps() {
+    let temp = tempfile::tempdir().unwrap();
+    assert!(
+        discover(&temp.path().join("game.iso"), None)
+            .unwrap_err()
+            .contains("ISO disc image")
+    );
+    fs::create_dir(temp.path().join("Monopoly Tycoon")).unwrap();
+    fs::write(temp.path().join("Monopoly Tycoon/data1.cab"), b"synthetic").unwrap();
+    let error = discover(temp.path(), None).unwrap_err();
+    assert!(error.contains("InstallShield"));
+    assert!(error.contains("1.4 patch"));
+    fs::remove_dir_all(temp.path().join("Monopoly Tycoon")).unwrap();
+    fs::create_dir(temp.path().join("Standard")).unwrap();
+    assert!(
+        discover(temp.path(), None)
+            .unwrap_err()
+            .contains("explicit path flags")
+    );
+}
