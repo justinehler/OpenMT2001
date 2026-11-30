@@ -64,6 +64,13 @@ pub struct Presenter {
     pub frame_profile: Option<Profile>,
 }
 impl Presenter {
+    /// Keep provenance visible through every host title change, outside the
+    /// rendered original-game screens.
+    pub fn set_title(&self, title: &str) {
+        self.window
+            .set_title(&crate::build_info::window_title(title));
+    }
+
     pub async fn new(window: Arc<Window>) -> Result<Self, Box<dyn std::error::Error>> {
         Self::with_settings(window, &RenderSettings::original()).await
     }
