@@ -35,12 +35,14 @@ are published every night as the
 They contain the engine and a minimal LGPL FFmpeg decoder; you still need your own game files.
 
 1. Download and extract the archive for your platform.
-2. The builds are unsigned. On macOS, clear the download quarantine first:
-   `xattr -dr com.apple.quarantine openmt2001-macos-arm64`. On Windows,
+2. The builds are unsigned. On macOS, clear the download quarantine on the
+   extracted app first: `xattr -dr com.apple.quarantine "/path/to/OpenMT2001.app"`.
+   Only do this for a build you trust. On Windows,
    choose "More info", then "Run anyway" if SmartScreen warns. On Linux,
    install the ALSA and xkbcommon runtime libraries (`libasound2`,
    `libxkbcommon0`) if they are missing.
-3. Run `openmt2001` (or `openmt2001.exe`) from a terminal with the same
+3. On macOS, follow the application instructions below. On Linux or Windows,
+   run `openmt2001` (or `openmt2001.exe`) from a terminal with the same
    arguments as `game` below, pointing at your extracted v1.4 files, for
    example `./openmt2001 --menu --assets /path/to/installer --scene-root /path/to/max
    --executable /path/to/v1.4/mc.exe --intro-map /path/to/v1.4/scripts/MAPS/intromap.lua
@@ -49,6 +51,35 @@ They contain the engine and a minimal LGPL FFmpeg decoder; you still need your o
    To override it, pass `--ffmpeg /path/to/ffmpeg` or set `OPENMT2001_FFMPEG`.
    Without flags, paths are relative to the current directory: `assets/`,
    `max/`, `mc.exe`, `scripts/MAPS/intromap.lua` and `language/usa/`.
+
+### macOS application
+
+Extract `OpenMT2001.app`, move it to a location of your choice (such
+as `~/Applications`), and double-click it in Finder. No Terminal window is
+needed. The app runs natively on Apple Silicon; its metadata records the
+minimum macOS version required by the packaged engine and decoder.
+
+Game-folder selection and saved setup are being added separately. Until that
+setup is included in your build, launch with explicit absolute game paths:
+
+```sh
+open "/path/to/OpenMT2001.app" --args --menu \
+  --assets "/path/to/extracted/installer" --scene-root "/path/to/game/max" \
+  --executable "/path/to/game/mc.exe" \
+  --intro-map "/path/to/game/scripts/MAPS/intromap.lua" \
+  --language "/path/to/game/language/usa" --ffmpeg "/path/to/ffmpeg"
+```
+
+Finder starts the app without a shell and with a minimal PATH. Startup errors,
+native messages and panic output are saved to
+`~/Library/Logs/OpenMT2001/openmt2001.log`. In Finder, choose **Go → Go to
+Folder** and paste `~/Library/Logs/OpenMT2001` to find it. Logs append across
+launches; on a launch after 8 MiB, the old log becomes `openmt2001.previous.log`.
+Terminal launches retain their terminal output. Profiles, saves and engine
+settings use `~/Library/Application Support/OpenMT2001`; Alt+F5 screenshots
+are saved in its `screenshots` folder. The app never needs to write inside
+its bundle. Allow local-network access when using multiplayer; it is used
+to discover and connect to other players.
 
 ## Running a source build
 

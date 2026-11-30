@@ -112,6 +112,12 @@ pub(super) fn edit_terms(
                     word(&before, 0x1c4 + slot * 4), word(&after, 0x1c4 + slot * 4), after[0x208]
                 ));
                 }
+            } else if class == APARTMENT {
+                detail.push_str(&format!(
+                    ", pending_before_bits={:#010x}, pending_after_bits={:#010x}, applied_before_bits={:#010x}, applied_after_bits={:#010x}, dirty={}",
+                    word(&before, 0x204), word(&after, 0x204),
+                    word(&before, 0x1dc), word(&after, 0x1dc), after[0x208]
+                ));
             }
             if session.connected.is_none() {
                 let identity = word(&after, 0x210);
@@ -133,9 +139,12 @@ pub(super) fn edit_terms(
 
 pub(super) fn validate_local(script: &super::actions::Script) -> Result<(), String> {
     for timed in &script.actions {
-        if !matches!(timed.action, Action::Price { .. } | Action::Stock { .. }) {
+        if !matches!(
+            timed.action,
+            Action::Price { .. } | Action::Stock { .. } | Action::Rent { .. }
+        ) {
             return Err(format!(
-                "--actions line {}: {} is unsupported in a local run; only price and stock are supported",
+                "--actions line {}: {} is unsupported in a local run; only price, stock and rent are supported",
                 timed.line,
                 timed.action.name()
             ));
@@ -170,6 +179,11 @@ pub(super) fn apply_local(
                 increase,
             }
         }),
+        Action::Rent { category, steps } => {
+            edit_terms(session, assets, *category, APARTMENT, *steps, |increase| {
+                edit::Action::Rent { increase }
+            })
+        }
         _ => Err(format!("{} is unsupported in a local run", action.name())),
     }
 }
@@ -181,15 +195,17 @@ mod tests {
     #[test]
     fn local_actions_reject_unsupported_commands_before_running() {
         let script =
-            super::super::actions::Script::parse("10000 price 30 0 +1\n20000 rent 30 -1").unwrap();
+            super::super::actions::Script::parse("10000 rent 30 +1\n20000 demolish 30").unwrap();
         assert_eq!(
             validate_local(&script).unwrap_err(),
-            "--actions line 2: rent is unsupported in a local run; only price and stock are supported"
+            "--actions line 2: demolish is unsupported in a local run; only price, stock and rent are supported"
         );
         assert!(
             validate_local(
-                &super::super::actions::Script::parse("10000 price 30 0 +1\n20000 stock 30 0 -1")
-                    .unwrap()
+                &super::super::actions::Script::parse(
+                    "10000 price 30 0 +1\n20000 stock 30 0 -1\n30000 rent 30 +1"
+                )
+                .unwrap()
             )
             .is_ok()
         );
