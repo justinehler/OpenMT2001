@@ -36,6 +36,7 @@ fn query(
 ) -> Option<QueryHit> {
     hover_mode(
         &QueryProjection::new(640., 480., 45., 4., 3000.).unwrap(),
+        &PickingBoxFaces::authored(),
         categories,
         selected,
         [320, 240],
