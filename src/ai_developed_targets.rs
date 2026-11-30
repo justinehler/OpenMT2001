@@ -279,10 +279,9 @@ pub fn fill(
 ) -> Result<bool, String> {
     *count = 0;
     let windows = crate::ai_selection::windows(player, w.profiles, w.hour)?;
-    let profile = w
-        .profiles
-        .get(word(&player.bytes, 0x150) as usize)
-        .ok_or("AI developed profile missing")?;
+    let profile =
+        crate::ai_profiles::from_character(w.profiles, word(&player.bytes, 0x150) as usize)
+            .ok_or("AI developed profile missing")?;
     let threshold = i32::from(
         *profile
             .get(0x5c8 + word(&player.bytes, 0x13f4) as usize * 36)

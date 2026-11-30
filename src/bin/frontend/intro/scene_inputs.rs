@@ -3,6 +3,9 @@ use super::*;
 use openmt2001::stall::{ReceiverExt, SenderExt};
 
 impl SceneInputs {
+    pub(super) fn image(&self) -> Result<openmt2001::pe::PeImage<'_>, String> {
+        openmt2001::pe::PeImage::with_game_data(&self.executable, &self.game_data)
+    }
     pub(super) fn styled_board(
         &self,
         image: &openmt2001::pe::PeImage<'_>,
@@ -299,6 +302,13 @@ impl SceneInputs {
                 } else {
                     None
                 };
+                let navigator_worker = if produce_camera && !review_camera {
+                    let (worker, ui) = crate::live_host::navigator_input::channel();
+                    loaded.navigator_input = Some(ui);
+                    Some(worker)
+                } else {
+                    None
+                };
                 let ui_camera_reader = if produce_camera && !review_camera {
                     let (publisher, reader) =
                         crate::save_menu::camera_source::channel(session.world.topology.epoch());
@@ -323,6 +333,7 @@ impl SceneInputs {
                     if produce_camera {
                         host.enable_direct_end_presentation();
                     }
+                    host.navigator_input = navigator_worker;
                     macro_rules! cancelled_session {
                         () => {{
                             host.retire_direct_end_presentation();
@@ -359,7 +370,8 @@ impl SceneInputs {
                     if let Some((worker, capture, pavement)) = camera_connection {
                         // Host already classifies the typed install result;
                         // explicit retirement is not an incomplete simulation.
-                        match openmt2001::pe::PeImage::parse(&self.executable)
+                        match self
+                            .image()
                             .map_err(crate::live_host::camera_bridge::RequestError::from)
                             .and_then(|image| {
                                 host.install_camera_bridge(
@@ -421,7 +433,7 @@ impl SceneInputs {
                     {
                         host.fail(error);
                     }
-                    let image = match openmt2001::pe::PeImage::parse(&self.executable) {
+                    let image = match self.image() {
                         Ok(value) => value,
                         Err(error) => {
                             eprintln!("{error}");
@@ -1158,7 +1170,7 @@ impl SceneInputs {
                                             "Stopped session cannot submit construction".into()
                                         );
                                     }
-                                    let image = openmt2001::pe::PeImage::parse(&self.executable)?;
+                                    let image = self.image()?;
                                     let board = self.styled_board(&image)?;
                                     let file =
                                         openmt2001::build_file::BuildFile::parse(&self.build_file)?;
@@ -1233,7 +1245,7 @@ impl SceneInputs {
         let directory = request.launch.directory.clone();
         let profile_name = request.launch.participants[0].name.clone();
         let difficulty = request.launch.difficulty;
-        let image = openmt2001::pe::PeImage::parse(&self.executable)?;
+        let image = self.image()?;
         let board = self.styled_board(&image)?;
         let file = openmt2001::build_file::BuildFile::parse(&self.build_file)?;
         let index =
@@ -1270,9 +1282,11 @@ impl SceneInputs {
             .as_secs() as u32;
         let mut session = crate::fresh_city::Session::initialize_joined(
             crate::fresh_city::Inputs {
-                tree_locators: Some(
-                    openmt2001::trees::Assets::load(&image, &index, &self.archive)?.locators,
-                ),
+                tree_locators: Some(openmt2001::trees::ambient_locators(
+                    &image,
+                    &index,
+                    &self.archive,
+                )?),
                 image: &image,
                 board: &board,
                 file: &file,
@@ -1362,7 +1376,7 @@ impl SceneInputs {
                 "level {scenario_id} is absent from the selected profile catalog"
             ));
         }
-        let image = openmt2001::pe::PeImage::parse(&self.executable)?;
+        let image = self.image()?;
         let board = self.styled_board(&image)?;
         let file = openmt2001::build_file::BuildFile::parse(&self.build_file)?;
         let index =
@@ -1391,9 +1405,11 @@ impl SceneInputs {
         // Reproducible preview policy. These unspecified prior bytes are not
         // original captured stack data, nor is seed0 the original host seed.
         let input = crate::fresh_city::Inputs {
-            tree_locators: Some(
-                openmt2001::trees::Assets::load(&image, &index, &self.archive)?.locators,
-            ),
+            tree_locators: Some(openmt2001::trees::ambient_locators(
+                &image,
+                &index,
+                &self.archive,
+            )?),
             image: &image,
             board: &board,
             file: &file,
@@ -1510,7 +1526,7 @@ impl SceneInputs {
         let bytes =
             openmt2001::stall::read(path, openmt2001::stall_site!("scenario/audio file read"))
                 .map_err(|e| format!("{}: {e}", path.display()))?;
-        let image = openmt2001::pe::PeImage::parse(&self.executable)?;
+        let image = self.image()?;
         let scripts = self.maps.parent().ok_or("script directory missing")?;
         let catalog = crate::campaign_store::load_catalog(&image, scripts)?;
         let (save, index, [id, _, _, difficulty]) =
@@ -1551,9 +1567,11 @@ impl SceneInputs {
         let mut restored_presentation = Vec::new();
         let mut session = crate::fresh_city::Session::load_original_joined(
             crate::fresh_city::Inputs {
-                tree_locators: Some(
-                    openmt2001::trees::Assets::load(&image, &index, &self.archive)?.locators,
-                ),
+                tree_locators: Some(openmt2001::trees::ambient_locators(
+                    &image,
+                    &index,
+                    &self.archive,
+                )?),
                 image: &image,
                 board: &board,
                 file: &file,
@@ -1916,7 +1934,7 @@ impl SceneInputs {
             scene::SceneBuilding,
         };
         self.ensure_appearance_assets(cache)?;
-        let image = openmt2001::pe::PeImage::parse(&self.executable)?;
+        let image = self.image()?;
         let board = self.styled_board(&image)?;
         let file = openmt2001::build_file::BuildFile::parse(&self.build_file)?;
         let mut prepared = std::collections::BTreeMap::new();
@@ -2051,7 +2069,7 @@ impl SceneInputs {
         }) {
             return Ok(());
         }
-        let image = openmt2001::pe::PeImage::parse(&self.executable)?;
+        let image = self.image()?;
         let board = self.styled_board(&image)?;
         let file = openmt2001::build_file::BuildFile::parse(&self.build_file)?;
         let mut prepared = std::collections::BTreeMap::new();
@@ -2195,7 +2213,7 @@ impl SceneInputs {
         cache: &mut SnapshotCache,
     ) -> Result<LoadedInspection, String> {
         let started = Instant::now();
-        let image = openmt2001::pe::PeImage::parse(&self.executable)?;
+        let image = self.image()?;
         let index =
             openmt2001::archive::ArchiveIndex::parse(&self.directory, self.archive.len() as u64)
                 .map_err(|e| e.to_string())?;
@@ -2356,36 +2374,45 @@ impl SceneInputs {
         let landlord_medallion_draws = medallions_start..scene.draws.len();
         let scaffold_elapsed = scaffold_started.elapsed();
         let city_elapsed = started.elapsed();
-        if cache.trees.is_none() {
-            cache.trees = Some(std::sync::Arc::new(crate::tree_scene::Resources::load(
-                &image,
-                &index,
-                &self.archive,
-                &self.suncols,
-            )?));
-        }
-        let resources = cache.trees.as_ref().unwrap().clone();
-        let mut trees = if let Some(state) = &session.models.tree_state {
-            let pool = state.borrow();
-            if !cache
-                .tree_instances
-                .as_ref()
-                .is_some_and(|(revision, instances)| {
-                    *revision == pool.revision() && instances.matches(pool.pool())
-                })
-            {
-                cache.tree_instances =
-                    Some((pool.revision(), resources.instances(pool.pool().clone())?));
+        let trees = if image
+            .game_data()?
+            .get(openmt2001::game_data::presentation::TREES)
+            .is_ok()
+        {
+            if cache.trees.is_none() {
+                cache.trees = Some(std::sync::Arc::new(crate::tree_scene::Resources::load(
+                    &image,
+                    &index,
+                    &self.archive,
+                    &self.suncols,
+                )?));
             }
-            crate::tree_scene::Layer::with_instances(
-                resources,
-                cache.tree_instances.as_ref().unwrap().1.clone(),
-                self.compatibility,
-            )
+            let resources = cache.trees.as_ref().unwrap().clone();
+            let mut trees = if let Some(state) = &session.models.tree_state {
+                let pool = state.borrow();
+                if !cache
+                    .tree_instances
+                    .as_ref()
+                    .is_some_and(|(revision, instances)| {
+                        *revision == pool.revision() && instances.matches(pool.pool())
+                    })
+                {
+                    cache.tree_instances =
+                        Some((pool.revision(), resources.instances(pool.pool().clone())?));
+                }
+                crate::tree_scene::Layer::with_instances(
+                    resources,
+                    cache.tree_instances.as_ref().unwrap().1.clone(),
+                    self.compatibility,
+                )
+            } else {
+                crate::tree_scene::Layer::new(resources, self.compatibility)
+            };
+            trees.attach(&mut scene);
+            Some(trees)
         } else {
-            crate::tree_scene::Layer::new(resources, self.compatibility)
+            None
         };
-        trees.attach(&mut scene);
         if cache.people.is_none() {
             cache.people = Some(crate::people_scene::Resources::new(
                 session,
@@ -2495,6 +2522,7 @@ impl SceneInputs {
             );
         }
         Ok(LoadedInspection {
+            navigator_input: None,
             tutorial_session: session.tutorial_state == 1,
             camera_epoch: None,
             camera_publisher: None,
@@ -2543,7 +2571,7 @@ impl SceneInputs {
             detail_visibility,
             status: None,
             fresh_session: None,
-            trees: Some(trees),
+            trees,
             people: Some(people),
             vehicles: Some(vehicles),
             transport: Some(transport),
@@ -2599,6 +2627,7 @@ impl SceneInputs {
             Some(&self.style),
         )
         .map(|scene| LoadedInspection {
+            navigator_input: None,
             tutorial_session: false,
             camera_epoch: None,
             camera_publisher: None,

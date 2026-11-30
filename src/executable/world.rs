@@ -7,6 +7,9 @@ use super::{
 use crate::pe::PeImage;
 use sha2::{Digest, Sha256};
 
+pub mod map_names;
+pub mod topology;
+
 pub const CATEGORY_CATALOG: &str = "world.category_catalog";
 pub const DISTRICT_CATALOG: &str = "world.district_catalog";
 pub const BOARD_STYLES: &str = "world.board_styles";
@@ -23,6 +26,7 @@ pub struct Category {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CategoryCatalog {
     pub rows: [Category; 52],
+    pub sentinel_is_utility: Option<bool>,
     // Preserve the initial-condition fields exactly until that family's typed
     // migration. These bytes never become an address-keyed game-facing API.
     encoded: Vec<u8>,
@@ -53,6 +57,15 @@ pub struct BoardStyles {
 }
 
 impl PeImage<'_> {
+    pub fn world_topology(&self) -> Result<topology::Topology, String> {
+        topology::extract(self.raw())
+    }
+    pub fn world_map_names(&self) -> Result<&map_names::MapNames, String> {
+        self.map_names
+            .get_or_init(|| map_names::MapNames::extract(self.raw()))
+            .as_ref()
+            .map_err(Clone::clone)
+    }
     pub fn world_category_catalog(&self) -> Result<CategoryCatalog, String> {
         category_catalog(self.raw())
     }
@@ -68,7 +81,9 @@ impl PeImage<'_> {
 /// twelve 60-byte district rows. Counts, encodings and relationships identify
 /// whole families, never a copied name, short signature or guessed delta.
 pub fn category_catalog(raw: &RawPe<'_>) -> Result<CategoryCatalog, String> {
-    locate(raw, CATEGORY_CATALOG, 52 * 88, 0, decode_categories, true)
+    let mut catalog = locate(raw, CATEGORY_CATALOG, 52 * 88, 0, decode_categories, true)?;
+    catalog.sentinel_is_utility = sentinel_is_utility(raw, &catalog).ok();
+    Ok(catalog)
 }
 pub fn district_catalog(raw: &RawPe<'_>) -> Result<DistrictCatalog, String> {
     locate(raw, DISTRICT_CATALOG, 12 * 60, 1, decode_districts, true)
@@ -82,6 +97,52 @@ pub fn board_styles(raw: &RawPe<'_>) -> Result<BoardStyles, String> {
         pavement: districts.rows.each_ref().map(|row| row.pavement),
         text: districts.rows.map(|row| row.text),
     })
+}
+
+/// Four signed category identities at +0x2c in each district record.
+pub(crate) fn group_membership(
+    raw: &RawPe<'_>,
+) -> Result<crate::game_data::world::GroupMembership, String> {
+    fn decode(bytes: &[u8]) -> Option<crate::game_data::world::GroupMembership> {
+        decode_districts(bytes)?;
+        let categories = std::array::from_fn(|i| {
+            std::array::from_fn(|j| word(&bytes[i * 60 + 0x2c + j * 4..]) as i32)
+        });
+        categories
+            .iter()
+            .flatten()
+            .all(|id| (-1..52).contains(id))
+            .then_some(crate::game_data::world::GroupMembership { categories })
+    }
+    locate(raw, "world.group_membership", 12 * 60, 1, decode, true)
+}
+
+/// The -1 query aliases the byte before the first category. Retain that
+/// source-backed predicate too, without exposing a native address to AI.
+pub(crate) fn sentinel_is_utility(
+    raw: &RawPe<'_>,
+    catalog: &CategoryCatalog,
+) -> Result<bool, String> {
+    let mut found = None;
+    for section in raw.sections() {
+        let bytes = raw.file_at(section.raw)?;
+        for (offset, row) in bytes.windows(catalog.encoded().len()).enumerate() {
+            if row == catalog.encoded() {
+                if found.is_some() {
+                    return Err("world.category_sentinel: ambiguous".into());
+                }
+                let value = *bytes
+                    .get(
+                        offset
+                            .checked_sub(84)
+                            .ok_or("world.category_sentinel: missing")?,
+                    )
+                    .ok_or("world.category_sentinel: missing")?;
+                found = Some(matches!(value, 10 | 11));
+            }
+        }
+    }
+    found.ok_or_else(|| "world.category_sentinel: missing".into())
 }
 
 // Whole-file identities and source offsets are metadata, not payload signatures.
@@ -129,16 +190,7 @@ fn locate<T>(
             // Invalid metadata falls through to the same bounded discovery.
         }
     }
-    if raw
-        .sections()
-        .iter()
-        .try_fold(0usize, |n, section| n.checked_add(section.raw.len))
-        .is_none_or(|len| len > 64 * 1024 * 1024)
-    {
-        return Err(format!(
-            "city dependency {name}: discovery size bound exceeded"
-        ));
-    }
+    discovery_bound(raw, name)?;
     let mut found = None;
     for section in raw.sections() {
         let bytes = raw.file_at(section.raw)?;
@@ -152,6 +204,20 @@ fn locate<T>(
         }
     }
     found.ok_or_else(|| format!("city dependency {name}: missing or malformed"))
+}
+
+fn discovery_bound(raw: &RawPe<'_>, name: &str) -> Result<(), String> {
+    if raw
+        .sections()
+        .iter()
+        .try_fold(0usize, |n, section| n.checked_add(section.raw.len))
+        .is_none_or(|len| len > 64 * 1024 * 1024)
+    {
+        return Err(format!(
+            "city dependency {name}: discovery size bound exceeded"
+        ));
+    }
+    Ok(())
 }
 
 fn word(bytes: &[u8]) -> u32 {
@@ -210,6 +276,7 @@ fn decode_categories(bytes: &[u8]) -> Option<CategoryCatalog> {
         return None;
     }
     Some(CategoryCatalog {
+        sentinel_is_utility: None,
         rows,
         encoded: bytes.to_vec(),
     })

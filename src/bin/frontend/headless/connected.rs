@@ -139,6 +139,7 @@ pub type Staged = crate::intro::connected_start::Prepared;
 pub fn inputs(
     paths: &super::Paths,
     process: crate::live_host::process_runtime::Handle,
+    game_data: std::sync::Arc<openmt2001::game_data::GameDataStore>,
 ) -> Result<Inputs, String> {
     crate::intro::connected_start::headless_inputs(
         &paths.installer,
@@ -147,6 +148,7 @@ pub fn inputs(
         &paths.scripts,
         &paths.language,
         process,
+        game_data,
     )
 }
 

@@ -856,7 +856,7 @@ impl<'a, 'data> Tables<'a, 'data> {
     ) -> Result<crate::fresh_city::Inputs<'a, 'data>, String> {
         let (image, index, archive) = (self.image, self.index, &self.files.archive[..]);
         Ok(crate::fresh_city::Inputs {
-            tree_locators: Some(openmt2001::trees::Assets::load(image, index, archive)?.locators),
+            tree_locators: Some(openmt2001::trees::ambient_locators(image, index, archive)?),
             image,
             board: self.board,
             file: self.file,
@@ -921,7 +921,13 @@ pub fn run(options: &Options, out: &mut dyn Write) -> Result<End, String> {
 fn run_city(options: &Options, out: &mut dyn Write) -> Result<End, String> {
     let files = Files::load(&options.paths)?;
     let paths = &options.paths;
-    let image = openmt2001::pe::PeImage::parse(&files.executable)?;
+    let game_data = std::sync::Arc::new(openmt2001::executable::game_data::extract(
+        &openmt2001::pe::PeImage::parse(&files.executable)?.with_source_language(
+            &openmt2001::packed_language::PackedLanguage::load(&paths.language.join("tycoon"))?,
+        ),
+        openmt2001::executable::notice::Report::current(),
+    )?);
+    let image = openmt2001::pe::PeImage::with_game_data(&files.executable, &game_data)?;
     // The default board, as the game's block_sidewalk_labels::load_style.
     let style = openmt2001::board_style::Style::load(
         &image,
@@ -946,7 +952,11 @@ fn run_city(options: &Options, out: &mut dyn Write) -> Result<End, String> {
     // A connected start first runs the lobby and validates the staged content
     // with every peer, as the windowed game does before its session worker.
     let connected_inputs = match options.start.connected() {
-        true => Some(connected::inputs(paths, process.clone())?),
+        true => Some(connected::inputs(
+            paths,
+            process.clone(),
+            game_data.clone(),
+        )?),
         false => None,
     };
     let (mut connected_start, mut peer) = (None, None);

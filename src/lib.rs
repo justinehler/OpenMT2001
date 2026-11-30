@@ -28,6 +28,8 @@ pub mod ffmpeg_path;
 /// Test support: locates private original files for original-backed tests.
 #[doc(hidden)]
 pub mod fixtures;
+/// Named, typed inputs retained independently of their source representation.
+pub mod game_data;
 pub mod geometry;
 pub mod hourly;
 pub mod housing;

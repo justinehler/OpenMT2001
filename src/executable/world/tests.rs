@@ -4,7 +4,7 @@ use super::*;
 fn put(bytes: &mut [u8], at: usize, value: u32) {
     bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
 }
-fn fixture() -> Vec<u8> {
+pub(super) fn fixture() -> Vec<u8> {
     let mut bytes = vec![0; 0x6000];
     bytes[..2].copy_from_slice(b"MZ");
     put(&mut bytes, 0x3c, 0x80);
@@ -122,8 +122,10 @@ fn original_world_catalogs_match_offset_oracle() {
     let categories = category_catalog(&raw).unwrap();
     let districts = district_catalog(&raw).unwrap();
     assert_eq!(
-        categories,
-        locate(&raw, CATEGORY_CATALOG, 52 * 88, 0, decode_categories, false).unwrap()
+        categories.rows,
+        locate(&raw, CATEGORY_CATALOG, 52 * 88, 0, decode_categories, false)
+            .unwrap()
+            .rows
     );
     assert_eq!(
         districts,
@@ -149,4 +151,24 @@ fn original_world_catalogs_match_offset_oracle() {
     }
     crate::board_style::Style::from_v14(&PeImage::parse(&bytes).unwrap()).unwrap();
     println!("offset oracle and forced structural discovery agree");
+}
+
+#[test]
+fn authored_city_fixture_preserves_road_geometry_and_resolves_map_names() {
+    let mut bytes = fixture();
+    let map = 0x3000;
+    for y in 1..4 {
+        for x in 1..3 {
+            bytes[map + y * 113 + x] = b'+';
+        }
+    }
+    super::testing::write_city_inputs(&mut bytes, map);
+    let image = PeImage::parse(&bytes).unwrap();
+    let board = crate::board::Board::from_v14(&image).unwrap();
+    assert_eq!(board.roads.len(), 1);
+    assert_eq!(board.roads[0].grid, [1, 1, 2, 3]);
+    assert!(board.blocks.is_empty());
+    let names = image.world_map_names().unwrap();
+    assert_eq!(names.building_kinds[2], "Invented_kind_2");
+    assert_eq!(names.resident_classes[1], "Invented_class_1");
 }
