@@ -72,6 +72,7 @@ fn ordinary_script_rng_continues_after_save_without_touching_other_streams() {
     std::thread::Builder::new()
         .stack_size(32 * 1024 * 1024)
         .spawn(|| {
+            let _warnings = crate::lua4::deny_warnings();
             let read = |key| std::fs::read(crate::fixtures::path(key)).unwrap();
             let executable = read("EXE");
             let directory = read("ARCHIVE_DIR");

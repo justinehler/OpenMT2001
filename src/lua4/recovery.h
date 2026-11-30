@@ -5,13 +5,24 @@
 extern void openmt_lua4_warning(const unsigned char *, size_t);
 extern int32_t openmt_lua4_ftol(double value);
 
-static void script_warning(const char *message) {
+/* Diagnostics belong to this VM, including nested includes and dispatches.
+ * Bound both message count and bytes so a long game cannot grow this record. */
+static void script_warning(mt4_runtime *runtime, const char *message) {
+    if (runtime->warning_count < 8) {
+        size_t length = strlen(message);
+        char *target = runtime->warnings[runtime->warning_count];
+        if (length >= sizeof(runtime->warnings[0])) length = sizeof(runtime->warnings[0]) - 1;
+        memcpy(target, message, length);
+        target[length] = 0;
+    }
+    if (runtime->warning_count != UINT64_MAX) ++runtime->warning_count;
     openmt_lua4_warning((const unsigned char *)message, strlen(message));
 }
 static int script_alert(lua_State *L) {
     /* 4d5230 accepts numbers as strings, ignores all other first arguments. */
+    mt4_runtime *runtime = (mt4_runtime *)lua_touserdata(L, -1);
     const char *message = lua_tostring(L, 1);
-    if (message) script_warning(message);
+    if (message) script_warning(runtime, message);
     return 0;
 }
 static int script_error_message(lua_State *L) {
@@ -34,11 +45,11 @@ static int script_error_message(lua_State *L) {
     lua_rawcall(L, 1, 0);
     return 0;
 }
-static void missing_event(lua_State *L, const char *name) {
+static void missing_event(mt4_runtime *runtime, lua_State *L, const char *name) {
     lua_pushstring(L, "Unable to find event function for ");
     lua_pushstring(L, name);
     lua_concat(L, 2);
-    script_warning(lua_tostring(L, -1));
+    script_warning(runtime, lua_tostring(L, -1));
     lua_pop(L, 1);
 }
 /* The optional initializer restores its saved top even after a failed call.
@@ -46,7 +57,7 @@ static void missing_event(lua_State *L, const char *name) {
  * 505a70 removes the failed invocation, leaving that function for tonumber
  * (zero), rather than a fabricated successful nil result. 4d5d00 then restores
  * the saved top. Do not roll back script/host side effects. */
-static int schedule_named_event(lua_State *L, int32_t argument, int32_t *delay) {
+static int schedule_named_event(mt4_runtime *runtime, lua_State *L, int32_t argument, int32_t *delay) {
     int top = lua_gettop(L), reference = -1;
     lua_pushstring(L, "EVENTINITIALISE_");
     lua_pushvalue(L, 1);
@@ -63,7 +74,7 @@ static int schedule_named_event(lua_State *L, int32_t argument, int32_t *delay) 
     lua_getglobal(L, lua_tostring(L, -1));
     lua_remove(L, -2);
     if (lua_type(L, -1) != LUA_TFUNCTION) {
-        missing_event(L, lua_tostring(L, 1));
+        missing_event(runtime, L, lua_tostring(L, 1));
         lua_settop(L, top);
         return -1;
     }

@@ -154,40 +154,9 @@ fn commit_outcomes(
     Ok(())
 }
 
-/// 0x4e1db0 and 0x4e10c0 close this peer's transport and clear networking:
-/// the game carries on as a local one (0x93bbb9 and the host flag cleared).
-/// Dropping the link ends its worker and transport.
-fn end_network(
-    connected: &mut Option<crate::network::SessionLink>,
-    scheduler: &mut scheduler::Controls,
-    hourly: &mut hourly::Controls,
-) {
-    if connected.take().is_some() {
-        scheduler.network_enabled = false;
-        scheduler.network_override = false;
-        hourly.network_enabled = false;
-        hourly.network_override = false;
-    }
-}
-
-/// `Session::end_connected` over the fields it uses, for a caller that holds
-/// other parts of the session (Options > Quit borrows the level catalog).
-/// Every quit path settles the network this way, so the other peers see this
-/// player leave as a lost connection (0x4e2740 -> 0x450670), and a client
-/// whose host quit loses its host.
-pub fn end_connected(
-    connected: &mut Option<crate::network::SessionLink>,
-    network_command_timer: Option<usize>,
-    timers: &mut [crate::timers::Task],
-    scheduler: &mut scheduler::Controls,
-    hourly: &mut hourly::Controls,
-) -> Result<(), String> {
-    if connected.is_none() {
-        return Ok(());
-    }
-    end_network(connected, scheduler, hourly);
-    crate::player_elimination::finish_local(network_command_timer, timers)
-}
+mod connected_end;
+use connected_end::elimination_end;
+pub use connected_end::end_connected;
 
 /// Finish the ordered role handoff before the Session reactivates its AI.
 pub(crate) fn promote_connection(
@@ -344,13 +313,12 @@ impl Session<'_> {
         // pending flags are retained, matching the original.
         self.reactivate_computer_players(image, false)
     }
-    /// Original 0x4ba1d0's network settlement when a result ends the game on
-    /// a peer that is still connected: 0x4e10c0 closes the transport, then
-    /// 0x450470 disables the network task. A peer whose own player was
-    /// removed already left at that removal (0x48ca40 -> 0x4e1db0, 0x450470).
+    /// Result and Options quit share 0x4ba1d0's roster-dependent network
+    /// settlement. Elimination uses only local end (0x48ca40 -> 0x4e1db0).
     pub fn end_connected(&mut self, policy: &mut Policy) -> Result<(), String> {
         end_connected(
             &mut self.connected,
+            &self.roster.manager.players,
             self.network_command_timer,
             &mut self.hooks.timers,
             &mut policy.scheduler,
@@ -1186,7 +1154,6 @@ impl Session<'_> {
                             };
                             let mut outgoing_auctions=Vec::new();
                             let mut prepared_room=false;
-                            let mut network_ended=false;
                             self.live_commands.drain_scheduling(&mut clocks, |command,enqueue| {
                                 if self.connected.is_some() && !matches!(command,live_commands::Command::Auction{..}|live_commands::Command::CategoryReady{..}|live_commands::Command::PropertyTransfer {..}|live_commands::Command::Build(_)|live_commands::Command::Demolish(_)|live_commands::Command::Open(_)|live_commands::Command::Convert(_)|live_commands::Command::SellBusiness(_)|live_commands::Command::Takeover(_)|live_commands::Command::Terms(_)|live_commands::Command::EventCard(_)
                                     // Kind 9 status and kind 10 removal of a departed player (0x450670).
@@ -1237,13 +1204,11 @@ impl Session<'_> {
                                         enqueue(live_commands::Command::CategoryReady{category},crate::local_commands::Schedule::Normal{due:normal_tick})
                                     }else if let live_commands::Event::Outcome(crate::outcome_notice::Call::Timers(timers))=event {
                                         timers.apply(&mut hooks.borrow_mut().timers);Ok(())
-                                    }else if matches!(event,live_commands::Event::Elimination(crate::player_elimination::Call::NetworkFinalize)) {
-                                        // 0x48ca40 removing this peer's own player: 0x4e1db0 ends
-                                        // the network with keep-transport 0, after this drain.
-                                        network_ended=true;Ok(())
-                                    }else if matches!(event,live_commands::Event::Elimination(crate::player_elimination::Call::FinishLocal)) {
-                                        crate::player_elimination::finish_local(self.network_command_timer,&mut hooks.borrow_mut().timers)?;
-                                        boundary(Event::Command(event),clock).map(|_|())
+                                    }else if let live_commands::Event::Elimination(call @ (crate::player_elimination::Call::NetworkFinalize | crate::player_elimination::Call::FinishLocal))=event {
+                                        elimination_end(call,&mut self.connected,self.network_command_timer,&mut hooks.borrow_mut().timers,scheduler,&mut context.hourly)?;
+                                        if matches!(call,crate::player_elimination::Call::FinishLocal) {
+                                            boundary(Event::Command(event),clock).map(|_|())
+                                        }else{Ok(())}
                                     }else{
                                         command_modal_speed(&event, scheduler);
                                         boundary(Event::Command(event), clock).map(|_| ())
@@ -1259,9 +1224,6 @@ impl Session<'_> {
                                 for (descriptor,additional) in outgoing_auctions {
                                     connection.commands.submit_auction(&connection.worker,descriptor,additional,&mut self.live_commands,&mut runtime.city.categories,clock.timing[0])?;
                                 }
-                            }
-                            if network_ended {
-                                end_network(&mut self.connected, scheduler, &mut context.hourly);
                             }
                             // 0x481680 tests the pause latch 0x8b22d8 right after
                             // this drain. A pause raised earlier in the batch (a

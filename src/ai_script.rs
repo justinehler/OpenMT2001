@@ -66,6 +66,11 @@ const METHODS: [(&str, usize); 22] = [
 ];
 
 impl AiScript {
+    /// Diagnostics from this AI VM, including bootstrap and queued handlers.
+    pub fn warnings(&self) -> crate::lua4::Warnings {
+        self.runtime.warnings()
+    }
+
     pub fn new() -> Result<Self, String> {
         let mut runtime = Runtime::new()?;
         // Original4d72c0 numeric global registrations.
@@ -923,6 +928,7 @@ mod tests {
     #[test]
     #[ignore = "requires tools/native_tutorial_owner.py original twiddle fixture"]
     fn original_twiddle_changes_linked_player_once() {
+        let _warnings = crate::lua4::deny_warnings();
         let bytes = std::fs::read(crate::fixtures::path("NATIVE_TUTORIAL_TWIDDLE")).unwrap();
         assert_eq!(&bytes[..8], b"MTTWIDD0");
         let mut player = crate::player_manager::Player {
@@ -1020,6 +1026,7 @@ mod tests {
     #[test]
     #[ignore = "requires original AI timetable script"]
     fn original_timetable_triggers_use_native_event_prefix() {
+        let _warnings = crate::lua4::deny_warnings();
         let source = std::fs::read(crate::fixtures::path("AI_SCRIPT")).unwrap();
         let mut script = AiScript::new().unwrap();
         let mut profiles = vec![[0; 0x650]; 10];
@@ -1113,6 +1120,7 @@ mod tests {
     #[test]
     #[ignore = "requires supplied DEFAULT script and native preference observations"]
     fn loads_complete_default_and_runs_recovered_events() {
+        let _warnings = crate::lua4::deny_warnings();
         let source = std::fs::read(crate::fixtures::path("AI_SCRIPT")).unwrap();
         let fixture = std::fs::read(crate::fixtures::path("NATIVE_AI_PREFERENCES")).unwrap();
         assert_eq!(&fixture[..8], b"MTAIPRF1");
