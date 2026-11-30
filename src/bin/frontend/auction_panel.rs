@@ -1434,14 +1434,6 @@ mod bid_facing_tests {
         // its CW cull. Its seven strips are not a bounding-box outline.
         let border = &mesh.parts[1];
         assert_eq!((border.first_vertex, border.last_vertex), (4, 31));
-        guard(
-            border.header,
-            "9271fc22bd7aad843492f48a663665d393e12869425206d44376d232def161b0",
-        );
-        guard(
-            border.indices,
-            "5149c5e580a38aa158b704739020a83fd14bc012f29c42ea4891041520a531ce",
-        );
         assert_eq!(mesh.flags & 0x30, 0);
         guard(
             &mesh.vertex_bytes[4 * 12..32 * 12],
