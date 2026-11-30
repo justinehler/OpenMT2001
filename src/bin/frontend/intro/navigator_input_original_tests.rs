@@ -153,11 +153,11 @@ fn original_tutorial_ten_navigator_held_pointer_passes() {
             intro.draw(&presenter).unwrap();
             assert!(intro.inspection.as_ref().unwrap().camera_producer.is_some());
             sender.send(FreshRequest::Run(false)).unwrap();
-            let mut state = status(&mut intro, &sender);
+            let _ = status(&mut intro, &sender);
             // Bootstrap the preceding lesson stages. The two consecutive utility
             // prompts below use only the actual Intro cursor/button/UI-pass path.
             sender.send(FreshRequest::DismissPrompt(2, None)).unwrap();
-            state = status(&mut intro, &sender);
+            let mut state = status(&mut intro, &sender);
             let first = (0..52)
                 .find(|&category_id| {
                     state

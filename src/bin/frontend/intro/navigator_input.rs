@@ -14,7 +14,6 @@ pub(super) fn button(armed: &mut bool, down: bool, over: bool) -> bool {
 }
 impl Intro {
     pub(super) fn navigator_pointer_pass(&mut self) -> Result<(), String> {
-        self.service_camera_turns();
         let active = !self.focus_pending() && self.loading.is_none() && !self.engine_page.visible();
         let Some(view) = &mut self.inspection else {
             return Ok(());
@@ -44,10 +43,19 @@ impl Intro {
                     || view.result_pending.is_some(),
             })?;
         }
+        self.service_camera_turns();
         Ok(())
     }
 }
 impl Inspection {
+    pub(super) fn cancel_navigator_input(&mut self) -> Result<(), String> {
+        self.navigator_pressed = false;
+        if let Some(input) = &self.navigator_input {
+            input.clear()?;
+        }
+        Ok(())
+    }
+
     pub(super) fn service_navigator_input(
         &mut self,
         selection: &crate::selection::Assets,

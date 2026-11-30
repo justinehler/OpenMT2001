@@ -2342,10 +2342,7 @@ impl Intro {
             view.keys = [false; 4];
             view.navigation_pressed = false;
             view.details_pressed = false;
-            view.navigator_pressed = false;
-            if let Some(input) = &view.navigator_input {
-                let _ = input.publish(Default::default());
-            }
+            let _ = view.cancel_navigator_input();
             view.double_click.clear();
             view.stats_panel.cancel_input();
             view.time_panel.cancel_input();

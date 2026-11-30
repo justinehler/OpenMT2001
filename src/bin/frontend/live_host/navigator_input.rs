@@ -49,8 +49,17 @@ impl Ui {
             .map_err(|_| "Navigator input poisoned")? = pointer;
         Ok(())
     }
+    pub fn clear(&self) -> Result<(), String> {
+        self.publish(Pointer::default())
+    }
     pub fn try_recv(&self) -> Result<Request, mpsc::TryRecvError> {
         self.requests.try_recv()
+    }
+}
+impl Drop for Ui {
+    fn drop(&mut self) {
+        // A retired city cannot leave a held pointer in the worker's snapshot.
+        let _ = self.clear();
     }
 }
 impl Worker {
@@ -125,6 +134,25 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cleared_and_retired_ui_cannot_leave_a_held_pointer() {
+        let (mut worker, ui) = channel();
+        worker.previous_down = true;
+        let pointer = Pointer {
+            armed: true,
+            category: Some(7),
+            modal_secondary: false,
+        };
+        ui.publish(pointer).unwrap();
+        assert_eq!(worker.held(worker.pointer().unwrap(), true), Some(7));
+        // Focus loss and opening a secondary modal share this writer.
+        ui.clear().unwrap();
+        assert_eq!(worker.held(worker.pointer().unwrap(), true), None);
+        ui.publish(pointer).unwrap();
+        drop(ui); // city teardown
+        assert_eq!(worker.pointer().unwrap(), Pointer::default());
+        assert_eq!(worker.held(worker.pointer().unwrap(), true), None);
+    }
     #[test]
     fn held_pointer_pass_uses_current_group_and_modal_gate() {
         let (mut worker, ui) = channel();
