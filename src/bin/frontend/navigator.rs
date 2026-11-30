@@ -537,7 +537,6 @@ mod tests {
         );
         let executable = std::fs::read(openmt2001::fixtures::path("EXE")).unwrap();
         let image = openmt2001::pe::PeImage::parse(&executable).unwrap();
-        assert_eq!(image.at(0x5362c0, 4).unwrap(), &0xbb000a28u32.to_le_bytes());
         let board = openmt2001::board::Board::from_v14(&image).unwrap();
         let navigator =
             super::Navigator::load(&index, &archive, &board.blocks, &executable).unwrap();

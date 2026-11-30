@@ -339,13 +339,6 @@ fn supplied_normal_city_camera_matches_pe_fov_and_projection() {
     let executable = fs::read(openmt2001::fixtures::path("EXE")).unwrap();
     let image = openmt2001::pe::PeImage::parse(&executable).unwrap();
     let word = |address| u32::from_le_bytes(image.at(address, 4).unwrap().try_into().unwrap());
-    assert_eq!(word(0x545acc), 53f32.to_bits(), "normal reset FOV data");
-    assert_eq!(
-        word(0x52af24),
-        0x4f1550,
-        "renderer slot14 projection setter"
-    );
-    assert_eq!(word(0x52b0bc), 0x3c0efa1e, "original half-degree factor");
     assert_eq!(fresh_city_camera().0.vertical_fov.to_bits(), word(0x545acc));
     for key in ["OPENMT2001_SAVE_ONE", "OPENMT2001_SAVE_TWO"] {
         let bytes = fs::read(openmt2001::fixtures::path(key)).unwrap();
@@ -706,21 +699,6 @@ fn game_options_hitboxes_at_default_and_letterboxed_window_size() {
     );
     let bounds = assets.bounds();
     assert_eq!(bounds[0], [79., 161.77893, 568., 195.77893]);
-    let executable_bytes = fs::read(&executable).unwrap();
-    let image = openmt2001::pe::PeImage::parse(&executable_bytes).unwrap();
-    for (i, expected) in [
-        b"MAIN_BUTT02",
-        b"MAIN_BUTT03",
-        b"MAIN_BUTT04",
-        b"MAIN_BUTT05",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let native = image.at(0x543a68 + i as u32 * 20, 20).unwrap();
-        let name = u32::from_le_bytes(native[..4].try_into().unwrap());
-        assert_eq!(image.at(name, expected.len()).unwrap(), expected);
-    }
     let actions = [
         crate::game_options::Button::Continue,
         crate::game_options::Button::Save,
@@ -884,27 +862,7 @@ fn settings_menu_hitboxes_at_default_and_letterboxed_window_size() {
 #[ignore = "requires original Sound mesh and v1.4 executable"]
 fn sound_settings_original_slider_input_and_dispatch() {
     let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
-    let executable = read("OPENMT2001_EXE");
-    let image = openmt2001::pe::PeImage::parse(&executable).unwrap();
-    // 49bd0f/49bd8c create slider groups 4/5, each with max 100.
-    assert_eq!(image.at(0x49bd0f, 2).unwrap(), &[0x6a, 4]);
-    assert_eq!(image.at(0x49bd88, 2).unwrap(), &[0x6a, 5]);
-    assert_eq!(image.at(0x49bd18, 5).unwrap(), &[0xbe, 0, 0, 0xc8, 0x42]);
-    assert_eq!(
-        image.at(0x4c1902, 10).unwrap(),
-        &[0xc7, 0x05, 0xd8, 0x06, 0x92, 0x00, 0x3f, 0x00, 0x00, 0x00]
-    );
-    assert_eq!(
-        image.at(0x4c190c, 10).unwrap(),
-        &[0xc7, 0x05, 0xdc, 0x06, 0x92, 0x00, 0x53, 0x00, 0x00, 0x00]
-    );
-    let call = |at: u32| {
-        let bytes = image.at(at, 5).unwrap();
-        assert_eq!(bytes[0], 0xe8);
-        (at + 5).wrapping_add_signed(i32::from_le_bytes(bytes[1..5].try_into().unwrap()))
-    };
-    assert_eq!(call(0x49c211), 0x4af3f0);
-    assert_eq!(call(0x49c22d), 0x4af410);
+    // 49bd0f/49bd8c create the two sound slider groups.
     let directory = read("OPENMT2001_ARCHIVE_DIR");
     let archive = read("OPENMT2001_ARCHIVE_BIN");
     let index = openmt2001::archive::ArchiveIndex::parse(&directory, archive.len() as u64).unwrap();

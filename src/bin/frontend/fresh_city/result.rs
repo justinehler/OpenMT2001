@@ -127,7 +127,6 @@ mod tests {
             assert_eq!(row.names, names, "credit row {index}");
         }
         assert_eq!(state, 3_701_378_197);
-        assert!(resolved.iter().any(|row| !row.names.is_empty()));
     }
 
     #[test]

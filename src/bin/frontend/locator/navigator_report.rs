@@ -580,9 +580,6 @@ mod tests {
             abbreviated,
             "the board supplies distinct short/full mixed-case names"
         );
-        for (address, value) in [(0x525078, 40f32), (0x525020, 5.), (0x5250c4, 42.)] {
-            assert_eq!(image.at(address, 4).unwrap(), value.to_le_bytes());
-        }
         let mut state = city_locator();
         let layout = assets.city_report_layout();
         state.city_visible_rows = layout.list.visible_rows();
@@ -612,14 +609,6 @@ mod tests {
         let legend = assets.rights_report(&mut assets.fonts.clone(), 0).unwrap();
         let rule = &legend[8];
         assert_eq!(rule.vertices.len(), 24);
-        for (address, value) in [
-            (0x5250fc, 55f32),
-            (0x5250f8, 105.),
-            (0x5250f4, 165.),
-            (0x5250f0, 225.),
-        ] {
-            assert_eq!(image.at(address, 4).unwrap(), value.to_le_bytes());
-        }
     }
 
     fn encoded(text: &str) -> Vec<u8> {

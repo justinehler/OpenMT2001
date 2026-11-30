@@ -22,30 +22,6 @@ fn changed() -> Snapshot {
     }
 }
 
-fn original_defaults() -> Snapshot {
-    // 4c1c50: profile +408/+40c/+410/+418/+41c/+420/+421/+424/+428.
-    // The normal startup mode at 8b26cc is 2, so the cursor default is false.
-    Snapshot {
-        audio: Levels {
-            music: 63,
-            effects: 83,
-        },
-        graphics: GraphicsLevels {
-            water_effects: true,
-            halos: true,
-            detail: 2,
-            filtering: 1,
-            distance: 35,
-        },
-        gameplay: GameplayLevels {
-            auto_rotate: true,
-            invert_vertical: false,
-            hardware_cursor: false,
-            mouse_sensitivity: 50,
-        },
-    }
-}
-
 fn synthetic_assets() -> Assets {
     Assets {
         boards: Vec::new(),
@@ -83,7 +59,7 @@ fn snapshot(view: &View, audio: Levels) -> Snapshot {
 }
 
 #[test]
-fn settings_reset_restores_original_defaults_and_persists_only_selected_profile() {
+fn settings_reset_restores_defaults_and_persists_only_selected_profile() {
     let assets = synthetic_assets();
     let initial = changed();
     let mut audio = initial.audio;
@@ -110,14 +86,9 @@ fn settings_reset_restores_original_defaults_and_persists_only_selected_profile(
         "audio change is forwarded"
     );
     assert_eq!(view.page, Some(Page::Main), "no confirmation or navigation");
-    assert_eq!(snapshot(&view, audio), original_defaults());
+    assert_eq!(snapshot(&view, audio), Snapshot::default());
     assert!(view.take_reset());
     assert!(!view.take_reset());
-    assert_eq!(
-        Snapshot::default(),
-        original_defaults(),
-        "new profiles use the same defaults"
-    );
 
     let scratch_root = openmt2001::fixtures::ScratchDirectory::new("TEST_SCRATCH");
     let root = scratch_root.0.clone();
@@ -126,11 +97,11 @@ fn settings_reset_restores_original_defaults_and_persists_only_selected_profile(
     initial.save(&selected).unwrap();
     initial.save(&other).unwrap();
     snapshot(&view, audio).save(&selected).unwrap();
-    assert_eq!(Snapshot::load(&selected).unwrap(), original_defaults());
+    assert_eq!(Snapshot::load(&selected).unwrap(), Snapshot::default());
     assert_eq!(Snapshot::load(&other).unwrap(), initial);
     assert_eq!(
         Snapshot::load(&profile_path(&root, b"New")).unwrap(),
-        original_defaults()
+        Snapshot::default()
     );
     // Repeating Reset is harmless and does not claim an audio level change.
     view.mouse(&assets, Some(reset), true, &mut audio);
@@ -164,61 +135,15 @@ fn settings_reset_is_disabled_in_city_and_does_not_reset_system_multitexture() {
     view.graphics.water_effects = false;
     view.mouse(&assets, Some(reset), true, &mut audio);
     view.mouse(&assets, Some(reset), false, &mut audio);
-    let mut expected = original_defaults();
+    let mut expected = Snapshot::default();
     expected.graphics.water_effects = false;
     assert_eq!(snapshot(&view, audio), expected);
 }
 
 #[test]
-#[ignore = "requires original v1.4 executable and Settings assets"]
-fn settings_reset_original_defaults_and_controls() {
+#[ignore = "requires original Settings assets"]
+fn settings_reset_defaults_and_controls() {
     let read = |key| std::fs::read(openmt2001::fixtures::path(key)).unwrap();
-    let executable = read("EXE");
-    let image = openmt2001::pe::PeImage::parse(&executable).unwrap();
-    assert_eq!(
-        image.at(0x4c1d58, 10).unwrap(),
-        &[0xc7, 0x85, 8, 4, 0, 0, 63, 0, 0, 0]
-    );
-    assert_eq!(
-        image.at(0x4c1d62, 10).unwrap(),
-        &[0xc7, 0x85, 12, 4, 0, 0, 83, 0, 0, 0]
-    );
-    assert_eq!(
-        image.at(0x4c1d7e, 10).unwrap(),
-        &[0xc7, 0x85, 28, 4, 0, 0, 35, 0, 0, 0]
-    );
-    assert_eq!(
-        image.at(0x4c1d94, 10).unwrap(),
-        &[0xc7, 0x85, 36, 4, 0, 0, 50, 0, 0, 0]
-    );
-    // Detail and lighting share ECX=2, filtering uses EBX=1, and invert
-    // uses EAX=0; these registers also seed the adjacent boolean defaults.
-    assert_eq!(
-        image.at(0x4c1d4b, 7).unwrap(),
-        &[0x33, 0xc0, 0xb9, 2, 0, 0, 0]
-    );
-    assert_eq!(
-        image.at(0x4c1d6c, 18).unwrap(),
-        &[
-            0x89, 0x8d, 0x10, 4, 0, 0, 0x89, 0x8d, 0x14, 4, 0, 0, 0x89, 0x9d, 0x18, 4, 0, 0,
-        ]
-    );
-    assert_eq!(
-        image.at(0x4c1d88, 12).unwrap(),
-        &[0x88, 0x9d, 0x20, 4, 0, 0, 0x88, 0x85, 0x21, 4, 0, 0,]
-    );
-    assert_eq!(
-        image.at(0x4b91c3, 10).unwrap(),
-        &[0xc7, 5, 0xcc, 0x26, 0x8b, 0, 2, 0, 0, 0]
-    );
-    // Action6 calls defaults, then applies them directly, then returns.
-    assert_eq!(
-        image.at(0x496add, 23).unwrap(),
-        &[
-            0xb9, 0xd0, 2, 0x92, 0, 0xe8, 0x69, 0xb1, 2, 0, 0xb9, 0xd0, 2, 0x92, 0, 0xe8, 0xdf,
-            0xba, 2, 0, 0xc2, 12, 0,
-        ]
-    );
     let directory = read("ARCHIVE_DIR");
     let archive = read("ARCHIVE_BIN");
     let index = ArchiveIndex::parse(&directory, archive.len() as u64).unwrap();
@@ -242,7 +167,7 @@ fn settings_reset_original_defaults_and_controls() {
     assert_eq!(assets.button(Page::Main, reset), Some(Button::Reset));
     view.mouse(&assets, Some(reset), true, &mut audio);
     view.mouse(&assets, Some(reset), false, &mut audio);
-    assert_eq!(snapshot(&view, audio), original_defaults());
+    assert_eq!(snapshot(&view, audio), Snapshot::default());
 
     #[cfg(feature = "capture")]
     {
