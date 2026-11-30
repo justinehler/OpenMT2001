@@ -1655,6 +1655,7 @@ mod tests {
             trace_ai: None,
             frame_ms: 40,
             dialogs: super::super::DialogPolicy::Last,
+            incoming_offers: Vec::new(),
             auctions: super::super::AuctionPolicy::Pass,
             write_save: None,
             autosave_dir: None,
