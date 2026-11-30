@@ -94,6 +94,7 @@ fn synthetic_assets() -> Assets {
     };
     assets.city_layout.buttons =
         std::array::from_fn(|i| [40. + i as f32 * 30., 30., 65. + i as f32 * 30., 45.]);
+    assets.city_modes.buttons = assets.city_layout.buttons;
     assets.bounds = [30., 20., 195., 300.];
     assets.people_selector = [35., 60., 190., 75.];
     assets.people_arrows = std::array::from_fn(|_| {
@@ -123,8 +124,8 @@ fn click(state: &mut Locator, assets: &Assets, scene: Option<&Scene>, point: [i3
 
 // Exercises the production hit test, press/release matching and page actions.
 fn entries(state: &mut Locator, assets: &Assets, scene: Option<&Scene>) {
-    let people = center(assets.city_layout.buttons[0]);
-    let prestige = center(assets.city_layout.buttons[1]);
+    let people = center(assets.city_modes.buttons[0]);
+    let prestige = center(assets.city_modes.buttons[1]);
     let next = center(assets.people_arrow_bounds(true));
     let previous = center(assets.people_arrow_bounds(false));
     assert_eq!(state.people_mode, 0);
