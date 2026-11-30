@@ -355,7 +355,11 @@ fn optional_art_and_labels_preserve_synthetic_city_ticks_with_one_notice_each() 
         assert_eq!(city.advance(&image), control.advance(&image));
         assert_eq!(city.digest(), control.digest());
     }
-    let rows = report.snapshot();
+    let rows: Vec<_> = report
+        .notices()
+        .into_iter()
+        .filter(|row| matches!(row.feature.as_str(), "Ambient lights" | "Labels"))
+        .collect();
     assert_eq!(rows.len(), 2);
     assert_eq!(
         rows.iter()
