@@ -1147,21 +1147,28 @@ fn original_bonus_initializes_at_all_difficulties() {
 #[ignore = "requires supplied v1.4 Tutorial 3 scripts and original assets"]
 fn original_tutorial_three_strategic_flow() {
     let _warnings = openmt2001::lua4::deny_warnings();
-    tutorial_three_to_five(None);
+    tutorial_three_to_five(None, 89);
 }
 
 #[test]
 #[ignore = "requires original inputs; verifies strict v1.4 Tutorial5 rights defect"]
 fn original_tutorial_five_rights_frontier() {
     let _warnings = openmt2001::lua4::deny_warnings();
-    tutorial_three_to_five(Some(crate::compatibility::Mode::StrictV14));
+    tutorial_three_to_five(Some(crate::compatibility::Mode::StrictV14), 89);
 }
 
 #[test]
 #[ignore = "requires original Tutorial5 scripts and assets; modern documented-blocker repair"]
 fn original_tutorial_five_compatibility_flow() {
     let _warnings = openmt2001::lua4::deny_warnings();
-    tutorial_three_to_five(Some(crate::compatibility::Mode::Modern));
+    tutorial_three_to_five(Some(crate::compatibility::Mode::Modern), 89);
+}
+
+#[test]
+#[ignore = "requires original Tutorial5 scripts and assets; completed-footprint pointer input"]
+fn original_tutorial_five_completed_footprint_flow() {
+    let _warnings = openmt2001::lua4::deny_warnings();
+    tutorial_three_to_five(Some(crate::compatibility::Mode::Modern), 102);
 }
 
 #[test]
@@ -1649,7 +1656,23 @@ fn tutorial_eight(mode: crate::compatibility::Mode) {
     );
 }
 
-fn tutorial_three_to_five(fifth_mode: Option<crate::compatibility::Mode>) {
+fn tutorial_three_to_five(fifth_mode: Option<crate::compatibility::Mode>, footprint_back: u32) {
+    // Retaining three cities exceeds the default debug test-thread stack.
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(move || {
+            let _warnings = openmt2001::lua4::deny_warnings();
+            tutorial_three_to_five_body(fifth_mode, footprint_back);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn tutorial_three_to_five_body(
+    fifth_mode: Option<crate::compatibility::Mode>,
+    footprint_back: u32,
+) {
     let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
     let executable = read("OPENMT2001_EXE");
     let image = openmt2001::pe::PeImage::parse(&executable).unwrap();
@@ -2662,8 +2685,15 @@ fn tutorial_three_to_five(fifth_mode: Option<crate::compatibility::Mode>) {
                 )
             });
         planning.pointer(Some(point));
-        planning.mouse(true);
-        planning.mouse(false);
+        let step = planning.step;
+        let pressed = planning.mouse(true);
+        if id == 89 || id == 102 {
+            assert!(!pressed, "native mode-3 back control waits for release");
+            assert_eq!(planning.step, step);
+            assert_eq!(planning.take_tutorial_control(), None);
+        }
+        let released = planning.mouse(false);
+        assert!(pressed || released);
         planning
             .take_tutorial_control()
             .unwrap_or_else(|| panic!("same-target planner control{id} emits no callback"))
@@ -2792,7 +2822,9 @@ fn tutorial_three_to_five(fifth_mode: Option<crate::compatibility::Mode>) {
     let status = fifth_host.status(&fifth);
     assert_eq!(status.tutorial_message.unwrap().dismissal_id, 11);
     assert!(status.tutorial_enabled_controls.contains(&89));
-    let control = planner_click(&mut planning, 89);
+    assert!(status.tutorial_enabled_controls.contains(&90));
+    assert!(status.tutorial_enabled_controls.contains(&102));
+    let control = planner_click(&mut planning, footprint_back);
     assert_eq!(control, 89);
     assert_eq!(planning.step, 2);
     fifth_host
@@ -2805,6 +2837,9 @@ fn tutorial_three_to_five(fifth_mode: Option<crate::compatibility::Mode>) {
             .unwrap()
             .dismissal_id,
         12
+    );
+    println!(
+        "Tutorial5 control{footprint_back} pointer release emitted89 and advanced the re-drag lesson"
     );
     planning.pointer(Some(start));
     assert!(planning.tutorial_drag_at());
