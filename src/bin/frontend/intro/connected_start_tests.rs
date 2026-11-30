@@ -125,14 +125,20 @@ fn two_sessions_share_gameplay_and_live_rng_with_native_ai_and_distinct_local_hu
             assert_eq!((host_stage.local_slot, client_stage.local_slot), (0, 2));
             // Execution must use the staged bytes even after the source paths
             // are unavailable. This changes no supplied file on disk.
-            Arc::get_mut(&mut client_inputs).unwrap().maps =
-                openmt2001::fixtures::scratch("TEST_SCRATCH").join("connected-34-no-reopen/MAPS");
+            let unavailable = openmt2001::fixtures::ScratchDirectory::new("TEST_SCRATCH");
+            let missing_root = unavailable.0.join("source-removed");
+            assert!(!missing_root.exists());
+            Arc::get_mut(&mut client_inputs).unwrap().maps = missing_root.join("MAPS");
             let mut host = host_inputs
                 .construct_connected(&host_ticket, &host_stage, None)
                 .unwrap();
             let mut client = client_inputs
                 .construct_connected(&client_ticket, &client_stage, None)
                 .unwrap();
+            assert!(
+                !missing_root.exists(),
+                "construction must not recreate its source tree"
+            );
             for inputs in [&host_inputs, &client_inputs] {
                 let process = inputs.process_runtime.as_ref().unwrap();
                 assert_eq!(process.last_city_seed().unwrap(), host_ticket.seed);
