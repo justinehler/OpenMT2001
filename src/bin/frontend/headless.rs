@@ -13,6 +13,7 @@
 //! `--host`/`--join` run one peer of a connected game the same way: the real
 //! lobby worker and TCP transport, the windowed game's connected start
 //! (`intro::connected_start`) and the same frame path (`connected.rs`).
+use openmt2001::content_path::ContentPath as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -289,13 +290,13 @@ impl Paths {
         let dir = executable
             .parent()
             .ok_or("--executable has no parent directory")?;
-        let scripts = scripts.unwrap_or_else(|| dir.join("scripts"));
+        let scripts = scripts.unwrap_or_else(|| dir.content_join("scripts"));
         let language = match language {
             Some(language) => language,
             None => dir
                 .parent()
                 .ok_or("--executable has no payload directory")?
-                .join("US/language/usa"),
+                .content_join("US/language/usa"),
         };
         Ok(Self {
             installer,
@@ -867,12 +868,16 @@ impl<'a, 'data> Tables<'a, 'data> {
             transport_models: openmt2001::traffic::models::Models::from_original(
                 image, index, archive,
             )?,
-            road_routes: std::fs::read(self.paths.installer.join("Standard/route_smalltable.bin"))
-                .map_err(|e| format!("road route table: {e}"))?,
+            road_routes: std::fs::read(
+                self.paths
+                    .installer
+                    .content_join("Standard/route_smalltable.bin"),
+            )
+            .map_err(|e| format!("road route table: {e}"))?,
             scripts: &self.paths.scripts,
             parameters: &self.files.parameters,
             era_styles: crate::fresh_city::load_era_styles(
-                &self.paths.installer.join("parameters"),
+                &self.paths.installer.content_join("parameters"),
             )?,
             timetable: &self.files.timetable,
             scenario,
@@ -901,11 +906,11 @@ impl Files {
         };
         Ok(Self {
             executable: read(paths.executable.clone())?,
-            archive: read(paths.scene.join("archive.bin"))?,
-            directory: read(paths.scene.join("archive.DIR"))?,
-            build_file: read(paths.scene.join("BuildEditorModels/BuildFile.dat"))?,
-            parameters: text(paths.installer.join("parameters/parameter.prm"))?,
-            timetable: text(paths.installer.join("parameters/timetable.prm"))?,
+            archive: read(paths.scene.content_join("archive.bin"))?,
+            directory: read(paths.scene.content_join("archive.DIR"))?,
+            build_file: read(paths.scene.content_join("BuildEditorModels/BuildFile.dat"))?,
+            parameters: text(paths.installer.content_join("parameters/parameter.prm"))?,
+            timetable: text(paths.installer.content_join("parameters/timetable.prm"))?,
         })
     }
 }
@@ -943,7 +948,9 @@ fn run_city(
     let paths = &options.paths;
     let game_data = std::sync::Arc::new(openmt2001::executable::game_data::extract(
         &openmt2001::pe::PeImage::parse(&files.executable)?.with_source_language(
-            &openmt2001::packed_language::PackedLanguage::load(&paths.language.join("tycoon"))?,
+            &openmt2001::packed_language::PackedLanguage::load(
+                &paths.language.content_join("tycoon"),
+            )?,
         ),
         openmt2001::executable::notice::Report::current(),
     )?);

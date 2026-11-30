@@ -119,3 +119,33 @@ fn older_content_optional_loose_textures_are_not_setup_requirements() {
     assert!(!scratch.0.join("scripts/MAPS/Multiplayer").exists());
     paths.validate().unwrap();
 }
+#[test]
+fn an_install_with_differently_cased_names_is_discovered_and_valid() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("source");
+    for name in [
+        "MC.EXE",
+        "GameData/SCREENS/deepred.TGA",
+        "GameData/Infogrames.MPG",
+        "GameData/Sound/HIGH/Spot_Any_UI_LightClick.WAV",
+        "Parameters/parameter.prm",
+        "SCRIPTS/Default/hub.lua",
+        "SCRIPTS/Maps/IntroMap.LUA",
+        "Language/USA/Tycoon.OFF",
+        "Language/USA/Tycoon.BIN",
+        "Language/USA/WARNING.TGA",
+        "Language/USA/Loading.TGA",
+        "MAX/ARCHIVE.dir",
+        "MAX/Archive.BIN",
+        "MAX/buildeditormodels/buildfile.DAT",
+    ] {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"synthetic").unwrap();
+    }
+    let paths = discover(&root, None).unwrap();
+    paths.validate().unwrap();
+    for path in [&paths.executable, &paths.intro_map, &paths.language] {
+        assert!(path.exists(), "{}", path.display());
+    }
+}

@@ -1,4 +1,5 @@
 //! Original board catalog (4926b0), language overlay (4922e0) and profile choice.
+use openmt2001::content_path::ContentPath as _;
 use openmt2001::packed_language::PackedLanguage;
 use std::{
     fs,
@@ -74,7 +75,7 @@ impl Name {
         openmt2001::board_style::board_directory(installer, self.as_str())
     }
     pub fn language(&self, installer: &Path) -> Result<PackedLanguage, String> {
-        PackedLanguage::load_board(&self.directory(installer).join("tycoon"))
+        PackedLanguage::load_board(&self.directory(installer).content_join("tycoon"))
     }
     pub fn load(path: &Path) -> Result<Self, String> {
         match fs::read(path.with_extension("board")) {
@@ -102,7 +103,7 @@ pub struct Entry {
 /// obtains each label from its tycoon row1 (installed at2242). Windows enumerates
 /// these folders by name; retain that order on filesystems with unsorted readdir.
 pub fn catalog(installer: &Path) -> Result<Vec<Entry>, String> {
-    let root = installer.join("Standard/fonts/board");
+    let root = installer.content_join("Standard/fonts/board");
     let mut directories = fs::read_dir(root)
         .map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>, _>>()
@@ -117,7 +118,8 @@ pub fn catalog(installer: &Path) -> Result<Vec<Entry>, String> {
         let Some(folder) = folder.to_str() else {
             continue;
         };
-        if folder.starts_with(['.', '_']) || !directory.path().join("tycoon.bin").is_file() {
+        if folder.starts_with(['.', '_']) || !directory.path().content_join("tycoon.bin").is_file()
+        {
             continue;
         }
         let name = Name::parse(folder.as_bytes())?;
