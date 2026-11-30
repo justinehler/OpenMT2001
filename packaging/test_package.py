@@ -24,6 +24,13 @@ class PackagingTests(unittest.TestCase):
             (root / name).write_text("synthetic documentation\n")
         (root / "third_party/lua4").mkdir(parents=True)
         (root / "third_party/lua4/COPYRIGHT").write_text("synthetic license\n")
+        (root / "Cargo.lock").write_text("synthetic lockfile\n")
+        (root / "_dependency-licenses").mkdir()
+        (root / "_dependency-licenses/Rust-runtime.html").write_text("synthetic Rust runtime notices\n")
+        digest = hashlib.sha256((root / "Cargo.lock").read_bytes()).hexdigest()
+        for target, triple in package.TARGET_TRIPLES.items():
+            (root / "_dependency-licenses" / f"dependencies-{target}.txt").write_text(
+                f"Target: {triple}\nCargo.lock SHA256: {digest}\nsynthetic dependency copyright\n")
         (root / "do-not-ship.dat").write_text("unrelated local file\n")
         if ffmpeg:
             (root / "_ffmpeg/licenses").mkdir(parents=True)
@@ -49,8 +56,34 @@ class PackagingTests(unittest.TestCase):
                 suffix = ".exe" if target.startswith("windows-") else ""
                 self.assertTrue(any(name.endswith(f"/ffmpeg{suffix}") for name in names))
                 self.assertTrue(any(name.endswith("/licenses/ffmpeg/COPYING.LGPLv2.1") for name in names))
+                self.assertTrue(any(name.endswith(f"/licenses/dependencies-{target}.txt") for name in names))
                 resources = staged / "Contents/Resources" if target.startswith("macos-") else staged
                 self.assertEqual((resources / "COMMIT").read_text(), "a" * 40 + "\n")
+
+    def test_staging_rejects_missing_stale_or_wrong_target_notices(self):
+        for contents in (None, "", "Target: wrong\n", "Cargo.lock SHA256: old\n"):
+            with self.subTest(contents=contents), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                self.fixture(root)
+                notice = root / "_dependency-licenses/dependencies-linux-x86_64.txt"
+                if contents is None:
+                    notice.unlink()
+                else:
+                    notice.write_text(contents)
+                with self.assertRaises((ValueError, FileNotFoundError)):
+                    package.stage(root, "linux-x86_64")
+                self.assertFalse((root / "_package").exists())
+
+    def test_inspection_requires_dependency_notices(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.fixture(root)
+            with patch.dict(os.environ, OPENMT_COMMIT="a" * 40):
+                staged = package.stage(root, "linux-x86_64")
+            notice = staged / "licenses/dependencies-linux-x86_64.txt"
+            notice.unlink()
+            with self.assertRaisesRegex(ValueError, "dependencies-linux-x86_64.txt"):
+                package.inspect(package.archive(root, "linux-x86_64"))
 
     def test_macos_inspection_requires_app_metadata_and_icon(self):
         with tempfile.TemporaryDirectory() as directory:

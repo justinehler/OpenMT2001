@@ -54,6 +54,9 @@ jobs:
         with:
           shared-key: alpha-${{ matrix.target }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Collect and validate locked dependency licences
+        shell: bash
+        run: python packaging/dependency_licenses.py --target '${{ matrix.target }}' --rust-toolchain '${{ env.RUST_VERSION }}'
       - name: Build release game
         run: cargo +${{ env.RUST_VERSION }} build --locked --release --features native --bin game
       - name: Restore bundled FFmpeg

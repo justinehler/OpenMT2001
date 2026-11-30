@@ -2,6 +2,8 @@
 use crate::ui::{self, Surface};
 #[path = "locator/activity.rs"]
 pub mod activity;
+#[path = "locator/citizen_panel.rs"]
+mod citizen_panel;
 #[path = "locator/navigator_report.rs"]
 mod navigator_report;
 #[path = "locator/report_text.rs"]
@@ -122,6 +124,7 @@ pub struct Assets {
     tab: Vec<u8>,
     strings: Vec<Vec<u8>>,
     order: [u32; 45],
+    citizen_business_labels: [u32; 45],
     owner_palette: [u32; 10],
     commodity_order: [u32; 32],
     memberships: [u32; 5],
@@ -133,6 +136,24 @@ pub struct Assets {
     scrollbar: [f32; 4],
     scrollbar_textures: [[Surface; 4]; 2],
 }
+// Native 0x42ad50 expresses projected markers in a 640x480 screen canvas.
+// Aspect expands that canvas with the world, preserving marker dimensions;
+// the legacy layouts retain the exact original coordinates and projection.
+pub(crate) fn world_overlay_canvas(renderer: &Renderer, world_size: [f32; 2]) -> [f32; 2] {
+    if renderer.aspect_ui_enabled() {
+        world_size.map(|side| side * 0.5)
+    } else {
+        [640., 480.]
+    }
+}
+
+fn world_overlay_point(clip: glam::Vec4, canvas: [f32; 2]) -> [f32; 2] {
+    [
+        (clip.x / clip.w + 1.) * (canvas[0] * 0.5),
+        (1. - clip.y / clip.w) * (canvas[1] * 0.5),
+    ]
+}
+
 impl Assets {
     pub fn apply_board(
         &mut self,
@@ -734,6 +755,15 @@ impl Assets {
             fonts,
             tab,
             strings: strings.iter().map(|s| s.to_vec()).collect(),
+            citizen_business_labels: (0..45)
+                .map(|i| {
+                    Ok(u32::from_le_bytes(
+                        image.at(0x53a964 + i * 116, 4)?.try_into().unwrap(),
+                    ))
+                })
+                .collect::<Result<Vec<_>, String>>()?
+                .try_into()
+                .unwrap(),
             order,
             owner_palette,
             commodity_order,
@@ -2368,6 +2398,7 @@ impl Assets {
         report_mode: u32,
         message_counter: &mut u32,
     ) -> Result<PreparedScene, String> {
+        let canvas = world_overlay_canvas(renderer, scene.world_size);
         let mut surfaces = Vec::new();
         let colors = colors.or_else(|| state.activity_colors());
         let layers = state.map_layers();
@@ -2388,7 +2419,7 @@ impl Assets {
                     if clip.w <= 0. || clip.z < 0. || clip.z > clip.w {
                         continue;
                     }
-                    let point = [(clip.x / clip.w + 1.) * 320., (1. - clip.y / clip.w) * 240.];
+                    let point = world_overlay_point(clip, canvas);
                     dots.quad(
                         crate::people_markers::quad(point),
                         [[0., 1.], [0., 0.], [1., 0.], [1., 1.]],
@@ -2412,7 +2443,7 @@ impl Assets {
                     if clip.w <= 0. || clip.z < 0. || clip.z > clip.w {
                         continue;
                     }
-                    let point = [(clip.x / clip.w + 1.) * 320., (1. - clip.y / clip.w) * 240.];
+                    let point = world_overlay_point(clip, canvas);
                     for [l, t] in crate::prestige_stars::positions(
                         report.values[id],
                         point,
@@ -2441,7 +2472,7 @@ impl Assets {
                     if clip.w <= 0. || clip.z < 0. || clip.z > clip.w {
                         continue;
                     }
-                    let point = [(clip.x / clip.w + 1.) * 320., (1. - clip.y / clip.w) * 240.];
+                    let point = world_overlay_point(clip, canvas);
                     let badge = report.badges[id];
                     let mut background = Surface::solid();
                     for (radius, color) in [
@@ -2511,7 +2542,7 @@ impl Assets {
                     if clip.w <= 0. || clip.z < 0. || clip.z > clip.w {
                         continue;
                     }
-                    let point = [(clip.x / clip.w + 1.) * 320., (1. - clip.y / clip.w) * 240.];
+                    let point = world_overlay_point(clip, canvas);
                     let c = rights.categories[id];
                     // 0x42b773 skips mode 2 in the map producer, although
                     // the shared 0x42b3a0 marker painter supports that mode.
@@ -2570,7 +2601,7 @@ impl Assets {
                     if clip.w <= 0. || clip.z < 0. || clip.z > clip.w {
                         continue;
                     }
-                    let point = [(clip.x / clip.w + 1.) * 320., (1. - clip.y / clip.w) * 240.];
+                    let point = world_overlay_point(clip, canvas);
                     let label = crate::strategic_labels::label_point(
                         point,
                         self.ownership_label_widths[id],
@@ -2628,7 +2659,7 @@ impl Assets {
             let [x, z] = self.category_centers[id];
             let clip = glam::Mat4::from_cols_array(&scene.camera) * glam::Vec4::new(x, 0., z, 1.);
             if clip.w > 0. && clip.z >= 0. && clip.z <= clip.w {
-                let point = [(clip.x / clip.w + 1.) * 320., (1. - clip.y / clip.w) * 240.];
+                let point = world_overlay_point(clip, canvas);
                 //Actual42bff0 counter is owned by D, advanced at UI dispatch.
                 let bracket = crate::strategic_selection::brackets(point, *message_counter as i32);
                 *message_counter = bracket.counter as u32;
@@ -2824,6 +2855,10 @@ impl Assets {
             surfaces.push(solid);
             surfaces.extend(fonts);
         } //C body and child owners
+        // 0x42ad50 projects civic icons/labels from category world centres;
+        // footprints and the other D markers share the map viewport. Only the
+        // following C panel surfaces belong to the centred 4:3 HUD under aspect.
+        let world_overlay_count = 1 + world_surfaces.len();
         world_surfaces.extend(surfaces);
         surfaces = world_surfaces;
         let footprint = if d_body {
@@ -2833,30 +2868,38 @@ impl Assets {
         };
         let mut ground = footprint.draw();
         ground.view_projection = Some(scene.camera);
+        let camera = [
+            2. / 640.,
+            0.,
+            0.,
+            0.,
+            0.,
+            -2. / 480.,
+            0.,
+            0.,
+            0.,
+            0.,
+            1.,
+            0.,
+            -1.,
+            1.,
+            0.,
+            1.,
+        ];
+        let mut world_camera = camera;
+        world_camera[0] = 2. / canvas[0];
+        world_camera[5] = -2. / canvas[1];
         let mut draws = vec![ground];
-        draws.extend(surfaces.iter().map(Surface::draw));
-        renderer.prepare(
-            &draws,
-            [
-                2. / 640.,
-                0.,
-                0.,
-                0.,
-                0.,
-                -2. / 480.,
-                0.,
-                0.,
-                0.,
-                0.,
-                1.,
-                0.,
-                -1.,
-                1.,
-                0.,
-                1.,
-            ],
-            None,
-        )
+        draws.extend(surfaces.iter().enumerate().map(|(index, surface)| {
+            let mut draw = surface.draw();
+            if index < world_overlay_count - 1 {
+                draw.view_projection = Some(world_camera);
+            }
+            draw
+        }));
+        let mut prepared = renderer.prepare(&draws, camera, None)?;
+        prepared.set_world_overlay_prefix(world_overlay_count)?;
+        Ok(prepared)
     }
     // 40d080 creates the common font1/style4 page title; 40fe50 selects
     // LOCATOR (1451) or COMMISSION POLL (11) in that same widget.

@@ -202,6 +202,25 @@ pub struct Assets {
     pub button: [f32; 4],
 }
 impl Assets {
+    /// Synthetic prompt geometry and fonts for frontend integration tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn synthetic_frontend(strings: Vec<Vec<u8>>) -> Self {
+        Self {
+            main: [180., 120., 500., 320.],
+            input_bounds: [170., 100., 510., 330.],
+            base: vec![],
+            portrait: Surface::solid(),
+            card_portraits: vec![],
+            buttons: vec![],
+            fonts: vec![vec![Surface::solid()]; 2],
+            tabs: vec![ui::synthetic_text_font(8, 12); 2],
+            strings,
+            warning_strings: Default::default(),
+            title: [180., 100., 500., 120.],
+            body: [180., 120., 500., 260.],
+            button: [290., 280., 390., 310.],
+        }
+    }
     pub fn apply_board(
         &mut self,
         board: &openmt2001::packed_language::PackedLanguage,

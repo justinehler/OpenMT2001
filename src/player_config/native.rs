@@ -1,5 +1,5 @@
 //! Native launcher UI. Called on the main thread, before winit/media startup.
-use super::{Config, GamePaths, config_path, discover, version_notice};
+use super::{Config, GamePaths, config_path, version_notice};
 use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
 use std::path::{Path, PathBuf};
 
@@ -8,7 +8,7 @@ fn retry(message: &str) -> bool {
         .set_title("OpenMT2001 setup")
         .set_level(MessageLevel::Error)
         .set_description(format!(
-            "{message}\n\nChoose OK to select a game folder again, or Cancel to quit."
+            "{message}\n\nChoose OK to select a game source again, or Cancel to quit."
         ))
         .set_buttons(MessageButtons::OkCancel)
         .show()
@@ -28,6 +28,7 @@ pub fn show_error(message: &str) {
 pub struct Launch {
     interactive: bool,
     picker_opened: bool,
+    automation: bool,
 }
 #[derive(Clone, Copy, Debug)]
 enum Console {
@@ -56,10 +57,11 @@ impl Launch {
         Self {
             interactive: !has_arguments && !automation && launched_from_desktop,
             picker_opened: false,
+            automation,
         }
     }
     fn use_setup(&self, requested: bool, has_path_flags: bool) -> bool {
-        !has_path_flags && (requested || self.interactive)
+        !self.automation && !has_path_flags && (requested || self.interactive)
     }
     pub fn show_fatal_dialog(&self) -> bool {
         self.interactive || self.picker_opened
@@ -90,6 +92,17 @@ trait Dialogs {
     fn pick_folder(&mut self) -> Option<PathBuf>;
     fn retry(&mut self, message: &str) -> bool;
     fn continue_version(&mut self, message: &str) -> bool;
+    fn confirm_disc(&mut self, message: &str) -> bool {
+        self.continue_version(message)
+    }
+    fn extract_disc(
+        &mut self,
+        plan: &super::disc::DiscPlan,
+        data: &Path,
+    ) -> Result<super::disc::StagedGame, String> {
+        plan.extract(data, super::disc::available_space, |_| true)
+    }
+    fn disc_complete(&mut self, _message: &str) {}
 }
 struct NativeDialogs<'a> {
     launch: &'a mut Launch,
@@ -97,9 +110,44 @@ struct NativeDialogs<'a> {
 impl Dialogs for NativeDialogs<'_> {
     fn pick_folder(&mut self) -> Option<PathBuf> {
         self.launch.opened_picker();
-        FileDialog::new()
-            .set_title("Select your installed Monopoly Tycoon game folder")
-            .pick_folder()
+        // Native pickers cannot portably select files and folders together.
+        // Choose the source kind, then select exactly one source.
+        match MessageDialog::new()
+            .set_title("OpenMT2001 setup")
+            .set_description("Choose your own installed game folder, a mounted/physical disc or copied disc folder, or an ISO disc image. No installer will be run.")
+            .set_buttons(MessageButtons::YesNoCancelCustom("Folder or disc".into(), "ISO file".into(), "Cancel".into()))
+            .show()
+        {
+            MessageDialogResult::Custom(choice) if choice == "Folder or disc" => FileDialog::new().set_title("Select your game folder or disc root").pick_folder(),
+            MessageDialogResult::Custom(choice) if choice == "ISO file" => FileDialog::new().set_title("Select your game disc ISO").add_filter("ISO disc image", &["iso"]).pick_file(),
+            _ => None,
+        }
+    }
+    fn confirm_disc(&mut self, message: &str) -> bool {
+        MessageDialog::new()
+            .set_title("OpenMT2001 disc setup")
+            .set_level(MessageLevel::Info)
+            .set_description(message)
+            .set_buttons(MessageButtons::OkCancel)
+            .show()
+            == MessageDialogResult::Ok
+    }
+    fn extract_disc(
+        &mut self,
+        plan: &super::disc::DiscPlan,
+        data: &Path,
+    ) -> Result<super::disc::StagedGame, String> {
+        let mut window = super::disc::progress::ProgressWindow::open()?;
+        plan.extract(data, super::disc::available_space, |progress| {
+            window.update(progress)
+        })
+    }
+    fn disc_complete(&mut self, message: &str) {
+        MessageDialog::new()
+            .set_title("OpenMT2001 setup")
+            .set_description(message)
+            .set_buttons(MessageButtons::Ok)
+            .show();
     }
     fn retry(&mut self, message: &str) -> bool {
         retry(message)
@@ -258,11 +306,33 @@ fn resolve_setup_at(
     defaults: GamePaths,
     dialogs: &mut impl Dialogs,
 ) -> Result<Option<GamePaths>, String> {
+    resolve_setup_with_data(setup, path, defaults, dialogs, super::disc::data_directory)
+}
+fn resolve_setup_with_data(
+    setup: bool,
+    path: &Path,
+    defaults: GamePaths,
+    dialogs: &mut impl Dialogs,
+    data_directory: impl Fn() -> Result<PathBuf, String>,
+) -> Result<Option<GamePaths>, String> {
     let mut config = Config::load(path)?;
     if !setup {
         let paths = config.game.clone().unwrap_or(defaults);
         match paths.validate() {
-            Ok(()) => return finish(paths, &mut config, path, false, dialogs),
+            Ok(()) => {
+                if config
+                    .extensions
+                    .get("disc_import")
+                    .and_then(|v| v.get("assets"))
+                    .and_then(|v| v.as_str())
+                    == paths.assets.to_str()
+                    && let Some(message) = super::disc::version_blocker(&paths)?
+                {
+                    dialogs.disc_complete(&message);
+                    return Ok(None);
+                }
+                return finish(paths, &mut config, path, false, dialogs);
+            }
             Err(error) if config.game.is_some() && !dialogs.retry(&error) => return Ok(None),
             Err(_) => {}
         }
@@ -271,8 +341,8 @@ fn resolve_setup_at(
         let Some(folder) = dialogs.pick_folder() else {
             return Ok(None);
         };
-        let paths = match discover(&folder, None) {
-            Ok(paths) => paths,
+        let detected = match super::disc::detect(&folder) {
+            Ok(detected) => detected,
             Err(error) => {
                 if dialogs.retry(&error) {
                     continue;
@@ -280,8 +350,45 @@ fn resolve_setup_at(
                 return Ok(None);
             }
         };
-        match finish(paths, &mut config, path, true, dialogs) {
+        let result = match detected {
+            super::disc::Detected::Installed(paths) => {
+                finish(paths, &mut config, path, true, dialogs)
+            }
+            super::disc::Detected::Disc(plan) => {
+                let mut import = || -> Result<Option<GamePaths>, String> {
+                    let data = data_directory()?;
+                    if !dialogs.confirm_disc(&format!(
+                        "{}\n\nContinue? Escape or closing the progress window cancels extraction.",
+                        plan.description(&data)
+                    )) {
+                        return Ok(None);
+                    }
+                    let staged = dialogs.extract_disc(&plan, &data)?;
+                    if let Some(message) = super::disc::version_blocker(&staged.paths)? {
+                        staged.save(&mut config, path)?;
+                        dialogs.disc_complete(&message);
+                        return Ok(None);
+                    }
+                    let mut updated = config.clone();
+                    updated.extensions.insert(
+                        "disc_import".into(),
+                        serde_json::json!({"assets": staged.paths.assets}),
+                    );
+                    let result = finish(staged.paths.clone(), &mut updated, path, true, dialogs)?;
+                    if result.is_some() {
+                        staged.retain();
+                        config = updated;
+                    }
+                    Ok(result)
+                };
+                import()
+            }
+        };
+        match result {
             Ok(paths) => return Ok(paths),
+            Err(error) if error.ends_with("Extraction cancelled; configuration unchanged") => {
+                return Ok(None);
+            }
             Err(error) => {
                 if !dialogs.retry(&error) {
                     return Ok(None);
@@ -326,6 +433,63 @@ mod tests {
             self.warnings += 1;
             self.accept
         }
+    }
+    #[test]
+    fn disc_folder_and_iso_use_the_interactive_setup_path_and_private_data_directory() {
+        let scratch = crate::fixtures::ScratchDirectory::new("DISC_SETUP_UI");
+        let source = scratch.0.join("source");
+        super::super::disc::tests::synthetic(&source);
+        let iso = scratch.0.join("disc.iso");
+        super::super::disc::tests::synthetic_iso(&source, &iso);
+        for (index, selection) in [source, iso].into_iter().enumerate() {
+            let config = scratch.0.join(format!("config-{index}/config.json"));
+            let data = scratch.0.join(format!("data-{index}"));
+            let mut ui = Ui::new(vec![selection]);
+            let paths =
+                resolve_setup_with_data(true, &config, missing(&scratch.0), &mut ui, || {
+                    Ok(data.clone())
+                })
+                .unwrap()
+                .unwrap();
+            assert!(
+                paths
+                    .assets
+                    .canonicalize()
+                    .unwrap()
+                    .starts_with(data.canonicalize().unwrap())
+            );
+            paths.validate().unwrap();
+            assert_eq!(Config::load(&config).unwrap().game, Some(paths.clone()));
+            assert!(!paths.assets.join(".incomplete").exists());
+            assert_eq!(ui.picks, 1);
+            let again =
+                resolve_setup_with_data(false, &config, missing(&scratch.0), &mut ui, || {
+                    panic!("saved setup must not extract again")
+                })
+                .unwrap()
+                .unwrap();
+            assert_eq!(again, paths);
+            assert_eq!(ui.picks, 1);
+        }
+    }
+    #[test]
+    fn declining_disc_plan_does_not_create_config_or_data() {
+        let scratch = crate::fixtures::ScratchDirectory::new("DISC_SETUP_UI");
+        let source = scratch.0.join("source");
+        super::super::disc::tests::synthetic(&source);
+        let config = scratch.0.join("config/config.json");
+        let data = scratch.0.join("data");
+        let mut ui = Ui::new(vec![source]);
+        ui.accept = false;
+        assert!(
+            resolve_setup_with_data(true, &config, missing(&scratch.0), &mut ui, || Ok(
+                data.clone()
+            ))
+            .unwrap()
+            .is_none()
+        );
+        assert!(!config.exists());
+        assert!(!data.exists());
     }
     fn install(root: &Path) -> GamePaths {
         super::super::discovery::tests::tree(root)
@@ -478,6 +642,9 @@ mod tests {
                     "{console:?}: args={arguments}, CI/test={automation}"
                 );
                 assert!(!launch.use_setup(false, false));
+                if automation {
+                    assert!(!launch.use_setup(true, false));
+                }
             }
         }
         assert!(

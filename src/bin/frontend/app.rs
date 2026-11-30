@@ -1,3 +1,4 @@
+use crate::chat_panel::{InspectionKey, inspection_key_route};
 use crate::present::Presenter;
 use openmt2001::stall::SenderExt;
 use std::{
@@ -240,6 +241,7 @@ struct App {
     assets: Assets,
     presenter: Option<Presenter>,
     render_settings: crate::render_settings::RenderSettings,
+    engine_store: crate::render_settings::storage::Store,
     /// `<profile root>/texture-overrides` when the player enabled overrides.
     texture_override_directory: Option<PathBuf>,
     stage: usize,
@@ -509,6 +511,12 @@ impl ApplicationHandler for App {
             }
             None => attributes.with_inner_size(winit::dpi::LogicalSize::new(960., 720.)),
         };
+        let attributes =
+            if self.render_settings.window_mode == crate::render_settings::WindowMode::Borderless {
+                attributes.with_fullscreen(Some(winit::window::Fullscreen::Borderless(None)))
+            } else {
+                attributes
+            };
         let result = (|| -> Result<Presenter, Error> {
             let window = Arc::new(event_loop.create_window(attributes)?);
             pollster::block_on(Presenter::with_settings(window, &self.render_settings))
@@ -719,23 +727,30 @@ impl App {
             && intro.inspecting()
         {
             match &event {
-                WindowEvent::KeyboardInput { event, .. } => {
-                    if let Key::Named(key) = event.logical_key
-                        && let Err(e) = intro.inspection_keyboard(
-                            key,
-                            event.state == ElementState::Pressed,
-                            city_key_admitted,
-                        )
-                    {
-                        self.failure = Some(e);
-                        event_loop.exit();
-                    }
-                    if event.state == ElementState::Pressed
-                        && let Key::Character(text) = &event.logical_key
-                        && !self.modifiers.control_key()
-                        && !self.modifiers.super_key()
-                    {
-                        intro.inspection_text(text);
+                WindowEvent::KeyboardInput {
+                    event,
+                    is_synthetic,
+                    ..
+                } => {
+                    match inspection_key_route(
+                        &event.logical_key,
+                        event.state,
+                        self.modifiers,
+                        intro.chat_text_focused(),
+                        *is_synthetic,
+                    ) {
+                        Some(InspectionKey::Named(key)) => {
+                            if let Err(e) = intro.inspection_keyboard(
+                                key,
+                                event.state == ElementState::Pressed,
+                                city_key_admitted,
+                            ) {
+                                self.failure = Some(e);
+                                event_loop.exit();
+                            }
+                        }
+                        Some(InspectionKey::Text(text)) => intro.inspection_text(text),
+                        None => (),
                     }
                     return;
                 }
@@ -899,11 +914,12 @@ impl App {
                                         crate::render_settings::UiFilter::Original,
                                     )
                                 });
-                                let result = crate::intro::Intro::new(
+                                let result = crate::intro::Intro::new_with_engine_store(
                                     self.presenter.as_ref().unwrap(),
                                     assets,
                                     self.texture_override_directory.clone(),
                                     &self.render_settings,
+                                    &self.engine_store,
                                 );
                                 match result {
                                     Ok(mut intro) => {
@@ -1183,11 +1199,13 @@ pub fn run(launch: &mut openmt2001::player_config::native::Launch) -> Result<(),
     let mut quality = None;
     let mut save_root = None;
     let mut profile_root = crate::profile::default_directory();
+    let mut explicit_profile = false;
     let mut compatibility = crate::compatibility::Mode::default();
     let mut skip_splash = false;
     let mut menu_onload = false;
     let mut exit_after = None;
     let mut window_size = None;
+    let mut window_mode = None;
     let mut source_options = String::new();
     let mut preset = None;
     let mut render_overrides = Vec::new();
@@ -1218,6 +1236,7 @@ pub fn run(launch: &mut openmt2001::player_config::native::Launch) -> Result<(),
                 ));
             }
             "--profile-dir" => {
+                explicit_profile = true;
                 profile_root = args
                     .next()
                     .ok_or("--profile-dir requires V2 user data directory")?
@@ -1258,6 +1277,12 @@ pub fn run(launch: &mut openmt2001::player_config::native::Launch) -> Result<(),
                         .parse()?,
                 )?)
             }
+            "--window-mode" => {
+                let value = args
+                    .next()
+                    .ok_or("--window-mode requires windowed or borderless")?;
+                window_mode = Some(value);
+            }
             "--window-size" => {
                 let value = args.next().ok_or("--window-size requires WIDTHxHEIGHT")?;
                 window_size = Some(
@@ -1270,7 +1295,7 @@ pub fn run(launch: &mut openmt2001::player_config::native::Launch) -> Result<(),
             }
             "--help" => {
                 println!(
-                    "OpenMT2001 native frontend milestone\n--preset <original|enhanced> (override engine.ini preset)\n--render <key=value> (repeatable; includes frame_layout=stretch|pillarbox|aspect; applied after preset, in order)\n--no-3d (original NO3D fallback sound presentation)\n--strict-v14 (disable documented blocker fixes; default uses modern compatibility)\n--source-options <native options> (DEBUGSTUFF / TESTMODE source parser)\n--setup (choose the installed game folder again)\n--assets <extracted-installer-directory>\n--ffmpeg <decoder-executable> (or OPENMT2001_FFMPEG)\n--exit-after <seconds> (smoke check)\n--window-size <WIDTHxHEIGHT> (initial physical window size; captures under Xvfb should start at their target size instead of resizing the window)\nEscape/Space/Enter skips the publisher movie. Escape closes during loading; Escape/Space/Enter opens the menu during the intro.\n--scene-root <original-max-directory>\n--executable <v1.4-mc.exe>\n--intro-map <intromap.lua>\n--intro-quality <low|medium|high> (default: live process performance, no cap; explicit low=0, medium=1, high=2 cap)\n--skip-splash (intro smoke check)\n-host [-sessionname <name>] (open New Network Session)\n-join <IP> (probe and open Network Game with Host disabled)\n-port <1..65535> (GUI network port; default 2310)\n--menu (direct menu smoke check)\n--language <patched-language-directory>\n--save-dir <directory-containing-original-saves> (default V2-profile-directory/saves)\n--profile-dir <V2-profile-directory> (default per-user application data)\nNAME: creates/selects V2 player profiles; names take Windows-1252 characters up to the width of the name box, except \" * / : < > ? \\ |. Backspace edits; Return commits.\nMenu: mouse only, like the original. Quit: physical main Return confirms Yes; Backspace selects No. LOAD GAME restores original saves into a live retained city and its saved view; arrows pan, PgUp/PgDn change height, Escape returns. Scroll over scenario information to read more. SINGLE PLAYER launches supported unlocked campaign scenarios, Bonus, and Sandbox with difficulty/character setup; campaign results update V2 progression. Win/Lose/Complete result hubs use the retained city and original end callback; credits text uses original records. Winner/loser music uses original source assets. Water and clouds advance with the live logic clock."
+                    "OpenMT2001 native frontend milestone\n--preset <original|enhanced> (temporary render preset override)\n--render <key=value> (repeatable; includes frame_layout=stretch|pillarbox|aspect; applied after preset, in order)\n--no-3d (original NO3D fallback sound presentation)\n--strict-v14 (disable documented blocker fixes; default uses modern compatibility)\n--source-options <native options> (DEBUGSTUFF / TESTMODE source parser)\n--setup (choose the installed game folder again)\n--assets <extracted-installer-directory>\n--ffmpeg <decoder-executable> (or OPENMT2001_FFMPEG)\n--exit-after <seconds> (smoke check)\n--window-mode <windowed|borderless> (temporary window mode)\nSettings/Options: F10 opens engine settings; changes apply after restarting.\n--window-size <WIDTHxHEIGHT> (initial physical window size; captures under Xvfb should start at their target size instead of resizing the window)\nEscape/Space/Enter skips the publisher movie. Escape closes during loading; Escape/Space/Enter opens the menu during the intro.\n--scene-root <original-max-directory>\n--executable <v1.4-mc.exe>\n--intro-map <intromap.lua>\n--intro-quality <low|medium|high> (default: live process performance, no cap; explicit low=0, medium=1, high=2 cap)\n--skip-splash (intro smoke check)\n-host [-sessionname <name>] (open New Network Session)\n-join <IP> (probe and open Network Game with Host disabled)\n-port <1..65535> (GUI network port; default 2310)\n--menu (direct menu smoke check)\n--language <patched-language-directory>\n--save-dir <directory-containing-original-saves> (default V2-profile-directory/saves)\n--profile-dir <V2-profile-directory> (default per-user application data)\nNAME: creates/selects V2 player profiles; names take Windows-1252 characters up to the width of the name box, except \" * / : < > ? \\ |. Backspace edits; Return commits.\nMenu: mouse only, like the original. Quit: physical main Return confirms Yes; Backspace selects No. LOAD GAME restores original saves into a live retained city and its saved view; arrows pan, PgUp/PgDn change height, Escape returns. Scroll over scenario information to read more. SINGLE PLAYER launches supported unlocked campaign scenarios, Bonus, and Sandbox with difficulty/character setup; campaign results update V2 progression. Win/Lose/Complete result hubs use the retained city and original end callback; credits text uses original records. Winner/loser music uses original source assets. Water and clouds advance with the live logic clock."
                 );
                 return Ok(());
             }
@@ -1286,9 +1311,28 @@ pub fn run(launch: &mut openmt2001::player_config::native::Launch) -> Result<(),
     {
         return Err("intro quality must be low, medium or high".into());
     }
-    let mut render_settings = crate::render_settings::RenderSettings::load(&profile_root);
+    let engine_store = crate::render_settings::storage::Store::for_launch(
+        &profile_root,
+        explicit_profile,
+        &path_overrides,
+        openmt2001::player_config::config_path,
+    );
+    let mut render_settings = engine_store.load();
     render_settings.apply_cli(preset.as_deref(), &render_overrides);
+    if let Some(mode) = window_mode {
+        match mode.as_str() {
+            "windowed" => {
+                render_settings.window_mode = crate::render_settings::WindowMode::Windowed
+            }
+            "borderless" => {
+                render_settings.window_mode = crate::render_settings::WindowMode::Borderless
+            }
+            _ => return Err("--window-mode requires windowed or borderless".into()),
+        }
+    }
+    window_size = window_size.or(render_settings.window_size);
     eprintln!("{}", render_settings.startup_line());
+    eprintln!("F10: engine settings (saved preferences apply after restarting)");
     let texture_override_directory = render_settings
         .texture_overrides
         .then(|| profile_root.join("texture-overrides"));
@@ -1350,6 +1394,7 @@ pub fn run(launch: &mut openmt2001::player_config::native::Launch) -> Result<(),
         assets,
         presenter: None,
         render_settings,
+        engine_store,
         texture_override_directory,
         stage: if skip_splash { 3 } else { 0 },
         since: now,
