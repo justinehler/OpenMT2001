@@ -357,6 +357,20 @@ pub(crate) fn measure_with_gap(tab: &[u8], name: &[u8], gap: i32) -> Result<i32,
 }
 /// 43e3dc/43e41a read the normalized mouse position, not the hovered widget's
 /// rectangle. Inspection stores it in 1280x960 space; the painter uses 640x480.
+/// 43e0a0 gives a UI child ownership before its dwell expires. A retained
+/// Navigator primary cannot cover the child's caption or appear during its wait.
+pub fn ordinary_hover_caption(
+    primary: Option<(u32, [i32; 2])>,
+    child_hovered: bool,
+    child_caption: Option<(u32, [i32; 2])>,
+) -> Option<(u32, [i32; 2])> {
+    if child_hovered {
+        child_caption
+    } else {
+        primary
+    }
+}
+
 pub fn pointer_anchor(point: [i32; 2]) -> [i32; 2] {
     point.map(|value| value / 2)
 }
@@ -404,6 +418,27 @@ pub fn localized_strings(installer: &Path, base: &[&[u8]]) -> Result<Vec<Vec<u8>
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn comparison_caption_replaces_retained_navigator_after_its_own_dwell() {
+        let primary = Some((401, [520, 360]));
+        let pointer = [15, 315];
+        let mut dwell = super::IconDwell::default();
+        for _ in 0..25 {
+            let caption = dwell
+                .advance_widget(Some((91, 701)))
+                .map(|id| (id, pointer));
+            assert_eq!(super::ordinary_hover_caption(primary, true, caption), None);
+        }
+        let caption = dwell
+            .advance_widget(Some((91, 701)))
+            .map(|id| (id, pointer));
+        assert_eq!(
+            super::ordinary_hover_caption(primary, true, caption),
+            Some((701, pointer))
+        );
+        assert_eq!(super::ordinary_hover_caption(primary, false, None), primary);
+    }
+
     #[test]
     fn hud_captions_resolve_and_wait_for_interface_updates() {
         let assets = super::Tooltip {
