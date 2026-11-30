@@ -293,6 +293,7 @@ fn session_save_player_allocations_survive_native_import_and_auction() {
                             cold.allocation_next, arena_end,
                             "loaded cursor at generation {generation}"
                         );
+                        let mut second_publisher = None;
                         if generation == 1 {
                             let (mut publisher, reader) = crate::save_menu::camera_source::channel(
                                 cold.world.topology.epoch(),
@@ -320,6 +321,7 @@ fn session_save_player_allocations_survive_native_import_and_auction() {
                                 .options(&mut cold.world.pause, &mut cold.hooks.timers, false)
                                 .unwrap();
                             bytes = std::fs::read(path).unwrap();
+                            second_publisher = Some(publisher);
                         } else {
                             // Advance both real message arenas through a new local
                             // passive inbox message, rather than normalizing cursors.
@@ -342,6 +344,7 @@ fn session_save_player_allocations_survive_native_import_and_auction() {
                             "loaded Host did not continue through 30 logic ticks"
                         );
                         drop(loaded_host);
+                        drop(second_publisher);
                         loaded_presenter.join().unwrap();
                     }
                     if active_room {
