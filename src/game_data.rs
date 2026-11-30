@@ -474,12 +474,12 @@ mod tests;
 
 pub mod ai;
 pub mod ai_behaviour;
-pub mod cards;
-
 pub mod audio;
-pub mod world;
+pub mod cards;
+pub mod panels;
 
 pub mod notices;
 pub mod presentation;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
+pub mod world;

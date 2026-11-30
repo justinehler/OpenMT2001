@@ -6,12 +6,15 @@ pub struct Icon {
     pub color: u32,
 }
 pub fn icon(image: &PeImage<'_>, text_id: u32) -> Result<Option<Icon>, String> {
-    for row in image.at(0x535640, 17 * 12)?.chunks_exact(12) {
-        let word = |i| u32::from_le_bytes(row[i..i + 4].try_into().unwrap());
-        if word(4) == text_id {
+    let data = image.game_data()?;
+    let Ok(icons) = data.get(openmt2001::game_data::panels::STRATEGIC_ICONS) else {
+        return Ok(None);
+    };
+    for row in &icons.rows {
+        if row.label.0 == text_id {
             return Ok(Some(Icon {
-                texture: word(0) as usize,
-                color: word(8),
+                texture: row.texture as usize,
+                color: row.color,
             }));
         }
     }

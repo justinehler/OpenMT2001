@@ -53,7 +53,6 @@ fn crowd_gain(weight: f32) -> Option<f32> {
 }
 
 #[derive(Clone)]
-#[cfg_attr(any(test, feature = "test-support"), derive(Default))]
 pub struct Assets {
     /// Startup NO3D inverse (4355de/4aae90); --no-3d selects fallback.
     pub spatial_enabled: bool,

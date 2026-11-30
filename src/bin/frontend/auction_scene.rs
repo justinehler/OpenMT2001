@@ -4,16 +4,6 @@ use openmt2001::{
     render_scene::OwnedDraw, scene_assets,
 };
 
-const PATHS: [u32; 14] = [
-    0x546724, 0x5466f0, 0x5466c8, 0x5466ac, 0x546c8c, 0x546c60, 0x546c38, 0x546c10, 0x546be8,
-    0x546bc0, 0x546b9c, 0x546b74, 0x546b48, 0x546b18,
-];
-const RESULT_PATHS: [u32; 21] = [
-    0x546aec, 0x546abc, 0x546a90, 0x546a64, 0x546a38, 0x546a08, 0x5469d8, 0x5469a8, 0x546978,
-    0x546948, 0x54691c, 0x5468ec, 0x5468c0, 0x546894, 0x546868, 0x546838, 0x54680c, 0x5467e0,
-    0x5467b4, 0x546784, 0x5474fc,
-];
-
 #[derive(Clone, Debug)]
 pub struct Pose {
     pub model: usize,
@@ -196,26 +186,16 @@ impl Actors {
         let poses = initial_layout(characters)?;
         let mut rows = Vec::with_capacity(characters.len());
         for &character in characters {
-            let read = |address: u32| -> Result<u16, String> {
-                let at = address + character * 4;
-                Ok(u16::from_le_bytes(image.at(at, 2)?.try_into().unwrap()))
-            };
-            // 4659f4/465a37/465b7f pass these exact start/end table words
-            // to 4ecde0. The end is exclusive in the 4ece30 comparison.
-            let ranges = [
-                FrameRange {
-                    start: read(0x53c55c)?,
-                    end: read(0x53c584)?,
-                },
-                FrameRange {
-                    start: read(0x53c5ac)?,
-                    end: read(0x53c5d4)?,
-                },
-                FrameRange {
-                    start: read(0x53c5fc)?,
-                    end: read(0x53c624)?,
-                },
-            ];
+            // 4659f4/465a37/465b7f pass these start/end words to 4ecde0.
+            let frames = image
+                .game_data()?
+                .get(openmt2001::game_data::panels::AUCTION_FRAMES)
+                .map_err(|e| e.to_string())?;
+            let ranges = frames
+                .characters
+                .get(character as usize)
+                .ok_or("Auction character frame index")?
+                .map(|[start, end]| FrameRange { start, end });
             let model = assets
                 .models
                 .get(4 + character as usize)
@@ -368,20 +348,46 @@ impl Assets {
         Ok(matrix)
     }
     pub fn load(image: &PeImage<'_>, index: &ArchiveIndex, archive: &[u8]) -> Result<Self, String> {
-        Self::load_paths(image, index, archive, &PATHS, false)
+        let scene = image
+            .game_data()?
+            .get(openmt2001::game_data::presentation::STARTUP_SCENE)
+            .map_err(|e| e.to_string())?;
+        // The room furniture, then the ten players seated at the auction.
+        let paths: Vec<String> = scene
+            .furniture
+            .iter()
+            .chain(&scene.players[..10])
+            .cloned()
+            .collect();
+        Self::load_models(image, index, archive, &paths, false)
     }
     pub fn load_result(
         image: &PeImage<'_>,
         index: &ArchiveIndex,
         archive: &[u8],
     ) -> Result<Self, String> {
-        Self::load_paths(image, index, archive, &RESULT_PATHS, true)
+        let scene = image
+            .game_data()?
+            .get(openmt2001::game_data::presentation::STARTUP_SCENE)
+            .map_err(|e| e.to_string())?;
+        // The twenty players shown with results, then the ambient mascot.
+        let mascot = openmt2001::executable::model_references::TransportModelReferences::extract(
+            image.raw(),
+        )?
+        .ambient[16]
+            .clone();
+        let paths: Vec<String> = scene.players[10..]
+            .iter()
+            .cloned()
+            .chain([mascot])
+            .collect();
+        Self::load_models(image, index, archive, &paths, true)
     }
-    fn load_paths(
+    fn load_models(
         image: &PeImage<'_>,
         index: &ArchiveIndex,
         archive: &[u8],
-        paths: &[u32],
+        paths: &[String],
         result: bool,
     ) -> Result<Self, String> {
         let textures = if result {
@@ -421,13 +427,7 @@ impl Assets {
             })
         };
         let mut models = Vec::new();
-        for &address in paths {
-            let name = image.at(address, 260)?;
-            let end = name
-                .iter()
-                .position(|b| *b == 0)
-                .ok_or("Auction path terminator")?;
-            let name = std::str::from_utf8(&name[..end]).map_err(|e| e.to_string())?;
+        for name in paths {
             let entry = index
                 .find(name)
                 .ok_or_else(|| format!("Missing auction model {name}"))?;
