@@ -129,8 +129,7 @@ pub fn budget(player: &Player, profiles: &[[u8; 0x650]]) -> Result<f32, String> 
     if income <= 0.0 || income.is_nan() {
         return Ok(0.0);
     }
-    let profile = profiles
-        .get(word(&player.bytes, 0x150) as usize)
+    let profile = crate::ai_profiles::from_character(profiles, word(&player.bytes, 0x150) as usize)
         .ok_or("AI budget character leaves profiles")?;
     let at = (word(&player.bytes, 0x13f4) as usize)
         .checked_mul(36)
@@ -138,9 +137,19 @@ pub fn budget(player: &Player, profiles: &[[u8; 0x650]]) -> Result<f32, String> 
         .ok_or("AI budget row overflow")?;
     let row = profile
         .get(at..at + 6)
-        .ok_or("AI budget row leaves profile")?;
+        .ok_or("AI budget row leaves character table")?;
     let multiplier = f32::from_le_bytes(row[..4].try_into().unwrap());
     let cap = Sum::from_i32(i32::from(u16::from_le_bytes(row[4..6].try_into().unwrap())));
+    if !income.is_finite() || !multiplier.is_finite() {
+        // 47d7db..47d800 retains an exceptional product. An unordered FCOM
+        // sets C0/C2/C3, so TEST AH,41 takes the branch that keeps the NaN.
+        let product = crate::x87::exceptional::mul(f64::from(multiplier), f64::from(income));
+        return Ok(if product > f64::from(cap.to_f32()) {
+            cap.to_f32()
+        } else {
+            product as f32
+        });
+    }
     let mut product = Sum::from_f32(income)?;
     product.mul_f32(multiplier)?;
     Ok(if product.compare(cap).is_gt() {
@@ -285,6 +294,105 @@ pub fn update_selected(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn nan_budget_inputs() -> (Player, [[u8; 0x650]; 10]) {
+        let mut player = Player {
+            reference: 0x10010000,
+            bytes: vec![0; 0x1e50],
+            auxiliaries: vec![],
+        };
+        put(&mut player.bytes, 4, 0x4603776b);
+        put(&mut player.bytes, 0xc, u32::MAX);
+        player.bytes[0x144] = 1;
+        put(&mut player.bytes, 0x14, 0x4540bb2c);
+        put(&mut player.bytes, 0x150, 2);
+        player.bytes[0x1bc] = 2;
+        put(&mut player.bytes, 0x13f4, 23);
+        let mut profiles = [[0; 0x650]; 10];
+        put(&mut profiles[3], 0x2a0, u32::MAX);
+        put(&mut profiles[3], 0x2a4, u32::MAX);
+        (player, profiles)
+    }
+
+    #[test]
+    fn adjacent_timetable_nan_survives_finance_budget_store() {
+        let (mut player, profiles) = nan_budget_inputs();
+        update_selected(&mut player, &[None], &profiles, 0, false, &[], 0).unwrap();
+        // Original 471f50 -> 47d790 -> 467064 on these inputs stores the
+        // negative NaN unchanged. Its later 50e928 FISTP is 64-bit:
+        // integer-indefinite is 80000000:00000000, with a zero low word.
+        assert_eq!(word(&player.bytes, 0xca4), 0x4540bb2c);
+        assert_eq!(word(&player.bytes, 0xcac), 0xffffffff);
+        assert_eq!(
+            crate::economy::ftol_low_word(f64::from(f32::from_bits(word(&player.bytes, 0xcac)))),
+            0
+        );
+    }
+
+    #[test]
+    #[ignore = "requires original executable strategy tables"]
+    fn adjacent_timetable_nan_selects_native_cash_strategy() {
+        let (mut player, mut profiles) = nan_budget_inputs();
+        let exe = std::fs::read(crate::fixtures::path("EXE")).unwrap();
+        let image = crate::pe::PeImage::parse(&exe).unwrap();
+        crate::ai_selection::select(
+            &mut player,
+            &mut profiles,
+            &image,
+            crate::ai_selection::Time { hour: 0, year: 75 },
+            |call, player, profiles| {
+                if call.address == 0x466fa0 {
+                    update_selected(player, &[None], profiles, 0, false, &[], 0)?;
+                }
+                Ok(crate::ai_selection::Reply::default())
+            },
+        )
+        .unwrap();
+        // Unordered FCOM sets C0, so 47a668 does not jump past this branch.
+        assert_eq!(word(&player.bytes, 0xcac), 0xffffffff);
+        assert_eq!(word(&player.bytes, 0xb88), 0);
+        assert_eq!(word(&player.bytes, 0xb8c), 0);
+        assert_eq!(word(&player.bytes, 0xb54), 1);
+        assert_eq!(
+            &player.bytes[0xe3c..0x1150],
+            image.at(0x53de54, 788).unwrap()
+        );
+    }
+
+    #[test]
+    fn budget_after_unbid_auction_reads_adjacent_character() {
+        let mut player = Player {
+            reference: 0x10010000,
+            bytes: vec![0; 0x1e50],
+            auxiliaries: vec![],
+        };
+        put(&mut player.bytes, 0x150, 4);
+        put(&mut player.bytes, 0x228, 214013);
+        put(&mut player.bytes, 0x22c, 2531011);
+        put(&mut player.bytes, 0xca4, 700f32.to_bits());
+        let mut profiles = [[0; 0x650]; 10];
+        profiles[4][0x5bb] = 10;
+
+        // 469850 permits bidder -1. Category 43's history age then aliases
+        // player+13f4, the row used by 47d790. Both stores occur natively.
+        crate::ai_messages::offers::negotiation::remember(
+            &mut player,
+            43,
+            550f32.to_bits(),
+            -1,
+            &profiles,
+        )
+        .unwrap();
+        assert_eq!(word(&player.bytes, 0x13f4), 25);
+        assert_eq!(budget(&player, &profiles).unwrap(), 0.0);
+
+        // The lookup is backed by live neighboring profile bytes, rather
+        // than a zero fallback or a clamped difficulty row.
+        put(&mut profiles[5], 0x2e8, 0.25f32.to_bits());
+        profiles[5][0x2ec..0x2ee].copy_from_slice(&17u16.to_le_bytes());
+        assert_eq!(budget(&player, &profiles).unwrap(), 17.0);
+    }
+
     #[test]
     #[ignore = "requires original471320 observations"]
     fn matches_native_projected_income() {

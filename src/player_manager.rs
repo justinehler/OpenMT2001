@@ -174,8 +174,7 @@ impl Player {
             return Err("truncated AI player".into());
         }
         let character = word(&self.bytes, 0x150) as usize;
-        let profile = profiles
-            .get(character)
+        let profile = crate::ai_profiles::from_character(profiles, character)
             .filter(|_| character < 10)
             .ok_or("AI character leaves profile table")?;
         let offset = 0x614_i64 + i64::from(word(&self.bytes, 0x13f4) as i32) * 20;
@@ -209,6 +208,18 @@ impl Player {
         make_account: &mut impl FnMut() -> Result<Auxiliary, String>,
         make_command: &mut impl FnMut() -> Result<Option<Auxiliary>, String>,
     ) -> Result<(), String> {
+        self.initialize_common_optional_name(Some(default_name), make_account, make_command)
+    }
+
+    /// Missing default display text leaves a terminated empty name. Later roster
+    /// registration still applies the selected player's explicit name normally.
+    pub(crate) fn initialize_common_optional_name(
+        &mut self,
+        default_name: Option<&[u8]>,
+        make_account: &mut impl FnMut() -> Result<Auxiliary, String>,
+        make_command: &mut impl FnMut() -> Result<Option<Auxiliary>, String>,
+    ) -> Result<(), String> {
+        let default_name = default_name.unwrap_or_default();
         if self.reference == 0 || self.bytes.len() < 0x224 {
             return Err("common player constructor requires valid storage".into());
         }
@@ -219,7 +230,11 @@ impl Player {
         if name.len() >= 32 {
             return Err("default player name exceeds field".into());
         }
-        put(&mut self.bytes, 0, 0x525dc8);
+        put(
+            &mut self.bytes,
+            0,
+            crate::executable::identity::Controller::Base.vtable(),
+        );
         put(&mut self.bytes, 4, 0);
         put(&mut self.bytes, 0x1c0, (-100_f32).to_bits());
         self.bytes[0x158..0x158 + name.len()].copy_from_slice(name);
@@ -530,8 +545,12 @@ impl Manager {
                 return Err("constructor returned invalid player storage/reference".into());
             }
             if kind == 0 {
-                // Native class marker is retained as data, never used for calls.
-                put(&mut player.bytes, 0, 0x525e04);
+                // Preserve the canonical class marker in retained/save bytes.
+                put(
+                    &mut player.bytes,
+                    0,
+                    crate::executable::identity::Controller::Human.vtable(),
+                );
                 put(&mut player.bytes, 0x220, 0);
             }
             put(&mut self.bytes, 0x10 + slot * 4, player.reference);

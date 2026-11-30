@@ -125,6 +125,7 @@ struct Panel {
     report: openmt2001::citizen::Report,
     scroll: usize,
     prepared: openmt2001::render::PreparedScene,
+    targets: Vec<crate::locator::CitizenTarget>,
 }
 #[derive(Default)]
 pub(super) struct State {
@@ -134,11 +135,15 @@ pub(super) struct State {
     last_query: Option<Instant>,
     panel: Option<Panel>,
     next_presses: usize,
+    link_pressed: Option<openmt2001::citizen::Link>,
+    pub(super) shortcut_input: super::camera_keys::ResidentInput,
 }
 impl State {
     pub(super) fn cancel_pending(&mut self) {
         self.pending = None;
         self.next_presses = 0;
+        self.link_pressed = None;
+        self.shortcut_input.clear();
     }
     pub(super) fn queue_next(&mut self) {
         self.next_presses += 1;
@@ -177,6 +182,44 @@ impl State {
         let pending = self.pending.take().unwrap();
         (epoch == Some(pending.epoch)).then_some((result, pending.select))
     }
+    pub(super) fn link_mouse(
+        &mut self,
+        button: winit::event::MouseButton,
+        point: Option<[f32; 2]>,
+        pressed: bool,
+    ) -> (bool, Option<openmt2001::citizen::Link>) {
+        if button != winit::event::MouseButton::Left {
+            if button == winit::event::MouseButton::Right && pressed {
+                self.link_pressed = None;
+            }
+            return (false, None);
+        }
+        // A refreshed/scrolled report cannot activate a stale prepared row.
+        let target = self
+            .panel
+            .as_ref()
+            .filter(|panel| {
+                panel.scroll == self.scroll
+                    && self
+                        .active
+                        .as_ref()
+                        .is_some_and(|a| a.snapshot.report == panel.report)
+            })
+            .and_then(|panel| {
+                panel
+                    .targets
+                    .iter()
+                    .find(|target| point.is_some_and(|p| target.contains(p)))
+            })
+            .map(|target| target.link.clone());
+        let consumed = if pressed {
+            target.is_some()
+        } else {
+            self.link_pressed.is_some()
+        };
+        let link = activate_link(&mut self.link_pressed, target, pressed);
+        (consumed, link)
+    }
     pub(super) fn panel(
         &mut self,
         assets: &crate::locator::Assets,
@@ -193,8 +236,10 @@ impl State {
             .as_ref()
             .is_none_or(|panel| panel.report != *report || panel.scroll != self.scroll)
         {
+            let (prepared, _, targets) = assets.citizen_panel(renderer, report, self.scroll)?;
             self.panel = Some(Panel {
-                prepared: assets.citizen_panel(renderer, report, self.scroll)?.0,
+                prepared,
+                targets,
                 report: report.clone(),
                 scroll: self.scroll,
             });
@@ -202,6 +247,46 @@ impl State {
         Ok(&self.panel.as_ref().unwrap().prepared)
     }
 }
+fn activate_link(
+    held: &mut Option<openmt2001::citizen::Link>,
+    target: Option<openmt2001::citizen::Link>,
+    pressed: bool,
+) -> Option<openmt2001::citizen::Link> {
+    if pressed {
+        *held = target;
+        None
+    } else {
+        let origin = held.take();
+        target.filter(|target| origin.as_ref() == Some(target))
+    }
+}
+
+/// 0x48dbf0 reads the selected level's tutorial flag (+85c), zero for null.
+/// Registration 0x48d320 sets it for level categories 1 and 7.
+pub(super) fn selected_level_busy(catalog: &openmt2001::level_catalog::Catalog) -> u8 {
+    u8::from(
+        catalog
+            .selected_level()
+            .is_some_and(|level| level.bytes[0x85c] != 0),
+    )
+}
+
+pub(super) fn link_hit(
+    link: &openmt2001::citizen::Link,
+    blocks: &[openmt2001::board::Block],
+    buildings: &[openmt2001::render_scene::InspectionBuilding],
+) -> Option<crate::selection::Hit> {
+    let category = blocks.iter().position(|block| block.id == link.category)?;
+    let building = buildings.iter().position(|building| {
+        building.category == link.category
+            && building.runtime_slot.or(building.saved_slot) == Some(link.building)
+    })?;
+    Some(crate::selection::Hit {
+        category,
+        building: Some(building),
+    })
+}
+
 impl Inspection {
     pub(super) fn pick_citizen(
         &mut self,

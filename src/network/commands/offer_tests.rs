@@ -428,7 +428,7 @@ fn assert_keeps_terms(reply: &Packet, offer: &Packet) {
 
 fn accepted_offer_opens_the_same_auction_on_both_peers(proposer: u8) {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let owner = 1 - proposer;
     let mut pair = Pair::new(&image, &board, owner + 1);
@@ -460,7 +460,7 @@ fn accepted_offer_opens_the_same_auction_on_both_peers(proposer: u8) {
 
 fn rejected_offer_returns_its_terms_to_the_proposer(proposer: u8) {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let owner = 1 - proposer;
     let mut pair = Pair::new(&image, &board, owner + 1);
@@ -507,7 +507,7 @@ fn client_offer_rejected_by_the_host_returns_its_terms() {
 #[test]
 fn acceptance_during_another_auction_answers_kind_38_with_the_original_terms() {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut pair = Pair::new(&image, &board, 2);
     // Another lot is already being auctioned.
@@ -557,7 +557,7 @@ fn acceptance_during_another_auction_answers_kind_38_with_the_original_terms() {
 #[test]
 fn client_city_offer_runs_the_authority_broadcaster_for_both_peers() {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     // With one participant the broadcaster sells directly: a kind-36 reply to
     // the buyer, then a kind-22 transfer to it. With two it opens an auction
@@ -719,7 +719,7 @@ fn rights(session: &TestSession) -> (u32, u8, u32) {
 
 fn landlord_rights_apply_on_both_peers_at_one_tick(landlord: u8) {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut pair = Pair::new(&image, &board, landlord + 1);
     // Let the connected clock run before the request.
@@ -787,7 +787,7 @@ fn host_building_rights_apply_on_both_peers_at_one_tick() {
 #[test]
 fn building_rights_in_another_players_name_are_rejected() {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     // The host's human (row 0) owns the category.
     let mut pair = Pair::new(&image, &board, 1);
@@ -881,7 +881,7 @@ fn host_frames_until(
 #[test]
 fn building_rights_raced_by_a_transfer_apply_on_both_peers() {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut pair = Pair::new(&image, &board, 2);
     pair.frames_until(&image, &board, "connected start", |p| {
@@ -938,7 +938,7 @@ fn demolition_raced_by_an_ownership_change_is_dropped_for_its_sender() {
     use crate::player_manager::put;
     const BUILDING: usize = 5;
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut pair = Pair::new(&image, &board, 2);
     pair.frames_until(&image, &board, "connected start", |p| {

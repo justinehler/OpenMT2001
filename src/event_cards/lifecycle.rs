@@ -26,12 +26,22 @@ pub fn auxiliary(player: &Player, reference: u32) -> Result<usize, String> {
     Ok(index)
 }
 
-pub fn card_row<'a>(image: &'a PeImage<'_>, card: u32) -> Result<&'a [u8], String> {
-    let address = card
-        .checked_mul(20)
-        .and_then(|n| n.checked_add(0x534208))
-        .ok_or("event card address overflow")?;
-    image.at(address, 20)
+pub fn card<'a>(
+    image: &'a PeImage<'_>,
+    card: u32,
+) -> Result<&'a crate::game_data::cards::CardRecord, String> {
+    image
+        .game_data()?
+        .get(crate::game_data::cards::RECORDS)
+        .map_err(|e| e.to_string())?
+        .rows
+        .get(card as usize)
+        .ok_or_else(|| "event card outside records".into())
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn card_row<'a>(image: &'a PeImage<'_>, index: u32) -> Result<&'a [u8], String> {
+    Ok(card(image, index)?.encoded())
 }
 
 ///41bb20 publishes a dealt card to both owner and auxiliary.
@@ -111,7 +121,7 @@ pub fn discard(
 ) -> Result<(), String> {
     let index = auxiliary(player, reference)?;
     let card = word(&player.auxiliaries[index].bytes, 4);
-    if word(card_row(image, card)?, 0) != 2 {
+    if self::card(image, card)?.kind() != 2 {
         return Ok(());
     }
     send(
@@ -170,12 +180,12 @@ impl Targets<'_> {
             return Ok(-1);
         }
         aux[8] = 0;
-        let row = card_row(image, word(aux, 4))?;
-        if word(row, 0) != 2 {
+        let row = card(image, word(aux, 4))?;
+        if row.kind() != 2 {
             aux[8] = 1;
             return Ok(0);
         }
-        let kind = word(row, 8);
+        let kind = row.operand() as u32;
         let mut target = -1;
         if matches!(kind, 0 | 2 | 3 | 4 | 8) {
             let reference = word(aux, 0x10);

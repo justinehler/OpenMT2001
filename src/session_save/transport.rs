@@ -10,6 +10,30 @@ fn rows<const N: usize>(r: &mut Input<'_>, dst: &mut [[u8; N]]) -> Result<(), St
     }
     Ok(())
 }
+fn restore_graph(
+    r: &mut Input<'_>,
+    network: &mut crate::traffic::road::construction::RoadNetwork,
+) -> Result<(), String> {
+    if network.available {
+        rows(r, &mut network.segments)?;
+        rows(r, &mut network.nodes)?;
+        rows(r, &mut network.entries)?;
+        rows(r, &mut network.lanes)?;
+    } else {
+        // Consume the optional transport continuation without turning a missing
+        // construction product into a refusal to load the rest of the city.
+        for (stride, limit) in [(108, 700), (44, 512), (52, 64)] {
+            let bytes = r.blob()?;
+            if !bytes.len().is_multiple_of(stride) || bytes.len() / stride > limit {
+                return Err("V2 transport pool size invalid".into());
+            }
+        }
+        // Pedestrian crossing state depends on board topology, not on optional
+        // vehicle geometry, and remains part of resident continuation.
+        rows(r, &mut network.lanes)?;
+    }
+    Ok(())
+}
 pub fn encode(s: &Session<'_>) -> Result<Vec<u8>, String> {
     encode_parts(&s.world.road_network, &s.road_traffic, &s.transport)
 }
@@ -61,7 +85,8 @@ pub fn encode_parts(
     ]));
     out.blob(&flat(&t.hourly.auxiliaries))?;
     out.blob(&flat(&t.hourly.effects))?;
-    out.0.extend_from_slice(&words(t.hourly.models));
+    out.0
+        .extend_from_slice(&words(t.hourly.models.unwrap_or_default()));
     out.blob(&flat(&t.aircraft))?;
     out.blob(&flat(&t.trains))?;
     out.0
@@ -81,10 +106,7 @@ pub fn restore(s: &mut Session<'_>, bytes: &[u8]) -> Result<(), String> {
     let mut r = Input::new(bytes);
     let network = &mut s.world.road_network;
     rows(&mut r, &mut network.roads)?;
-    rows(&mut r, &mut network.segments)?;
-    rows(&mut r, &mut network.nodes)?;
-    rows(&mut r, &mut network.entries)?;
-    rows(&mut r, &mut network.lanes)?;
+    restore_graph(&mut r, network)?;
     rows(&mut r, s.road_traffic.records.as_mut())?;
     let used = r.word()? as usize;
     let bytes = r.blob()?;
@@ -130,8 +152,11 @@ pub fn restore(s: &mut Session<'_>, bytes: &[u8]) -> Result<(), String> {
     t.hourly.variant = r.word()?;
     rows(&mut r, &mut t.hourly.auxiliaries)?;
     rows(&mut r, &mut t.hourly.effects)?;
-    for value in &mut t.hourly.models {
-        *value = r.word()?;
+    // This historical table is source initialization, not mutable gameplay
+    // state. Consume its wire slots but retain the checked current source roles;
+    // a saved native referent cannot enter dispatch or re-enable absent data.
+    for _ in 0..4 {
+        r.word()?;
     }
     rows(&mut r, &mut t.aircraft)?;
     rows(&mut r, &mut t.trains)?;
@@ -157,4 +182,32 @@ pub fn restore(s: &mut Session<'_>, bytes: &[u8]) -> Result<(), String> {
     // but a load starts them over as the original does.
     t.clear_effects_for_load();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn absent_road_construction_consumes_only_its_saved_graph() {
+        let mut network =
+            crate::traffic::road::construction::RoadNetwork::unavailable(vec![[0; 44]; 3], 1);
+        let mut wire = Output(Vec::new());
+        for bytes in [
+            vec![17; 108 * 7],
+            vec![29; 44 * 5],
+            vec![31; 52 * 2],
+            vec![37; 32 * 2],
+        ] {
+            wire.blob(&bytes).unwrap();
+        }
+        wire.word(713);
+        let mut input = Input::new(&wire.0);
+        restore_graph(&mut input, &mut network).unwrap();
+        assert_eq!(input.word().unwrap(), 713);
+        input.end().unwrap();
+        assert!(!network.available);
+        assert!(network.segments.is_empty());
+        assert!(network.entries.is_empty());
+        assert_eq!(network.lanes, vec![[37; 32]; 2]);
+    }
 }

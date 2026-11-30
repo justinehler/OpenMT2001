@@ -1,6 +1,9 @@
 //! Building profile preparation before facade tessellation.
 //! Native references: 00484390 and 00484460 in the verified v1.4 executable.
-use crate::build_file::BuildingLayer;
+use crate::{
+    build_file::BuildingLayer,
+    x87::{Precision, Sum},
+};
 
 #[derive(Debug, Clone)]
 pub struct FacadePoint {
@@ -26,6 +29,22 @@ pub struct PreparedLayer {
 
 /// Original 00485dee..00485f8d auxiliary entrance list, in layer-zero order.
 pub fn entrance_positions(layers: &[PreparedLayer]) -> Result<Vec<[f32; 3]>, String> {
+    entrance_positions_with_precision(layers, Precision::Pc64)
+}
+
+pub fn entrance_positions_with_precision(
+    layers: &[PreparedLayer],
+    precision: Precision,
+) -> Result<Vec<[f32; 3]>, String> {
+    let midpoint = |a: f32, b: f32| {
+        // 485e38..485e77 retains the sum until the scale and f32 store.
+        match (Sum::from_f32(a), Sum::from_f32(b)) {
+            (Ok(a), Ok(b)) => precision
+                .mul(precision.add(a, b), Sum::from_i32(5))
+                .to_f32(),
+            _ => ((f64::from(a) + f64::from(b)) * 5.) as f32,
+        }
+    };
     let points = &layers
         .first()
         .ok_or("entrance profile has no layers")?
@@ -35,9 +54,9 @@ pub fn entrance_positions(layers: &[PreparedLayer]) -> Result<Vec<[f32; 3]>, Str
     for edge in points.windows(2) {
         if matches!(edge[0].edge, 10 | 11) {
             entrances.push([
-                ((f64::from(edge[0].position[0]) + f64::from(edge[1].position[0])) * 5.) as f32,
+                midpoint(edge[0].position[0], edge[1].position[0]),
                 6.,
-                ((f64::from(edge[0].position[1]) + f64::from(edge[1].position[1])) * 5.) as f32,
+                midpoint(edge[0].position[1], edge[1].position[1]),
             ]);
             if entrances.len() == 8 {
                 break;
@@ -70,7 +89,16 @@ pub fn entrance_positions(layers: &[PreparedLayer]) -> Result<Vec<[f32; 3]>, Str
         entrances.push([
             ((f64::from(min_x) + f64::from(max_x)) * 0.5) as f32,
             6.,
-            ((f64::from(min_z) + max_z) * 0.5) as f32,
+            // 485f60..485f84 uses the initial unspilled Z maximum.
+            match (Sum::from_f32(min_z), Sum::from_f64(max_z)) {
+                (Ok(min_z), Ok(max_z)) => precision
+                    .mul(
+                        precision.add(min_z, max_z),
+                        Sum::from_f32(0.5).expect("finite half"),
+                    )
+                    .to_f32(),
+                _ => ((f64::from(min_z) + max_z) * 0.5) as f32,
+            },
         ]);
     }
     Ok(entrances)
@@ -151,6 +179,13 @@ pub fn facade_vertices_with_seed(
 }
 
 pub fn prepare(layers: &[BuildingLayer]) -> Vec<PreparedLayer> {
+    prepare_with_precision(layers, Precision::Pc64)
+}
+
+pub fn prepare_with_precision(
+    layers: &[BuildingLayer],
+    precision: Precision,
+) -> Vec<PreparedLayer> {
     let mut prepared: Vec<_> = layers
         .iter()
         .map(|layer| {
@@ -168,7 +203,7 @@ pub fn prepare(layers: &[BuildingLayer]) -> Vec<PreparedLayer> {
                 .collect();
             let mut i = 1;
             while i + 1 < points.len() {
-                if redundant(&points[i - 1], &points[i], &points[i + 1]) {
+                if redundant(&points[i - 1], &points[i], &points[i + 1], precision) {
                     points.remove(i);
                 } else {
                     i += 1;
@@ -221,19 +256,51 @@ pub fn prepare(layers: &[BuildingLayer]) -> Vec<PreparedLayer> {
     prepared
 }
 
-fn redundant(previous: &FacadePoint, current: &FacadePoint, next: &FacadePoint) -> bool {
+fn redundant(
+    previous: &FacadePoint,
+    current: &FacadePoint,
+    next: &FacadePoint,
+    precision: Precision,
+) -> bool {
     if previous.edge != current.edge || previous.group != current.group {
         return false;
     }
-    let a = f64::from(current.u) - f64::from(previous.u);
-    let b = f64::from(next.u) - f64::from(current.u);
+    // 4843a8..4843e7 retains both coordinate differences and quotients
+    // through the subtraction and comparison. There are no f32 spills.
+    let finite_difference = |axis: usize| -> Result<Sum, &'static str> {
+        let difference = |a, b| -> Result<Sum, &'static str> {
+            Ok(precision.add(Sum::from_f32(a)?, Sum::from_f32(b)?.negated()))
+        };
+        let a = difference(current.u, previous.u)?;
+        let b = difference(next.u, current.u)?;
+        let left = precision.div(
+            difference(current.position[axis], previous.position[axis])?,
+            a,
+        )?;
+        let right = precision.div(difference(next.position[axis], current.position[axis])?, b)?;
+        Ok(precision.add(left, right.negated()))
+    };
     (0..2).all(|axis| {
-        let difference = ((f64::from(current.position[axis]) - f64::from(previous.position[axis]))
-            / a
-            - (f64::from(next.position[axis]) - f64::from(current.position[axis])) / b)
-            .abs();
-        // Native FCOMP/Jcc accepts the unordered flag as well as less-than.
-        difference < f64::from(0.01f32) || difference.is_nan()
+        match finite_difference(axis) {
+            Ok(mut difference) => {
+                if difference.compare(Sum::default()).is_lt() {
+                    difference = difference.negated();
+                }
+                difference
+                    .compare(Sum::from_f32(0.01).expect("finite tolerance"))
+                    .is_lt()
+            }
+            Err(_) => {
+                let a = f64::from(current.u) - f64::from(previous.u);
+                let b = f64::from(next.u) - f64::from(current.u);
+                let difference =
+                    ((f64::from(current.position[axis]) - f64::from(previous.position[axis])) / a
+                        - (f64::from(next.position[axis]) - f64::from(current.position[axis])) / b)
+                        .abs();
+                // FCOMP accepts unordered too, including zero denominators.
+                difference < f64::from(0.01f32) || difference.is_nan()
+            }
+        }
     })
 }
 

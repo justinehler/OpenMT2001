@@ -109,6 +109,8 @@ pub struct City {
     pub configuration: crate::resident::Configuration,
     pub welfare: crate::resident::Welfare,
     pub pause: crate::pause::State,
+    /// Terminal 48b560 notice has taken its pause, before the ending sequence.
+    pub result_notice: bool,
     pub buildings: Vec<[u8; 0x394]>,
     pub ledgers: crate::economy::Ledgers,
     pub categories: [[u8; 0x17c]; 52],
@@ -191,13 +193,20 @@ impl World {
         let mut ai_neighbors = crate::ai_neighbors::Cache::default();
         ai_neighbors.refresh(&categories, image)?;
         let (roads, road_segment_count) = board.traffic_roads()?;
-        let road_network = crate::traffic::road::construction::RoadNetwork::build(
-            &roads,
-            road_segment_count,
-            &mut categories,
-            52,
-            &crate::traffic::road::construction::ConstructionSettings::from_v14(image)?,
-        )?;
+        let road_network =
+            match crate::traffic::road::construction::ConstructionSettings::from_v14(image) {
+                Ok(settings) => crate::traffic::road::construction::RoadNetwork::build(
+                    &roads,
+                    road_segment_count,
+                    &mut categories,
+                    52,
+                    &settings,
+                )?,
+                Err(_) => crate::traffic::road::construction::RoadNetwork::unavailable(
+                    roads,
+                    road_segment_count,
+                ),
+            };
         Ok(Self {
             clock,
             city: City {
@@ -211,6 +220,7 @@ impl World {
                     amounts: [[0.; 5]; 3],
                 },
                 pause: crate::pause::State::default(),
+                result_notice: false,
                 buildings,
                 ledgers: crate::economy::Ledgers {
                     businesses,
@@ -224,7 +234,7 @@ impl World {
                 creation,
                 available: vec![],
                 availability_cursor: None,
-                player_money: image.f32_at(0x541c78)?,
+                player_money: image.initial_player_cash()?,
                 construction_components: [0.; 4],
                 pending_world: crate::pending_world::State::default(),
                 category_footprints: [[0; 2]; 52],
@@ -253,7 +263,11 @@ impl World {
             models,
             difficulty: host.difficulty,
             hour: self.clock.hour() as i32,
-            discount: image.f32_at(0x53be78)?,
+            discount: image
+                .game_data()?
+                .get(crate::game_data::economy::CONSTRUCTION_ALLOWANCE)
+                .map_err(|e| e.to_string())?
+                .discount,
             // Original822958 then822954; conversion preserves low bytes.
             date: [self.clock.calendar[2] as u8, self.clock.calendar[1] as u8],
             timestamp: self.clock.timing[0],
@@ -562,8 +576,16 @@ impl Roster {
             ai_demand_rows: &city.ai_demand.rows,
             active_player_count: crate::player_manager::word(&self.manager.bytes, 12),
             construction_components: &mut city.construction_components,
-            construction_allowance: i32::from_le_bytes(image.at(0x541c7c, 4)?.try_into().unwrap()),
-            construction_discount: image.f32_at(0x53be78)?,
+            construction_allowance: image
+                .game_data()?
+                .get(crate::game_data::economy::CONSTRUCTION_ALLOWANCE)
+                .map_err(|e| e.to_string())?
+                .amount,
+            construction_discount: image
+                .game_data()?
+                .get(crate::game_data::economy::CONSTRUCTION_ALLOWANCE)
+                .map_err(|e| e.to_string())?
+                .discount,
             affordability_override: false,
             acquisition_checks: false, //4b91b1 startup default.
             proposal_identity: &mut self.proposal_identity,
@@ -915,13 +937,16 @@ impl Roster {
         let image = construction.image;
         // Temporarily detach storage so initialize can borrow the roster. Always
         // restore it before propagating errors, preserving partial native writes.
-        let allowance = i32::from_le_bytes(
-            image
-                .at(0x541c7c, 4)?
-                .try_into()
-                .map_err(|_| "AI allowance truncated")?,
-        );
-        let discount = image.f32_at(0x53be78)?;
+        let allowance = image
+            .game_data()?
+            .get(crate::game_data::economy::CONSTRUCTION_ALLOWANCE)
+            .map_err(|e| e.to_string())?
+            .amount;
+        let discount = image
+            .game_data()?
+            .get(crate::game_data::economy::CONSTRUCTION_ALLOWANCE)
+            .map_err(|e| e.to_string())?
+            .discount;
         let ownership = std::cell::RefCell::new(std::mem::take(&mut self.ai_ownership));
         let clock = &world.clock;
         let city = &mut world.city;
@@ -1018,7 +1043,7 @@ impl Roster {
             refresh_counter: city.ownership_refresh_counter,
             accounting_enabled: false,
             current_player,
-            notification_threshold: image.f32_at(0x525040)?,
+            notification_threshold: image.player_notification_threshold()?,
         };
         let result = ownership.fresh_loop(seams);
         city.ownership_refresh_counter = ownership.refresh_counter;

@@ -1,4 +1,5 @@
 //! Original0048cea0 periodic player dispatch, with live callback effects.
+use crate::executable::identity::Controller;
 use crate::player_manager::{Manager, put, word};
 
 pub struct Controls {
@@ -11,7 +12,7 @@ pub struct Controls {
 pub enum Event {
     Controller {
         player: u32,
-        target: u32,
+        controller: Controller,
     },
     Ui {
         address: u32,
@@ -26,7 +27,7 @@ pub fn advance(
     image: &crate::pe::PeImage<'_>,
     mut callback: impl FnMut(Event, &mut Manager, &mut Controls) -> Result<(), String>,
 ) -> Result<(), String> {
-    let threshold = image.f32_at(0x525040)?;
+    let threshold = image.player_notification_threshold()?;
     let mut index = 0;
     while index < manager.players.len() {
         let player = &manager.players[index];
@@ -38,14 +39,11 @@ pub fn advance(
                 || !controls.network_enabled
                 || controls.network_override
             {
-                let address = word(&player.bytes, 0)
-                    .checked_add(8)
-                    .ok_or("player vtable overflow")?;
-                let target = u32::from_le_bytes(image.at(address, 4)?.try_into().unwrap());
+                let controller = Controller::from_record(&player.bytes)?;
                 callback(
                     Event::Controller {
                         player: player.reference,
-                        target,
+                        controller,
                     },
                     manager,
                     controls,
@@ -61,8 +59,11 @@ pub fn advance(
                 let reference = player.reference;
                 let cash = f32::from_bits(word(&player.bytes, 4));
                 let previous = f32::from_bits(word(&player.bytes, 0x1c0));
-                let below = |v: f32| v < threshold || v.is_nan() || threshold.is_nan();
-                if below(cash) && !below(previous) {
+                let notify = threshold.is_some_and(|threshold| {
+                    let below = |v: f32| v < threshold || v.is_nan() || threshold.is_nan();
+                    below(cash) && !below(previous)
+                });
+                if notify {
                     for (address, arguments, count) in [
                         (0x43be20, [0, 0, 0], 0),
                         (0x429af0, [0x12e, 0, 0], 1),
@@ -106,7 +107,7 @@ pub fn advance_human(
     if player.bytes.len() < 0x224 {
         return Err("truncated human controller".into());
     }
-    if word(&player.bytes, 0) != 0x525e04 {
+    if Controller::from_record(&player.bytes)? != Controller::Human {
         return Err("unexpected human controller vtable".into());
     }
     let countdown = word(&player.bytes, 8).wrapping_sub(1);
@@ -197,8 +198,8 @@ mod tests {
                 let mut trace = Vec::new();
                 advance(&mut manager, &mut controls, &image, |event, manager, _| {
                     match event {
-                        Event::Controller { player, target } => {
-                            trace.push((target, player, Vec::new()));
+                        Event::Controller { player, controller } => {
+                            trace.push((controller.periodic().callback(), player, Vec::new()));
                             for &[slot, offset, width, value] in &mutations {
                                 if offset == 0x86d1f8 {
                                     manager.players.truncate(value as usize);

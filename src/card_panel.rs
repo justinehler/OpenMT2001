@@ -1,5 +1,6 @@
 //! Event card button and panel state (original 41b800 presentation). The
 //! binary's `card_panel` module draws it and turns clicks into card actions.
+use crate::executable::text_fields::TextEntry;
 use crate::{pe::PeImage, player_manager::Player};
 
 fn word(bytes: &[u8], at: usize) -> u32 {
@@ -79,20 +80,24 @@ pub struct Panel {
 }
 impl Panel {
     pub fn present(card: u32, player: &Player, image: &PeImage<'_>) -> Result<Self, String> {
-        let row = crate::event_cards::lifecycle::card_row(image, card)?;
-        let targeted = word(row, 0) == 2;
+        let row = crate::event_cards::lifecycle::card(image, card)?;
+        let targeted = row.kind() == 2;
         let entry = Entry::player(player, false)?;
         let amount = if targeted {
             None
         } else {
-            let scale = f32::from_bits(word(image.at(0x534200, 4)?, 0));
-            let mut value = crate::x87::Sum::from_i32(word(row, 8) as i32);
+            let scale = image
+                .game_data()?
+                .get(crate::game_data::cards::AMOUNTS)
+                .map_err(|e| e.to_string())?
+                .scale;
+            let mut value = crate::x87::Sum::from_i32(row.operand());
             value.mul_f32(scale)?;
             Some(value.to_f32().to_bits())
         };
         Ok(Self {
             card,
-            body: word(row, 4),
+            body: image.text_id(TextEntry::EventBody(card))?,
             amount,
             buttons: [
                 !targeted,

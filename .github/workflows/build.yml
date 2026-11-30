@@ -23,12 +23,18 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The merge commit's parents, to point at the lines a PR added.
+          fetch-depth: 2
       - name: Install Rust
         run: rustup toolchain install $RUST_VERSION --profile minimal --component rustfmt
       - name: Check formatting
         run: cargo +$RUST_VERSION fmt --all -- --check
-      - name: Test multiplayer soak harness
+      - name: Test the tools
         run: python3 -m unittest discover -s tools
+      # docs/game-data-layers.md. Reads source text only: no build, no game files.
+      - name: Check for new fixed-address executable reads
+        run: python3 tools/check_exe_reads.py
 
   clippy:
     runs-on: ubuntu-24.04

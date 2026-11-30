@@ -223,6 +223,7 @@ impl State {
             | Message::Lobby(_)
             | Message::LobbyRequest(_)
             | Message::LobbyDenied
+            | Message::LobbyRemoved
             | Message::MapRequest(_)
             | Message::MapChunk(_) => self.phase(Phase::Lobby)?,
             Message::Directory { .. }
@@ -288,6 +289,8 @@ impl State {
 /// escapes this API: adapters and simulation callbacks run after methods return.
 /// Returned data is admission, not an applied simulation or transport effect.
 pub struct Owner {
+    #[cfg(test)]
+    small_socket_buffers: std::sync::atomic::AtomicBool,
     state: Mutex<State>,
 }
 static OWNER_IDS: AtomicU64 = AtomicU64::new(1);
@@ -298,11 +301,19 @@ pub fn process() -> &'static Owner {
 }
 
 impl Owner {
+    /// A retained process owner for multi-peer, multi-city integration tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn isolated_for_test() -> Result<&'static Self> {
+        Ok(Box::leak(Box::new(Self::new()?)))
+    }
+
     fn new() -> Result<Self> {
         let owner = OWNER_IDS
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .map_err(|_| Error::Exhausted)?;
         Ok(Self {
+            #[cfg(test)]
+            small_socket_buffers: std::sync::atomic::AtomicBool::new(false),
             state: Mutex::new(State {
                 phase: Phase::Offline,
                 attempt: Attempt { owner, number: 0 },
@@ -488,7 +499,9 @@ impl Row {
         }
         match self.kind {
             RowKind::Human | RowKind::Ai => {
-                if !(0..10).contains(&self.token) || self.name.is_empty() {
+                // Lobby edits may erase a name; Start checks populated names
+                // separately after re-reading the displayed fields.
+                if !(0..10).contains(&self.token) {
                     return Err(Error::Row);
                 }
             }
@@ -534,6 +547,9 @@ pub enum Message {
     /// Host metadata and six-row revision; distinct from verified startup content.
     Lobby(lobby::Snapshot),
     LobbyDenied,
+    /// Authority-directed lobby removal; the recipient leaves silently after
+    /// its current receive pass, as with original immediate command kind 11.
+    LobbyRemoved,
     /// Only the adopted client connection identifies the requester.
     LobbyRequest(lobby::Request),
     Start(Start),
@@ -610,3 +626,6 @@ pub struct Frame {
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod peer_text_test;
+
+#[cfg(test)]
+mod wire_robustness_tests;
