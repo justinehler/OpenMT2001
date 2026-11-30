@@ -135,12 +135,17 @@ fn session_save_player_allocations_survive_native_import_and_auction() {
             let mut in_room = false;
             let mut finished = false;
             let mut categories = None;
+            let mut auction_category = None;
             // At every cut use the real UI snapshot/Options/Save As writer.
             for frame in 0..40000 {
                 let active_room = host.auction_save_state().is_some_and(|s| s.visible);
+                let purchased = auction_category.is_some_and(|category: usize| {
+                    let before: &Vec<u8> = categories.as_ref().unwrap();
+                    session.world.categories[category][5] != before[category]
+                });
                 let cut = frame == 0
                     || (active_room && !in_room)
-                    || (in_room && !active_room && !finished);
+                    || (in_room && !active_room && purchased && !finished);
                 if cut {
                     let mode = session.world.clock.timing[5];
                     publisher
@@ -349,6 +354,8 @@ fn session_save_player_allocations_survive_native_import_and_auction() {
                     }
                     if active_room {
                         in_room = true;
+                        auction_category =
+                            Some(word(&session.world.auction.controller.record, 4) as usize);
                         categories = Some(
                             session
                                 .world
@@ -359,15 +366,11 @@ fn session_save_player_allocations_survive_native_import_and_auction() {
                         );
                     } else if in_room {
                         finished = true;
+                        let category = auction_category.unwrap();
                         assert_ne!(
-                            categories.as_ref().unwrap(),
-                            &session
-                                .world
-                                .categories
-                                .iter()
-                                .map(|c| c[5])
-                                .collect::<Vec<_>>(),
-                            "auction must transfer a property"
+                            categories.as_ref().unwrap()[category],
+                            session.world.categories[category][5],
+                            "auctioned property must transfer before the final cut"
                         );
                         break;
                     }
