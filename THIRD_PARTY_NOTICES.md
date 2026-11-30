@@ -155,3 +155,24 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## KDE Plasma Wayland protocol definitions (Linux packages)
+
+Linux packages include `wayland-protocols-plasma` 0.3.12, which declares
+MIT, while the following 17 protocol definition files it is generated from are
+licensed LGPL-2.1-or-later:
+
+`appmenu.xml`, `blur.xml`, `contrast.xml`, `dpms.xml`, `fake-input.xml`,
+`idle.xml`, `kde-lockscreen-overlay-v1.xml`, `keystate.xml`,
+`org-kde-plasma-virtual-desktop.xml`, `plasma-shell.xml`,
+`plasma-window-management.xml`, `remote-access.xml`,
+`server-decoration-palette.xml`, `server-decoration.xml`, `shadow.xml`,
+`slide.xml`, `zkde-screencast-unstable-v1.xml`.
+
+This is an exception to the project's permissive-only dependency rule, accepted
+by the project owner on 2026-11-29 pending any later review: the engine is fully
+open source and can be rebuilt with a modified copy of these definitions. The
+LGPL 2.1 text and each file's copyright notice are in the Linux package's
+dependency notices; the source is the crate archive at
+https://crates.io/crates/wayland-protocols-plasma/0.3.12.
+

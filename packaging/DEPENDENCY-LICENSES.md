@@ -31,7 +31,7 @@ Do not broaden that exception or the allowlist without a licence review.
 Staging refuses missing notices or notices for a different target/lockfile;
 archive inspection independently requires the dependency notice file.
 
-## Narrow Plasma exception pending the owner's confirmation
+## Narrow Plasma exception accepted by the project owner
 
 With the current lockfile, all three target graphs declare permissive Cargo
 licences. However, Linux's `wayland-protocols-plasma 0.3.12` declares MIT while
@@ -39,8 +39,9 @@ licences. However, Linux's `wayland-protocols-plasma 0.3.12` declares MIT while
 `LGPL-2.1-or-later`, including `appmenu.xml`, `blur.xml`, `server-decoration.xml`
 and `shadow.xml`. They are inputs to the crate's binding generator. Its vendored
 `COPYING.LIB` contains LGPL 2.1. These inputs were already in shipped binaries;
-the lead authorized carrying their missing notices while the **owner's
-confirmation remains pending**. This is a distribution exception, not a conclusion
+the project owner accepted this exception on 2026-11-29, pending any later
+review, on the basis that the engine is fully open source and can be rebuilt
+with a modified copy. This is a distribution exception, not a conclusion
 that the manifest relicenses generated bindings. LGPL has not been added to the
 general allowlist. Windows and macOS do not depend on this crate.
 

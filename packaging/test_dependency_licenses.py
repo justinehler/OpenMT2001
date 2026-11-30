@@ -147,7 +147,7 @@ class DependencyLicenseTests(unittest.TestCase):
             self.assertIn("Synthetic complete licence grant", contents)
             self.assertIn("https://crates.io/crates/wayland-protocols-plasma/0.3.12", contents)
             self.assertIn("https://github.com/justinehler/OpenMT2001", contents)
-            self.assertIn("pending the owner's confirmation", contents)
+            self.assertIn("accepted by the project owner on 2026-11-29 pending any later review", contents)
             self.assertNotIn("LGPL-2.1-or-later", notices.ALLOWED)
 
     def test_exception_rejects_changed_identity_file_list_licence_copyright_or_grant(self):

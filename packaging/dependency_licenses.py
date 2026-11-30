@@ -91,7 +91,7 @@ def dependencies(metadata):
 
 
 def plasma_exception(crate, root):
-    """A source-pinned distribution exception, pending the owner's confirmation.
+    """A source-pinned distribution exception, accepted by the project owner on 2026-11-29 pending any later review.
 
     This never changes the SPDX allowlist or authorizes another crate/version.
     Full XML hashes pin the grants and copyrights as well as the licence IDs.
@@ -168,7 +168,7 @@ def source_notices(crate):
     if failures:
         raise ValueError("Source licence review required:\n" + "\n".join(failures))
     if exceptions:
-        sections.append(("", "Narrow source licence exception pending the owner's confirmation: "
+        sections.append(("", "Narrow source licence exception, accepted by the project owner on 2026-11-29 pending any later review: "
                          "the pinned Plasma XML inputs are LGPL-2.1-or-later; the Cargo manifest declares MIT.\n"
                          f"Corresponding source: https://crates.io/crates/wayland-protocols-plasma/{crate['version']} "
                          "(crate source archive) and https://github.com/justinehler/OpenMT2001 "
