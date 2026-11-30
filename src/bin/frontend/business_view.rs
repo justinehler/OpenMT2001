@@ -3,6 +3,7 @@ use crate::{
     business_operations::Inspection,
     ui::{self, Surface},
 };
+use openmt2001::content_path::ContentPath as _;
 use openmt2001::{
     archive::ArchiveIndex,
     mesh::CachedMesh,
@@ -149,8 +150,10 @@ impl Assets {
             .collect::<Vec<_>>();
         let font = TextureSet::parse(payload("gamedata2/font640/textures.gtd")?)
             .map_err(|e| e.to_string())?;
-        let read =
-            |n: &str| fs::read(installer.join("Standard/fonts").join(n)).map_err(|e| e.to_string());
+        let read = |n: &str| {
+            fs::read(installer.content_join("Standard/fonts").content_join(n))
+                .map_err(|e| e.to_string())
+        };
         let layout = Layout::new(bounds, [textures[76].width, textures[76].height]);
         let information = ui::mpp_modes(bounds, [textures[13].width, textures[13].height])?;
         let detail_buttons = {

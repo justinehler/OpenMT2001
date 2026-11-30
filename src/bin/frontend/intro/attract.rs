@@ -1,5 +1,6 @@
 //! Main menu -> shared opening presentation -> retained main menu.
 use super::*;
+use openmt2001::content_path::ContentPath as _;
 use process_frontend::PhysicalSample;
 use winit::{
     event::MouseButton,
@@ -102,8 +103,8 @@ impl Intro {
             self.assets
                 .inputs
                 .installer
-                .join("Standard/Cut_scenes")
-                .join(&backdrop.track),
+                .content_join("Standard/Cut_scenes")
+                .content_join(&backdrop.track),
         )
         .map_err(|e| e.to_string())?;
         self.assets

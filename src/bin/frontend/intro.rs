@@ -1,3 +1,4 @@
+use openmt2001::content_path::ContentPath as _;
 use openmt2001::stall::SenderExt;
 #[path = "intro/connected_start.rs"]
 pub(crate) mod connected_start;
@@ -228,11 +229,13 @@ impl Assets {
             openmt2001::stall::read(&path, openmt2001::stall_site!("frontend asset file read"))
                 .map_err(|e| format!("{}: {e}", path.display()))
         };
-        let build_file = read(paths.scene.join("BuildEditorModels/BuildFile.dat"))?;
+        let build_file = read(paths.scene.content_join("BuildEditorModels/BuildFile.dat"))?;
         let executable = read(paths.executable)?;
         let game_data = Arc::new(openmt2001::executable::game_data::extract(
             &openmt2001::pe::PeImage::parse(&executable)?.with_source_language(
-                &openmt2001::packed_language::PackedLanguage::load(&paths.language.join("tycoon"))?,
+                &openmt2001::packed_language::PackedLanguage::load(
+                    &paths.language.content_join("tycoon"),
+                )?,
             ),
             capabilities.clone(),
         )?);
@@ -242,8 +245,8 @@ impl Assets {
             &openmt2001::pe::PeImage::parse(&executable)?,
             &paths.installer,
         )?;
-        let directory = read(paths.scene.join("archive.DIR"))?;
-        let archive = read(paths.scene.join("archive.bin"))?;
+        let directory = read(paths.scene.content_join("archive.DIR"))?;
+        let archive = read(paths.scene.content_join("archive.bin"))?;
         let maps = paths.map.parent().ok_or("intro map parent")?.to_path_buf();
         let scripts = maps.parent().ok_or("script directory missing")?;
         let map = read(paths.map)?;
@@ -420,8 +423,8 @@ impl Assets {
             &executable,
             &ui_text,
         )?);
-        let suncols = read(paths.installer.join("Standard/SUNCOLS.tga"))?;
-        let hub = read(scripts.join("FLYBY1/hub.lua"))?;
+        let suncols = read(paths.installer.content_join("Standard/SUNCOLS.tga"))?;
+        let hub = read(scripts.content_join("FLYBY1/hub.lua"))?;
         // Offline original startup reseeds the static registry from CRT time.
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -436,8 +439,8 @@ impl Assets {
         let track = read(
             paths
                 .installer
-                .join("Standard/Cut_scenes")
-                .join(&backdrop.track),
+                .content_join("Standard/Cut_scenes")
+                .content_join(&backdrop.track),
         )?;
         let track = Flyby::parse(&track)?;
         let flyby = Playback::new(&track)?;

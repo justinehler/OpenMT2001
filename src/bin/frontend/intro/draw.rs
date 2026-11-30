@@ -1,5 +1,6 @@
 //! `impl Intro`: draw_result .. draw, split out of `intro.rs` (#99).
 use super::*;
+use openmt2001::content_path::ContentPath as _;
 use openmt2001::stall::SenderExt;
 #[path = "draw/adjustment.rs"]
 mod adjustment;
@@ -135,8 +136,8 @@ impl Intro {
                         .assets
                         .inputs
                         .installer
-                        .join("Standard/Cut_scenes")
-                        .join(name);
+                        .content_join("Standard/Cut_scenes")
+                        .content_join(name);
                     let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
                     let track = Flyby::parse(&bytes)?;
                     let mut flyby = Playback::new(&track)?;

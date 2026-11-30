@@ -1,5 +1,6 @@
 //! The final 48b490 outcome call selects a result song after constructing
 //! the result scene. Music addresses are pointers to v1.4 mc.exe strings.
+use openmt2001::content_path::ContentPath as _;
 use openmt2001::pe::PeImage;
 use rodio::Source;
 use std::{path::Path, process::Command};
@@ -53,10 +54,10 @@ fn decode(ffmpeg: &Path, path: &Path) -> Result<Vec<f32>, String> {
 
 impl Assets {
     pub fn load(image: &PeImage<'_>, installer: &Path, ffmpeg: &Path) -> Result<Self, String> {
-        let directory = installer.join("Standard/sound/music");
+        let directory = installer.content_join("Standard/sound/music");
         Ok(Self {
-            winner: decode(ffmpeg, &directory.join(filename(image, 0x541d0c)?))?,
-            loser: decode(ffmpeg, &directory.join(filename(image, 0x541cdc)?))?,
+            winner: decode(ffmpeg, &directory.content_join(filename(image, 0x541d0c)?))?,
+            loser: decode(ffmpeg, &directory.content_join(filename(image, 0x541cdc)?))?,
         })
     }
 

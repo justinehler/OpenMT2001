@@ -3,6 +3,7 @@
 //! qualified; auction barriers, chat, other command families and peer-loss
 //! handling remain follow-ons.
 use super::*;
+use openmt2001::content_path::ContentPath as _;
 use openmt2001::network::{
     self, Content, RowKind,
     lobby::worker::{Handle, Ticket, Update},
@@ -207,9 +208,9 @@ impl SceneInputs {
                 .collect(),
         };
         launch.validate_roster(true)?;
-        let parameters_root = self.installer.join("parameters");
+        let parameters_root = self.installer.content_join("parameters");
         let read_text = |name: &str| {
-            fs::read_to_string(parameters_root.join(name))
+            fs::read_to_string(parameters_root.content_join(name))
                 .map_err(|e| format!("Missing connected content {name}: {e}"))
         };
         let parameters = read_text("parameter.prm")?;
@@ -224,7 +225,7 @@ impl SceneInputs {
             .collect::<Result<Vec<_>, _>>()?
             .try_into()
             .map_err(|_| "Connected era bank size")?;
-        let road_routes = fs::read(self.installer.join("Standard/route_smalltable.bin"))
+        let road_routes = fs::read(self.installer.content_join("Standard/route_smalltable.bin"))
             .map_err(|e| format!("Missing connected road routes: {e}"))?;
         let mut hash = Sha256::new();
         hash_part(
@@ -646,11 +647,11 @@ pub(crate) fn headless_inputs(
         character_names,
         installer: installer.to_path_buf(),
         language: language.to_path_buf(),
-        maps: scripts.join("MAPS"),
-        build_file: read(scene.join("BuildEditorModels/BuildFile.dat"))?,
-        directory: read(scene.join("archive.DIR"))?,
-        archive: read(scene.join("archive.bin"))?,
-        suncols: read(installer.join("Standard/SUNCOLS.tga"))?,
+        maps: scripts.content_join("MAPS"),
+        build_file: read(scene.content_join("BuildEditorModels/BuildFile.dat"))?,
+        directory: read(scene.content_join("archive.DIR"))?,
+        archive: read(scene.content_join("archive.bin"))?,
+        suncols: read(installer.content_join("Standard/SUNCOLS.tga"))?,
         executable,
     }))
 }
