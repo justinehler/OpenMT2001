@@ -5873,20 +5873,16 @@ fn assert_tutorial_building_hover(
             .find(|b| b.runtime_slot == Some(permitted))
             .unwrap()
             .category;
-        let selected = Some(crate::selection::Hit {
+        let selected = crate::selection::Hit {
             category: selection
                 .blocks
                 .iter()
                 .position(|b| b.id == selected_category)
                 .unwrap(),
             building: None,
-        });
-        let hit = selection.pick_tutorial(camera, scene, point, selected, gate, false);
-        assert!(
-            hit.is_none_or(
-                |hit| hit.category == selected.unwrap().category && hit.building.is_some()
-            )
-        );
+        };
+        let hit = selection.pick_tutorial(camera, scene, point, Some(selected), gate, false);
+        assert!(hit.is_none_or(|hit| hit.category == selected.category && hit.building.is_some()));
         let building = hit
             .and_then(|hit| hit.building)
             .and_then(|i| scene.inspection_buildings[i].runtime_slot);
