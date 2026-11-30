@@ -3497,6 +3497,13 @@ impl Host {
             u32::from(self.auction.is_some())
         }
     }
+    /// Whether the auction panel receives interface updates, which run its
+    /// turn countdown (415ca0) and automatic pull-out. Mode 4 (Options,
+    /// statistics) disables its group, and 43c8e0 skips a disabled group.
+    /// The countdown itself has no pause gate.
+    fn auction_panel_updates(&self) -> bool {
+        self.interface_mode() != 4 && self.auction.as_ref().is_some_and(|a| a.visible)
+    }
     fn visit_announcement(&mut self, session: &mut Session<'_>) -> Result<(), String> {
         session.advance_interface_tick(
             1,
@@ -3613,7 +3620,7 @@ impl Host {
             }
         }
         drop(runtime);
-        if !self.auction.as_ref().is_some_and(|a| a.visible) {
+        if !self.auction_panel_updates() {
             return Ok(());
         }
         let player = local_player(session)?;

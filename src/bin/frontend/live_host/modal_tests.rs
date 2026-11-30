@@ -494,3 +494,21 @@ fn modal_promotion_waits_for_enabled_passes_but_player_pause_keeps_ui_running() 
         assert_eq!(host.prompt_updates, 2);
     }
 }
+
+#[test]
+fn options_stops_the_auction_countdown_updates() {
+    let mut host = Host::new([0.; 3]);
+    host.game_active = true;
+    host.auction = Some(Auction {
+        visible: true,
+        ..Default::default()
+    });
+    assert!(host.auction_panel_updates());
+    // Local and network Options both hold the interface in mode 4.
+    for resume in [false, true] {
+        host.options_resume = Some(resume);
+        assert!(!host.auction_panel_updates());
+    }
+    host.options_resume = None;
+    assert!(host.auction_panel_updates());
+}
