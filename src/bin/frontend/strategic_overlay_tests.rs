@@ -59,7 +59,13 @@ fn strategic_pixels(
     let footprints = [-0.7, 0., 0.7]
         .map(|x| rectangle([x - 0.03, 0.09, x + 0.03, 0.04]))
         .concat();
-    let canvas = crate::locator::world_overlay_canvas(renderer, world_logical_size(window, layout));
+    let canvas = if mark_world {
+        crate::locator::world_overlay_canvas(renderer, world_logical_size(window, layout))
+    } else {
+        // The unchanged path always used the original screen canvas, even
+        // though the world projection had already expanded with the window.
+        [640., 480.]
+    };
     let marker_scale = 640. / canvas[0];
     let icons = [-0.7, 0., 0.7]
         .map(|x| {
