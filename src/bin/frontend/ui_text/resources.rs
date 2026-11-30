@@ -23,7 +23,6 @@ pub use openmt2001::packed_language::PackedLanguage;
 #[derive(Debug)]
 pub struct TableSource {
     pub slot: u32,
-    pub pe_stem: u32,
     pub native_stem: Vec<u8>,
     pub path: PathBuf,
     pub count: u32,
@@ -103,6 +102,7 @@ pub struct UiTextResources {
     pub language_stem: PathBuf,
     pub native_language_stem: Vec<u8>,
     pub board_stem: Option<PathBuf>,
+    board_format: Option<Vec<u8>>,
 }
 impl UiTextResources {
     pub fn fonts(&self) -> &Fonts {
@@ -151,7 +151,11 @@ impl UiTextResources {
     ) -> Result<Self, String> {
         //640 is the admitted frontend coordinate domain; other resolution
         //selection requires the actual display-width producer, not a fallback.
-        let name = ntbs(pe, 0x547430, 64)?;
+        let data = pe.game_data()?;
+        let paths = data
+            .get(openmt2001::game_data::process::FONT_PATHS)
+            .map_err(|error| error.to_string())?;
+        let name = paths.collections[0].clone();
         let name = String::from_utf8(name).map_err(|_| "font collection path is not ASCII")?;
         let entry = index
             .find(&name)
@@ -173,7 +177,7 @@ impl UiTextResources {
             .file_name()
             .and_then(|s| s.to_str())
             .ok_or("selected language directory absent/non-UTF8")?;
-        let native_language_stem = expand_one(&ntbs(pe, 0x54cb20, 64)?, selected.as_bytes())?;
+        let native_language_stem = expand_one(&paths.language_format, selected.as_bytes())?;
         let language_stem = language.join("tycoon");
         let packed = PackedLanguage::load(&language_stem)?;
         let mut scratch = vec![ScratchByte::Unwritten; 1024];
@@ -181,11 +185,7 @@ impl UiTextResources {
         write_filename(&mut scratch, &native_language_stem, b".bin")?;
         let mut fonts = BTreeMap::new();
         let mut tables = Vec::new();
-        for (slot, pe_stem) in [0x54cb08, 0x54cae4, 0x54cac4, 0x54caa0, 0x54ca84, 0x54ca60]
-            .into_iter()
-            .enumerate()
-        {
-            let native_stem = ntbs(pe, pe_stem, 128)?;
+        for (slot, native_stem) in paths.table_stems.iter().cloned().enumerate() {
             let filename = native_stem
                 .rsplit(|&b| b == b'\\')
                 .next()
@@ -201,7 +201,6 @@ impl UiTextResources {
             let count = u32::from_le_bytes(table[..4].try_into().unwrap());
             tables.push(TableSource {
                 slot: slot as u32,
-                pe_stem,
                 native_stem,
                 path,
                 count,
@@ -246,6 +245,19 @@ impl UiTextResources {
             language_stem,
             native_language_stem,
             board_stem: None,
+            board_format: match data.get(openmt2001::game_data::process::BOARD_FONT_PATH) {
+                Ok(value) => Some(value.format.clone()),
+                Err(error)
+                    if matches!(
+                        error.reason,
+                        openmt2001::game_data::Absence::Uncatalogued
+                            | openmt2001::game_data::Absence::UnsupportedSchema
+                    ) =>
+                {
+                    return Err(error.to_string());
+                }
+                Err(_) => None,
+            },
         })
     }
     ///4922e0 replaces the selected board suffix atomically in the process owner.
@@ -258,7 +270,7 @@ impl UiTextResources {
     }
     pub fn install_board(
         &mut self,
-        executable: &[u8],
+        _executable: &[u8],
         installer: &Path,
         name: crate::board_selection::Name,
     ) -> Result<(), String> {
@@ -267,15 +279,22 @@ impl UiTextResources {
             return Ok(());
         }
         let board = PackedLanguage::load_board(&path)?;
-        let native = expand_one(
-            &ntbs(&PeImage::parse(executable)?, 0x542324, 128)?,
-            name.as_str().as_bytes(),
-        )?;
+        let native = self
+            .board_format
+            .as_ref()
+            .map(|format| expand_one(format, name.as_str().as_bytes()))
+            .transpose()?;
         let mut language = self.manager.language.clone();
         language.overlay(2242, &board)?;
         let mut scratch = self.manager.scratch.clone();
-        write_filename(&mut scratch, &native, b".bin")?;
-        write_filename(&mut scratch, &native, b".off")?;
+        if let Some(native) = native {
+            write_filename(&mut scratch, &native, b".bin")?;
+            write_filename(&mut scratch, &native, b".off")?;
+        } else {
+            // The actual board bank still loads. Its unavailable native path
+            // preimage is unknown rather than the previous language filename.
+            scratch.fill(ScratchByte::Unwritten);
+        }
         self.manager.language = language;
         self.manager.scratch = scratch;
         self.board_stem = Some(path);

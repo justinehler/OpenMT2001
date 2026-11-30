@@ -8,6 +8,7 @@ use super::{raw_pe::RawPe, schema::UserVa};
 use crate::process_image::Cells;
 
 mod contexts;
+mod font_paths;
 mod font_selector;
 
 /// Canonical keys describe fields, not offsets from a relocated section base.
@@ -304,6 +305,7 @@ pub(crate) fn extract_named(
         Ok(value) => builder.insert(FONT_SELECTOR, value, false)?,
         Err(reason) => builder.unavailable(FONT_SELECTOR, reason)?,
     }
+    font_paths::extract_named(image.raw(), builder)?;
     Ok(())
 }
 
@@ -312,6 +314,35 @@ fn reference_candidates(
     fields: &[(u32, u32)],
     anchors: &[Anchor],
     require_nonpadding: bool,
+) -> Result<Vec<BTreeSet<u32>>, String> {
+    reference_fields(
+        raw,
+        fields,
+        anchors,
+        require_nonpadding,
+        Storage::Writable,
+        Evidence::Corroborate,
+    )
+}
+
+#[derive(Clone, Copy)]
+enum Storage {
+    Writable,
+    Text,
+}
+#[derive(Clone, Copy)]
+enum Evidence {
+    Corroborate,
+    Alternatives,
+}
+
+fn reference_fields(
+    raw: &RawPe<'_>,
+    fields: &[(u32, u32)],
+    anchors: &[Anchor],
+    require_nonpadding: bool,
+    storage: Storage,
+    evidence: Evidence,
 ) -> Result<Vec<BTreeSet<u32>>, String> {
     if raw.relocations().len() > MAX_REFERENCES {
         return Err("process discovery exceeds relocation work bound".into());
@@ -338,14 +369,28 @@ fn reference_candidates(
                 let bytes = raw.at(UserVa(operand), 4)?;
                 let target = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
                 if let Some(target) = target.checked_add_signed(anchor.adjust)
-                    && writable(raw, UserVa(target), len)
+                    && match storage {
+                        Storage::Writable => writable(raw, UserVa(target), len),
+                        Storage::Text => raw.sections().iter().any(|section| {
+                            section.characteristics & EXECUTE == 0
+                                && target
+                                    .checked_sub(raw.base().0)
+                                    .and_then(|rva| rva.checked_sub(section.rva))
+                                    .is_some_and(|offset| {
+                                        u64::from(offset) + u64::from(len) <= section.raw.len as u64
+                                    })
+                        }),
+                    }
                 {
                     matches.insert(target);
                 }
             }
             candidates = Some(match candidates {
                 None => matches,
-                Some(previous) => previous.intersection(&matches).copied().collect(),
+                Some(previous) => match evidence {
+                    Evidence::Corroborate => previous.intersection(&matches).copied().collect(),
+                    Evidence::Alternatives => previous.union(&matches).copied().collect(),
+                },
             });
         }
         results.push(candidates.unwrap_or_default());
