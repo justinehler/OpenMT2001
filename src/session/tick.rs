@@ -248,11 +248,19 @@ pub enum Event<'a> {
 }
 
 impl Session<'_> {
-    /// Poll admitted ingress before the host's pause/timer gate.
+    /// Poll clients and transport failures before the host's pause/timer gate.
     pub fn pump_connected_commands(
         &mut self,
         image: &crate::pe::PeImage<'_>,
         policy: &mut Policy,
+    ) -> Result<(), String> {
+        self.poll_connected_commands(image, policy, false)
+    }
+    fn poll_connected_commands(
+        &mut self,
+        image: &crate::pe::PeImage<'_>,
+        policy: &mut Policy,
+        maintenance: bool,
     ) -> Result<(), String> {
         let Some(connection) = &mut self.connected else {
             return Ok(());
@@ -268,7 +276,7 @@ impl Session<'_> {
             &self.world.city.ledgers.businesses,
             &self.world.city.categories,
         );
-        connection.commands.pump(
+        connection.commands.poll(
             &connection.worker,
             tick,
             &mut self.live_commands,
@@ -276,12 +284,13 @@ impl Session<'_> {
             targets,
             &mut self.world.city.pause,
             &mut self.hooks.timers,
+            maintenance,
         )?;
         if connection.commands.take_promotion() {
             self.promote_connected(image)?;
             // Schedule the departures retained by Promoted in the new role,
             // before issuing a grant. A later Lost notification is idempotent.
-            return self.pump_connected_commands(image, policy);
+            return self.poll_connected_commands(image, policy, maintenance);
         }
         connection.commands.release_dropped(
             &mut self.world.city.buildings,
@@ -351,7 +360,7 @@ impl Session<'_> {
         image: &crate::pe::PeImage<'_>,
         policy: &mut Policy,
     ) -> Result<bool, String> {
-        self.pump_connected_commands(image, policy)?;
+        self.poll_connected_commands(image, policy, true)?;
         let Some(connection) = self.connected.as_mut().filter(|c| !c.worker.host_lost()) else {
             return Ok(false);
         };

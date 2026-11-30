@@ -3710,7 +3710,8 @@ impl Host {
         if synchronization_dialog_active(session) {
             return;
         }
-        // Network ingress must remain live while group2 logic timers wait.
+        // Client ingress and transport failures remain live while group2
+        // waits; host decisions received from peers use the 5 Hz callback.
         if let Err(error) = session.pump_connected_commands(assets.image, &mut self.policy) {
             self.fail(error);
             return;
