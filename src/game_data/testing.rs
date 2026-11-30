@@ -9,14 +9,20 @@ pub fn authored_ai(bytes: &[u8]) -> Result<GameDataStore, String> {
     use ai::*;
     use world::*;
     let image = crate::pe::PeImage::parse(bytes)?;
-    let report = Report::default();
-    let mut builder = StoreBuilder::new(report.clone());
-    crate::executable::text_fields::extract(&image, &mut builder, &report)?;
+    // Retain every unrelated declaration from the source projection, including
+    // explicit absence, before replacing only this fixture's authored inputs.
+    let mut builder = StoreBuilder {
+        store: crate::executable::game_data::extract(&image, Report::default())?,
+    };
+    // Finish reports availability for the resulting authored fixture rather
+    // than retaining notices about the products it explicitly replaces.
+    builder.store.capabilities = Report::default();
     fn insert<T: GameItem>(
         builder: &mut StoreBuilder,
         key: ItemKey<T>,
         value: Result<T, String>,
     ) -> Result<(), String> {
+        builder.store.entries.remove(&key.id());
         builder.declare(key, SourceId(0), 0, vec![], vec![])?;
         match value {
             Ok(value) => builder.insert(key, value, false),
@@ -102,12 +108,5 @@ pub fn authored_ai(bytes: &[u8]) -> Result<GameDataStore, String> {
         GROUP_MEMBERSHIP,
         Ok(GroupMembership { categories }),
     )?;
-    builder.declare(OFFER_RETRY, SourceId(0), 0, vec![], vec![])?;
-    match image.extract_auction_retry_cutoff() {
-        Ok((loan_cash_cutoff, derived)) => {
-            builder.insert(OFFER_RETRY, OfferRetry { loan_cash_cutoff }, derived)?
-        }
-        Err(_) => builder.unavailable(OFFER_RETRY, Absence::Missing)?,
-    }
     builder.finish()
 }
