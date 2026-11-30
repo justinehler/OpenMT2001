@@ -1,5 +1,10 @@
 //! Typed save refusals checked before the loader accepts a world.
-use openmt2001::{level_catalog::Catalog, pe::PeImage, save::SaveFile};
+use openmt2001::{
+    game_data::front_end::{INCOMPATIBLE_SAVE_NOTICE, MISSING_LEVEL_NOTICE, Notice},
+    level_catalog::Catalog,
+    pe::PeImage,
+    save::SaveFile,
+};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Failure {
@@ -58,35 +63,29 @@ pub(crate) fn validate<'a>(
     Ok((save, index, metadata))
 }
 
+/// The executable's own notices; a version may not carry both.
 #[derive(Default)]
 pub(super) struct Messages {
-    missing_title: Vec<u8>,
-    missing_body: Vec<u8>,
-    incompatible_title: Vec<u8>,
-    incompatible_body: Vec<u8>,
+    missing_level: Option<Notice>,
+    incompatible: Option<Notice>,
 }
 impl Messages {
     pub(super) fn from_original(image: &PeImage<'_>) -> Result<Self, String> {
         // These are executable literals, not language resource IDs. 0x59b
         // is the incompatible notice's OK button (4bc290), not its body.
+        // An absent notice is reported by the store and replaced by the load
+        // screen's own message.
+        let data = image.game_data()?;
         Ok(Self {
-            missing_title: original_text(image, 0x55a0c0)?,
-            missing_body: original_text(image, 0x541e54)?,
-            incompatible_title: original_text(image, 0x545ed8)?,
-            incompatible_body: original_text(image, 0x545e7c)?,
+            missing_level: data.get(MISSING_LEVEL_NOTICE).ok().cloned(),
+            incompatible: data.get(INCOMPATIBLE_SAVE_NOTICE).ok().cloned(),
         })
     }
     pub(super) fn prompt(&self, failure: &Failure) -> Option<crate::prompt::Request> {
-        let (title, body) = match failure {
-            Failure::UnavailableLevel(_) => (
-                self.missing_title.clone(),
-                // The validator at 48d990 formats one signed level identity.
-                self.missing_body.clone(),
-            ),
-            Failure::Incompatible => (
-                self.incompatible_title.clone(),
-                self.incompatible_body.clone(),
-            ),
+        let Notice { title, body } = match failure {
+            // The validator at 48d990 formats one signed level identity.
+            Failure::UnavailableLevel(_) => self.missing_level.clone()?,
+            Failure::Incompatible => self.incompatible.clone()?,
             Failure::Storage(_) => return None,
         };
         let body = if let Failure::UnavailableLevel(id) = failure {
@@ -130,18 +129,6 @@ impl Messages {
             card: None,
         })
     }
-}
-
-fn original_text(image: &PeImage<'_>, address: u32) -> Result<Vec<u8>, String> {
-    let mut text = Vec::new();
-    for offset in 0..1024 {
-        let byte = image.at(address + offset, 1)?[0];
-        if byte == 0 {
-            return Ok(text);
-        }
-        text.push(byte);
-    }
-    Err("load refusal text is not terminated".into())
 }
 
 #[cfg(test)]
@@ -235,10 +222,14 @@ mod tests {
             message: None,
             delete_confirmation: None,
             refusal_messages: Messages {
-                missing_title: b"Synthetic warning".to_vec(),
-                missing_body: b"Synthetic missing level %d\nNo world accepted".to_vec(),
-                incompatible_title: b"Synthetic incompatible title".to_vec(),
-                incompatible_body: b"Synthetic incompatible body".to_vec(),
+                missing_level: Some(Notice {
+                    title: b"Synthetic warning".to_vec(),
+                    body: b"Synthetic missing level %d\nNo world accepted".to_vec(),
+                }),
+                incompatible: Some(Notice {
+                    title: b"Synthetic incompatible title".to_vec(),
+                    body: b"Synthetic incompatible body".to_vec(),
+                }),
             },
             refusal_prompt: None,
         }
@@ -343,19 +334,37 @@ mod tests {
     }
 
     #[test]
+    fn a_version_without_the_notice_still_says_why_the_load_was_refused() {
+        let mut load = load(PathBuf::from("synthetic.sav"));
+        load.refusal_messages = Messages::default();
+        load.refuse(Failure::UnavailableLevel(7));
+        assert!(!load.busy && !load.prompt_pending());
+        assert_eq!(
+            load.message.as_deref(),
+            Some("Saved level 7 is unavailable")
+        );
+    }
+
+    #[test]
     #[ignore = "requires supplied original v1.4 executable"]
     fn original_refusal_fields_use_executable_literals_and_localized_ok() {
         let bytes = fs::read(openmt2001::fixtures::path("EXE")).unwrap();
         let image = PeImage::parse(&bytes).unwrap();
         let messages = Messages::from_original(&image).unwrap();
+        let original_text = |address: u32| -> Vec<u8> {
+            (0..)
+                .map(|offset| image.at(address + offset, 1).unwrap()[0])
+                .take_while(|&byte| byte != 0)
+                .collect()
+        };
         for (failure, title_address, body_address) in [
             (Failure::UnavailableLevel(987654), 0x55a0c0, 0x541e54),
             (Failure::Incompatible, 0x545ed8, 0x545e7c),
         ] {
             let request = messages.prompt(&failure).unwrap();
             let script = request.script.unwrap();
-            let title = original_text(&image, title_address).unwrap();
-            let body = original_text(&image, body_address).unwrap();
+            let title = original_text(title_address);
+            let body = original_text(body_address);
             let body = if matches!(failure, Failure::UnavailableLevel(_)) {
                 String::from_utf8(body)
                     .unwrap()

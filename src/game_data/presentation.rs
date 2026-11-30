@@ -50,6 +50,9 @@ pub const FACADE_FALLBACK: ItemKey<FacadeFallback> = ItemKey::new("render", "fac
 pub struct CharacterArt {
     pub badges: [u32; 10],
     pub portraits: [u32; 10],
+    /// The outcome dialog's portrait word (0x48b560). It indexes the ten
+    /// records unchecked, so the four positions after them are kept too.
+    pub outcome_portraits: [u32; 14],
 }
 impl GameItem for CharacterArt {}
 pub const CHARACTER_ART: ItemKey<CharacterArt> = ItemKey::new("render", "character_art", 1);

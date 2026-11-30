@@ -107,9 +107,15 @@ impl Assets {
         })
         .collect::<Result<Vec<_>, _>>()?;
         let image = PeImage::parse(executable)?;
-        let word = |at| -> Result<u32, String> {
-            Ok(u32::from_le_bytes(image.at(at, 4)?.try_into().unwrap()))
-        };
+        let characters = image
+            .game_data()?
+            .get(openmt2001::game_data::front_end::CHARACTER_RECORDS)
+            .map_err(|error| error.to_string())?;
+        let body = image
+            .game_data()?
+            .get(openmt2001::game_data::front_end::PANEL_COLORS)
+            .map_err(|error| error.to_string())?
+            .body();
         Ok(Self {
             base,
             regions: regions.into_iter().map(|r| (r.name, r.bounds)).collect(),
@@ -117,13 +123,9 @@ impl Assets {
             fonts,
             tabs,
             strings: crate::tooltip::localized_strings(installer, strings)?,
-            colors: (0..10)
-                .map(|i| word(0x541af0 + i * 40))
-                .collect::<Result<_, _>>()?,
-            tokens: (0..10)
-                .map(|i| word(0x541af8 + i * 40).map(|v| v as usize))
-                .collect::<Result<_, _>>()?,
-            body: word(0x5362c0)?,
+            colors: characters.rows.map(|row| row.color).to_vec(),
+            tokens: characters.rows.map(|row| row.token as usize).to_vec(),
+            body,
         })
     }
     fn region(&self, name: &str) -> Result<[f32; 4], String> {

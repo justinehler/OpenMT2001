@@ -44,21 +44,19 @@ pub fn style(
     image: &PeImage<'_>,
     character: Option<usize>,
 ) -> Result<(u32, Option<usize>), String> {
-    let word = |address| {
-        Ok::<u32, String>(u32::from_le_bytes(
-            image.at(address, 4)?.try_into().unwrap(),
-        ))
-    };
     if let Some(c) = character {
-        if c >= 10 {
-            return Err("ownership badge character".into());
-        }
-        Ok((
-            word(0x541af0 + c as u32 * 40)?,
-            Some(word(0x541af8 + c as u32 * 40)? as usize),
-        ))
+        use openmt2001::game_data::presentation::{CHARACTER_ART, OWNER_COLORS};
+        let data = image.game_data()?;
+        let colors = data.get(OWNER_COLORS).map_err(|e| e.to_string())?;
+        let art = data.get(CHARACTER_ART).map_err(|e| e.to_string())?;
+        let color = colors.primary.get(c).ok_or("ownership badge character")?;
+        Ok((*color, Some(art.portraits[c] as usize)))
     } else {
-        Ok((word(0x5362d0)?, None))
+        let palette = image
+            .game_data()?
+            .get(openmt2001::game_data::panels::TEXT_PALETTE)
+            .map_err(|e| e.to_string())?;
+        Ok((palette.colors[18], None))
     }
 }
 pub fn rect(point: [f32; 2], radius: f32) -> [f32; 4] {

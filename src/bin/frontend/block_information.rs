@@ -298,12 +298,17 @@ impl Report {
         if category_records.len() != 52 || current >= players.len() {
             return Err("block information roster/categories mismatch".into());
         }
-        let bias = f64::from_le_bytes(image.at(0x525050, 8)?.try_into().unwrap());
+        let bias = image
+            .game_data()?
+            .get(openmt2001::game_data::panels::REPORT_ROUNDING)
+            .map_err(|e| e.to_string())?
+            .bias;
         let special = image
-            .at(0x541eac, 32)?
-            .chunks_exact(4)
-            .map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize)
-            .collect::<Vec<_>>();
+            .game_data()?
+            .get(openmt2001::game_data::panels::BLOCK_MEMBERSHIP)
+            .map_err(|e| e.to_string())?
+            .categories
+            .map(|id| id as usize);
         let names = players
             .iter()
             .map(|p| {
