@@ -226,11 +226,12 @@ impl<'a, R> BuildingGeometry<'a, R> {
         record: &mut [u8; building_pool::RECORD_SIZE],
         building: &SceneBuilding,
         registered: RegisteredModel,
+        precision: crate::x87::Precision,
     ) -> Result<(), String>
     where
         R: ModelRegistrar,
     {
-        let entrances = building.prepared_entrance_positions()?;
+        let entrances = building.prepared_entrance_positions_with_precision(precision)?;
         if entrances.len() > MAX_ENTRANCES {
             return Err("building entrance list exceeds native eight-entry storage".into());
         }
@@ -284,9 +285,21 @@ impl<'a, R> BuildingGeometry<'a, R> {
     where
         R: ModelRegistrar,
     {
+        self.prepare_scene_with_precision(record, building, crate::x87::Precision::Pc64)
+    }
+
+    pub fn prepare_scene_with_precision(
+        &mut self,
+        record: &mut [u8; building_pool::RECORD_SIZE],
+        building: &SceneBuilding,
+        precision: crate::x87::Precision,
+    ) -> Result<(), String>
+    where
+        R: ModelRegistrar,
+    {
         let registered = self.registrar.register(building)?;
         let registered = RegisteredModel::new(registered.handle, registered.max_y)?;
-        self.write_scene(record, building, registered)?;
+        self.write_scene(record, building, registered, precision)?;
         self.registrar.finish_binding(building, record)?;
         self.registrar
             .finish_tree_binding(building, self.file, record)
@@ -299,8 +312,17 @@ impl<'a, R: ModelRegistrar> GeometryBinding for BuildingGeometry<'a, R> {
         _slot: usize,
         record: &mut [u8; building_pool::RECORD_SIZE],
     ) -> Result<(), String> {
+        self.prepare_with_precision(_slot, record, crate::x87::Precision::Pc64)
+    }
+
+    fn prepare_with_precision(
+        &mut self,
+        _slot: usize,
+        record: &mut [u8; building_pool::RECORD_SIZE],
+        precision: crate::x87::Precision,
+    ) -> Result<(), String> {
         let building = self.scene_building(record)?;
-        self.prepare_scene(record, &building)
+        self.prepare_scene_with_precision(record, &building, precision)
     }
 
     fn model_height(&mut self, handle: u32) -> Result<f32, String> {

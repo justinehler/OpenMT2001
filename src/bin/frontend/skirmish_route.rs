@@ -204,6 +204,11 @@ impl Route {
         if down {
             self.keyboard = target;
             self.press = target;
+            if target == Some(PointerTarget::Name)
+                && let Some(roster) = self.roster.as_mut()
+            {
+                roster.focus_name();
+            }
             if let Some(p) = p {
                 self.pointer(p);
             }
@@ -651,6 +656,75 @@ mod failure_tests {
             request: None,
             busy: false,
         }
+    }
+    #[test]
+    fn offline_name_focuses_on_press_and_survives_release_elsewhere() {
+        // Only name hit regions and font widths are needed; no original assets.
+        let mut exe = vec![0u8; 0x200 + 7 * 24];
+        exe[..2].copy_from_slice(b"MZ");
+        exe[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+        exe[0x40..0x44].copy_from_slice(b"PE\0\0");
+        exe[0x44..0x46].copy_from_slice(&0x14cu16.to_le_bytes());
+        exe[0x46..0x48].copy_from_slice(&1u16.to_le_bytes());
+        exe[0x54..0x56].copy_from_slice(&32u16.to_le_bytes());
+        exe[0x58..0x5a].copy_from_slice(&0x10bu16.to_le_bytes());
+        exe[0x74..0x78].copy_from_slice(&openmt2001::skirmish::OPTION_BASE.to_le_bytes());
+        exe[0x88..0x8c].copy_from_slice(&(7u32 * 24).to_le_bytes());
+        exe[0x8c..0x90].copy_from_slice(&0x200u32.to_le_bytes());
+        let options =
+            openmt2001::skirmish::Options::from_pe(&PeImage::parse(&exe).unwrap()).unwrap();
+        let mut panel = roster::RosterPanel::inert(vec![]);
+        panel.test_name_fields();
+        let state = roster::State::open(
+            setup::Handoff {
+                level_id: 300001,
+                directory: b"net1".to_vec(),
+                map: b"empty.lua".to_vec(),
+                objective_kind: 6,
+                objective_target: 1.,
+                difficulty: 0,
+                session_name: b"Game".to_vec(),
+            },
+            openmt2001::skirmish::roster::Roster::new(
+                b"Local",
+                0,
+                std::array::from_fn(|i| vec![b'A' + i as u8]),
+                [0; 6],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let mut route = Route {
+            press: None,
+            keyboard: None,
+            setup_panel: setup::SetupPanel::inert(options),
+            roster_panel: panel,
+            setup: None,
+            roster: Some(state),
+            executable: exe,
+            scripts: PathBuf::new(),
+            strings: vec![],
+            map: (0..95).collect(),
+            profile: b"Local".to_vec(),
+            token: 0,
+            save_root: PathBuf::new(),
+            metadata: [vec![], vec![]],
+            request: None,
+            busy: false,
+        };
+        route.mouse(Some([150., 110.]), true);
+        assert!(route.is_editing());
+        route.text("x東京\n");
+        route.erase();
+        route.text("!");
+        assert_eq!(
+            route.roster.as_ref().unwrap().roster.slots()[0].name,
+            b"Local!"
+        );
+        route.mouse(None, false);
+        assert!(route.is_editing());
+        route.commit_text();
+        assert!(!route.is_editing());
     }
     fn try_click(route: &mut Route, target: PointerTarget) -> Result<(), String> {
         route.keyboard = Some(target);
