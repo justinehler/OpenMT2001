@@ -171,6 +171,7 @@ pub struct Assets {
     result_firework_texture: crate::result_presentation::particles_gpu::FireworkTexture,
     result_medallions: crate::landlord_medallions::Assets,
     result_audio: crate::result_presentation::audio::Assets,
+    end_menu_camera: Option<CameraSample>,
     auction_audio: crate::auction_audio::Assets,
     transport_audio: crate::transport_audio::Assets,
     backdrop_random_state: u32,
@@ -486,6 +487,7 @@ impl Assets {
             result_firework_texture,
             result_medallions,
             result_audio,
+            end_menu_camera: None,
             auction_audio,
             transport_audio,
             backdrop_random_state: openmt2001::startup_rng::Snapshot::from_seed(seed)
@@ -1227,6 +1229,7 @@ enum FreshRequest {
         category: usize,
         reply: mpsc::Sender<Result<crate::build_panel::Context, String>>,
     },
+    WatchPlanning(std::sync::Weak<std::sync::Mutex<crate::build_panel::Activity>>),
     BuildDrag {
         category: usize,
         reply: mpsc::Sender<crate::build_panel::PlacementReply>,
@@ -1469,6 +1472,7 @@ struct MenuCamera {
     eye_endpoint: [f32; 3],
     target_endpoint: [f32; 3],
     angle: f32,
+    target_height: f32,
     tick: usize,
 }
 impl MenuCamera {
@@ -1479,6 +1483,7 @@ impl MenuCamera {
             eye_endpoint: flyby.eye,
             target_endpoint: flyby.target,
             angle: std::f32::consts::FRAC_PI_2,
+            target_height: 5.,
             tick: 0,
         }
     }
@@ -1489,7 +1494,7 @@ impl MenuCamera {
             30.,
             (44. + angle.sin() * 30.) as f32,
         ];
-        self.target_endpoint = [-53., 5., 44.];
+        self.target_endpoint = [-53., self.target_height, 44.];
         self.angle = (angle + f64::from(f32::from_bits(0x3a03126f))) as f32;
         let advance = |start: &mut [f32; 3], endpoint: [f32; 3]| {
             for (current, desired) in start.iter_mut().zip(endpoint) {

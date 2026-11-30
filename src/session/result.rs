@@ -187,6 +187,7 @@ impl Session<'_> {
         if self.result_presentation.is_some() {
             return Err("result sequence already active".into());
         }
+        self.scripts.runtime.retire_on_end(false);
         let folder = match sequence {
             Sequence::Win => "WIN_SEQUENCE",
             Sequence::Lose => "LOSE_SEQUENCE",

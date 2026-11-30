@@ -440,15 +440,12 @@ pub enum Gameplay {
         binding: SessionBinding,
         tick: u32,
     },
-    Absent {
-        binding: SessionBinding,
-        slot: u8,
-    },
     Frame(Box<Ingress>),
-    /// Every old-authority frame precedes this role transition; departure
-    /// follows it so only the new authority schedules status and removal.
+    /// Every old-authority frame precedes this role transition. Include all
+    /// known departures so the new authority cannot grant past their removal.
     Promoted {
         binding: SessionBinding,
+        departed: [bool; SLOTS],
     },
     /// The connection ended. Every complete frame it delivered precedes this,
     /// as 0x4e2740 drains the receive FIFO before its disconnect table.
@@ -714,6 +711,33 @@ impl Adapter {
     pub fn take_promotion(&mut self) -> bool {
         std::mem::take(&mut self.promotion)
     }
+    #[cfg(feature = "lua4")]
+    fn receive_promotion(
+        &mut self,
+        binding: SessionBinding,
+        departed: [bool; SLOTS],
+    ) -> Result<()> {
+        if binding != self.binding {
+            return Err(Error::World);
+        }
+        if self.host
+            || departed[usize::from(self.local_peer)]
+            || !departed[usize::from(self.authority)]
+        {
+            return Err(Error::Peer);
+        }
+        // Retain the disconnect table with the handoff. Status/removal still
+        // waits for promote(), after old-host synchronization is drained.
+        for (slot, absent) in departed.into_iter().enumerate() {
+            if absent && slot != usize::from(self.authority) {
+                self.retain_departure(slot);
+            }
+        }
+        // Preserve removal order: skipped candidates precede the old host.
+        self.retain_departure(usize::from(self.authority));
+        self.promotion = true;
+        Ok(())
+    }
     /// Become the authority without changing peer numbers, commit order or the
     /// already-granted ceiling. Connection migration is handled separately.
     pub fn promote(&mut self) {
@@ -961,15 +985,17 @@ impl Adapter {
         if !self.host || peer == self.authority {
             return Err(Error::Peer);
         }
-        let seen = self
-            .departed
-            .get_mut(usize::from(peer))
-            .ok_or(Error::Peer)?;
-        if !*seen {
-            *seen = true;
-            self.departures.push_back(peer);
+        if usize::from(peer) >= SLOTS {
+            return Err(Error::Peer);
         }
+        self.retain_departure(usize::from(peer));
         Ok(())
+    }
+    fn retain_departure(&mut self, slot: usize) {
+        if !self.departed[slot] {
+            self.departed[slot] = true;
+            self.departures.push_back(slot as u8);
+        }
     }
     /// 0x4e2740 -> 0x450670 during play: for each departed peer's active
     /// player, the authority schedules kind 9 status `(player, 3)` and then
@@ -1356,19 +1382,10 @@ impl Adapter {
                     }
                     continue;
                 }
-                Gameplay::Absent { binding, slot } => {
-                    if binding != self.binding {
-                        return Err(Error::World.to_string());
-                    }
-                    self.lose_peer(slot).map_err(|e| e.to_string())?;
-                    continue;
-                }
                 Gameplay::Frame(ingress) => *ingress,
-                Gameplay::Promoted { binding } => {
-                    if binding != self.binding {
-                        return Err(Error::World.to_string());
-                    }
-                    self.promotion = true;
+                Gameplay::Promoted { binding, departed } => {
+                    self.receive_promotion(binding, departed)
+                        .map_err(|e| e.to_string())?;
                     return Ok(());
                 }
                 Gameplay::Lost {

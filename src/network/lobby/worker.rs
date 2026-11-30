@@ -1009,19 +1009,10 @@ fn run(
                         promoting = true;
                         gameplay
                             .send(network::commands::Gameplay::Promoted {
-                                binding: binding.ok_or("Promotion without a world")?,
+                                binding: world,
+                                departed,
                             })
                             .map_err(|_| "Gameplay ingress queue is closed".to_string())?;
-                        for (slot, &absent) in departed.iter().enumerate() {
-                            if absent && slot as u8 != old_authority {
-                                gameplay
-                                    .send(network::commands::Gameplay::Absent {
-                                        binding: world,
-                                        slot: slot as u8,
-                                    })
-                                    .map_err(|_| "Gameplay ingress queue is closed")?;
-                            }
-                        }
                     }
                     // The authority schedules the departed player's removal
                     // after every frame this connection delivered.

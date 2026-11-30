@@ -4,6 +4,7 @@ use openmt2001::stall::SenderExt;
 
 impl Intro {
     pub(super) fn poll_adjustment(&mut self) -> Result<(), String> {
+        let mut close = false;
         if let Some(view) = &mut self.inspection
             && let Some(state) = &mut view.adjustment
         {
@@ -54,7 +55,7 @@ impl Intro {
                 match receiver.try_recv() {
                     Ok(result) => {
                         state.edit_pending = None;
-                        state.receive_edit(result);
+                        close = state.receive_edit(result);
                     }
                     Err(mpsc::TryRecvError::Empty) => {}
                     Err(mpsc::TryRecvError::Disconnected) => {
@@ -63,8 +64,9 @@ impl Intro {
                     }
                 }
             }
-            if state.edit_pending.is_none()
-                && let Some(action) = state.edit_request.take()
+            if !close
+                && state.edit_pending.is_none()
+                && let Some(action) = state.take_edit_request()
                 && let (Some(target), Some(sender)) = (state.edit_target, &view._fresh_session)
             {
                 let (reply, answer) = mpsc::channel();
@@ -80,7 +82,9 @@ impl Intro {
                         state.edit_pending = Some(answer);
                         state.edit_inflight = Some(action);
                     }
-                    Err(error) => state.receive_edit(Err(error.to_string())),
+                    Err(error) => {
+                        state.receive_edit(Err(error.to_string()));
+                    }
                 }
             }
             let producer = view
@@ -101,6 +105,9 @@ impl Intro {
                     .is_some_and(|s| s.tutorial_enabled_controls.contains(&id))
             {
                 view.send_tutorial_control(id);
+            }
+            if close {
+                view.adjustment = None;
             }
         }
         Ok(())

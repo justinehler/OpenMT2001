@@ -132,6 +132,30 @@ impl Context {
     }
 }
 
+/// Modern planner handoff for the existing 0x4baa10 activity timer. The view
+/// owns the strong reference; dropping it retires the subscription.
+#[cfg(feature = "lua4")]
+#[derive(Default)]
+pub struct Activity {
+    pub category: usize,
+    pub admitted: bool,
+    pub request: Option<Request>,
+    pub refresh: Option<Result<ActivityRefresh, String>>,
+}
+#[cfg(feature = "lua4")]
+pub struct ActivityRefresh {
+    pub context: Context,
+    pub request: Option<Request>,
+    pub quote: Option<ActivityQuote>,
+}
+#[cfg(feature = "lua4")]
+#[derive(Clone, Debug, PartialEq)]
+pub struct ActivityQuote {
+    pub total: f32,
+    pub affordable: bool,
+    pub components: [f32; 4],
+}
+
 /// Original4c3150..4c3244 grid construction from category view-space bounds.
 /// Preserve the intermediate stores before4e3680 projects these64 points.
 pub fn grid_points(bounds: &[[f32; 3]; 8]) -> Result<[[f32; 3]; 64], String> {

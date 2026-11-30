@@ -54,13 +54,11 @@ fn wait_for_handoff(link: &mut SessionLink, session: &mut TestSession) {
     .unwrap();
     assert!(link.commands.is_host());
 }
-fn wait_for_departure(link: &mut SessionLink, session: &mut TestSession) {
-    let limit = Instant::now() + WAIT;
-    while !link.commands.connection_ended(0) {
-        pump(link, session);
-        assert!(Instant::now() < limit, "departure was not delivered");
-        thread::sleep(Duration::from_millis(5));
-    }
+fn remove_promoted_departures(link: &mut SessionLink, session: &mut TestSession) {
+    assert!(
+        link.commands.connection_ended(0),
+        "handoff omitted the old host"
+    );
     remove_departed(link, session);
 }
 fn remove_departed(link: &mut SessionLink, session: &mut TestSession) {
@@ -142,8 +140,8 @@ fn sole_survivor_admits_old_commits_then_promotes_and_commits_departure() {
     wait_for_handoff(&mut link, &mut session);
     assert_eq!(session.queue.snapshot().unwrap().len(), 1);
     assert_eq!(link.commands.next_enqueued, 1);
-    // Lost is still behind Promoted and must be admitted in the new role.
-    wait_for_departure(&mut link, &mut session);
+    // The handoff retains departure, but only the new authority commits removal.
+    remove_promoted_departures(&mut link, &mut session);
     let queue = session.queue.snapshot().unwrap();
     assert_eq!(queue.len(), 3);
     assert!(queue.iter().all(|entry| entry.1 == 35));
@@ -237,7 +235,7 @@ fn promotion_with_a_departed_auction_bidder_resolves_once_and_keeps_ticking() {
     link.synchronization.enable(&mut session.tasks).unwrap();
     drop(host);
     wait_for_handoff(&mut link, &mut session);
-    wait_for_departure(&mut link, &mut session);
+    remove_promoted_departures(&mut link, &mut session);
     let until = Instant::now() + WAIT;
     while session.world.clock.timing[0] < 300 {
         remove_departed(&mut link, &mut session);
@@ -285,20 +283,59 @@ fn promotion_releases_reason_one_at_the_inherited_ceiling() {
     wait_for_handoff(&mut link, &mut session);
     assert_eq!(session.world.city.pause.bytes[1], 0);
     assert!(!session.world.city.pause.has_reason());
-    wait_for_departure(&mut link, &mut session);
-    assert!(
-        session
-            .queue
-            .snapshot()
-            .unwrap()
-            .iter()
-            .all(|entry| entry.1 == 50)
-    );
+    remove_promoted_departures(&mut link, &mut session);
+    let queue = session.queue.snapshot().unwrap();
+    assert_eq!(queue.len(), 2);
+    assert!(queue.iter().all(|entry| entry.1 == 50));
     while session.world.clock.timing[0] < 60 {
         advance(&mut link, &mut session, &image, &board);
     }
     assert!(link.commands.deadline() > 25);
     assert_eq!(session.roster.manager.players[0].bytes[0x10], 0);
+}
+
+// Exercise the interval after Promoted is delivered but before the worker
+// publishes Lost. Keep the host alive so no asynchronous loss can mask it.
+#[test]
+fn promotion_retains_departure_before_the_worker_publishes_lost() {
+    let bytes = image_bytes();
+    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let board = crate::board::Board::from_v14(&image).unwrap();
+    let mut session = TestSession::new(&image, &board);
+    session.world.clock.timing[0] = 25;
+    let (host, client, peer) = worker::tests::playing_pair(false);
+    host.bind_world(1).unwrap();
+    let mut link = link(client, peer);
+    let mut departed = [false; crate::network::SLOTS];
+    departed[0] = true;
+    link.commands
+        .receive_promotion(link.binding, departed)
+        .unwrap();
+    assert!(link.commands.take_promotion());
+    assert!(!link.commands.is_host());
+    crate::session::tick::promote_connection(
+        &mut link,
+        &mut session.world.city.pause,
+        &mut session.tasks,
+    )
+    .unwrap();
+    pump(&mut link, &mut session);
+    assert_eq!(
+        link.commands.deadline(),
+        25,
+        "departure must precede the grant"
+    );
+    assert!(link.commands.connection_ended(0));
+    remove_departed(&mut link, &mut session);
+    let queue = session.queue.snapshot().unwrap();
+    assert_eq!(queue.len(), 2);
+    assert!(queue.iter().all(|entry| entry.1 == 50));
+    // The later Lost notification must not schedule a second removal.
+    link.commands.lose_peer(0).unwrap();
+    assert!(!link.commands.connection_ended(1));
+    assert!(link.commands.departures.is_empty());
+    pump(&mut link, &mut session);
+    assert_eq!(link.commands.deadline(), 50);
 }
 
 #[test]
@@ -569,7 +606,7 @@ fn three_migration(reuse: bool, prefix: Prefix, farther_deadline: bool) {
             advance(&mut early, &mut left, &image, &board);
         }
     }
-    wait_for_departure(&mut early, &mut left);
+    remove_promoted_departures(&mut early, &mut left);
     let expected = if prefix == Prefix::Equal { 2 } else { 5 };
     while late.commands.next_enqueued < expected {
         pump(&mut late, &mut right);
@@ -688,7 +725,7 @@ fn migration_removes_a_no_show_after_the_resume_window() {
     }
     wait_for_handoff(&mut early, &mut session);
     assert!(started.elapsed() >= Duration::from_secs(10));
-    wait_for_departure(&mut early, &mut session);
+    remove_promoted_departures(&mut early, &mut session);
     assert!(early.commands.connection_ended(2));
     assert_eq!(session.queue.snapshot().unwrap().len(), 4);
     while session.world.clock.timing[0] < 60 {
@@ -723,7 +760,7 @@ fn failed_successor_connect_falls_back_to_the_next_admission_rank() {
     drop(early);
     drop(host);
     wait_for_handoff(&mut late, &mut session);
-    wait_for_departure(&mut late, &mut session);
+    remove_promoted_departures(&mut late, &mut session);
     assert!(late.commands.connection_ended(1));
     assert_eq!(session.queue.snapshot().unwrap().len(), 4);
 }
@@ -969,7 +1006,7 @@ fn ahead_survivor_is_rejected_when_no_retained_window_can_bridge_the_gap() {
         early.commands.next_enqueued, 0,
         "never adopt an incomplete tail"
     );
-    wait_for_departure(&mut early, &mut session);
+    remove_promoted_departures(&mut early, &mut session);
     assert!(early.commands.connection_ended(2));
     loop {
         if let Some(worker::Update::Failed(error)) = late.worker.poll() {

@@ -316,6 +316,29 @@ impl OwnedDraw {
 
     pub fn borrowed(&self) -> TexturedDraw<'_> {
         let count = self.active_vertices.unwrap_or(self.vertices.len());
+        // Optional channels may be absent, but a present channel must cover
+        // every submitted vertex (as required by render::expand_vertices).
+        // Reject malformed geometry rather than inventing colors or UVs.
+        let invalid = count > self.vertices.len()
+            || self.specular.as_ref().is_some_and(|v| v.len() < count)
+            || self.diffuse_alpha.as_ref().is_some_and(|v| v.len() < count)
+            || self.secondary.as_ref().is_some_and(|s| s.uv.len() < count);
+        let count = if invalid {
+            static LOGGED_INVALID_DRAW: std::sync::Once = std::sync::Once::new();
+            LOGGED_INVALID_DRAW.call_once(|| {
+                eprintln!(
+                    "Discarding malformed {:?} draw: active {count}, vertices {}, specular {:?}, diffuse alpha {:?}, secondary UV {:?}",
+                    self.mode,
+                    self.vertices.len(),
+                    self.specular.as_ref().map(Vec::len),
+                    self.diffuse_alpha.as_ref().map(Vec::len),
+                    self.secondary.as_ref().map(|s| s.uv.len()),
+                );
+            });
+            0
+        } else {
+            count
+        };
         TexturedDraw {
             view_projection: self.view_projection,
             vertices: &self.vertices[..count],
@@ -4541,6 +4564,10 @@ mod temporal_city_lighting_regressions {
         assert_native_normal_colors(&scene, &observations, row_for(7, 0), Some(slot));
     }
 }
+
+#[cfg(test)]
+#[path = "render_scene/owned_draw_tests.rs"]
+mod owned_draw_tests;
 
 #[cfg(test)]
 #[path = "render_scene/street_furniture_tests.rs"]

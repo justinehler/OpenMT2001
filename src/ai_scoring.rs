@@ -186,6 +186,7 @@ fn choose_with(
     mode: i32,
     mut evaluate: impl FnMut(Option<u32>, &Player, &mut [i32; 2]) -> Result<u32, String>,
 ) -> Result<u32, String> {
+    crate::ai_trace::player("stage", player);
     if player.bytes[0x1e44] > 1 {
         return Ok(1);
     }
@@ -216,6 +217,12 @@ fn choose_with(
     }
     if mode == 6 {
         stage1 = stage1.wrapping_add(100);
+    }
+    if let Some(tick) = crate::ai_trace::tick() {
+        eprintln!(
+            "SCORE t={tick} slot={} stage1={stage1} stage2={stage2}",
+            player.bytes[0x1bc]
+        );
     }
     if stage2 >= 0 && stage1 >= 0 {
         let random = word(&player.bytes, 0x228)

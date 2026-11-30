@@ -200,3 +200,403 @@ fn direct_end_failed_persistence_retains_award_and_original_request() {
     assert_eq!(catalog.levels[0].attempts(), 1);
     assert!(host.result_completed);
 }
+
+#[test]
+fn ordered_host_finish_samples_active_history_once_even_after_persistence_retry() {
+    use Step::*;
+    let mut host = Host::new([0.; 3]);
+    let mut catalog = catalog(200001);
+    host.direct_end.bind(&catalog, 2, None, 0);
+    host.game_active = true;
+    command(&mut host, "Game.End(1,1)");
+    let mut history = openmt2001::player_history::State::default();
+    let mut account = [0; 440];
+    account[0xc] = 1;
+    account[0x1a8..0x1ac].copy_from_slice(&1i32.to_le_bytes());
+    let mut order = Vec::new();
+    let mut fail_write = true;
+    let mut effects = |host: &mut Host, step| {
+        order.push(step);
+        match step {
+            History => {
+                assert!(host.game_active);
+                history.sample(&[account], |metric, _| {
+                    use openmt2001::player_history::{Metric, Value};
+                    Ok(match metric {
+                        Metric::BusinessCount => Value::Integer(2),
+                        _ => Value::Float(3.),
+                    })
+                })?;
+            }
+            Inactive => {
+                host.game_active = false;
+                host.running = false;
+            }
+            Destination => host.apply_direct_end(&mut catalog, Some(stats()))?,
+            Persist if fail_write => {
+                fail_write = false;
+                return Err("profile write refused".into());
+            }
+            Persist => host.persist_direct_end(&catalog)?,
+            ClearOption => host.complete_direct_end(),
+            _ => {}
+        }
+        Ok(true)
+    };
+    assert!(host.run_end_steps(&mut effects).is_err());
+    assert!(!host.result_completed);
+    host.run_end_steps(&mut effects).unwrap();
+    host.run_end_steps(&mut effects).unwrap();
+    assert_eq!(
+        order,
+        [
+            History,
+            StopFireworks,
+            HideScenes,
+            ResetTransport,
+            InputPause,
+            Mode0,
+            Mode4,
+            Inactive,
+            Frontend,
+            Destination,
+            Residents,
+            TimedCommands,
+            ScriptEvents,
+            Persist,
+            Persist,
+            ClearOption
+        ]
+    );
+    for series in 0..6 {
+        assert_eq!(history.count(0, series), Some(1));
+    }
+    assert_eq!(catalog.levels[0].attempts(), 1);
+    assert!(host.result_completed);
+}
+
+#[test]
+fn direct_end_retires_nested_scheduled_and_catch_events_despite_later_lua_error() {
+    for later_error in [false, true] {
+        let mut vm = openmt2001::lua4::Runtime::new().unwrap();
+        vm.register_coerced("End", 707, "E").unwrap();
+        vm.register_event_triggers(7).unwrap();
+        vm.register_prompt_dismiss("Dismiss", 725, 749).unwrap();
+        vm.retire_on_end(true);
+        let source = format!(
+            r"
+            calls=0
+            function EVENT_Late(a) calls=calls+1; return 0 end
+            function EVENTINITIALISE_Late(a) calls=calls+1 end
+            function CATCHEVENT_InterfacePromptDismiss(a) calls=calls+1 end
+            function CATCHEVENT_Late(a) calls=calls+1 end
+            function EVENT_Ender(a)
+                End(1,1)
+                after=1
+                C_TriggerEvent('Late',0,0)
+                Dismiss()
+                {}
+                return 1
+            end
+        ",
+            if later_error {
+                "missing_after_end()"
+            } else {
+                ""
+            }
+        );
+        vm.execute("end test", source.as_bytes(), &mut |_, _| Ok(None))
+            .unwrap();
+        let mut events = openmt2001::script_events::Events::default();
+        for name in ["EVENT_Ender", "EVENT_Late"] {
+            events.append(openmt2001::script_events::Event {
+                reference: vm.reference_function(name).unwrap().unwrap(),
+                remaining: 1,
+                argument: 0,
+            });
+        }
+        let mut host = Host::new([0.; 3]);
+        let mut catalog = catalog(200001);
+        host.direct_end.bind(&catalog, 2, None, 0);
+        let mut hooks = openmt2001::session::Hooks::new();
+        let mut callback = |id, args: &[Value], _: &mut openmt2001::script_events::Events| {
+            assert_eq!(id, 707, "no event admission or dismissal after End");
+            hooks.command(level_script::Command::ResultEnd, args)?;
+            host.observe_direct_end(args);
+            Ok(None)
+        };
+        let mut controls = Host::new([0.; 3]).policy.scheduler;
+        controls.iterations = 4;
+        controls.alternate_script_active = true;
+        let mut clock = openmt2001::clock::Clock {
+            calendar: [0; 5],
+            timing: [0, 0, 0, 0, 0, 2],
+        };
+        let result = openmt2001::scheduler::advance(&mut clock, &mut controls, |event, _, _| {
+            if vm.session_ended() {
+                return Err("ended batch".into());
+            }
+            if matches!(event, openmt2001::scheduler::Event::Helper(0x4d5b40)) {
+                vm.tick_events(&mut events, &mut callback)?;
+                if vm.session_ended() {
+                    return Err("ended batch".into());
+                }
+            }
+            Ok(0)
+        });
+        assert!(result.is_err());
+        assert_eq!(
+            clock.timing[0], 1,
+            "End stops the remaining three logic ticks"
+        );
+        assert!(vm.session_ended());
+        assert_eq!(vm.warnings().count, 0, "retirement is not a Lua warning");
+        assert_eq!(vm.number("after").unwrap(), None);
+        assert_eq!(vm.number("calls").unwrap(), Some(0.));
+        vm.tick_events(&mut events, &mut callback).unwrap();
+        vm.call("CATCHEVENT_Late", &[0.], &mut |_, _| {
+            panic!("retired catch ran")
+        })
+        .unwrap();
+        assert!(
+            !vm.dispatch_catch("CATCHEVENT_Late", 0, &mut |_, _| panic!(
+                "retired catch ran"
+            ))
+            .unwrap()
+        );
+        assert!(
+            vm.trigger_named("Late", 0, &mut |_, _| panic!("retired event ran"))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(vm.number("calls").unwrap(), Some(0.));
+        host.finish_direct_end(&mut catalog, Some(stats())).unwrap();
+        assert!(host.result_completed && host.failure.is_none());
+        assert_eq!(catalog.levels[0].attempts(), 1);
+        assert_eq!(hooks.commands.len(), 1);
+    }
+}
+
+#[test]
+fn direct_end_unwinds_the_entered_rust_continuation_after_lua_returns() {
+    let mut vm = openmt2001::lua4::Runtime::new().unwrap();
+    vm.register_coerced("End", 707, "E").unwrap();
+    vm.retire_on_end(true);
+    let mut host = Host::new([0.; 3]);
+    let mut catalog = catalog(200001);
+    host.direct_end.bind(&catalog, 2, None, 0);
+    let mut rust_continued = false;
+    let invocation = vm.execute("finish", b"End(1,1); after=1", &mut |id, args| {
+        assert_eq!(id, 707);
+        host.observe_direct_end(args);
+        Ok(None)
+    });
+    let invocation = invocation.map(|()| {
+        rust_continued = true;
+    });
+    assert!(invocation.is_err());
+    assert!(!rust_continued);
+    assert_eq!(vm.number("after").unwrap(), None);
+    host.finish_direct_end(&mut catalog, Some(stats())).unwrap();
+    assert!(host.result_completed);
+    assert_eq!(catalog.levels[0].attempts(), 1);
+}
+
+#[test]
+fn public_effect_receipts_precede_cleanup_profile_and_completion() {
+    use Step::*;
+    use camera_bridge::EndPresentation as Ui;
+    for fail_frontend in [false, true] {
+        let scratch = Scratch::new();
+        let profile = scratch.0.join("profile.lua");
+        let mut catalog = catalog(200001);
+        let mut host = Host::new([0.; 3]);
+        host.direct_end.bind(&catalog, 2, Some(&profile), 0);
+        host.enable_direct_end_presentation();
+        command(&mut host, "Game.End(1,1)");
+        let applied = std::cell::RefCell::new(Vec::new());
+        let cleaned = std::cell::Cell::new(false);
+        let mut transaction = |host: &mut Host, step| {
+            let effect = match step {
+                StopFireworks => Some(Ui::StopFireworks),
+                HideScenes => Some(Ui::HideScenes),
+                ResetTransport => Some(Ui::ResetTransport),
+                Mode0 => Some(Ui::Mode0),
+                Mode4 => Some(Ui::Mode4),
+                Frontend => Some(Ui::Frontend),
+                _ => None,
+            };
+            if let Some(effect) = effect {
+                // Same production request/receipt consumer as apply_end_step.
+                return host.poll_end_presentation(effect);
+            }
+            match step {
+                Destination => host.apply_direct_end(&mut catalog, Some(stats()))?,
+                Residents => {
+                    assert_eq!(
+                        applied.borrow().as_slice(),
+                        [
+                            Ui::StopFireworks,
+                            Ui::HideScenes,
+                            Ui::ResetTransport,
+                            Ui::Mode0,
+                            Ui::Mode4,
+                            Ui::Frontend
+                        ]
+                    );
+                    cleaned.set(true);
+                }
+                Persist => {
+                    assert!(cleaned.get());
+                    host.persist_direct_end(&catalog)?;
+                }
+                ClearOption => {
+                    assert!(profile.exists());
+                    host.complete_direct_end();
+                }
+                _ => {}
+            }
+            Ok(true)
+        };
+        for expected in [
+            Ui::StopFireworks,
+            Ui::HideScenes,
+            Ui::ResetTransport,
+            Ui::Mode0,
+            Ui::Mode4,
+            Ui::Frontend,
+        ] {
+            host.run_end_steps(&mut transaction).unwrap();
+            let mut requests = host.direct_end.take_presentation();
+            assert_eq!(requests.len(), 1);
+            let request = requests.pop().unwrap();
+            assert_eq!(request.step(), &expected);
+            // Merely sending or receiving the Status is not completion.
+            host.run_end_steps(&mut transaction).unwrap();
+            assert!(host.direct_end.take_presentation().is_empty());
+            assert!(!host.result_completed && !cleaned.get() && !profile.exists());
+            let result = request.apply(|effect, first| {
+                assert!(first);
+                assert!(!host.result_completed && !cleaned.get() && !profile.exists());
+                if fail_frontend && effect == Ui::Frontend {
+                    return Err("frontend failed".into());
+                }
+                applied.borrow_mut().push(effect);
+                Ok(true)
+            });
+            // A copied publication cannot replay either success or failure.
+            assert_eq!(
+                request.clone().apply(|_, _| panic!("effect replayed")),
+                result
+            );
+            if fail_frontend && expected == Ui::Frontend {
+                assert_eq!(result, Err("frontend failed".into()));
+                assert_eq!(
+                    host.run_end_steps(&mut transaction),
+                    Err("frontend failed".into())
+                );
+                assert!(!host.result_completed && !cleaned.get() && !profile.exists());
+                break;
+            }
+            result.unwrap();
+        }
+        if !fail_frontend {
+            host.run_end_steps(&mut transaction).unwrap();
+            assert!(host.result_completed && cleaned.get() && profile.exists());
+            assert!(
+                !host.direct_end_pending(),
+                "completed statistics must accept Close"
+            );
+        }
+        assert_eq!(catalog.levels[0].attempts(), u32::from(!fail_frontend));
+    }
+}
+
+#[test]
+fn terminal_end_unwinds_nested_initializers_and_script_loader_without_resuming_lua() {
+    for source in [
+        "End(1,1); after=1",
+        "C_TriggerEvent('Finish',0,0); after=1",
+        "C_TriggerEvent('Body',0,0); after=1",
+        "C_RunScript('finish.lua'); after=1",
+    ] {
+        let mut vm = openmt2001::lua4::Runtime::new().unwrap();
+        vm.register_coerced("End", 707, "E").unwrap();
+        vm.register_event_triggers(7).unwrap();
+        vm.register_script_loader("C_RunScript").unwrap();
+        vm.script_buffer("finish.lua", b"End(1,1); inner_after=1")
+            .unwrap();
+        vm.execute("functions", b"function EVENTINITIALISE_Finish(a) End(1,1); inner_after=1 end; function EVENT_Finish(a) inner_after=1 end; function EVENT_Body(a) End(1,1); inner_after=1; return 1 end", &mut |_, _| Ok(None)).unwrap();
+        vm.retire_on_end(true);
+        let mut calls = 0;
+        assert!(
+            vm.execute("end", source.as_bytes(), &mut |id, _| {
+                assert_eq!(id, 707);
+                calls += 1;
+                Ok(None)
+            })
+            .is_err()
+        );
+        assert_eq!(calls, 1);
+        assert!(vm.session_ended());
+        assert_eq!(vm.warnings().count, 0, "retirement is not a Lua warning");
+        assert_eq!(vm.number("after").unwrap(), None);
+        assert_eq!(vm.number("inner_after").unwrap(), None);
+    }
+    // Connected and dedicated result VMs keep End's ordinary return behavior.
+    let mut vm = openmt2001::lua4::Runtime::new().unwrap();
+    vm.register_coerced("End", 707, "E").unwrap();
+    vm.retire_on_end(false);
+    vm.execute("sequence", b"End(1,1); after=1", &mut |_, _| Ok(None))
+        .unwrap();
+    assert!(!vm.session_ended());
+    assert_eq!(vm.number("after").unwrap(), Some(1.));
+}
+
+#[test]
+fn asynchronous_effect_receipt_yields_without_publishing_success() {
+    let effect = camera_bridge::EndEffect::new(camera_bridge::EndPresentation::Frontend);
+    assert!(
+        !effect
+            .apply(|_, first| {
+                assert!(first);
+                Ok(false)
+            })
+            .unwrap()
+    );
+    assert!(!effect.completed().unwrap());
+    assert!(
+        !effect
+            .apply(|_, first| {
+                assert!(!first);
+                Ok(false)
+            })
+            .unwrap()
+    );
+    assert!(!effect.completed().unwrap());
+    assert!(
+        effect
+            .apply(|_, first| {
+                assert!(!first);
+                Ok(true)
+            })
+            .unwrap()
+    );
+    assert!(effect.completed().unwrap());
+}
+
+#[test]
+fn pending_direct_end_cannot_resume_or_save_through_a_stale_options_hold() {
+    let mut host = Host::new([0.; 3]);
+    let mut pause = openmt2001::pause::State::default();
+    let mut timers = openmt2001::timers::startup_tasks([0; 20]);
+    host.set_running(true);
+    host.options(&mut pause, &mut timers, true).unwrap();
+    assert!(host.options_save_allowed(&pause, &timers));
+    command(&mut host, "Game.End(1,1)");
+    assert!(!host.options_save_allowed(&pause, &timers));
+    host.options(&mut pause, &mut timers, false).unwrap();
+    host.set_running(true);
+    assert!(!host.running);
+    assert!(!host.result_completed);
+}

@@ -288,8 +288,8 @@ impl Session<'_> {
         )?;
         if connection.commands.take_promotion() {
             self.promote_connected(image)?;
-            // Lost follows Promoted in the worker FIFO. Admit it in the new
-            // role, before scheduling the old authority's departure.
+            // Schedule the departures retained by Promoted in the new role,
+            // before issuing a grant. A later Lost notification is idempotent.
             return self.poll_connected_commands(image, policy, maintenance);
         }
         connection.commands.release_dropped(
@@ -441,6 +441,9 @@ impl Session<'_> {
         assets: &CommandAssets<'_, '_>,
         _notifications: bool,
     ) -> Result<(), String> {
+        if self.scripts.runtime.session_ended() {
+            return Ok(());
+        }
         let closes_script = name == "InterfacePromptDismiss"
             && self
                 .hooks
@@ -504,6 +507,9 @@ impl Session<'_> {
             )
         })();
         self.models = std::mem::take(geometry.registrar_mut());
+        if self.scripts.runtime.session_ended() {
+            return Ok(());
+        }
         let refreshed = self
             .population
             .refresh_city(&self.world.city, assets.board)
@@ -517,7 +523,11 @@ impl Session<'_> {
         if closes_script {
             self.hooks.close_script_prompt(false);
         }
-        result.and(refreshed)
+        if self.scripts.runtime.session_ended() {
+            Ok(())
+        } else {
+            result.and(refreshed)
+        }
     }
     /// Run the original normal logic ordering over the retained session. Host
     /// effects are synchronous; a failing boundary preserves preceding stores.
@@ -539,6 +549,9 @@ impl Session<'_> {
     ) -> Result<(), String> {
         self.pump_connected_commands(assets.image, policy)?;
         // The receive router runs in network maintenance, even while paused.
+        if self.scripts.runtime.session_ended() {
+            return Ok(());
+        }
         self.receive_connected_messages(assets.image, policy.player_message_prior, &mut boundary)?;
         // In a connected game a player message for another peer leaves through
         // the transport (0x450490/0x4e2590) once this batch's simulation ends.
@@ -654,6 +667,9 @@ impl Session<'_> {
                 &mut policy.scheduler,
                 animations,
                 |event, clock, city, scheduler, dispatch| {
+                    if self.scripts.runtime.session_ended() {
+                        return Err("Game.End retired the current simulation batch".into());
+                    }
                     let event = match event {
                         crate::level_runtime::Event::AccountPosted(posting) => {
                             boundary(Event::AccountPosted(posting), clock)?;
@@ -1121,6 +1137,9 @@ impl Session<'_> {
                             std::mem::swap(context.utilities, &mut self.hooks.utilities);
                             script_context.update_clock(clock);
                             result?;
+                            if self.scripts.runtime.session_ended() {
+                                return Err("Game.End retired the current simulation batch".into());
+                            }
                             dispatch.population.refresh_bindings_if_changed(city,&self.resident_models,&self.people)?;
                             if self.hooks.commands.len() != command_start {
                                 boundary(Event::ScriptCommands(&self.hooks.commands[command_start..]), clock)?;
@@ -1576,6 +1595,11 @@ impl Session<'_> {
         // record that sales update directly (0x4625c0), so copy the accounts
         // again here: between batches the records always hold the live values
         // the panels, saves and the next batch's first readers see.
+        let result = if self.scripts.runtime.session_ended() {
+            Ok(())
+        } else {
+            result
+        };
         let result = result.and_then(|()| self.roster.publish_accounts(&self.world.city));
         if policy.scheduler.iterations == admitted_iterations {
             policy.scheduler.iterations = requested_iterations;

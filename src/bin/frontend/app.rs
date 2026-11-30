@@ -143,21 +143,24 @@ fn load_intro_music(
 ) -> std::sync::mpsc::Receiver<Result<Vec<f32>, String>> {
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let decoded = command(
-            &ffmpeg,
-            &path,
-            &["-vn", "-ac", "2", "-ar", "44100", "-f", "f32le"],
-        )
-        .map_err(|error| error.to_string())
-        .and_then(|bytes| {
-            if bytes.is_empty() || !bytes.len().is_multiple_of(8) {
-                return Err("Incomplete original intro music samples".to_owned());
-            }
-            Ok(bytes
-                .chunks_exact(4)
-                .map(|sample| f32::from_le_bytes(sample.try_into().unwrap()))
-                .collect())
-        });
+        let decoded = crate::transport_audio::original_case_path(&path)
+            .and_then(|path| {
+                command(
+                    &ffmpeg,
+                    &path,
+                    &["-vn", "-ac", "2", "-ar", "44100", "-f", "f32le"],
+                )
+                .map_err(|error| error.to_string())
+            })
+            .and_then(|bytes| {
+                if bytes.is_empty() || !bytes.len().is_multiple_of(8) {
+                    return Err("Incomplete original intro music samples".to_owned());
+                }
+                Ok(bytes
+                    .chunks_exact(4)
+                    .map(|sample| f32::from_le_bytes(sample.try_into().unwrap()))
+                    .collect())
+            });
         let _ = sender.stall_send(decoded, openmt2001::stall_site!("channel send"));
     });
     receiver
