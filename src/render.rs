@@ -2384,7 +2384,7 @@ mod depth_tests {
         let identity = [
             1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
         ];
-        let triangle = |z, [r, g, b]| {
+        let triangle = |z: f32, [r, g, b]: [f32; 3]| {
             [
                 [-1., -1., z, r, g, b, 0., 0.],
                 [3., -1., z, r, g, b, 0., 0.],
