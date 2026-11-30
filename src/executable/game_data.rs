@@ -1,5 +1,7 @@
 //! Source-only projection into named products. Consumers never receive this
 //! module's PE view, canonical schemas, native locations or provenance spans.
+mod economy;
+
 use crate::game_data::{
     Absence, GameDataStore, OFFER_RETRY, OfferRetry, Requirement, SourceId, StoreBuilder,
 };
@@ -38,5 +40,6 @@ pub fn extract(
         }
     }
     super::text_fields::extract(image, &mut builder, &report)?;
+    economy::extract(image, &mut builder)?;
     builder.finish()
 }

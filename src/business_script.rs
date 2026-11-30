@@ -59,7 +59,11 @@ impl Bindings {
         )?;
         Ok(Self {
             first,
-            percentage_scale: f64::from_le_bytes(image.at(0x5267e0, 8)?.try_into().unwrap()),
+            percentage_scale: image
+                .game_data()?
+                .get(crate::game_data::economy::BUSINESS_CONVERSION)
+                .map_err(|e| e.to_string())?
+                .percentage_scale,
         })
     }
 

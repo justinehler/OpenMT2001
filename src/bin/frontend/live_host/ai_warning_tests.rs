@@ -81,6 +81,7 @@ fn image_bytes() -> Vec<u8> {
     put(&mut bytes, offset(0x525058), 500.0f32.to_bits());
     // Cash-recovery action table: its mode word enables target production.
     put(&mut bytes, offset(0x53fc28 + 7 * 264 + 0x100), 7);
+    synthetic_economy::complete_defaults(&mut bytes);
     bytes
 }
 
@@ -452,4 +453,15 @@ fn ai_unsupported_gameplay_operation_still_stops_live_host() {
                 .contains("Live session requires Ai(Decision")
         );
     });
+}
+
+mod synthetic_economy {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/support/economy_code.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/support/economy_defaults.rs"
+    ));
 }

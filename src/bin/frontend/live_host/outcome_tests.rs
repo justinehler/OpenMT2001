@@ -30,6 +30,7 @@ fn image_bytes() -> Vec<u8> {
         }
     }
     put(&mut bytes, 0x141afc + 0x200, 302);
+    synthetic_economy::complete_defaults(&mut bytes);
     openmt2001::executable::world::testing::write_catalogs(&mut bytes, 0x1387a0, 0x139980);
     bytes
 }
@@ -357,4 +358,15 @@ fn valid_outcome_command_preserves_host_presentation_order() {
     for player in [0, 1] {
         exercise(player);
     }
+}
+
+mod synthetic_economy {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/support/economy_code.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/support/economy_defaults.rs"
+    ));
 }

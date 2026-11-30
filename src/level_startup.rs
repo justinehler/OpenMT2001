@@ -256,7 +256,11 @@ impl World {
             models,
             difficulty: host.difficulty,
             hour: self.clock.hour() as i32,
-            discount: image.f32_at(0x53be78)?,
+            discount: image
+                .game_data()?
+                .get(crate::game_data::economy::CONSTRUCTION_ALLOWANCE)
+                .map_err(|e| e.to_string())?
+                .discount,
             // Original822958 then822954; conversion preserves low bytes.
             date: [self.clock.calendar[2] as u8, self.clock.calendar[1] as u8],
             timestamp: self.clock.timing[0],
@@ -565,8 +569,16 @@ impl Roster {
             ai_demand_rows: &city.ai_demand.rows,
             active_player_count: crate::player_manager::word(&self.manager.bytes, 12),
             construction_components: &mut city.construction_components,
-            construction_allowance: i32::from_le_bytes(image.at(0x541c7c, 4)?.try_into().unwrap()),
-            construction_discount: image.f32_at(0x53be78)?,
+            construction_allowance: image
+                .game_data()?
+                .get(crate::game_data::economy::CONSTRUCTION_ALLOWANCE)
+                .map_err(|e| e.to_string())?
+                .amount,
+            construction_discount: image
+                .game_data()?
+                .get(crate::game_data::economy::CONSTRUCTION_ALLOWANCE)
+                .map_err(|e| e.to_string())?
+                .discount,
             affordability_override: false,
             acquisition_checks: false, //4b91b1 startup default.
             proposal_identity: &mut self.proposal_identity,
@@ -924,7 +936,11 @@ impl Roster {
                 .try_into()
                 .map_err(|_| "AI allowance truncated")?,
         );
-        let discount = image.f32_at(0x53be78)?;
+        let discount = image
+            .game_data()?
+            .get(crate::game_data::economy::CONSTRUCTION_ALLOWANCE)
+            .map_err(|e| e.to_string())?
+            .discount;
         let ownership = std::cell::RefCell::new(std::mem::take(&mut self.ai_ownership));
         let clock = &world.clock;
         let city = &mut world.city;

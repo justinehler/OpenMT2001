@@ -41,5 +41,14 @@ pub fn fixture() -> Vec<u8> {
         put(address + 34, &10u16.to_le_bytes());
         // Original unconfigured demolition word is zero.
     }
+    // The legacy fixture owns authored scalar cells; this grammar supplies
+    // relationships so the production extractor also handles moved layouts.
+    economy_code::append(&mut bytes, true, false);
     bytes
+}
+mod economy_code {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/economy_code.rs"
+    ));
 }

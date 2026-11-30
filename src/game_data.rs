@@ -6,6 +6,8 @@
 //! data.at(0x123456, 4);
 //! # }
 //! ```
+pub mod economy;
+
 use crate::executable::notice::{Report, State};
 use std::{
     any::{Any, TypeId},
@@ -13,7 +15,7 @@ use std::{
     marker::PhantomData,
 };
 
-pub const CATALOGUE_REVISION: u16 = 1;
+pub const CATALOGUE_REVISION: u16 = 2;
 
 /// Engine-authored catalogue identity. A major change defines a new schema.
 /// Names are static catalogue declarations; a future pack reader must match

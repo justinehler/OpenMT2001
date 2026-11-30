@@ -30,6 +30,7 @@ fn image_bytes() -> Vec<u8> {
             bytes[0x1366b8 + 0x200 + y * 113 + x] = b'+';
         }
     }
+    synthetic_economy::complete_defaults(&mut bytes);
     crate::executable::world::testing::write_catalogs(&mut bytes, 0x1387a0, 0x139980);
     bytes
 }
@@ -3100,3 +3101,15 @@ fn zero_due_keeps_immediate_auction_sentinel_and_rejects_ordinary_payloads() {
 }
 
 mod bad_commands_tests;
+
+#[cfg(test)]
+mod synthetic_economy {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/economy_code.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/economy_defaults.rs"
+    ));
+}
