@@ -81,7 +81,9 @@ fn update_locator_financial(
     status: &crate::live_host::Status,
 ) -> Result<(), String> {
     if let (Some(locator), Some(snapshot)) = (locator, status.financial.as_ref()) {
-        locator.apply_financial_snapshot(snapshot.clone())?;
+        if !locator.activity_watched() {
+            locator.apply_financial_snapshot(snapshot.clone())?;
+        }
     }
     Ok(())
 }
@@ -1244,6 +1246,7 @@ enum FreshRequest {
         category: usize,
         reply: mpsc::Sender<Result<crate::build_panel::Context, String>>,
     },
+    WatchStrategic(std::sync::Weak<std::sync::Mutex<crate::locator::activity::Activity>>),
     WatchPlanning(std::sync::Weak<std::sync::Mutex<crate::build_panel::Activity>>),
     BuildDrag {
         category: usize,
@@ -1586,6 +1589,7 @@ pub struct Intro {
     fog_enabled: bool,
     world_size: [f32; 2],
     engine_page: crate::render_settings::EnginePage,
+    engine_store: crate::render_settings::storage::Store,
     engine_page_prepared: Option<(
         crate::render_settings::RenderSettings,
         usize,
@@ -1958,11 +1962,29 @@ impl Intro {
         }
         Ok(())
     }
+    #[cfg(test)]
     pub fn new(
+        presenter: &Presenter,
+        assets: Assets,
+        texture_override_directory: Option<std::path::PathBuf>,
+        settings: &crate::render_settings::RenderSettings,
+    ) -> Result<Self, String> {
+        let store =
+            crate::render_settings::storage::Store::Profile(assets.inputs.profile_root.clone());
+        Self::new_with_engine_store(
+            presenter,
+            assets,
+            texture_override_directory,
+            settings,
+            &store,
+        )
+    }
+    pub fn new_with_engine_store(
         presenter: &Presenter,
         mut assets: Assets,
         texture_override_directory: Option<std::path::PathBuf>,
         settings: &crate::render_settings::RenderSettings,
+        engine_store: &crate::render_settings::storage::Store,
     ) -> Result<Self, String> {
         let window = presenter.window.inner_size();
         assets.scene.world_size = crate::frame_target::world_logical_size(
@@ -2029,11 +2051,9 @@ impl Intro {
             [window.width, window.height],
         );
         frame_target.set_post_aa(&renderer, settings.post_aa);
-        // Seed the page from engine.ini, not the effective settings, so that
+        // Seed the page from saved preferences, not the effective settings, so that
         // --preset/--render overrides are never written back to the file.
-        let engine_page = crate::render_settings::EnginePage::new(
-            crate::render_settings::RenderSettings::load(&assets.inputs.profile_root),
-        );
+        let engine_page = crate::render_settings::EnginePage::new(engine_store.load());
         Ok(Self {
             software_cursor,
             camera_worker: None,
@@ -2058,6 +2078,7 @@ impl Intro {
                 settings.frame_layout,
             ),
             engine_page,
+            engine_store: engine_store.clone(),
             engine_page_prepared: None,
             started: Instant::now(),
             last_sample: None,

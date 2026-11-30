@@ -110,3 +110,12 @@ fn sources_needing_extraction_get_specific_next_steps() {
             .contains("explicit path flags")
     );
 }
+
+#[test]
+fn older_content_optional_loose_textures_are_not_setup_requirements() {
+    let scratch = crate::fixtures::ScratchDirectory::new("OLDER_OPTIONAL_FILES");
+    let paths = tree(&scratch.0);
+    assert!(!scratch.0.join("gamedata/BuildTextures").exists());
+    assert!(!scratch.0.join("scripts/MAPS/Multiplayer").exists());
+    paths.validate().unwrap();
+}

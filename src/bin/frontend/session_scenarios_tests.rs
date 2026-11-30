@@ -210,6 +210,9 @@ fn bonus_initialization_worker_propagates_assertion_failures() {
 
 fn exercise_original_bonus_initialization() {
     let _warnings = openmt2001::lua4::deny_warnings();
+    let tutorial_profiles = openmt2001::fixtures::ScratchDirectory::new("TUTORIAL_PROFILES");
+    let tutorial_menu_profile = tutorial_profiles.copy_fixture("TUTORIAL_MENU_LAUNCH");
+    let tutorial_two_profile = tutorial_profiles.copy_fixture("TUTORIAL2_STARTUP");
     let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
     let executable = read("OPENMT2001_EXE");
     let image = openmt2001::pe::PeImage::parse(&executable).unwrap();
@@ -497,7 +500,7 @@ fn exercise_original_bonus_initialization() {
     menu.open_tutorial(
         "Tutorial startup",
         setup.catalog.clone(),
-        openmt2001::fixtures::path("TUTORIAL_MENU_LAUNCH"),
+        tutorial_menu_profile.clone(),
     );
     assert_eq!(menu.count(), 15);
     #[cfg(feature = "capture")]
@@ -524,7 +527,7 @@ fn exercise_original_bonus_initialization() {
     menu.open_tutorial(
         "Tutorial startup",
         setup.catalog.clone(),
-        openmt2001::fixtures::path("TUTORIAL_MENU_LAUNCH"),
+        tutorial_menu_profile.clone(),
     );
     menu.activate(4);
     menu.activate(0);
@@ -538,7 +541,7 @@ fn exercise_original_bonus_initialization() {
     menu.open_tutorial(
         "Tutorial startup",
         setup.catalog.clone(),
-        openmt2001::fixtures::path("TUTORIAL_MENU_LAUNCH"),
+        tutorial_menu_profile.clone(),
     );
     menu.activate(5);
     menu.activate(0);
@@ -552,7 +555,7 @@ fn exercise_original_bonus_initialization() {
     menu.open_tutorial(
         "Tutorial startup",
         setup.catalog.clone(),
-        openmt2001::fixtures::path("TUTORIAL_MENU_LAUNCH"),
+        tutorial_menu_profile.clone(),
     );
     menu.activate(0);
     let tutorial_setup = menu
@@ -750,7 +753,7 @@ fn exercise_original_bonus_initialization() {
             auxiliary_prior_bytes: [0; 0x11c],
         },
         crate::campaign_store::load_catalog(&image, &scripts).unwrap(),
-        openmt2001::fixtures::path("TUTORIAL2_STARTUP"),
+        tutorial_two_profile,
     )
     .unwrap();
     assert_eq!(second.catalog.selected_level().unwrap().id(), 100001);
