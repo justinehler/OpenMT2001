@@ -289,8 +289,8 @@ and panel atlas share those collections. `process.board_font_path@1` is separate
 an unresolved optional board-format preimage does not disable core fonts or the
 actual board bank, and leaves native filename scratch unknown. The four known
 copies retain their own core paths; moved-layout discovery uses long code
-relationships, with whole-file/code-section metadata as fast paths. Board-format
-discovery remains unresolved on the supplied 1.0/1.2 copies.
+relationships, with whole-file/code-section metadata as fast paths. Both products
+are located on the supplied 1.0, 1.2, 1.3 and 1.4 copies.
 
 Still open in N10: all 18 primary, 23 frontend and seven auction entity births,
 native method-role normalization, the generic PE/Cells helpers and static

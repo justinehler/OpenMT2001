@@ -1551,7 +1551,7 @@ mod tests {
         let file = BuildFile::parse(&build).unwrap();
         let board = Board::from_v14(&image).unwrap();
         let selection = crate::selection::Assets::load(
-            &executable,
+            &image,
             &ArchiveIndex::parse(&directory, archive.len() as u64).unwrap(),
             &archive,
         )

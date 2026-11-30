@@ -173,11 +173,9 @@ impl World<'_> {
         Ok(sum.to_f32())
     }
     fn group(&self, category: usize, image: &PeImage<'_>) -> Result<Vec<usize>, String> {
-        let color = *crate::ai_ownership::group_mapping(image)?
-            .get(category)
-            .ok_or("card selection category outside catalog")?;
+        let district = crate::ai_strategy_queries::category_district(image, category as u32)?;
         let mut group = vec![];
-        for id in crate::ai_strategy_queries::group(image, u32::from(color))? {
+        for id in crate::ai_strategy_queries::group(image, u32::from(district))? {
             if id != -1 {
                 if id < 0 || id as usize >= self.categories.len() {
                     return Err("card monopoly category outside pool".into());
@@ -602,6 +600,24 @@ mod tests {
             crate::resident::Timetables::from_timetable("Timetable 94 hour15 Main_Shopping")
                 .unwrap();
         assert_eq!(unselected_building(&other_hour), -1);
+    }
+
+    #[test]
+    fn monopoly_group_follows_named_district_membership() {
+        // The image holds category 3's colour, but no district table at all.
+        let bytes = street_image();
+        let mut districts = [0; 52];
+        districts[3] = 4;
+        let mut membership = [[-1; 4]; 12];
+        membership[4] = [3, -1, 11, -1];
+        let data = crate::game_data::testing::authored_membership(districts, membership).unwrap();
+        let image = PeImage::with_test_game_data(&bytes, data).unwrap();
+        let mut street = Street::new(&[]);
+        street.categories[3][5] = 2;
+        street.categories[11][5] = 2;
+        let world = street.world(-1);
+        assert_eq!(world.group(3, &image).unwrap(), [3, 11]);
+        assert!(world.monopoly(3, &image).unwrap());
     }
 
     #[test]
