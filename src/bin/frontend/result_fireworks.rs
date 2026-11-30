@@ -39,6 +39,7 @@ struct Emitter {
     kind: u8,
     size: f32,
     phase: u8,
+    gathered_counts: [usize; 2],
     launch: Vec<Option<Particle>>,
     burst: Vec<Option<Particle>>,
 }
@@ -51,6 +52,7 @@ impl Emitter {
             kind,
             size,
             phase: 1,
+            gathered_counts: [0; 2],
             launch: particles,
             burst: vec![None; PARTICLES_PER_KIND],
         }
@@ -295,9 +297,10 @@ impl Fireworks {
         };
         for _ in 0..count {
             let speed_random = self.next() & 0x3ff;
-            let speed_scale = if kind == 2 { 0.2 } else { 50. };
-            let speed =
-                ((speed_random as f32 * (1. / 1024.)) * 0.15 + 1.) * emitter.size * speed_scale;
+            let speed_scale = if kind == 2 { 0.2 } else { 0.25 };
+            let variation = if kind == 0 { 0.1 } else { 0.15 };
+            let speed = ((speed_random as f32 * (1. / 1024.)) * variation + 1.)
+                * (emitter.size * speed_scale);
             let velocity = self.random_velocity(speed);
             let color_kind = if let Some(palette) = palette {
                 palette
@@ -406,16 +409,14 @@ impl Fireworks {
                     }
                 }
                 self.secondary(&mut emitter);
-                if !emitter
-                    .launch
-                    .iter()
-                    .chain(emitter.burst.iter())
-                    .flatten()
-                    .any(|particle| particle.active != 0)
-                {
+                // 4549e0 checks the previous gather before gathering again.
+                // A particle expiring in the step still holds its emitter for
+                // the following update, until both old counts become zero.
+                if emitter.gathered_counts == [0; 2] {
                     emitter.phase = 0;
                 }
             }
+            emitter.gathered_counts = [0; 2];
             for (slot, particle) in emitter
                 .launch
                 .iter()
@@ -423,13 +424,14 @@ impl Fireworks {
                 .enumerate()
             {
                 if let Some(particle) = particle.filter(|particle| particle.active != 0) {
+                    emitter.gathered_counts[usize::from(slot >= PARTICLES_PER_KIND)] += 1;
                     let table = &self.alpha[particle.alpha_table as usize];
                     let life = particle.life.clamp(0, 255) as usize;
                     let alpha = table[life];
                     draw.push((index, slot, particle.rgb, alpha, particle.size));
                 }
             }
-            self.emitters[index] = (emitter.phase != 0).then_some(emitter);
+            self.emitters[index] = Some(emitter);
         }
         self.submitted_count = draw.len();
         // 4530c0 advances only particles gathered before a fresh emitter is
@@ -459,6 +461,12 @@ impl Fireworks {
                         | u32::from(rgb[2]),
                     size,
                 });
+            }
+        }
+        // Retired emitters remain available to the gathered-particle step.
+        for emitter in &mut self.emitters[..self.emitter_count] {
+            if emitter.as_ref().is_some_and(|emitter| emitter.phase == 0) {
+                *emitter = None;
             }
         }
         if let Some(index) = self.emitters[..self.emitter_count]
@@ -557,7 +565,10 @@ mod tests {
         // each pool, with no other free emitter and no secondary source slot.
         for final_in_launch in [true, false] {
             let mut effect = controlled_effect(0, 0x12345678);
-            effect.emitters[0].as_mut().unwrap().launch[0].as_mut().unwrap().velocity[1] = 100.;
+            effect.emitters[0].as_mut().unwrap().launch[0]
+                .as_mut()
+                .unwrap()
+                .velocity[1] = 100.;
             effect.tick().unwrap(); // Prime the prior gather through real service.
             let emitter = effect.emitters[0].as_mut().unwrap();
             emitter.phase = 2;
@@ -574,7 +585,11 @@ mod tests {
             assert_eq!(effect.tick().unwrap().len(), 1); // N: last particle expires.
             assert_eq!(effect.rng_state(), rng);
             assert!(effect.tick().unwrap().is_empty()); // N+1: gather becomes empty.
-            assert_eq!(effect.rng_state(), rng, "replacement launch must wait until N+2");
+            assert_eq!(
+                effect.rng_state(),
+                rng,
+                "replacement launch must wait until N+2"
+            );
             assert_eq!(effect.emitters[0].as_ref().unwrap().phase, 2);
             assert!(effect.tick().unwrap().is_empty()); // N+2: one replacement launch.
             assert_eq!(effect.emitters[0].as_ref().unwrap().phase, 1);
@@ -616,6 +631,7 @@ mod tests {
                     next_id += 1;
                 }
                 remaining -= take;
+                emitter.gathered_counts = [1, take];
                 *target = Some(emitter);
             }
             assert_eq!((next_id, remaining), (count, 0));
