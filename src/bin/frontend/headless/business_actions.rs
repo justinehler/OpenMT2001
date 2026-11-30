@@ -146,9 +146,10 @@ pub(super) fn validate_local(script: &super::actions::Script) -> Result<(), Stri
                 | Action::Rent { .. }
                 | Action::AuctionLeave
                 | Action::Demolish { .. }
+                | Action::Convert { .. }
         ) {
             return Err(format!(
-                "--actions line {}: {} is unsupported in a local run; only price, stock, rent, demolish and auction-leave are supported",
+                "--actions line {}: {} is unsupported in a local run; only price, stock, rent, demolish, convert and auction-leave are supported",
                 timed.line,
                 timed.action.name()
             ));
@@ -205,6 +206,23 @@ pub(super) fn apply_local(
             *category,
             openmt2001::business_controls::Action::Demolish,
         ),
+        Action::Convert { category, business } => {
+            let label = session
+                .world
+                .catalog
+                .info
+                .row(*business as usize)
+                .map(|info| word(&info[..], 8))
+                .ok_or("business type outside the catalog")?;
+            operation(
+                session,
+                assets,
+                *category,
+                openmt2001::business_controls::Action::Convert {
+                    selected_label: label,
+                },
+            )
+        }
         _ => Err(format!("{} is unsupported in a local run", action.name())),
     }
 }
@@ -239,6 +257,13 @@ pub(super) fn operation(
                     && usize::from(command.building) == building
                 {
                     detail.push_str(&format!(", amount_bits={:#010x}, queue_due_total={outer}, admission_due_total={admission}", command.amount.to_bits()));
+                } else if let openmt2001::live_commands::Command::Convert(command) = command
+                    && command.building as usize == building
+                {
+                    detail.push_str(&format!(
+                        ", kind={}, queue_due_total={outer}, admission_due_total={admission}",
+                        command.kind
+                    ));
                 }
             }
             Ok(Outcome::Applied(detail))
@@ -277,12 +302,12 @@ mod tests {
             super::super::actions::Script::parse("10000 rent 30 +1\n20000 buy 30").unwrap();
         assert_eq!(
             validate_local(&script).unwrap_err(),
-            "--actions line 2: buy is unsupported in a local run; only price, stock, rent, demolish and auction-leave are supported"
+            "--actions line 2: buy is unsupported in a local run; only price, stock, rent, demolish, convert and auction-leave are supported"
         );
         assert!(
             validate_local(
                 &super::super::actions::Script::parse(
-                    "10000 price 30 0 +1\n20000 stock 30 0 -1\n30000 rent 30 +1\n40000 demolish 30"
+                    "10000 price 30 0 +1\n20000 stock 30 0 -1\n30000 rent 30 +1\n40000 demolish 30\n50000 convert 30 12"
                 )
                 .unwrap()
             )
