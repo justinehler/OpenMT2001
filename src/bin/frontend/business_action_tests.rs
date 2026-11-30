@@ -140,6 +140,85 @@ fn click(view: &mut View, assets: &Assets, rect: [f32; 4]) {
     view.mouse(assets, p, false);
 }
 
+#[test]
+fn detail_selector_draws_translucent_navy_before_arrows_and_caption_only_in_summary() {
+    use openmt2001::business_report::{Row, Value};
+    for offset in [[0., 0.], [100., 50.]] {
+        let mut assets = assets();
+        assets.bounds = [32. + offset[0], 20. + offset[1], 190. + offset[0], 300.];
+        assets.textures[97].height = 16;
+        assets.detail_buttons = [
+            [
+                56. + offset[0],
+                160. + offset[1],
+                72. + offset[0],
+                176. + offset[1],
+            ],
+            [
+                150. + offset[0],
+                160. + offset[1],
+                166. + offset[0],
+                176. + offset[1],
+            ],
+        ];
+        for id in 1502..=1504 {
+            assets.strings[id] = ascii("Detail");
+        }
+        let mut data = inspection();
+        data.graph.rect = [34., 180., 150., 102.];
+        data.graph.plot = [50., 190., 125., 75.];
+        data.graph.domain = [0., 0., 10., 100.];
+        // Both retail and apartment reports have expense rows. Class 2
+        // returns an empty expense list (0x407010), hiding the selector.
+        data.report.expenses.push(Row {
+            label: 0,
+            value: Value::Empty,
+        });
+        let mut view = View {
+            inspection: Some(data),
+            ..Default::default()
+        };
+        let band_index = |surfaces: &[Surface]| {
+            surfaces.iter().position(|s| {
+                s.alpha == [0xcc; 6]
+                    && s.vertices
+                        .iter()
+                        .all(|v| v[3..6] == [24. / 255., 48. / 255., 136. / 255.])
+            })
+        };
+        for detail in 0..3 {
+            view.detail = detail;
+            let surfaces = assets.surfaces(&view, 128).unwrap();
+            let index = band_index(&surfaces).expect("ordinary summary selector band");
+            let band = &surfaces[index];
+            assert_eq!(band.vertices[0][..2], [58. + offset[0], 162. + offset[1]]);
+            assert_eq!(band.vertices[2][..2], [155. + offset[0], 174. + offset[1]]);
+            for (i, texture) in [97, 101].into_iter().enumerate() {
+                assert_eq!(surfaces[index + i + 1].pixels[0], texture);
+            }
+            assert!(
+                surfaces
+                    .iter()
+                    .position(|s| std::ptr::eq(s, bold(&surfaces)))
+                    .unwrap()
+                    > index
+            );
+            assert!(text(bold(&surfaces)).contains("Detail"));
+        }
+        for (mode, info) in [(0, 1), (1, 0), (2, 0), (3, 0), (4, 0)] {
+            view.mode = mode;
+            view.info = info;
+            assert_eq!(band_index(&assets.surfaces(&view, 128).unwrap()), None);
+        }
+        view.mode = 0;
+        view.info = 0;
+        view.inspection.as_mut().unwrap().report.expenses.clear();
+        assert_eq!(band_index(&assets.surfaces(&view, 128).unwrap()), None);
+        view.inspection = None;
+        assert_eq!(band_index(&assets.surfaces(&view, 128).unwrap()), None);
+    }
+}
+
 fn permissions(owner: u32) -> openmt2001::business_permissions::Permissions {
     openmt2001::business_permissions::evaluate(&openmt2001::business_permissions::Inputs {
         building_present: true,

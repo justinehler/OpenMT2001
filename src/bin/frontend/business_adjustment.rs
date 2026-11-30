@@ -291,8 +291,9 @@ fn confirm_text(
         0xffffffff,
     )
 }
-// 4162c0/443080 store normal, hover, down and disabled images separately.
-const APPLY_TEXTURES: [usize; 4] = [85, 87, 86, 143];
+// 0x418974/0x40c1d5 supply 85 normal, 86 hover, 87 held and 143 disabled
+// through the constructors' image slots; 0x443080 selects each active state.
+const APPLY_TEXTURES: [usize; 4] = [85, 86, 87, 143];
 fn apply_presentation(disabled: bool, hover: bool, pressed: bool) -> (usize, u32) {
     if disabled {
         (3, 0xffffffff)
@@ -2950,13 +2951,79 @@ mod tests {
 
     #[test]
     fn apply_uses_original_disabled_and_active_images() {
-        for (hover, pressed, phase) in [(false, false, 0), (true, false, 1), (true, true, 2)] {
+        for (hover, pressed, phase) in [
+            (false, false, 0),
+            (true, false, 1),
+            (true, true, 2),
+            (false, true, 0),
+        ] {
             let (image, color) = apply_presentation(false, hover, pressed);
-            assert_eq!(APPLY_TEXTURES[image], [85, 87, 86][phase]);
+            assert_eq!(APPLY_TEXTURES[image], [85, 86, 87][phase]);
             assert_eq!(color, 0xffffffff);
             let (image, color) = apply_presentation(true, hover, pressed);
             assert_eq!(APPLY_TEXTURES[image], 143);
             assert_eq!(color, 0xffffffff);
+        }
+    }
+
+    #[test]
+    fn apply_draws_native_hover_then_held_in_retail_and_apartment_reports() {
+        use crate::business_edit::Action;
+        let mut assets = refresh_assets_fixture();
+        assets.regions = vec![[0.; 4]; 30];
+        assets.apartment_regions = vec![[0.; 4]; 27];
+        assets.regions[29] = [100., 100., 160., 124.];
+        assets.apartment_regions[20] = [200., 100., 260., 124.];
+        assets.tab = ui::synthetic_text_font(4, 8);
+        assets.strings = vec![vec![]; APPLY_LABEL + 1];
+        assets.strings[APPLY_LABEL] = b"Apply".iter().map(|b| b - 32).collect();
+        assets.apply_buttons = APPLY_TEXTURES
+            .map(|id| {
+                let mut s = Surface::solid();
+                s.pixels[0] = id as u8;
+                s
+            })
+            .to_vec();
+        let draw_apply = |state: &State, expected| {
+            let mut surfaces = Vec::new();
+            let mut fonts = vec![Surface::solid(); 2];
+            assets
+                .prepare_edits(state, &mut surfaces, &mut fonts)
+                .unwrap();
+            assert_eq!(surfaces.len(), 1);
+            assert_eq!(surfaces[0].pixels[0], expected);
+            assert_eq!(surfaces[0].alpha, [255; 6]);
+            assert!(
+                fonts
+                    .iter()
+                    .flat_map(|s| &s.vertices)
+                    .all(|v| v[3..6] == [1.; 3])
+            );
+        };
+        for apartment in [false, true] {
+            let mut state = retail_state_fixture();
+            if apartment {
+                let mut record = [0; 544];
+                record[0] = 1;
+                state.apartment = Some(Apartment::from_record(&record, false, false).unwrap());
+            }
+            let point = if apartment { [440, 220] } else { [240, 220] };
+            draw_apply(&state, 143);
+            state.dirty_terms = true;
+            draw_apply(&state, 85);
+            state.pointer(&assets, Some(point));
+            draw_apply(&state, 86);
+            state.mouse(true);
+            draw_apply(&state, 87);
+            assert_eq!(state.edit_request, None);
+            state.mouse(false);
+            assert_eq!(state.edit_request.take(), Some(Action::Apply));
+            draw_apply(&state, 86);
+            state.pointer(&assets, None);
+            draw_apply(&state, 85);
+            let (_sender, pending) = std::sync::mpsc::channel();
+            state.edit_pending = Some(pending);
+            draw_apply(&state, 143);
         }
     }
 

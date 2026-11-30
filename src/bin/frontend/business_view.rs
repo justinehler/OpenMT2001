@@ -610,6 +610,20 @@ impl Assets {
                 surfaces.push(plot);
             }
             if state.mode == 0 && state.info == 0 && !data.report.expenses.is_empty() {
+                // 0x407380/0x409bb0 place this navy fill behind the ordinary
+                // business selector; class-2 reports have no expense rows.
+                let mut selector_band = Surface::solid();
+                let top = self.bounds[1] + 142.;
+                selector_band.rect(
+                    [
+                        self.detail_buttons[0][0] + 2.,
+                        top,
+                        self.detail_buttons[1][0] + 5.,
+                        top + self.textures[97].height as f32 - 4.,
+                    ],
+                    [0xcc183088; 4],
+                );
+                surfaces.push(selector_band);
                 for (i, rect) in self.detail_buttons.iter().enumerate() {
                     let texture = 97
                         + i * 4
