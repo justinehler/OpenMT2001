@@ -2538,39 +2538,47 @@ mod property_focus_tests {
     #[test]
     #[ignore = "requires original city/audio assets; CPU-only focus-loss caller"]
     fn property_report_focus_loss_cancels_held_arrow_through_inspection_handler() {
-        let root = openmt2001::fixtures::unique_scratch("PROPERTY_FOCUS");
-        let (mut view, _process) = crate::intro::process_review_tests::audio_view(root.clone());
-        let layout = crate::utility_report::property_scroll::Layout::new(
-            [30., 40., 190., 320.],
-            16.,
-            false,
-            60,
-        );
-        view.utility_report.report_scroll.pointer(
-            Some(layout),
-            1,
-            Some([182., 312.]),
-            &mut view.utility_report.scroll,
-        );
-        view.utility_report
-            .report_scroll
-            .mouse(true, &mut view.utility_report.scroll);
-        view.mouse_buttons[0] = true;
-        let offset = view.utility_report.scroll;
-        assert_eq!(offset, 1);
-        Intro::unfocus_inspection(Some(&mut view));
-        assert!(!view.mouse_buttons[0]);
-        assert!(view.utility_report.report_scroll.pressed.is_none());
-        assert!(view.utility_report.report_scroll.hover.is_none());
-        for _ in 0..50 {
-            view.utility_report
-                .report_scroll
-                .service(&mut view.utility_report.scroll);
-        }
-        assert_eq!(
-            view.utility_report.scroll, offset,
-            "release outside the window cannot keep scrolling"
-        );
-        std::fs::remove_dir_all(root).unwrap();
+        std::thread::Builder::new()
+            .stack_size(32 * 1024 * 1024)
+            .spawn(|| {
+                let root = openmt2001::fixtures::unique_scratch("PROPERTY_FOCUS");
+                let (mut view, _process) =
+                    crate::intro::process_review_tests::audio_view(root.clone());
+                let layout = crate::utility_report::property_scroll::Layout::new(
+                    [30., 40., 190., 320.],
+                    16.,
+                    false,
+                    60,
+                );
+                view.utility_report.report_scroll.pointer(
+                    Some(layout),
+                    1,
+                    Some([182., 312.]),
+                    &mut view.utility_report.scroll,
+                );
+                view.utility_report
+                    .report_scroll
+                    .mouse(true, &mut view.utility_report.scroll);
+                view.mouse_buttons[0] = true;
+                let offset = view.utility_report.scroll;
+                assert_eq!(offset, 1);
+                Intro::unfocus_inspection(Some(&mut view));
+                assert!(!view.mouse_buttons[0]);
+                assert!(view.utility_report.report_scroll.pressed.is_none());
+                assert!(view.utility_report.report_scroll.hover.is_none());
+                for _ in 0..50 {
+                    view.utility_report
+                        .report_scroll
+                        .service(&mut view.utility_report.scroll);
+                }
+                assert_eq!(
+                    view.utility_report.scroll, offset,
+                    "release outside the window cannot keep scrolling"
+                );
+                std::fs::remove_dir_all(root).unwrap();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }
