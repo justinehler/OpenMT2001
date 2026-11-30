@@ -2580,16 +2580,24 @@ impl Intro {
                     .is_none_or(|n| n.mode() == 0)
                 && pause_keys::suppressed(&self.assets.process_runtime)
                     .is_ok_and(|blocked| !blocked);
-            gates.resident_cycle &= view.ui_graph.is_some();
+            if resident_busy.is_some() {
+                // The ordinary presentation owns chat's requested-open state.
+                // A supplied native graph uses its own actual installed +345;
+                // neither route substitutes key focus or the panel's body vote.
+                let chat = view
+                    .ui_graph
+                    .as_ref()
+                    .map_or_else(
+                        || Ok(view.chat_panel.chat_guard57e794_plus345()),
+                        |graph| graph.chat_guard57e794_plus345(),
+                    )
+                    .map_err(|cause| process_frontend::PhysicalInputError::GateRead {
+                        gate: "resident chat",
+                        cause,
+                    })?;
+                gates.resident_cycle &= chat == 0;
+            }
             if let Some(graph) = &view.ui_graph {
-                if resident_busy.is_some() {
-                    gates.resident_cycle &= graph.chat_guard57e794_plus345().map_err(|cause| {
-                        process_frontend::PhysicalInputError::GateRead {
-                            gate: "resident chat",
-                            cause,
-                        }
-                    })? == 0;
-                }
                 // The installed UI owns text focus on this route, including
                 // chat. The native continuation is not the live input route.
                 gates.text_entry = graph.body(camera_live::ui_graph::PanelId::OtherPrimary(3))
