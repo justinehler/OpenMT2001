@@ -338,3 +338,55 @@ fn profile_routines_must_all_be_present() {
         assert!(data.get(CONTROLLER_PARAMETERS).is_ok());
     }
 }
+
+/// Every behaviour item as text; floats print their shortest exact form.
+fn items(data: &GameDataStore) -> [String; 9] {
+    fn item<T: GameItem + std::fmt::Debug>(data: &GameDataStore, key: ItemKey<T>) -> String {
+        format!("{:?}", data.get(key).unwrap())
+    }
+    [
+        item(data, CONTROLLER_PARAMETERS),
+        item(data, FINANCE_PARAMETERS),
+        item(data, MAINTENANCE_PARAMETERS),
+        item(data, CONSTRUCTION_CHOICE),
+        item(data, OFFER_PARAMETERS),
+        item(data, PROFILE_FACTORS),
+        item(data, STRATEGY_SCRIPTS),
+        item(data, PLAN_RECORDS),
+        item(data, UTILITY_PROPERTIES),
+    ]
+}
+
+#[test]
+#[ignore = "requires EXE 1.4"]
+fn retail_items_equal_the_positions_they_replace() {
+    let bytes = std::fs::read(crate::fixtures::path("EXE")).unwrap();
+    let located = extract(&bytes);
+    // The authored fixtures read each input at its 1.4 position.
+    let positions = crate::game_data::testing::authored_ai(&bytes).unwrap();
+    assert_eq!(items(&located), items(&positions));
+    let records = located.get(PLAN_RECORDS).unwrap();
+    let defaults = positions
+        .get(crate::game_data::player::AI_RESET_TEMPLATES)
+        .unwrap();
+    assert_eq!(records.strategy(9), Some(&defaults.strategy));
+    assert_eq!(records.action(9), Some(&defaults.finance));
+}
+
+/// See `VERSION_SETS` in the executable text-field tests.
+#[test]
+#[ignore = "requires VERSION_SETS"]
+fn genuine_releases_hold_the_same_behaviour_items() {
+    let Some(root) = crate::fixtures::optional("VERSION_SETS") else {
+        return;
+    };
+    let read = |version: &str| std::fs::read(root.join(version).join("mc.exe")).unwrap();
+    let retail = items(&extract(&read("v14")));
+    for version in ["v10", "v12", "v13"] {
+        let data = extract(&read(version));
+        for (index, (item, expected)) in items(&data).iter().zip(&retail).enumerate() {
+            assert!(item == expected, "{version}: item {index} differs from 1.4");
+        }
+        println!("{version}: nine items equal to 1.4's");
+    }
+}
