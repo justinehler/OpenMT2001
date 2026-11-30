@@ -3690,6 +3690,7 @@ mod tests {
         }
     }
 
+    #[cfg(any(feature = "capture", feature = "native"))]
     #[test]
     #[ignore = "requires original intro assets and a GPU adapter"]
     fn animated_environment_advances_on_normal_logic_ticks() {
