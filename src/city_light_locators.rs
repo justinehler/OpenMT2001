@@ -29,15 +29,21 @@ pub fn read(index: &ArchiveIndex, archive: &[u8]) -> Result<[[f32; 3]; 2], Strin
     Ok(positions)
 }
 pub fn optional(index: &ArchiveIndex, archive: &[u8]) -> Option<[[f32; 3]; 2]> {
+    let value = read(index, archive);
+    let dependency = if value.is_ok() {
+        "Flashing-light locator art"
+    } else {
+        "Flashing-light art unavailable; ambient lights disabled."
+    };
     Report::current().optional(
         "Ambient lights",
-        "Flashing-light art unavailable; ambient lights disabled.",
+        dependency,
         if index.find(PATH).is_some() {
             State::Malformed
         } else {
             State::Missing
         },
-        read(index, archive),
+        value,
     )
 }
 #[cfg(test)]

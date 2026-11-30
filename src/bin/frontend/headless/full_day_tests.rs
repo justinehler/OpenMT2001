@@ -152,6 +152,9 @@ fn capability_city(missing_art: bool) {
             );
             assert!(!report.contains("\"state\":\"Malformed\""));
             assert!(!report.contains("\"state\":\"Ambiguous\""));
+            if !missing_art {
+                assert!(report.contains("\"dependency\":\"Flashing-light locator art\""));
+            }
             if missing_art {
                 assert_eq!(report.matches("\"feature\":\"Ambient lights\"").count(), 1);
             }
