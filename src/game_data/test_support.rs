@@ -16,6 +16,7 @@ pub fn session_defaults_for_image(image: &crate::pe::PeImage<'_>) -> GameDataSto
         // inputs that helper explicitly authors, preserving session defaults.
         let keys = [
             super::ai::OFFER_VALUATION.id(),
+            super::economy::BUSINESS_VALUATION.id(),
             super::ai::NEIGHBOR_PARAMETERS.id(),
             super::ai::SCRIPT_CALLBACKS.id(),
             super::world::CATEGORY_CATALOG.id(),

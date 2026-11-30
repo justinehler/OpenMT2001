@@ -334,15 +334,7 @@ impl<'a> PeImage<'a> {
                 ))
             }
             View::Identity { raw, .. } => {
-                let scalar = raw
-                    .at(UserVa(AUCTION_RETRY_CUTOFF.span.start.0), 4)
-                    .map_err(|_| ResolveError::Unresolved(AUCTION_RETRY_CUTOFF.span))?;
-                Ok((
-                    f32::from_le_bytes(scalar.try_into().map_err(|_| {
-                        ResolveError::Malformed("invalid auction scalar length".into())
-                    })?),
-                    false,
-                ))
+                crate::executable::derived::float_auction_retry(raw).map(|value| (value, false))
             }
         }
     }

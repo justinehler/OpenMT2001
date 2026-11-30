@@ -303,8 +303,12 @@ impl Route {
                             .clone(),
                         Labels::Literal { title, .. } => encode(&self.map, &title)?,
                     };
-                    self.metadata[1] =
-                        self.strings[[1654, 1655, 1658][h.difficulty as usize]].clone();
+                    self.metadata[1] = roster::difficulty_caption(
+                        &self.strings,
+                        h.difficulty,
+                        h.objective_kind,
+                        h.objective_target,
+                    )?;
                     let roster = self.roster_panel.initial_roster(
                         &self.profile,
                         self.token,
@@ -638,6 +642,8 @@ mod failure_tests {
             |_| Ok(6),
         )
         .unwrap();
+        let mut strings = vec![vec![]; 2300];
+        strings[0] = (0..95).collect();
         Route {
             press: None,
             keyboard: None,
@@ -647,7 +653,7 @@ mod failure_tests {
             roster: None,
             executable: exe,
             scripts,
-            strings: vec![vec![]; 2300],
+            strings,
             map: (0..95).collect(),
             profile: b"Justin".to_vec(),
             token: 4,

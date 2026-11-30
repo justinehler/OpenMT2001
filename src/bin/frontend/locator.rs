@@ -7032,10 +7032,9 @@ mod main_title_tests {
         assert!(assets.update_city_header([1024, 768]));
         assert_eq!(assets.city_header[1], 55.6);
         let [l, t, r, b] = assets.offer_button_bounds;
-        // Subtracting the source-space bounds can round by one float step.
-        for (actual, expected) in [r - l, b - t].into_iter().zip([93f32, 24.]) {
-            assert!((actual - expected).abs() <= expected.abs() * f32::EPSILON);
-        }
+        // The mesh has a fractional origin. Check the stored endpoints;
+        // subtracting rounded f32 coordinates need not recover the exact size.
+        assert_eq!([r, b], [l + 93., t + 24.]);
         assert_eq!(assets.offer_buttons[2][0].width, 150);
         let city = assets.city_report_layout();
         assert_eq!(city.list.bounds[2], assets.bounds[2] - 15.);

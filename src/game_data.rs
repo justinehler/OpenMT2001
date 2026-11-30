@@ -7,6 +7,7 @@
 //! # }
 //! ```
 pub mod economy;
+pub mod player;
 
 use crate::executable::notice::{Report, State};
 pub mod players;
@@ -17,9 +18,10 @@ use std::{
     marker::PhantomData,
 };
 
+pub mod pack;
 pub mod residents;
 
-pub const CATALOGUE_REVISION: u16 = 2;
+pub const CATALOGUE_REVISION: u16 = 3;
 pub mod scripts;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
@@ -468,6 +470,9 @@ pub const COMMODITY_LABELS: ItemKey<CatalogLabels> =
 mod tests;
 
 pub mod ai;
+pub mod cards;
+
+pub mod audio;
 pub mod world;
 
 pub mod presentation;

@@ -15,6 +15,7 @@ pub(in crate::session::restore) fn card(card: u32) -> Command {
 
 pub(in crate::session::restore) fn card_image() -> Vec<u8> {
     let mut bytes = image_bytes();
+    crate::game_data::cards::seed_fixture(&mut bytes, 0x134208 + 0x200);
     let offset = |address: usize| address - 0x400000 + 0x200;
     put(&mut bytes, offset(0x534200), 1f32.to_bits());
     for (card, amount, kind) in [(0, 11, 0), (1, 3, 7)] {
