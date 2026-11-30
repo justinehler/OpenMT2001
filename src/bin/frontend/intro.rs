@@ -1416,6 +1416,7 @@ struct Inspection {
     prepared: PreparedScene,
     markers: PreparedScene,
     marker_state: Option<crate::selection::MarkerState>,
+    hover_colour: crate::selection::hover_colour::State,
     navigator: PreparedScene,
     navigator_owners: Vec<Option<crate::navigator::Owner>>,
     navigator_bounds: [f32; 4],
@@ -2385,7 +2386,7 @@ impl Intro {
             // Otherwise the pass shows what the cached world pick holds; a
             // pointer over a panel leaves that pick empty.
             let pick = if view
-                .world_picking()
+                .pick_policy()
                 .hover_mode()
                 .person_pool(view.strategic, self.camera_physical.left_shift())
             {

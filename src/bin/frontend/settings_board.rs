@@ -268,6 +268,35 @@ mod tests {
     }
 
     #[test]
+    fn board_rows_stage_silently_and_only_ok_applies_the_board() {
+        let assets = list_assets();
+        let mut view = View {
+            page: Some(Page::Board),
+            ..View::default()
+        };
+        let original = view.board;
+        let row = center(assets.board_row_bounds(1));
+        let mut audio = Levels::default();
+        view.mouse(&assets, Some(row), true, &mut audio);
+        assert_eq!(view.board_row, Some(1));
+        assert_eq!(view.board, original);
+        assert!(
+            !view.pointer_click_cue(&assets, Some(row)),
+            "list rows are silent (0x42eae0)"
+        );
+        view.mouse(&assets, None, false, &mut audio);
+        assert_eq!(view.board_row, Some(1));
+        assert_eq!(view.board, original);
+        assert!(!view.pointer_click_cue(&assets, None));
+        let ok = center(assets.panel(Page::Board).regions[4]);
+        view.mouse(&assets, Some(ok), true, &mut audio);
+        assert!(view.pointer_click_cue(&assets, Some(ok)));
+        assert_eq!(view.board, original, "OK waits for release");
+        view.mouse(&assets, Some(ok), false, &mut audio);
+        assert_eq!(view.board, assets.boards[1].name);
+    }
+
+    #[test]
     fn board_list_heading_fades_from_opaque_left_to_half_opaque_right() {
         let assets = list_assets();
         let surfaces = assets.board_surfaces(0, None, 0, None, None).unwrap();
