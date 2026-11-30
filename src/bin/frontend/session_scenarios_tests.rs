@@ -1943,7 +1943,18 @@ fn tutorial_three_to_five(fifth_mode: Option<crate::compatibility::Mode>) {
             .unwrap_or_else(|| panic!("Tutorial 3 Locator control {control} is missing"));
         locator.mouse(&locator_assets, &scene, Some(point), true);
         let building = locator.mouse(&locator_assets, &scene, Some(point), false);
-        (locator.take_tutorial_control().unwrap(), building)
+        let event = locator.take_tutorial_control();
+        assert_eq!(
+            event,
+            if control == 31 {
+                None
+            } else if control == 30 {
+                Some(6)
+            } else {
+                Some(control)
+            }
+        );
+        (event.unwrap_or(control), building)
     };
     let (control, _) = click(&mut locator, 22);
     third_host
@@ -1994,10 +2005,33 @@ fn tutorial_three_to_five(fifth_mode: Option<crate::compatibility::Mode>) {
         .tutorial_event(&mut third, &assets, control)
         .unwrap();
     assert_eq!(third_host.status(&third).prompts[0].dismissal_id, 13);
-    let (control, _) = click(&mut locator, 31);
-    third_host
-        .tutorial_event(&mut third, &assets, control)
-        .unwrap();
+    for _ in 0..3 {
+        click(&mut locator, 31);
+        let status = third_host.status(&third);
+        assert!(status.tutorial_enabled_controls.contains(&31));
+        assert_eq!(third.hooks.script_prompt().unwrap().dismissal_id, 13);
+        assert!(status.prompts.is_empty());
+    }
+    let prompt_assets =
+        crate::prompt::Assets::load(&index, &archive, &installer, &strings, &image).unwrap();
+    let mut modal = crate::prompt::State::default();
+    let _ = modal.submit(third.hooks.script_prompt().unwrap());
+    let bounds = prompt_assets.button_at(
+        third_host
+            .status(&third)
+            .tutorial_interaction
+            .prompt_offset(),
+    );
+    modal.cursor([(bounds[0] + bounds[2]) * 0.5, (bounds[1] + bounds[3]) * 0.5]);
+    assert_eq!(modal.left_button(true, bounds), None);
+    assert_eq!(
+        modal.left_button_with(false, bounds, |_, id| {
+            third
+                .dispatch_session_event("InterfacePromptDismiss", id as i32, &assets, false)
+                .unwrap();
+        }),
+        Some(13)
+    );
     assert_eq!(
         third_host
             .status(&third)
@@ -2197,7 +2231,8 @@ fn tutorial_three_to_five(fifth_mode: Option<crate::compatibility::Mode>) {
         assert!(property.mouse(true));
         locator_assets.property_pointer(property, Some(point), &report, pacific);
         assert!(property.mouse(false));
-        property.take_tutorial_control().unwrap()
+        assert_eq!(property.take_tutorial_control(), (id != 35).then_some(id));
+        id
     };
     for dismissal in [2, 3] {
         fourth
@@ -2381,10 +2416,7 @@ fn tutorial_three_to_five(fifth_mode: Option<crate::compatibility::Mode>) {
         !offer.tutorial_enabled_controls.contains(&61),
         "internal61 is independent of GUI enablement"
     );
-    let control = click_property(&mut property, 35);
-    fourth_host
-        .tutorial_event(&mut fourth, &assets, control)
-        .unwrap();
+    assert_eq!(click_property(&mut property, 35), 35);
     let request = property
         .take_property_request()
         .expect("Confirm button submits its legal panel");
@@ -4106,7 +4138,11 @@ fn original_tutorial_twelve_lease_auction_flow() {
         assert!(property.mouse(true));
         locator_assets.property_pointer(property, Some(point), &report, target as usize);
         assert!(property.mouse(false));
-        property.take_tutorial_control().unwrap()
+        assert_eq!(
+            property.take_tutorial_control(),
+            (control != 35).then_some(control)
+        );
+        control
     };
     assert_eq!(click_property(&mut property, green), green);
     host.tutorial_event(&mut session, &assets, green).unwrap();
@@ -4132,7 +4168,11 @@ fn original_tutorial_twelve_lease_auction_flow() {
         .unwrap() as u32;
     assert!(status.tutorial_enabled_controls.contains(&buy));
     assert_eq!(click_property(&mut property, buy), buy);
-    host.tutorial_event(&mut session, &assets, buy).unwrap();
+    assert_eq!(buy, 35);
+    let status = host.status(&session);
+    assert_eq!(status.tutorial_message.unwrap().dismissal_id, 5);
+    assert!(!session.world.pause.has_reason());
+    assert!(!session.world.city.auction.presentation.visible);
     let request = property.take_property_request().unwrap();
     assert!(request.submit);
     let submitted = host
@@ -4146,10 +4186,29 @@ fn original_tutorial_twelve_lease_auction_flow() {
         "Tutorial12 buy-block callback: {:?}",
         status.failure
     );
-    assert!(
-        status.tutorial_message.is_none(),
-        "original prompt4 unpauses pending auction"
-    );
+    assert_eq!(status.tutorial_message.unwrap().dismissal_id, 5);
+    assert!(!session.world.pause.has_reason());
+    assert!(!session.world.city.auction.presentation.visible);
+    for _ in 0..100 {
+        host.frame(&mut session, &assets, 40);
+        let status = host.status(&session);
+        assert!(
+            status.failure.is_none(),
+            "Tutorial12 announcement: {:?}",
+            status.failure
+        );
+        assert!(!session.world.pause.has_reason());
+        if session.world.city.auction.presentation.visible {
+            assert!(
+                status.tutorial_message.is_none(),
+                "prepared announcement61 dismisses lease instruction"
+            );
+            assert!(session.world.city.auction.presentation.countdown > 0);
+            break;
+        }
+        assert_eq!(status.tutorial_message.unwrap().dismissal_id, 5);
+    }
+    assert!(session.world.city.auction.presentation.visible);
     for _ in 0..1500 {
         host.frame(&mut session, &assets, 40);
         let status = host.status(&session);
@@ -5082,7 +5141,8 @@ fn original_tutorial_nine_auction_flow() {
         assert!(property.mouse(true));
         locator_assets.property_pointer(property, Some(point), &report, pacific);
         assert!(property.mouse(false));
-        property.take_tutorial_control().unwrap()
+        assert_eq!(property.take_tutorial_control(), (id != 35).then_some(id));
+        id
     };
     let status = host.status(&session);
     assert_eq!(status.tutorial_message.unwrap().dismissal_id, 4);
@@ -5101,8 +5161,13 @@ fn original_tutorial_nine_auction_flow() {
     assert_eq!(status.tutorial_message.unwrap().dismissal_id, 5);
     modal.apply_requests(status.prompts, &status.prompt_closes);
     assert_eq!(modal.request().unwrap().dismissal_id, 5);
-    let control = property_click(&mut property, 35);
-    host.tutorial_event(&mut session, &assets, control).unwrap();
+    assert_eq!(property_click(&mut property, 35), 35);
+    assert_eq!(
+        host.status(&session).tutorial_message.unwrap().dismissal_id,
+        5
+    );
+    assert!(!session.world.pause.has_reason());
+    assert!(!session.world.city.auction.presentation.visible);
     let request = property.take_property_request().unwrap();
     assert!(request.submit);
     let submitted = host
@@ -5112,7 +5177,31 @@ fn original_tutorial_nine_auction_flow() {
     property.apply_property_inspection(request.category, Ok(submitted));
     let status = host.status(&session);
     assert!(status.failure.is_none());
+    assert_eq!(status.tutorial_message.unwrap().dismissal_id, 5);
+    assert!(!session.world.pause.has_reason());
+    assert!(!session.world.city.auction.presentation.visible);
     modal.apply_requests(status.prompts, &status.prompt_closes);
+    for _ in 0..100 {
+        host.frame(&mut session, &assets, 40);
+        let status = host.status(&session);
+        assert!(
+            status.failure.is_none(),
+            "Tutorial9 announcement: {:?}",
+            status.failure
+        );
+        modal.apply_requests(status.prompts, &status.prompt_closes);
+        if session.world.pause.has_reason() {
+            assert!(session.world.city.auction.presentation.visible);
+            assert!(session.world.city.auction.presentation.countdown > 0);
+            assert_eq!(modal.request().unwrap().dismissal_id, 6);
+            break;
+        }
+        assert_eq!(status.tutorial_message.unwrap().dismissal_id, 5);
+    }
+    assert!(
+        session.world.pause.has_reason(),
+        "admitted announcement61 pauses Tutorial9"
+    );
     modal_continue(&mut session, &mut host, &mut modal, 6);
     modal_continue(&mut session, &mut host, &mut modal, 7);
     assert_eq!(session.hooks.forced_auction_handlers.len(), 3);
