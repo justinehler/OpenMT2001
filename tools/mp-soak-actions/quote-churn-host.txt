@@ -1,6 +1,6 @@
 # Honest planner confirmations across the game day: parks move the land
 # value while other quotes are in flight. Pair host and client; see issue 1295.
-#   tools/mp-soak GAME --days 2 --delay-ms 100 --jitter-ms 80 \
+#   tools/mp-soak GAME --days 2 --target 1000000 --delay-ms 100 --jitter-ms 80 \
 #     --host-actions tools/mp-soak-actions/quote-churn-host.txt \
 #     --client-actions 1:tools/mp-soak-actions/quote-churn-client.txt \
 #     -- --fixtures --dialogs last --auctions pass
@@ -10,93 +10,139 @@
 2400 build 6 44
 2700 build 1 0 q2
 3000 build 6 42
-3300 demolish 1
-3600 build 1 44
-3900 build 1 0 q1
-4200 demolish 6
-4500 build 6 0 2x2
-4800 build 6 44
-5100 build 1 44
-5400 build 1 0
-5700 build 6 0
-6000 build 6 44
-6300 build 1 0 q2
-6600 build 6 42
-6900 demolish 1
-7200 build 1 44
-7500 build 1 0 q1
-7800 demolish 6
-8100 build 6 0 2x2
+3185 demolish 6
+3300 build 1 44
+3600 build 1 0 q1
+3900 build 6 0 2x2
+4200 build 6 44
+4435 demolish 6
+4500 build 1 44
+4800 build 1 0
+5100 build 6 0
+5400 build 6 44
+5685 demolish 6
+5700 build 1 0 q2
+6000 build 6 42
+6300 build 1 44
+6600 build 1 0 q1
+6900 build 6 0 2x2
+6935 demolish 6
+7200 build 6 44
+7500 build 1 44
+7800 build 1 0
+8100 build 6 0
+8185 demolish 6
 8400 build 6 44
-8700 build 1 44
-9000 build 1 0
-9300 build 6 0
-9600 build 6 44
-9900 build 1 0 q2
-10200 build 6 42
-10500 demolish 1
-10800 build 1 44
-11100 build 1 0 q1
-11400 demolish 6
-11700 build 6 0 2x2
-12000 build 6 44
+8700 build 1 0 q2
+9000 build 6 42
+9300 build 1 44
+9435 demolish 6
+9600 build 1 0 q1
+9900 build 6 0 2x2
+10200 build 6 44
+10500 build 1 44
+10685 demolish 6
+10800 build 1 0
+11100 build 6 0
+11400 build 6 44
+11700 build 1 0 q2
+11935 demolish 6
+12000 build 6 42
 12300 build 1 44
-12600 build 1 0
-12900 build 6 0
+12600 build 1 0 q1
+12900 build 6 0 2x2
+12975 build 1 44
+13000 build 1 0
+13025 build 6 0
+13050 build 6 44
+13075 build 1 0 q2
+13100 build 6 42
+13125 build 1 44
+13150 build 1 0 q1
+13175 build 6 0 2x2
+13185 demolish 6
 13200 build 6 44
-13500 build 1 0 q2
-13800 build 6 42
-14100 demolish 1
-14400 build 1 44
-14700 build 1 0 q1
-15000 demolish 6
-15300 build 6 0 2x2
-15600 build 6 44
-15900 build 1 44
-16200 build 1 0
-16500 build 6 0
-16800 build 6 44
-17100 build 1 0 q2
-17400 build 6 42
-17700 demolish 1
-18000 build 1 44
-18300 build 1 0 q1
-18600 demolish 6
+13200 build 6 44
+13225 build 1 44
+13250 build 1 0
+13275 build 6 0
+13500 build 1 44
+13800 build 1 0
+14100 build 6 0
+14400 build 6 44
+14435 demolish 6
+14700 build 1 0 q2
+15000 build 6 42
+15300 build 1 44
+15600 build 1 0 q1
+15685 demolish 6
+15900 build 6 0 2x2
+16200 build 6 44
+16500 build 1 44
+16800 build 1 0
+16935 demolish 6
+17100 build 6 0
+17400 build 6 44
+17700 build 1 0 q2
+18000 build 6 42
+18185 demolish 6
+18300 build 1 44
+18600 build 1 0 q1
 18900 build 6 0 2x2
 19200 build 6 44
+19435 demolish 6
 19500 build 1 44
 19800 build 1 0
 20100 build 6 0
 20400 build 6 44
+20685 demolish 6
 20700 build 1 0 q2
 21000 build 6 42
-21300 demolish 1
-21600 build 1 44
-21900 build 1 0 q1
-22200 demolish 6
-22500 build 6 0 2x2
-22800 build 6 44
-23100 build 1 44
-23400 build 1 0
-23700 build 6 0
-24000 build 6 44
-24300 build 1 0 q2
-24600 build 6 42
-24900 demolish 1
-25200 build 1 44
-25500 build 1 0 q1
-25800 demolish 6
-26100 build 6 0 2x2
+21300 build 1 44
+21600 build 1 0 q1
+21900 build 6 0 2x2
+21935 demolish 6
+22200 build 6 44
+22500 build 1 44
+22800 build 1 0
+23100 build 6 0
+23185 demolish 6
+23400 build 6 44
+23700 build 1 0 q2
+24000 build 6 42
+24300 build 1 44
+24435 demolish 6
+24600 build 1 0 q1
+24900 build 6 0 2x2
+25200 build 6 44
+25500 build 1 44
+25685 demolish 6
+25800 build 1 0
+26100 build 6 0
 26400 build 6 44
-26700 build 1 44
-27000 build 1 0
-27300 build 6 0
-27600 build 6 44
-27900 build 1 0 q2
-28200 build 6 42
-28500 demolish 1
-28800 build 1 44
-29100 build 1 0 q1
-29400 demolish 6
-29700 build 6 0 2x2
-30000 build 6 44
+26700 build 1 0 q2
+26935 demolish 6
+27000 build 6 42
+27300 build 1 44
+27600 build 1 0 q1
+27900 build 6 0 2x2
+27975 build 1 44
+28000 build 1 0
+28025 build 6 0
+28050 build 6 44
+28075 build 1 0 q2
+28100 build 6 42
+28125 build 1 44
+28150 build 1 0 q1
+28175 build 6 0 2x2
+28185 demolish 6
+28200 build 6 44
+28200 build 6 44
+28225 build 1 44
+28250 build 1 0
+28275 build 6 0
+28500 build 1 44
+28800 build 1 0
+29100 build 6 0
+29400 build 6 44
+29700 build 1 0 q2
