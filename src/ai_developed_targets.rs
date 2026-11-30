@@ -41,7 +41,7 @@ fn owned_rows<'a>(
         .ok_or_else(|| "AI developed-target ownership allocation missing".into())
 }
 fn group_owned(player: &Player, id: u32, w: &World<'_>) -> Result<i32, String> {
-    let group = w.image.at(0x5385a4 + id * 88, 1)?[0];
+    let group = q::category_district(w.image, id)?;
     q::owned_in_group(player, &q::group(w.image, u32::from(group))?, |c| {
         q::category_owner(c, w.categories, w.buildings)
     })
