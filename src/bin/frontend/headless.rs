@@ -1683,6 +1683,12 @@ mod tests {
         let options = parse(&[
             "--save",
             "input.sav",
+            "--assets",
+            "assets",
+            "--scene-root",
+            "scene",
+            "--executable",
+            "game/mc.exe",
             "--incoming-offer",
             "10000,1,30,2000",
             "--dialogs",
@@ -1697,6 +1703,12 @@ mod tests {
                 "12700",
                 "--scenario",
                 "net0",
+                "--assets",
+                "assets",
+                "--scene-root",
+                "scene",
+                "--executable",
+                "game/mc.exe",
                 "--incoming-offer",
                 "10000,1,30,2000"
             ])
