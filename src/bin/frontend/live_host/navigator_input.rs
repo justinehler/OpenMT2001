@@ -70,6 +70,25 @@ impl Worker {
             .map(|v| *v)
             .map_err(|_| "Navigator input poisoned".into())
     }
+    fn handoff(
+        &self,
+        request: Request,
+        answer: mpsc::Receiver<Result<(), String>>,
+    ) -> Result<bool, String> {
+        if self
+            .requests
+            .stall_send(request, openmt2001::stall_site!("navigator held send"))
+            .is_err()
+        {
+            return Ok(false);
+        }
+        match answer.stall_recv(openmt2001::stall_site!("navigator held reply")) {
+            Ok(result) => result.map(|()| true),
+            // Dropping the city UI also drops an uncommitted reply. This is
+            // retirement, not a simulation fault to latch into the next city.
+            Err(_) => Ok(false),
+        }
+    }
     fn held(&self, pointer: Pointer, admitted: bool) -> Option<u32> {
         (self.previous_down && pointer.armed && !pointer.modal_secondary && admitted)
             .then_some(pointer.category)
@@ -101,24 +120,20 @@ impl Host {
                     let prompts = self.take_prompts(session);
                     let prompt_closes = std::mem::take(&mut self.pending_prompt_closes);
                     let (reply, answer) = mpsc::channel();
-                    input
-                        .requests
-                        .stall_send(
-                            Request {
-                                category,
-                                controls: self.tutorial_controls,
-                                enabled: self.tutorial_enabled_controls.iter().copied().collect(),
-                                interaction: self.tutorial_interaction,
-                                prompts,
-                                prompt_closes,
-                                reply,
-                            },
-                            openmt2001::stall_site!("navigator held send"),
-                        )
-                        .map_err(|_| "Navigator UI closed")?;
-                    answer
-                        .stall_recv(openmt2001::stall_site!("navigator held reply"))
-                        .map_err(|_| "Navigator UI reply closed")??;
+                    if !input.handoff(
+                        Request {
+                            category,
+                            controls: self.tutorial_controls,
+                            enabled: self.tutorial_enabled_controls.iter().copied().collect(),
+                            interaction: self.tutorial_interaction,
+                            prompts,
+                            prompt_closes,
+                            reply,
+                        },
+                        answer,
+                    )? {
+                        return Ok(());
+                    }
                     self.player_panels[0] = true;
                 }
                 pass += 1;
@@ -136,6 +151,35 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn request(reply: mpsc::Sender<Result<(), String>>) -> Request {
+        Request {
+            category: 7,
+            controls: Default::default(),
+            enabled: vec![],
+            interaction: Default::default(),
+            prompts: vec![],
+            prompt_closes: vec![],
+            reply,
+        }
+    }
+    #[test]
+    fn retired_ui_cancels_both_unsent_and_pending_passes_without_a_fault() {
+        let (worker, ui) = channel();
+        drop(ui);
+        let (reply, answer) = mpsc::channel();
+        assert_eq!(worker.handoff(request(reply), answer), Ok(false));
+
+        let (worker, ui) = channel();
+        let (reply, answer) = mpsc::channel();
+        let running = std::thread::spawn(move || worker.handoff(request(reply), answer));
+        let pending = ui
+            .requests
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        drop(ui);
+        drop(pending);
+        assert_eq!(running.join().unwrap(), Ok(false));
+    }
     #[test]
     fn cleared_and_retired_ui_cannot_leave_a_held_pointer() {
         let (mut worker, ui) = channel();
