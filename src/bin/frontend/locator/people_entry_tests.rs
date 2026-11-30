@@ -279,7 +279,9 @@ fn welcome_body_keeps_native_origin_pitch_and_wrapping() {
     let body = &surfaces[3];
     let mut tops = body
         .vertices
-        .chunks_exact(6)
+        .as_chunks::<6>()
+        .0
+        .iter()
         .map(|glyph| glyph.iter().map(|v| v[1]).fold(f32::INFINITY, f32::min))
         .collect::<Vec<_>>();
     tops.sort_by(f32::total_cmp);

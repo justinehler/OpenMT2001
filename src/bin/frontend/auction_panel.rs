@@ -51,7 +51,7 @@ fn participant_frame_edges_are_opaque_grey_for_every_status_height() {
                 assert_eq!(*alpha, 255);
             }
             let edges = &fill.vertices[6..];
-            for (edge, [x, y]) in edges.chunks_exact(6).zip([
+            for (edge, [x, y]) in edges.as_chunks::<6>().0.iter().zip([
                 [10., 19.5],
                 [89.5, 20.],
                 [10., 19.5 + height],
