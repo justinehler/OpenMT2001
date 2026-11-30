@@ -1,6 +1,7 @@
 //! City topology recovered from patched mc.exe, FUN_00449360 / FUN_00448bc0.
 //! Reads the user's embedded map; no original table is compiled into this crate.
 
+use crate::executable::text_fields::TextEntry;
 use crate::pe::PeImage;
 
 const STRIDE: usize = 113;
@@ -220,12 +221,17 @@ impl Board {
     fn topology_prefix(image: &PeImage<'_>) -> Result<Self, String> {
         let map = image.at(0x5366b8, STRIDE * ROWS)?;
         let names = image.at(0x5385a0, 52 * 88)?;
-        Self::decode(
+        let mut board = Self::decode(
             map,
             names,
             image.at(0x539780, 12 * 0x3c)?,
             [image.f32_at(0x525b38)?, image.f32_at(0x525b34)?],
-        )
+        )?;
+        for block in &mut board.blocks {
+            block.text_id = image.text_id(TextEntry::CategoryLabel(block.id as u32))?;
+        }
+        board.inactive_category_notification = image.text_id(TextEntry::CategoryLabel(0))?;
+        Ok(board)
     }
 
     fn decode(map: &[u8], names: &[u8], colors: &[u8], origin: [f32; 2]) -> Result<Self, String> {

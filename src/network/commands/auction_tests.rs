@@ -208,7 +208,13 @@ fn ai_offer_action(
     let slot = session.roster.manager.players.len() - 1;
     let player = &mut session.roster.manager.players[slot];
     player.bytes.resize(0x1e50, 0);
-    put(&mut player.bytes, 0, 0x500000);
+    // The base marker keeps the full periodic AI out of this synthetic seat:
+    // these tests drive its offer actions directly.
+    put(
+        &mut player.bytes,
+        0,
+        crate::executable::identity::Controller::Base.vtable(),
+    );
     put(&mut player.bytes, 0x154, 1);
     player.bytes[0x1401] = 1;
     player.bytes[0x1df8] = 1;
@@ -341,8 +347,7 @@ fn live_ai_offer_actions_reach_each_peer_once_and_resume_city() {
 }
 
 fn connected_auction(ai_action: Option<u32>) {
-    let mut bytes = image_bytes();
-    put(&mut bytes, 0x500004 - 0x400000 + 0x200, 0x12345678);
+    let bytes = image_bytes();
     let image = crate::pe::PeImage::parse(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut left = TestSession::new(&image, &board);
@@ -1060,8 +1065,7 @@ fn bidding_room(session: &mut TestSession) {
 
 #[test]
 fn offline_ai_offer_actions_still_apply_synchronously() {
-    let mut bytes = image_bytes();
-    put(&mut bytes, 0x500004 - 0x400000 + 0x200, 0x12345678);
+    let bytes = image_bytes();
     let image = crate::pe::PeImage::parse(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     for action in 0..=2 {
@@ -1167,19 +1171,7 @@ fn hostile_client_auction_actions_do_not_change_or_end_the_host_game() {
                     .unwrap();
             }
         }
-        client
-            .submit_chat(format!("auction probe {serial}").into_bytes(), None)
-            .unwrap();
-        let until = Instant::now() + Duration::from_secs(20);
-        while !host.chat_view().is_some_and(|view| {
-            view.lines.iter().any(|line| {
-                line.text
-                    .ends_with(format!("auction probe {serial}").as_bytes())
-            })
-        }) {
-            assert!(Instant::now() < until);
-            thread::sleep(Duration::from_millis(2));
-        }
+        worker::tests::gameplay_fence(&client, cb, &host);
         adapter
             .pump(
                 &host,
@@ -1219,8 +1211,7 @@ fn add_ai_participant(session: &mut TestSession) {
 
 #[test]
 fn promoted_authority_carries_live_ai_offer_actions() {
-    let mut bytes = image_bytes();
-    put(&mut bytes, 0x500004 - 0x400000 + 0x200, 0x12345678);
+    let bytes = image_bytes();
     let image = crate::pe::PeImage::parse(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut session = TestSession::new(&image, &board);

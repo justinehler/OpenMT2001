@@ -769,7 +769,7 @@ pub fn rng_report(session: &crate::fresh_city::Session<'_>, tick: u32) -> String
 /// Stand-in for the auction renderer thread (the game's `auction_bridge::View`). It keeps
 /// the scene/transition state machine so the session sees the values the live
 /// renderer returns, and drains actor events without drawing them.
-fn auction_stand_in(
+pub(crate) fn auction_stand_in(
     requests: std::sync::mpsc::Receiver<openmt2001::render_requests::auction::Request>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
@@ -1035,6 +1035,14 @@ pub fn run(options: &Options, out: &mut dyn Write) -> Result<End, String> {
             )?;
             crate::process_dispatch::native_load_completed(&mut session)?;
             let metadata = session.restore_v2_extension_with_image(&save, &image)?;
+            if let Some(cameras) = &mut session.saved_cameras
+                && crate::save_menu::camera_records::prepare_engine(cameras, metadata.is_some())?
+            {
+                eprintln!(
+                    "Load Game {}: restored missing flight camera divisors from constructor defaults",
+                    path.display()
+                );
+            }
             session.repair_imported_resident_models(compatibility, metadata.is_some())?;
             saved_auction = metadata.and_then(|metadata| metadata.auction);
         }

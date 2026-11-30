@@ -51,7 +51,7 @@ impl Intro {
         if self.attract_menu.is_some() && (!self.menu_focused || self.focus_pending()) {
             self.started += elapsed;
         }
-        if (self.inspection.is_some() || self.loading.is_some())
+        if (self.inspection.is_some() || self.loading.is_some() || self.end_failure.is_some())
             && let Some(menu) = &mut self.menu
         {
             menu.suspend_attract();
@@ -59,6 +59,7 @@ impl Intro {
         let enabled = self.menu.is_some()
             && self.inspection.is_none()
             && self.loading.is_none()
+            && self.end_failure.is_none()
             && self.menu_focused
             && !self.focus_pending();
         for _ in 0..self.menu_clock.delivered(elapsed, enabled) {

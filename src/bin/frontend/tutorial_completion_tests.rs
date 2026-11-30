@@ -114,6 +114,7 @@ fn short_tutorial_body(id: u32) {
     let prompt_assets =
         crate::prompt::Assets::load(&index, &archive, installer, &strings, &image).unwrap();
     let mut host = crate::live_host::Host::new([0., 20., 0.]);
+    host.enable_direct_end_presentation();
     host.begin_presentation(&session).unwrap();
     host.set_running(true);
     host.frame(&mut session, &assets, 20);
@@ -223,6 +224,72 @@ fn short_tutorial_body(id: u32) {
         }
     }
     host.frame(&mut session, &assets, 20);
+    use crate::live_host::camera_bridge::EndPresentation as Ui;
+    for expected in [
+        Ui::StopFireworks,
+        Ui::HideScenes,
+        Ui::ResetTransport,
+        Ui::Mode0,
+        Ui::Mode4,
+        Ui::Frontend,
+    ] {
+        let mut status = host.status(&session);
+        assert!(
+            status.failure.is_none(),
+            "Tutorial{id} End: {:?}",
+            status.failure
+        );
+        assert!(status.direct_end_pending && !status.tutorial_completed);
+        assert_eq!(status.end_presentation.len(), 1);
+        let effect = status.end_presentation.pop().unwrap();
+        assert_eq!(effect.step(), &expected);
+        if expected == Ui::Frontend {
+            host.focus(
+                &mut session.world.pause,
+                &mut session.hooks.timers,
+                false,
+                |_| Ok(openmt2001::native_input::focus::Prefix::Complete(None)),
+            )
+            .unwrap();
+            let pending_profile = fs::read(&profile).unwrap();
+            // Minimized/unfocused windows may receive no UI draw service at
+            // all. Even very large worker time deltas cannot retire this owner.
+            for _ in 0..128 {
+                host.frame(&mut session, &assets, i32::MAX);
+                let waiting = host.status(&session);
+                assert!(
+                    waiting.failure.is_none(),
+                    "Tutorial{id}: {:?}",
+                    waiting.failure
+                );
+                assert!(waiting.direct_end_pending && !waiting.tutorial_completed);
+            }
+            assert_eq!(fs::read(&profile).unwrap(), pending_profile);
+            host.focus(
+                &mut session.world.pause,
+                &mut session.hooks.timers,
+                true,
+                |_| Ok(openmt2001::native_input::focus::Prefix::Complete(None)),
+            )
+            .unwrap();
+            // Slow decoding remains pending even when the UI is being serviced.
+            for _ in 0..128 {
+                assert!(!effect.apply(|_, _| Ok(false)).unwrap());
+                host.frame(&mut session, &assets, 20);
+                let waiting = host.status(&session);
+                assert!(
+                    waiting.failure.is_none(),
+                    "Tutorial{id}: {:?}",
+                    waiting.failure
+                );
+                assert!(waiting.direct_end_pending && !waiting.tutorial_completed);
+            }
+        }
+        // This CPU boundary test acknowledges delivery, not real UI rendering
+        // or music attachment. The actual shipped script drives End above.
+        assert!(effect.apply(|_, _| Ok(true)).unwrap());
+        host.frame(&mut session, &assets, 20);
+    }
     let status = host.status(&session);
     assert!(
         status.failure.is_none(),

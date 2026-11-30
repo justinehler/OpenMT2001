@@ -3,6 +3,17 @@ use crate::network::{Content, Error as OwnerError, Start, stream::MAX_OUTPUT_FRA
 use std::{io::Write, net::Shutdown, thread};
 
 const WAIT: Duration = Duration::from_secs(3);
+
+/// Inject a broken peer's wire sequence without changing its command serial.
+pub(crate) fn send_with_skipped_sequence(owner: &Owner, message: Message) {
+    let mut state = owner.lock().unwrap();
+    let session = state.session.unwrap();
+    let transport = state.transport.as_mut().unwrap();
+    let link = transport.links[0].as_mut().unwrap();
+    link.next_out += 1;
+    let connection = link.connection().unwrap();
+    transport.send(connection, session, message, true).unwrap();
+}
 fn address() -> SocketAddr {
     "127.0.0.1:0".parse().unwrap()
 }

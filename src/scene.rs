@@ -214,8 +214,15 @@ impl SceneBuilding {
     /// Original488ef7 output before4460d6 applies the category-center offset.
     /// Fresh building binding consumes these values and performs that step once.
     pub fn prepared_entrance_positions(&self) -> Result<Vec<[f32; 3]>, String> {
-        let prepared = crate::geometry::prepare(&self.layers);
-        let points = crate::geometry::entrance_positions(&prepared)?;
+        self.prepared_entrance_positions_with_precision(crate::x87::Precision::Pc64)
+    }
+
+    pub fn prepared_entrance_positions_with_precision(
+        &self,
+        precision: crate::x87::Precision,
+    ) -> Result<Vec<[f32; 3]>, String> {
+        let prepared = crate::geometry::prepare_with_precision(&self.layers, precision);
+        let points = crate::geometry::entrance_positions_with_precision(&prepared, precision)?;
         let [mut width, mut depth] = self.canonical_size.map(f32::from);
         if self.selected.transposed {
             core::mem::swap(&mut width, &mut depth);

@@ -483,7 +483,7 @@ impl Resources {
                 let start = draw.vertices.len();
                 for (vertex, &normal) in part.vertices.iter().zip(&part.normals) {
                     let position = transform.position([vertex[0], vertex[1], vertex[2]]);
-                    let shades = palette.shade_static(normal, sunlight)?;
+                    let shades = palette.shade_static_detail(normal, sunlight)?;
                     let diffuse = rgb(shades[0]);
                     draw.vertices.push([
                         position[0],
