@@ -283,3 +283,189 @@ fn player_message_wire_form_is_the_descriptor_and_rejects_world_kinds() {
     bad.message = Message::PlayerMessage(stray);
     assert!(codec::encode(&bad).is_err());
 }
+
+/// The network envelope admits these packets; the real connected inbox entry
+/// must discard their indexed arguments before either human or AI consumption.
+#[test]
+fn malformed_inbox_arguments_cross_both_directions_without_reaching_consumers() {
+    let bytes = image_bytes();
+    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let (host, client, peer) = crate::network::lobby::worker::tests::playing_pair(false);
+    let hb = host.bind_world(1).unwrap();
+    let cb = client.bind_world(1).unwrap();
+    let owners = vec![Some(0), Some(peer)];
+    let mut authority = Peer::new(Adapter::new(hb, true, 0, owners.clone()).unwrap());
+    let mut replica = Peer::new(Adapter::new(cb, false, peer, owners).unwrap());
+    let buildings = vec![[0; 0x394]; 600];
+    let businesses = vec![[0; 0x220]; 600];
+    let categories = [[0; 380]; 52];
+    let catalog = [[0; 116]; 45];
+    let actors = [
+        crate::human_messages::Actor {
+            reference: 0x1000,
+            character: 0,
+        },
+        crate::human_messages::Actor {
+            reference: 0x2000,
+            character: 1,
+        },
+    ];
+    for (kind, limit) in [
+        (0x24, 52),
+        (0x27, 52),
+        (0x29, 52),
+        (0x2a, 52),
+        (0x2e, 600),
+        (0x2f, 600),
+        (0x30, 52),
+        (0x32, 83),
+        (0x33, 83),
+        (0x34, 83),
+    ] {
+        for argument in [limit, i32::MAX as u32, u32::MAX] {
+            for host_receives in [true, false] {
+                let (sender, recipient) = if host_receives { (1, 0) } else { (0, 1) };
+                let mut packet = player_messages::descriptor(
+                    [recipient, sender, kind, argument as i32, 0, 0, 0, -999],
+                    0,
+                    [0; 48],
+                );
+                // For kind 48 the two words index a flattened count table.
+                // All probes here resolve outside it, including wrapped MAX.
+                if kind == 0x30 && argument == u32::MAX {
+                    put(&mut packet, 0x1c, 44);
+                }
+                let received = if host_receives {
+                    replica
+                        .adapter
+                        .send_player_message(&client, Route::NetworkSend, &packet)
+                        .unwrap();
+                    authority.wait_for_message(&host, 10)
+                } else {
+                    authority
+                        .adapter
+                        .send_player_message(&host, Route::NetworkRecipient { slot: 1 }, &packet)
+                        .unwrap();
+                    replica.wait_for_message(&client, 10)
+                };
+                assert_eq!(received, packet);
+                for ai in [false, true] {
+                    let mut players = roster();
+                    let slot = recipient as usize;
+                    let current = players[slot].reference;
+                    if ai {
+                        players[slot].bytes.resize(0x1e50, 0);
+                        put(&mut players[slot].bytes, 0x154, 1);
+                    }
+                    let before = players[slot].bytes.clone();
+                    let mut arena = player_messages::Arena { next: 0x100000 };
+                    assert!(
+                        !player_messages::receive(
+                            &received,
+                            host_receives,
+                            &mut players,
+                            &mut arena,
+                            current,
+                            |route, _, _| panic!("bad {kind:x}/{argument} reached route {route:?}"),
+                        )
+                        .unwrap()
+                    );
+                    if ai {
+                        crate::ai_messages::consume(
+                            &mut players[slot],
+                            &mut crate::ai_messages::Context {
+                                image: &image,
+                                profiles: &mut [[0; 0x650]; 10],
+                                buildings: &buildings,
+                                auction: None,
+                            },
+                            |call, _, _| panic!("bad {kind:x} reached AI {call:?}"),
+                        )
+                        .unwrap();
+                    } else {
+                        crate::human_messages::consume(
+                            &mut players[slot],
+                            &crate::human_messages::World {
+                                image: &image,
+                                actors: &actors,
+                                categories: &categories,
+                                buildings: &buildings,
+                                businesses: &businesses,
+                                catalog: &catalog,
+                            },
+                            |call, _| panic!("bad {kind:x} reached human {call:?}"),
+                        )
+                        .unwrap();
+                    }
+                    assert_eq!(players[slot].bytes, before);
+                    assert_eq!(arena.next, 0x100000);
+                }
+            }
+        }
+    }
+    host.cancellation().cancel();
+    client.cancellation().cancel();
+}
+
+#[test]
+fn retained_inbox_slots_cards_and_flattened_aliases_reach_native_consumers() {
+    let bytes = image_bytes();
+    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let (_, binding, _) = owner();
+    let mut buildings = vec![[0; 0x394]; 600];
+    // A demolished target still occupies its slot; its missing business is a
+    // native human no-op and an AI ownership-list removal of sentinel -1.
+    put(&mut buildings[599], 0x1c, u32::MAX);
+    for (kind, a, b) in [(0x2e, 599, 0), (0x2f, 599, 0), (0x30, 0, 45), (0x33, 82, 0)] {
+        let mut adapter = Adapter::new(binding, true, 0, vec![Some(0), Some(4)]).unwrap();
+        let mut players = roster();
+        let player = &mut players[0];
+        player.bytes.resize(0x1e50, 0);
+        put(&mut player.bytes, 0x154, 1);
+        put(&mut player.bytes, 0x21c, 0x9000);
+        let mut account = player_manager::Auxiliary {
+            reference: 0x9000,
+            bytes: [0; 48],
+        };
+        put(&mut account.bytes, 0x14, player.reference);
+        player.auxiliaries.push(account);
+        let packet = player_messages::descriptor([0, 1, kind, a, b, 0, 0, -999], 0, [0; 48]);
+        // receive() is also the adapter's production inbox-consumption boundary.
+        adapter.received_messages.push_back(packet);
+        let received = adapter.next_player_message().unwrap();
+        assert!(
+            player_messages::receive(
+                &received,
+                true,
+                &mut players,
+                &mut player_messages::Arena { next: 0x100000 },
+                0x1000,
+                |_, _, _| panic!("local inbox unexpectedly forwarded"),
+            )
+            .unwrap()
+        );
+        let mut calls = Vec::new();
+        crate::ai_messages::consume(
+            &mut players[0],
+            &mut crate::ai_messages::Context {
+                image: &image,
+                profiles: &mut [[0; 0x650]; 10],
+                buildings: &buildings,
+                auction: None,
+            },
+            |call, _, _| {
+                calls.push(call);
+                Ok(Default::default())
+            },
+        )
+        .unwrap();
+        match kind {
+            0x2e => assert_eq!(calls[0].arguments[0], u32::MAX),
+            0x2f => assert_eq!(calls[0].arguments[0], 599),
+            0x30 => assert_eq!(calls[0].arguments[..2], [0, 45]),
+            0x33 => assert_eq!(player_manager::word(&players[0].bytes, 0x1b8), 82),
+            _ => unreachable!(),
+        }
+        assert_eq!(player_manager::word(&players[0].bytes, 0x214), 0);
+    }
+}
