@@ -29,18 +29,60 @@ pub struct Launch {
     interactive: bool,
     picker_opened: bool,
 }
+#[derive(Clone, Copy, Debug)]
+enum Console {
+    #[cfg(any(windows, test))]
+    Windows { attached_processes: u32 },
+    #[cfg(any(not(windows), test))]
+    Other { stderr_is_terminal: bool },
+}
 impl Launch {
-    pub fn new(has_arguments: bool, stderr_is_terminal: bool) -> Self {
+    /// Inspect the original launch context before any macOS log redirection.
+    /// Tests and CI never infer an interactive launch from a private console.
+    pub fn from_process() -> Self {
+        Self::new(
+            std::env::args_os().nth(1).is_some(),
+            cfg!(test) || std::env::var_os("CI").is_some(),
+            console(),
+        )
+    }
+    fn new(has_arguments: bool, automation: bool, console: Console) -> Self {
+        let launched_from_desktop = match console {
+            #[cfg(any(windows, test))]
+            Console::Windows { attached_processes } => attached_processes <= 1,
+            #[cfg(any(not(windows), test))]
+            Console::Other { stderr_is_terminal } => !stderr_is_terminal,
+        };
         Self {
-            interactive: !has_arguments && !stderr_is_terminal,
+            interactive: !has_arguments && !automation && launched_from_desktop,
             picker_opened: false,
         }
+    }
+    fn use_setup(&self, requested: bool, has_path_flags: bool) -> bool {
+        !has_path_flags && (requested || self.interactive)
     }
     pub fn show_fatal_dialog(&self) -> bool {
         self.interactive || self.picker_opened
     }
     fn opened_picker(&mut self) {
         self.picker_opened = true;
+    }
+}
+#[cfg(windows)]
+fn console() -> Console {
+    let mut process = 0;
+    // The API returns the total required count when this one-entry buffer is
+    // too small. A failed query (including no attached console) returns zero.
+    // SAFETY: process is a writable u32 and the supplied buffer length is one.
+    let attached_processes =
+        unsafe { windows_sys::Win32::System::Console::GetConsoleProcessList(&mut process, 1) };
+    Console::Windows { attached_processes }
+}
+#[cfg(not(windows))]
+fn console() -> Console {
+    use std::io::IsTerminal;
+    Console::Other {
+        stderr_is_terminal: std::io::stderr().is_terminal(),
     }
 }
 
@@ -141,8 +183,8 @@ pub fn resolve(
     setup: bool,
     launch: &mut Launch,
 ) -> Result<Option<GamePaths>, String> {
-    if !overrides.is_empty() || (!launch.interactive && !setup) {
-        return resolve_flags(overrides, config_path, GamePaths::default(), |notice| {
+    if !launch.use_setup(setup, !overrides.is_empty()) {
+        return resolve_console(overrides, config_path, GamePaths::default(), |notice| {
             eprintln!("{notice}")
         })
         .map(Some);
@@ -153,6 +195,21 @@ pub fn resolve(
         GamePaths::default(),
         &mut NativeDialogs { launch },
     )
+}
+
+fn resolve_console(
+    overrides: &[(String, PathBuf)],
+    locate_config: impl FnOnce() -> Result<PathBuf, String>,
+    defaults: GamePaths,
+    notice: impl FnMut(&str),
+) -> Result<GamePaths, String> {
+    resolve_flags(overrides, locate_config, defaults, notice).map_err(|error| {
+        if overrides.is_empty() {
+            format!("{error}\nRun with --setup to choose your installed game folder.")
+        } else {
+            error
+        }
+    })
 }
 
 fn resolve_flags(
@@ -370,14 +427,117 @@ mod tests {
     }
 
     #[test]
-    fn fatal_dialog_decision_excludes_console_and_argument_launches() {
-        assert!(Launch::new(false, false).show_fatal_dialog());
-        for (has_arguments, terminal) in [(false, true), (true, false), (true, true)] {
-            let mut launch = Launch::new(has_arguments, terminal);
+    fn desktop_launch_decision_for_each_platform() {
+        for (console, interactive) in [
+            (
+                Console::Windows {
+                    attached_processes: 0,
+                },
+                true,
+            ),
+            (
+                Console::Windows {
+                    attached_processes: 1,
+                },
+                true,
+            ),
+            (
+                Console::Windows {
+                    attached_processes: 2,
+                },
+                false,
+            ),
+            (
+                Console::Windows {
+                    attached_processes: 20,
+                },
+                false,
+            ),
+            (
+                Console::Other {
+                    stderr_is_terminal: false,
+                },
+                true,
+            ),
+            (
+                Console::Other {
+                    stderr_is_terminal: true,
+                },
+                false,
+            ),
+        ] {
+            assert_eq!(
+                Launch::new(false, false, console).show_fatal_dialog(),
+                interactive,
+                "{console:?}"
+            );
+            for (arguments, automation) in [(true, false), (false, true), (true, true)] {
+                let launch = Launch::new(arguments, automation, console);
+                assert!(
+                    !launch.show_fatal_dialog(),
+                    "{console:?}: args={arguments}, CI/test={automation}"
+                );
+                assert!(!launch.use_setup(false, false));
+            }
+        }
+        assert!(
+            !Launch::from_process().show_fatal_dialog(),
+            "a test harness is never a desktop launch"
+        );
+    }
+    #[test]
+    fn terminal_setup_is_explicit_and_path_flags_always_bypass_it() {
+        for console in [
+            Console::Windows {
+                attached_processes: 2,
+            },
+            Console::Other {
+                stderr_is_terminal: true,
+            },
+        ] {
+            let mut launch = Launch::new(true, false, console);
+            assert!(!launch.use_setup(false, false));
+            assert!(
+                launch.use_setup(true, false),
+                "--setup works from a terminal"
+            );
+            assert!(!launch.use_setup(true, true), "path flags never open setup");
             assert!(!launch.show_fatal_dialog());
             launch.opened_picker();
             assert!(launch.show_fatal_dialog());
         }
+    }
+    #[test]
+    fn missing_console_defaults_or_bad_config_explain_how_to_run_setup() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let config = root.join("config.json");
+        let error = resolve_console(&[], || Ok(config.clone()), missing(root), |_| {}).unwrap_err();
+        assert!(error.contains("--assets"));
+        assert!(error.contains("Run with --setup"));
+        assert!(!config.exists());
+        std::fs::write(&config, "not json").unwrap();
+        assert!(
+            resolve_console(&[], || Ok(config), missing(root), |_| {})
+                .unwrap_err()
+                .contains("Run with --setup")
+        );
+        let paths = missing(root);
+        let original = resolve_flags(
+            &all_flags(&paths),
+            || panic!("no config lookup"),
+            GamePaths::default(),
+            |_| {},
+        )
+        .unwrap_err();
+        let flag_error = resolve_console(
+            &all_flags(&paths),
+            || panic!("no config lookup"),
+            GamePaths::default(),
+            |_| {},
+        )
+        .unwrap_err();
+        assert_eq!(flag_error, original, "flag errors keep the previous text");
     }
     fn all_flags(paths: &GamePaths) -> Vec<(String, PathBuf)> {
         [

@@ -122,8 +122,12 @@ Continue attempts the existing engine. Path-flag runs emit advisory notices to
 stderr without dialogs, asset aliases or config writes. Complete five-path flags
 skip config lookup entirely; partial flags may read saved paths. Console launches
 never open setup automatically. `--setup` opens a picker when no path flags are
-present. Fatal dialogs are restricted to a no-argument, non-terminal launch or a
-setup flow that actually opened its picker. Unsupported data can still fail later. This is explicitly
+present. Fatal dialogs are restricted to a no-argument desktop launch or a setup flow
+that actually opened its picker. On Windows, desktop detection uses
+GetConsoleProcessList: only this process attached, or no attached console. Other
+platforms retain the no-terminal-on-stderr rule. CI and test harnesses suppress
+automatic interactive detection. Missing terminal defaults/config now explain
+how to run `--setup`; an explicit `--setup` works from a shared terminal. Unsupported data can still fail later. This is explicitly
 not a claim that v1.0 runs correctly today.
 
 All four sources are the end-state design: installed game, copied disc folder,

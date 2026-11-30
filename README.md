@@ -62,7 +62,10 @@ They contain only the engine; you still need your own game files.
    `--setup` opens the picker only when no path flags are supplied. Without saved
    paths, complete relative defaults still work: `assets/`, `max/`, `mc.exe`,
    `scripts/MAPS/intromap.lua` and `language/usa/`. Otherwise a double-click launch
-   opens setup; terminal/script launches report the missing paths on stderr.
+   opens setup; terminal/script launches report the missing paths on stderr and
+   explain how to run `--setup`. On Windows, a no-argument launch with its own
+   console (or no console) opens setup; a shared terminal does not. `CI` and test
+   harnesses disable automatic interactive startup.
 
 Install FFmpeg on PATH, or pass `--ffmpeg /path/to/ffmpeg`; it is required for
 movies and compressed audio, including when using `--menu`.
