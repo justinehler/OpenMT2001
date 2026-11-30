@@ -3086,6 +3086,16 @@ fn tutorial_three_to_five_body(
 #[test]
 #[ignore = "requires original Tutorial6 scripts, models and management assets"]
 fn original_tutorial_six_management_flow() {
+    tutorial_six_management_flow(false);
+}
+
+#[test]
+#[ignore = "requires shipped Tutorial6 scripts, scene and management assets"]
+fn original_tutorial_six_hover_restrictions() {
+    tutorial_six_management_flow(true);
+}
+
+fn tutorial_six_management_flow(hover_only: bool) {
     let _warnings = openmt2001::lua4::deny_warnings();
     let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
     let executable = read("OPENMT2001_EXE");
@@ -3372,6 +3382,14 @@ fn original_tutorial_six_management_flow() {
         )
         .unwrap()
     );
+    assert_eq!(
+        host.status(&session).prompts.last().unwrap().dismissal_id,
+        13
+    );
+    if hover_only {
+        fs::remove_file(profile).unwrap();
+        return;
+    }
     session
         .dispatch_session_event("InterfacePromptDismiss", 13, &assets, false)
         .unwrap();
