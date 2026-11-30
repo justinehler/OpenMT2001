@@ -126,6 +126,15 @@ pub fn append_category(
 pub trait GeometryBinding {
     /// Original444ff0 prepares geometry after the category reference is set.
     fn prepare(&mut self, slot: usize, record: &mut [u8; RECORD_SIZE]) -> Result<(), String>;
+    /// Startup callers retain PC53 until the original reset.
+    fn prepare_with_precision(
+        &mut self,
+        slot: usize,
+        record: &mut [u8; RECORD_SIZE],
+        _precision: crate::x87::Precision,
+    ) -> Result<(), String> {
+        self.prepare(slot, record)
+    }
     /// Resolve the original model handle stored at building+170.
     fn model_height(&mut self, handle: u32) -> Result<f32, String>;
 }
@@ -167,11 +176,31 @@ pub fn bind_category(
     category_reference: u32,
     geometry: &mut impl GeometryBinding,
 ) -> Result<(), String> {
+    bind_category_with_precision(
+        category,
+        records,
+        slot,
+        building_base,
+        category_reference,
+        geometry,
+        crate::x87::Precision::Pc64,
+    )
+}
+
+pub fn bind_category_with_precision(
+    category: &mut [u8; 0x17c],
+    records: &mut [[u8; RECORD_SIZE]],
+    slot: usize,
+    building_base: u32,
+    category_reference: u32,
+    geometry: &mut impl GeometryBinding,
+    precision: crate::x87::Precision,
+) -> Result<(), String> {
     if !valid_storage(records) || slot >= records.len() || category_reference == 0 {
         return Err("invalid category/building storage".into());
     }
     records[slot][0x40..0x44].copy_from_slice(&category_reference.to_le_bytes());
-    geometry.prepare(slot, &mut records[slot])?;
+    geometry.prepare_with_precision(slot, &mut records[slot], precision)?;
     append_category(category, records, slot, building_base)?;
     let rectangle = std::array::from_fn(|i| i32::from(records[slot][4 + i]));
     fill_occupancy(
@@ -519,23 +548,61 @@ pub fn center(
     rectangle: [i32; 4],
     image: &crate::pe::PeImage<'_>,
 ) -> Result<[f32; 2], String> {
-    let shift = f64::from(image.f32_at(0x525098)?);
-    let ten = f64::from(image.f32_at(0x5250a0)?);
-    let half = f64::from(image.f32_at(0x52502c)?);
-    Ok(std::array::from_fn(|axis| {
+    center_with_precision(category, rectangle, image, crate::x87::Precision::Pc64)
+}
+
+/// Construction during startup inherits the caller's precision control.
+pub fn center_with_precision(
+    category: &[u8; 0x17c],
+    rectangle: [i32; 4],
+    image: &crate::pe::PeImage<'_>,
+    precision: crate::x87::Precision,
+) -> Result<[f32; 2], String> {
+    use crate::x87::Sum;
+    let shift = image.f32_at(0x525098)?;
+    let ten = image.f32_at(0x5250a0)?;
+    let half = image.f32_at(0x52502c)?;
+    let mut result = [0.; 2];
+    for axis in 0..2 {
         let at = 0xe0 + axis * 4;
-        let origin =
-            f64::from(f32::from_le_bytes(category[at..at + 4].try_into().unwrap())) - shift;
+        let coordinate = f32::from_le_bytes(category[at..at + 4].try_into().unwrap());
+        let (origin, scale, half) = match (
+            Sum::from_f32(coordinate),
+            Sum::from_f32(shift),
+            Sum::from_f32(ten),
+            Sum::from_f32(half),
+        ) {
+            (Ok(coordinate), Ok(shift), Ok(ten), Ok(half)) => {
+                (precision.add(coordinate, shift.negated()), ten, half)
+            }
+            _ => {
+                let origin = f64::from(coordinate) - f64::from(shift);
+                let origin = if axis == 0 {
+                    f64::from(origin as f32)
+                } else {
+                    origin
+                };
+                result[axis] = ((f64::from(rectangle[axis + 2].wrapping_add(1)) * f64::from(ten)
+                    + origin
+                    + (f64::from(rectangle[axis]) * f64::from(ten) + origin))
+                    * f64::from(half)) as f32;
+                continue;
+            }
+        };
+        // 446165 spills only the X origin. Y remains on the x87 stack.
         let origin = if axis == 0 {
-            f64::from(origin as f32)
+            Sum::from_f32(origin.to_f32())?
         } else {
             origin
         };
-        ((f64::from(rectangle[axis + 2].wrapping_add(1)) * ten
-            + origin
-            + (f64::from(rectangle[axis]) * ten + origin))
-            * half) as f32
-    }))
+        let end = precision.add(
+            precision.mul(Sum::from_i32(rectangle[axis + 2].wrapping_add(1)), scale),
+            origin,
+        );
+        let start = precision.add(precision.mul(Sum::from_i32(rectangle[axis]), scale), origin);
+        result[axis] = precision.mul(precision.add(end, start), half).to_f32();
+    }
+    Ok(result)
 }
 
 /// Original4450e0 preserves the slot identity and unrelated runtime bytes.
