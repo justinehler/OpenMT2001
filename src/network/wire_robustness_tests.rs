@@ -70,6 +70,8 @@ fn corpus() -> Vec<Frame> {
             standby_port: u16::MAX,
         },
         Message::StartCommit,
+        Message::Ping,
+        Message::Pong,
         Message::StartFailure,
         Message::Directory {
             entries: vec![
