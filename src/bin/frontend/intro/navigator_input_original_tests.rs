@@ -158,6 +158,9 @@ fn original_tutorial_ten_navigator_held_pointer_passes() {
                 loaded.scene,
                 &intro.assets.navigation,
             );
+            // The shared CPU fixture deliberately installs no decoder. End
+            // needs the real frontend music assets and executable instead.
+            view.era_audio_player = crate::era_audio::Player::new(intro.assets.era_audio.clone());
             view.camera_ui = None;
             view.navigator_bounds = intro.assets.navigator.bounds;
             view.navigator_input = loaded.navigator_input;
