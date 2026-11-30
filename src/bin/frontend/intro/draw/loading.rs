@@ -563,6 +563,8 @@ impl Intro {
                                 view.tick = previous.tick;
                                 view.navigation_pressed = previous.navigation_pressed;
                                 view.navigator_pressed = previous.navigator_pressed;
+                                view.navigator_hover =
+                                    std::mem::take(&mut previous.navigator_hover);
                                 view.details_pressed = previous.details_pressed;
                                 view.strategic = previous.strategic;
                                 view.return_camera = previous.return_camera.map(|mut state| {

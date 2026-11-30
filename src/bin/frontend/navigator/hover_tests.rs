@@ -16,7 +16,7 @@ fn block(id: usize, x: f32) -> Block {
 }
 
 #[test]
-fn tutorial_caption_restriction_disabled_and_modal_retention() {
+fn tutorial_caption_hover_restriction_disabled_and_modal_retention() {
     let bounds = [0., 0., 120., 100.];
     let blocks = [block(7, -100.), block(8, 100.)];
     let mut hover = CaptionHover::default();
