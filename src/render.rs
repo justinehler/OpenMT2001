@@ -348,6 +348,11 @@ impl Renderer {
         self.aspect_ui = enabled;
     }
 
+    /// Whether world-anchored screen markers need a canvas matching the world.
+    pub fn aspect_ui_enabled(&self) -> bool {
+        self.aspect_ui
+    }
+
     fn upload_primary(
         &self,
         draw: &TexturedDraw<'_>,

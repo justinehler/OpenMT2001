@@ -59,11 +59,27 @@ fn strategic_pixels(
     let footprints = [-0.7, 0., 0.7]
         .map(|x| rectangle([x - 0.03, 0.09, x + 0.03, 0.04]))
         .concat();
+    let canvas = crate::locator::world_overlay_canvas(renderer, world_logical_size(window, layout));
+    let marker_scale = 640. / canvas[0];
     let icons = [-0.7, 0., 0.7]
-        .map(|x| rectangle([x - 0.02, 0.02, x + 0.02, -0.02]))
+        .map(|x| {
+            rectangle([
+                x - 0.015 * marker_scale,
+                0.02,
+                x + 0.015 * marker_scale,
+                -0.02,
+            ])
+        })
         .concat();
     let labels = [-0.7, 0., 0.7]
-        .map(|x| rectangle([x - 0.04, -0.05, x + 0.04, -0.09]))
+        .map(|x| {
+            rectangle([
+                x - 0.04 * marker_scale,
+                -0.05,
+                x + 0.04 * marker_scale,
+                -0.09,
+            ])
+        })
         .concat();
     let panel = rectangle([-1., 1., -0.9, 0.8]);
     let mut overlay = renderer
@@ -153,6 +169,23 @@ fn strategic_overlay_aspect_icons_footprints_labels_align_with_property_squares(
                 "property square remains in place"
             );
         }
+        let mut icon_bounds = [width, height, 0, 0];
+        for (index, rgba) in pixels.as_chunks::<4>().0.iter().enumerate() {
+            let x = index as u32 % width;
+            let y = index as u32 / width;
+            if x < width / 3 && rgba[..3] == [255, 0, 0] {
+                icon_bounds[0] = icon_bounds[0].min(x);
+                icon_bounds[1] = icon_bounds[1].min(y);
+                icon_bounds[2] = icon_bounds[2].max(x);
+                icon_bounds[3] = icon_bounds[3].max(y);
+            }
+        }
+        let icon_width = icon_bounds[2] - icon_bounds[0] + 1;
+        let icon_height = icon_bounds[3] - icon_bounds[1] + 1;
+        assert!(
+            icon_width.abs_diff(icon_height) <= 2,
+            "aspect icon remains square: {icon_bounds:?}"
+        );
         // HUD still starts at the centred 4:3 viewport, leaving the world outside.
         let ui_left = 1. - (height as f32 * 4. / 3.) / width as f32;
         assert_eq!(pixel(&pixels, -1. + ui_left + 0.01, 0.9), [255, 255, 0]);
