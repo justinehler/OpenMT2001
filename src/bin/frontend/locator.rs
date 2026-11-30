@@ -4106,8 +4106,17 @@ impl Locator {
         p: Option<[i32; 2]>,
         pressed: bool,
     ) -> Option<usize> {
-        self.tutorial_activated = None;
         self.refresh_scene(scene);
+        self.mouse_input(assets, p, pressed)
+    }
+
+    fn mouse_input(
+        &mut self,
+        assets: &Assets,
+        p: Option<[i32; 2]>,
+        pressed: bool,
+    ) -> Option<usize> {
+        self.tutorial_activated = None;
         self.pointer(assets, p);
         let action = p.map(|p| assets.hit(self, p)).unwrap_or(Action::None);
         if pressed {
@@ -4139,6 +4148,10 @@ impl Locator {
                 self.people_mode = crate::people_markers::step(self.people_mode, right);
             }
             Action::CityMode(ownership) => {
+                // 0x410bc0 -> 0x4105c7: even the active People tab resets.
+                if ownership == 0 {
+                    self.people_mode = 0;
+                }
                 self.rights_mode = ownership == 2;
                 self.ownership_mode = ownership == 3;
                 self.prestige_mode = ownership == 1;
@@ -4157,6 +4170,15 @@ impl Locator {
                 self.city_info = false;
             }
             Action::City => {
+                // 0x410ee0 re-applies the retained City page on a tab change.
+                // Showing the existing panel (0x40f550) does not do this.
+                if !self.city_info
+                    && !self.prestige_mode
+                    && !self.rights_mode
+                    && !self.ownership_mode
+                {
+                    self.people_mode = 0;
+                }
                 self.poll_info = false;
                 self.open = !self.open || !self.city_info;
                 self.city_info = true;
@@ -7019,3 +7041,7 @@ mod main_title_tests {
 #[cfg(test)]
 #[path = "locator/fidelity_tests.rs"]
 mod fidelity_tests;
+
+#[cfg(test)]
+#[path = "locator/people_entry_tests.rs"]
+mod people_entry_tests;
