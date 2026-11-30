@@ -71,7 +71,7 @@ fn cases() -> Vec<Request> {
 #[test]
 fn bad_authority_targets_are_noops_on_both_live_peers() {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let (_, binding, _) = owner();
     for request in cases() {
@@ -209,7 +209,7 @@ fn all_kinds() -> Vec<Request> {
 #[test]
 fn every_command_schema_rejects_bad_extents_and_rows_without_ending_the_host_city() {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut session = TestSession::new(&image, &board);
     let (host, client, peer) = crate::network::lobby::worker::tests::playing_pair(false);
@@ -268,7 +268,7 @@ fn bad_authority_business_targets_cross_loopback_then_drain_on_both_peers() {
         time::{Duration, Instant},
     };
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut left = TestSession::new(&image, &board);
     let mut right = TestSession::new(&image, &board);
@@ -355,7 +355,7 @@ fn bidding(session: &mut TestSession, phase: u32) {
 fn bad_auction_phases_participants_and_amounts_are_identical_noops() {
     let mut bytes = image_bytes();
     put(&mut bytes, 0x541c7c - 0x400000 + 0x200, 10000);
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let (_, binding, _) = owner();
     let mut probes = vec![
@@ -432,7 +432,7 @@ fn bad_auction_phases_participants_and_amounts_are_identical_noops() {
 fn human_bid_uses_retained_amount_even_after_cash_changes() {
     let mut bytes = image_bytes();
     put(&mut bytes, 0x541c7c - 0x400000 + 0x200, 10000);
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let (_, binding, _) = owner();
     for (amount, accepted) in [
@@ -537,7 +537,7 @@ fn targeted_cards_reject_missing_targets_before_releasing_the_deck_or_posting() 
         let card = 0x534208 - 0x400000 + 0x200;
         put(&mut bytes, card + 8, subtype);
         put(&mut bytes, card + 12, 6);
-        let image = crate::pe::PeImage::parse(&bytes).unwrap();
+        let image = crate::game_data::test_support::session_image(&bytes).unwrap();
         let board = crate::board::Board::from_v14(&image).unwrap();
         for host in [true, false] {
             let mut session = TestSession::new(&image, &board);
@@ -606,7 +606,7 @@ fn delayed_business_commands_keep_native_consumption_after_target_changes() {
         bytes[at..at + 8].copy_from_slice(&3f64.to_le_bytes());
     }
     put(&mut bytes, 0x525034 - 0x400000 + 0x200, 1f32.to_bits());
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     // These are already-admitted commands. Admission's owner/placement rules
     // cannot be rerun against a world that changed during the +25 tick delay.
@@ -700,7 +700,7 @@ fn delayed_business_commands_keep_native_consumption_after_target_changes() {
 fn every_progress_transition_and_timeout_reaches_the_connected_consumer() {
     use crate::ai_messages::offers::auction::progress;
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     // Opening, bidding, winner, no-sale/tied passes, and both result timeouts.
     for (case, (phase, winner, no_sale, expected)) in [
@@ -804,7 +804,7 @@ fn targeted_cards_keep_native_stale_target_effects_and_deck_release() {
         let card = 0x534208 - 0x400000 + 0x200;
         put(&mut bytes, card + 8, subtype);
         put(&mut bytes, card + 12, 6);
-        let image = crate::pe::PeImage::parse(&bytes).unwrap();
+        let image = crate::game_data::test_support::session_image(&bytes).unwrap();
         let mut peers = [
             TestSession::new(&image, &board),
             TestSession::new(&image, &board),

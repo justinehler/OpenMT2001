@@ -117,10 +117,10 @@ fn discover(raw: &RawPe<'_>) -> Result<CommodityDefaults, Absence> {
             if bytes[..4] != 0u32.to_le_bytes() || bytes[28..32] != 1u32.to_le_bytes() {
                 continue;
             }
-            if let Some(value) = candidate(raw, offset) {
-                if found.replace(value).is_some() {
-                    return Err(Absence::Ambiguous);
-                }
+            if let Some(value) = candidate(raw, offset)
+                && found.replace(value).is_some()
+            {
+                return Err(Absence::Ambiguous);
             }
         }
     }

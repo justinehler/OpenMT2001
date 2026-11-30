@@ -196,6 +196,18 @@ impl<'a> PeImage<'a> {
             .map_err(Clone::clone)
     }
 
+    /// Explicit invented inputs for fixtures that test session behavior rather
+    /// than extraction. Normal builds cannot construct this source substitute.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_test_game_data(
+        bytes: &'a [u8],
+        data: crate::game_data::GameDataStore,
+    ) -> Result<Self, String> {
+        let mut image = Self::parse(bytes)?;
+        image.named_data = std::sync::OnceLock::from(Ok(data));
+        Ok(image)
+    }
+
     pub fn auction_retry_cutoff(&self) -> Result<f32, String> {
         Ok(self
             .game_data()?

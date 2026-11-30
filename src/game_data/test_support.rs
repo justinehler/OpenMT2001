@@ -76,3 +76,10 @@ fn defaults(image: Option<&crate::pe::PeImage<'_>>) -> GameDataStore {
     }
     builder.finish().unwrap()
 }
+
+/// Parse a synthetic session fixture and retain its explicit invented inputs.
+pub fn session_image(bytes: &[u8]) -> Result<crate::pe::PeImage<'_>, String> {
+    let image = crate::pe::PeImage::parse(bytes)?;
+    let data = session_defaults_for_image(&image);
+    crate::pe::PeImage::with_test_game_data(bytes, data)
+}

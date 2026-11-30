@@ -428,7 +428,7 @@ fn loopback_client_burst_applies_all_forty_requests_without_ending_either_game()
     };
 
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut left = TestSession::new(&image, &board);
     let mut right = TestSession::new(&image, &board);
@@ -649,7 +649,7 @@ fn authority_grants_only_when_the_published_ceiling_is_reached() {
 #[test]
 fn two_live_runtimes_apply_exact_property_and_cash_once_at_125_and_pause_same_tasks() {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut left = TestSession::new(&image, &board);
     let mut right = TestSession::new(&image, &board);
@@ -725,7 +725,7 @@ fn loopback_client_and_host_ai_construction_apply_once_at_125_with_original_quot
         time::{Duration, Instant},
     };
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut left = TestSession::new(&image, &board);
     let mut right = TestSession::new(&image, &board);
@@ -982,7 +982,7 @@ fn loopback_client_and_host_ai_construction_apply_once_at_125_with_original_quot
 fn connected_hour_boundary_keeps_shared_accounts_and_rng_with_ai_on_both_peers() {
     use crate::{clock, hourly, player_manager::word};
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut left = TestSession::new(&image, &board);
     let mut right = TestSession::new(&image, &board);
@@ -1236,7 +1236,7 @@ fn event_cards_loopback_apply_once_at_125_with_identical_ledgers_targets_and_rng
         put(&mut bytes, at + 8, amount);
         put(&mut bytes, at + 12, effect);
     }
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut left = TestSession::new(&image, &board);
     let mut right = TestSession::new(&image, &board);
@@ -1542,7 +1542,7 @@ fn business_family_applies_once_at_125(kind: u8) {
     if kind == 0x13 {
         put(&mut bytes, 0x125c50 + 0x200, 0.5f32.to_bits());
     }
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut left = TestSession::new(&image, &board);
     let mut right = TestSession::new(&image, &board);
@@ -1917,7 +1917,7 @@ fn loopback_authority_completes_remote_human_building_without_client_rebroadcast
         time::{Duration, Instant},
     };
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut left = TestSession::new(&image, &board);
     let mut right = TestSession::new(&image, &board);
@@ -2083,7 +2083,7 @@ fn ai_refurbishment_loopback_replaces_owned_business_once_at_125() {
         time::{Duration, Instant},
     };
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut left = TestSession::new(&image, &board);
     let mut right = TestSession::new(&image, &board);
@@ -2305,7 +2305,7 @@ fn lifecycle_loopback_submits_remote_human_and_host_ai_without_rebroadcast() {
         time::{Duration, Instant},
     };
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut left = TestSession::new(&image, &board);
     let mut right = TestSession::new(&image, &board);
@@ -2451,7 +2451,7 @@ fn authority_drops_constructions_on_a_reserved_rectangle_like_the_original() {
         time::{Duration, Instant},
     };
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut left = TestSession::new(&image, &board);
     let mut right = TestSession::new(&image, &board);
@@ -2687,7 +2687,7 @@ fn saved_due_terms_unchanged_keeps_tenants_and_accounts() {
 
 fn saved_due_terms_with_tenants(rent: f32) {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut restored = TestSession::new(&image, &board);
     let mut live = TestSession::new(&image, &board);
@@ -2881,7 +2881,7 @@ fn saved_due_terms_with_tenants(rent: f32) {
 #[test]
 fn due_now_and_late_commits_apply_once_before_queued_commands_at_the_retained_tick() {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let (_, binding, _) = owner();
     for (host, due) in [true, false]
