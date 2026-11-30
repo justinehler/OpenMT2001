@@ -79,6 +79,27 @@ impl Intro {
                 } else {
                     view.city_layers().hud_visible()
                 };
+            let list_input = admitted
+                && !view.options_visible()
+                && !view.settings_visible()
+                && !view.toolbar_right_held
+                && view
+                    .ui_graph
+                    .as_ref()
+                    .is_none_or(|graph| graph.input(camera_live::ui_graph::PanelId::G));
+            let prompt_occupied = view.prompts.request().is_some()
+                && (view.prompts.input_captured()
+                    || self.menu.as_ref().is_some_and(|menu| {
+                        view.pointer.is_some_and(|point| {
+                            menu.prompt_assets().input_occupied(
+                                point.map(|v| v as f32 * 0.5),
+                                view.live_status.as_ref().map_or([0.; 2], |status| {
+                                    status.tutorial_interaction.prompt_offset()
+                                }),
+                            )
+                        })
+                    }));
+            let mut tutorial_control = None;
             if let Some(planning) = &mut view.planning {
                 planning.activity(admitted)?;
                 let occupied = view
@@ -92,6 +113,21 @@ impl Intro {
                         })
                     });
                 planning.pointer(view.pointer.filter(|_| !occupied));
+                let tutorial_allowed = planning.tutorial_control_at().is_some_and(|id| {
+                    view.live_status
+                        .as_ref()
+                        .is_some_and(|status| status.tutorial_enabled_controls.contains(&id))
+                });
+                if list_input
+                    && !occupied
+                    && !prompt_occupied
+                    && (!view.prompts.blocks_controls() || tutorial_allowed)
+                {
+                    planning.service_held();
+                } else {
+                    planning.cancel_press();
+                }
+                tutorial_control = planning.take_tutorial_control();
                 let block = self
                     .assets
                     .selection
@@ -178,6 +214,9 @@ impl Intro {
                 if planning.close {
                     view.planning = None;
                 }
+            }
+            if let Some(id) = tutorial_control {
+                view.send_tutorial_control(id);
             }
         }
         if let Some((form, submit)) = build_request {

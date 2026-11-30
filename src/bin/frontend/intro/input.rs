@@ -2359,6 +2359,9 @@ impl Intro {
         if let Some(view) = &mut self.inspection {
             view.toolbar_input.cancel();
             view.toolbar_right_held = false;
+            if let Some(planning) = &mut view.planning {
+                planning.cancel_press();
+            }
             view.settings_menu.cancel_input();
             view.game_options.quit_prompt.cancel_press();
             if let Some(comparison) = &mut view.comparison {
