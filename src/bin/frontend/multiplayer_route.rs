@@ -171,6 +171,8 @@ pub struct Route {
     roster_panel: roster::RosterPanel,
     worker: Option<Handle>,
     view: Option<View>,
+    /// Resolve the selected script once on lobby admission, never while drawing.
+    lobby_objective: Option<(u32, Result<i32, String>)>,
     catalog: Catalog,
     scripts: PathBuf,
     executable: Vec<u8>,
@@ -275,6 +277,7 @@ impl Route {
             roster_panel,
             worker: None,
             view: None,
+            lobby_objective: None,
             catalog: Catalog::default(),
             scripts: scripts.into(),
             executable: executable.to_vec(),
@@ -305,6 +308,7 @@ impl Route {
         self.request = None;
         self.busy = false;
         self.view = None;
+        self.lobby_objective = None;
         self.chat_input.clear();
         self.name_input = None;
         self.catalog = catalog;
@@ -510,6 +514,7 @@ impl Route {
     fn return_to_browser(&mut self) {
         self.worker = None;
         self.view = None;
+        self.lobby_objective = None;
         self.visible = true;
         self.page = Page::Browser;
         self.browser.invalidate();
@@ -583,6 +588,17 @@ impl Route {
                 self.probed(selection);
             }
             Update::Lobby(mut view) => {
+                let level = view.snapshot.settings.level;
+                if self.lobby_objective.as_ref().map(|(id, _)| *id) != Some(level) {
+                    let kind = self
+                        .catalog
+                        .find(level)
+                        .ok_or("lobby scenario missing".into())
+                        .and_then(|i| {
+                            objective(&self.executable, &self.scripts, &self.catalog.levels[i])
+                        });
+                    self.lobby_objective = Some((level, kind));
+                }
                 // Ready belongs to this client and changes at the click
                 // (0x4a1b40), before any roster acknowledgement arrives.
                 // An older publication must not undo a later local toggle.
@@ -923,6 +939,7 @@ impl Route {
                 match outcome {
                     setup::Outcome::Back => self.page = Page::Browser,
                     setup::Outcome::Roster(h) => {
+                        self.lobby_objective = Some((h.level_id, Ok(h.objective_kind)));
                         let settings = Settings {
                             name: h.session_name,
                             level: h.level_id,
@@ -1129,6 +1146,7 @@ impl Route {
         self.name_input = None;
         self.worker = None;
         self.view = None;
+        self.lobby_objective = None;
         self.press = None;
         self.map_prompt = None;
         self.browser.invalidate();
@@ -1151,6 +1169,22 @@ impl Route {
                 .ok_or("Scenario title missing".into()),
             Labels::Literal { title, .. } => encode(&self.map, &title),
         }
+    }
+    fn lobby_difficulty(&self, settings: &Settings) -> Result<Vec<u8>, String> {
+        let kind = self
+            .lobby_objective
+            .as_ref()
+            .filter(|(level, _)| *level == settings.level)
+            .ok_or("lobby objective missing")?
+            .1
+            .as_ref()
+            .map_err(Clone::clone)?;
+        roster::difficulty_caption(
+            &self.strings,
+            u32::from(settings.difficulty),
+            *kind,
+            f32::from_bits(settings.parameter_bits),
+        )
     }
     pub fn draw(
         &self,
@@ -1189,9 +1223,7 @@ impl Route {
                 }
             });
             let title = self.title(view.snapshot.settings.level)?;
-            let difficulty = self.strings
-                [[1654, 1655, 1658][view.snapshot.settings.difficulty as usize]]
-                .clone();
+            let difficulty = self.lobby_difficulty(&view.snapshot.settings)?;
             let selected = match p.and_then(|p| self.target(p)) {
                 Some(Target::Lobby(id)) => Some(id),
                 _ => None,
@@ -1279,6 +1311,44 @@ impl Route {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn lobby_difficulty_caption_uses_current_host_and_joined_snapshots_without_script_rescans() {
+        let mut route = test_route();
+        route.strings[0] = route.map.clone();
+        route.strings[2243] = encode(&route.map, b"$").unwrap();
+        route.strings[2244] = vec![b'L'];
+        for kind in 0..=6 {
+            let currency = matches!(kind, 3 | 5);
+            for id in [1654, 1655, 1658] {
+                route.strings[id] =
+                    encode(&route.map, if currency { b"Goal %s" } else { b"Goal %d" }).unwrap();
+            }
+            route.lobby_objective = Some((300001, Ok(kind)));
+            for host in [true, false] {
+                let mut view = View {
+                    snapshot: probe_selection(b"empty.lua", 2310).snapshot,
+                    local_peer: 0,
+                    host,
+                    address: "127.0.0.1:2310".parse().unwrap(),
+                };
+                for (difficulty, target) in [(0, 3210.75f32), (2, 6540.75)] {
+                    view.snapshot.settings.difficulty = difficulty;
+                    view.snapshot.settings.parameter_bits = target.to_bits();
+                    route.apply_update(Update::Lobby(view.clone()));
+                    let settings = &route.view.as_ref().unwrap().snapshot.settings;
+                    let value = if currency {
+                        format!("${}", target as i32)
+                    } else {
+                        (target as i32).to_string()
+                    };
+                    assert_eq!(
+                        route.lobby_difficulty(settings).unwrap(),
+                        encode(&route.map, format!("Goal {value}").as_bytes()).unwrap()
+                    );
+                }
+            }
+        }
+    }
     pub(super) struct Maps(pub(super) PathBuf);
     impl Maps {
         pub(super) fn new() -> Self {
@@ -1807,6 +1877,7 @@ mod tests {
             roster_panel: roster::RosterPanel::inert(vec![vec![255]; 1800]),
             worker: None,
             view: None,
+            lobby_objective: None,
             catalog: Catalog::default(),
             scripts: PathBuf::new(),
             executable: exe.clone(),
