@@ -144,20 +144,14 @@ impl Snapshot {
 mod tests {
     use super::*;
 
-    pub(super) fn test_root() -> PathBuf {
-        openmt2001::fixtures::scratch("TEST_SCRATCH").join(format!(
-            "openmt-options-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ))
+    pub(super) fn test_root() -> openmt2001::fixtures::ScratchDirectory {
+        openmt2001::fixtures::ScratchDirectory::new("TEST_SCRATCH")
     }
 
     #[test]
     fn options_round_trip_and_profile_isolation() {
-        let root = test_root();
+        let scratch = test_root();
+        let root = scratch.0.clone();
         let alice = profile_path(&root, b"Alice / Test");
         let bob = profile_path(&root, b"Bob");
         assert_ne!(alice, bob);
@@ -191,12 +185,12 @@ mod tests {
         assert_eq!(Snapshot::load(&bob).unwrap(), Snapshot::default());
         Snapshot::default().save(&bob).unwrap();
         assert_eq!(Snapshot::load(&alice).unwrap(), revised);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn legacy_options_enable_water_effects() {
-        let root = test_root();
+        let scratch = test_root();
+        let root = scratch.0.clone();
         let path = profile_path(&root, b"Legacy");
         Snapshot::default().save(&path).unwrap();
         let bytes = fs::read(&path).unwrap();
@@ -209,12 +203,12 @@ mod tests {
         invalid[LEGACY_LENGTH] = 2;
         fs::write(&path, invalid).unwrap();
         assert!(Snapshot::load(&path).is_err());
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn rejects_truncated_or_invalid_option_bytes() {
-        let root = test_root();
+        let scratch = test_root();
+        let root = scratch.0.clone();
         let path = profile_path(&root, b"Malformed");
         Snapshot::default().save(&path).unwrap();
         let mut bytes = fs::read(&path).unwrap();
@@ -231,12 +225,12 @@ mod tests {
                 .unwrap_err()
                 .contains("unsupported V2 Options file")
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn failed_temporary_write_preserves_published_snapshot() {
-        let root = test_root();
+        let scratch = test_root();
+        let root = scratch.0.clone();
         let path = profile_path(&root, b"Keep");
         let published = Snapshot::default();
         published.save(&path).unwrap();
@@ -246,6 +240,5 @@ mod tests {
         changed.audio.effects = 12;
         assert!(changed.save(&path).is_err());
         assert_eq!(Snapshot::load(&path).unwrap(), published);
-        fs::remove_dir_all(root).unwrap();
     }
 }

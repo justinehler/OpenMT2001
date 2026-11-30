@@ -485,16 +485,6 @@ fn finite_range(value: &str, min: f32, max: f32) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn scratch(name: &str) -> std::path::PathBuf {
-        openmt2001::fixtures::scratch(name).join(format!(
-            "{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ))
-    }
     #[test]
     fn engine_ini_round_trip_and_only_overrides() {
         let custom = RenderSettings::parse("preset=enhanced\npost_aa=fxaa\nmsaa=2");
@@ -512,7 +502,8 @@ mod tests {
     }
     #[test]
     fn engine_page_saves_only_changed_visits_and_preserves_original_files() {
-        let root = scratch("engine-page-save");
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("engine-page-save");
+        let root = scratch.0.join("settings");
         let mut page = EnginePage::new(RenderSettings::original());
         page.open();
         page.close(&root).unwrap();
@@ -558,11 +549,11 @@ mod tests {
         assert_eq!(page.settings, RenderSettings::original());
         page.close(&root).unwrap();
         assert!(!path.exists());
-        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn engine_page_keeps_edits_when_save_fails_and_can_retry() {
-        let root = scratch("engine-page-error");
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("engine-page-error");
+        let root = scratch.0.join("settings");
         fs::create_dir_all(&root).unwrap();
         fs::create_dir(root.join("engine.ini")).unwrap();
         let mut page = EnginePage::new(RenderSettings::original());
@@ -575,7 +566,6 @@ mod tests {
         page.close(&root).unwrap();
         assert!(!page.visible());
         assert_eq!(RenderSettings::load(&root), RenderSettings::enhanced());
-        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn engine_page_frame_layout_cycles_legal_values_and_clicks_on_release() {
@@ -653,16 +643,9 @@ mod tests {
             RenderSettings::parse("  # empty\n"),
             RenderSettings::original()
         );
-        let root = openmt2001::fixtures::scratch("render-settings-missing");
-        // A unique, nonexistent child avoids modifying any existing settings.
-        let root = root.join(format!(
-            "{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("render-settings-missing");
+        // The parent is reserved; this child must remain absent until saved.
+        let root = scratch.0.join("settings");
         assert_eq!(RenderSettings::load(&root), RenderSettings::original());
         assert!(!root.exists());
         fs::create_dir(&root).unwrap();
@@ -676,7 +659,6 @@ mod tests {
             PresentFilter::Nearest
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), text);
-        fs::remove_dir_all(&root).unwrap();
     }
     #[test]
     fn every_key_round_trips() {

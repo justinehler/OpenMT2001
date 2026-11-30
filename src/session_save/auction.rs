@@ -1,5 +1,6 @@
 //! Portable normal-auction continuation. Host scene/audio are rebuilt first.
 use super::{Input, Output, Session, put, word};
+use crate::ai_messages::offers::auction::announcement::Dispatch;
 use crate::auction_controls::{State, TimerText, TurnTimer};
 
 /// Player loads restart an open room; checkpoint comparisons can explicitly
@@ -20,6 +21,7 @@ pub struct AuctionHostState {
     pub visible: bool,
     pub interface_ticks: u64,
     pub announcement_seconds: Option<i32>,
+    pub announcement_dispatch: Dispatch,
 }
 
 #[derive(Clone, Debug)]
@@ -173,6 +175,9 @@ impl AuctionContinuation {
                 }
             }
             write_optional(&mut out, c.price_label);
+            // Versioned suffix of section14; legacy payloads end above.
+            out.word(1);
+            out.word(host.announcement_dispatch.save_word());
         }
         out.0
     }
@@ -185,7 +190,8 @@ impl AuctionContinuation {
         let visible = boolean(&mut input)?;
         let countdown = input.word()?;
         let countdown_last = input.word()? as i32;
-        let record: [u8; 344] = input.take(344)?.try_into().unwrap();
+        let mut record = [0; 344];
+        record.copy_from_slice(input.take(344)?);
         let mut participant_ui = [0; 7];
         let mut bid_ui = [0; 7];
         let mut selected = [0; 2];
@@ -198,6 +204,7 @@ impl AuctionContinuation {
         {
             *value = input.word()?;
         }
+        let visible_announcement = visible;
         let host = if boolean(&mut input)? {
             let visible = boolean(&mut input)?;
             let interface_ticks = u64::from(input.word()?) | (u64::from(input.word()?) << 32);
@@ -224,10 +231,19 @@ impl AuctionContinuation {
                 _ => return Err("invalid V2 auction timer text".into()),
             };
             let price_label = optional(&mut input)?;
+            let announcement_dispatch = if input.position() == bytes.len() {
+                Dispatch::for_native_load(visible_announcement)
+            } else {
+                if input.word()? != 1 {
+                    return Err("unsupported auction dispatch version".into());
+                }
+                Dispatch::from_save_word(input.word()?)?
+            };
             Some(AuctionHostState {
                 visible,
                 interface_ticks,
                 announcement_seconds,
+                announcement_dispatch,
                 controls: State {
                     buttons_enabled,
                     timer,

@@ -119,14 +119,8 @@ fn settings_reset_restores_original_defaults_and_persists_only_selected_profile(
         "new profiles use the same defaults"
     );
 
-    let root = openmt2001::fixtures::scratch("TEST_SCRATCH").join(format!(
-        "settings-reset-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let scratch_root = openmt2001::fixtures::ScratchDirectory::new("TEST_SCRATCH");
+    let root = scratch_root.0.clone();
     let selected = profile_path(&root, b"Selected");
     let other = profile_path(&root, b"Other");
     initial.save(&selected).unwrap();

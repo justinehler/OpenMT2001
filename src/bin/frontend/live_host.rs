@@ -1053,6 +1053,7 @@ impl Host {
             visible: self.auction.as_ref().is_some_and(|auction| auction.visible),
             interface_ticks: self.interface_ticks,
             announcement_seconds: self.auction_seconds,
+            announcement_dispatch: self.saved_announcement_dispatch(),
         })
     }
     pub fn restore_auction_widgets(
@@ -1061,6 +1062,8 @@ impl Host {
         session: &Session<'_>,
     ) -> Result<(), String> {
         if let Some(state) = state {
+            self.announcement_dispatch = state.announcement_dispatch;
+            self.prompt_promotions_seen = self.pending_prompts.len();
             self.interface_ticks = state.interface_ticks;
             self.auction_seconds = state.announcement_seconds;
             if session.saved_logic_mode == Some(2) {
@@ -2310,6 +2313,7 @@ impl Host {
         let market_share = &mut self.market_share;
         let objective_kind = session.world.objective.kind;
         let prompts = &mut self.pending_prompts;
+        let prompt_promotions_seen = self.prompt_promotions_seen;
         let announcement_dispatch = &mut self.announcement_dispatch;
         let auction_seconds = &mut self.auction_seconds;
         let auction_renderer = &self.auction_renderer;
@@ -2386,6 +2390,11 @@ impl Host {
                             controls:auction.as_ref().map(|a|a.controls.clone()).unwrap_or_default(),
                             visible:auction.as_ref().is_some_and(|a|a.visible),
                             interface_ticks,announcement_seconds:*auction_seconds,
+                            announcement_dispatch: {
+                                let mut dispatch = *announcement_dispatch;
+                                if prompts.len() > prompt_promotions_seen { dispatch.show_message(); }
+                                dispatch
+                            },
                         });
                         let bytes=request.encode_once(cameras.into_records(),clock.timing[5],host,mode)
                             .map_err(Failure::Encoding)?;
@@ -3240,6 +3249,15 @@ impl Host {
         self.policy.scheduler.modal_activated();
         self.pending_prompts.push(request);
     }
+    fn saved_announcement_dispatch(
+        &self,
+    ) -> openmt2001::ai_messages::offers::auction::announcement::Dispatch {
+        let mut dispatch = self.announcement_dispatch;
+        if self.pending_prompts.len() > self.prompt_promotions_seen {
+            dispatch.show_message();
+        }
+        dispatch
+    }
     fn collect_prompt_promotions(&mut self) {
         if self.pending_prompts.len() > self.prompt_promotions_seen {
             self.announcement_dispatch.show_message();
@@ -4058,6 +4076,23 @@ mod report_activity_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn auction_save_collects_unobserved_message_promotions_without_advancing() {
+        let mut host = Host::new([0.; 3]);
+        host.announcement_dispatch.show_announcement();
+        assert_eq!(host.announcement_dispatch.advance(1), 1);
+        host.refuse_insufficient_cash().unwrap();
+        assert_eq!(host.prompt_promotions_seen, 0);
+        let mut saved = host.auction_save_state().unwrap().announcement_dispatch;
+        // Saving must preserve the pending promotion, without consuming it.
+        assert_eq!(saved.advance(1), 2);
+        host.collect_prompt_promotions();
+        let mut saved = host.auction_save_state().unwrap().announcement_dispatch;
+        assert_eq!(saved.advance(1), 2);
+        assert_eq!(host.announcement_dispatch.advance(1), 2);
+        let mut saved = host.auction_save_state().unwrap().announcement_dispatch;
+        assert_eq!(saved.advance(1), 1);
+    }
     #[test]
     fn insufficient_cash_refusal_queues_the_not_enough_money_modal() {
         // 48a6d0: Blake's portrait 0x12e, title 0x6b6 "Not enough money",

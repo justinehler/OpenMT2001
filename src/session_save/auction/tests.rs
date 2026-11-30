@@ -57,6 +57,7 @@ fn host(room: bool) -> AuctionHostState {
         visible: room,
         interface_ticks: 1000,
         announcement_seconds: Some(3),
+        announcement_dispatch: Default::default(),
     }
 }
 
@@ -242,6 +243,54 @@ fn announcement_load_is_identical_in_both_modes() {
             .zip(exact_bidders)
             .all(|(a, b)| a.bytes == b.bytes)
     );
+}
+
+#[test]
+fn dispatch_suffix_round_trips_all_orders_and_pending_promotions() {
+    let source = mid_bidding(false);
+    for flags in 0..8 {
+        let mut host = host(false);
+        host.announcement_dispatch = Dispatch::from_save_word(flags).unwrap();
+        let saved = AuctionContinuation::capture_state(&source, 0, 1, Some(host), 0).unwrap();
+        let loaded = AuctionContinuation::decode(&saved.encode()).unwrap();
+        assert_eq!(
+            loaded.host.unwrap().announcement_dispatch.save_word(),
+            flags
+        );
+    }
+}
+
+#[test]
+fn legacy_auction_payload_uses_native_show_promotion() {
+    for room in [false, true] {
+        let source = mid_bidding(room);
+        let mode = if room { 2 } else { 1 };
+        let saved =
+            AuctionContinuation::capture_state(&source, 0, mode, Some(host(room)), 0).unwrap();
+        let mut bytes = saved.encode();
+        bytes.truncate(bytes.len() - 8); // Original unversioned section14 layout.
+        let loaded = AuctionContinuation::decode(&bytes).unwrap();
+        let dispatch = loaded.host.unwrap().announcement_dispatch;
+        assert_eq!(dispatch, Dispatch::for_native_load(!room));
+        assert_eq!(loaded.countdown, source.presentation.countdown);
+    }
+}
+
+#[test]
+fn malformed_dispatch_suffix_is_rejected() {
+    let source = mid_bidding(false);
+    let saved = AuctionContinuation::capture_state(&source, 0, 1, Some(host(false)), 0).unwrap();
+    let bytes = saved.encode();
+    let end = bytes.len();
+    for missing in 1..8 {
+        assert!(AuctionContinuation::decode(&bytes[..end - missing]).is_err());
+    }
+    let mut bad = bytes.clone();
+    put(&mut bad, end - 8, 2);
+    assert!(AuctionContinuation::decode(&bad).is_err());
+    let mut bad = bytes;
+    put(&mut bad, end - 4, 8);
+    assert!(AuctionContinuation::decode(&bad).is_err());
 }
 
 #[cfg(feature = "lua4")]

@@ -60,10 +60,14 @@ fn rent(player: &Player, category: u32, owned: bool, w: &World<'_>) -> Result<i3
         if !owned && id <= -1 {
             return Ok(());
         }
-        let owner = crate::business_pool::owner(id, w.developed.businesses)
-            .ok_or("native liquidation rent invalid business")?;
-        // The owned traversal reads owner zero for -1. AI owner IDs are
-        // positive, so an unfinished building contributes no owned rent.
+        let owner = crate::business_pool::owner(
+            id,
+            w.developed.businesses,
+            w.developed.removed_business.owner,
+        )
+        .ok_or("native liquidation rent invalid business")?;
+        // The timetable alias is -1 when unassigned, or 0 for defined
+        // actions (0..17). Neither matches a positive AI owner ID.
         if (owner == i32::from(player.bytes[0x1bc]) + 1) == owned {
             let b = &w.developed.businesses[id as usize];
             total = total.wrapping_add(i32::from(u16::from_le_bytes(
@@ -284,7 +288,7 @@ mod tests {
                     businesses: &businesses,
                     catalog: &catalog,
                     ownership: &ownership,
-                    removed_business_kind: 0,
+                    removed_business: Default::default(),
                     residents: &residents,
                     commodity_active: &[false; 32],
                 },

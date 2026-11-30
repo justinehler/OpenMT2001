@@ -589,8 +589,9 @@ impl Roster {
             buildings: &city.buildings,
             businesses: &mut city.ledgers.businesses,
             ownership: &mut self.ai_ownership,
-            removed_business_kind: crate::ai_developed_targets::removed_business_kind(
+            removed_business: crate::business_pool::RemovedBusiness::from_live(
                 &city.configuration.timetables,
+                city.creation.initialization_rng.objective,
             ),
             allocation_next,
             global_reset: &mut city.ai_demand.ready,

@@ -139,7 +139,7 @@ fn original_text(image: &PeImage<'_>, address: u32) -> Result<Vec<u8>, String> {
 mod tests {
     use super::super::{Entry, LevelTextCatalog, Load};
     use super::*;
-    use std::{fs, path::PathBuf, time::SystemTime};
+    use std::{fs, path::PathBuf};
 
     fn catalog() -> Catalog {
         let mut catalog = Catalog::default();
@@ -218,14 +218,8 @@ mod tests {
 
     #[test]
     fn load_refusal_kinds_and_dismissal_leave_the_panel_usable() {
-        let root = std::env::temp_dir().join(format!(
-            "openmt-load-refusal-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let scratch_root = openmt2001::fixtures::ScratchDirectory::new("LOAD_REFUSAL");
+        let root = scratch_root.0.clone();
         fs::create_dir_all(&root).unwrap();
         let path = root.join("synthetic.sav");
         let catalog = catalog();
