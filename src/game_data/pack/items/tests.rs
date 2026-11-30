@@ -1,8 +1,6 @@
 use super::*;
 use crate::executable::notice::Report;
-use data::{
-    BUSINESS_LABELS, COMMODITY_LABELS, CatalogLabels, OFFER_RETRY, OfferRetry, transport::*,
-};
+use data::{OFFER_RETRY, OfferRetry, transport::*};
 use syn::visit::Visit;
 
 fn manifest() -> Manifest {
