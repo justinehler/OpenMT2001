@@ -12,6 +12,7 @@ import zipfile
 
 
 TARGETS = ("linux-x86_64", "windows-x86_64", "macos-arm64")
+FFMPEG_LICENSES = ("COPYING.LGPLv2.1", "FFmpeg-LICENSE.md", "buildconf.txt", "license.txt", "SOURCE.txt")
 DOCS = ("README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "COMPATIBILITY.md")
 
 
@@ -90,20 +91,26 @@ def inspect(path):
     if path.suffix == ".zip":
         with zipfile.ZipFile(path) as bundle:
             names = set(bundle.namelist())
+            files = {member.filename for member in bundle.infolist() if not member.is_dir()}
     else:
         with tarfile.open(path) as bundle:
             names = set(bundle.getnames())
+            files = {member.name for member in bundle.getmembers() if member.isfile()}
     base = "OpenMT2001.app" if target.startswith("macos-") else package_name(target)
     binaries = f"{base}/Contents/MacOS" if target.startswith("macos-") else base
     resources = f"{base}/Contents/Resources" if target.startswith("macos-") else base
     suffix = ".exe" if target.startswith("windows-") else ""
-    required = {f"{binaries}/openmt2001{suffix}", f"{resources}/COMMIT"}
+    required = {f"{binaries}/openmt2001{suffix}", f"{binaries}/ffmpeg{suffix}", f"{resources}/COMMIT"}
     if target.startswith("macos-"):
         required.update({f"{base}/Contents/Info.plist", f"{resources}/OpenMT2001.icns"})
     required.update(f"{resources}/{name}" for name in DOCS)
     required.update(f"{resources}/licenses/{name}" for name in ("OpenMT2001.txt", "Lua4.txt"))
-    if not required.issubset(names):
-        raise ValueError(f"Missing package files: {sorted(required - names)}")
+    decoder_licenses = f"{resources}/licenses/ffmpeg"
+    required.update(f"{decoder_licenses}/{name}" for name in FFMPEG_LICENSES)
+    if not required.issubset(files):
+        raise ValueError(f"Missing package files: {sorted(required - files)}")
+    if not any(name.startswith(f"{decoder_licenses}/ffmpeg-") and name.endswith(".tar.xz") for name in files):
+        raise ValueError("Missing bundled FFmpeg source archive")
     for name in sorted(names):
         if name.startswith("/") or ".." in Path(name).parts or not name.startswith(base + "/") and name.rstrip("/") != base:
             raise ValueError(f"Unsafe archive member: {name}")

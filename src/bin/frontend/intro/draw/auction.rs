@@ -30,6 +30,8 @@ impl Intro {
             view.auction.reframe(&self.renderer, self.world_size)?;
             view.auction
                 .update_participants(&self.renderer, &auction.participants)?;
+            view.auction
+                .update_markers(&self.renderer, auction.floor_marker_x)?;
             view.auction_panel
                 .set_projection(crate::auction_panel::projection::Projection::new(
                     self.world_size,
