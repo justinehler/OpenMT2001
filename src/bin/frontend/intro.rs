@@ -1502,7 +1502,8 @@ fn update_city_smoke(
             .and_then(crate::tree_scene::Layer::palette)
             .map_or(0, |palette| palette[8]);
         crate::chimney_smoke_scene::fill(draw, state, detail, lit_white, camera)?;
-        renderer.update_surface(prepared, index, &draw.borrowed(), scene.camera, None)?;
+        // 004b60d0 draws before the city pass switches fog off at 004b3bd4.
+        renderer.update_surface(prepared, index, &draw.borrowed(), scene.camera, scene.fog)?;
     }
     Ok(())
 }

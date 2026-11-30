@@ -83,7 +83,7 @@ impl View {
         points: &[Point],
         camera: CameraSample,
         projection: [f32; 16],
-        _fog: Option<EyeFog>,
+        fog: Option<EyeFog>,
     ) -> Result<(), String> {
         self.active = !points.is_empty();
         if !self.active {
@@ -92,6 +92,7 @@ impl View {
         if self.draws.is_empty() {
             self.draws = (0..16).map(|_| assets.empty()).collect();
         }
+        // 004b3bb7 draws the dust before the city pass switches fog off.
         // Original4eb580 clears/submits its512-point renderer separately for
         //each emitter. All sixteen500-capacity streams retain their own cap.
         for (slot, draw) in self.draws.iter_mut().enumerate() {
@@ -109,7 +110,7 @@ impl View {
                     slot,
                     &draw.borrowed(),
                     projection,
-                    None,
+                    fog,
                 )?;
             }
         } else {
@@ -118,7 +119,7 @@ impl View {
                 .iter()
                 .map(OwnedDraw::borrowed)
                 .collect::<Vec<_>>();
-            self.prepared = Some(renderer.prepare(&draws, projection, None)?);
+            self.prepared = Some(renderer.prepare(&draws, projection, fog)?);
         }
         Ok(())
     }
