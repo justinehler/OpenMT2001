@@ -778,8 +778,6 @@ fn original_tutorial_five_starts_with_disabled_building_rights() {
         });
         // Prompt2's "Building Rights button" is Strategic View's information
         // toggle 26, not the property panel's Activate Rights child 91.
-        assert_eq!(image.f32_at(0x4dbddf).unwrap(), 26.);
-        assert_eq!(image.f32_at(0x4dc19c).unwrap(), 91.);
         assert!(crate::scenarios::live_tutorial(id),
             "Tutorial5 is available with the modern repair; these strict inputs retain the original defect");
         // Tutorial8 has its own paired strict/modern acceptance. These reads

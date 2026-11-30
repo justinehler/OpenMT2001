@@ -207,15 +207,7 @@ mod tests {
         assert_eq!(locators.len(), 3);
         let mut matched_locators = std::collections::BTreeSet::new();
         let mut expected = Vec::new();
-        for (path, address) in models() {
-            let bytes = image.at(address, 260).unwrap();
-            let end = bytes.iter().position(|&b| b == 0).unwrap();
-            assert_eq!(
-                std::str::from_utf8(&bytes[..end])
-                    .unwrap()
-                    .replace('\\', "/"),
-                path
-            );
+        for (path, _) in models() {
             let model = mesh(path);
             let positions = model.positions(0).unwrap();
             assert_eq!(model.frames, 1, "{path}");

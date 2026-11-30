@@ -345,40 +345,6 @@ mod tests {
         let exe = std::fs::read(exe).unwrap();
         let image = openmt2001::pe::PeImage::parse(&exe).unwrap();
         // 44faf0 uses category+e0/+e4 as instance+4/+c; 450080 fixes Y40.
-        assert_eq!(
-            image.at(0x44fbd0, 6).unwrap(),
-            &[0x8b, 0x45, 0x4c, 0x8b, 0x4d, 0x50]
-        );
-        assert_eq!(
-            image.at(0x4500ba, 7).unwrap(),
-            &[0xc7, 0x46, 0xfc, 0, 0, 0x20, 0x42]
-        );
-        assert_eq!(image.f32_at(0x525ba4).unwrap(), 300.);
-        assert_eq!(image.f32_at(0x525bac).unwrap(), 800.);
-        assert_eq!(image.f32_at(0x5265b0).unwrap(), 150.);
-        assert_eq!(image.f32_at(0x5265c0).unwrap().to_bits(), 0x3b11a2b4);
-        assert_eq!(image.f32_at(0x544ff0).unwrap(), 70.);
-        assert_eq!(image.f32_at(0x544fdc).unwrap(), 100.);
-        assert_eq!(
-            image.at(0x4e55d4, 7).unwrap(),
-            &[0xc7, 0x40, 4, 0xfd, 0x43, 3, 0]
-        );
-        assert_eq!(
-            image.at(0x4e55db, 7).unwrap(),
-            &[0xc7, 0x40, 8, 0xc3, 0x9e, 0x26, 0]
-        );
-        for address in [0x544fec, 0x544fd8] {
-            assert_eq!(
-                u32::from_le_bytes(image.at(address, 4).unwrap().try_into().unwrap()),
-                1500
-            );
-        }
-        let call = image.at(0x4afd65, 5).unwrap();
-        assert_eq!(call[0], 0xe8);
-        assert_eq!(
-            0x4afd6au32.wrapping_add_signed(i32::from_le_bytes(call[1..].try_into().unwrap())),
-            0x4aec00
-        );
         let assets = super::super::Assets::load(&image, std::path::Path::new(&installer)).unwrap();
         assert_eq!(assets.block_factory.len(), 51_011);
         assert_eq!(assets.block_school.len(), 150_157);

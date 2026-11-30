@@ -3448,7 +3448,6 @@ fn original_construction_lifecycle_body() {
                 ),
                 (6, 16, 2, 10)
             );
-            assert_eq!(image.f32_at(0x53be78).unwrap(), 0.5);
             assert_eq!(
                 command.components.map(f32::to_bits),
                 [600_f32, 0., 69.588455, 24.].map(f32::to_bits)

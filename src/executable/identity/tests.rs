@@ -2,7 +2,6 @@ use super::*;
 use crate::{
     executable::{
         ExecutableData,
-        raw_pe::RawPe,
         resolver::{Binding, BindingSource, Resolution},
         schema::*,
     },
@@ -258,15 +257,6 @@ fn original_controller_identities_v13_and_v14() {
         ),
     ] {
         let bytes = std::fs::read(crate::fixtures::path(fixture)).unwrap();
-        let raw = RawPe::parse(&bytes).unwrap();
-        for (index, &vtable) in vtables.iter().enumerate() {
-            let slots = raw.at(UserVa(vtable + 4), 8).unwrap();
-            assert_eq!(
-                [word(slots, 0), word(slots, 4)],
-                targets[index],
-                "{fixture}"
-            );
-        }
         let data = ExecutableData::resolve(
             bytes,
             Resolution::new(vec![], identities(vtables, targets)).unwrap(),

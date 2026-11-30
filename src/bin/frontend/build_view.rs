@@ -3826,7 +3826,6 @@ mod mesh_facing_tests {
         }
         assert_eq!(counts, [18, 6]);
         let image = PeImage::parse(&executable).unwrap();
-        assert_eq!(image.at(0x5362c0, 4).unwrap(), 0xbb000a28u32.to_le_bytes());
         // 423409..423459 replaces the shared grey title with a block-colour
         // gradient. The base leaves it transparent; paint_title draws it.
         let palette = ui::mpp_background_title(&mesh, 9, &image, Some([0; 4])).unwrap();

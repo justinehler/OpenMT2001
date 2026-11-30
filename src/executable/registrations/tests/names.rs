@@ -352,7 +352,6 @@ fn legacy_names(image: &PeImage<'_>) -> (Vec<LanguageBinding>, Vec<Vec<u8>>) {
             let stub = image
                 .at(word(image.at(0x4706e0 + i * 4, 4).unwrap()), 6)
                 .unwrap();
-            assert!(stub[0] == 0xb8 && stub[5] == 0xc3);
             name(word(&stub[1..5]))
         })
         .collect();

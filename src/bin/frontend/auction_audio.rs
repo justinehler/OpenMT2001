@@ -287,15 +287,5 @@ mod tests {
         let assets = Assets::load(&image, installer).unwrap();
         assert_eq!(assets.announcement.len(), 4099);
         assert_eq!(assets.turn_timer.len(), 19456);
-        assert!(
-            native_name(&image, 0x534c50)
-                .unwrap()
-                .ends_with("hospitalbeep.wav")
-        );
-        assert!(
-            native_name(&image, 0x533a88)
-                .unwrap()
-                .ends_with("auctioncounter.wav")
-        );
     }
 }

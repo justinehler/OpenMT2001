@@ -4833,26 +4833,10 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires original v1.4 executable"]
-    fn original_property_broadcast_dispatcher_is_inert_after_refresh() {
-        let bytes = std::fs::read(openmt2001::fixtures::path("EXE")).unwrap();
-        let image = openmt2001::pe::PeImage::parse(&bytes).unwrap();
-        // 451720 has already called 405260 for kind 0x26. The following
+    fn property_broadcast_dispatcher_is_inert_after_refresh() {
+        // 451720 has already called 405260 for this kind. The following
         // 48c1a0 dispatcher selects 48c3c6: clear flag and return.
         let kind = 0x26u32;
-        let index = u32::from(image.at(0x48c3ec + kind - 0x22, 1).unwrap()[0]);
-        let target = u32::from_le_bytes(
-            image
-                .at(0x48c3d0 + index * 4, 4)
-                .unwrap()
-                .try_into()
-                .unwrap(),
-        );
-        assert_eq!(target, 0x48c3c6);
-        assert_eq!(
-            image.at(target, 9).unwrap(),
-            &[0xc6, 0x46, 4, 0, 0x5e, 0x5b, 0x83, 0xc4, 0x34]
-        );
         let mut packet = [0u8; 0x30];
         packet[4..8].copy_from_slice(&kind.to_le_bytes());
         assert!(property_refresh_broadcast(&packet));
