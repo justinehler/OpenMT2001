@@ -1852,13 +1852,14 @@ impl Host {
     /// A committed 3D navigation pick is admitted by the original tutorial
     /// whitelist before the retained CATCHEVENT_Picked3D callback. Native
     /// 4c3929/4c3979 dispatch 0 for block selection, 4c3beb/4c3cf6 dispatch
-    /// 1 for block entry, and 4c3958 dispatches 2 for building selection.
+    /// 1 for block entry, 4c3958 sends 2 for building selection, and
+    /// 4c3c82 sends 3 before the building-action UI.
     /// The script owns dismissal and the following prompt.
     pub fn tutorial_pick_callback(
         &self,
         pick: openmt2001::tutorial_two_interaction::Pick,
     ) -> Option<i32> {
-        if self.tutorial_controls.picking_disabled {
+        if self.tutorial_controls.picking_disabled || self.direct_end_started() {
             None
         } else {
             self.tutorial_interaction.callback(pick)
@@ -1870,22 +1871,35 @@ impl Host {
         assets: &CommandAssets<'_, '_>,
         pick: openmt2001::tutorial_two_interaction::Pick,
     ) -> Result<bool, String> {
-        if self.failure.is_some() || session.tutorial_state != 1 || !self.tutorial_started {
+        if self.failure.is_some() {
             return Ok(false);
         }
         self.collect_script_prompts(session);
+        // 4c38d0/4c3b80 have no tutorial-byte or active-prompt gate. The
+        // admitted world pick and the live picking flags own this callback.
+        let dispatched =
+            self.dispatch_picked3d(pick, session.world.pause.bytes[3] as i8, |callback| {
+                session.dispatch_session_event("Picked3D", callback, assets, false)
+            })?;
+        self.collect_script_prompts(session);
+        self.settle_direct_end(session, assets);
+        Ok(dispatched)
+    }
+    fn dispatch_picked3d(
+        &self,
+        pick: openmt2001::tutorial_two_interaction::Pick,
+        reason3: i8,
+        mut dispatch: impl FnMut(i32) -> Result<(), String>,
+    ) -> Result<bool, String> {
+        // Central 4ba95a suppresses actions for a positive signed pause byte.
+        // Selection itself does not use this gate.
+        if pick.is_action() && reason3 > 0 {
+            return Ok(false);
+        }
         let Some(callback) = self.tutorial_pick_callback(pick) else {
             return Ok(false);
         };
-        // Tutorials 10/11 attach pick gates to prompts too. The active queue
-        // head supplies the continuation, independently of its button count.
-        session
-            .hooks
-            .script_prompt()
-            .ok_or("Tutorial pick has no active prompt")?;
-        session.dispatch_session_event("Picked3D", callback, assets, false)?;
-        self.collect_script_prompts(session);
-        self.settle_direct_end(session, assets);
+        dispatch(callback)?;
         Ok(true)
     }
     pub fn human_card(
@@ -5241,6 +5255,9 @@ pub(super) mod account_posting_test_support;
 
 #[path = "live_host/interface_controls.rs"]
 mod interface_controls;
+#[cfg(test)]
+#[path = "live_host/picked3d_tests.rs"]
+mod picked3d_tests;
 
 #[cfg(test)]
 #[path = "live_host/restored_card_tests.rs"]

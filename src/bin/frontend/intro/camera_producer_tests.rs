@@ -890,6 +890,36 @@ fn city_view_notice_click_leaves_city_view_for_the_hidden_rows_block() {
 }
 
 #[test]
+fn picked3d_building_action_preserves_camera_before_panel_commit() {
+    let assets = crate::selection::Assets::descriptor_test_assets(vec![], [0; 116]);
+    let mut core = Core::new(new_process_owner().unwrap());
+    let mut view = View {
+        active: fresh(),
+        strategic: false,
+        normal_return: None,
+    };
+    core.project(view.active.camera).unwrap();
+    let before = core.capture();
+    let selected = crate::selection::Hit {
+        category: 8,
+        building: Some(7),
+    };
+    core.event(
+        &mut view,
+        Event::Actor {
+            selected,
+            auto_rotate: true,
+            origin: ActorOrigin::Action,
+        },
+        Resolved::Local,
+        &assets,
+    )
+    .unwrap();
+    assert_eq!(core.capture(), before);
+    assert_eq!(view.active.selected, Some(selected));
+}
+
+#[test]
 fn alt_f_event_uses_requested_eye_and_tab_returns_to_exact_flight_record() {
     let assets = crate::selection::Assets::descriptor_test_assets(vec![], [0; 116]);
     let mut owner = new_process_owner().unwrap();

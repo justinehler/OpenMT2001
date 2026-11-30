@@ -1132,6 +1132,11 @@ enum FreshRequest {
         turn: camera_producer::Turn,
         reply: mpsc::Sender<Result<camera_producer::Payload, String>>,
     },
+    PickedCameraTurn {
+        picks: Vec<crate::tutorial_two_interaction::Pick>,
+        turn: camera_producer::Turn,
+        reply: mpsc::Sender<Result<camera_producer::Payload, String>>,
+    },
     UiCameraReady {
         reply: mpsc::Sender<Result<(), String>>,
     },
@@ -1442,7 +1447,8 @@ struct ResultView {
     fireworks_draw: Option<usize>,
     fireworks_ticks: usize,
     music: Option<crate::result_presentation::audio::Playback>,
-    samples: Vec<CameraSample>,
+    flyby: Playback,
+    flyby_step: Option<openmt2001::flyby::route::Step>,
     started: Instant,
     phase: ResultPhase,
     controller: crate::result_controller::Controller,
@@ -2738,11 +2744,7 @@ impl Intro {
                 .ok_or("menu camera missing")?
                 .sample(tick, phase)
         } else {
-            if self.credit_rows.is_empty() {
-                self.assets.flyby.advance_to(tick)?;
-            } else {
-                self.assets.flyby.advance_looping_to(tick)?;
-            }
+            self.assets.flyby.advance_looping_to(tick)?;
             self.assets.flyby.sample((time - tick as f64) as f32)?
         };
         if self.inspection.is_none() && self.loading.is_none() {

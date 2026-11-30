@@ -574,6 +574,46 @@ impl SceneInputs {
                         {
                             continue;
                         }
+                        // The original pick catch is a synchronous prelude to the
+                        // camera/UI suffix. Keep both in one worker turn: no
+                        // simulation callback or save may run between them.
+                        let request = match request {
+                            Some(FreshRequest::PickedCameraTurn { picks, turn, reply }) => {
+                                if let Err(error) = camera_producer::admit(&session, turn) {
+                                    let _ = reply.send(Err(error));
+                                    continue;
+                                }
+                                let mut suppressed = false;
+                                for pick in picks {
+                                    match host.tutorial_pick(&mut session, &assets, pick) {
+                                        Ok(admitted) => {
+                                            suppressed |= !admitted;
+                                            // End can be raised by this catch. Its UI
+                                            // transaction replaces the pick suffix.
+                                            if host.direct_end_started() {
+                                                suppressed = true;
+                                                break;
+                                            }
+                                        }
+                                        Err(error) => {
+                                            host.fail(error.clone());
+                                            let _ = reply.send(Err(error));
+                                            return None;
+                                        }
+                                    }
+                                }
+                                if suppressed {
+                                    let _ = camera_producer::deliver(
+                                        turn,
+                                        Ok(camera_producer::Resolved::Suppressed),
+                                        reply,
+                                    );
+                                    continue;
+                                }
+                                Some(FreshRequest::CameraTurn { turn, reply })
+                            }
+                            other => other,
+                        };
                         // Camera selection is an admitted FIFO prefix too. All
                         // Session borrows end before its by-value reply wait.
                         let request = match request {
@@ -636,7 +676,8 @@ impl SceneInputs {
                         };
                         match request {
                             FreshRequest::Focus(_) => unreachable!("focus handled before frame"),
-                            FreshRequest::CameraTurn { .. } => {
+                            FreshRequest::CameraTurn { .. }
+                            | FreshRequest::PickedCameraTurn { .. } => {
                                 unreachable!("camera turn handled before frame")
                             }
                             FreshRequest::UiCameraReady { reply } => {
