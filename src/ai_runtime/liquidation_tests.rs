@@ -22,7 +22,6 @@ fn image_bytes() -> Vec<u8> {
     put(&mut bytes, offset(0x525058), 500.0f32.to_bits());
     // Cash-recovery action table: its mode word enables target production.
     put(&mut bytes, offset(0x53fc28 + 7 * 264 + 0x100), 7);
-    put(&mut bytes, offset(0x500004), 0x12345678);
     bytes
 }
 
@@ -81,7 +80,11 @@ fn cash_recovery(links: &[i32]) -> Result<Vec<[u32; 3]>, String> {
             bytes: [0; 48],
         }],
     };
-    put(&mut player.bytes, 0, 0x500000);
+    put(
+        &mut player.bytes,
+        0,
+        crate::executable::identity::Controller::Ai.vtable(),
+    );
     put(&mut player.bytes, 4, (-100.0f32).to_bits());
     put(&mut player.bytes, 8, 1); // No pending offers to service this tick.
     put(&mut player.bytes, 0x21c, 1);
@@ -158,7 +161,6 @@ fn cash_recovery(links: &[i32]) -> Result<Vec<[u32; 3]>, String> {
         auction_state: None,
         cash_statuses: &[0; 6],
     };
-    let mut completed_tick = false;
     advance(
         0,
         &mut manager,
@@ -172,18 +174,10 @@ fn cash_recovery(links: &[i32]) -> Result<Vec<[u32; 3]>, String> {
         &mut crate::script_events::Events::default(),
         &image,
         &mut world,
-        |call, _, _, _| match call {
-            Call::Decision(ai_tick::Call {
-                address: 0x12345678,
-                ..
-            }) => {
-                completed_tick = true;
-                Ok(Default::default())
-            }
-            other => Err(format!("unexpected live controller callback: {other:?}")),
-        },
+        // The real AI inbox handler completes an empty queue synchronously.
+        // Any externally requested operation is unexpected in this scenario.
+        |call, _, _, _| Err(format!("unexpected live controller callback: {call:?}")),
     )?;
-    assert!(completed_tick);
     let player = &manager.players[0];
     assert_eq!(word(&player.bytes, 0x240), 3);
     // Selection clears the category; production restores it after traversal.
