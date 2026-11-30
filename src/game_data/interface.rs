@@ -153,3 +153,22 @@ pub struct PropertyReset {
 }
 impl GameItem for PropertyReset {}
 pub const PROPERTY_RESET: ItemKey<PropertyReset> = ItemKey::new("interface", "property_reset", 1);
+
+/// Hover captions that the executable holds itself, outside the language bank,
+/// for scene objects picked by descriptor kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DescriptorCaptions {
+    /// One caption for each of [`Self::KINDS`], in that order.
+    pub rows: [Vec<u8>; 5],
+}
+impl DescriptorCaptions {
+    pub const KINDS: [u16; 5] = [3, 5, 6, 9, 12];
+
+    pub fn get(&self, kind: u16) -> Option<&[u8]> {
+        let row = Self::KINDS.iter().position(|&known| known == kind)?;
+        Some(&self.rows[row])
+    }
+}
+impl GameItem for DescriptorCaptions {}
+pub const DESCRIPTOR_CAPTIONS: ItemKey<DescriptorCaptions> =
+    ItemKey::new("interface", "descriptor_captions", 1);
