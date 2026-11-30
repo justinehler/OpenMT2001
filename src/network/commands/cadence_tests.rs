@@ -204,7 +204,8 @@ fn maintenance_uses_elapsed_time_while_logic_is_paused_at_a_nonmultiple_of_five(
     received_acceptance(&client, &mut right, &host, 37, 8);
     let mut task = [0; 20];
     crate::timers::configure(&mut task, 5., 0x450410);
-    let mut tasks = vec![task];
+    let logic = *left.tasks.last().unwrap();
+    let mut tasks = vec![task, logic];
     crate::pause::Timers::Suspend.apply(&mut tasks); // group 0 remains enabled
     left.pause.bytes[2] = 1;
     for elapsed in [199, 1, 200] {
