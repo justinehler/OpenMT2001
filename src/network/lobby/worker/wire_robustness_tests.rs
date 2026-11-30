@@ -168,10 +168,19 @@ fn stalled_successor_detects_eof_and_reforms_star_before_consumer_resumes() {
         };
         assert_eq!(frame.message, Message::CommandDeadline { after: 0, tick });
     }
-    assert!(matches!(
-        successor.poll_gameplay(),
-        Some(Gameplay::Promoted { .. })
-    ));
+    until(|| match successor.poll_gameplay() {
+        Some(Gameplay::Ceiling { tick, .. }) => {
+            assert_eq!(tick, 25 + COUNT);
+            true
+        }
+        None => false,
+        item => panic!("unexpected successor event: {item:?}"),
+    });
+    until(|| match successor.poll_gameplay() {
+        Some(Gameplay::Promoted { .. }) => true,
+        None => false,
+        item => panic!("unexpected successor event: {item:?}"),
+    });
     for handle in [successor, survivor] {
         assert!(!handle.host_lost());
         handle.validate().unwrap();
