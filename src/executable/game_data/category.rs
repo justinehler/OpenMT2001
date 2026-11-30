@@ -3,6 +3,7 @@ use crate::{
     game_data::{Absence, Requirement, SourceId, StoreBuilder, world::CATEGORY_CATALOG},
     pe::PeImage,
 };
+
 pub(super) fn register(image: &PeImage<'_>, builder: &mut StoreBuilder) -> Result<(), String> {
     builder.declare(
         CATEGORY_CATALOG,

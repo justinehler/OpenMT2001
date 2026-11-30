@@ -2074,9 +2074,7 @@ mod tests {
                                                     manager.update_cash_status(clock.hour(), &mut objective.cash_statuses, &mut cash_controls, |event, _, _, _| Err(format!("unexpected first-hour cash event {event:?}")))?;
                                                 }
                                                 crate::hourly::Event::Script { name, argument } => {
-                                                    let bytes = image.at(name, 32)?;
-                                                    let end = bytes.iter().position(|&b| b == 0).ok_or("unterminated hourly event name")?;
-                                                    let name = std::str::from_utf8(&bytes[..end]).map_err(|_| "invalid hourly event name")?;
+                                                    let name = image.game_data()?.get(crate::game_data::ai::SCRIPT_CALLBACKS).map_err(|e| e.to_string())?.name(name);
                                                     context.update_clock(clock);
                                                     // Optional event handlers are resolved in the retained
                                                     // original scenario VM; no synthetic script body.
@@ -2316,7 +2314,7 @@ mod tests {
                 expected_hourly.extend([
                     crate::hourly::Event::Query,
                     crate::hourly::Event::Script {
-                        name: 0x5414fc,
+                        name: crate::game_data::ai::HourlyCallback::Hour,
                         argument: hour,
                     },
                     crate::hourly::Event::Helper(0x4895b0),
@@ -2325,7 +2323,7 @@ mod tests {
                 ]);
                 if hour == 10 {
                     expected_hourly.push(crate::hourly::Event::Script {
-                        name: 0x5414e4,
+                        name: crate::game_data::ai::HourlyCallback::Era,
                         argument: 0,
                     });
                 }

@@ -41,5 +41,6 @@ pub fn extract(
     }
     category::register(image, &mut builder)?;
     super::transport::extract(image.raw(), &mut builder)?;
+    super::ai::register(image, &mut builder)?;
     builder.finish()
 }

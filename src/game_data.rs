@@ -448,4 +448,8 @@ pub const OFFER_RETRY: ItemKey<OfferRetry> = ItemKey::new("ai", "offer_retry", 1
 #[cfg(test)]
 mod tests;
 
+pub mod ai;
 pub mod world;
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
