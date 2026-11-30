@@ -91,7 +91,10 @@ impl Coordinator<'_> {
             .send(item)
             .map_err(|_| "Gameplay ingress queue is closed".into())
     }
-    pub fn resume(&mut self) -> Result<u8, String> {
+    /// The new authority's slot, or `None` when this peer's session is lost:
+    /// it was given up on and must not carry the city on by itself.
+    pub fn resume(&mut self) -> Result<Option<u8>, String> {
+        let started = Instant::now();
         let (entries, session) = {
             let state = self.owner.lock().map_err(|e| e.to_string())?;
             (
@@ -99,7 +102,13 @@ impl Coordinator<'_> {
                 state.session.ok_or("Migration without a session")?,
             )
         };
+        // Humans still playing besides this peer, including any candidate
+        // that is skipped below.
+        let others = entries
+            .iter()
+            .any(|e| e.0 != self.local_peer && !self.departed[usize::from(e.0)]);
         loop {
+            pulse::beat();
             if self.cancel.load(Ordering::Relaxed) {
                 return Err("Migration cancelled".into());
             }
@@ -107,8 +116,8 @@ impl Coordinator<'_> {
             let candidate = network::directory::successor(&entries, &live)
                 .ok_or("No surviving authority candidate")?;
             if candidate == self.local_peer {
-                self.collect(&entries, session)?;
-                return Ok(candidate);
+                let held = self.collect(&entries, session, others.then_some(started))?;
+                return Ok(held.then_some(candidate));
             }
             let address = entries
                 .iter()
@@ -174,9 +183,24 @@ impl Coordinator<'_> {
                             }
                         }
                         Message::Authority { slot, .. } if slot == candidate => {
+                            // The successor counts only survivors who say they
+                            // are still there, so neither side acts on a wait
+                            // the other has abandoned.
+                            if send_message(
+                                &mut socket,
+                                session,
+                                Message::ResumeVerdict { follow: true },
+                                end,
+                                self.cancel,
+                            )
+                            .is_err()
+                            {
+                                break;
+                            }
                             let Ok(connection) = self.owner.admit_resume(
                                 self.binding,
-                                socket,
+                                // Kept for the notice below if admission fails.
+                                socket.try_clone().map_err(|e| e.to_string())?,
                                 session,
                                 candidate,
                                 true,
@@ -189,31 +213,50 @@ impl Coordinator<'_> {
                                 binding: self.binding,
                                 slot: candidate,
                             })?;
-                            return Ok(candidate);
+                            return Ok(Some(candidate));
                         }
+                        Message::ResumeVerdict { follow: false } => return Ok(None),
                         Message::ResumeRejected { ahead } => return Err(rejected(ahead)),
                         _ => break,
                     }
                 }
+                // Tell a successor that is only stalled that it was given up
+                // on; it reads this when it runs again.
+                let _ = send_message(
+                    &mut socket,
+                    session,
+                    Message::ResumeVerdict { follow: false },
+                    Instant::now() + Duration::from_millis(100),
+                    self.cancel,
+                );
             }
             // A candidate lost during its standby exchange is no more usable
             // than one whose connect failed. Keep admission order for the next.
             self.departed[usize::from(candidate)] = true;
         }
     }
+    /// Re-form the star around this peer. `contested` is the migration's start
+    /// when other humans were still playing. Returns false, adopting nobody,
+    /// when this peer stalled during such a migration and either no survivor
+    /// still follows it or one reports having given it up: those players may
+    /// already have another authority.
     fn collect(
         &mut self,
         entries: &[network::directory::Entry],
         session: [u8; 16],
-    ) -> Result<(), String> {
+        contested: Option<Instant>,
+    ) -> Result<bool, String> {
+        let stalled = || contested.is_some_and(|start| pulse::stalled_around(start, RESUME_WINDOW));
         let end = Instant::now() + RESUME_WINDOW;
         let mut resumed = Vec::new();
+        let mut gave_up = Vec::new();
         let expected: Vec<_> = entries
             .iter()
             .map(|e| e.0)
             .filter(|&p| p != self.local_peer && !self.departed[usize::from(p)])
             .collect();
-        while resumed.len() < expected.len() && Instant::now() < end {
+        while resumed.len() + gave_up.len() < expected.len() && Instant::now() < end {
+            pulse::beat();
             if self.cancel.load(Ordering::Relaxed) {
                 return Err("Migration cancelled".into());
             }
@@ -257,7 +300,19 @@ impl Coordinator<'_> {
                 || frame.sequence != 0
                 || !expected.contains(&slot)
                 || resumed.iter().any(|peer: &ResumePeer| peer.slot == slot)
+                || gave_up.contains(&slot)
             {
+                continue;
+            }
+            // A survivor sends nothing more until asked, except to say that
+            // it stopped waiting. That is already here if this peer stalled.
+            if socket.peek(&mut [0]).is_ok_and(|count| count > 0) {
+                if matches!(
+                    read_message(&mut socket, session, end, self.cancel),
+                    Ok(Message::ResumeVerdict { follow: false })
+                ) {
+                    gave_up.push(slot);
+                }
                 continue;
             }
             self.history.deadline = self.history.deadline.max(deadline);
@@ -266,6 +321,18 @@ impl Coordinator<'_> {
                 next: next_enqueued,
                 socket: Some(socket),
             });
+        }
+        if stalled() && (resumed.is_empty() || !gave_up.is_empty()) {
+            for socket in resumed.iter_mut().filter_map(|peer| peer.socket.as_mut()) {
+                let _ = send_message(
+                    socket,
+                    session,
+                    Message::ResumeVerdict { follow: false },
+                    Instant::now() + Duration::from_millis(100),
+                    self.cancel,
+                );
+            }
+            return Ok(false);
         }
         // Try the longest prefix first. If its window expired, a shorter peer
         // may still bridge the gap, after which the longest can supply the rest.
@@ -318,6 +385,7 @@ impl Coordinator<'_> {
             let from = resumed[index].next;
             tails.push(self.catch_up(&mut resumed, session, from, transfer_end));
         }
+        let mut following = 0;
         for (peer, tail) in resumed.into_iter().zip(tails) {
             if self.cancel.load(Ordering::Relaxed) {
                 return Err("Migration cancelled".into());
@@ -351,6 +419,15 @@ impl Coordinator<'_> {
                 self.cancel,
             )
             .is_err()
+                || !matches!(
+                    read_message(
+                        &mut socket,
+                        session,
+                        Instant::now() + self.timeout,
+                        self.cancel
+                    ),
+                    Ok(Message::ResumeVerdict { follow: true })
+                )
             {
                 continue;
             }
@@ -386,9 +463,13 @@ impl Coordinator<'_> {
                 let _ = shutdown.shutdown(std::net::Shutdown::Both);
             }
             self.departed[usize::from(peer.slot)] = false;
+            following += 1;
         }
         if self.cancel.load(Ordering::Relaxed) {
             return Err("Migration cancelled".into());
+        }
+        if following == 0 && stalled() {
+            return Ok(false);
         }
         self.publish(Gameplay::Ceiling {
             binding: self.binding,
@@ -401,7 +482,7 @@ impl Coordinator<'_> {
                 self.departed[usize::from(slot)] = true;
             }
         }
-        Ok(())
+        Ok(true)
     }
     fn catch_up(
         &self,
@@ -530,6 +611,7 @@ fn wait_io<T>(
     mut operation: impl FnMut() -> std::io::Result<T>,
 ) -> std::io::Result<T> {
     loop {
+        pulse::beat();
         if cancel.load(Ordering::Relaxed) || Instant::now() >= end {
             return Err(std::io::ErrorKind::TimedOut.into());
         }
@@ -675,6 +757,20 @@ mod tests {
 mod loopback_tests {
     use super::*;
 
+    /// A raw survivor's side of the exchange after its Resume.
+    fn follow_when_offered(socket: &TcpStream, session: [u8; 16]) -> thread::JoinHandle<()> {
+        let mut socket = socket.try_clone().unwrap();
+        socket.set_nonblocking(true).unwrap();
+        thread::spawn(move || {
+            let end = Instant::now() + Duration::from_secs(30);
+            let cancel = AtomicBool::new(false);
+            let offer = read_message(&mut socket, session, end, &cancel).unwrap();
+            assert!(matches!(offer, Message::Authority { .. }));
+            let verdict = Message::ResumeVerdict { follow: true };
+            send_message(&mut socket, session, verdict, end, &cancel).unwrap();
+        })
+    }
+
     #[test]
     fn failed_resume_admission_does_not_abort_collecting_the_other_peer() {
         let (_host, clients) = super::super::tests::playing_peers(3);
@@ -708,6 +804,10 @@ mod loopback_tests {
             .unwrap();
             sockets.push(socket);
         }
+        let survivors: Vec<_> = sockets
+            .iter()
+            .map(|socket| follow_when_offered(socket, session))
+            .collect();
         let mut peers = [None; SLOTS];
         let mut departed = [false; SLOTS];
         let (gameplay, ingress) = ingress::channel(GAMEPLAY_CAPACITY);
@@ -722,13 +822,16 @@ mod loopback_tests {
             timeout: Duration::from_secs(1),
             gameplay: &gameplay,
         }
-        .collect(&entries, session)
+        .collect(&entries, session, None)
         .unwrap();
         assert!(peers[usize::from(clients[1].1)].is_none());
         assert!(departed[usize::from(clients[1].1)]);
         assert!(peers[usize::from(clients[2].1)].is_some());
         assert!(!departed[usize::from(clients[2].1)]);
         assert!(matches!(ingress.try_recv(), Ok(Gameplay::Ceiling { .. })));
+        for survivor in survivors {
+            survivor.join().unwrap();
+        }
     }
 
     #[test]
@@ -772,6 +875,7 @@ mod loopback_tests {
             &cancel,
         )
         .unwrap();
+        let survivor = follow_when_offered(&socket, session);
         let mut history = History::default();
         // Inject an unencodable retained commit to force send_reliable to
         // reject a frame after socket admission, rather than during standby.
@@ -798,8 +902,9 @@ mod loopback_tests {
             timeout: Duration::from_secs(1),
             gameplay: &gameplay,
         }
-        .collect(&entries, session)
+        .collect(&entries, session, None)
         .unwrap();
+        survivor.join().unwrap();
         let connection = peers[usize::from(lost_peer)].unwrap();
         let events = owner.pump(binding.attempt(), Some(binding)).unwrap();
         assert!(events.iter().any(|event| matches!(event,

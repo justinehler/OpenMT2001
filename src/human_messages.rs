@@ -53,12 +53,7 @@ fn title(player: &Player, world: &World<'_, '_>, city: bool) -> Result<u32, Stri
     if city && packet(player)?[0x14] == 0xff {
         return Ok(0x12e);
     }
-    Ok(word(
-        world
-            .image
-            .at(0x541afc + sender(player, world)?.character * 40, 4)?,
-        0,
-    ))
+    crate::human_dialog::character_portrait(world.image, sender(player, world)?.character)
 }
 fn category_name(category: u32, world: &World<'_, '_>) -> Result<u32, String> {
     world.image.text_id(TextEntry::CategoryLabel(category))
@@ -250,8 +245,20 @@ pub fn consume(
 #[test]
 #[ignore = "requires whole original48bc70 human observations"]
 fn matches_native_messages() {
+    replay_native("EXE");
+}
+/// The recordings hold the 1.4 portraits, which older copies share.
+#[test]
+#[ignore = "requires whole original48bc70 human observations and the 1.0, 1.2 and 1.3 executables"]
+fn older_versions_matches_native_messages() {
+    for executable in ["EXE_10", "EXE_12", "EXE_13"] {
+        replay_native(executable);
+    }
+}
+#[cfg(test)]
+fn replay_native(executable: &str) {
     let data = std::fs::read(crate::fixtures::path("NATIVE_HUMAN_MESSAGES")).unwrap();
-    let exe = std::fs::read(crate::fixtures::path("EXE")).unwrap();
+    let exe = std::fs::read(crate::fixtures::path(executable)).unwrap();
     let image = PeImage::parse(&exe).unwrap();
     assert_eq!(&data[..8], b"MTHUMAN1");
     assert_eq!(word(&data, 8), 0x37f);

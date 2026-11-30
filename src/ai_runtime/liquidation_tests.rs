@@ -210,6 +210,7 @@ fn recovery_tick(
         offer_auction: None,
         auction_state: None,
         cash_statuses: &[0; 6],
+        computer_players: 0,
     };
     let before = manager.players[0].bytes.clone();
     let manager_before = manager.bytes;

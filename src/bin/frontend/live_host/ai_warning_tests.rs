@@ -150,6 +150,7 @@ fn with_world(run: impl FnOnce(&mut World<'_>, &PeImage<'_>)) {
         offer_auction: None,
         auction_state: None,
         cash_statuses: &[0; 6],
+        computer_players: 0,
     };
     run(&mut world, &image);
 }
@@ -464,4 +465,46 @@ mod synthetic_economy {
         env!("CARGO_MANIFEST_DIR"),
         "/../../tests/support/economy_defaults.rs"
     ));
+}
+
+#[test]
+fn last_slot_budget_reads_the_data_after_the_profile_table() {
+    with_world(|world, image| {
+        let mut host = Host::new([0.; 3]);
+        host.running = true;
+        let mut ai = player();
+        put(&mut ai.bytes, 0x150, 9);
+        put(&mut ai.bytes, 0x228, 214013);
+        put(&mut ai.bytes, 0x22c, 2531011);
+        // One saved bank gives the finance pass an income of 700.
+        ai.bytes[0x144] = 1;
+        put(&mut ai.bytes, 0x14, 700f32.to_bits());
+        let mut profiles = [[0; 0x650]; 10];
+        profiles[9][0x5bb] = 10;
+        // The offer-history store for category 43 with no partner moves the
+        // character's difficulty row from 0 to 25.
+        ai_messages::offers::negotiation::remember(&mut ai, 43, 550f32.to_bits(), -1, &profiles)
+            .unwrap();
+        assert_eq!(word(&ai.bytes, 0x13f4), 25);
+        let mut manager = Manager {
+            bytes: [0; 40],
+            players: vec![ai],
+        };
+        // Row 25 of the last character puts the budget multiplier and cap at
+        // 0x7fd500 and 0x7fd504: two of the business counts. The original's
+        // 47d790, run on these values, returns the cap, 17.
+        world.category_counts[78] = 0.5f32.to_bits();
+        world.category_counts[79] = 17;
+        tick(
+            &mut host,
+            &mut manager,
+            &mut profiles,
+            world,
+            image,
+            &mut Vec::new(),
+        );
+        assert_eq!(host.failure, None);
+        assert_eq!(word(&manager.players[0].bytes, 0xca4), 700f32.to_bits());
+        assert_eq!(word(&manager.players[0].bytes, 0xcac), 17f32.to_bits());
+    });
 }

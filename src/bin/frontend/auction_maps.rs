@@ -3,6 +3,15 @@ use super::*;
 use openmt2001::auction_panel::{Footprint, Maps};
 
 impl Assets {
+    pub fn map_bounds(&self) -> Result<[f32; 4], String> {
+        self.map
+            .regions
+            .iter()
+            .find(|r| r.name == "AUCTION_MAP_AREA")
+            .map(|r| r.bounds)
+            .ok_or_else(|| "Missing auction map area".into())
+    }
+
     pub(super) fn bid_title(&self, surfaces: &mut Vec<Surface>, id: usize) -> Result<(), String> {
         let mut pages = self.fonts[0].clone();
         ui::text_widget_style3(
@@ -193,6 +202,70 @@ fn sketch_rectangles(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn auction_map_hover_presentation_consumes_ticks_and_rejects_stale_pointer_samples() {
+        use openmt2001::auction_panel::map_hover::{Hover, Request};
+        let mut view = super::View::default();
+        let mut request = Request {
+            bounds: [0., 0., 100., 100.],
+            pointer: Some([50, 50]),
+            blocked: false,
+            modal: false,
+            restricted: None,
+        };
+        let mut maps = openmt2001::auction_panel::Maps {
+            blocks: vec![openmt2001::auction_panel::MapBlock {
+                category: 7,
+                flags: 0,
+                center: [0.; 2],
+                size: [100.; 2],
+                color: 0,
+                owner: None,
+            }],
+            ..Default::default()
+        };
+        view.update_map_hover(request, true, Some(&maps)).unwrap();
+        assert_eq!(view.map_hover().category, Some(7));
+        maps.blocks[0].flags = 1;
+        view.update_map_hover(request, true, Some(&maps)).unwrap();
+        assert_eq!(
+            view.map_hover().category,
+            Some(7),
+            "idle presentation waits for activity"
+        );
+        view.map_activity.lock().unwrap().sample(&maps.blocks);
+        view.update_map_hover(request, false, Some(&maps)).unwrap();
+        assert_eq!(
+            view.map_hover().category,
+            Some(7),
+            "hidden view does not consume refresh"
+        );
+        view.update_map_hover(request, true, Some(&maps)).unwrap();
+        assert_eq!(
+            view.map_hover(),
+            Hover {
+                category: None,
+                reset_cursor: true
+            }
+        );
+        view.map_activity.lock().unwrap().refresh = Some((
+            request,
+            Hover {
+                category: Some(7),
+                reset_cursor: true,
+            },
+        ));
+        request.pointer = Some([80, 80]);
+        view.update_map_hover(request, true, Some(&maps)).unwrap();
+        assert_eq!(
+            view.map_hover().category,
+            None,
+            "old pointer sample is discarded"
+        );
+        assert!(view.watch_map().is_some());
+        assert!(view.watch_map().is_none());
+    }
+
     use super::*;
     use openmt2001::auction_panel::{MapBlock, Maps};
 
