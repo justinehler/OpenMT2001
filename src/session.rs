@@ -1101,6 +1101,7 @@ impl<'data> Session<'data> {
     /// allocation and resource release; shared code owns list/occupancy stores.
     pub fn advance_pending(
         &mut self,
+        image: &crate::pe::PeImage<'_>,
         board: &crate::board::Board,
         controls: &mut crate::pending_world::Controls,
         mut effect: impl FnMut(
@@ -1125,6 +1126,7 @@ impl<'data> Session<'data> {
         }
         let tree_state = self.models.tree_state.clone();
         let result = crate::live_commands::PendingRuntime {
+            image,
             city: &mut self.world.city,
             roster: &self.roster,
             commands: &mut self.live_commands,

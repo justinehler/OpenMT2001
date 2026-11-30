@@ -1948,6 +1948,7 @@ fn loopback_authority_completes_remote_human_building_without_client_rebroadcast
         session.world.city.pending_world.records[0][3] = 1;
         session.world.city.pending_world.records[0][4] = u32::MAX;
         live_commands::PendingRuntime {
+            image: &image,
             city: &mut session.world.city,
             roster: &session.roster,
             commands: &mut session.queue,
@@ -3115,4 +3116,75 @@ mod synthetic_economy {
         env!("CARGO_MANIFEST_DIR"),
         "/tests/support/economy_defaults.rs"
     ));
+}
+
+
+#[test]
+fn removal_refreshes_all_category_footprints_after_occupancy_is_cleared() {
+    let mut bytes = image_bytes();
+    for (category, district) in [(7, 1), (8, 1), (9, 10), (10, 11)] {
+        bytes[0x1385a4 + 0x200 + category * 88] = district;
+    }
+    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let board = crate::board::Board::from_v14(&image).unwrap();
+    for linked in [true, false] {
+        let mut session = TestSession::new(&image, &board);
+        ready_building(&mut session, 0, 1);
+        session.world.buildings[0][4..8].copy_from_slice(&[0, 0, 6, 6]);
+        put(&mut session.world.buildings[0], 0x7c, u32::MAX);
+        if linked {
+            crate::building_pool::append_category(
+                &mut session.world.city.categories[7],
+                &mut session.world.city.buildings,
+                0,
+                0x591318,
+            ).unwrap();
+        }
+        session.world.categories[7][0x9c..0xcd].fill(1);
+        crate::ai_space::refresh_all(
+            &mut session.world.city.category_footprints,
+            &session.world.city.categories,
+            &image,
+        ).unwrap();
+        assert_eq!(session.world.category_footprints[7], [99, 0]);
+        // A successful removal must refresh other categories and clear excluded
+        // slots too, rather than merely updating the removed building's pair.
+        session.world.category_footprints[8] = [99, 0];
+        session.world.category_footprints[9] = [1, 36];
+        session.world.category_footprints[10] = [1, 36];
+        let before = session.world.category_footprints;
+        session.world.city.pending_world.demolish(
+            7, &mut session.world.city.buildings[0],
+        ).unwrap();
+        session.world.pending_world.records[0][3] = 1;
+        session.world.pending_world.records[0][4] = u32::MAX;
+        let mut refreshes = 0;
+        live_commands::PendingRuntime {
+            image: &image,
+            city: &mut session.world.city,
+            roster: &session.roster,
+            commands: &mut session.queue,
+            selected: &mut [0; 2],
+        }.advance(
+            100,
+            &mut crate::pending_world::Controls {
+                network_enabled: false, network_override: false, effect_model_reference: 0,
+            },
+            &mut TestGeometry,
+            |event, _| {
+                refreshes += usize::from(event == live_commands::PendingCall::Refresh);
+                Ok(0)
+            },
+        ).unwrap();
+        assert_eq!(refreshes, usize::from(linked));
+        if linked {
+            assert!(session.world.categories[7][0x9c..0xcd].iter().all(|v| *v == 0));
+            let mut expected = [[0; 2]; 52];
+            crate::ai_space::refresh_all(&mut expected, &session.world.categories, &image).unwrap();
+            assert_eq!(expected[7], [1, 36]);
+            assert_eq!(session.world.category_footprints, expected);
+        } else {
+            assert_eq!(session.world.category_footprints, before, "missing identity must not refresh");
+        }
+    }
 }

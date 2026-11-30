@@ -5384,3 +5384,7 @@ mod picked3d_tests;
 #[cfg(test)]
 #[path = "live_host/restored_card_tests.rs"]
 mod restored_card_tests;
+
+#[cfg(test)]
+#[path = "live_host/removal_footprint_tests.rs"]
+mod removal_footprint_tests;

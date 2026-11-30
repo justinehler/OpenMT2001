@@ -2333,6 +2333,7 @@ pub enum PendingCall {
     Refresh,
 }
 pub struct PendingRuntime<'a> {
+    pub image: &'a crate::pe::PeImage<'a>,
     pub city: &'a mut City,
     pub roster: &'a Roster,
     pub commands: &'a mut Queue,
@@ -2406,7 +2407,7 @@ impl PendingRuntime<'_> {
                         .categories
                         .get_mut(category as usize)
                         .ok_or("pending removal category leaves city")?;
-                    building_pool::remove_category_building(
+                    let removed = building_pool::remove_category_building(
                         category,
                         buildings,
                         building_id,
@@ -2434,11 +2435,19 @@ impl PendingRuntime<'_> {
                                 )
                                 .map(|_| ())
                             },
-                            refresh: &mut || {
-                                effects.borrow_mut()(PendingCall::Refresh, None).map(|_| ())
-                            },
+                            refresh: &mut || Ok(()),
                         },
                     )?;
+                    if removed.is_some() {
+                        // 445d10 -> 471d00: publish all vacancy pairs after the
+                        // linked building and its occupancy have been removed.
+                        crate::ai_space::refresh_all(
+                            &mut self.city.category_footprints,
+                            &self.city.categories,
+                            self.image,
+                        )?;
+                        effects.borrow_mut()(PendingCall::Refresh, None)?;
+                    }
                     Ok(0)
                 }
                 other => {
