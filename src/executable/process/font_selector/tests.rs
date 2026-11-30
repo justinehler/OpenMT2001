@@ -94,6 +94,13 @@ fn named_startup_outlives_executable_and_keeps_owner_lifetime() {
     assert_eq!(
         before
             .iter()
+            .filter(|row| row.feature == "Process startup" && row.degraded())
+            .count(),
+        1
+    );
+    assert_eq!(
+        before
+            .iter()
             .filter(|row| row.feature == "Font selector")
             .count(),
         1
