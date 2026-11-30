@@ -74,6 +74,19 @@ pub fn reset_profile(profile: &mut [u8; 0x650], disabled: &mut u8) {
     }
 }
 
+/// The ten character profiles as a city starts, whether fresh or loaded: the
+/// reset46c000 that476b10 runs on every profile before players and AI scripts
+/// exist. The original's static constructor4664d0 also gives the trait bytes at
+/// +30..+35 a default, which the engine does not model (it reads none of them);
+/// if a reader appears, take the value from the player's executable through the
+/// named data layer.
+pub fn starting_profiles() -> Vec<[u8; 0x650]> {
+    let mut profile = [0; 0x650];
+    // The reset touches no player here: none has been created yet.
+    reset_profile(&mut profile, &mut 0);
+    vec![profile; 10]
+}
+
 /// Original4d77c0: truncate the Lua number and retain its low byte.
 pub fn set_base_value_multiplier(profile: &mut [u8; 0x650], value: f64) {
     profile[0x5a0] = crate::economy::ftol_low_word(value) as u8;
@@ -208,6 +221,21 @@ pub fn rent_increase(profile: &[u8], difficulty: i32) -> Result<i32, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_roster_starts_every_profile_reset() {
+        let roster = crate::level_startup::Roster::new([0; 0x28]).unwrap();
+        assert_eq!(roster.profiles.len(), 10);
+        for profile in &roster.profiles {
+            assert_eq!(*profile, starting_profiles()[0]);
+            // Reset leaves an empty first record in each of these lists.
+            for offset in [8, 0xf0, 0x280, 0x410] {
+                assert_eq!(profile[offset..offset + 4], [0xff; 4]);
+            }
+            // Nothing links a player yet.
+            assert_eq!(profile[..8], [0; 8]);
+        }
+    }
 
     #[test]
     #[ignore = "requires original4d77c0 multiplier observations"]

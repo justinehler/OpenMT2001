@@ -8,6 +8,8 @@ mod event_cards;
 mod held_cards;
 mod openings;
 pub mod presentation;
+#[cfg(test)]
+mod profile_table_tests;
 use construction::QueuedCommand;
 
 /// Presentation emitted synchronously by native saved actions. State has
