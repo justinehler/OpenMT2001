@@ -12,7 +12,7 @@ fn put32(bytes: &mut [u8], value: u32) {
     bytes[4..8].copy_from_slice(&value.to_be_bytes());
 }
 fn rec(name: &[u8], block: u32, len: u32, flags: u8) -> Vec<u8> {
-    let size = 33 + name.len() + usize::from(name.len() % 2 == 0);
+    let size = 33 + name.len() + usize::from(name.len().is_multiple_of(2));
     let mut bytes = vec![0; size];
     bytes[0] = size as u8;
     put32(&mut bytes[2..10], block);
