@@ -623,6 +623,10 @@ impl App {
         window: WindowId,
         event: WindowEvent,
     ) {
+        let _notice_scope = self
+            .intro
+            .as_ref()
+            .map(|intro| intro.capabilities().enter());
         if let Err(error) = self.service_process_input() {
             self.failure = Some(error);
             event_loop.exit();

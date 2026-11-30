@@ -632,6 +632,7 @@ impl Intro {
     }
 
     pub fn draw(&mut self, presenter: &Presenter) -> Result<(), String> {
+        let _scope = self.assets.inputs.capabilities.enter();
         let _stage = openmt2001::stall_stage!("Intro draw");
         // Failed/cancelled loads return to the frontend without a retained city.
         // An accepted start below arms monitoring again in this same draw pass.

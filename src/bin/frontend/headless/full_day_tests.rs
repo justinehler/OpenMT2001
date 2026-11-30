@@ -84,3 +84,80 @@ fn fresh_city_full_day_including_autosave() {
         .join()
         .unwrap();
 }
+
+#[test]
+#[ignore = "requires supplied complete 1.4 file set; starts and advances city without a window"]
+fn capability_report_complete_v14_city_is_silent() {
+    capability_city(false);
+}
+#[test]
+#[ignore = "requires supplied 1.4 file set; removes only optional art from a scratch index"]
+fn capability_report_missing_ambient_art_still_advances_city() {
+    capability_city(true);
+}
+fn capability_city(missing_art: bool) {
+    std::thread::Builder::new()
+        .stack_size(32 * 1024 * 1024)
+        .spawn(move || {
+            let scratch = openmt2001::fixtures::ScratchDirectory::new("CAPABILITY_CITY");
+            let mut paths = Paths::from_fixtures(None, None).unwrap();
+            if missing_art {
+                let scene = scratch.0.join("scene");
+                std::fs::create_dir_all(scene.join("BuildEditorModels")).unwrap();
+                for relative in ["archive.bin", "BuildEditorModels/BuildFile.dat"] {
+                    std::fs::hard_link(paths.scene.join(relative), scene.join(relative)).unwrap();
+                }
+                let mut directory = std::fs::read(paths.scene.join("archive.DIR")).unwrap();
+                let archive = std::fs::metadata(paths.scene.join("archive.bin")).unwrap();
+                let index =
+                    openmt2001::archive::ArchiveIndex::parse(&directory, archive.len()).unwrap();
+                let name = index
+                    .find(openmt2001::city_light_locators::PATH)
+                    .unwrap()
+                    .path
+                    .as_bytes();
+                let at = directory
+                    .windows(name.len())
+                    .position(|bytes| bytes == name)
+                    .unwrap();
+                directory[at] = b'x';
+                std::fs::write(scene.join("archive.DIR"), directory).unwrap();
+                paths.scene = scene;
+            }
+            let mut args = vec![
+                "--scenario".to_owned(),
+                "SCENARIO3".into(),
+                "--ticks".into(),
+                "25".into(),
+            ];
+            for (flag, path) in [
+                ("--assets", &paths.installer),
+                ("--scene-root", &paths.scene),
+                ("--executable", &paths.executable),
+                ("--scripts", &paths.scripts),
+                ("--language", &paths.language),
+            ] {
+                args.extend([flag.into(), path.to_str().unwrap().into()]);
+            }
+            let options = Options::parse(args).unwrap();
+            let mut output = Vec::new();
+            assert_eq!(run(&options, &mut output).unwrap(), End::Ticks);
+            let output = String::from_utf8(output).unwrap();
+            assert!(output.contains("\"tick\":25,"), "city did not advance");
+            let report: serde_json::Value =
+                serde_json::from_str(output.lines().last().unwrap()).unwrap();
+            let degraded: Vec<_> = report["capabilities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|row| !matches!(row["state"].as_str(), Some("Resolved" | "Derived")))
+                .collect();
+            assert_eq!(degraded.len(), usize::from(missing_art), "{degraded:?}");
+            if missing_art {
+                assert_eq!(degraded[0]["feature"], "Ambient lights");
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

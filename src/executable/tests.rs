@@ -433,3 +433,69 @@ fn relocation_directory_is_bounded_and_targets_are_native() {
         assert!(RawPe::parse(&malformed).is_err());
     }
 }
+
+#[test]
+fn missing_or_ambiguous_topology_names_the_required_city_dependency() {
+    for state in [DependencyState::Missing, DependencyState::Ambiguous] {
+        let binding = Binding {
+            schema: Schema {
+                id: SchemaId(900),
+                span: span(0x5366b8, 113 * 70),
+                kind: SchemaKind::Bytes,
+            },
+            source: BindingSource::Unavailable(Unavailable {
+                feature: "city topology".into(),
+                state,
+            }),
+        };
+        let data = ExecutableData::resolve(
+            fixture(0x800000, &[SECTION]),
+            Resolution::new(vec![binding], vec![]).unwrap(),
+        )
+        .unwrap();
+        let error = crate::board::Board::from_v14(&data.view()).unwrap_err();
+        assert!(
+            error.contains("Required city dependency 'city topology'"),
+            "{error}"
+        );
+        assert!(error.contains(&format!("{state:?}")), "{error}");
+    }
+}
+
+#[test]
+fn unknown_executable_payload_does_not_gate_optional_capabilities() {
+    use super::notice::{Report, State};
+    let mut bytes = fixture(0x800000, &[SECTION]);
+    bytes[0x220..0x240].fill(0xad);
+    let data = ExecutableData::resolve(
+        bytes,
+        Resolution::new(
+            vec![Binding {
+                schema: Schema {
+                    id: SchemaId(901),
+                    span: span(0x600000, 4),
+                    kind: SchemaKind::Bytes,
+                },
+                source: BindingSource::Raw(source(0x200, 4)),
+            }],
+            vec![],
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let report = Report::default();
+    for _ in 0..3 {
+        assert!(
+            report
+                .optional::<()>(
+                    "Ambient art",
+                    "optional mesh",
+                    State::Missing,
+                    Err("absent".into())
+                )
+                .is_none()
+        );
+    }
+    assert_eq!(data.view().at(0x600000, 4).unwrap().len(), 4);
+    assert_eq!(report.snapshot().len(), 1);
+}

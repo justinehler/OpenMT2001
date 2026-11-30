@@ -53,6 +53,8 @@ use std::{
 
 #[path = "construction_scaffold.rs"]
 mod construction_scaffold;
+#[path = "intro/content_notice.rs"]
+mod content_notice;
 
 // Normal city reset004b9d40 loads53.0 from00545acc into renderer slot14.
 const NORMAL_CITY_VERTICAL_FOV: f32 = 53.;
@@ -197,7 +199,7 @@ pub struct Assets {
     settings_menu: crate::settings_menu::Assets,
     sidewalk_labels: crate::block_sidewalk_labels::Assets,
     tutorial_visual: crate::tutorial_visual::Overlay,
-    city_pulse: crate::city_pulse_scene::Assets,
+    city_pulse: Option<crate::city_pulse_scene::Assets>,
     strategic_scene: crate::strategic_scene::Assets,
 }
 impl Assets {
@@ -216,6 +218,8 @@ impl Assets {
         Ok(&self.primary_products)
     }
     fn load_primary_path(paths: Paths, source_options: &str) -> Result<Self, String> {
+        let capabilities = openmt2001::executable::notice::Report::default();
+        let _scope = capabilities.enter();
         let read = |path: PathBuf| {
             openmt2001::stall::read(&path, openmt2001::stall_site!("frontend asset file read"))
                 .map_err(|e| format!("{}: {e}", path.display()))
@@ -385,7 +389,7 @@ impl Assets {
             &style,
         )?;
         let tutorial_visual = crate::tutorial_visual::Overlay::at_city_start();
-        let city_pulse = crate::city_pulse_scene::Assets::load(&index, &archive)?;
+        let city_pulse = crate::city_pulse_scene::Assets::load_optional(&index, &archive);
         let result_firework_texture =
             crate::result_presentation::particles_gpu::FireworkTexture::load(&index, &archive)?;
         let strategic_scene = crate::strategic_scene::Assets::load(
@@ -455,6 +459,7 @@ impl Assets {
             backdrop.track
         );
         let inputs = Arc::new(SceneInputs {
+            capabilities,
             compatibility: paths.compatibility,
             style,
             process_runtime: Some(process_runtime.clone()),
@@ -523,6 +528,7 @@ impl Assets {
 
 #[derive(Clone)]
 pub(crate) struct SceneInputs {
+    capabilities: openmt2001::executable::notice::Report,
     process_runtime: Option<crate::live_host::process_runtime::Handle>,
     compatibility: crate::compatibility::Mode,
     style: openmt2001::board_style::Style,
@@ -1413,7 +1419,7 @@ struct Inspection {
 }
 
 fn update_city_pulse(
-    assets: &crate::city_pulse_scene::Assets,
+    assets: &Option<crate::city_pulse_scene::Assets>,
     renderer: &Renderer,
     index: Option<usize>,
     state: Option<&openmt2001::pulse_lights::PulseLights>,
@@ -1421,7 +1427,7 @@ fn update_city_pulse(
     scene: &mut Scene,
     prepared: &mut PreparedScene,
 ) -> Result<(), String> {
-    if let (Some(index), Some(state)) = (index, state) {
+    if let (Some(assets), Some(index), Some(state)) = (assets, index, state) {
         let draw = &mut scene.draws[index];
         assets.fill(draw, state, camera)?;
         renderer.update_surface(prepared, index, &draw.borrowed(), scene.camera, None)?;
@@ -1588,6 +1594,7 @@ pub struct Intro {
     frame_layout: crate::render_settings::FrameLayout,
     fog_enabled: bool,
     world_size: [f32; 2],
+    content_notice: content_notice::Overlay,
     engine_page: crate::render_settings::EnginePage,
     engine_page_prepared: Option<(
         crate::render_settings::RenderSettings,
@@ -2060,6 +2067,7 @@ impl Intro {
                 [window.width, window.height],
                 settings.frame_layout,
             ),
+            content_notice: Default::default(),
             engine_page,
             engine_page_prepared: None,
             started: Instant::now(),
@@ -2179,7 +2187,17 @@ impl Intro {
         }
         Ok(())
     }
+    pub(crate) fn capabilities(&self) -> openmt2001::executable::notice::Report {
+        self.assets.inputs.capabilities.clone()
+    }
     fn present_frame(&self, presenter: &Presenter) -> Result<(), String> {
+        self.content_notice.draw(
+            &self.assets.inputs.capabilities,
+            self.started.elapsed().as_secs(),
+            &self.assets.settings_menu,
+            &self.renderer,
+            &self.frame_target,
+        )?;
         let size = presenter.window.inner_size();
         let pointer = presenter.cursor_pointer.get().and_then(|point| {
             crate::cursor::pointer(point, [size.width, size.height], self.frame_layout)

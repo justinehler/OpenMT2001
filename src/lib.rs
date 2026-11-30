@@ -273,3 +273,5 @@ mod account_posting_test_support;
 
 /// Feature-level notices for optional user-supplied content.
 pub mod content_notice;
+
+pub mod city_light_locators;

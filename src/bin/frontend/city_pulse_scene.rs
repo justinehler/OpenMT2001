@@ -1,7 +1,6 @@
 //! Live-city 004b5760 light points from original flashing-light locators.
 use openmt2001::{
-    archive::ArchiveIndex, flyby::CameraSample, mesh::CachedMesh, pulse_lights::PulseLights,
-    render_scene::OwnedDraw,
+    archive::ArchiveIndex, flyby::CameraSample, pulse_lights::PulseLights, render_scene::OwnedDraw,
 };
 
 use crate::result_presentation::{
@@ -15,29 +14,19 @@ pub struct Assets {
 
 impl Assets {
     pub fn load(index: &ArchiveIndex, archive: &[u8]) -> Result<Self, String> {
-        let entry = index
-            .find("gamedata2/landing_lights/flashing_lights.tm")
-            .ok_or("original flashing-light locator model missing")?;
-        let mesh = CachedMesh::parse(
-            archive
-                .get(entry.offset as usize..(entry.offset + entry.length) as usize)
-                .ok_or("flashing-light locator range")?,
-        )?;
-        if mesh.vertex_count != 0 || mesh.frames != 1 || mesh.opaque_records_28.len() != 4 * 28 {
-            return Err("unexpected original flashing-light locator topology".into());
-        }
-        let locator = |i: usize| {
-            let bytes = &mesh.opaque_records_28[i * 28..i * 28 + 12];
-            std::array::from_fn(|axis| {
-                f32::from_le_bytes(bytes[axis * 4..axis * 4 + 4].try_into().unwrap())
-            })
-        };
-        let mut first = locator(0);
-        let mut second = locator(1);
+        Self::from_locators(openmt2001::city_light_locators::read(index, archive)?)
+    }
+    pub fn load_optional(index: &ArchiveIndex, archive: &[u8]) -> Option<Self> {
+        openmt2001::city_light_locators::optional(index, archive).map(Self::from_positions)
+    }
+    fn from_locators(positions: [[f32; 3]; 2]) -> Result<Self, String> {
+        Ok(Self::from_positions(positions))
+    }
+    fn from_positions([mut first, mut second]: [[f32; 3]; 2]) -> Self {
         // 004b57a1 adds the caller's literal 0.5 to these two heights.
         first[1] = (f64::from(first[1]) + f64::from(0.5f32)) as f32;
         second[1] = (f64::from(second[1]) + f64::from(0.5f32)) as f32;
-        Ok(Self {
+        Self {
             positions: [
                 first,
                 second,
@@ -52,7 +41,7 @@ impl Assets {
                     f32::from_bits(0x448ac429),
                 ],
             ],
-        })
+        }
     }
 
     /// The first three 004ec0b0 points use the emitter's size=5. The last

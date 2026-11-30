@@ -1,5 +1,4 @@
-//! Report optional-content degradation once per feature in this process.
-use std::sync::atomic::{AtomicU32, Ordering};
+//! Route older-content compatibility notices to the active file-set report.
 #[derive(Clone, Copy)]
 pub enum Feature {
     Maps,
@@ -8,12 +7,21 @@ pub enum Feature {
     BoardLanguage,
     Era,
 }
-static REPORTED: AtomicU32 = AtomicU32::new(0);
 pub fn once(feature: Feature, message: &str) {
-    let bit = 1 << feature as u32;
-    if REPORTED.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
-        eprintln!("Content notice: {message}");
-    }
+    use crate::executable::notice::{Report, State};
+    let name = match feature {
+        Feature::Maps => "Optional maps",
+        Feature::Scenarios => "Optional scenarios",
+        Feature::Labels => "Labels",
+        Feature::BoardLanguage => "Board labels",
+        Feature::Era => "Era restoration prompts and sounds",
+    };
+    Report::current().record(
+        name,
+        message,
+        State::Missing,
+        "Check your game files or supply a patch.",
+    );
 }
 
 #[cfg(feature = "lua4")]
