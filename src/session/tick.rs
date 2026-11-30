@@ -733,7 +733,8 @@ impl Session<'_> {
                                                         let index=year.wrapping_sub(1930)/10;
                                                         // All eight original era files contain only TexturePrestigeRanking
                                                         // and begin with RESET; these are their native-verified parsed banks.
-                                                        self.building_styles=self.era_styles.get(index as usize).ok_or("era parameter year leaves original assets")?.clone();
+                                                        // 4bc860 returns without changing the lists for absent later files.
+                                                        self.building_styles=self.era_styles[crate::building_styles::bank(index as u32)].clone();
                                                     },
                                                     crate::era::Call::Music{era,repeat}=>{boundary(Event::EraMusic{era,repeat},clock)?;},
                                                     crate::era::Call::Script{name,delay,argument}=>{
