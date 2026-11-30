@@ -246,7 +246,52 @@ fn source_absence_preserves_named_reason_and_never_tries_native_fallback() {
         assert_eq!(report.notices().len(), 1);
         assert!(report.notices()[0].dependency.contains("ai.offer_retry@1"));
         assert!(data.require_city("any_city").is_ok());
+        // Exercise the real consumer with no other retry inputs in this PE.
+        // Optional absence must stop before source reads or RNG advancement.
+        let bytes = moved_bytes(999.);
+        let image = PeImage::with_game_data(&bytes, &data).unwrap();
+        let mut player = crate::player_manager::Player {
+            reference: 0,
+            bytes: vec![0; 0x1e50],
+            auxiliaries: vec![],
+        };
+        let before = player.bytes.clone();
+        assert_eq!(
+            crate::ai_messages::offers::auction::inbox::retry(
+                &mut player,
+                &[0; 128],
+                &[[0; 380]; 52],
+                true,
+                &image,
+            )
+            .unwrap(),
+            0
+        );
+        assert_eq!(player.bytes, before);
     }
+}
+
+#[test]
+fn uncatalogued_retry_is_a_named_migration_error_in_the_real_consumer() {
+    let data = StoreBuilder::new(Report::default()).finish().unwrap();
+    let bytes = moved_bytes(999.);
+    let image = PeImage::with_game_data(&bytes, &data).unwrap();
+    let mut player = crate::player_manager::Player {
+        reference: 0,
+        bytes: vec![0; 0x1e50],
+        auxiliaries: vec![],
+    };
+    let error = crate::ai_messages::offers::auction::inbox::retry(
+        &mut player,
+        &[0; 128],
+        &[[0; 380]; 52],
+        true,
+        &image,
+    )
+    .unwrap_err();
+    assert!(error.contains("ai.offer_retry@1"));
+    assert!(error.contains("Uncatalogued"));
+    assert!(error.contains("inbox.rs"));
 }
 
 #[test]
