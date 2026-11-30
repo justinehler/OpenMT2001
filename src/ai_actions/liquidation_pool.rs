@@ -1,6 +1,7 @@
 //! Original46a6f0/46a890 retained liquidation allocation lifecycle.
 use crate::player_manager::{Player, put, word};
 use std::{collections::BTreeMap, sync::Once};
+
 /// Deliberate difference from the original, decided by the project owner.
 ///
 /// The offer-history store 469850 has no row for "no partner". For category 42
@@ -15,8 +16,8 @@ use std::{collections::BTreeMap, sync::Once};
 ///
 /// Returns true, reporting the first occurrence, only for that state: a count
 /// the age draw can produce (20 plus at most a byte), a "pointer" which reads
-/// as a money amount (zero, or at least one in magnitude, unlike an allocation
-/// reference, which starts at 2000_0000 and is a tiny fraction as binary32)
+/// as a money amount (zero, or at least one in magnitude; allocation references
+/// count up from 2000_0000, which are tiny fractions as binary32)
 /// and no list row stored there. Other missing list rows remain errors.
 pub fn lost_to_offer_history(player: &Player, records: &BTreeMap<u32, [u8; 12]>) -> bool {
     let base = word(&player.bytes, 0x13e8);
