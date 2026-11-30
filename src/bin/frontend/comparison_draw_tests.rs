@@ -409,15 +409,15 @@ fn chat_lines_use_sender_colour_and_stack_up_from_city_bottom() {
         .filter(|v| v[3] == 0. && (v[4] - 153. / 255.).abs() < 0.001 && v[5] == 0.)
         .collect();
     assert!(!blue.is_empty() && !green.is_empty());
-    // Glyph quads sit on half-pixel centres, so each 14-pixel line band starts 0.5 early.
+    // Glyph quads sit on half-pixel centres, 10 pixels apart.
     assert!(
         blue.iter()
-            .all(|v| v[0] >= 193.5 && v[1] >= 463.5 && v[1] <= 478.)
+            .all(|v| v[0] >= 199.5 && v[1] >= 459.5 && v[1] <= 465.5)
     );
     assert!(
         green
             .iter()
-            .all(|v| v[0] >= 193.5 && v[1] >= 449.5 && v[1] < 463.5)
+            .all(|v| v[0] >= 199.5 && v[1] >= 449.5 && v[1] <= 455.5)
     );
 }
 
@@ -689,23 +689,28 @@ fn received_city_chats(sender: &[u8], messages: &[Vec<u8>]) -> openmt2001::netwo
         wait(handle, |u| matches!(u, Update::Validated));
         handle.bind_world(42).unwrap();
     }
-    for text in messages {
-        assert!(host.submit_chat(text.clone(), None).unwrap());
-    }
     let expected: Vec<Vec<u8>> = messages[messages.len().saturating_sub(10)..]
         .iter()
         .map(|text| [sender, b": ", text.as_slice()].concat())
         .collect();
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        if let Some(view) = client.chat_view()
-            && view.lines.iter().map(|line| &line.text).eq(&expected)
-        {
-            return view;
+    for text in messages {
+        assert!(host.submit_chat(text.clone(), None).unwrap());
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let last = [sender, b": ", text.as_slice()].concat();
+        loop {
+            if client
+                .chat_view()
+                .is_some_and(|view| view.lines.last().is_some_and(|line| line.text == last))
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "received city chat timeout");
+            std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(Instant::now() < deadline, "received city chat timeout");
-        std::thread::sleep(Duration::from_millis(5));
     }
+    let view = client.chat_view().unwrap();
+    assert!(view.lines.iter().map(|line| &line.text).eq(&expected));
+    view
 }
 
 #[test]
