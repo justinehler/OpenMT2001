@@ -494,7 +494,6 @@ impl Intro {
                                 view.detail_icons = std::mem::take(&mut previous.detail_icons);
                                 view.navigation = std::mem::take(&mut previous.navigation);
                                 view.navigator_input = previous.navigator_input.take();
-                                view.navigator_pressed = previous.navigator_pressed;
                                 view.auction_requests = previous.auction_requests.take();
                                 view.auction_audio_requests =
                                     previous.auction_audio_requests.take();

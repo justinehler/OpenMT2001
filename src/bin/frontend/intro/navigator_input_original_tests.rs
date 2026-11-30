@@ -319,6 +319,34 @@ fn original_tutorial_ten_navigator_held_pointer_passes() {
                 !intro.inspection.as_ref().unwrap().mouse_buttons[0],
                 "captured release clears the physical button level"
             );
+            // Continue past the two held events. A correct prompt count alone
+            // must not hide a lesson stalled before its final dismissal/End.
+            intro.dialog_physical_sample(process_frontend::PhysicalSample::Key {
+                key: winit::keyboard::PhysicalKey::Code(winit::keyboard::KeyCode::Enter),
+                down: true,
+                repeat: false,
+            });
+            intro.dialog_ui_event1().unwrap();
+            intro.dialog_physical_sample(process_frontend::PhysicalSample::Key {
+                key: winit::keyboard::PhysicalKey::Code(winit::keyboard::KeyCode::Enter),
+                down: false,
+                repeat: false,
+            });
+            let until = Instant::now() + Duration::from_secs(30);
+            loop {
+                let state = status(&mut intro, &sender);
+                // This CPU Inspection witness has no city renderer/audio
+                // presenter. Acknowledge its terminal presentation requests;
+                // script dispatch and completion persistence remain real.
+                for effect in &state.end_presentation {
+                    assert!(effect.apply(|_, _| Ok(true)).unwrap());
+                }
+                if state.tutorial_completed {
+                    break;
+                }
+                assert!(Instant::now() < until, "Tutorial 10 did not complete");
+                std::thread::sleep(Duration::from_millis(2));
+            }
             drop(intro);
             drop(sender);
             worker.join().unwrap();
