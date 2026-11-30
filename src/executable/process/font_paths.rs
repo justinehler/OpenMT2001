@@ -369,21 +369,21 @@ fn ntbs(raw: &RawPe<'_>, address: u32) -> Result<Vec<u8>, Absence> {
         if section.characteristics & 0x2000_0000 != 0 {
             continue;
         }
-        if let Some(offset) = rva.checked_sub(section.rva) {
-            if (offset as usize) < section.raw.len {
-                let max = (section.raw.len - offset as usize).min(260);
-                let bytes = raw
-                    .at(UserVa(address), max)
-                    .map_err(|_| Absence::Malformed)?;
-                let end = bytes
-                    .iter()
-                    .position(|&b| b == 0)
-                    .ok_or(Absence::Malformed)?;
-                if end == 0 || bytes[..end].iter().any(|b| b.is_ascii_control()) {
-                    return Err(Absence::Malformed);
-                }
-                return Ok(bytes[..end].to_vec());
+        if let Some(offset) = rva.checked_sub(section.rva)
+            && (offset as usize) < section.raw.len
+        {
+            let max = (section.raw.len - offset as usize).min(260);
+            let bytes = raw
+                .at(UserVa(address), max)
+                .map_err(|_| Absence::Malformed)?;
+            let end = bytes
+                .iter()
+                .position(|&b| b == 0)
+                .ok_or(Absence::Malformed)?;
+            if end == 0 || bytes[..end].iter().any(|b| b.is_ascii_control()) {
+                return Err(Absence::Malformed);
             }
+            return Ok(bytes[..end].to_vec());
         }
     }
     Err(Absence::Malformed)
