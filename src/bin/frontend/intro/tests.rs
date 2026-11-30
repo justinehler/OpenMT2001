@@ -4826,6 +4826,13 @@ fn starting_out_early_controls_and_options_remain_live() {
         after.running && !after.script_paused && after.failure.is_none(),
         "{after:?}"
     );
+    // Original 429b50 -> 481910(0) selects 1x when a tip opens.
+    // Reselect fast speed explicitly; dismissal does not restore it.
+    assert_eq!(
+        after.speed, 1,
+        "the first tip must select original 1x speed"
+    );
+    sender.send(FreshRequest::ToggleSpeed).unwrap();
     let deadline = Instant::now() + std::time::Duration::from_secs(5);
     loop {
         let next = status();
@@ -4864,14 +4871,22 @@ fn starting_out_early_controls_and_options_remain_live() {
                     Some(reply),
                 ))
                 .unwrap();
-            answer.recv().unwrap();
+            retained_prompts.borrow_mut().extend(answer.recv().unwrap());
+            let dismissed = status();
+            assert_eq!(dismissed.speed, 1, "every original tip selects 1x");
+            assert!(!dismissed.script_paused, "{dismissed:?}");
+            sender.send(FreshRequest::ToggleSpeed).unwrap();
         }
         if next.ticks >= 2000 {
             break;
         }
         assert!(
             Instant::now() < deadline,
-            "Starting Out failed to reach its first hourly ship"
+            "Starting Out failed to reach its first hourly ship: ticks={}, speed={}, running={}, paused={}",
+            next.ticks,
+            next.speed,
+            next.running,
+            next.script_paused
         );
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
