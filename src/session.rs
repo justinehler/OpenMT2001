@@ -2645,12 +2645,6 @@ impl level_script::Hooks for Hooks {
         (&mut self.frequency, &mut self.timers)
     }
     fn camera_mode(&mut self, arguments: &[Value]) -> Result<(), String> {
-        if arguments.first().is_some_and(
-            |v| matches!(v, Value::Number(mode) if matches!(crate::economy::ftol_low_word(*mode), 12 | 13)),
-        ) {
-            let (command, args) = level_script::camera::command(arguments)?;
-            return self.command(command, args);
-        }
         if !self.script_camera_result
             && let Some(camera) = &mut self.script_camera
         {
@@ -2665,6 +2659,28 @@ impl level_script::Hooks for Hooks {
         }
         let (command, args) = level_script::camera::command(arguments)?;
         self.command(command, args)
+    }
+    fn camera_mode_with_state(
+        &mut self,
+        arguments: &[Value],
+        state: &level_script::State<'_>,
+    ) -> Result<(), String> {
+        if !self.script_camera_result
+            && self.script_camera.is_some()
+            && let [Value::Number(mode), Value::Number(target)] = arguments
+            && crate::economy::ftol_low_word(*mode) == 13
+        {
+            let selected = crate::camera::script_api::selected_business(
+                state.businesses,
+                state.buildings,
+                state.categories,
+                crate::economy::ftol_low_word(*target) as u32,
+            )?;
+            return self
+                .camera(crate::camera::script_api::Request::Building(selected))
+                .map(|_| ());
+        }
+        self.camera_mode(arguments)
     }
     fn camera_view(&mut self, plan: bool) -> Result<(), String> {
         if let Some(camera) = &mut self.script_camera {

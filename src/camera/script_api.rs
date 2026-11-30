@@ -74,6 +74,8 @@ pub enum Request {
         target: u32,
     },
     View(u32),
+    /// Live selection admitted on the script thread before its ordered UI call.
+    Building(SelectedBuilding),
     SetPositionPath([u32; 12]),
     SetLookatPath([u32; 12]),
     CalculatePosition(u32),
@@ -170,7 +172,7 @@ impl Paths {
                 }
                 Ok::<_, String>(())
             })?,
-            Request::Mode { .. } | Request::View(_) => {
+            Request::Mode { .. } | Request::View(_) | Request::Building(_) => {
                 return Err("camera mode/view requires its UI owner".into());
             }
             Request::ActorPosition { .. } => {
@@ -319,6 +321,66 @@ fn cubic(path: &[u32; 12], t: f32) -> Result<[f32; 3], String> {
         *value = total.to_f32();
     }
     Ok(result)
+}
+
+/// A live building identity and exactly the fields read by 481cb0. Produce
+/// on Host's thread BEFORE its synchronous camera request. These words are
+/// not obtained from Inspection.scene, a saved snapshot or Status.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SelectedBuilding {
+    pub business_slot: u32,
+    pub building_slot: u32,
+    pub category_id: u32,
+    pub selected_xz_words: [u32; 2],
+    pub building_kind: u32,
+    pub entrance_words: [u32; 3],
+}
+
+/// 0x4d9d40 resolves the business and applies its selection before returning
+/// to Lua. Admit against the live pools here; no UI callback reenters the VM.
+pub fn selected_business(
+    businesses: &[[u8; 0x220]],
+    buildings: &[[u8; 0x394]],
+    categories: &[[u8; 0x17c]; 52],
+    target: u32,
+) -> Result<SelectedBuilding, String> {
+    let business = businesses
+        .get(target as usize)
+        .ok_or("Camera.SetMode13 business leaves current pool")?;
+    if business[0x21c] == 0 {
+        return Err("Camera.SetMode13 business is not live".into());
+    }
+    let slot = i16::from_le_bytes(business[8..10].try_into().unwrap());
+    let slot = usize::try_from(slot).map_err(|_| "Camera.SetMode13 building link is negative")?;
+    let building = buildings
+        .get(slot)
+        .ok_or("Camera.SetMode13 building leaves current pool")?;
+    let word = |at| u32::from_le_bytes(building[at..at + 4].try_into().unwrap());
+    if building[0x3f] == 0 || word(0x1c) != target {
+        return Err("Camera.SetMode13 live reciprocal link disagrees".into());
+    }
+    let offset = word(0x40)
+        .checked_sub(crate::building_geometry::V14_CATEGORY_BASE)
+        .ok_or("Camera.SetMode13 category precedes arena")?;
+    if offset % 0x17c != 0 || offset / 0x17c >= 52 {
+        return Err("Camera.SetMode13 category leaves arena".into());
+    }
+    let category = (offset / 0x17c) as usize;
+    let chains = crate::building_pool::category_chains(categories, buildings, 0x591318)?;
+    if !chains[category].contains(&slot) {
+        return Err("Camera.SetMode13 building is no longer linked".into());
+    }
+    let category_id = u32::from_le_bytes(categories[category][..4].try_into().unwrap());
+    Ok(SelectedBuilding {
+        business_slot: target,
+        building_slot: slot as u32,
+        category_id,
+        selected_xz_words: [word(0x0c), word(0x10)],
+        building_kind: word(0x24),
+        // Native reads these raw slots when its auto/non-landscape branch
+        // reaches them. Do not require count>0 or use Scene's Option entrance.
+        entrance_words: std::array::from_fn(|i| word(0x224 + i * 4)),
+    })
 }
 
 #[cfg(test)]

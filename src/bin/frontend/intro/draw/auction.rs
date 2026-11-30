@@ -65,9 +65,11 @@ impl Intro {
                     self.frame_layout,
                     self.frame_target.physical_size(),
                 ));
-            view.auction_panel.set_camera(
-                crate::auction_scene::Assets::camera_matrix_for_pose(camera, self.world_size)?,
-            );
+            view.auction_panel
+                .set_camera(crate::auction_scene::Assets::camera_matrix_for_pose(
+                    camera,
+                    self.world_size,
+                )?);
             view.auction
                 .update_spotlights(&self.renderer, &auction.spotlights)?;
             let scene = &view

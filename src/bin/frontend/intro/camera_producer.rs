@@ -588,6 +588,7 @@ pub(super) fn deliver(
 pub(super) struct TutorialStart {
     waiting: bool,
     held_frames: u32,
+    script_applied: bool,
 }
 impl TutorialStart {
     /// A tutorial whose script never moves the camera (or a restored save that
@@ -598,7 +599,11 @@ impl TutorialStart {
         Self {
             waiting: tutorial,
             held_frames: 0,
+            script_applied: false,
         }
+    }
+    pub(super) fn script_applied(&mut self) {
+        self.script_applied = true;
     }
     pub(super) fn holds_loading(
         &mut self,
@@ -607,7 +612,7 @@ impl TutorialStart {
         failed: bool,
     ) -> bool {
         self.waiting &= !failed
-            && (events_seen == 0 || turns_pending)
+            && ((events_seen == 0 && !self.script_applied) || turns_pending)
             && self.held_frames < Self::MAX_HELD_FRAMES;
         if self.waiting {
             self.held_frames += 1;

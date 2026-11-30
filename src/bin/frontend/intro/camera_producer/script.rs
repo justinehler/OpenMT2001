@@ -15,18 +15,70 @@ pub(in crate::intro) fn service(view: &mut Inspection, assets: &Assets) -> Resul
                     if let Request::ActorPosition { actor, component } = request {
                         return view.auction.script_actor_position(actor, component);
                     }
+                    let changes_view = matches!(
+                        request,
+                        Request::Mode { .. } | Request::Building(_) | Request::View(_)
+                    );
                     let mut state = View::read(view);
-                    let result = apply(
+                    let result = if let Request::Building(live) = request {
+                        let category = assets
+                            .selection
+                            .blocks
+                            .iter()
+                            .position(|b| b.id as u32 == live.category_id)
+                            .ok_or("Script camera category identity missing")?;
+                        let building = view
+                            .scene
+                            .inspection_buildings
+                            .iter()
+                            .position(|b| {
+                                b.runtime_slot.or(b.saved_slot) == Some(live.building_slot as usize)
+                                    && b.category as u32 == live.category_id
+                            })
+                            .ok_or("Script camera live building is not presented")?;
                         view.camera_producer
                             .as_mut()
-                            .ok_or("script camera producer absent")?,
-                        &mut state,
-                        request,
-                        &assets.selection,
-                        assets.navigation.camera,
-                    );
+                            .ok_or("script camera producer absent")?
+                            .event(
+                                &mut state,
+                                Event::Actor {
+                                    selected: crate::selection::Hit {
+                                        category,
+                                        building: Some(building),
+                                    },
+                                    auto_rotate: view.settings_menu.gameplay.auto_rotate,
+                                    origin: super::ActorOrigin::Tutorial,
+                                },
+                                Resolved::Actor(live),
+                                &assets.selection,
+                            )
+                            .map(|_| None)
+                    } else {
+                        apply(
+                            view.camera_producer
+                                .as_mut()
+                                .ok_or("script camera producer absent")?,
+                            &mut state,
+                            request,
+                            &assets.selection,
+                            assets.navigation.camera,
+                        )
+                    };
                     state.put(view);
+                    if result.is_ok() && changes_view {
+                        view.tutorial_start.script_applied();
+                        view.keys = [false; 4];
+                        view.taps = [false; 4];
+                        view.drag = [0; 2];
+                        view.mouse_buttons = [false; 2];
+                        view.hovered = None;
+                        view.title_state = None;
+                        if let Some(locator) = &mut view.locator {
+                            locator.dirty = true;
+                        }
+                    }
                     view.reframe_pending = true;
+
                     result
                 })?;
                 if service == crate::live_host::camera_bridge::Service::Idle {
@@ -95,7 +147,8 @@ pub(super) fn apply(
             mode: mode @ (3 | 6),
             ..
         } => Some(Event::ScriptKind(mode)),
-        Request::Mode { mode: 12 | 13, .. } => {
+        Request::Mode { mode: 12, target } => Some(Event::script_block(target, selection)?),
+        Request::Mode { mode: 13, .. } | Request::Building(_) => {
             return Err("script selection camera mode requires an admitted target producer".into());
         }
         Request::Mode { mode: 11, target } => Some(Event::ScriptDistrict {

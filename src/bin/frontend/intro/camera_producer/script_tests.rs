@@ -113,6 +113,22 @@ fn production_level_camera_dispatch_moves_city_and_auction_samples_and_reloads_f
     let creation = openmt2001::startup_rng::Snapshot::from_seed(17)
         .resident_creation(openmt2001::resident::AuxiliaryPool::for_residents());
     let mut world = level_startup::World::fresh(&image, &board, config, creation)?;
+    // Live reciprocal identity; numeric camera operands come from these pools,
+    // never the displayed scene. The asset identity below is synthetic.
+    world.ledgers.businesses[0][0x21c] = 1;
+    world.ledgers.businesses[0][8..10].copy_from_slice(&0i16.to_le_bytes());
+    world.buildings[0][0x3f] = 1;
+    put(&mut world.buildings[0], 0x1c, 0);
+    put(
+        &mut world.buildings[0],
+        0x40,
+        openmt2001::building_geometry::V14_CATEGORY_BASE,
+    );
+    put(&mut world.buildings[0], 0x44, 0);
+    put(&mut world.buildings[0], 0x0c, 18f32.to_bits());
+    put(&mut world.buildings[0], 0x10, 28f32.to_bits());
+    put(&mut world.categories[0], 0, 0);
+    put(&mut world.categories[0], 0x15c, 0x591318);
     let epoch = world.topology.epoch();
     let mut scripts = level_startup::Scripts::new(&image)?;
     let models = std::array::from_fn(|_| openmt2001::economy::ResidentModelBinding {
@@ -161,6 +177,23 @@ fn production_level_camera_dispatch_moves_city_and_auction_samples_and_reloads_f
     hooks.script_camera = Some(Box::new(move |request| {
         let mut camera = camera.lock().map_err(|_| "camera test poisoned")?;
         let (producer, view) = &mut *camera;
+        if let openmt2001::camera::script_api::Request::Building(live) = request {
+            assert_eq!(live.selected_xz_words, [18f32.to_bits(), 28f32.to_bits()]);
+            producer.event(
+                view,
+                Event::Actor {
+                    selected: crate::selection::Hit {
+                        category: 0,
+                        building: Some(0),
+                    },
+                    auto_rotate: false,
+                    origin: ActorOrigin::Tutorial,
+                },
+                Resolved::Actor(live),
+                &selection,
+            )?;
+            return Ok(None);
+        }
         script::apply(
             producer,
             view,
@@ -274,10 +307,84 @@ fn production_level_camera_dispatch_moves_city_and_auction_samples_and_reloads_f
         producer.sample_camera(&mut view.active.camera, 0.)?;
         producer.commit(view.active.camera, 0)?;
     }
-    execute(b"Camera.SetMode(BUILDINGCAM, 7)")?;
+    // 0x4d9d40 finishes selection before 0x4da030 changes the view.
+    execute(b"Camera.SetMode(BLOCKCAM, 0); Camera.SetPlanView()")?;
+    {
+        let camera = shared.lock().unwrap();
+        assert!(camera.1.strategic);
+        assert_eq!(camera.0.kind(), 4);
+    }
+    execute(b"Camera.SetCityView(); Camera.SetMode(BLOCKCAM, 0)")?;
+    {
+        let camera = shared.lock().unwrap();
+        assert!(!camera.1.strategic);
+        assert_eq!(camera.0.kind(), 12);
+        assert_eq!(camera.1.active.selected.unwrap().category, 0);
+    }
+    execute(b"Camera.SetMode(BUILDINGCAM, 0); Camera.SetPlanView(); Camera.SetCityView(); Camera.SetMode(BUILDINGCAM, 0)")?;
+    {
+        let camera = shared.lock().unwrap();
+        assert_eq!(camera.0.kind(), 13);
+        assert_eq!(camera.1.active.selected.unwrap().building, Some(0));
+    }
     drop(execute);
     assert!(
-        matches!(hooks.commands.last(), Some((openmt2001::level_script::Command::TutorialCameraMode, args)) if args == &[lua4::Value::Number(13.), lua4::Value::Number(7.)])
+        hooks.commands.is_empty(),
+        "camera effects must use one ordered transport"
     );
     Ok(())
+}
+
+#[test]
+fn camera_selection_and_script_calls_share_the_ordered_inbox() {
+    use openmt2001::{
+        camera::script_api::{Property, Request},
+        level_script::Hooks as _,
+    };
+    let mut hooks = openmt2001::session::Hooks::new();
+    let (handler, mut inbox) =
+        crate::live_host::camera_bridge::script_channel(91, Default::default());
+    hooks.script_camera = Some(handler);
+    let caller = std::thread::spawn(move || {
+        hooks
+            .camera_mode(&[lua4::Value::Number(12.), lua4::Value::Number(8.)])
+            .unwrap();
+        hooks.camera_view(true).unwrap();
+        hooks
+            .camera(Request::Set(Property::X, 42f32.to_bits()))
+            .unwrap();
+        assert_eq!(hooks.camera(Request::Get(Property::X)).unwrap(), Some(42.));
+        assert!(
+            hooks.commands.is_empty(),
+            "selection must not escape into a later Status batch"
+        );
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let mut observed = Vec::new();
+    while !caller.is_finished() {
+        assert!(std::time::Instant::now() < deadline, "camera queue stalled");
+        inbox
+            .try_script(|request| {
+                let result = matches!(request, Request::Get(_)).then_some(42.);
+                if !matches!(request, Request::Adopt(_)) {
+                    observed.push(request);
+                }
+                Ok(result)
+            })
+            .unwrap();
+        std::thread::yield_now();
+    }
+    caller.join().unwrap();
+    assert_eq!(
+        observed,
+        vec![
+            Request::Mode {
+                mode: 12,
+                target: 8
+            },
+            Request::View(3),
+            Request::Set(Property::X, 42f32.to_bits()),
+            Request::Get(Property::X),
+        ]
+    );
 }

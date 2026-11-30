@@ -86,6 +86,13 @@ pub trait Hooks: crate::map_script::Hooks {
         let (command, arguments) = camera::command(arguments)?;
         self.command(command, arguments)
     }
+    fn camera_mode_with_state(
+        &mut self,
+        arguments: &[Value],
+        _state: &State<'_>,
+    ) -> Result<(), String> {
+        self.camera_mode(arguments)
+    }
     fn camera_view(&mut self, plan: bool) -> Result<(), String> {
         self.command(
             if plan {
@@ -840,7 +847,7 @@ impl Bindings {
                 Ok(None)
             }
             701 => {
-                hooks.camera_mode(arguments)?;
+                hooks.camera_mode_with_state(arguments, state)?;
                 Ok(None)
             }
             700..=707 => {
