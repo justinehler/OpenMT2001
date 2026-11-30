@@ -6,6 +6,7 @@ use super::super::{
     process_image::Cells,
 };
 use super::*;
+use openmt2001::pe::PeImage;
 use std::{fs, path::PathBuf};
 fn path(key: &str) -> PathBuf {
     openmt2001::fixtures::path(key)
@@ -61,7 +62,6 @@ impl Inputs {
         i: &mut Images,
     ) -> Result<AwaitingOtherMainChildren, String> {
         Prefix::load(
-            &self.exe,
             &self.index,
             &self.archive,
             [640, 480],
@@ -71,13 +71,12 @@ impl Inputs {
         )
     }
     fn model(&self, id: PanelId) -> CpuModel {
-        let c = Cells::process_allocation(&self.exe).unwrap();
         let ordinal = match id {
             PanelId::A => 4,
             PanelId::G => 12,
             _ => panic!("test catalog slot"),
         };
-        let name = registration::asset(&c, Group::Primary, ordinal).unwrap();
+        let name = registration::asset(&data(&self.exe).models, Group::Primary, ordinal).unwrap();
         let e = self.index.find(&name).unwrap();
         let m = CachedMesh::parse(&self.archive[e.offset as usize..(e.offset + e.length) as usize])
             .unwrap();
@@ -172,8 +171,9 @@ fn actual_prefix_products_topology_aliases_and_same_model_authority() {
     //Fresh A/G initial materializations are separately owned; equality of the
     //archive span or definition is never used to invent general model aliasing.
     let g_before = original_g.frames.clone();
-    let c = Cells::process_allocation(&input.exe).unwrap();
-    p.resources.insert_primary(&c, original_g).unwrap();
+    p.resources
+        .insert_primary(&data(&input.exe).models, original_g)
+        .unwrap();
     let g = p.resources.model(PanelId::G).unwrap();
     assert_eq!(g.frames, g_before);
     assert_ne!(a_frames(p), g.frames[0].as_ptr());
@@ -212,7 +212,7 @@ fn actual_prefix_products_topology_aliases_and_same_model_authority() {
     );
     for (i, meta) in prefix.mode_metadata().iter().enumerate() {
         assert_eq!(
-            prefix.button(meta[3]),
+            prefix.button(meta.button),
             Some(prefix.alias(0x48c + i as u32 * 4).unwrap())
         );
     }
@@ -530,7 +530,6 @@ fn failed_new_candidate_and_duplicate_birth_never_replace_a_retained_product() {
     let before = format!("{:?}", t.fonts());
     assert!(
         Prefix::load(
-            &input.exe,
             &input.index,
             &input.archive[..1],
             [640, 480],
@@ -621,7 +620,7 @@ fn normal_text_field_admission_does_not_relax_old_raw_factory_unknown_reads() {
     let input = Inputs::supplied();
     let mut cells = Cells::process_allocation(&input.exe).unwrap();
     cells.heap_allocation(HEAP, 0x388).unwrap();
-    let mut b = super::super::primitive_factory::Builder::new(cells);
+    let mut b = super::super::primitive_factory::Builder::new(cells, data(&input.exe));
     assert!(b.panel(HEAP).err().unwrap().contains("producer"));
     let t = Text::normal_fields();
     assert_eq!((t.pitch, t.visible, t.font, t.dirty), (10, 64, 0, 0));
@@ -630,7 +629,7 @@ fn normal_text_field_admission_does_not_relax_old_raw_factory_unknown_reads() {
         let mut c = Cells::process_allocation(&input.exe).unwrap();
         c.heap_allocation(HEAP, 0x388).unwrap();
         c.set_word(HEAP + 0x188 + 0x140, pitch).unwrap();
-        let mut b = super::super::primitive_factory::Builder::new(c);
+        let mut b = super::super::primitive_factory::Builder::new(c, data(&input.exe));
         b.panel(HEAP).unwrap();
         let products = b.finish().unwrap();
         let actual = &products.texts[&(HEAP + 0x188)];
@@ -875,4 +874,8 @@ fn default_ret_reset_rejects_nonfinite_ratio_before_minimum_row_clamp() {
         assert_eq!(fonts.current, u32::MAX);
         assert_eq!(fonts.scratch, scratch);
     }
+}
+
+fn data(exe: &[u8]) -> std::sync::Arc<ConstructionData> {
+    ConstructionData::from_image(&PeImage::parse(exe).unwrap()).unwrap()
 }

@@ -3,6 +3,7 @@ use crate::{
     singleplayer::CampaignDescription,
     ui::{self, Surface},
 };
+use openmt2001::content_path::ContentPath as _;
 use openmt2001::{
     archive::ArchiveIndex,
     mesh::CachedMesh,
@@ -168,7 +169,7 @@ impl BrowserPanel {
                     .iter()
                     .map(Surface::from_cached_texture)
                     .collect(),
-                tab: fs::read(installer.join("Standard/fonts").join(name))
+                tab: fs::read(installer.content_join("Standard/fonts").content_join(name))
                     .map_err(|e| e.to_string())?,
             })
         })

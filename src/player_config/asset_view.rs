@@ -1,5 +1,6 @@
 //! Directory aliases for the installed layout, without copying original data.
 use super::GamePaths;
+use crate::content_path::ContentPath as _;
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path};
 
@@ -8,7 +9,7 @@ use std::{fs, path::Path};
 /// Only the per-user config directory is changed. Saved paths automatically
 /// fail validation and reopen setup if the original install is moved/deleted.
 pub(super) fn prepare(paths: &mut GamePaths, config_directory: &Path) -> Result<(), String> {
-    if !paths.assets.join("gamedata").is_dir() {
+    if !paths.assets.content_join("gamedata").is_dir() {
         return Ok(());
     }
     let source = fs::canonicalize(&paths.assets).map_err(|e| e.to_string())?;
@@ -24,7 +25,7 @@ pub(super) fn prepare(paths: &mut GamePaths, config_directory: &Path) -> Result<
         ("scripts", "scripts"),
         ("profiles", "profiles"),
     ] {
-        let target = source.join(name);
+        let target = source.content_join(name);
         if !target.is_dir() {
             continue;
         }

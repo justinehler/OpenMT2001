@@ -144,6 +144,9 @@ pub fn extract(
     players::extract(image.raw(), &mut builder)?;
     super::presentation::extract(image.raw(), &mut builder)?;
     super::model_references::extract_roofs(image.raw(), &mut builder)?;
+    super::model_references::extract_static(image.raw(), &mut builder)?;
+    super::model_references::extract_startup(image.raw(), &mut builder)?;
+    super::render_scenes::extract(image.raw(), &mut builder)?;
     super::residents::extract(image.raw(), &mut builder)?;
     super::process::extract_named(image, &mut builder)?;
     builder.finish()

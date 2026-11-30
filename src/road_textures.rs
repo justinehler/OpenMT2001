@@ -126,22 +126,9 @@ impl Loader {
 /// Finds `name` in `directory` without regard to case: the installer ships
 /// lower-case names while the original asks for `_A`/`_B`.
 fn find_file(directory: &Path, name: &str) -> Result<PathBuf, String> {
-    let exact = directory.join(name);
-    if exact.is_file() {
-        return Ok(exact);
-    }
-    let entries =
-        std::fs::read_dir(directory).map_err(|e| format!("{}: {e}", directory.display()))?;
-    for entry in entries.flatten() {
-        if entry
-            .file_name()
-            .to_string_lossy()
-            .eq_ignore_ascii_case(name)
-        {
-            return Ok(entry.path());
-        }
-    }
-    Err(format!("missing road texture {}", exact.display()))
+    crate::content_path::entry(directory, name)
+        .map_err(|e| format!("{}: {e}", directory.display()))?
+        .ok_or_else(|| format!("missing road texture {}", directory.join(name).display()))
 }
 
 #[cfg(test)]

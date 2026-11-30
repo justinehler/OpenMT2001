@@ -1,5 +1,6 @@
 //! Original Business Adjustment views over saved or live business records.
 use openmt2001::business_pool::BusinessCatalog;
+use openmt2001::content_path::ContentPath as _;
 #[derive(Debug, Clone)]
 pub struct Row {
     pub commodity: u32,
@@ -1204,7 +1205,7 @@ impl Assets {
             .iter()
             .map(|&i| Surface::from_cached_texture(&generic.textures[i]))
             .collect();
-        let tab = fs::read(installer.join("Standard/fonts/tahoma10bldnoantip.tab"))
+        let tab = fs::read(installer.content_join("Standard/fonts/tahoma10bldnoantip.tab"))
             .map_err(|e| e.to_string())?;
         let image = openmt2001::pe::PeImage::parse(exe)?;
         let body_color = u32::from_le_bytes(image.at(0x5362c0, 4)?.try_into().unwrap());
@@ -1225,13 +1226,13 @@ impl Assets {
             openmt2001::commodity_script::Bindings::register(&mut runtime, &image, 200)?;
         runtime.execute(
             "Business Adjustment default commodity catalog",
-            &fs::read(installer.join("scripts/DEFAULT/commoditysettings.lua"))
+            &fs::read(installer.content_join("scripts/DEFAULT/commoditysettings.lua"))
                 .map_err(|e| e.to_string())?,
             &mut |id, args| commodities.handle(id, args, &mut commodity),
         )?;
         runtime.execute(
             "Business Adjustment default product order",
-            &fs::read(installer.join("scripts/DEFAULT/businesssettings.lua"))
+            &fs::read(installer.content_join("scripts/DEFAULT/businesssettings.lua"))
                 .map_err(|e| e.to_string())?,
             &mut |id, args| business.handle(id, args, &mut state, &commodity),
         )?;
