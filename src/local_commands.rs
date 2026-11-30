@@ -208,53 +208,77 @@ impl<T: Clone> Queue<T> {
                     Err("queued command unexpectedly became immediate".into())
                 });
             }
-            apply(&message.command, &mut |command, schedule| {
-                let Schedule::Local {
-                    delayed,
-                    additional,
-                } = schedule
-                else {
-                    let Schedule::Normal { due } = schedule else {
-                        unreachable!()
-                    };
-                    if due as i32 <= clocks[1] as i32 {
-                        return Err(
-                            "original480900 immediate normal-event free fallthrough is unsupported"
-                                .into(),
-                        );
-                    }
-                    queue.insert(
-                        crate::scheduler::ClockDomain::Normal,
-                        due,
-                        Timed {
-                            due,
-                            command,
-                            direct: true,
-                        },
+            Self::apply_scheduling(queue, &message.command, clocks, &mut apply)
+        })
+    }
+    /// Apply a received late command before draining any timed nodes.
+    pub fn apply_immediate(
+        &mut self,
+        command: &T,
+        clocks: &[u32; 2],
+        mut apply: impl FnMut(
+            &T,
+            &mut dyn FnMut(T, Schedule) -> Result<(), String>,
+        ) -> Result<(), String>,
+    ) -> Result<(), String> {
+        Self::apply_scheduling(&mut self.queue, command, clocks, &mut apply)
+    }
+    fn apply_scheduling(
+        queue: &mut crate::scheduler::Queue<Timed<T>>,
+        command: &T,
+        clocks: &[u32; 2],
+        apply: &mut impl FnMut(
+            &T,
+            &mut dyn FnMut(T, Schedule) -> Result<(), String>,
+        ) -> Result<(), String>,
+    ) -> Result<(), String> {
+        apply(command, &mut |command, schedule| {
+            let Schedule::Local {
+                delayed,
+                additional,
+            } = schedule
+            else {
+                let Schedule::Normal { due } = schedule else {
+                    unreachable!()
+                };
+                if due as i32 <= clocks[1] as i32 {
+                    return Err(
+                        "original480900 immediate normal-event free fallthrough is unsupported"
+                            .into(),
                     );
-                    return Ok(());
-                };
-                let tick = clocks[0];
-                let due = if delayed {
-                    additional.wrapping_add(tick).wrapping_add(25)
-                } else {
-                    additional
-                };
-                Self::dispatch(
-                    queue,
+                }
+                queue.insert(
+                    crate::scheduler::ClockDomain::Normal,
+                    due,
                     Timed {
                         due,
                         command,
-                        direct: false,
+                        direct: true,
                     },
-                    tick,
-                    &mut |_| {
-                        Err("nested command requires synchronous consumer after delay wrap".into())
-                    },
-                )
-            })
+                );
+                return Ok(());
+            };
+            let tick = clocks[0];
+            let due = if delayed {
+                additional.wrapping_add(tick).wrapping_add(25)
+            } else {
+                additional
+            };
+            Self::dispatch(
+                queue,
+                Timed {
+                    due,
+                    command,
+                    direct: false,
+                },
+                tick,
+                &mut |_| {
+                    Err("nested command requires synchronous consumer after delay wrap".into())
+                },
+            )
         })
     }
+
     pub fn drain(
         &mut self,
         clocks: &mut [u32; 2],

@@ -48,14 +48,20 @@ impl Intro {
                 )?;
             }
             if view.ui_graph.is_none() {
+                let navigator_point = view.pointer.filter(|_| view.over_navigator());
+                let admission = crate::navigator::CaptionAdmission::from_status(
+                    view.live_status.as_ref(),
+                    view.prompts.blocks_controls(),
+                );
                 let navigator_tooltip = view
-                    .pointer
-                    .filter(|_| view.over_navigator())
-                    .and_then(|point| {
-                        self.assets
-                            .navigator
-                            .pick_inspection(&self.assets.selection.blocks, point)
-                    })
+                    .navigator_hover
+                    .update(
+                        self.assets.navigator.bounds,
+                        &self.assets.selection.blocks,
+                        navigator_point,
+                        admission,
+                    )
+                    .filter(|_| view.city_layers().hud_visible() && !view.strategic)
                     .map(|(category, point)| {
                         (self.assets.selection.blocks[category].text_id, point)
                     });
@@ -384,9 +390,15 @@ impl Intro {
                 .scene_pointer()
                 .filter(|_| !person_pool)
                 .and_then(|point| {
-                    self.assets
-                        .selection
-                        .pick(view.camera, &view.scene, point, view.selected)
+                    self.assets.selection.pick_restricted(
+                        view.camera,
+                        &view.scene,
+                        point,
+                        view.selected,
+                        view.live_status
+                            .as_ref()
+                            .and_then(|status| status.tutorial_interaction.building_restriction()),
+                    )
                 });
             // 4c2ba0 walks property pool 688740 or the left-Shift person
             // pool 6899a0, never road vehicles or entrance descriptors.
@@ -552,7 +564,7 @@ impl Intro {
                         })
                         .unwrap_or_else(|| "none".to_owned())
                 };
-                presenter.window.set_title(&format!(
+                presenter.set_title(&format!(
                     "OpenMT2001 - {} {} / selected: {} / hover: {} / {}",
                     view.live_status
                         .as_ref()

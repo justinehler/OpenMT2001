@@ -1564,8 +1564,12 @@ impl State {
             x0 * 8 + y1 + 1,
         ];
         // Original 4b48ee..4b4940 submits just the selected two-triangle
-        // base plate, not 8x8 grid lines. 4c3761 selects pulsating white for
-        // an eligible footprint or red for an invalid one.
+        // base plate, not 8x8 grid lines. 4c369a resets alpha on every held
+        // update before 4c3761 selects white (eligible) or red (invalid).
+        // Keep the subsequent pulse advance; the button-up path skips the reset.
+        if self.button_down {
+            self.plate_alpha = 0x80;
+        }
         let rgb = if self.footprint_allowed(rectangle) {
             0x00ff_ffff
         } else {
@@ -4141,6 +4145,89 @@ mod plate_readout_tests {
         let mut idle = planner();
         over(&mut idle, 4, 4);
         assert_eq!(idle.plate_cells.label(), "1 x 1");
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn held_plate_opacity_is_independent_of_rendered_frame_count() {
+        verify_held_plate_opacity(None);
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    #[ignore = "requires original executable and business settings"]
+    fn held_plate_opacity_with_original_business_limits() {
+        let executable = fs::read(openmt2001::fixtures::path("EXE")).unwrap();
+        let image = openmt2001::pe::PeImage::parse(&executable).unwrap();
+        let mut state = openmt2001::business_script::State::from_v14(&image).unwrap();
+        let commodities = openmt2001::commodity_script::State::from_v14(&image, [0; 5]).unwrap();
+        let mut runtime = openmt2001::lua4::Runtime::new().unwrap();
+        let bindings =
+            openmt2001::business_script::Bindings::register(&mut runtime, &image, 100).unwrap();
+        let source = fs::read(openmt2001::fixtures::path("BUSINESS_SETTINGS")).unwrap();
+        runtime
+            .execute("business settings", &source, &mut |id, args| {
+                bindings.handle(id, args, &mut state, &commodities)
+            })
+            .unwrap();
+        verify_held_plate_opacity(Some(state.info));
+    }
+
+    #[cfg(feature = "capture")]
+    fn verify_held_plate_opacity(catalog: Option<openmt2001::business_pool::BusinessCatalog>) {
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        if cfg!(windows) {
+            descriptor.backends = wgpu::Backends::DX12;
+        }
+        let renderer = pollster::block_on(Renderer::new(descriptor)).unwrap();
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("HELD_PLATE");
+        let path = scratch.0.join("plate.png");
+        for (allowed, expected_pixel) in [(true, [131u8, 132, 134, 255]), (false, [131, 4, 6, 255])]
+        {
+            let mut state = planner();
+            if let Some(catalog) = &catalog {
+                state.context.catalog = catalog.clone();
+            }
+            let last = (0..6)
+                .flat_map(|x| (0..6).map(move |y| [x, y]))
+                .find(|&[x, y]| state.footprint_allowed([0, 0, x, y]) == allowed)
+                .expect("business has valid and invalid footprint sizes");
+            over(&mut state, 0, 0);
+            state.mouse(true);
+            over(&mut state, last[0], last[1]);
+            let rectangle = [0, 0, last[0], last[1]];
+            assert_eq!(state.footprint_allowed(rectangle), allowed);
+            let mut first_frame = None;
+            for frame in 1..=17 {
+                let plate = state.grid_overlay(&renderer).unwrap().unwrap();
+                crate::capture_test::capture_standalone(&renderer, &plate, path.to_str().unwrap());
+                let png = fs::read(&path).unwrap();
+                if let Some(first) = &first_frame {
+                    assert_eq!(&png, first, "held frame {frame}, allowed={allowed}");
+                } else {
+                    let mut reader = png::Decoder::new(std::io::Cursor::new(&png))
+                        .read_info()
+                        .unwrap();
+                    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+                    let info = reader.next_frame(&mut pixels).unwrap();
+                    // Cell (0,0), away from edges: alpha 128 over the renderer's
+                    // clear colour, with white or red according to eligibility.
+                    let x = 60 * info.width / 640;
+                    let y = 60 * info.height / 480;
+                    let offset = ((y * info.width + x) * 4) as usize;
+                    for (&actual, expected) in pixels[offset..offset + 4].iter().zip(expected_pixel)
+                    {
+                        assert!(actual.abs_diff(expected) <= 1, "{actual} != {expected}");
+                    }
+                    first_frame = Some(png);
+                }
+                assert_eq!(state.plate_cells.rectangle(), rectangle);
+            }
+            state.mouse(false);
+            assert!(state.grid_overlay(&renderer).unwrap().is_none());
+            assert_eq!(state.placement_choices_pending, allowed);
+            assert_eq!(state.rectangle, allowed.then_some(rectangle));
+        }
     }
 
     #[test]

@@ -87,6 +87,34 @@ fn pair() -> (Owner, Attempt, Connection, Owner, Attempt, Connection) {
     assert_eq!(client.phase(), Ok(Phase::Lobby));
     (host, ha, hp, client, ca, cp.unwrap())
 }
+#[test]
+fn transport_end_is_visible_while_simulation_departures_are_deferred() {
+    let (host, ha, hp, client, ca, _) = pair();
+    host.begin_start(ha).unwrap();
+    let binding = host.bind_world(ha, 1).unwrap();
+    client.begin_start(ca).unwrap();
+    client.bind_world(ca, 2).unwrap();
+    let adapter =
+        crate::network::commands::Adapter::new(binding, true, 0, vec![Some(0), Some(hp.slot())])
+            .unwrap();
+    assert!(!host.connections_ended(binding).unwrap());
+    client.retire(ca).unwrap();
+    // Result presentation does not advance logic through the next authority
+    // grant. EOF must be observable before the command adapter admits Lost.
+    until(|| {
+        host.pump(ha, Some(binding)).unwrap();
+        host.connections_ended(binding).unwrap()
+    });
+    assert!(!adapter.connection_ended(1));
+    let wrong = SessionBinding {
+        world: 2,
+        ..binding
+    };
+    assert_eq!(host.connections_ended(wrong), Err(OwnerError::World));
+    host.retire(ha).unwrap();
+    assert_eq!(host.connections_ended(binding), Err(OwnerError::Phase));
+}
+
 fn write(socket: &mut TcpStream, bytes: &[u8]) {
     socket.set_nonblocking(true).unwrap();
     let mut at = 0;
