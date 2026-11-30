@@ -1654,6 +1654,37 @@ fn restart_connected_pair(host_quits_first: bool, swap_roles: bool, result: bool
             game + 1,
             sessions.each_ref().map(|s| s.world.clock.timing[0])
         );
+        if game == 0 {
+            let mut recipients = network::chat::Recipients::default();
+            recipients.all();
+            assert!(
+                sessions[0]
+                    .connected
+                    .as_ref()
+                    .unwrap()
+                    .worker
+                    .submit_chat(b"Previous city".to_vec(), Some(recipients))
+                    .unwrap()
+            );
+            run_connected(
+                &mut sessions,
+                &mut frames,
+                &assets,
+                "city chat delivered",
+                |sessions, _| {
+                    sessions.iter().all(|s| {
+                        !s.connected
+                            .as_ref()
+                            .unwrap()
+                            .worker
+                            .chat_view()
+                            .unwrap()
+                            .lines
+                            .is_empty()
+                    })
+                },
+            );
+        }
         if result && game == 0 {
             sessions[0]
                 .submit_command(
@@ -1757,6 +1788,12 @@ fn restart_test(body: impl FnOnce() + Send + 'static) {
 #[ignore = "requires original assets; two consecutive network games over TCP in the same processes"]
 fn consecutive_network_games_after_client_quit() {
     restart_test(|| restart_connected_pair(false, false, false));
+}
+
+#[test]
+#[ignore = "requires original assets; host takeover then another network game in the same processes"]
+fn consecutive_network_games_after_takeover() {
+    restart_test(|| restart_connected_pair(true, false, false));
 }
 
 #[test]
