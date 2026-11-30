@@ -503,6 +503,10 @@ fn public_effect_receipts_precede_cleanup_profile_and_completion() {
         if !fail_frontend {
             host.run_end_steps(&mut transaction).unwrap();
             assert!(host.result_completed && cleaned.get() && profile.exists());
+            assert!(
+                !host.direct_end_pending(),
+                "completed statistics must accept Close"
+            );
         }
         assert_eq!(catalog.levels[0].attempts(), u32::from(!fail_frontend));
     }
