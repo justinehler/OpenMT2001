@@ -160,3 +160,22 @@ fn original_character_art_and_camera_curves_equal_each_builds_own_words() {
         }
     }
 }
+
+#[test]
+fn module_picking_faces_close_a_box() {
+    use crate::game_data::presentation::PickingBoxFaces;
+    assert!(PickingBoxFaces::new(crate::gameplay_values::render::PICKING_BOX_FACES).is_some());
+}
+
+#[test]
+#[ignore = "requires supplied original 1.4 executable"]
+fn module_picking_faces_equal_the_supplied_executable() {
+    let bytes = std::fs::read(crate::fixtures::path("EXE")).unwrap();
+    let faces = crate::gameplay_values::render::PICKING_BOX_FACES;
+    for (i, corner) in faces.as_flattened().iter().enumerate() {
+        assert!(
+            *corner as u32 == word(&bytes, 0x15c724 + i * 4).unwrap(),
+            "entry {i}"
+        );
+    }
+}

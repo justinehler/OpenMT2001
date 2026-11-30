@@ -5,7 +5,6 @@
 pub(super) type Mask = &'static [(u8, u8)];
 pub(super) const LEA: Mask = &[(0x8d, 0xff), (0, 0)];
 pub(super) const WORD_LOAD: Mask = &[(0x66, 0xff), (0x8b, 0xff), (0, 0)];
-pub(super) const FLOAT_STORE: Mask = &[(0xd9, 0xff), (0x18, 0x38)];
 pub(super) const FLOAT_LOAD: Mask = &[(0xd9, 0xff), (0, 0x38)];
 pub(super) const INTEGER_LOAD: Mask = &[(0xdb, 0xff), (0, 0x38)];
 pub(super) const FLOAT_MULTIPLY: Mask = &[(0xd8, 0xff), (0x08, 0x38)];

@@ -15,10 +15,6 @@ impl Shape {
 }
 pub(in crate::executable) const X87_ABSOLUTE: Shape =
     Shape(&[(0xd8, 0xfe), (0x05, 0xc7), ANY, ANY, ANY, ANY]);
-pub(in crate::executable) const BYTE_INDEXED: Shape =
-    Shape(&[(0x8a, 0xff), (0x80, 0xc0), ANY, ANY, ANY, ANY]);
-pub(in crate::executable) const BYTE_COMPARE: Shape =
-    Shape(&[(0x80, 0xff), (0xb8, 0xf8), ANY, ANY, ANY, ANY, ANY]);
 pub(in crate::executable) const DWORD_INDEXED: Shape =
     Shape(&[(0x8b, 0xff), (0x80, 0xc0), ANY, ANY, ANY, ANY]);
 pub(in crate::executable) const DWORD_TABLE: Shape =

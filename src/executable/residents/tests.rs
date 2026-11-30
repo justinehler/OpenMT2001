@@ -1,5 +1,5 @@
 use super::*;
-use crate::{executable::notice::Report, pe::PeImage};
+use crate::{executable::notice::Report, gameplay_values::residents as values, pe::PeImage};
 
 fn put(bytes: &mut [u8], at: usize, value: u32) {
     bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
@@ -34,21 +34,9 @@ fn add_family(b: &mut [u8], base: u32, code: usize, data: usize) {
     crate::executable::resident_testing::write_code(
         b,
         code,
-        [va, va + 0x200, va + 0x400, va + 0x600, va + 0x800],
+        [va, va + 0x400, va + 0x600, va + 0x800],
         17,
     );
-    for field in 0..5 {
-        for class in 0..3 {
-            put(
-                b,
-                data + class * 84 + field * 4,
-                (101. + class as f32 * 7. + field as f32).to_bits(),
-            );
-        }
-    }
-    for field in 0..6 {
-        put(b, data + 0x200 + field * 4, (31. + field as f32).to_bits());
-    }
     for pair in 0..56 {
         let at = data + 0x400 + pair * 4;
         b[at..at + 2].copy_from_slice(&(pair as u16 + 400).to_le_bytes());
@@ -67,15 +55,6 @@ fn moved_layout_products_and_consumers_preserve_fields() {
         }
         let image = PeImage::parse(&b).unwrap();
         let data = image.game_data().unwrap();
-        assert_eq!(
-            data.get(CLASS_WEIGHTS).unwrap().rows[2],
-            [115., 117., 118., 116., 119.]
-        );
-        assert_eq!(
-            data.get(SPEED_DEFAULTS).unwrap().by_age,
-            [31., 32., 33., 34., 35.]
-        );
-        assert_eq!(data.get(SPEED_DEFAULTS).unwrap().variation, 36.);
         assert_eq!(data.get(MOVEMENT_BOUNDARY).unwrap().distance, 317);
         assert_eq!(data.get(ANIMATION_RANGES).unwrap().by_age[0][0], [442, 445]);
         assert_eq!(
@@ -83,16 +62,6 @@ fn moved_layout_products_and_consumers_preserve_fields() {
             data.get(ANIMATION_RANGES).unwrap().by_age[4]
         );
         assert_eq!(data.get(HOUSING_AFFORDABILITY).unwrap().factor, 83.25);
-        let classes = crate::resident::ClassWeights::from_parameters(
-            "ClassWeighting high quality 7\nClassWeighting high quality 9",
-            &image,
-        )
-        .unwrap();
-        assert_eq!(classes.rows[2], [115., 117., 9., 116., 119.]);
-        let speeds =
-            crate::resident::MovementSettings::from_parameters("PeopleSpeed adult 93", &image)
-                .unwrap();
-        assert_eq!(speeds.speed_by_age, [31., 32., 93., 34., 35.]);
         assert_eq!(
             crate::housing::Settings::from_parameters("", &image)
                 .unwrap()
@@ -119,14 +88,6 @@ fn duplicate_families_are_ambiguous_and_animation_degrades() {
     let image = PeImage::parse(&b).unwrap();
     let data = image.game_data().unwrap();
     assert_eq!(
-        data.get(CLASS_WEIGHTS).unwrap_err().reason,
-        Absence::Ambiguous
-    );
-    assert_eq!(
-        data.get(SPEED_DEFAULTS).unwrap_err().reason,
-        Absence::Ambiguous
-    );
-    assert_eq!(
         data.get(MOVEMENT_BOUNDARY).unwrap_err().reason,
         Absence::Ambiguous
     );
@@ -146,65 +107,65 @@ fn duplicate_families_are_ambiguous_and_animation_degrades() {
     );
 }
 #[test]
-fn complete_overrides_do_not_require_executable_defaults() {
+fn resident_defaults_do_not_require_executable_tables() {
     let mut b = fixture(0x680000);
     b[0x400..].fill(0);
     let image = PeImage::parse(&b).unwrap();
-    let mut parameters = String::new();
-    for class in ["low", "medium", "high"] {
-        for metric in ["value", "prestige", "quality", "distance", "microdistance"] {
-            parameters += &format!("ClassWeighting {class} {metric} 137\n");
-        }
-    }
-    for role in [
-        "child",
-        "teenager",
-        "adult",
-        "oap",
-        "tourist",
-        "displacement",
-    ] {
-        parameters += &format!("PeopleSpeed {role} 29\n");
-    }
-    assert_eq!(
-        crate::resident::ClassWeights::from_parameters(&parameters, &image)
-            .unwrap()
-            .rows,
-        [[137.; 5]; 3]
-    );
-    assert_eq!(
-        crate::resident::MovementSettings::from_parameters(&parameters, &image)
-            .unwrap()
-            .variation,
-        29.
-    );
-    assert!(
-        crate::resident::MovementSettings::from_parameters("PeopleSpeed adult 9", &image).is_err()
-    );
+    let defaults = crate::resident::ClassWeights::from_parameters("", &image).unwrap();
+    let movement = crate::resident::MovementSettings::from_parameters("", &image).unwrap();
+    assert_eq!(defaults.rows, values::CLASS_WEIGHTS.rows);
+    assert_eq!(movement.speed_by_age, values::SPEED_DEFAULTS.by_age);
+    assert_eq!(movement.variation, values::SPEED_DEFAULTS.variation);
     let mut builder = StoreBuilder::new(Report::default());
     extract(image.raw(), &mut builder).unwrap();
     assert!(builder.finish().unwrap().require_city("unrelated").is_ok());
 }
 
 #[test]
-fn malformed_defaults_do_not_override_valid_parameters() {
-    let mut b = fixture(0x680000);
-    put(&mut b, 0x1200, f32::NAN.to_bits());
-    put(&mut b, 0x1000, f32::NAN.to_bits());
-    let image = PeImage::parse(&b).unwrap();
-    assert!(
-        crate::resident::MovementSettings::from_parameters("PeopleSpeed adult 8", &image).is_err()
-    );
-    let overridden =
-        crate::resident::MovementSettings::from_parameters("PeopleSpeed child 8", &image).unwrap();
-    assert_eq!(overridden.speed_by_age, [8., 32., 33., 34., 35.]);
-    assert!(crate::resident::ClassWeights::from_parameters("", &image).is_err());
-    assert_eq!(
-        crate::resident::ClassWeights::from_parameters("ClassWeighting low value 8", &image)
-            .unwrap()
-            .rows[0],
-        [8., 103., 104., 102., 105.]
-    );
+fn parameters_override_only_the_cells_they_name() {
+    let image_bytes = fixture(0x680000);
+    let image = PeImage::parse(&image_bytes).unwrap();
+    let classes = crate::resident::ClassWeights::from_parameters(
+        "ClassWeighting high quality 137\nClassWeighting high quality 139",
+        &image,
+    )
+    .unwrap();
+    let mut expected = values::CLASS_WEIGHTS.rows;
+    expected[2][2] = 139.;
+    assert_eq!(classes.rows, expected);
+    let speeds =
+        crate::resident::MovementSettings::from_parameters("PeopleSpeed adult 93", &image).unwrap();
+    let mut expected = values::SPEED_DEFAULTS.by_age;
+    expected[2] = 93.;
+    assert_eq!(speeds.speed_by_age, expected);
+}
+
+#[test]
+#[ignore = "requires supplied original 1.4 executable"]
+fn module_resident_defaults_equal_the_supplied_executable() {
+    let bytes = std::fs::read(crate::fixtures::path("EXE")).unwrap();
+    let raw = RawPe::parse(&bytes).unwrap();
+    let own = |address| word(raw.at(UserVa(address), 4).unwrap());
+    for (class, row) in values::CLASS_WEIGHTS.rows.iter().enumerate() {
+        for (metric, offset) in [0, 8, 12, 4, 16].into_iter().enumerate() {
+            assert!(
+                row[metric].to_bits() == own(0x53a6d8 + class as u32 * 84 + offset),
+                "class field {class}/{metric}"
+            );
+        }
+    }
+    let speeds = values::SPEED_DEFAULTS;
+    for (index, value) in speeds
+        .by_age
+        .into_iter()
+        .chain([speeds.variation])
+        .enumerate()
+    {
+        assert!(
+            value.to_bits() == own(0x53a5c0 + index as u32 * 4),
+            "speed field {index}"
+        );
+    }
 }
 
 /// Oracle offsets are independently recorded metadata. Compare the supplied
@@ -212,11 +173,11 @@ fn malformed_defaults_do_not_override_valid_parameters() {
 #[test]
 #[ignore = "requires the player's four executable fixtures"]
 fn originals_match_each_copys_own_positions_and_structural_discovery() {
-    for (fixture, [affordability, speed, animation, classes, boundary]) in [
-        ("EXE_10", [0x12a5e0, 0x12a650, 0x12a684, 0x12a768, 0x12a8a4]),
-        ("EXE_12", [0x12b478, 0x12b4e8, 0x12b51c, 0x12b600, 0x12b73c]),
-        ("EXE_13", [0x1384a8, 0x138518, 0x13854c, 0x138630, 0x13876c]),
-        ("EXE", [0x13a54c, 0x13a5c0, 0x13a5f4, 0x13a6d8, 0x13a814]),
+    for (fixture, [affordability, animation, boundary]) in [
+        ("EXE_10", [0x12a5e0, 0x12a684, 0x12a8a4]),
+        ("EXE_12", [0x12b478, 0x12b51c, 0x12b73c]),
+        ("EXE_13", [0x1384a8, 0x13854c, 0x13876c]),
+        ("EXE", [0x13a54c, 0x13a5f4, 0x13a814]),
     ] {
         let bytes = std::fs::read(crate::fixtures::path(fixture)).unwrap();
         let raw = RawPe::parse(&bytes).unwrap();
@@ -229,29 +190,6 @@ fn originals_match_each_copys_own_positions_and_structural_discovery() {
             },
             Source::new(&raw),
         ] {
-            let weights = source.class_weights().unwrap();
-            for class in 0..3 {
-                for (metric, offset) in [0, 8, 12, 4, 16].into_iter().enumerate() {
-                    let at = classes + class * 84 + offset;
-                    assert!(
-                        weights.rows[class][metric].to_bits() == word(&bytes[at..at + 4]),
-                        "class field {fixture}/{class}/{metric}"
-                    );
-                }
-            }
-            let speeds = source.speeds().unwrap();
-            for (index, value) in speeds
-                .by_age
-                .into_iter()
-                .chain([speeds.variation])
-                .enumerate()
-            {
-                let at = speed + index * 4;
-                assert!(
-                    value.to_bits() == word(&bytes[at..at + 4]),
-                    "speed field {fixture}/{index}"
-                );
-            }
             let ranges = source.animation().unwrap();
             for (age, offset) in [168, 56, 0, 112, 0].into_iter().enumerate() {
                 for action in 0..14 {
@@ -317,14 +255,6 @@ fn originals_match_each_copys_own_positions_and_structural_discovery() {
         }
         let image = PeImage::parse(&bytes).unwrap();
         assert!(
-            image.game_data().unwrap().get(CLASS_WEIGHTS).is_ok(),
-            "named weights {fixture}"
-        );
-        assert!(
-            image.game_data().unwrap().get(SPEED_DEFAULTS).is_ok(),
-            "named speed {fixture}"
-        );
-        assert!(
             image.game_data().unwrap().get(MOVEMENT_BOUNDARY).is_ok(),
             "named boundary {fixture}"
         );
@@ -385,7 +315,6 @@ fn every_instruction_operand_is_wildcarded() {
     for (mask, opcode, extension) in [
         (LEA, &[0x8d][..], None),
         (WORD_LOAD, &[0x66, 0x8b][..], None),
-        (FLOAT_STORE, &[0xd9][..], Some(3)),
         (FLOAT_LOAD, &[0xd9][..], Some(0)),
         (INTEGER_LOAD, &[0xdb][..], Some(0)),
         (FLOAT_MULTIPLY, &[0xd8][..], Some(1)),
@@ -432,16 +361,11 @@ fn operand_variation_does_not_change_named_products() {
         crate::executable::resident_testing::write_code(
             &mut bytes,
             0x400,
-            [0x697000, 0x697200, 0x697400, 0x697600, 0x697800],
+            [0x697000, 0x697400, 0x697600, 0x697800],
             variant,
         );
         let image = PeImage::parse(&bytes).unwrap();
         let data = image.game_data().unwrap();
-        assert_eq!(
-            data.get(CLASS_WEIGHTS).unwrap().rows[2],
-            [115., 117., 118., 116., 119.]
-        );
-        assert_eq!(data.get(SPEED_DEFAULTS).unwrap().variation, 36.);
         assert_eq!(data.get(MOVEMENT_BOUNDARY).unwrap().distance, 317);
         assert_eq!(data.get(ANIMATION_RANGES).unwrap().by_age[0][0], [442, 445]);
         assert_eq!(data.get(HOUSING_AFFORDABILITY).unwrap().factor, 83.25);
@@ -456,15 +380,10 @@ fn city_fixture_code_uses_relocated_authored_data() {
     put(&mut bytes, 0x178 + 40 + 8, 0x10000);
     put(&mut bytes, 0x178 + 40 + 16, 0x10000);
     let raw = RawPe::parse(&bytes).unwrap();
-    let speed = raw
-        .file_offset(super::super::schema::UserVa(0x53a5c0), 4)
-        .unwrap()
-        .0;
     let commodity = raw
         .file_offset(super::super::schema::UserVa(0x53be98), 32 * 28)
         .unwrap()
         .0;
-    put(&mut bytes, speed, 169.25_f32.to_bits());
     // Main's economy/label fixture already supplies this shared catalogue.
     for row in 0..32 {
         put(&mut bytes, commodity + row * 28, row as u32);
@@ -474,7 +393,6 @@ fn city_fixture_code_uses_relocated_authored_data() {
     let source = Source::new(&raw);
     let authored = raw.base().0 + raw.sections().last().unwrap().rva;
     assert_eq!(source.class_base().unwrap(), authored + 0x80);
-    assert_eq!(source.speeds().unwrap().by_age[0], 169.25);
     assert!(source.animation().is_ok());
     assert!(source.boundary().is_ok());
     assert!(source.affordability().is_ok());

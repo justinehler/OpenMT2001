@@ -30,6 +30,9 @@ pub mod ffmpeg_path;
 pub mod fixtures;
 /// Named, typed inputs retained independently of their source representation.
 pub mod game_data;
+pub mod gameplay_values;
+#[cfg(test)]
+mod gameplay_values_tests;
 pub mod geometry;
 pub mod hourly;
 pub mod housing;

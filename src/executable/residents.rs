@@ -2,12 +2,13 @@
 //! and relationships; payload values and short fingerprints are never anchors.
 use super::{raw_pe::RawPe, schema::UserVa};
 use crate::game_data::{self, Absence, GameItem, ItemKey, Requirement, SourceId, StoreBuilder};
+use crate::gameplay_values;
 use game_data::residents::*;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
 mod instructions;
-use instructions::{FLOAT_LOAD, FLOAT_MULTIPLY, FLOAT_STORE, INTEGER_LOAD, LEA, WORD_LOAD, memory};
+use instructions::{FLOAT_LOAD, FLOAT_MULTIPLY, INTEGER_LOAD, LEA, WORD_LOAD, memory};
 
 pub(super) fn extract(raw: &RawPe<'_>, builder: &mut StoreBuilder) -> Result<(), String> {
     let source = Source::new(raw);
@@ -15,13 +16,13 @@ pub(super) fn extract(raw: &RawPe<'_>, builder: &mut StoreBuilder) -> Result<(),
         builder,
         CLASS_WEIGHTS,
         "Resident class weights",
-        source.class_weights(),
+        Ok(gameplay_values::residents::CLASS_WEIGHTS),
     )?;
     add(
         builder,
         SPEED_DEFAULTS,
         "Resident movement",
-        source.speeds(),
+        Ok(gameplay_values::residents::SPEED_DEFAULTS),
     )?;
     add(
         builder,
@@ -156,47 +157,6 @@ impl<'a, 'b> Source<'a, 'b> {
                 }
                 (fields == 5 && self.raw.at(UserVa(base), 2 * 84 + 20).is_ok()).then_some(base)
             })
-        })
-    }
-    fn class_weights(&self) -> Result<ClassWeights, Absence> {
-        let base = self.class_base()?;
-        let mut rows = [[0.; 5]; 3];
-        for (class, row) in rows.iter_mut().enumerate() {
-            for (metric, offset) in [0, 8, 12, 4, 16].into_iter().enumerate() {
-                row[metric] = self.scalar(
-                    0x53a6d8 + class as u32 * 84 + offset,
-                    base + class as u32 * 84 + offset,
-                )?;
-            }
-        }
-        Ok(ClassWeights { rows })
-    }
-    fn speeds(&self) -> Result<SpeedDefaults, Absence> {
-        let base = self.location(0x53a5c0, || {
-            self.code_candidates(|bytes, i| {
-                // 43843d..4385af: six FSTP targets, one per default cell.
-                let base = memory(bytes.get(i..)?, FLOAT_STORE)?.address;
-                let code = bytes.get(i..(i + 0x300).min(bytes.len()))?;
-                let stores: Vec<_> = (0..code.len())
-                    .filter_map(|at| memory(&code[at..], FLOAT_STORE).map(|m| m.address))
-                    .take(6)
-                    .collect();
-                (stores.len() == 6
-                    && stores
-                        .iter()
-                        .enumerate()
-                        .all(|(n, x)| base.checked_add(n as u32 * 4) == Some(*x))
-                    && self.raw.at(UserVa(base), 24).is_ok())
-                .then_some(base)
-            })
-        })?;
-        let mut values = [0.; 6];
-        for (n, v) in values.iter_mut().enumerate() {
-            *v = self.scalar(0x53a5c0 + n as u32 * 4, base + n as u32 * 4)?;
-        }
-        Ok(SpeedDefaults {
-            by_age: values[..5].try_into().map_err(|_| Absence::Malformed)?,
-            variation: values[5],
         })
     }
     fn animation(&self) -> Result<AnimationRanges, Absence> {
