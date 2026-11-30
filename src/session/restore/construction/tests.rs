@@ -24,6 +24,7 @@ pub(in crate::session::restore) fn image_bytes() -> Vec<u8> {
             bytes[0x1368b8 + y * 113 + x] = b'+';
         }
     }
+    crate::executable::world::testing::write_catalogs(&mut bytes, 0x1387a0, 0x139980);
     bytes
 }
 

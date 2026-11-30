@@ -707,6 +707,43 @@ impl Assets {
             .collect::<Vec<_>>();
         renderer.prepare(&draws, VIEW, None)
     }
+    /// Engine-owned, noninteractive notice banner; no original panel background.
+    pub fn prepare_content_notice(
+        &self,
+        renderer: &Renderer,
+        lines: &[String],
+    ) -> Result<PreparedScene, String> {
+        let mut art = Surface::solid();
+        art.rect([8., 396., 632., 472.], [0xf0202938; 4]);
+        let mut fonts = self.font3.clone();
+        for (row, line) in lines.iter().take(3).enumerate() {
+            let encoded = line
+                .bytes()
+                .take(100)
+                .map(|byte| {
+                    if (32..=126).contains(&byte) {
+                        byte - 32
+                    } else {
+                        b'?' - 32
+                    }
+                })
+                .collect::<Vec<_>>();
+            crate::ui::text_widget_style9(
+                &mut fonts,
+                &self.tab3,
+                &encoded,
+                [16., 401. + row as f32 * 22., 624., 423. + row as f32 * 22.],
+                if row == 0 { 0xffffd282 } else { 0xffffffff },
+            )?;
+        }
+        let mut surfaces = vec![art];
+        surfaces.extend(fonts);
+        renderer.prepare(
+            &surfaces.iter().map(Surface::draw).collect::<Vec<_>>(),
+            VIEW,
+            None,
+        )
+    }
     fn engine_page_surfaces(
         &self,
         page: &crate::render_settings::EnginePage,

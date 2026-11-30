@@ -104,7 +104,7 @@ fn run(era: bool) {
         source.hooks.utilities.owners=[1,2,3,4];
         source.hooks.utilities.enabled=[true,false,true,false];
         source.hooks.utilities.totals=[5.,6.,7.,8.];
-        source.allocation_next=0x1f000000;
+        source.allocation_next=0x2e000000;
         source.live_commands.restore_queued(Command::CategoryReady{category:0},
             scheduler::ClockDomain::Normal,650,650,true);
         let category_ids:Vec<_>=source.world.categories.iter().map(|category| {
@@ -153,7 +153,7 @@ fn run(era: bool) {
         let economy=ext.required(12).unwrap();
         assert_eq!((0..12).map(|i|word(economy,i*4)).collect::<Vec<_>>(),
             [1,2,3,4,1,0,1,0,0x40a00000,0x40c00000,0x40e00000,0x41000000]);
-        assert_eq!(word(ext.required(3).unwrap(),32),0x1f000000);
+        assert_eq!(word(ext.required(3).unwrap(),32),0x2e000000);
         assert_eq!(verified_modern_presentation_queue(&saved).unwrap(),[true]);
         assert_eq!(intro(&mut source),if era{vec![(1249,0)]}else{vec![]});
         // Later Session state cannot enter the callback's completed owned bytes.
@@ -167,7 +167,7 @@ fn run(era: bool) {
         assert_eq!(SaveFile::parse(&manual).unwrap().session_option_word().unwrap(), 2);
         assert_eq!(loaded.world.clock.calendar[3],if era{239}else{23});
         assert_eq!(loaded.hooks.utilities.owners,[1,2,3,4]);
-        assert_eq!(loaded.hooks.utilities.totals,[5.,6.,7.,8.]);assert_eq!(loaded.allocation_next,native_allocation_next.max(0x1f000000));
+        assert_eq!(loaded.hooks.utilities.totals,[5.,6.,7.,8.]);assert_eq!(loaded.allocation_next,native_allocation_next.max(0x2e000000));
         assert_eq!(intro(&mut loaded),if era{vec![(1250,0)]}else{vec![]});
         let queue=loaded.live_commands.snapshot().unwrap();assert_eq!(queue.len(),1);
         assert!(matches!(queue[0],(scheduler::ClockDomain::Normal,650,650,true,Command::CategoryReady{category:0})));
@@ -209,6 +209,21 @@ fn run(era: bool) {
         assert!(real_host.policy.calendar.autosave_disabled);assert!(real_host.autosave_status.is_none());
         assert_eq!(recovering.world.clock.calendar,[0,1,0,24,1]);
         assert_eq!(std::fs::read(&prior).unwrap(),bytes);
+
+        // Even a comparison caller that forces another midnight after the
+        // result must not reach the autosave producer or surface a save error.
+        real_host.policy.scheduler.network_enabled=false;
+        real_host.policy.calendar.autosave_disabled=false;
+        recovering.world.city.result_notice=true;
+        recovering.world.clock.calendar=[23,0,0,23,0];
+        recovering.world.clock.timing=[1000,624,624,14999,0,1];
+        real_host.autosave_status=None;
+        real_host.tick(&mut recovering,&assets);
+        assert!(real_host.failure.is_none(),"{:?}",real_host.failure);
+        assert!(real_host.autosave_status.is_none());
+        assert_eq!(recovering.world.clock.calendar,[0,1,0,24,1]);
+        assert_eq!(std::fs::read(&prior).unwrap(),bytes);
+        recovering.world.city.result_notice=false;
 
         if !era {
             // Controlled real consumer coverage; the production Intro producer

@@ -4,6 +4,42 @@ use openmt2001::network::{
     lobby::{Settings, Slot, Snapshot, worker::View},
 };
 
+#[test]
+fn per_peer_economy_blanks_authority_footprint_cache_but_keeps_shared_fields() {
+    let make = |cached_max: u32| {
+        let mut record = vec![7; 80]; // Utility and property state.
+        record.extend_from_slice(&[0; 9 + 12]); // Pause and frequency words.
+        record.extend_from_slice(&40u32.to_le_bytes());
+        record.extend_from_slice(&[3; 40]); // Two process timer records.
+        record.extend_from_slice(&[5; 8]); // Building selection pair.
+        record.extend_from_slice(&[9; 16]); // Construction quote scratch.
+        for _ in 0..52 {
+            record.extend_from_slice(&1u32.to_le_bytes());
+            record.extend_from_slice(&cached_max.to_le_bytes());
+        }
+        record
+    };
+    let (mut host, mut client) = (make(15), make(8));
+    assert_ne!(host, client);
+    per_peer_economy(&mut host, 80).unwrap();
+    per_peer_economy(&mut client, 80).unwrap();
+    assert_eq!(host, client);
+    assert_eq!(&host[..80], &[7; 80]);
+    let end = 80 + 9 + 12 + 4 + 40;
+    assert_eq!(&host[end..end + 8], &[5; 8]);
+    client[0] ^= 1;
+    assert_ne!(host, client, "utility state must still be compared");
+    client[0] ^= 1;
+    client[end] ^= 1;
+    assert_ne!(host, client, "building selection must still be compared");
+}
+
+#[test]
+fn per_peer_economy_rejects_truncated_cache() {
+    let mut record = vec![0; 80 + 9 + 12 + 4 + 24 + 52 * 8 - 1];
+    assert!(per_peer_economy(&mut record, 80).is_err());
+}
+
 fn settings() -> Settings {
     Settings {
         name: b"Shared city".to_vec(),

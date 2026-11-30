@@ -9,6 +9,10 @@ use crate::executable::{
 
 pub struct PeImage<'a> {
     view: View<'a>,
+    retained_data: Option<&'a crate::game_data::GameDataStore>,
+    named_data: std::sync::OnceLock<Result<crate::game_data::GameDataStore, String>>,
+    text_namespace: std::sync::OnceLock<Option<crate::executable::text::TextNamespace>>,
+    names: crate::executable::registrations::names::Names,
     registrations:
         std::sync::OnceLock<Result<crate::executable::registrations::Registrations, String>>,
 }
@@ -27,7 +31,11 @@ impl<'a> PeImage<'a> {
     /// This assumes the current 1.4 layout; it does not detect or adapt a build.
     pub fn parse(bytes: &'a [u8]) -> Result<Self, String> {
         Ok(Self {
+            retained_data: None,
+            named_data: std::sync::OnceLock::new(),
             registrations: std::sync::OnceLock::new(),
+            text_namespace: std::sync::OnceLock::new(),
+            names: Default::default(),
             view: View::Identity {
                 raw: RawPe::parse(bytes)?,
                 bytes,
@@ -38,8 +46,12 @@ impl<'a> PeImage<'a> {
     /// Borrow validated raw/normalized/derived data from its shared owner.
     pub fn resolved(data: &'a ExecutableData) -> Self {
         Self {
+            retained_data: None,
+            named_data: std::sync::OnceLock::new(),
             view: View::Resolved(data),
             registrations: std::sync::OnceLock::new(),
+            text_namespace: std::sync::OnceLock::new(),
+            names: Default::default(),
         }
     }
 
@@ -95,8 +107,141 @@ impl<'a> PeImage<'a> {
         self.registration_data()?.family(family)
     }
 
+    /// Translate only a declared source text field. Engine constants and Lua
+    /// callback numbers already inhabit their caller's namespace and bypass this.
+    pub(crate) fn canonical_text_id(&self, native: u32) -> u32 {
+        use crate::executable::text::{NativeTextRow, TextNamespace};
+        let namespace = self.text_namespace.get_or_init(|| match &self.view {
+            View::Identity { bytes, .. } => TextNamespace::for_executable(bytes),
+            View::Resolved(data) => data.source_text_namespace().cloned(),
+        });
+        match namespace {
+            None => native, // Existing 1.4/1.3 and unknown input behaviour.
+            Some(namespace) => namespace
+                .canonical_key(NativeTextRow(native))
+                .map_or(i32::MAX as u32, |key| key.0),
+        }
+    }
+
+    /// Request a named text entry through the executable data-source seam.
+    pub fn text_id(
+        &self,
+        entry: crate::executable::text_fields::TextEntry<'_>,
+    ) -> Result<u32, String> {
+        crate::executable::text_fields::read(self, entry)
+    }
+
+    /// Attach source relationships supplied by a structural decoder. This is
+    /// independent of the language bank selected for rendering.
+    pub fn with_text_namespace(
+        mut self,
+        namespace: crate::executable::text::TextNamespace,
+    ) -> Self {
+        self.text_namespace = std::sync::OnceLock::from(Some(namespace));
+        self
+    }
+
+    /// Semantic script symbols paired with native language-bank rows.
+    pub fn language_bindings(
+        &self,
+    ) -> Result<&[crate::executable::registrations::names::LanguageBinding], String> {
+        match &self.view {
+            View::Identity { raw, .. } => self.names.languages(raw),
+            View::Resolved(data) => data.names.languages(data.raw()),
+        }
+    }
+
+    pub fn demand_names(&self) -> Result<&[Vec<u8>], String> {
+        match &self.view {
+            View::Identity { raw, .. } => self.names.demand(raw),
+            View::Resolved(data) => data.names.demand(data.raw()),
+        }
+    }
+
     pub fn f32_at(&self, address: u32) -> Result<f32, String> {
         let bytes = self.at(address, 4)?;
         Ok(f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+    }
+
+    /// Transitional PE facade: migrated consumers use named products while
+    /// later subsystem tasks remove the remaining address reads.
+    pub fn with_game_data(
+        bytes: &'a [u8],
+        data: &'a crate::game_data::GameDataStore,
+    ) -> Result<Self, String> {
+        let mut image = Self::parse(bytes)?;
+        image.retained_data = Some(data);
+        Ok(image)
+    }
+
+    pub fn game_data(&self) -> Result<&crate::game_data::GameDataStore, String> {
+        if let Some(data) = self.retained_data {
+            return Ok(data);
+        }
+        if let View::Resolved(data) = &self.view {
+            return data.game_data();
+        }
+        // Compatibility constructors used by isolated tools/tests. The live
+        // Assets/SceneInputs and headless path supply a retained store instead.
+        self.named_data
+            .get_or_init(|| {
+                crate::executable::game_data::extract(
+                    self,
+                    crate::executable::notice::Report::current(),
+                )
+            })
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    pub fn auction_retry_cutoff(&self) -> Result<f32, String> {
+        Ok(self
+            .game_data()?
+            .get(crate::game_data::OFFER_RETRY)
+            .map_err(|e| e.to_string())?
+            .loan_cash_cutoff)
+    }
+
+    /// Extract once; this source-only hook cannot be reached through GameData.
+    pub(crate) fn extract_auction_retry_cutoff(
+        &self,
+    ) -> Result<(f32, bool), crate::executable::resolver::ResolveError> {
+        use crate::executable::{
+            resolver::{BindingSource, ResolveError, Resolver},
+            schema::*,
+        };
+        if let View::Identity { raw, bytes } = &self.view
+            && let Some(binding) = crate::executable::known::auction_retry(raw, bytes)?
+            && let BindingSource::Derived { bytes, .. } = binding.source
+        {
+            let scalar: [u8; 4] = bytes
+                .try_into()
+                .map_err(|_| ResolveError::Malformed("invalid auction scalar length".into()))?;
+            return Ok((f32::from_le_bytes(scalar), true));
+        }
+        match &self.view {
+            View::Resolved(data) => {
+                let product = data.span(AUCTION_RETRY_CUTOFF.span)?;
+                let scalar: [u8; 4] = product
+                    .bytes
+                    .try_into()
+                    .map_err(|_| ResolveError::Malformed("invalid auction scalar length".into()))?;
+                Ok((
+                    f32::from_le_bytes(scalar),
+                    matches!(product.provenance, Provenance::Derived { .. }),
+                ))
+            }
+            View::Identity { raw, .. } => {
+                let scalar = raw
+                    .at(UserVa(AUCTION_RETRY_CUTOFF.span.start.0), 4)
+                    .map_err(|_| ResolveError::Unresolved(AUCTION_RETRY_CUTOFF.span))?;
+                Ok((
+                    f32::from_le_bytes(scalar.try_into().map_err(|_| {
+                        ResolveError::Malformed("invalid auction scalar length".into())
+                    })?),
+                    false,
+                ))
+            }
+        }
     }
 }

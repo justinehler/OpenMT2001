@@ -10,6 +10,13 @@ impl Intro {
         event: &winit::event::WindowEvent,
         size: [u32; 2],
     ) -> bool {
+        let _scope = self.assets.inputs.capabilities.enter();
+        if self.end_failure.is_some() {
+            if end_failure::dismisses(event) {
+                self.end_failure = None;
+            }
+            return end_failure::consumes(event);
+        }
         use winit::{
             event::{ElementState, MouseButton, WindowEvent},
             keyboard::{KeyCode, PhysicalKey},
@@ -2154,12 +2161,12 @@ impl Intro {
                     }
                     if pressed
                         && !view.mouse_buttons[1]
-                        && self.camera_physical.left_shift()
-                        && !view.strategic
-                        && !view
-                            .live_status
-                            .as_ref()
-                            .is_some_and(|s| s.tutorial_controls.picking_disabled)
+                        // Tutorial restrictions take precedence over the
+                        // Shift person pool, and disabled picking admits none.
+                        && view
+                            .world_picking()
+                            .hover_mode()
+                            .person_pool(view.strategic, self.camera_physical.left_shift())
                         && let Some(point) = view.scene_pointer()
                     {
                         let picked = crate::selection::person_pick(
@@ -2189,7 +2196,10 @@ impl Intro {
                     }
                     if pressed
                         && !view.mouse_buttons[1]
-                        && (!self.camera_physical.left_shift() || view.strategic)
+                        && !view
+                            .world_picking()
+                            .hover_mode()
+                            .person_pool(view.strategic, self.camera_physical.left_shift())
                         && !view
                             .live_status
                             .as_ref()
@@ -2197,14 +2207,13 @@ impl Intro {
                         && view.scene_pointer().is_some()
                     {
                         let mut picked = view.scene_pointer().and_then(|point| {
-                            self.assets.selection.pick_restricted(
+                            self.assets.selection.pick_tutorial(
                                 view.camera,
                                 &view.scene,
                                 point,
                                 view.selected,
-                                view.live_status.as_ref().and_then(|status| {
-                                    status.tutorial_interaction.building_restriction()
-                                }),
+                                view.world_picking(),
+                                view.strategic,
                             )
                         });
                         if let Err(error) = view.close_citizen() {
