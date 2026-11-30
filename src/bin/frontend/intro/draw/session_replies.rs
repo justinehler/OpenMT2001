@@ -5,7 +5,7 @@ use openmt2001::stall::SenderExt;
 impl Intro {
     /// Returns whether the fresh city should be refreshed after the result
     /// screen has had its turn.
-    pub(super) fn poll_session_replies(&mut self) -> Result<bool, String> {
+    pub(in crate::intro) fn poll_session_replies(&mut self) -> Result<bool, String> {
         let mut refresh = false;
         let mut tutorial_completed = false;
         if let Some(view) = &mut self.inspection {
