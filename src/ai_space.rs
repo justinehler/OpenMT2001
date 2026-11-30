@@ -35,8 +35,12 @@ pub fn refresh_all(
     image: &crate::pe::PeImage<'_>,
 ) -> Result<(), String> {
     ranges.fill([0; 2]);
+    let data = image.game_data()?;
+    let Ok(catalog) = data.get(crate::game_data::world::CATEGORY_CATALOG) else {
+        return Ok(());
+    };
     for (i, category) in categories.iter().enumerate() {
-        let group = image.at(0x5385a4 + i as u32 * 88, 1)?[0];
+        let group = catalog.rows[i].district;
         if group != 0 && !matches!(group, 10 | 11) {
             ranges[i] = area_range(category);
         }

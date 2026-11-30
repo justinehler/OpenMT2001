@@ -1468,3 +1468,75 @@ fn options_quit_removes_a_client_then_promotes_the_sole_survivor() {
         .join()
         .unwrap();
 }
+
+#[test]
+#[ignore = "requires original assets; departed-host shared capture and ended-save guard"]
+fn shared_capture_after_host_removal_preserves_the_local_ended_save_guard() {
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(|| {
+            let inputs = inputs();
+            let host_ticket = ticket();
+            let host_stage = inputs.stage_connected(&host_ticket).unwrap();
+            let mut client_ticket = host_ticket.clone();
+            client_ticket.view.local_peer = 4;
+            client_ticket.view.host = false;
+            client_ticket.expected = Some(host_stage.content);
+            let stage = inputs.stage_connected(&client_ticket).unwrap();
+            let mut session = inputs
+                .construct_connected(&client_ticket, &stage, None)
+                .unwrap();
+            let image = openmt2001::pe::PeImage::parse(&inputs.executable).unwrap();
+            let local = session.roster.status.current_player;
+            let cameras = crate::save_menu::cameras(None, fresh_city_camera().0).unwrap();
+            // 48af20 keeps the departed player's table slot and changes these
+            // fields in place. The remaining client's game has not ended.
+            let host = &mut session.roster.manager.players[0];
+            host.bytes[0x10] = 0;
+            openmt2001::session_save::put(&mut host.bytes, 0x154, 2);
+            let before = session.save_v2(&image, cameras, 1).unwrap();
+            assert!(!session.world.city.result_notice);
+            assert!(session.result_presentation.is_none());
+            super::shared_state(&mut session, &image).unwrap();
+            assert_eq!(session.roster.status.current_player, local);
+            assert_eq!(session.save_v2(&image, cameras, 1).unwrap(), before);
+
+            let client = &mut session.roster.manager.players[2];
+            client.bytes[0x10] = 0;
+            openmt2001::session_save::put(&mut client.bytes, 0x154, 2);
+            assert_eq!(
+                session.save_v2(&image, cameras, 1).unwrap_err(),
+                openmt2001::session_save::ENDED_GAME_SAVE_ERROR
+            );
+            assert_eq!(session.roster.status.current_player, local);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn shared_capture_player_skips_departed_humans_and_computer_controllers() {
+    let player = |reference, active, kind| {
+        let mut bytes = vec![0; 0x224];
+        bytes[0x10] = active;
+        openmt2001::session_save::put(&mut bytes, 0x154, kind);
+        openmt2001::player_manager::Player {
+            reference,
+            bytes,
+            auxiliaries: vec![],
+        }
+    };
+    let mut players = [
+        player(10, 0, 2),
+        player(20, 1, 1),
+        player(30, 1, 0),
+        player(40, 1, 0),
+    ];
+    assert_eq!(shared_current_player(&players), Some(30));
+    players[2].bytes[0x10] = 0;
+    openmt2001::session_save::put(&mut players[2].bytes, 0x154, 2);
+    assert_eq!(shared_current_player(&players), Some(40));
+    players[3].bytes[0x10] = 0;
+    assert_eq!(shared_current_player(&players), None);
+}

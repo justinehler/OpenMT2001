@@ -33,7 +33,7 @@ fn visible_height(height: f32) -> bool {
 pub struct Resources {
     surfaces: Vec<OwnedDraw>,
     models: Arc<Vec<Option<Model>>>,
-    light_tiers: [u8; 16],
+    light_tiers: Option<[u8; 16]>,
 }
 
 impl Resources {
@@ -101,7 +101,11 @@ impl Resources {
         Ok(Self {
             surfaces,
             models: Arc::new(models),
-            light_tiers: image.at(0x545568, 16)?.try_into().unwrap(),
+            light_tiers: image
+                .game_data()?
+                .get(openmt2001::game_data::presentation::LIGHT_HALOS)
+                .ok()
+                .map(|v| v.thresholds),
         })
     }
 }
@@ -111,7 +115,7 @@ pub struct Layer {
     auxiliaries: Vec<[u8; 284]>,
     definitions: Vec<Option<[u8; 116]>>,
     models: Arc<Vec<Option<Model>>>,
-    light_tiers: [u8; 16],
+    light_tiers: Option<[u8; 16]>,
     suncolors: openmt2001::lighting::SunColors,
     surfaces: Vec<OwnedDraw>,
     range: Range<usize>,
@@ -352,7 +356,10 @@ impl Layer {
             }
             // 004b61a0 indexes the descriptor pool, not the traffic record ID.
             // Body submission above supplies the original visibility and LOD gate.
-            if light.night_threshold != 255 && self.light_tiers[index & 15] > light.night_threshold
+            if light.night_threshold != 255
+                && self
+                    .light_tiers
+                    .is_some_and(|tiers| tiers[index & 15] > light.night_threshold)
             {
                 let facing = crate::people_scene::object_view(view, matrix)[8];
                 let draw = draws.last_mut().ok_or("vehicle halo draw missing")?;
@@ -506,7 +513,7 @@ mod tests {
                     locators: vec![],
                 }),
             ]),
-            light_tiers: [100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            light_tiers: Some([100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
             suncolors: lighting::SunColors::parse(&synthetic_suncols()).unwrap(),
             surfaces: vec![],
             range: 0..2,
@@ -572,6 +579,12 @@ mod tests {
                 .unwrap();
             assert_eq!(draws[1].vertices.len(), expected, "detail {detail}");
         }
+        let tiers = layer.light_tiers.take();
+        layer
+            .fill(&mut draws, sample, 100, 1., &light, [1280., 960.])
+            .unwrap();
+        assert!(draws[1].vertices.is_empty());
+        layer.light_tiers = tiers;
         layer.auxiliaries[0][0xb8] = 0;
         layer
             .fill(&mut draws, sample, 100, 1., &light, [1280., 960.])
@@ -631,7 +644,7 @@ mod tests {
             auxiliaries: vec![auxiliary],
             definitions: vec![Some(definition)],
             models: Arc::new(models),
-            light_tiers: [255; 16],
+            light_tiers: Some([255; 16]),
             suncolors: openmt2001::lighting::SunColors::parse(&synthetic_suncols()).unwrap(),
             surfaces: vec![],
             range: 0..1,
@@ -796,7 +809,7 @@ mod tests {
                     normals: vec![[0., 0., 1.]; 3],
                 }],
             })]),
-            light_tiers: [255; 16],
+            light_tiers: Some([255; 16]),
             suncolors: lighting::SunColors::parse(&synthetic_suncols()).unwrap(),
             surfaces: vec![],
             range: 0..1,
@@ -915,7 +928,7 @@ mod tests {
                 .any(|texel| texel[..3] != [255; 3])
         );
         assert_eq!(
-            resources.light_tiers.as_slice(),
+            resources.light_tiers.unwrap().as_slice(),
             image.at(0x545568, 16).unwrap()
         );
     }
