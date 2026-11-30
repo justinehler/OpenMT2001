@@ -156,10 +156,8 @@ fn moved_fixture() -> Vec<u8> {
 fn moved_catalogues_resolve_all_labels_before_namespace_conversion() {
     let bytes = moved_fixture();
     let (ns, off, bin) = namespace();
-    let image = PeImage::parse(&bytes)
-        .unwrap()
-        .with_text_namespace(ns.clone());
     let bank = PackedLanguage::parse_with_namespace(&off, bin, ns).unwrap();
+    let image = PeImage::parse(&bytes).unwrap().with_source_language(&bank);
     for (count, entries) in [
         (
             45,
@@ -307,9 +305,12 @@ fn supplied_catalogue_labels_match_own_bank() {
         .map(|v| usize::from_str_radix(v, 16).unwrap())
         .collect();
     assert_eq!(offsets.len(), 2);
-    let image = PeImage::parse(&bytes)
+    let image = PeImage::parse(&bytes).unwrap().with_source_language(&bank);
+    let mut unrecognized = bytes.clone();
+    unrecognized.extend_from_slice(b"invented unknown-build overlay");
+    let unknown = PeImage::parse(&unrecognized)
         .unwrap()
-        .with_native_text_rows(bank.native_row_count());
+        .with_source_language(&bank);
     for (offset, count, stride, entries, table) in [
         (
             offsets[0],
@@ -339,12 +340,14 @@ fn supplied_catalogue_labels_match_own_bank() {
                         .try_into()
                         .unwrap(),
                 );
-                let key = image.text_id(entry(i as u32)).unwrap();
                 let own_meaning = bank.native_row(NativeTextRow(native)).unwrap();
-                assert!(
-                    key != i32::MAX as u32 && bank.row(key).unwrap() == own_meaning,
-                    "catalogue row {i} field {field} did not resolve its own native meaning"
-                );
+                for view in [&image, &unknown] {
+                    let key = view.text_id(entry(i as u32)).unwrap();
+                    assert!(
+                        key != i32::MAX as u32 && bank.row(key).unwrap() == own_meaning,
+                        "catalogue row {i} field {field} did not resolve its own native meaning"
+                    );
+                }
             }
         }
     }
