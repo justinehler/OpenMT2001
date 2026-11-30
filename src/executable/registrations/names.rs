@@ -62,7 +62,11 @@ pub fn discover_languages(raw: &RawPe<'_>) -> Result<Vec<LanguageBinding>, Strin
         .filter(|s| s.characteristics & EXECUTE != 0)
     {
         let bytes = raw.file_at(section.raw)?;
-        let start = raw.base().0 + section.rva;
+        let start = raw
+            .base()
+            .0
+            .checked_add(section.rva)
+            .ok_or("code address overflow")?;
         let mut offset = 0;
         let mut calls = Vec::new();
         while offset < bytes.len() {
@@ -135,7 +139,11 @@ pub fn discover_demand(raw: &RawPe<'_>) -> Result<Vec<Vec<u8>>, String> {
     // to name-return stubs. The first 32 roles are also used by residents.
     for section in raw.sections() {
         let bytes = raw.file_at(section.raw)?;
-        let start = raw.base().0 + section.rva;
+        let start = raw
+            .base()
+            .0
+            .checked_add(section.rva)
+            .ok_or("table address overflow")?;
         let mut offset = (4 - start % 4) as usize % 4;
         while offset + 33 * 4 <= bytes.len() {
             let table = UserVa(start + offset as u32);

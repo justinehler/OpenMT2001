@@ -42,8 +42,8 @@ impl State {
             put(row, 0, id as u32);
             put(row, 4, 0);
             let name = &names[id];
-            row[8..264].fill(0);
             row[8..8 + name.len()].copy_from_slice(name);
+            row[8 + name.len()] = 0;
         }
         Ok(())
     }
