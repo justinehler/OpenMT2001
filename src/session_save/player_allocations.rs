@@ -7,7 +7,7 @@ pub(crate) struct PlayerAllocations {
     pub arena_end: u32,
 }
 
-pub(crate) fn native_player_references(
+pub(crate) fn native_player_allocations(
     save: &SaveFile<'_>,
 ) -> Result<Option<PlayerAllocations>, String> {
     let Some(ext) = extension::Extension::parse(save)? else {
@@ -35,6 +35,9 @@ fn references(
         return Err("V2 player roster differs from native records".into());
     }
     let manager = input.take(40)?;
+    if word(manager, 8) as usize != count {
+        return Err("V2 player manager count differs from native records".into());
+    }
     let current = input.word()?;
     let mut references = Vec::with_capacity(count);
     let mut ranges = Vec::new();
@@ -89,6 +92,9 @@ fn references(
         references.push(reference);
     }
     input.end()?;
+    if arena_end < constructor_end {
+        return Err("V2 player constructors leave the saved arena".into());
+    }
     ranges.sort_unstable();
     let mut end = 0x20000000;
     for (start, next) in ranges {

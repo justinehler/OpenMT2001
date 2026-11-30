@@ -1391,7 +1391,7 @@ impl<'data> Session<'data> {
         self.roster = level_startup::Roster::new([0; 0x28])?;
         // Player constructors continue the caller-owned process registry.
         self.allocation_next = 0x20000000;
-        let player_references = crate::session_save::native_player_references(save)?;
+        let player_allocations = crate::session_save::native_player_allocations(save)?;
         self.static_rng_tail_next = 0;
         let mut ready = self.world.ai_demand.ready;
         let mut current = 0;
@@ -1401,8 +1401,8 @@ impl<'data> Session<'data> {
             // between player constructors. They need not be replayed by an
             // engine load, but its checked constructors must use the retained
             // identities so every runtime link still names the same owner.
-            if let Some(references) = &player_references {
-                self.allocation_next = references.references[index];
+            if let Some(allocations) = &player_allocations {
+                self.allocation_next = allocations.references[index];
             }
             let allocation_next = &mut self.allocation_next;
             let static_tail = &mut self.static_rng_tail_next;
@@ -1472,7 +1472,7 @@ impl<'data> Session<'data> {
                 self.allocation_next = messages.arena.next;
             }
         }
-        if let Some(allocations) = &player_references {
+        if let Some(allocations) = &player_allocations {
             // Keep native ownership rebuilding above all retained inbox and
             // other runtime allocations, including already consumed nodes.
             self.allocation_next = self.allocation_next.max(allocations.arena_end);
