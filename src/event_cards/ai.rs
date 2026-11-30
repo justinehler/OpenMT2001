@@ -56,18 +56,23 @@ pub fn evaluate(
     let reference = word(&player.bytes, 0x21c);
     let index = auxiliary(player, reference)?;
     let kind = card(image, word(&player.auxiliaries[index].bytes, 4))?.operand() as u32;
+    let data = image.game_data()?;
+    let Ok(parameters) = data.get(crate::game_data::cards::SELECTION_PARAMETERS) else {
+        return Ok(());
+    };
+    if data
+        .get(crate::game_data::cards::CATEGORY_SELECTION)
+        .is_err()
+    {
+        return Ok(());
+    }
     let mut discard = false;
     if allowed(kind, hour, period) {
         let choice = call(Call::Choose(kind), player)?;
-        let threshold = |address| -> Result<f32, String> {
-            Ok(f32::from_le_bytes(
-                image.at(address, 4)?.try_into().unwrap(),
-            ))
-        };
         let mut select = false;
         match kind {
             5 | 6 => {
-                select = choice.target > -1 && choice.score > threshold(0x525bb0)?;
+                select = choice.target > -1 && choice.score > parameters.category_threshold;
                 if !select {
                     discard = choice.score < 0. || choice.score.is_nan();
                 }
@@ -75,13 +80,13 @@ pub fn evaluate(
             0..=4 => {
                 discard = (word(&player.bytes, 0x13e0) as i32) > 48 || choice.count == 0;
                 let limit = match kind {
-                    0 | 4 => 0x525ba4,
-                    1 => 0x525bb0,
-                    _ => 0x525178,
+                    0 | 4 => parameters.external_threshold,
+                    1 => parameters.category_threshold,
+                    _ => parameters.owned_threshold,
                 };
                 select = !discard
                     && choice.target > -1
-                    && (player.bytes[0x13dd] != 0 || choice.score > threshold(limit)?);
+                    && (player.bytes[0x13dd] != 0 || choice.score > limit);
             }
             7 => {
                 discard = choice.count == 0;

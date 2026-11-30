@@ -2,6 +2,9 @@
 use super::{GameItem, ItemKey};
 use crate::executable::text::NativeTextRow;
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CardRecord {
     encoded: [u8; 20],
@@ -58,6 +61,29 @@ pub struct CardAmounts {
 }
 impl GameItem for CardAmounts {}
 pub const AMOUNTS: ItemKey<CardAmounts> = ItemKey::new("cards", "amounts", 1);
+
+/// Result of the supplied category-admission predicate for each world category.
+/// The native comparison operands remain extraction inputs, never engine rules.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CategorySelection {
+    pub blocked: [bool; 52],
+}
+impl GameItem for CategorySelection {}
+pub const CATEGORY_SELECTION: ItemKey<CategorySelection> =
+    ItemKey::new("cards", "category_selection", 1);
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelectionParameters {
+    pub external_threshold: f32,
+    pub owned_threshold: f32,
+    pub category_threshold: f32,
+    pub monopoly_floor: f32,
+    pub monopoly_retention: f32,
+    pub ownership_discount: f32,
+}
+impl GameItem for SelectionParameters {}
+pub const SELECTION_PARAMETERS: ItemKey<SelectionParameters> =
+    ItemKey::new("cards", "selection_parameters", 1);
 
 /// Complete invented table for tests that exercise one row in a larger PE.
 /// Call before setting the row under test. Production extraction never uses it.
