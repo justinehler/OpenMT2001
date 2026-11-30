@@ -380,12 +380,13 @@ impl RosterPanel {
             .get(openmt2001::game_data::front_end::CHARACTER_ART)
             .map_err(|error| error.to_string())?
             .rows
+            .iter()
             .map(|row| Character {
                 color: row.color,
                 token: row.token as usize,
                 portrait: row.portrait as usize,
             })
-            .to_vec();
+            .collect();
         let panel = Self {
             base,
             regions,

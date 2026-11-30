@@ -452,6 +452,17 @@ mod route_contract_tests {
     #[test]
     fn offline_lobby_back_returns_to_setup_and_skirmish_can_reopen() {
         // A zeroed option table in a minimal PE; no original assets are needed.
+        let mut exe = vec![0; 0x200 + 7 * 24];
+        exe[..2].copy_from_slice(b"MZ");
+        exe[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+        exe[0x40..0x44].copy_from_slice(b"PE\0\0");
+        exe[0x44..0x46].copy_from_slice(&0x14cu16.to_le_bytes());
+        exe[0x46..0x48].copy_from_slice(&1u16.to_le_bytes());
+        exe[0x54..0x56].copy_from_slice(&32u16.to_le_bytes());
+        exe[0x58..0x5a].copy_from_slice(&0x10bu16.to_le_bytes());
+        exe[0x74..0x78].copy_from_slice(&0x0040_0000u32.to_le_bytes());
+        exe[0x88..0x8c].copy_from_slice(&(7u32 * 24).to_le_bytes());
+        exe[0x8c..0x90].copy_from_slice(&0x200u32.to_le_bytes());
         let options =
             openmt2001::skirmish::Options::from_rules(vec![Default::default(); 7]).unwrap();
         let scratch_scripts = openmt2001::fixtures::ScratchDirectory::new("SKIRMISH_ROUTE");
@@ -655,6 +666,17 @@ mod failure_tests {
     #[test]
     fn offline_name_focuses_on_press_and_survives_release_elsewhere() {
         // Only name hit regions and font widths are needed; no original assets.
+        let mut exe = vec![0u8; 0x200 + 7 * 24];
+        exe[..2].copy_from_slice(b"MZ");
+        exe[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+        exe[0x40..0x44].copy_from_slice(b"PE\0\0");
+        exe[0x44..0x46].copy_from_slice(&0x14cu16.to_le_bytes());
+        exe[0x46..0x48].copy_from_slice(&1u16.to_le_bytes());
+        exe[0x54..0x56].copy_from_slice(&32u16.to_le_bytes());
+        exe[0x58..0x5a].copy_from_slice(&0x10bu16.to_le_bytes());
+        exe[0x74..0x78].copy_from_slice(&0x0040_0000u32.to_le_bytes());
+        exe[0x88..0x8c].copy_from_slice(&(7u32 * 24).to_le_bytes());
+        exe[0x8c..0x90].copy_from_slice(&0x200u32.to_le_bytes());
         let options =
             openmt2001::skirmish::Options::from_rules(vec![Default::default(); 7]).unwrap();
         let mut panel = roster::RosterPanel::inert(vec![]);

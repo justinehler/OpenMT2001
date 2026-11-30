@@ -143,12 +143,11 @@ fn a_resource_name_is_a_whole_string_on_a_pool_boundary() {
     } = fixture(false);
     let at = positions[PALETTE] + 0x100;
     put(&mut bytes, at, b"first.wav\0\0\0xx/second.wav\0");
-    let find = |bytes: &[u8], name: &[u8]| names::present(&RawPe::parse(bytes).unwrap(), name);
-    assert_eq!(find(&bytes, b"first.wav"), Ok(true));
+    let wanted: [&[u8]; 4] = [b"first.wav", b"second.wav", b"first", b"xx/second.wav"];
+    let wanted = wanted.into_iter().collect();
     // A tail of a longer string, and a prefix of one, are other names.
-    assert_eq!(find(&bytes, b"second.wav"), Ok(false));
-    assert_eq!(find(&bytes, b"first"), Ok(false));
-    assert_eq!(find(&bytes, b"xx/second.wav"), Ok(true));
+    let found = names::present(&RawPe::parse(&bytes).unwrap(), &wanted).unwrap();
+    assert!(found.into_iter().eq([&b"first.wav"[..], b"xx/second.wav"]));
 }
 
 /// Every product of one supplied version equals the values at that copy's own

@@ -2,6 +2,8 @@
 //! versions and several are referred to only from code that differs too, so a
 //! name is located by its spelling: a whole terminated string on a pool
 //! boundary of an initialized data section.
+use std::collections::BTreeSet;
+
 use super::add;
 use crate::{
     executable::raw_pe::RawPe,
@@ -99,18 +101,28 @@ const FAMILIES: &[(ItemKey<ResourceNames>, &str, &[&str])] = &[
 ];
 
 pub(super) fn extract_named(raw: &RawPe<'_>, builder: &mut StoreBuilder) -> Result<(), String> {
+    let wanted = FAMILIES
+        .iter()
+        .flat_map(|(_, _, names)| names.iter().map(|name| name.as_bytes()))
+        .collect();
+    let found = present(raw, &wanted);
     for &(key, feature, names) in FAMILIES {
-        add(builder, key, feature, family(raw, names))?;
+        let value = found
+            .as_ref()
+            .map_err(|reason| *reason)
+            .and_then(|found| family(found, names));
+        add(builder, key, feature, value)?;
     }
     Ok(())
 }
 
 /// A family is complete or absent: its consumer loads all of its files.
-fn family(raw: &RawPe<'_>, names: &[&str]) -> Result<ResourceNames, Absence> {
+fn family(found: &BTreeSet<&[u8]>, names: &[&str]) -> Result<ResourceNames, Absence> {
     names
         .iter()
         .map(|name| {
-            present(raw, name.as_bytes())?
+            found
+                .contains(name.as_bytes())
                 .then(|| (*name).to_owned())
                 .ok_or(Absence::Missing)
         })
@@ -118,8 +130,14 @@ fn family(raw: &RawPe<'_>, names: &[&str]) -> Result<ResourceNames, Absence> {
         .map(ResourceNames)
 }
 
-pub(super) fn present(raw: &RawPe<'_>, name: &[u8]) -> Result<bool, Absence> {
+/// Which of the `wanted` names the file holds.
+pub(super) fn present<'a>(
+    raw: &RawPe<'_>,
+    wanted: &BTreeSet<&'a [u8]>,
+) -> Result<BTreeSet<&'a [u8]>, Absence> {
     const EXECUTE: u32 = 0x2000_0000;
+    let longest = wanted.iter().map(|name| name.len()).max().unwrap_or(0);
+    let mut found = BTreeSet::new();
     for section in raw
         .sections()
         .iter()
@@ -127,13 +145,14 @@ pub(super) fn present(raw: &RawPe<'_>, name: &[u8]) -> Result<bool, Absence> {
     {
         let bytes = raw.file_at(section.raw).map_err(|_| Absence::Malformed)?;
         // Section addresses are page aligned, so offsets keep the alignment.
-        if (0..bytes.len()).step_by(4).any(|at| {
-            bytes[at..]
-                .strip_prefix(name)
-                .is_some_and(|rest| rest.first() == Some(&0))
-        }) {
-            return Ok(true);
+        for at in (0..bytes.len()).step_by(4) {
+            let rest = &bytes[at..];
+            if let Some(end) = rest.iter().take(longest + 1).position(|&byte| byte == 0)
+                && let Some(&name) = wanted.get(&rest[..end])
+            {
+                found.insert(name);
+            }
         }
     }
-    Ok(false)
+    Ok(found)
 }

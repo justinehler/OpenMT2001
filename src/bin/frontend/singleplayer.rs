@@ -1802,6 +1802,7 @@ impl SinglePlayer {
             .get(openmt2001::game_data::front_end::CHARACTER_ART)
             .map_err(|error| error.to_string())?
             .rows
+            .iter()
             .map(|row| Character {
                 name: row.name.0 as usize,
                 description: row.description.0 as usize,
@@ -1809,7 +1810,7 @@ impl SinglePlayer {
                 token: row.token as usize,
                 portrait: row.portrait as usize,
             })
-            .to_vec();
+            .collect();
         Ok(Self {
             custom: None,
             scenario: panel(
