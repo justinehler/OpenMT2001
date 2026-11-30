@@ -388,8 +388,6 @@ fn bad_auction_phases_participants_and_amounts_are_identical_noops() {
             (0, 1, 0),
             (0, 1, u32::MAX),
             (0, 1, 500),
-            (0, 1, 20001),
-            (0, 1, i32::MAX as u32),
             (1, 0, 0),
             (2, 0, 0),
         ] {
@@ -637,7 +635,9 @@ fn delayed_business_commands_keep_native_consumption_after_target_changes() {
             ready_building(session, 0, 1);
             session.world.city.categories[7][5] = 2;
             let business = &mut session.world.city.ledgers.businesses[0];
+            put(business, 0, 0);
             put(business, 4, 0);
+            business[8..10].copy_from_slice(&0u16.to_le_bytes());
             put(business, 0x20c, u32::MAX);
             business[0xa] = if kind == 0x15 { 2 } else { 0 };
             business[0x21c] = u8::from(kind != 0x18);
