@@ -15,6 +15,7 @@ pub mod chat_ring;
 pub mod codec;
 pub mod commands;
 pub mod directory;
+pub mod discovery;
 pub mod lobby;
 pub mod map_transfer;
 pub mod stream;
@@ -24,6 +25,9 @@ mod tests;
 pub mod transport;
 
 pub const SLOTS: usize = 6;
+pub const DEFAULT_PORT: u16 = 2310;
+/// Engine LAN discovery; independent of the TCP wire protocol.
+pub const DISCOVERY_PORT: u16 = 2311;
 /// A connected city's peer binding and the lobby worker that carries it.
 pub struct SessionLink {
     pub binding: SessionBinding,
@@ -219,6 +223,7 @@ impl State {
             | Message::Lobby(_)
             | Message::LobbyRequest(_)
             | Message::LobbyDenied
+            | Message::LobbyRemoved
             | Message::MapRequest(_)
             | Message::MapChunk(_) => self.phase(Phase::Lobby)?,
             Message::Directory { .. }
@@ -401,6 +406,13 @@ impl Owner {
     pub fn validate_binding(&self, binding: SessionBinding) -> Result<()> {
         self.lock()?.binding(binding)
     }
+    /// Observe transport EOF without waiting for the simulation command gate.
+    /// A paused result can keep that gate closed after every remote has left.
+    pub fn connections_ended(&self, binding: SessionBinding) -> Result<bool> {
+        let state = self.lock()?;
+        state.binding(binding)?;
+        Ok(state.peers.iter().all(Option::is_none))
+    }
     /// Retire only the captured attempt. The adapter must close resources for
     /// that same attempt after return, never whichever connection is current.
     pub fn retire(&self, attempt: Attempt) -> Result<()> {
@@ -523,6 +535,9 @@ pub enum Message {
     /// Host metadata and six-row revision; distinct from verified startup content.
     Lobby(lobby::Snapshot),
     LobbyDenied,
+    /// Authority-directed lobby removal; the recipient leaves silently after
+    /// its current receive pass, as with original immediate command kind 11.
+    LobbyRemoved,
     /// Only the adopted client connection identifies the requester.
     LobbyRequest(lobby::Request),
     Start(Start),
@@ -596,3 +611,6 @@ pub struct Frame {
     pub sequence: u64,
     pub message: Message,
 }
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod peer_text_test;

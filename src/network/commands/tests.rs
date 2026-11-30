@@ -38,7 +38,7 @@ fn transfer() -> Transfer {
 }
 
 #[test]
-fn deadline_gate_matches_normal_grants_and_protects_an_inherited_ceiling() {
+fn grants_allow_same_tick_decisions_but_protect_an_inherited_ceiling() {
     let (owner, binding, _) = owner();
     let mut adapter = Adapter::new(binding, true, 0, vec![Some(0), Some(4)]).unwrap();
     for grant in (0..=100).step_by(25) {
@@ -52,7 +52,7 @@ fn deadline_gate_matches_normal_grants_and_protects_an_inherited_ceiling() {
             adapter.admit_deadline(after, tick).unwrap();
         }
         for tick in grant..grant + 25 {
-            assert_eq!(adapter.commit_deferred(tick), tick == grant);
+            assert!(!adapter.commit_deferred(tick));
         }
     }
     // A promoted client can be farther behind the inherited ceiling. Both
@@ -177,7 +177,7 @@ fn promoted_client_continues_commit_order_and_grants_at_its_inherited_ceiling() 
         })
     );
     promoted.admit_deadline(4, 150).unwrap();
-    assert!(promoted.commit_deferred(125));
+    assert!(!promoted.commit_deferred(125));
     let mut descriptor = [0; 52];
     descriptor[4..8].copy_from_slice(&0x20u32.to_le_bytes());
     descriptor[16] = 1;
@@ -619,6 +619,10 @@ fn actual_live_queue_retains_authority_order_and_client_never_adds_delay() {
 }
 
 #[cfg(feature = "lua4")]
+#[path = "cadence_tests.rs"]
+mod cadence;
+
+#[cfg(feature = "lua4")]
 #[path = "runtime_tests.rs"]
 mod runtime;
 
@@ -881,7 +885,7 @@ fn business_targets_reject_stale_rows_and_check_gameplay_owner_separately_from_c
                     businesses: &[],
                     ..Targets::default()
                 }
-                .check(&request)
+                .check(&request, false)
                 .is_err()
             );
         }
@@ -1101,7 +1105,7 @@ fn lifecycle_targets_require_live_business_owner_or_takeover_landlord_and_connec
         let buildings = [building];
         let businesses = [business];
         let targets = Targets::new(&buildings, &businesses, &categories);
-        assert_eq!(targets.check(&request), Ok(()));
+        assert_eq!(targets.check(&request, false), Ok(()));
         let retired = Ingress {
             binding: SessionBinding {
                 world: binding.world + 1,
@@ -1122,20 +1126,20 @@ fn lifecycle_targets_require_live_business_owner_or_takeover_landlord_and_connec
         if wrong.kind == 0x13 {
             wrong.payload[4] = 0;
         }
-        assert_eq!(targets.check(&wrong), Err(Error::Peer));
+        assert_eq!(targets.check(&wrong, false), Err(Error::Peer));
         for offset in [0, 0x3f, 0x14] {
             let mut stale = building;
             stale[offset] = if offset == 0 { 1 } else { 0 };
             assert!(
                 Targets::new(&[stale], &[business], &categories)
-                    .check(&request)
+                    .check(&request, false)
                     .is_err()
             );
         }
         let mut stale = business;
         stale[0x21c] = 0;
         assert_eq!(
-            Targets::new(&[building], &[stale], &categories).check(&request),
+            Targets::new(&[building], &[stale], &categories).check(&request, false),
             Err(Error::Row)
         );
         // Only the takeover buyer is connected to peer4 in this mapping.
@@ -1156,7 +1160,7 @@ fn lifecycle_targets_require_live_business_owner_or_takeover_landlord_and_connec
             let mut changed = categories;
             changed[7][5] = 0;
             assert_eq!(
-                Targets::new(&[building], &[business], &changed).check(&request),
+                Targets::new(&[building], &[business], &changed).check(&request, false),
                 Err(Error::Row)
             );
             let mut wrong_mapping =
@@ -1197,4 +1201,135 @@ fn lifecycle_local_humans_and_ai_use_the_same_authorization() {
             );
         }
     }
+}
+
+#[test]
+fn ai_refurbishment_requires_authority_and_live_matching_owners() {
+    use crate::player_manager::put;
+    let (owner, binding, _) = owner();
+    let owners = vec![Some(0), None, Some(4)];
+    let mut building = [0; 916];
+    put(&mut building, 0x14, 4);
+    building[0x2d] = 2;
+    building[0x3f] = 1;
+    let mut business = [0; 544];
+    business[0xa] = 2;
+    business[0x21c] = 1;
+    let command = crate::business_open::Command {
+        kind: 1,
+        building: 0,
+        owner: 2,
+        stock_argument: 0,
+    };
+    let categories = [[0; 380]; 52];
+    let request = Request::business_open(0, &command);
+    let mut host = Adapter::new(binding, true, 0, owners.clone()).unwrap();
+    let Message::CommandCommit(commit) = host
+        .request(
+            &owner,
+            request.clone(),
+            100,
+            Targets::new(&[building], &[business], &categories),
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(commit.due, 125);
+    for (row, linked, stock) in [
+        (
+            {
+                let mut b = building;
+                b[0x2d] = 1;
+                b
+            },
+            business,
+            0,
+        ),
+        (
+            building,
+            {
+                let mut b = business;
+                b[0xa] = 1;
+                b
+            },
+            0,
+        ),
+        (
+            building,
+            {
+                let mut b = business;
+                b[0x21c] = 0;
+                b
+            },
+            0,
+        ),
+        (
+            building,
+            {
+                let mut b = business;
+                b[8] = 1;
+                b
+            },
+            0,
+        ),
+        (
+            {
+                let mut b = building;
+                b[0x14] = 3;
+                b
+            },
+            business,
+            0,
+        ),
+        (
+            {
+                let mut b = building;
+                b[0x1c] = 1;
+                b
+            },
+            business,
+            0,
+        ),
+        (building, business, 1),
+    ] {
+        let mut host = Adapter::new(binding, true, 0, owners.clone()).unwrap();
+        assert!(
+            host.request(
+                &owner,
+                Request::business_open(
+                    0,
+                    &crate::business_open::Command {
+                        stock_argument: stock,
+                        ..command
+                    }
+                ),
+                100,
+                Targets::new(&[row], &[linked], &categories)
+            )
+            .is_err()
+        );
+    }
+    let mut client = Adapter::new(binding, false, 4, owners).unwrap();
+    assert_eq!(
+        client.request(
+            &owner,
+            request,
+            100,
+            Targets::new(&[building], &[business], &categories)
+        ),
+        Err(Error::Peer)
+    );
+    // A bound human may open its empty building, but cannot use kind 17 to
+    // replace a business even when it owns both records.
+    let mut human = Adapter::new(binding, false, 4, vec![Some(0), Some(4)]).unwrap();
+    assert_eq!(
+        human.request(
+            &owner,
+            Request::business_open(0, &command),
+            100,
+            Targets::new(&[building], &[business], &categories)
+        ),
+        Err(Error::Row)
+    );
 }

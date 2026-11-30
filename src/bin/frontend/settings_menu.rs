@@ -758,12 +758,12 @@ impl Assets {
         text(
             &mut footer,
             &self.tab3,
-            b"Changes take effect after restarting the game.",
+            b"Fog applies immediately; other changes need a restart.",
             [64., 374., 576., 394.],
             0xffffffff,
         )?;
         let message = if page.error.is_some() {
-            b"Could not save engine.ini. F10 or Esc retries.".as_slice()
+            b"Could not save engine settings. F10/Esc retries.".as_slice()
         } else {
             b"Click or Left/Right: change   Up/Down: select   F10/Esc: close".as_slice()
         };

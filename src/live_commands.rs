@@ -36,6 +36,7 @@ pub enum Command {
     Terms(economy::PendingBusinessTerms),
 }
 pub type Queue = crate::local_commands::Queue<Command>;
+mod connected_validation;
 
 /// Snapshot original445720's live quote into a command. Placement/admission
 /// policy belongs to the submitting UI/AI; the original consumer does not
@@ -394,6 +395,9 @@ impl Runtime<'_> {
             ai_messages::offers::auction,
             player_manager::{put, word},
         };
+        if network[0] && !self.connected_auction_phase(d) {
+            return Ok(());
+        }
         match word(d, 4) {
             0x1e => {
                 if self.city.auction.controller.record[0x7d] == 0 {
@@ -428,8 +432,27 @@ impl Runtime<'_> {
                 Ok(())
             }
             0x1f => {
-                let cash = self.current_player_cash()?;
                 let count = self.roster.manager.players.len() as i32;
+                if network[0] && word(d, 20) <= 2 {
+                    let controller = &self.city.auction.controller;
+                    let participant = word(d, 24) as usize;
+                    // Authorization binds the sender to a row; the live consumer
+                    // must also reject stale or hostile actions for a missing,
+                    // closed or different turn. Discard them without ending the city.
+                    if controller.reference == 0
+                        || controller.active_count == 0
+                        || word(&controller.record, 0x74) != 2
+                        || participant >= count as usize
+                        || word(&controller.record, 0x58) as usize != participant
+                        || controller.record[participant * 12 + 8] == 0
+                        || (word(d, 20) == 0
+                            && (word(d, 28) as i32 <= 0
+                                || word(d, 28) <= word(&controller.record, 0x6c)))
+                    {
+                        return Ok(());
+                    }
+                }
+                let cash = self.current_player_cash()?;
                 let players: Vec<_> = self
                     .roster
                     .manager
@@ -1019,6 +1042,9 @@ impl Runtime<'_> {
         announcement: Option<&mut dyn TutorialAnnouncement>,
         mut event: impl FnMut(Event, &crate::clock::Clock) -> Result<(), String>,
     ) -> Result<(), String> {
+        if context.network_enabled && !self.connected_command(command, context.image) {
+            return Ok(());
+        }
         let result = match command {
             Command::CategoryReady { category } => {
                 crate::category_ownership::end_wait(

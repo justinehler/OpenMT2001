@@ -210,6 +210,9 @@ fn bonus_initialization_worker_propagates_assertion_failures() {
 
 fn exercise_original_bonus_initialization() {
     let _warnings = openmt2001::lua4::deny_warnings();
+    let tutorial_profiles = openmt2001::fixtures::ScratchDirectory::new("TUTORIAL_PROFILES");
+    let tutorial_menu_profile = tutorial_profiles.copy_fixture("TUTORIAL_MENU_LAUNCH");
+    let tutorial_two_profile = tutorial_profiles.copy_fixture("TUTORIAL2_STARTUP");
     let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
     let executable = read("OPENMT2001_EXE");
     let image = openmt2001::pe::PeImage::parse(&executable).unwrap();
@@ -497,7 +500,7 @@ fn exercise_original_bonus_initialization() {
     menu.open_tutorial(
         "Tutorial startup",
         setup.catalog.clone(),
-        openmt2001::fixtures::path("TUTORIAL_MENU_LAUNCH"),
+        tutorial_menu_profile.clone(),
     );
     assert_eq!(menu.count(), 15);
     #[cfg(feature = "capture")]
@@ -524,7 +527,7 @@ fn exercise_original_bonus_initialization() {
     menu.open_tutorial(
         "Tutorial startup",
         setup.catalog.clone(),
-        openmt2001::fixtures::path("TUTORIAL_MENU_LAUNCH"),
+        tutorial_menu_profile.clone(),
     );
     menu.activate(4);
     menu.activate(0);
@@ -538,7 +541,7 @@ fn exercise_original_bonus_initialization() {
     menu.open_tutorial(
         "Tutorial startup",
         setup.catalog.clone(),
-        openmt2001::fixtures::path("TUTORIAL_MENU_LAUNCH"),
+        tutorial_menu_profile.clone(),
     );
     menu.activate(5);
     menu.activate(0);
@@ -552,7 +555,7 @@ fn exercise_original_bonus_initialization() {
     menu.open_tutorial(
         "Tutorial startup",
         setup.catalog.clone(),
-        openmt2001::fixtures::path("TUTORIAL_MENU_LAUNCH"),
+        tutorial_menu_profile.clone(),
     );
     menu.activate(0);
     let tutorial_setup = menu
@@ -750,7 +753,7 @@ fn exercise_original_bonus_initialization() {
             auxiliary_prior_bytes: [0; 0x11c],
         },
         crate::campaign_store::load_catalog(&image, &scripts).unwrap(),
-        openmt2001::fixtures::path("TUTORIAL2_STARTUP"),
+        tutorial_two_profile,
     )
     .unwrap();
     assert_eq!(second.catalog.selected_level().unwrap().id(), 100001);
@@ -1001,9 +1004,35 @@ fn exercise_original_bonus_initialization() {
     ];
     let strategic_hit = (-6..=6)
         .flat_map(|row| (-6..=6).map(move |col| [anchor[0] + col * 12, anchor[1] + row * 12]))
-        .filter_map(|point| selection.pick(navigator.camera, &scene, point, None))
+        .filter_map(|point| {
+            selection.pick_tutorial(
+                navigator.camera,
+                &scene,
+                point,
+                None,
+                block_pick.tutorial_interaction,
+                true,
+            )
+        })
         .find(|hit| selection.blocks[hit.category].id == 8)
         .unwrap_or_else(|| panic!("Indiana Avenue lacks a strategic pick near {anchor:?}"));
+    assert_eq!(strategic_hit.building, None);
+    for point in (0..960)
+        .step_by(40)
+        .flat_map(|y| (0..1280).step_by(40).map(move |x| [x, y]))
+    {
+        let hit = selection.pick_tutorial(
+            navigator.camera,
+            &scene,
+            point,
+            None,
+            block_pick.tutorial_interaction,
+            true,
+        );
+        assert!(
+            hit.is_none_or(|hit| selection.blocks[hit.category].id == 8 && hit.building.is_none())
+        );
+    }
     assert_eq!(
         selection.blocks[strategic_hit.category].id, 8,
         "original Tutorial 2 arrow targets Indiana Avenue"
@@ -1104,7 +1133,14 @@ fn exercise_original_bonus_initialization() {
                         ((clip.x / clip.w + 1.) * 640.) as i32,
                         ((1. - clip.y / clip.w) * 480.) as i32,
                     ];
-                    selection.pick(camera, &scene, point, None)
+                    selection.pick_tutorial(
+                        camera,
+                        &scene,
+                        point,
+                        Some(strategic_hit),
+                        building_pick.tutorial_interaction,
+                        false,
+                    )
                 })
                 .flatten()
                 .filter(|hit| hit.category == 8 && hit.building.is_some())
@@ -1151,8 +1187,16 @@ fn exercise_original_bonus_initialization() {
         if dismissal < 11 {
             assert_eq!(status.prompts[0].dismissal_id, (dismissal + 1) as u32);
         } else {
-            assert_eq!(status.tutorial_message.unwrap().dismissal_id, 12);
+            assert_eq!(status.tutorial_message.as_ref().unwrap().dismissal_id, 12);
             assert_eq!(status.tutorial_enabled_controls, vec![14, 103]);
+            let navigator =
+                crate::navigator::Navigator::load(&index, &archive, &board.blocks, &executable)
+                    .unwrap();
+            crate::navigator::hover_tests::assert_tutorial_two(
+                &status,
+                navigator.bounds,
+                &board.blocks,
+            );
             assert_eq!(
                 status
                     .tutorial_interaction
@@ -2007,7 +2051,18 @@ fn tutorial_three_to_five_body(
             .unwrap_or_else(|| panic!("Tutorial 3 Locator control {control} is missing"));
         locator.mouse(&locator_assets, &scene, Some(point), true);
         let building = locator.mouse(&locator_assets, &scene, Some(point), false);
-        (locator.take_tutorial_control().unwrap(), building)
+        let event = locator.take_tutorial_control();
+        assert_eq!(
+            event,
+            if control == 31 {
+                None
+            } else if control == 30 {
+                Some(6)
+            } else {
+                Some(control)
+            }
+        );
+        (event.unwrap_or(control), building)
     };
     let (control, _) = click(&mut locator, 22);
     third_host
@@ -2058,10 +2113,33 @@ fn tutorial_three_to_five_body(
         .tutorial_event(&mut third, &assets, control)
         .unwrap();
     assert_eq!(third_host.status(&third).prompts[0].dismissal_id, 13);
-    let (control, _) = click(&mut locator, 31);
-    third_host
-        .tutorial_event(&mut third, &assets, control)
-        .unwrap();
+    for _ in 0..3 {
+        click(&mut locator, 31);
+        let status = third_host.status(&third);
+        assert!(status.tutorial_enabled_controls.contains(&31));
+        assert_eq!(third.hooks.script_prompt().unwrap().dismissal_id, 13);
+        assert!(status.prompts.is_empty());
+    }
+    let prompt_assets =
+        crate::prompt::Assets::load(&index, &archive, &installer, &strings, &image).unwrap();
+    let mut modal = crate::prompt::State::default();
+    let _ = modal.submit(third.hooks.script_prompt().unwrap());
+    let bounds = prompt_assets.button_at(
+        third_host
+            .status(&third)
+            .tutorial_interaction
+            .prompt_offset(),
+    );
+    modal.cursor([(bounds[0] + bounds[2]) * 0.5, (bounds[1] + bounds[3]) * 0.5]);
+    assert_eq!(modal.left_button(true, bounds), None);
+    assert_eq!(
+        modal.left_button_with(false, bounds, |_, id| {
+            third
+                .dispatch_session_event("InterfacePromptDismiss", id as i32, &assets, false)
+                .unwrap();
+        }),
+        Some(13)
+    );
     assert_eq!(
         third_host
             .status(&third)
@@ -2261,7 +2339,13 @@ fn tutorial_three_to_five_body(
         assert!(property.mouse(true));
         locator_assets.property_pointer(property, Some(point), &report, pacific);
         assert!(property.mouse(false));
-        property.take_tutorial_control().unwrap()
+        let event = property.take_tutorial_control();
+        if id == 35 {
+            assert_eq!(event, None);
+            id
+        } else {
+            event.unwrap()
+        }
     };
     for dismissal in [2, 3] {
         fourth
@@ -2445,10 +2529,7 @@ fn tutorial_three_to_five_body(
         !offer.tutorial_enabled_controls.contains(&61),
         "internal61 is independent of GUI enablement"
     );
-    let control = click_property(&mut property, 35);
-    fourth_host
-        .tutorial_event(&mut fourth, &assets, control)
-        .unwrap();
+    assert_eq!(click_property(&mut property, 35), 35);
     let request = property
         .take_property_request()
         .expect("Confirm button submits its legal panel");
@@ -3041,6 +3122,16 @@ fn tutorial_three_to_five_body(
 #[test]
 #[ignore = "requires original Tutorial6 scripts, models and management assets"]
 fn original_tutorial_six_management_flow() {
+    tutorial_six_management_flow(false);
+}
+
+#[test]
+#[ignore = "requires shipped Tutorial6 scripts, scene and management assets"]
+fn original_tutorial_six_hover_restrictions() {
+    tutorial_six_management_flow(true);
+}
+
+fn tutorial_six_management_flow(hover_only: bool) {
     let _warnings = openmt2001::lua4::deny_warnings();
     let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
     let executable = read("OPENMT2001_EXE");
@@ -3199,11 +3290,26 @@ fn original_tutorial_six_management_flow() {
         .flat_map(|y| (0..1280).step_by(4).map(move |x| [x, y]))
         .find_map(|point| {
             selection
-                .pick(camera, &scene, point, None)
+                .pick_tutorial(
+                    camera,
+                    &scene,
+                    point,
+                    Some(crate::selection::Hit {
+                        category: selection
+                            .blocks
+                            .iter()
+                            .position(|b| b.id == pacific)
+                            .unwrap(),
+                        building: None,
+                    }),
+                    gate,
+                    false,
+                )
                 .and_then(|hit| hit.building)
                 .filter(|&building| scene.inspection_buildings[building].runtime_slot == Some(8))
         })
         .expect("original City cafe8 is actually pickable in the Pacific scene");
+    assert_tutorial_building_hover(&selection, &scene, camera, gate, 8, 7);
     let selected = scene.inspection_buildings[picked].runtime_slot.unwrap();
     assert!(
         host.tutorial_pick(
@@ -3305,12 +3411,28 @@ fn original_tutorial_six_management_flow() {
         host.status(&session).tutorial_message.unwrap().dismissal_id,
         12
     );
+    let gate = host.status(&session).tutorial_interaction;
+    assert_tutorial_building_hover(&selection, &scene, camera, gate, 7, 8);
     let owned = (0..960)
         .step_by(4)
         .flat_map(|y| (0..1280).step_by(4).map(move |x| [x, y]))
         .find_map(|point| {
             selection
-                .pick(camera, &scene, point, None)
+                .pick_tutorial(
+                    camera,
+                    &scene,
+                    point,
+                    Some(crate::selection::Hit {
+                        category: selection
+                            .blocks
+                            .iter()
+                            .position(|b| b.id == pacific)
+                            .unwrap(),
+                        building: None,
+                    }),
+                    gate,
+                    false,
+                )
                 .and_then(|hit| hit.building)
                 .filter(|&building| scene.inspection_buildings[building].runtime_slot == Some(7))
         })
@@ -3324,6 +3446,14 @@ fn original_tutorial_six_management_flow() {
         )
         .unwrap()
     );
+    assert_eq!(
+        host.status(&session).prompts.last().unwrap().dismissal_id,
+        13
+    );
+    if hover_only {
+        fs::remove_file(profile).unwrap();
+        return;
+    }
     session
         .dispatch_session_event("InterfacePromptDismiss", 13, &assets, false)
         .unwrap();
@@ -3358,7 +3488,28 @@ fn original_tutorial_six_management_flow() {
         adjustment_control(&mut adjustment, 41).is_none(),
         "numeric callback waits for authoritative edit"
     );
-    let action = adjustment.edit_request.take().unwrap();
+    // Opening queues an authoritative refresh before the click. The live
+    // poller drains both requests; a refresh itself is not the numeric edit
+    // that emits tutorial7 at original 0x419d3c..0x419da7.
+    let refresh = adjustment.take_edit_request().unwrap();
+    assert_eq!(refresh, crate::business_edit::Action::Refresh);
+    adjustment.edit_inflight = Some(refresh);
+    assert!(!adjustment.receive_edit(crate::business_edit::edit(
+        &mut session,
+        &assets,
+        target,
+        refresh,
+    )));
+    assert_eq!(adjustment.take_tutorial_producer(), None);
+    assert_eq!(adjustment.take_tutorial_control(), None);
+    let action = adjustment.take_edit_request().unwrap();
+    assert_eq!(
+        action,
+        crate::business_edit::Action::Price {
+            slot: 0,
+            increase: true,
+        }
+    );
     let old = session.world.ledgers.businesses[target.business];
     adjustment.edit_inflight = Some(action);
     adjustment.receive_edit(crate::business_edit::edit(
@@ -3379,17 +3530,37 @@ fn original_tutorial_six_management_flow() {
         host.status(&session).tutorial_message.unwrap().dismissal_id,
         16
     );
-    // Prompt 15 asks for OK only. Original 0x419938/0x40c890 OK dismisses the
-    // panel without Apply (#196): the edited term stays in the city record and
-    // no terms command is scheduled, so the record keeps its dirty byte.
+    // Native 419938 hides the panel; its 418f70 hide callback submits the
+    // player's terms through 464060 before retail tutorial callback53.
     let edited = session.world.ledgers.businesses[target.business];
-    let control = adjustment_control(&mut adjustment, 53).unwrap();
-    assert!(
-        adjustment.edit_request.is_none(),
-        "owned retail OK closes without Apply"
+    let queued = session.live_commands.snapshot().unwrap().len();
+    assert!(adjustment_control(&mut adjustment, 53).is_none());
+    assert_eq!(
+        host.status(&session).tutorial_message.unwrap().dismissal_id,
+        16,
+        "OK waits for the worker submission before advancing the lesson"
+    );
+    let action = adjustment.take_edit_request().unwrap();
+    assert_eq!(action, crate::business_edit::Action::Apply);
+    adjustment.edit_inflight = Some(action);
+    assert!(adjustment.receive_edit(crate::business_edit::edit(
+        &mut session,
+        &assets,
+        target,
+        action,
+    )));
+    let control = adjustment.take_tutorial_control().unwrap();
+    assert_eq!(control, 53);
+    assert_eq!(adjustment.take_tutorial_control(), None);
+    let submitted = session.world.ledgers.businesses[target.business];
+    assert_eq!(submitted[0x208], 0);
+    assert_eq!(&submitted[0x1ec..0x204], &edited[0x1ec..0x204]);
+    assert_eq!(
+        session.live_commands.snapshot().unwrap().len(),
+        queued + 1,
+        "the actual OK submission queues the edited business terms"
     );
     host.tutorial_event(&mut session, &assets, control).unwrap();
-    assert_eq!(session.world.ledgers.businesses[target.business], edited);
     assert_eq!(host.status(&session).tutorial_enabled_controls, vec![11]);
     let control = business_control(&mut business, 11);
     host.tutorial_event(&mut session, &assets, control).unwrap();
@@ -4182,7 +4353,11 @@ fn original_tutorial_twelve_lease_auction_flow() {
         assert!(property.mouse(true));
         locator_assets.property_pointer(property, Some(point), &report, target as usize);
         assert!(property.mouse(false));
-        property.take_tutorial_control().unwrap()
+        assert_eq!(
+            property.take_tutorial_control(),
+            (control != 35).then_some(control)
+        );
+        control
     };
     assert_eq!(click_property(&mut property, green), green);
     host.tutorial_event(&mut session, &assets, green).unwrap();
@@ -4208,7 +4383,11 @@ fn original_tutorial_twelve_lease_auction_flow() {
         .unwrap() as u32;
     assert!(status.tutorial_enabled_controls.contains(&buy));
     assert_eq!(click_property(&mut property, buy), buy);
-    host.tutorial_event(&mut session, &assets, buy).unwrap();
+    assert_eq!(buy, 35);
+    let status = host.status(&session);
+    assert_eq!(status.tutorial_message.unwrap().dismissal_id, 5);
+    assert!(!session.world.pause.has_reason());
+    assert!(!session.world.city.auction.presentation.visible);
     let request = property.take_property_request().unwrap();
     assert!(request.submit);
     let submitted = host
@@ -4222,10 +4401,29 @@ fn original_tutorial_twelve_lease_auction_flow() {
         "Tutorial12 buy-block callback: {:?}",
         status.failure
     );
-    assert!(
-        status.tutorial_message.is_none(),
-        "original prompt4 unpauses pending auction"
-    );
+    assert_eq!(status.tutorial_message.unwrap().dismissal_id, 5);
+    assert!(!session.world.pause.has_reason());
+    assert!(!session.world.city.auction.presentation.visible);
+    for _ in 0..100 {
+        host.frame(&mut session, &assets, 40);
+        let status = host.status(&session);
+        assert!(
+            status.failure.is_none(),
+            "Tutorial12 announcement: {:?}",
+            status.failure
+        );
+        assert!(!session.world.pause.has_reason());
+        if session.world.city.auction.presentation.visible {
+            assert!(
+                status.tutorial_message.is_none(),
+                "prepared announcement61 dismisses lease instruction"
+            );
+            assert!(session.world.city.auction.presentation.countdown > 0);
+            break;
+        }
+        assert_eq!(status.tutorial_message.unwrap().dismissal_id, 5);
+    }
+    assert!(session.world.city.auction.presentation.visible);
     for _ in 0..1500 {
         host.frame(&mut session, &assets, 40);
         let status = host.status(&session);
@@ -4940,6 +5138,16 @@ fn original_tutorial_ten_eleven_utility_railroad_flow() {
 #[test]
 #[ignore = "requires actual v1.4 scripts, original model/road assets"]
 fn original_tutorial_nine_auction_flow() {
+    tutorial_nine_auction_flow(false);
+}
+
+#[test]
+#[ignore = "requires original Tutorial9 script and property assets"]
+fn original_tutorial_nine_lease_waits_for_announcement() {
+    tutorial_nine_auction_flow(true);
+}
+
+fn tutorial_nine_auction_flow(lease_only: bool) {
     let _warnings = openmt2001::lua4::deny_warnings();
     let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
     let executable = read("OPENMT2001_EXE");
@@ -5158,7 +5366,13 @@ fn original_tutorial_nine_auction_flow() {
         assert!(property.mouse(true));
         locator_assets.property_pointer(property, Some(point), &report, pacific);
         assert!(property.mouse(false));
-        property.take_tutorial_control().unwrap()
+        let event = property.take_tutorial_control();
+        if id == 35 {
+            assert_eq!(event, None);
+            id
+        } else {
+            event.unwrap()
+        }
     };
     let status = host.status(&session);
     assert_eq!(status.tutorial_message.unwrap().dismissal_id, 4);
@@ -5177,8 +5391,13 @@ fn original_tutorial_nine_auction_flow() {
     assert_eq!(status.tutorial_message.unwrap().dismissal_id, 5);
     modal.apply_requests(status.prompts, &status.prompt_closes);
     assert_eq!(modal.request().unwrap().dismissal_id, 5);
-    let control = property_click(&mut property, 35);
-    host.tutorial_event(&mut session, &assets, control).unwrap();
+    assert_eq!(property_click(&mut property, 35), 35);
+    assert_eq!(
+        host.status(&session).tutorial_message.unwrap().dismissal_id,
+        5
+    );
+    assert!(!session.world.pause.has_reason());
+    assert!(!session.world.city.auction.presentation.visible);
     let request = property.take_property_request().unwrap();
     assert!(request.submit);
     let submitted = host
@@ -5188,9 +5407,52 @@ fn original_tutorial_nine_auction_flow() {
     property.apply_property_inspection(request.category, Ok(submitted));
     let status = host.status(&session);
     assert!(status.failure.is_none());
+    assert_eq!(status.tutorial_message.unwrap().dismissal_id, 5);
+    assert!(!session.world.pause.has_reason());
+    assert!(!session.world.city.auction.presentation.visible);
     modal.apply_requests(status.prompts, &status.prompt_closes);
+    for _ in 0..100 {
+        host.frame(&mut session, &assets, 40);
+        let status = host.status(&session);
+        assert!(
+            status.failure.is_none(),
+            "Tutorial9 announcement: {:?}",
+            status.failure
+        );
+        modal.apply_requests(status.prompts, &status.prompt_closes);
+        if session.world.pause.has_reason() {
+            assert!(session.world.city.auction.presentation.visible);
+            assert!(session.world.city.auction.presentation.countdown > 0);
+            assert_eq!(modal.request().unwrap().dismissal_id, 6);
+            break;
+        }
+        assert_eq!(status.tutorial_message.unwrap().dismissal_id, 5);
+    }
+    assert!(
+        session.world.pause.has_reason(),
+        "admitted announcement61 pauses Tutorial9"
+    );
+    assert_eq!(
+        session.world.pause.bytes[0], 1,
+        "announcement continuation pauses exactly once"
+    );
     modal_continue(&mut session, &mut host, &mut modal, 6);
+    assert_eq!(modal.request().unwrap().dismissal_id, 7);
+    assert!(session.world.pause.has_reason());
+    assert!(session.world.city.auction.presentation.visible);
+    assert!(session.world.city.auction.presentation.countdown > 0);
+    if lease_only {
+        drop(host.auction_renderer.take());
+        assert_eq!(presenter.join().unwrap(), [0; 3]);
+        fs::remove_file(profile).unwrap();
+        return;
+    }
     modal_continue(&mut session, &mut host, &mut modal, 7);
+    assert!(
+        !session.world.pause.has_reason(),
+        "Continue releases announcement pause: {:?}",
+        session.world.pause.bytes
+    );
     assert_eq!(session.hooks.forced_auction_handlers.len(), 3);
     // The native announcement/interface clock queues Start; the normal
     // auction progress consumer delivers63 inline. No tutorial injection.
@@ -5211,9 +5473,14 @@ fn original_tutorial_nine_auction_flow() {
         }
     }
     assert_eq!(
-        modal.request().unwrap().dismissal_id,
-        8,
-        "native63 must create original room introduction"
+        modal.request().map(|request| request.dismissal_id),
+        Some(8),
+        "native63 must create original room introduction: paused={:?}, running={}, countdown={}, ticks={}, prompt={:?}",
+        session.world.pause.bytes,
+        host.running,
+        session.world.city.auction.presentation.countdown,
+        session.world.clock.timing[0],
+        session.scripts.runtime.number("g_currentprompt").unwrap()
     );
     for id in 8..=16 {
         modal_continue(&mut session, &mut host, &mut modal, id);
@@ -5598,4 +5865,56 @@ fn all_original_campaign_scenarios_initialize() {
         "{successes}/48 initialized; remaining:\n{}",
         failures.join("\n")
     );
+}
+
+// Production picker over the shipped Tutorial 6 scene, for both reversed gates.
+fn assert_tutorial_building_hover(
+    selection: &crate::selection::Assets,
+    scene: &openmt2001::render_scene::Scene,
+    camera: openmt2001::flyby::CameraSample,
+    gate: crate::tutorial_two_interaction::State,
+    permitted: usize,
+    forbidden: usize,
+) {
+    assert_eq!(gate.building_restriction(), Some(permitted as u32));
+    for slot in [permitted, forbidden] {
+        let point = (0..960)
+            .step_by(8)
+            .flat_map(|y| (0..1280).step_by(8).map(move |x| [x, y]))
+            .find(|&point| {
+                selection
+                    .pick(camera, scene, point, None)
+                    .and_then(|hit| hit.building)
+                    .is_some_and(|i| scene.inspection_buildings[i].runtime_slot == Some(slot))
+            })
+            .expect("shipped Tutorial 6 building has an unrestricted hit");
+        let selected_category = scene
+            .inspection_buildings
+            .iter()
+            .find(|b| b.runtime_slot == Some(permitted))
+            .unwrap()
+            .category;
+        let selected = crate::selection::Hit {
+            category: selection
+                .blocks
+                .iter()
+                .position(|b| b.id == selected_category)
+                .unwrap(),
+            building: None,
+        };
+        let hit = selection.pick_tutorial(camera, scene, point, Some(selected), gate, false);
+        assert!(hit.is_none_or(|hit| hit.category == selected.category && hit.building.is_some()));
+        let building = hit
+            .and_then(|hit| hit.building)
+            .and_then(|i| scene.inspection_buildings[i].runtime_slot);
+        if slot == permitted {
+            assert_eq!(building, Some(permitted));
+            assert_eq!(
+                gate.callback(crate::tutorial_two_interaction::Pick::Building { slot }),
+                Some(2)
+            );
+        } else {
+            assert_ne!(building, Some(forbidden));
+        }
+    }
 }

@@ -1,11 +1,11 @@
-//! Direct-IP lobby route. Connect/probe work lives in network::lobby::worker;
+//! LAN and direct-IP lobby route. Connect/probe work lives in network::lobby::worker;
 //! no blocking socket calls, DNS or worker joins occur in this UI adapter.
 use super::skirmish_route::{decode, encode, objective};
 use crate::{skirmish_roster as roster, skirmish_setup as setup};
 use openmt2001::{
     level_catalog::{Catalog, Labels},
     network::{
-        RowKind,
+        RowKind, discovery,
         lobby::{
             Action, Settings, Snapshot,
             worker::{Handle, MapStatus, Open, Selection, Update, View},
@@ -31,16 +31,50 @@ fn host_address(port: u16) -> std::net::SocketAddr {
 fn fail(error: impl std::fmt::Display) {
     eprintln!("Multiplayer: {error}");
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
     Browser,
     Setup,
     Waiting,
     Lobby,
 }
+/// The shared portrait-free prompt at 0x88c0d4 (0x4a63a0/0x4a62a0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum JoinPrompt {
+    Connecting,
+    Failed,
+}
+impl JoinPrompt {
+    fn dialog(self) -> crate::human_dialog::Dialog {
+        crate::human_dialog::Dialog {
+            portrait: crate::human_dialog::NO_PORTRAIT,
+            title: 0x8bb,
+            body: if self == Self::Connecting {
+                0x8ba
+            } else {
+                0x8b9
+            },
+            buttons: [
+                if self == Self::Connecting {
+                    0x59c
+                } else {
+                    0x59d
+                },
+                0,
+            ],
+            button_count: 1,
+            callback: 0x4a6260,
+            timeout: false,
+            ..Default::default()
+        }
+    }
+}
 struct Browser {
     address: String,
     results: Vec<Selection>,
+    direct: Vec<[u8; 16]>,
+    discovery: Option<discovery::Browser>,
+    discovery_started: bool,
     selected: Option<usize>,
     scroll: browser_panel::Scroll,
     editing: bool,
@@ -53,6 +87,9 @@ impl Default for Browser {
         Self {
             address: String::new(),
             results: Vec::new(),
+            direct: Vec::new(),
+            discovery: None,
+            discovery_started: false,
             selected: None,
             scroll: Default::default(),
             editing: false,
@@ -65,9 +102,41 @@ impl Default for Browser {
 impl Browser {
     fn invalidate(&mut self) {
         self.results.clear();
+        self.direct.clear();
+        self.stop_discovery();
         self.selected = None;
         self.scroll = Default::default();
         self.map_missing = false;
+    }
+    fn stop_discovery(&mut self) {
+        self.discovery = None;
+        self.discovery_started = false;
+    }
+    fn discovered(&mut self, selections: Vec<Selection>) {
+        let selected = self
+            .selected
+            .and_then(|i| self.results.get(i))
+            .map(|r| r.session);
+        self.results.retain(|r| {
+            self.direct.contains(&r.session) || selections.iter().any(|s| s.session == r.session)
+        });
+        for selection in selections {
+            if let Some(row) = self
+                .results
+                .iter_mut()
+                .find(|r| r.session == selection.session)
+            {
+                row.snapshot = selection.snapshot;
+            } else if self.results.len() < discovery::MAX_SESSIONS {
+                self.results.push(selection);
+            }
+        }
+        self.selected =
+            selected.and_then(|session| self.results.iter().position(|r| r.session == session));
+        if self.selected.is_none() {
+            self.map_missing = false;
+            self.scroll.description_first = 0;
+        }
     }
     fn selection(&self) -> Option<&Selection> {
         self.selected.and_then(|i| self.results.get(i)).filter(|r| {
@@ -85,6 +154,8 @@ enum Target {
     Lobby(usize),
     Difficulty(usize),
     Chat,
+    Name,
+    JoinButton,
 }
 pub struct Route {
     pub request: Option<crate::intro::connected_start::Request>,
@@ -110,12 +181,16 @@ pub struct Route {
     token: i8,
     press: Option<Target>,
     browser_panel: BrowserPanel,
-    /// The lobby's Chat Window input (0x4a0ff0). It is the lobby's only text field, so
-    /// typing always goes here and Return sends it.
+    /// The lobby's Chat Window input (0x4a0ff0).
     chat_input: Vec<u8>,
+    /// Uncommitted local editor text; remote publications cannot overwrite it.
+    name_input: Option<Vec<u8>>,
     /// The map popup a joining player sees at Start (0x49f1e0): downloading
     /// with Cancel, or the overwrite question with two answers.
     map_prompt: Option<MapStatus>,
+    join_prompt: Option<JoinPrompt>,
+    join_modal: crate::desktop_quit::Modal,
+    join_button: [f32; 4],
 }
 /// Executable literals of the map popup and its notices; the popup title and
 /// buttons are language text IDs.
@@ -211,7 +286,11 @@ impl Route {
             press: None,
             browser_panel: BrowserPanel::new(index, archive, installer)?,
             chat_input: vec![],
+            name_input: None,
             map_prompt: None,
+            join_prompt: None,
+            join_modal: Default::default(),
+            join_button: [0.; 4],
         })
     }
     pub(crate) fn configure_launch(&mut self, options: Options) {
@@ -227,6 +306,7 @@ impl Route {
         self.busy = false;
         self.view = None;
         self.chat_input.clear();
+        self.name_input = None;
         self.catalog = catalog;
         self.name = name.to_vec();
         self.token = token as i8;
@@ -236,6 +316,7 @@ impl Route {
         self.browser.invalidate();
         self.press = None;
         self.map_prompt = None;
+        self.clear_join_prompt();
         self.browser.join_only = false;
         self.browser.editing = false;
         let result = match self.launch.mode.take() {
@@ -250,6 +331,61 @@ impl Route {
         };
         if let Err(error) = result {
             fail(error);
+        }
+    }
+    pub(crate) fn configure_join_button(&mut self, bounds: [f32; 4]) {
+        self.join_button = bounds;
+    }
+    pub(crate) fn join_presentation(
+        &self,
+    ) -> Option<(crate::human_dialog::Dialog, &crate::desktop_quit::Modal)> {
+        self.join_modal.active().then_some(())?;
+        Some((self.join_prompt?.dialog(), &self.join_modal))
+    }
+    pub(crate) fn join_right_button(&mut self, down: bool) {
+        self.join_modal.right(down);
+    }
+    pub(crate) fn join_ui_event1(&mut self, sample: crate::desktop_quit::Sample) {
+        for (button, edge) in self.join_modal.event1(sample).into_iter().enumerate() {
+            if edge && self.join_modal.active() {
+                if button == 0 || self.join_prompt == Some(JoinPrompt::Failed) {
+                    self.back();
+                } else {
+                    // 0x4a6260 only cancels for reply zero. Backspace releases
+                    // the progress modal while the asynchronous join continues.
+                    self.join_modal.reply_with(button, |_, _| {});
+                    self.page = Page::Browser;
+                }
+            }
+        }
+    }
+    fn clear_join_prompt(&mut self) {
+        let right = self.join_modal.blocked_by_right();
+        self.join_prompt = None;
+        self.join_modal = Default::default();
+        self.join_modal.right(right);
+        self.press = None;
+    }
+    fn join(
+        &mut self,
+        selection: Selection,
+        open: impl FnOnce(Open, PathBuf) -> Result<Handle, String>,
+    ) {
+        self.page = Page::Waiting;
+        self.join_prompt = Some(JoinPrompt::Connecting);
+        self.join_modal.open(None);
+        self.press = None;
+        let result = open(
+            Open::Join {
+                selection,
+                name: self.name.clone(),
+                token: self.token,
+            },
+            self.scripts.clone(),
+        );
+        match result {
+            Ok(worker) => self.worker = Some(worker),
+            Err(error) => self.apply_update(Update::Failed(error)),
         }
     }
     fn open_host_setup(&mut self) -> Result<(), String> {
@@ -273,20 +409,39 @@ impl Route {
         Ok(())
     }
     fn probed(&mut self, selection: Selection) {
+        self.worker = None;
         self.browser.map_missing = self.map_missing(&selection);
+        if !self.browser.direct.contains(&selection.session) {
+            // Explicitly probed sessions persist when LAN discovery expires.
+            if self.browser.direct.len() >= discovery::MAX_SESSIONS {
+                return;
+            }
+            self.browser.direct.push(selection.session);
+        }
         if let Some(row) = self
             .browser
             .results
             .iter()
-            .position(|r| r.address == selection.address)
+            .position(|r| r.session == selection.session)
         {
-            self.browser.results[row] = selection;
+            self.browser.results[row].snapshot = selection.snapshot;
         } else {
+            if self.browser.results.len() >= discovery::MAX_SESSIONS {
+                if let Some(row) = self
+                    .browser
+                    .results
+                    .iter()
+                    .rposition(|r| !self.browser.direct.contains(&r.session))
+                {
+                    self.browser.results.remove(row);
+                } else {
+                    return;
+                }
+            }
             self.browser.results.push(selection);
         }
         self.browser.selected = None;
         self.browser.scroll.description_first = 0;
-        self.worker = None;
     }
     fn map_missing(&self, selection: &Selection) -> bool {
         let settings = &selection.snapshot.settings;
@@ -351,7 +506,7 @@ impl Route {
             self.visible = false;
         }
     }
-    /// Pre-start host loss returns silently to the session list (0x450160).
+    /// Lobby removal returns silently to the session list (0x450160).
     fn return_to_browser(&mut self) {
         self.worker = None;
         self.view = None;
@@ -359,8 +514,11 @@ impl Route {
         self.page = Page::Browser;
         self.browser.invalidate();
         self.map_prompt = None;
+        self.clear_join_prompt();
         self.notice = None;
         self.press = None;
+        self.chat_input.clear();
+        self.name_input = None;
     }
     pub fn advance_highlight(&mut self) {
         if self.visible && self.page == Page::Lobby {
@@ -368,32 +526,93 @@ impl Route {
         }
     }
     pub fn poll(&mut self) {
+        if self.visible && self.page == Page::Browser {
+            if !self.browser.discovery_started {
+                self.browser.discovery_started = true;
+                match discovery::Browser::open() {
+                    Ok(discovery) => self.browser.discovery = Some(discovery),
+                    Err(error) => fail(error),
+                }
+            }
+            if let Some(selections) = self
+                .browser
+                .discovery
+                .as_ref()
+                .and_then(discovery::Browser::poll)
+            {
+                self.browser.discovered(selections);
+                let limit = self
+                    .browser_panel
+                    .limit(false, self.browser.results.len(), &[])
+                    .unwrap_or(0);
+                self.browser.scroll.first = self.browser.scroll.first.min(limit);
+                if let Some(selection) = self
+                    .browser
+                    .selected
+                    .and_then(|i| self.browser.results.get(i))
+                {
+                    self.browser.map_missing = self.map_missing(selection);
+                }
+            }
+        } else {
+            self.browser.stop_discovery();
+        }
         while let Some(update) = self.worker.as_ref().and_then(Handle::poll) {
-            match update {
-                Update::Prepare(ticket) => {
-                    self.cancellation = self.worker.as_ref().map(Handle::cancellation);
-                    self.request = Some(crate::intro::connected_start::Request {
-                        ticket,
-                        worker: self.worker.take().unwrap(),
-                    });
-                    self.busy = true;
-                    self.page = Page::Waiting;
-                    self.map_prompt = None;
+            self.apply_update(update);
+        }
+        if self.page != Page::Browser || !self.visible {
+            self.browser.stop_discovery();
+        }
+    }
+    fn apply_update(&mut self, update: Update) {
+        match update {
+            Update::Prepare(ticket) => {
+                self.name_input = None;
+                self.cancellation = self.worker.as_ref().map(Handle::cancellation);
+                let Some(worker) = self.worker.take() else {
+                    return;
+                };
+                self.request = Some(crate::intro::connected_start::Request { ticket, worker });
+                self.busy = true;
+                self.page = Page::Waiting;
+                self.map_prompt = None;
+            }
+            Update::Map(status) => self.map_notice(status),
+            Update::Validated => (),
+            Update::Probed(selection) => {
+                self.probed(selection);
+            }
+            Update::Lobby(mut view) => {
+                // Ready belongs to this client and changes at the click
+                // (0x4a1b40), before any roster acknowledgement arrives.
+                // An older publication must not undo a later local toggle.
+                if !view.host
+                    && let Some(old) = &self.view
+                    && !old.host
+                    && old.local_peer == view.local_peer
+                    && let Some(old_row) = old.snapshot.local_row(old.local_peer)
+                    && let Some(row) = view.snapshot.local_row(view.local_peer)
+                {
+                    view.snapshot.rows[row].player.ready = old.snapshot.rows[old_row].player.ready;
                 }
-                Update::Map(status) => self.map_notice(status),
-                Update::Validated => (),
-                Update::Probed(selection) => {
-                    self.probed(selection);
+                if view.snapshot.local_row(view.local_peer).is_none() {
+                    self.name_input = None;
                 }
-                Update::Lobby(view) => {
-                    self.view = Some(view);
-                    self.page = Page::Lobby;
+                self.clear_join_prompt();
+                self.view = Some(view);
+                self.page = Page::Lobby;
+            }
+            Update::Notice(message) => fail(message),
+            Update::Removed => self.return_to_browser(),
+            Update::Failed(message) => {
+                let joining = self.join_prompt == Some(JoinPrompt::Connecting);
+                let pointer = self.join_modal.pointer();
+                self.return_to_browser();
+                if joining {
+                    self.join_prompt = Some(JoinPrompt::Failed);
+                    self.join_modal.open(pointer);
                 }
-                Update::Notice(message) => fail(message),
-                Update::Failed(message) => {
-                    self.return_to_browser();
-                    fail(message);
-                }
+                fail(message);
             }
         }
     }
@@ -414,6 +633,18 @@ impl Route {
             )
         })
         .collect()
+    }
+    fn browser_rows(&self) -> Result<Vec<Vec<u8>>, String> {
+        self.browser
+            .results
+            .iter()
+            .map(|r| {
+                Ok(openmt2001::prompt_format::map_text_lossy(
+                    &session_row(&r.snapshot.settings.name),
+                    &self.map,
+                ))
+            })
+            .collect()
     }
     fn browser_info(&self) -> Result<[Vec<u8>; 5], String> {
         let Some(result) = self
@@ -448,13 +679,20 @@ impl Route {
             .iter()
             .filter(|r| matches!(r.player.kind, RowKind::Human | RowKind::Ai))
             .count();
+        // Advertised places include computers, unlike human join admission.
+        let capacity = result
+            .snapshot
+            .rows
+            .iter()
+            .filter(|r| r.player.kind != RowKind::Closed)
+            .count();
         let difficulty = [Text::Easy, Text::Medium, Text::Hard]
             .get(settings.difficulty as usize)
             .map(|text| text.get(&self.strings).to_vec())
             .unwrap_or_default();
         Ok([
-            encode(&self.map, &settings.map)?,
-            encode(&self.map, format!("{players}/6").as_bytes())?,
+            openmt2001::prompt_format::map_text_lossy(&settings.map, &self.map),
+            encode(&self.map, format!("{players}/{capacity}").as_bytes())?,
             title,
             difficulty,
             description,
@@ -471,7 +709,7 @@ impl Route {
                 local == Some(id / 2) && (view.host || !player.ready)
                     || view.host && player.kind == RowKind::Ai
             }
-            12..=17 => view.host && view.snapshot.rows[id - 12].peer.is_none(),
+            12..=17 => view.host && local != Some(id - 12),
             18..=23 => local == Some(id - 18),
             24 => true,
             25 => view.host && view.snapshot.start_enabled(),
@@ -479,6 +717,10 @@ impl Route {
         }
     }
     fn target(&self, p: [f32; 2]) -> Option<Target> {
+        if self.join_modal.active() {
+            return (!self.join_modal.blocked_by_right() && inside(self.join_button, p))
+                .then_some(Target::JoinButton);
+        }
         if self.notice.is_some() {
             return Some(Target::Browser(6));
         }
@@ -519,6 +761,12 @@ impl Route {
                 .find(|(_, b, ..)| inside(*b, p))
                 .map(|(id, ..)| Target::Browser(*id)),
             Page::Lobby => {
+                let view = self.view.as_ref()?;
+                if let Some(row) = view.snapshot.local_row(view.local_peer)
+                    && inside(self.roster_panel.name_bounds(row).ok()?, p)
+                {
+                    return Some(Target::Name);
+                }
                 if inside(self.roster_panel.chat_bounds().ok()?, p) {
                     return Some(Target::Chat);
                 }
@@ -544,9 +792,14 @@ impl Route {
         self.target(p).map(|_| 0)
     }
     pub fn cancel_input(&mut self) {
+        self.join_modal.cancel_pointer();
         self.press = None;
     }
     pub fn pointer(&mut self, p: [f32; 2]) {
+        if self.join_modal.active() {
+            self.join_modal.cursor(p);
+            return;
+        }
         if let Some(Target::BrowserScroll(action @ browser_panel::ScrollAction { part: 2, .. })) =
             self.press
         {
@@ -569,8 +822,21 @@ impl Route {
     }
     pub fn mouse(&mut self, p: Option<[f32; 2]>, down: bool) {
         let target = p.and_then(|p| self.target(p));
+        if self.join_modal.active() {
+            if let Some(p) = p {
+                self.join_modal.cursor(p);
+            }
+            let hit = (target == Some(Target::JoinButton)).then_some(0);
+            if self.join_modal.left(down, hit).is_some() {
+                self.back();
+            }
+            return;
+        }
         if down {
             self.press = target;
+            if target == Some(Target::Name) && self.notice.is_none() {
+                self.focus_name();
+            }
             if let Some(p) = p {
                 self.pointer(p);
             }
@@ -595,7 +861,11 @@ impl Route {
         target: Option<Target>,
         p: Option<[f32; 2]>,
     ) -> Result<(), String> {
+        if target != Some(Target::Name) && self.name_input.is_some() {
+            self.commit_name();
+        }
         match target {
+            Some(Target::Name) => (),
             Some(Target::Browser(0)) if !self.browser.join_only => self.open_host_setup()?,
             Some(Target::Browser(1)) => self.browser.editing = true,
             Some(Target::Browser(2)) => {
@@ -630,15 +900,7 @@ impl Route {
                     .selection()
                     .ok_or("Select a probed session with an open slot.")?
                     .clone();
-                self.worker = Some(Handle::open_with_scripts(
-                    Open::Join {
-                        selection,
-                        name: self.name.clone(),
-                        token: self.token,
-                    },
-                    self.scripts.clone(),
-                )?);
-                self.page = Page::Waiting;
+                self.join(selection, Handle::open_with_scripts);
             }
             // No to the overwrite question, or Cancel while downloading, leaves
             // the session and keeps the local map (0x49f130, 0x49f190).
@@ -696,6 +958,12 @@ impl Route {
                     _ => return Ok(()),
                 };
                 self.worker.as_ref().ok_or("Lobby closed")?.action(action)?;
+                if action == Action::Ready
+                    && let Some(view) = self.view.as_mut().filter(|view| !view.host)
+                    && let Some(row) = view.snapshot.local_row(view.local_peer)
+                {
+                    view.snapshot.rows[row].player.ready = !view.snapshot.rows[row].player.ready;
+                }
             }
             Some(Target::Difficulty(row)) => self
                 .worker
@@ -704,8 +972,27 @@ impl Route {
                 .action(Action::Difficulty(row))?,
             _ => (),
         }
+        if self.page != Page::Browser || !self.visible {
+            self.browser.stop_discovery();
+        }
         self.press = None;
         Ok(())
+    }
+    fn focus_name(&mut self) {
+        if self.name_input.is_none()
+            && let Some(view) = &self.view
+            && let Some(row) = view.snapshot.local_row(view.local_peer)
+        {
+            self.name_input = Some(view.snapshot.rows[row].player.name.clone());
+        }
+    }
+    fn commit_name(&mut self) {
+        if let Some(name) = self.name_input.take()
+            && let Some(worker) = &self.worker
+            && let Err(error) = worker.rename(name)
+        {
+            fail(error);
+        }
     }
     /// Return on a focused field (443aa0). Lobby chat submits its text
     /// and stays focused; the setup name field commits and loses focus.
@@ -716,6 +1003,7 @@ impl Route {
                     fail(error);
                 }
             }
+            Page::Lobby if self.name_input.is_some() => self.commit_name(),
             Page::Lobby => {
                 let text = std::mem::take(&mut self.chat_input);
                 if let Some(worker) = &self.worker
@@ -733,6 +1021,9 @@ impl Route {
         }
     }
     pub fn is_editing(&self) -> bool {
+        if self.join_prompt.is_some() {
+            return false;
+        }
         match self.page {
             Page::Browser => self.browser.editing && self.worker.is_none(),
             Page::Setup => self.setup.as_ref().is_some_and(|s| s.name_focused),
@@ -741,10 +1032,17 @@ impl Route {
         }
     }
     pub fn text(&mut self, text: &str) {
-        if self.notice.is_some() {
+        if self.notice.is_some() || self.join_prompt.is_some() {
             return;
         }
         if self.page == Page::Lobby {
+            if let Some(name) = &mut self.name_input {
+                crate::chat_panel::append_text(name, text, 31, 80, |candidate| {
+                    self.roster_panel
+                        .name_text_width(&encode(&self.map, candidate)?)
+                });
+                return;
+            }
             type_chat_text(&mut self.chat_input, text, |candidate| {
                 self.roster_panel
                     .chat_text_width(&encode(&self.map, candidate)?)
@@ -765,6 +1063,10 @@ impl Route {
     }
     pub fn erase(&mut self) {
         if self.page == Page::Lobby {
+            if let Some(name) = &mut self.name_input {
+                name.pop();
+                return;
+            }
             self.chat_input.pop();
             return;
         }
@@ -779,6 +1081,9 @@ impl Route {
         }
     }
     pub fn scroll(&mut self, p: Option<[f32; 2]>, delta: i32) {
+        if self.join_prompt.is_some() {
+            return;
+        }
         if self.page == Page::Browser
             && let Some(p) = p
         {
@@ -803,6 +1108,15 @@ impl Route {
         }
     }
     pub fn back(&mut self) {
+        if self.join_prompt.is_some() {
+            // 0x4a6260 retires the pending connection and releases the modal;
+            // unlike 0x4a62a0's failure path, it leaves the selection intact.
+            self.worker = None;
+            self.clear_join_prompt();
+            self.page = Page::Browser;
+            self.browser.editing = false;
+            return;
+        }
         if self.notice.take().is_some() {
             return;
         }
@@ -812,6 +1126,7 @@ impl Route {
         self.request = None;
         self.busy = false;
         self.chat_input.clear();
+        self.name_input = None;
         self.worker = None;
         self.view = None;
         self.press = None;
@@ -864,7 +1179,11 @@ impl Route {
                         _ => Kind::Empty,
                     },
                     token: usize::try_from(row.player.token).ok(),
-                    name: row.player.name.clone(),
+                    name: if row.peer == Some(view.local_peer) {
+                        self.name_input.as_ref().unwrap_or(&row.player.name).clone()
+                    } else {
+                        row.player.name.clone()
+                    },
                     ready: row.player.ready,
                     difficulty: row.difficulty as i32,
                 }
@@ -883,12 +1202,12 @@ impl Route {
                 selected,
                 pressed,
                 [&title, &difficulty],
-                |b| encode(&self.map, b),
+                |b| Ok(openmt2001::prompt_format::map_text_lossy(b, &self.map)),
                 roster::Presentation {
                     chat: chat.as_ref().map(|c| (c, self.chat_input.as_slice())),
                     network_host: Some(view.host),
                     visible: true,
-                    name_focused: false,
+                    name_focused: self.name_input.is_some(),
                     rows: &rows,
                     enabled: std::array::from_fn(|id| self.enabled(id)),
                     start_enabled: view.snapshot.start_enabled(),
@@ -905,7 +1224,8 @@ impl Route {
         } else {
             self.browser_controls()
         };
-        if self.page == Page::Browser {
+        if self.page == Page::Browser || self.join_prompt.is_some() {
+            let controls = self.browser_controls();
             return self.browser_panel.draw(
                 renderer,
                 browser_panel::Presentation {
@@ -915,12 +1235,7 @@ impl Route {
                     address: &encode(&self.map, self.browser.address.as_bytes())?,
                     editing: self.browser.editing,
                     probing: self.worker.is_some(),
-                    rows: &self
-                        .browser
-                        .results
-                        .iter()
-                        .map(|r| encode(&self.map, &session_row(&r.snapshot.settings.name)))
-                        .collect::<Result<Vec<_>, _>>()?,
+                    rows: &self.browser_rows()?,
                     selected: self.browser.selected,
                     scroll: &self.browser.scroll,
                     scroll_press: match self.press {
@@ -929,8 +1244,8 @@ impl Route {
                     },
                     map_missing: self.browser.map_missing,
                     info: &self.browser_info()?,
-                    pointer: p,
-                    pressed,
+                    pointer: p.filter(|_| !self.join_modal.active()),
+                    pressed: pressed && !self.join_modal.active(),
                     panel_alpha,
                 },
             );
@@ -964,9 +1279,9 @@ impl Route {
 #[cfg(test)]
 mod tests {
     use super::*;
-    struct Maps(PathBuf);
+    pub(super) struct Maps(pub(super) PathBuf);
     impl Maps {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             let root = openmt2001::fixtures::unique_scratch("multiplayer-launch");
             std::fs::create_dir_all(root.join("MAPS/Multiplayer")).unwrap();
             Self(root)
@@ -981,10 +1296,14 @@ mod tests {
             std::fs::remove_dir_all(&self.0).unwrap();
         }
     }
-    fn probe_selection(map: &[u8], port: u16) -> Selection {
+    pub(super) fn probe_selection(map: &[u8], port: u16) -> Selection {
         Selection {
             address: (std::net::Ipv4Addr::LOCALHOST, port).into(),
-            session: [1; 16],
+            session: {
+                let mut session = [1; 16];
+                session[..2].copy_from_slice(&port.to_le_bytes());
+                session
+            },
             snapshot: Snapshot::host(
                 Settings {
                     name: b"Test session".to_vec(),
@@ -1284,6 +1603,85 @@ mod tests {
         assert_eq!(info[4], encode(&route.map, b"Custom description").unwrap());
     }
     #[test]
+    fn browser_counts_occupied_and_nonclosed_rows_separately_from_join_admission() {
+        use RowKind::{Ai, Closed, Human, Open};
+        use openmt2001::network::{Frame, Message, Row, codec, lobby::Slot};
+
+        for (kinds, displayed, admission, joinable) in [
+            (
+                [Human, Ai, Open, Open, Closed, Closed],
+                b"2/4",
+                (1, 3),
+                true,
+            ),
+            (
+                [Human, Ai, Human, Ai, Closed, Closed],
+                b"4/4",
+                (2, 2),
+                false,
+            ),
+            (
+                [Human, Closed, Closed, Closed, Closed, Closed],
+                b"1/1",
+                (1, 1),
+                false,
+            ),
+            ([Human; 6], b"6/6", (6, 6), false),
+        ] {
+            let mut selection = probe_selection(b"default", 2310);
+            selection.snapshot.rows = std::array::from_fn(|i| {
+                let kind = kinds[i];
+                let occupied = matches!(kind, Human | Ai);
+                Slot {
+                    player: Row {
+                        kind,
+                        token: if occupied { i as i8 } else { -1 },
+                        ready: occupied,
+                        name: if occupied {
+                            format!("Player {i}").into_bytes()
+                        } else {
+                            vec![]
+                        },
+                    },
+                    peer: (kind == Human).then_some(i as u8),
+                    difficulty: 0,
+                }
+            });
+            // Both discovery and explicit-address probes receive this codec's snapshot.
+            let bytes = codec::encode(&Frame {
+                session: selection.session,
+                sequence: 0,
+                message: Message::Lobby(selection.snapshot),
+            })
+            .unwrap();
+            // A nonsensical advertised row is rejected before presentation.
+            // The final byte is the sixth row's difficulty, bounded to 0..=2.
+            let mut invalid = bytes.clone();
+            *invalid.last_mut().unwrap() = u8::MAX;
+            assert!(codec::decode(&invalid).is_err());
+            let Message::Lobby(snapshot) = codec::decode(&bytes).unwrap().message else {
+                panic!("expected lobby advertisement")
+            };
+            selection.snapshot = snapshot;
+            assert_eq!(selection.snapshot.capacity(), admission);
+            for direct in [false, true] {
+                let mut route = test_route();
+                route.browser.address = selection.address.to_string();
+                if direct {
+                    route.probed(selection.clone());
+                } else {
+                    route.browser.discovered(vec![selection.clone()]);
+                }
+                route.browser.selected = Some(0);
+                assert_eq!(
+                    route.browser_info().unwrap()[1],
+                    encode(&route.map, displayed).unwrap()
+                );
+                assert_eq!(route.browser.selection().is_some(), joinable);
+            }
+        }
+    }
+    #[test]
     fn engine_failures_return_to_browser_without_drawing_an_english_notice() {
         let mut route = test_route();
         route.visible = false;
@@ -1355,7 +1753,31 @@ mod tests {
         assert_eq!(input, vec![b'i'; 50], "the byte cap still applies");
     }
 
-    fn test_route() -> Route {
+    #[test]
+    fn peer_browser_metadata_is_mapped_without_unwinding_the_route() {
+        use crate::ui::peer_text_test as peer;
+        let mut route = test_route();
+        for map in [peer::alphabet(), (0..95).collect()] {
+            route.map = map;
+            for text in peer::cases() {
+                for field in [0, 1] {
+                    if let Some(snapshot) = peer::received_snapshot(&text, field) {
+                        route.browser.results = vec![Selection {
+                            address: "127.0.0.1:1".parse().unwrap(),
+                            session: [7; 16],
+                            snapshot,
+                        }];
+                        route.browser.selected = Some(0);
+                        assert_eq!(route.browser_rows().unwrap().len(), 1);
+                        route.browser_info().unwrap();
+                        assert!(route.page == Page::Browser);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn test_route() -> Route {
         // Only the setup options need a PE here; seven empty synthetic rows
         // keep this chat/worker integration test independent of original files.
         let mut exe = vec![0u8; 0x200 + 7 * 24];
@@ -1396,10 +1818,14 @@ mod tests {
             press: None,
             browser_panel: BrowserPanel::inert(),
             chat_input: vec![],
+            name_input: None,
             map_prompt: None,
+            join_prompt: None,
+            join_modal: Default::default(),
+            join_button: [0.; 4],
         }
     }
-    fn host_route() -> Route {
+    pub(super) fn host_route() -> Route {
         let mut route = test_route();
         route.worker = Some(
             Handle::open_isolated(
@@ -1432,7 +1858,7 @@ mod tests {
         }
         route
     }
-    fn poll_lobby_until(route: &mut Route, ready: impl Fn(&View) -> bool) {
+    pub(super) fn poll_lobby_until(route: &mut Route, ready: impl Fn(&View) -> bool) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         loop {
             route.poll();
@@ -1441,6 +1867,130 @@ mod tests {
             }
             assert!(std::time::Instant::now() < deadline, "lobby update missing");
             std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    #[test]
+    fn browser_lists_discovered_row_without_a_typed_address() {
+        use std::{
+            net::Ipv4Addr,
+            time::{Duration, Instant},
+        };
+        let responder = discovery::Responder::bind((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+        let target = responder.local_addr().unwrap();
+        let host = Handle::open_isolated_with_discovery(
+            Open::Host {
+                address: (Ipv4Addr::LOCALHOST, 0).into(),
+                snapshot: probe_selection(b"default", 0).snapshot,
+                token_names: std::array::from_fn(|i| vec![b'A' + i as u8]),
+            },
+            responder,
+        )
+        .unwrap();
+        let mut route = test_route();
+        route.browser.discovery = Some(
+            discovery::Browser::with_targets(vec![target], Duration::from_millis(50)).unwrap(),
+        );
+        route.browser.discovery_started = true;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while route.browser.results.is_empty() {
+            assert!(Instant::now() < deadline, "discovered session row missing");
+            route.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(route.browser.address.is_empty());
+        assert!(route.worker.is_none());
+        assert_eq!(
+            route.browser_rows().unwrap(),
+            vec![encode(&route.map, b"Test session (v1.40)").unwrap()]
+        );
+        route
+            .activate_inner(Some(Target::BrowserRow(0)), None)
+            .unwrap();
+        assert!(route.browser.selection().is_some());
+        route.browser.scroll.first = 10;
+        drop(host);
+        while !route.browser.results.is_empty() {
+            assert!(Instant::now() < deadline, "closed session row remained");
+            route.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(route.browser.selection().is_none());
+        assert_eq!(route.browser.scroll.first, 0);
+        route.back();
+        assert!(route.browser.discovery.is_none());
+    }
+    #[test]
+    fn discovery_expiry_preserves_direct_sessions_order_and_selection() {
+        let mut route = test_route();
+        let first = probe_selection(b"default", 2310);
+        let direct = probe_selection(b"default", 2311);
+        let third = probe_selection(b"default", 2312);
+        route.browser.discovered(vec![first.clone()]);
+        route.probed(direct.clone());
+        route.browser.discovered(vec![first.clone(), third.clone()]);
+        assert_eq!(
+            route.browser.results,
+            vec![first.clone(), direct.clone(), third.clone()]
+        );
+        route
+            .activate_inner(Some(Target::BrowserRow(1)), None)
+            .unwrap();
+        route.browser.discovered(vec![third.clone()]);
+        assert_eq!(route.browser.results, vec![direct.clone(), third]);
+        assert_eq!(route.browser.selected, Some(0));
+        assert_eq!(route.browser.selection(), Some(&direct));
+        route.browser.discovered(vec![]);
+        assert_eq!(route.browser.results, vec![direct]);
+
+        route.browser.invalidate();
+        route.browser.discovered(
+            (0..20)
+                .map(|i| probe_selection(b"default", 3000 + i))
+                .collect(),
+        );
+        assert_eq!(route.browser.results.len(), discovery::MAX_SESSIONS);
+        let direct = probe_selection(b"default", 4000);
+        route.probed(direct.clone());
+        assert_eq!(route.browser.results.len(), discovery::MAX_SESSIONS);
+        route.browser.discovered(vec![]);
+        assert_eq!(route.browser.results, vec![direct]);
+    }
+    #[test]
+    fn session_aliases_share_one_row_and_direct_ip_retention() {
+        let first = probe_selection(b"default", 2310);
+        let mut alias = first.clone();
+        alias.address = (std::net::Ipv4Addr::new(192, 168, 1, 2), 2310).into();
+        for direct_first in [false, true] {
+            let mut route = test_route();
+            if direct_first {
+                route.probed(first.clone());
+                route.browser.discovered(vec![alias.clone()]);
+            } else {
+                route.browser.discovered(vec![first.clone(), alias.clone()]);
+                assert_eq!(route.browser.results, vec![first.clone()]);
+                route.probed(alias.clone());
+            }
+            assert_eq!(route.browser.results, vec![first.clone()]);
+            route
+                .activate_inner(Some(Target::BrowserRow(0)), None)
+                .unwrap();
+            let mut updated = alias.clone();
+            updated.snapshot.settings.name = b"Updated session".to_vec();
+            route.browser.discovered(vec![updated]);
+            assert_eq!(route.browser.results.len(), 1);
+            assert_eq!(route.browser.results[0].address, first.address);
+            assert_eq!(route.browser.selected, Some(0));
+            assert_eq!(
+                route.browser.selection().unwrap().snapshot.settings.name,
+                b"Updated session"
+            );
+            route.browser.discovered(vec![]);
+            assert_eq!(route.browser.results.len(), 1);
+            assert_eq!(route.browser.results[0].session, first.session);
+            assert!(route.browser.selection().is_some());
+            route.probed(alias.clone());
+            assert_eq!(route.browser.direct, vec![first.session]);
+            assert_eq!(route.browser.results, vec![first.clone()]);
         }
     }
     #[test]
@@ -1518,7 +2068,11 @@ mod tests {
         client
             .activate_inner(Some(Target::Lobby(id)), None)
             .unwrap();
-        poll_lobby_until(&mut client, |v| v.snapshot.revision > revision);
+        // Ready is local immediately, so its older acknowledgements can still
+        // precede this character result. Wait for the requested field itself.
+        poll_lobby_until(&mut client, |v| {
+            v.snapshot.revision > revision && v.snapshot.rows[row].player.token != original
+        });
         assert_ne!(
             client.view.as_ref().unwrap().snapshot.rows[row]
                 .player
@@ -1528,6 +2082,261 @@ mod tests {
         client.back();
         host.back();
     }
+    #[test]
+    fn rapid_ready_clicks_update_arrow_gating_before_acknowledgement() {
+        let mut host = host_route();
+        let probe =
+            Handle::open_isolated(Open::Probe(host.view.as_ref().unwrap().address), None).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let selection = loop {
+            match probe.poll() {
+                Some(Update::Probed(selection)) => break selection,
+                Some(Update::Failed(error)) => panic!("{error}"),
+                _ => (),
+            }
+            assert!(std::time::Instant::now() < deadline, "probe did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        drop(probe);
+        let mut client = test_route();
+        client.worker = Some(
+            Handle::open_isolated(
+                Open::Join {
+                    selection,
+                    name: b"Guest".to_vec(),
+                    token: 2,
+                },
+                None,
+            )
+            .unwrap(),
+        );
+        poll_lobby_until(&mut client, |_| true);
+        let initial = client.view.as_ref().unwrap();
+        let revision = initial.snapshot.revision;
+        let row = initial.snapshot.local_row(initial.local_peer).unwrap();
+        let token = initial.snapshot.rows[row].player.token;
+        client
+            .activate_inner(Some(Target::Lobby(18 + row)), None)
+            .unwrap();
+        assert!(
+            client.view.as_ref().unwrap().snapshot.rows[row]
+                .player
+                .ready
+        );
+        assert!(!client.enabled(2 * row + 1));
+        // Ready gates both input and drawing immediately, even before poll.
+        client
+            .activate_inner(Some(Target::Lobby(2 * row + 1)), None)
+            .unwrap();
+        poll_lobby_until(&mut host, |v| v.snapshot.revision > revision);
+        assert!(host.view.as_ref().unwrap().snapshot.rows[row].player.ready);
+        client
+            .activate_inner(Some(Target::Lobby(18 + row)), None)
+            .unwrap();
+        assert!(
+            !client.view.as_ref().unwrap().snapshot.rows[row]
+                .player
+                .ready
+        );
+        assert!(client.enabled(2 * row + 1));
+        // The queued first acknowledgement cannot undo the second click.
+        client.poll();
+        assert!(
+            !client.view.as_ref().unwrap().snapshot.rows[row]
+                .player
+                .ready
+        );
+        assert!(client.enabled(2 * row + 1));
+        poll_lobby_until(&mut host, |v| v.snapshot.revision >= revision + 2);
+        poll_lobby_until(&mut client, |v| v.snapshot.revision >= revision + 2);
+        assert!(!host.view.as_ref().unwrap().snapshot.rows[row].player.ready);
+        assert_eq!(
+            host.view.as_ref().unwrap().snapshot.rows[row].player.token,
+            token
+        );
+        assert!(!client.enabled(0));
+        client.back();
+        host.back();
+    }
+    #[test]
+    fn host_row_switch_returns_a_ready_or_unready_guest_silently_to_the_browser() {
+        for ready in [false, true] {
+            let mut host = host_route();
+            let address = host.view.as_ref().unwrap().address;
+            let probe = Handle::open_isolated(Open::Probe(address), None).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            let selection = loop {
+                match probe.poll() {
+                    Some(Update::Probed(selection)) => break selection,
+                    Some(Update::Failed(error)) => panic!("{error}"),
+                    _ => (),
+                }
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            };
+            let mut client = test_route();
+            client.worker = Some(
+                Handle::open_isolated(
+                    Open::Join {
+                        selection,
+                        name: b"Guest".to_vec(),
+                        token: 2,
+                    },
+                    None,
+                )
+                .unwrap(),
+            );
+            poll_lobby_until(&mut client, |_| true);
+            let view = client.view.as_ref().unwrap();
+            let row = view.snapshot.local_row(view.local_peer).unwrap();
+            if ready {
+                client
+                    .activate_inner(Some(Target::Lobby(18 + row)), None)
+                    .unwrap();
+                poll_lobby_until(&mut client, |v| v.snapshot.rows[row].player.ready);
+            }
+            poll_lobby_until(&mut host, |v| {
+                v.snapshot.rows[row].peer.is_some() && v.snapshot.rows[row].player.ready == ready
+            });
+            assert!(!host.enabled(12));
+            assert!(host.enabled(12 + row));
+            assert!((12..=17).all(|id| !client.enabled(id)));
+            client.chat_input = b"unsent".to_vec();
+            host.activate_inner(Some(Target::Lobby(12 + row)), None)
+                .unwrap();
+            while client.page != Page::Browser {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "removed guest stayed in lobby"
+                );
+                client.poll();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(client.visible);
+            assert!(client.worker.is_none());
+            assert!(client.view.is_none());
+            assert!(client.notice.is_none());
+            assert!(client.join_prompt.is_none());
+            assert!(client.request.is_none());
+            assert!(client.cancellation.is_none());
+            assert!(!client.busy);
+            assert!(client.chat_input.is_empty());
+            poll_lobby_until(&mut host, |v| {
+                v.snapshot.rows[row].player.kind == RowKind::Ai
+            });
+            assert!(host.page == Page::Lobby);
+            assert!(host.notice.is_none());
+            client.back();
+            host.back();
+        }
+    }
+
+    #[test]
+    fn own_name_press_routes_input_and_publishes_host_and_nonzero_guest() {
+        let mut host = host_route();
+        host.roster_panel.test_name_fields();
+        // Occupy row 1 with an AI, so the guest's transport slot 1 owns row 2.
+        host.worker
+            .as_ref()
+            .unwrap()
+            .action(Action::Kind(1))
+            .unwrap();
+        poll_lobby_until(&mut host, |v| v.snapshot.rows[1].player.kind == RowKind::Ai);
+        let probe =
+            Handle::open_isolated(Open::Probe(host.view.as_ref().unwrap().address), None).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let selection = loop {
+            match probe.poll() {
+                Some(Update::Probed(selection)) => break selection,
+                Some(Update::Failed(error)) => panic!("{error}"),
+                _ => (),
+            }
+            assert!(std::time::Instant::now() < deadline, "probe did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        drop(probe);
+        let mut guest = test_route();
+        guest.roster_panel.test_name_fields();
+        guest.worker = Some(
+            Handle::open_isolated(
+                Open::Join {
+                    selection,
+                    name: b"Guest".to_vec(),
+                    token: 3,
+                },
+                None,
+            )
+            .unwrap(),
+        );
+        poll_lobby_until(&mut guest, |_| true);
+        let peer = guest.view.as_ref().unwrap().local_peer;
+        assert_ne!(peer, 0);
+        assert_eq!(
+            guest.view.as_ref().unwrap().snapshot.local_row(peer),
+            Some(2)
+        );
+        assert_ne!(usize::from(peer), 2);
+        poll_lobby_until(&mut host, |v| v.snapshot.local_row(peer) == Some(2));
+        let before = host.view.as_ref().unwrap().snapshot.clone();
+        for (route, row, expected) in [
+            (&mut host, 0, b"Host!".as_slice()),
+            (&mut guest, 2, b"Guest!".as_slice()),
+        ] {
+            let point = [150., 110. + row as f32 * 30.];
+            assert!(route.target(point) == Some(Target::Name));
+            let remote = [150., 110. + (if row == 0 { 2 } else { 0 }) as f32 * 30.];
+            assert!(route.target(remote) != Some(Target::Name));
+            route.mouse(Some(point), true);
+            assert!(route.name_input.is_some(), "focus on press, before release");
+            route.text("x東京\n");
+            route.erase();
+            route.text("!");
+            route.mouse(None, false);
+            assert_eq!(route.name_input.as_deref(), Some(expected));
+            assert!(route.chat_input.is_empty());
+            route.commit_text();
+            assert!(route.name_input.is_none());
+            poll_lobby_until(route, |v| v.snapshot.rows[row].player.name == expected);
+            // Empty Return refuses the edit and restores the published name.
+            route.mouse(Some(point), true);
+            for _ in 0..expected.len() {
+                route.erase();
+            }
+            route.commit_text();
+            assert!(route.name_input.is_none());
+            assert_eq!(
+                route.view.as_ref().unwrap().snapshot.rows[row].player.name,
+                expected
+            );
+            // Chat takes focus on its normal click and typing returns there.
+            route.mouse(Some(point), true);
+            let chat = [350., 310.];
+            route.mouse(Some(chat), true);
+            route.mouse(Some(chat), false);
+            assert!(route.name_input.is_none());
+            route.text("chat");
+            assert_eq!(route.chat_input, b"chat");
+        }
+        poll_lobby_until(&mut host, |v| v.snapshot.rows[2].player.name == b"Guest!");
+        let final_view = host.view.as_ref().unwrap();
+        for row in [1, 3, 4, 5] {
+            assert_eq!(final_view.snapshot.rows[row], before.rows[row]);
+        }
+        for row in [0, 2] {
+            assert_eq!(final_view.snapshot.rows[row].peer, before.rows[row].peer);
+            assert_eq!(
+                final_view.snapshot.rows[row].player.token,
+                before.rows[row].player.token
+            );
+            assert_eq!(
+                final_view.snapshot.rows[row].player.ready,
+                before.rows[row].player.ready
+            );
+        }
+        guest.back();
+        host.back();
+    }
+
     #[test]
     fn lobby_chat_input_holds_typed_text_and_enter_sends_one_echo() {
         let mut route = host_route();
@@ -1557,3 +2366,7 @@ mod tests {
         assert!(route.chat_input.is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "multiplayer_join_tests.rs"]
+mod join_tests;

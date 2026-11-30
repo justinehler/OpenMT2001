@@ -19,6 +19,76 @@ pub struct Navigator {
     ownership: Surface,
     blocks: Vec<Block>,
 }
+
+/// Retained caption hit, independent of Navigator button activation.
+#[derive(Default)]
+pub struct CaptionHover {
+    target: Option<(usize, [i32; 2])>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct CaptionAdmission {
+    pub picking: openmt2001::tutorial_two_interaction::State,
+    pub disabled: bool,
+    pub modal: bool,
+}
+
+impl CaptionAdmission {
+    pub fn from_status(
+        status: Option<&crate::live_host::Status>,
+        construction_visible: bool,
+    ) -> Self {
+        Self {
+            picking: status.map_or(Default::default(), |s| s.tutorial_interaction),
+            disabled: status.is_some_and(|s| {
+                (s.tutorial_session || s.tutorial_controls.all_disabled)
+                    && !s.tutorial_enabled_controls.contains(&103)
+            }),
+            // 0x43dd9d reads the construction window at manager+0x58.
+            modal: construction_visible,
+        }
+    }
+}
+
+impl CaptionHover {
+    pub fn update(
+        &mut self,
+        bounds: [f32; 4],
+        blocks: &[Block],
+        point: Option<[i32; 2]>,
+        admission: CaptionAdmission,
+    ) -> Option<(usize, [i32; 2])> {
+        // 43d130 skips hover while disabled; 43dd90 returns before clearing
+        // the retained hit when a modal is open and the pointer is inside.
+        if !admission.disabled && !(admission.modal && point.is_some()) {
+            self.target = point.and_then(|point| {
+                let point = point.map(|v| v / 2);
+                pick_block(bounds, blocks, point, admission.picking)
+                    .map(|category| (category, point))
+            });
+        } else if let Some(point) = point {
+            // The retained category survives, while the cursor anchor is live.
+            self.target = self
+                .target
+                .map(|(category, _)| (category, point.map(|v| v / 2)));
+        }
+        self.target
+    }
+}
+
+fn pick_block(
+    bounds: [f32; 4],
+    blocks: &[Block],
+    point: [i32; 2],
+    picking: openmt2001::tutorial_two_interaction::State,
+) -> Option<usize> {
+    let origin = origin(bounds);
+    blocks.iter().position(|b| {
+        b.flags & 1 == 0
+            && picking.permits_navigator_hover(b.id as u32)
+            && hit(origin, b.center, b.size, point)
+    })
+}
 #[derive(Clone, Copy)]
 pub struct Owner {
     colour: u32,
@@ -312,10 +382,7 @@ impl Navigator {
         self.pick(blocks, point).map(|category| (category, point))
     }
     fn pick(&self, blocks: &[Block], point: [i32; 2]) -> Option<usize> {
-        let origin = origin(self.bounds);
-        blocks
-            .iter()
-            .position(|b| b.flags & 1 == 0 && hit(origin, b.center, b.size, point))
+        pick_block(self.bounds, blocks, point, Default::default())
     }
 }
 fn overlay_matrix() -> [f32; 16] {
@@ -829,3 +896,7 @@ mod tests {
         assert_eq!(at, b.len());
     }
 }
+
+#[cfg(test)]
+#[path = "navigator/hover_tests.rs"]
+pub(crate) mod hover_tests;

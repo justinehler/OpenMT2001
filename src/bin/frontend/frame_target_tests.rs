@@ -1410,3 +1410,113 @@ fn aspect_ui_pixel_centres_follow_the_ui_viewport() {
     assert_eq!(pixel(2, 2), [0, 0, 0], "outline texel");
     assert_eq!(pixel(4, 2), [58, 253, 135], "face texel");
 }
+
+#[path = "strategic_overlay_tests.rs"]
+mod strategic_overlay_tests;
+
+#[test]
+fn result_letterbox_covers_window_and_preserves_original_pixels() {
+    let original = renderer();
+    let identity = glam::Mat4::IDENTITY.to_cols_array();
+    let quad = |left, right, bottom, top| {
+        [
+            [left, bottom],
+            [right, bottom],
+            [left, top],
+            [left, top],
+            [right, bottom],
+            [right, top],
+        ]
+        .map(|[x, y]| [x, y, 0., 1., 1., 1., 0., 0.])
+    };
+    let backdrop = quad(-1., 1., -1., 1.);
+    let bars = [quad(-1., 1., 0.65, 1.), quad(-1., 1., -1., -0.65)].concat();
+    let caption = quad(-1., 1., -0.05, 0.05);
+    let solid = |vertices, mode, rgba| TexturedDraw {
+        view_projection: None,
+        vertices,
+        specular: None,
+        diffuse_alpha: None,
+        mode,
+        width: 1,
+        height: 1,
+        rgba,
+        mipmaps: false,
+        secondary: None,
+    };
+    for count in [1, 4] {
+        let mut renderer = Renderer::from_device_with_scaled_stars(
+            original.device.clone(),
+            original.queue.clone(),
+            "result mask test".into(),
+            None,
+            count,
+        );
+        let world = renderer
+            .prepare(
+                &[solid(
+                    &backdrop,
+                    SurfaceMode::StaticOpaque,
+                    &[20, 40, 80, 255],
+                )],
+                identity,
+                None,
+            )
+            .unwrap();
+        let mask = renderer
+            .prepare(
+                &[solid(&bars, SurfaceMode::Overlay, &[0, 0, 0, 255])],
+                identity,
+                None,
+            )
+            .unwrap();
+        let title = renderer
+            .prepare(
+                &[solid(&caption, SurfaceMode::Overlay, &[0, 255, 0, 255])],
+                identity,
+                None,
+            )
+            .unwrap();
+        for size in [[160, 90], [120, 90]] {
+            let render = |renderer: &mut Renderer, full_window: bool| {
+                let presenter = OffscreenPresenter {
+                    renderer,
+                    blit: Blit::new(&renderer.device, COLOR_FORMAT),
+                    format: COLOR_FORMAT,
+                };
+                let frame = FrameTarget::new(&presenter, renderer, size);
+                renderer.draw_prepared(&frame.world_color_view, &frame.world_depth_view, &world);
+                frame.finish_world(renderer);
+                if full_window {
+                    renderer.draw_full_window_overlay(&frame.color_view, &frame.depth_view, &mask);
+                } else {
+                    renderer.draw_overlay(&frame.color_view, &frame.depth_view, &mask);
+                }
+                renderer.draw_overlay(&frame.color_view, &frame.depth_view, &title);
+                readback(renderer, &frame.color)
+            };
+            renderer.set_aspect_ui(false);
+            let unchanged = render(&mut renderer, false);
+            assert_eq!(
+                render(&mut renderer, true),
+                unchanged,
+                "Original mask and following UI must remain byte-identical ({count}x, {size:?})"
+            );
+            renderer.set_aspect_ui(true);
+            let pixels = render(&mut renderer, true);
+            let pixel = |x: usize, y: usize| &pixels[(y * size[0] as usize + x) * 4..][..4];
+            for x in [2, size[0] as usize - 3] {
+                assert_eq!(pixel(x, 2), [0, 0, 0, 255], "top mask spans the world");
+                assert_eq!(pixel(x, 87), [0, 0, 0, 255], "bottom mask spans the world");
+            }
+            assert_eq!(pixel(size[0] as usize / 2, 45), [0, 255, 0, 255]);
+            if size[0] == 160 {
+                assert_eq!(
+                    pixel(2, 45),
+                    [20, 40, 80, 255],
+                    "caption must still use the centered UI viewport after the mask"
+                );
+            }
+        }
+    }
+}
