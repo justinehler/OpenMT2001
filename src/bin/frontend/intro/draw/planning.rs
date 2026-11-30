@@ -82,6 +82,8 @@ impl Intro {
             let list_input = admitted
                 && !view.options_visible()
                 && !view.settings_visible()
+                && !view.save_visible()
+                && !view.stats_requested
                 && !view.toolbar_right_held
                 && view
                     .ui_graph
@@ -124,6 +126,7 @@ impl Intro {
                     && (!view.prompts.blocks_controls() || tutorial_allowed)
                 {
                     planning.service_held();
+                    planning.held_update();
                 } else {
                     planning.cancel_press();
                 }

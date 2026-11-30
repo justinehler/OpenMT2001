@@ -758,7 +758,7 @@ impl Assets {
         text(
             &mut footer,
             &self.tab3,
-            b"Changes take effect after restarting the game.",
+            b"Fog applies immediately; other changes need a restart.",
             [64., 374., 576., 394.],
             0xffffffff,
         )?;

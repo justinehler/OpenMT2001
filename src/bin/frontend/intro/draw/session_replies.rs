@@ -237,7 +237,9 @@ impl Intro {
                         if let (Some(locator), Some(rows)) =
                             (&mut view.locator, status.city_people_rows.take())
                         {
-                            locator.apply_people_rows(rows);
+                            if !locator.activity_watched() {
+                                locator.apply_people_rows(rows);
+                            }
                         }
                         if let (Some(comparison), Some(snapshot)) =
                             (&mut view.comparison, &status.comparison)

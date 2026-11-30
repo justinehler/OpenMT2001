@@ -529,7 +529,9 @@ mod tests {
         );
         assert!(Name::parse(b"../outside").is_err());
         assert!(Name::parse(b"").is_err());
-        assert!(board_selection::overlay(&mut city_strings[..2245], &language).is_err());
+        let mut shorter = city_strings[..2245].to_vec();
+        board_selection::overlay(&mut shorter, &language).unwrap();
+        assert_eq!(shorter[2245], b"Second Street");
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -244,3 +244,75 @@ fn two_addresses_for_one_session_keep_first_address_and_share_expiry() {
     assert_eq!(entries[0].seen, 10);
     assert!(13u64.saturating_sub(entries[0].seen) >= MISSED_QUERIES);
 }
+
+#[test]
+fn peer_discovery_reply_has_no_text_payload_and_bounds_every_byte() {
+    let source = (Ipv4Addr::LOCALHOST, 1234).into();
+    let mut reply = query().to_vec();
+    reply.extend(2310u16.to_le_bytes());
+    for byte in 0..=255 {
+        // Metadata appended to an endpoint advertisement is always rejected.
+        let mut extra = reply.clone();
+        extra.push(byte);
+        assert_eq!(endpoint(&extra, source), None);
+        for at in 0..QUERY {
+            let mut changed = reply.clone();
+            changed[at] = byte;
+            assert_eq!(
+                endpoint(&changed, source).is_some(),
+                changed[..QUERY] == query()
+            );
+        }
+        // Port bytes are numbers, never characters or indices into UI data.
+        let mut port = reply.clone();
+        port[QUERY] = byte;
+        let address = endpoint(&port, source).unwrap();
+        assert_eq!(address.port(), u16::from_le_bytes([byte, reply[QUERY + 1]]));
+    }
+}
+
+#[test]
+fn peer_lan_and_direct_probe_preserve_all_admitted_code_page_bytes() {
+    // Every admitted byte is delivered in a bounded metadata field through
+    // actual UDP discovery plus its TCP probe, and through direct TCP probing.
+    let bytes = (32..=255).filter(|&b| b != 127).collect::<Vec<u8>>();
+    for chunk in bytes.chunks(16) {
+        let responder = responder();
+        let target = responder.local_addr().unwrap();
+        let snapshot = Snapshot::host(
+            Settings {
+                name: chunk.to_vec(),
+                level: 300001,
+                parameter_bits: 10000f32.to_bits(),
+                difficulty: 0,
+                map: chunk.to_vec(),
+                map_checksum: 0,
+            },
+            chunk.to_vec(),
+            0,
+        )
+        .unwrap();
+        let host = Handle::open_isolated_with_discovery(
+            Open::Host {
+                address: (Ipv4Addr::LOCALHOST, 0).into(),
+                snapshot: snapshot.clone(),
+                token_names: std::array::from_fn(|i| vec![b'A' + i as u8]),
+            },
+            responder,
+        )
+        .unwrap();
+        let deadline = Instant::now() + WAIT;
+        let address = loop {
+            if let Some(Update::Lobby(view)) = host.poll() {
+                break view.address;
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        };
+        let direct = super::super::lobby::worker::probe_selection(address, WAIT).unwrap();
+        assert_eq!(direct.snapshot, snapshot);
+        let browser = Browser::with_targets(vec![target], TICK).unwrap();
+        let discovered = wait_browser(&browser, |s| s.len() == 1);
+        assert_eq!(discovered, vec![direct]);
+    }
+}

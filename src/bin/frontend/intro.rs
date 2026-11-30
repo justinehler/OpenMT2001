@@ -81,7 +81,9 @@ fn update_locator_financial(
     status: &crate::live_host::Status,
 ) -> Result<(), String> {
     if let (Some(locator), Some(snapshot)) = (locator, status.financial.as_ref()) {
-        locator.apply_financial_snapshot(snapshot.clone())?;
+        if !locator.activity_watched() {
+            locator.apply_financial_snapshot(snapshot.clone())?;
+        }
     }
     Ok(())
 }
@@ -109,7 +111,17 @@ fn sync_graphics_options(
     renderer: &Renderer,
     prepared: &mut PreparedScene,
     graphics: crate::settings_menu::GraphicsLevels,
+    fog_enabled: bool,
 ) -> Result<(), String> {
+    if scene.fog_enabled() != fog_enabled {
+        scene.set_fog_enabled(fog_enabled)?;
+        let cameras = scene
+            .draws
+            .iter()
+            .map(|draw| draw.view_projection.unwrap_or(scene.camera))
+            .collect::<Vec<_>>();
+        renderer.update_cameras(prepared, &cameras, scene.fog)?;
+    }
     let mut changed = scene.apply_water_options(graphics.water_effects, graphics.detail)?;
     changed.extend(scene.apply_halo_options(graphics.halos, graphics.detail)?);
     changed.extend(scene.set_signal_distance(graphics.distance)?);
@@ -1131,6 +1143,11 @@ enum FreshRequest {
         turn: camera_producer::Turn,
         reply: mpsc::Sender<Result<camera_producer::Payload, String>>,
     },
+    PickedCameraTurn {
+        picks: Vec<crate::tutorial_two_interaction::Pick>,
+        turn: camera_producer::Turn,
+        reply: mpsc::Sender<Result<camera_producer::Payload, String>>,
+    },
     UiCameraReady {
         reply: mpsc::Sender<Result<(), String>>,
     },
@@ -1229,6 +1246,7 @@ enum FreshRequest {
         category: usize,
         reply: mpsc::Sender<Result<crate::build_panel::Context, String>>,
     },
+    WatchStrategic(std::sync::Weak<std::sync::Mutex<crate::locator::activity::Activity>>),
     WatchPlanning(std::sync::Weak<std::sync::Mutex<crate::build_panel::Activity>>),
     BuildDrag {
         category: usize,
@@ -1347,6 +1365,7 @@ struct Inspection {
     navigator: PreparedScene,
     navigator_owners: Vec<Option<crate::navigator::Owner>>,
     navigator_bounds: [f32; 4],
+    navigator_hover: crate::navigator::CaptionHover,
     navigator_pressed: bool,
     tutorial_go_to_block_pressed: bool,
     tooltip: Option<PreparedScene>,
@@ -1440,7 +1459,8 @@ struct ResultView {
     fireworks_draw: Option<usize>,
     fireworks_ticks: usize,
     music: Option<crate::result_presentation::audio::Playback>,
-    samples: Vec<CameraSample>,
+    flyby: Playback,
+    flyby_step: Option<openmt2001::flyby::route::Step>,
     started: Instant,
     phase: ResultPhase,
     controller: crate::result_controller::Controller,
@@ -1526,6 +1546,22 @@ impl MenuCamera {
     }
 }
 
+// Kept separate from the renderer so retirement can be exercised with the
+// real city/audio owners on an in-memory output.
+fn take_retired_inspection(inspection: &mut Option<Inspection>) -> Option<Inspection> {
+    let mut view = inspection.take()?;
+    retire_city_audio(&mut view.transport_audio_player);
+    Some(view)
+}
+
+fn retire_city_audio(transport: &mut crate::transport_audio::Player) {
+    // 49e940 -> 4ba1d0 -> 4ad5f0 -> 4a9b30 stops/releases every cached
+    // and streamed effect. Dropping the city's output alone leaves the shared
+    // allocator's retained loops occupied. Reset also clears transport handles;
+    // music has its own owner and must survive this effect-only boundary.
+    transport.apply(crate::transport_audio::Operation::Reset);
+}
+
 pub struct Intro {
     software_cursor: Option<crate::cursor::Software>,
     camera_worker: Option<camera_producer::WorkerExit>,
@@ -1550,6 +1586,7 @@ pub struct Intro {
     frame_target: FrameTarget,
     render_scale: crate::render_settings::RenderScale,
     frame_layout: crate::render_settings::FrameLayout,
+    fog_enabled: bool,
     world_size: [f32; 2],
     engine_page: crate::render_settings::EnginePage,
     engine_page_prepared: Option<(
@@ -1873,7 +1910,7 @@ impl Intro {
         ) {
             eprintln!("Property source retirement failed (latched in parked Owner): {error}");
         }
-        if let Some(view) = self.inspection.take() {
+        if let Some(view) = take_retired_inspection(&mut self.inspection) {
             self.graphics_levels = view.settings_menu.graphics;
             self.gameplay_levels = view.settings_menu.gameplay;
             if let Some(menu) = &mut self.menu {
@@ -1941,6 +1978,9 @@ impl Intro {
                 .scene
                 .set_draw_distance_scale(settings.draw_distance_scale)?;
             assets.scene.reframe(sidewalk_camera)?;
+        }
+        if !settings.fog {
+            assets.scene.set_fog_enabled(false)?;
         }
         let mut renderer = Renderer::from_device_with_scaled_stars(
             presenter.device.clone(),
@@ -2015,6 +2055,7 @@ impl Intro {
             frame_target,
             render_scale: settings.render_scale,
             frame_layout: settings.frame_layout,
+            fog_enabled: settings.fog,
             world_size: crate::frame_target::world_logical_size(
                 [window.width, window.height],
                 settings.frame_layout,
@@ -2694,9 +2735,7 @@ impl Intro {
         review: Option<crate::live_host::ResultReview>,
     ) -> Result<(), String> {
         if self.menu.is_some() && self.last_sample.is_none() {
-            presenter
-                .window
-                .set_title("OpenMT2001 - main menu / screens in development");
+            presenter.set_title("OpenMT2001 - main menu / screens in development");
             eprintln!("Main menu: original mode15 orbit and seven original buttons");
         }
         // Original startup registers camera callback4ba580 at50Hz; presentation
@@ -2715,11 +2754,7 @@ impl Intro {
                 .ok_or("menu camera missing")?
                 .sample(tick, phase)
         } else {
-            if self.credit_rows.is_empty() {
-                self.assets.flyby.advance_to(tick)?;
-            } else {
-                self.assets.flyby.advance_looping_to(tick)?;
-            }
+            self.assets.flyby.advance_looping_to(tick)?;
             self.assets.flyby.sample((time - tick as f64) as f32)?
         };
         if self.inspection.is_none() && self.loading.is_none() {
@@ -2793,7 +2828,7 @@ impl Intro {
             self.ended = true;
             self.open_menu();
             eprintln!("FlybyEnded: main menu");
-            presenter.window.set_title("OpenMT2001 - main menu");
+            presenter.set_title("OpenMT2001 - main menu");
         }
         let submit_started = presenter.profile_menu_prepare(prepare_started);
         for layer in frontend_draw::layers(review) {
@@ -2900,3 +2935,7 @@ mod board_names;
 #[cfg(test)]
 #[path = "intro/panel_tooltip_tests.rs"]
 mod panel_tooltip_tests;
+
+#[cfg(test)]
+#[path = "intro/city_audio_retirement_tests.rs"]
+mod city_audio_retirement_tests;

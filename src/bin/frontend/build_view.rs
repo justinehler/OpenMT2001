@@ -446,6 +446,7 @@ impl Assets {
             pressed: None,
             button_down: false,
             list_selected: false,
+            scroll_repeat: Default::default(),
             click_latch: None,
             slider_capture: None,
             drag: None,
@@ -1117,6 +1118,7 @@ pub struct State {
     pressed: Option<[f32; 2]>,
     button_down: bool,
     list_selected: bool,
+    scroll_repeat: ui::ButtonRepeat,
     click_latch: Option<u8>,
     // Original432360 event5 retains the slider until event6, including
     // samples outside its track. A release does not sample a new value.
@@ -1566,8 +1568,12 @@ impl State {
             x0 * 8 + y1 + 1,
         ];
         // Original 4b48ee..4b4940 submits just the selected two-triangle
-        // base plate, not 8x8 grid lines. 4c3761 selects pulsating white for
-        // an eligible footprint or red for an invalid one.
+        // base plate, not 8x8 grid lines. 4c369a resets alpha on every held
+        // update before 4c3761 selects white (eligible) or red (invalid).
+        // Keep the subsequent pulse advance; the button-up path skips the reset.
+        if self.button_down {
+            self.plate_alpha = 0x80;
+        }
         let rgb = if self.footprint_allowed(rectangle) {
             0x00ff_ffff
         } else {
@@ -1736,6 +1742,27 @@ impl State {
             }
         }
     }
+    fn scroll_arrow_held(&self) -> bool {
+        self.step == 1
+            && self.message.is_none()
+            && self.button_down
+            && self.pointer.zip(self.pressed).is_some_and(|(p, origin)| {
+                [BUSINESS_UP, BUSINESS_DOWN]
+                    .iter()
+                    .any(|&r| hit(r, p) && hit(r, origin))
+            })
+    }
+    pub fn held_update(&mut self) {
+        if self.close || self.placement_choices_pending || self.placement_pending.is_some() {
+            self.scroll_repeat.cancel();
+        } else if self.scroll_arrow_held() && self.scroll_repeat.held() {
+            self.scroll(if hit(BUSINESS_UP, self.pointer.unwrap()) {
+                1
+            } else {
+                -1
+            });
+        }
+    }
     pub fn scroll(&mut self, delta: i32) {
         if self.step == 1 {
             self.scroll = (self.scroll as i64 - i64::from(delta)).clamp(
@@ -1871,6 +1898,7 @@ impl State {
         false
     }
     pub fn cancel_press(&mut self) {
+        self.scroll_repeat.cancel();
         self.dirty |=
             self.pressed.is_some() || self.slider_capture.is_some() || self.drag.is_some();
         self.button_down = false;
@@ -1891,6 +1919,7 @@ impl State {
             self.list_selected = false;
         }
         if !down {
+            self.scroll_repeat.cancel();
             self.click_latch = None;
         }
         if self.placement_choices_pending || self.placement_pending.is_some() {
@@ -1910,6 +1939,11 @@ impl State {
         self.dirty = true;
         if down {
             self.pressed = Some(p);
+            if self.scroll_arrow_held() {
+                self.scroll_repeat.press();
+                self.scroll(if hit(BUSINESS_UP, p) { 1 } else { -1 });
+                return true;
+            }
             if self.step == 1 && hit(ui::slider_track(BUSINESS_SCROLL, true), p) {
                 self.slider_capture = Some(2);
                 self.sample_captured_slider();
@@ -1986,16 +2020,7 @@ impl State {
         }
         match self.step {
             0 => {}
-            1 => {
-                if hit(BUSINESS_UP, p) && hit(BUSINESS_UP, origin) {
-                    self.scroll(1);
-                    return true;
-                }
-                if hit(BUSINESS_DOWN, p) && hit(BUSINESS_DOWN, origin) {
-                    self.scroll(-1);
-                    return true;
-                }
-            }
+            1 => {}
             2 => {
                 if let (Some(first), Some(grid)) = (self.drag.take(), &self.grid)
                     && !self.parent_hit(p)
@@ -2358,9 +2383,9 @@ pub fn verify_live_context(
     assert_eq!(state.context.provides_text_ids(39).unwrap(), [1077]);
     let click = |state: &mut State, p: [i32; 2]| {
         state.pointer(Some(p));
-        assert!(!state.mouse(true));
+        let pressed = state.mouse(true);
         let held = state.service_held();
-        state.mouse(false) || held
+        state.mouse(false) || held || pressed
     };
     // Fresh category 33 and its entire district are city-owned. Exercise
     // player-owned lists separately from the live worker's unchanged city.
@@ -3883,6 +3908,7 @@ mod plate_readout_tests {
             pressed: None,
             button_down: false,
             list_selected: false,
+            scroll_repeat: Default::default(),
             click_latch: None,
             slider_capture: None,
             drag: None,
@@ -3910,6 +3936,56 @@ mod plate_readout_tests {
             message: None,
             dirty: true,
             prepared: None,
+        }
+    }
+
+    #[test]
+    fn catalogue_arrows_press_repeat_release_and_cancel() {
+        for (bounds, delta) in [(BUSINESS_UP, -1isize), (BUSINESS_DOWN, 1)] {
+            let mut state = planner();
+            state.step = 1;
+            state.display_rows = (0..30).map(BusinessRow::Business).collect();
+            state.scroll = 10;
+            let p = [
+                ((bounds[0] + bounds[2]) as i32),
+                ((bounds[1] + bounds[3]) as i32),
+            ];
+            state.pointer(Some(p));
+            assert!(state.mouse(true));
+            assert_eq!(state.scroll, (10 + delta) as usize);
+            for _ in 1..=10 {
+                state.held_update();
+            }
+            assert_eq!(state.scroll, (10 + delta) as usize);
+            state.held_update();
+            state.held_update();
+            assert_eq!(state.scroll, (10 + 3 * delta) as usize);
+            state.pointer(None);
+            for _ in 0..20 {
+                state.held_update();
+            }
+            assert_eq!(state.scroll, (10 + 3 * delta) as usize);
+            state.pointer(Some(p));
+            state.held_update();
+            assert_eq!(state.scroll, (10 + 4 * delta) as usize);
+            assert!(!state.mouse(false));
+            state.held_update();
+            assert_eq!(state.scroll, (10 + 4 * delta) as usize);
+            for cancel in [false, true] {
+                state.pointer(Some(p));
+                state.mouse(true);
+                let scroll = state.scroll;
+                if cancel {
+                    state.cancel_press();
+                } else {
+                    state.pointer(None);
+                }
+                for _ in 0..20 {
+                    state.held_update();
+                }
+                assert_eq!(state.scroll, scroll);
+                state.mouse(false);
+            }
         }
     }
 
@@ -4187,6 +4263,89 @@ mod plate_readout_tests {
         assert_eq!(idle.plate_cells.label(), "1 x 1");
     }
 
+    #[cfg(feature = "capture")]
+    #[test]
+    fn held_plate_opacity_is_independent_of_rendered_frame_count() {
+        verify_held_plate_opacity(None);
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    #[ignore = "requires original executable and business settings"]
+    fn held_plate_opacity_with_original_business_limits() {
+        let executable = fs::read(openmt2001::fixtures::path("EXE")).unwrap();
+        let image = openmt2001::pe::PeImage::parse(&executable).unwrap();
+        let mut state = openmt2001::business_script::State::from_v14(&image).unwrap();
+        let commodities = openmt2001::commodity_script::State::from_v14(&image, [0; 5]).unwrap();
+        let mut runtime = openmt2001::lua4::Runtime::new().unwrap();
+        let bindings =
+            openmt2001::business_script::Bindings::register(&mut runtime, &image, 100).unwrap();
+        let source = fs::read(openmt2001::fixtures::path("BUSINESS_SETTINGS")).unwrap();
+        runtime
+            .execute("business settings", &source, &mut |id, args| {
+                bindings.handle(id, args, &mut state, &commodities)
+            })
+            .unwrap();
+        verify_held_plate_opacity(Some(state.info));
+    }
+
+    #[cfg(feature = "capture")]
+    fn verify_held_plate_opacity(catalog: Option<openmt2001::business_pool::BusinessCatalog>) {
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        if cfg!(windows) {
+            descriptor.backends = wgpu::Backends::DX12;
+        }
+        let renderer = pollster::block_on(Renderer::new(descriptor)).unwrap();
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("HELD_PLATE");
+        let path = scratch.0.join("plate.png");
+        for (allowed, expected_pixel) in [(true, [131u8, 132, 134, 255]), (false, [131, 4, 6, 255])]
+        {
+            let mut state = planner();
+            if let Some(catalog) = &catalog {
+                state.context.catalog = catalog.clone();
+            }
+            let last = (0..6)
+                .flat_map(|x| (0..6).map(move |y| [x, y]))
+                .find(|&[x, y]| state.footprint_allowed([0, 0, x, y]) == allowed)
+                .expect("business has valid and invalid footprint sizes");
+            over(&mut state, 0, 0);
+            state.mouse(true);
+            over(&mut state, last[0], last[1]);
+            let rectangle = [0, 0, last[0], last[1]];
+            assert_eq!(state.footprint_allowed(rectangle), allowed);
+            let mut first_frame = None;
+            for frame in 1..=17 {
+                let plate = state.grid_overlay(&renderer).unwrap().unwrap();
+                crate::capture_test::capture_standalone(&renderer, &plate, path.to_str().unwrap());
+                let png = fs::read(&path).unwrap();
+                if let Some(first) = &first_frame {
+                    assert_eq!(&png, first, "held frame {frame}, allowed={allowed}");
+                } else {
+                    let mut reader = png::Decoder::new(std::io::Cursor::new(&png))
+                        .read_info()
+                        .unwrap();
+                    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+                    let info = reader.next_frame(&mut pixels).unwrap();
+                    // Cell (0,0), away from edges: alpha 128 over the renderer's
+                    // clear colour, with white or red according to eligibility.
+                    let x = 60 * info.width / 640;
+                    let y = 60 * info.height / 480;
+                    let offset = ((y * info.width + x) * 4) as usize;
+                    for (&actual, expected) in pixels[offset..offset + 4].iter().zip(expected_pixel)
+                    {
+                        assert!(actual.abs_diff(expected) <= 1, "{actual} != {expected}");
+                    }
+                    first_frame = Some(png);
+                }
+                assert_eq!(state.plate_cells.rectangle(), rectangle);
+            }
+            state.mouse(false);
+            assert!(state.grid_overlay(&renderer).unwrap().is_none());
+            assert_eq!(state.placement_choices_pending, allowed);
+            assert_eq!(state.rectangle, allowed.then_some(rectangle));
+        }
+    }
+
     #[test]
     fn illegal_release_keeps_the_last_size_and_stays_at_step_three() {
         let mut state = planner();
@@ -4369,9 +4528,9 @@ mod type_list_tests {
 
     fn click(state: &mut State, point: [i32; 2]) -> bool {
         state.pointer(Some(point));
-        state.mouse(true);
+        let pressed = state.mouse(true);
         let held = state.service_held();
-        state.mouse(false) || held
+        state.mouse(false) || held || pressed
     }
 
     #[test]
