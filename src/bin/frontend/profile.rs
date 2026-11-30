@@ -383,7 +383,7 @@ impl Profile {
         };
         match self.notice? {
             Notice::Duplicate => {
-                // 495f8f..496007; reply 495ea0 restores registration unchanged.
+                // 495f8f..496007; reply 495ea0 reopens registration on OK.
                 dialog.title = 0x6cd;
                 dialog.body = 0x6ce;
                 dialog.buttons = [0x467, 0];
@@ -638,8 +638,14 @@ impl Profile {
                 // 495ea0 reopens registration only for reply zero. Original
                 // +498 marks New from selection (the inverse of startup);
                 // neither warning reply changes it or opens Player Selection.
-                if notice == Notice::Duplicate && index == 1 && !self.first_registration {
-                    self.name = None;
+                if notice == Notice::Duplicate {
+                    if index == 0 {
+                        // 495ea0 presents registration through 495cd0, which
+                        // clears and focuses the field and disables empty OK.
+                        self.name = Some(String::new());
+                    } else if !self.first_registration {
+                        self.name = None;
+                    }
                 }
                 if notice == Notice::Delete
                     && index == 0
@@ -1252,7 +1258,7 @@ mod tests {
         assert!(profile.error.is_none());
         assert_eq!(profile.store.names, ["Alice"]);
         profile.activate(0); // Warning OK returns to registration.
-        clear_name(&mut profile);
+        assert_eq!(profile.name.as_deref(), Some(""));
         profile.input("Bob");
         profile.activate(0);
         assert!(profile.error.is_none());
@@ -1273,7 +1279,7 @@ mod tests {
     }
 
     #[test]
-    fn first_registration_duplicate_replies_preserve_text_and_startup_gate() {
+    fn first_registration_duplicate_replies_preserve_startup_gate() {
         use winit::keyboard::{KeyCode, PhysicalKey};
         for key in [KeyCode::Enter, KeyCode::Backspace] {
             let scratch = Scratch::new();
@@ -1290,12 +1296,13 @@ mod tests {
             assert!(profile.ui_event1(keys.sample()));
             assert!(!profile.prompt_pending());
             assert!(profile.visible && profile.first_registration);
-            assert_eq!(profile.name.as_deref(), Some("Alice"));
+            let expected_name = if key == KeyCode::Enter { "" } else { "Alice" };
+            assert_eq!(profile.name.as_deref(), Some(expected_name));
             assert_eq!(profile.count(), 1);
             assert_eq!(profile.hit([390., 275.]), None);
             profile.back();
             profile.activate(1);
-            assert_eq!(profile.name.as_deref(), Some("Alice"));
+            assert_eq!(profile.name.as_deref(), Some(expected_name));
             assert!(profile.first_registration);
             clear_name(&mut profile);
             profile.input("Bob");
@@ -1503,7 +1510,7 @@ mod tests {
         assert_eq!(reloaded.names, profile.store.names);
     }
     #[test]
-    fn duplicate_warning_restores_editable_name_and_keeps_modal_frame_faded() {
+    fn duplicate_warning_restores_empty_entry_and_keeps_modal_frame_faded() {
         let mut profile = profile(PathBuf::from("unused"));
         let strings = strings();
         profile.activate(0);
@@ -1536,10 +1543,54 @@ mod tests {
         assert!(!profile.prompt_pending());
         assert!(profile.visible && profile.modal_open());
         assert!(!fade.advance(profile.modal_open()));
-        profile.erase();
-        profile.input("ia");
+        assert_eq!(profile.name.as_deref(), Some(""));
+        profile.input("Alicia");
         assert_eq!(profile.name.as_deref(), Some("Alicia"));
         assert_eq!(profile.store.names, ["Alice", "Bob"]);
+    }
+    #[test]
+    fn duplicate_warning_ok_clears_and_focuses_entry_by_mouse_and_keyboard() {
+        use winit::keyboard::{KeyCode, PhysicalKey};
+        for first_registration in [false, true] {
+            for keyboard in [false, true] {
+                let scratch = Scratch::new();
+                let mut profile = scratch.load();
+                if first_registration {
+                    // Match a name discovered while startup entry is open.
+                    profile.store.names.push("Alice".into());
+                } else {
+                    profile.input("Alice");
+                    profile.activate(0);
+                    profile.open_selection();
+                    profile.activate(0);
+                }
+                profile.input("Alice");
+                assert_eq!(profile.hit([250., 275.]), Some(0));
+                profile.activate(0);
+                assert!(profile.prompt_pending());
+                if keyboard {
+                    let mut keys = crate::desktop_quit::Keys::default();
+                    profile.ui_event1(keys.sample());
+                    keys.physical(PhysicalKey::Code(KeyCode::Enter), true, false);
+                    assert!(profile.ui_event1(keys.sample()));
+                } else {
+                    profile.prompt_mouse(true, Some(0));
+                    assert!(profile.prompt_mouse(false, Some(0)));
+                }
+                assert!(!profile.prompt_pending());
+                assert!(profile.visible && profile.caret_pulses());
+                assert_eq!(profile.first_registration, first_registration);
+                assert_eq!(profile.name.as_deref(), Some(""));
+                assert!(!profile.modal_button_enabled(0));
+                assert_eq!(profile.hit([250., 275.]), None);
+                profile.activate(0); // Empty Return cannot resubmit the duplicate.
+                assert!(!profile.prompt_pending());
+                assert_eq!(profile.store.names, ["Alice"]);
+                profile.input("Bob"); // Focus accepts typing without another click.
+                assert_eq!(profile.name.as_deref(), Some("Bob"));
+                assert_eq!(profile.hit([250., 275.]), Some(0));
+            }
+        }
     }
     #[test]
     fn warning_backspace_matches_original_nonzero_reply() {
