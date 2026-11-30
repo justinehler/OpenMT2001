@@ -147,7 +147,7 @@ pub fn retry(
     image: &PeImage<'_>,
 ) -> Result<i32, String> {
     let cash = f32::from_bits(word(&player.bytes, 4));
-    if loan && (cash.is_nan() || cash < image.f32_at(0x525cc0)?) {
+    if loan && (cash.is_nan() || cash < image.auction_retry_cutoff()?) {
         return Ok(0);
     }
     let mut chance = Sum::from_i32(crate::ai_profiles::reserve(word(&player.bytes, 0x150)));
