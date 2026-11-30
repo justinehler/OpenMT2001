@@ -22,9 +22,11 @@ fn data() -> Arc<ConstructionData> {
     primary[0] = name("authored/navigator.tm");
     primary[4] = name("authored/main.tm");
     primary[12] = name("authored/main.tm");
-    let mut metrics = PanelMetrics::default();
-    metrics.model_depth_factor = -1.;
-    metrics.edge_margin = 1.;
+    let metrics = PanelMetrics {
+        model_depth_factor: -1.,
+        edge_margin: 1.,
+        ..Default::default()
+    };
     let mut layout = PanelLayout {
         metrics,
         ..Default::default()
