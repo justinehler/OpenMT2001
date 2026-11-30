@@ -375,14 +375,11 @@ impl EnginePage {
         self.error = None;
         self.pressed = None;
     }
-    /// On failure keep the page and edits available for retry.
-    #[cfg(test)]
-    pub fn close(&mut self, config_path: &Path) -> Result<(), String> {
-        self.close_with_store(&storage::Store::Shared {
-            profile_root: config_path.parent().unwrap().into(),
-            config_path: Ok(config_path.into()),
-        })
+    /// Legacy profile-owned settings route retained for isolated callers.
+    pub fn close(&mut self, profile_root: &Path) -> Result<(), String> {
+        self.close_with_store(&storage::Store::Profile(profile_root.into()))
     }
+    /// On failure keep the page and edits available for retry.
     pub fn close_with_store(&mut self, store: &storage::Store) -> Result<(), String> {
         if self
             .opened

@@ -160,6 +160,13 @@ mod tests {
     use crate::render_settings::{EnginePage, PresentFilter, WindowMode};
     use std::fs;
 
+    fn shared_store(path: &Path) -> Store {
+        Store::Shared {
+            profile_root: path.parent().unwrap().into(),
+            config_path: Ok(path.into()),
+        }
+    }
+
     #[test]
     fn isolated_launches_never_locate_or_modify_global_enhanced_preferences() {
         let scratch = openmt2001::fixtures::ScratchDirectory::new("engine-isolated");
@@ -276,7 +283,7 @@ mod tests {
         let before = fs::read(&path).unwrap();
         let mut page = EnginePage::new(saved);
         page.open();
-        page.close(&path).unwrap();
+        page.close_with_store(&shared_store(&path)).unwrap();
         assert_eq!(fs::read(&path).unwrap(), before);
         fs::write(
             &path,
@@ -300,7 +307,7 @@ mod tests {
         fs::write(root.join("MTOPT001"), b"synthetic original options").unwrap();
         let mut page = EnginePage::new(load(root, &path).unwrap());
         page.open();
-        page.close(&path).unwrap();
+        page.close_with_store(&shared_store(&path)).unwrap();
         assert!(!path.exists());
         page.open();
         page.selected = 2;
@@ -309,7 +316,7 @@ mod tests {
         let mut config = Config::parse(r#"{"version":1,"future":{"values":[1,true]},"engine":{"future_quality":{"enabled":true}}}"#).unwrap();
         config.game = Some(openmt2001::player_config::GamePaths::default());
         config.save(&path).unwrap();
-        page.close(&path).unwrap();
+        page.close_with_store(&shared_store(&path)).unwrap();
         let stored = Config::load(&path).unwrap();
         assert_eq!(stored.game, config.game);
         assert_eq!(stored.extensions["future"], config.extensions["future"]);
@@ -330,7 +337,7 @@ mod tests {
         page.selected = 0;
         page.cycle(1);
         assert_eq!(page.settings, RenderSettings::original());
-        page.close(&path).unwrap();
+        page.close_with_store(&shared_store(&path)).unwrap();
         fs::write(root.join("engine.ini"), legacy).unwrap();
         assert_eq!(load(root, &path).unwrap(), RenderSettings::original());
         assert_eq!(fs::read_dir(root).unwrap().count(), 3);
@@ -356,12 +363,15 @@ mod tests {
             let mut page = EnginePage::new(RenderSettings::original());
             page.open();
             page.cycle(1);
-            assert!(page.close(&path).is_err(), "{text}");
+            assert!(
+                page.close_with_store(&shared_store(&path)).is_err(),
+                "{text}"
+            );
             assert!(page.visible());
             assert_eq!(page.settings, RenderSettings::enhanced());
             assert_eq!(fs::read_to_string(&path).unwrap(), text);
             fs::remove_file(&path).unwrap();
-            page.close(&path).unwrap();
+            page.close_with_store(&shared_store(&path)).unwrap();
             assert!(!page.visible());
             assert_eq!(load(root, &path).unwrap(), page.settings);
         }
@@ -388,7 +398,7 @@ mod tests {
         page.cycle(1);
         assert_eq!(page.settings.window_size, Some((800, 600)));
         assert_eq!(page.settings.window_mode, WindowMode::Borderless);
-        page.close(&path).unwrap();
+        page.close_with_store(&shared_store(&path)).unwrap();
         assert_eq!(load(&scratch.0, &path).unwrap(), page.settings);
         assert_eq!(EnginePage::LABELS.len(), page.values().len());
         assert!(EnginePage::row_bounds(12)[3] < 374.);
