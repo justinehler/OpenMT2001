@@ -305,7 +305,8 @@ mod tests {
             let at =
                 image.at(0x5397ac, groups.len()).unwrap().as_ptr() as usize - exe.as_ptr() as usize;
             exe[at..at + groups.len()].copy_from_slice(groups);
-            let image = PeImage::parse(&exe).unwrap();
+            let data = crate::game_data::testing::authored_ai(&exe).unwrap();
+            let image = PeImage::with_game_data(&exe, &data).unwrap();
             let mut cursor = 0;
             contribute(
                 entry,

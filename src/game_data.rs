@@ -16,6 +16,8 @@ use std::{
     marker::PhantomData,
 };
 
+pub mod residents;
+
 pub const CATALOGUE_REVISION: u16 = 2;
 
 /// Engine-authored catalogue identity. A major change defines a new schema.
@@ -461,4 +463,9 @@ pub const COMMODITY_LABELS: ItemKey<CatalogLabels> =
 #[cfg(test)]
 mod tests;
 
+pub mod ai;
+pub mod world;
+
 pub mod presentation;
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
