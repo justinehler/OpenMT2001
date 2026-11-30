@@ -150,18 +150,19 @@ impl<'a> PeImage<'a> {
     }
 
     pub(crate) fn checked_text_id(&self, native: u32) -> Option<u32> {
-        let key = self.canonical_text_id(native);
         let source_rows = self
-            .text_namespace
-            .get()
-            .and_then(|ns| ns.as_ref())
+            .source_text_namespace()
+            .as_ref()
             .map(|ns| ns.native_row_count());
         let limit = self
             .native_text_rows
             .or(source_rows)
             .unwrap_or(crate::executable::text::UI_TEXT_KEYS);
-        (native <= i32::MAX as u32 && (native as usize) < limit && key != i32::MAX as u32)
-            .then_some(key)
+        if native > i32::MAX as u32 || native as usize >= limit {
+            return None;
+        }
+        let key = self.canonical_text_id(native);
+        (key != i32::MAX as u32).then_some(key)
     }
 
     /// A supplied resolver's family is authoritative, including explicit

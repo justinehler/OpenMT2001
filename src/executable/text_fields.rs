@@ -31,12 +31,24 @@ pub(crate) fn read(image: &PeImage<'_>, entry: TextEntry<'_>) -> Result<u32, Str
         }
         // Optional labels never prevent catalogue mechanics/city startup.
         // The store reports absence once; PackedLanguage renders neutral text.
-        return Ok(image
-            .game_data()?
-            .get(key)
-            .ok()
-            .and_then(|labels| labels.rows.get(index as usize))
-            .map_or(i32::MAX as u32, |row| row[field].0));
+        let labels = match image.game_data()?.get(key) {
+            Ok(labels) => labels,
+            Err(error) => {
+                use crate::game_data::Absence;
+                if matches!(
+                    error.reason,
+                    Absence::Uncatalogued | Absence::UnsupportedSchema
+                ) {
+                    return Err(error.to_string());
+                }
+                return Ok(i32::MAX as u32);
+            }
+        };
+        return labels
+            .rows
+            .get(index as usize)
+            .map(|row| row[field].0)
+            .ok_or_else(|| format!("Malformed named label catalogue {}", key.id()));
     }
     let field = |index: u32, count: u32, base: u32, stride: u32| {
         if index >= count {
