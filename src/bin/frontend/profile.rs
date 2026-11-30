@@ -418,6 +418,14 @@ impl Profile {
                 }
         }
     }
+    // 4985f0 constructs the vertical scrollbar; 431f50 gives its arrows mode4.
+    pub fn scroll_arrow(&self, i: usize) -> bool {
+        self.visible
+            && self.name.is_none()
+            && self.notice.is_none()
+            && self.store.names.len() > self.assets.list_layout.visible_rows()
+            && (4 + self.store.names.len()..6 + self.store.names.len()).contains(&i)
+    }
     /// The four LOGIN_SELECT action children are generic 43ed20 buttons.
     /// Selected-player actions carry the same disabled admission as their art.
     pub fn generic_button_enabled(&self, i: usize) -> bool {
@@ -1330,6 +1338,30 @@ mod tests {
             "release over another row keeps Alice"
         );
     }
+    #[test]
+    fn scroll_arrows_require_overflow_and_exclude_rows_tracks_and_modals() {
+        let scratch = Scratch::new();
+        let mut profile = profile(scratch.0.clone());
+        assert!(!profile.scroll_arrow(6));
+        profile.store.names = (0..12).map(|i| format!("Player{i}")).collect();
+        for (p, i) in [([448., 204.], 16), ([448., 283.], 17)] {
+            assert_eq!(profile.hit(p), Some(i));
+            assert!(profile.scroll_arrow(i));
+        }
+        for i in [0, 4, 15, 18] {
+            assert!(!profile.scroll_arrow(i));
+        }
+        profile.scroll(100);
+        assert_eq!(profile.first, 5);
+        profile.scroll(-100);
+        assert_eq!(profile.first, 0);
+        profile.name = Some(String::new());
+        assert!(!profile.scroll_arrow(16));
+        profile.name = None;
+        profile.open_notice(super::Notice::Delete);
+        assert!(!profile.scroll_arrow(17));
+    }
+
     #[test]
     fn profile_list_mouse_excludes_buttons_scrollbar_and_modals() {
         let mut profile = profile(PathBuf::from("unused"));
