@@ -3846,7 +3846,7 @@ mod plate_readout_tests {
 
     #[test]
     fn quality_radios_select_once_on_press_and_keep_selection_on_any_release() {
-        for quality in 0..3 {
+        for (quality, &[l, t, r, b]) in QUALITY.iter().enumerate() {
             let mut state = style_planner();
             state.sync_model_variants(&style_models()).unwrap();
             state.quality = (quality + 1) % 3;
@@ -3872,7 +3872,6 @@ mod plate_readout_tests {
             });
             state.preview_phase = Some(9);
             state.preview_draws = 1;
-            let [l, t, r, b] = QUALITY[quality];
             let point = [(l + r) as i32, (t + b) as i32];
             state.pointer(Some(point));
             assert!(state.mouse(true), "quality {quality} activates on press");
