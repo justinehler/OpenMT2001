@@ -67,7 +67,7 @@ open "/path/to/OpenMT2001.app" --args --menu \
   --assets "/path/to/extracted/installer" --scene-root "/path/to/game/max" \
   --executable "/path/to/game/mc.exe" \
   --intro-map "/path/to/game/scripts/MAPS/intromap.lua" \
-  --language "/path/to/game/language/usa" --ffmpeg "/path/to/ffmpeg"
+  --language "/path/to/game/language/usa"
 ```
 
 Finder starts the app without a shell and with a minimal PATH. Startup errors,
