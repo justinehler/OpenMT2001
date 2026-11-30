@@ -189,10 +189,13 @@ impl EndEffect {
         &self,
         apply: impl FnOnce(EndPresentation, bool) -> Result<bool, String>,
     ) -> Result<bool, String> {
-        let mut receipt = self
-            .result
-            .lock()
-            .map_err(|_| "End presentation receipt poisoned")?;
+        let mut receipt = match self.result.try_lock() {
+            Ok(receipt) => receipt,
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(false),
+            Err(std::sync::TryLockError::Poisoned(_)) => {
+                return Err("End presentation receipt poisoned".into());
+            }
+        };
         if let Some(result) = &receipt.result {
             return result.clone().map(|()| true);
         }

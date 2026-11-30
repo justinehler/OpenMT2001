@@ -93,6 +93,11 @@ const STEPS: [Step; 15] = [
 ];
 
 impl Host {
+    /// Once offline End starts, only presentation/focus observation may enter
+    /// this retiring session while the UI transaction awaits its receipts.
+    pub fn direct_end_started(&self) -> bool {
+        self.direct_end.requested.is_some()
+    }
     /// The ordinary Intro presenter consumes End effects through Status.
     /// Headless sessions have no UI effects; the camera bridge has its own ack.
     pub fn enable_direct_end_presentation(&mut self) {

@@ -561,3 +561,19 @@ fn asynchronous_effect_receipt_yields_without_publishing_success() {
     );
     assert!(effect.completed().unwrap());
 }
+
+#[test]
+fn pending_direct_end_cannot_resume_or_save_through_a_stale_options_hold() {
+    let mut host = Host::new([0.; 3]);
+    let mut pause = openmt2001::pause::State::default();
+    let mut timers = openmt2001::timers::startup_tasks([0; 20]);
+    host.set_running(true);
+    host.options(&mut pause, &mut timers, true).unwrap();
+    assert!(host.options_save_allowed(&pause, &timers));
+    command(&mut host, "Game.End(1,1)");
+    assert!(!host.options_save_allowed(&pause, &timers));
+    host.options(&mut pause, &mut timers, false).unwrap();
+    host.set_running(true);
+    assert!(!host.running);
+    assert!(!host.result_completed);
+}

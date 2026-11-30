@@ -1113,7 +1113,8 @@ impl Host {
             && !self.camera_retired()
             && self.failure.is_none()
             && (self.options_resume.is_none() || self.policy.scheduler.network_enabled)
-            && !self.result_completed;
+            && !self.result_completed
+            && !self.direct_end_started();
         if self.running != was_running {
             eprintln!(
                 "[simulation] {}{}",
@@ -1278,6 +1279,7 @@ impl Host {
         // A network game never holds the simulation for Options, and 49e860
         // disables its Save action, so no manual save is ever consumed there.
         !self.policy.scheduler.network_enabled
+            && !self.direct_end_started()
             && self.options_resume.is_some()
             && !self.running
             && self.failure.is_none()
@@ -1325,6 +1327,9 @@ impl Host {
     ) -> Result<openmt2001::session_save::HostSaveView, String> {
         if self.policy.scheduler.network_enabled || session.connected.is_some() {
             return Err("Save is disabled in a network game".into());
+        }
+        if self.direct_end_started() {
+            return Err("Save is disabled while Game.End retires the session".into());
         }
         Ok(openmt2001::session_save::HostSaveView {
             options: self.options_save_projection(&session.world.pause, &session.hooks.timers)?,
