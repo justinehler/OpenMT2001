@@ -176,12 +176,36 @@ impl DiscPlan {
                 ));
             }
         }
-        if !items.iter().any(|i| i.path.starts_with("parameters"))
-            || !items.iter().any(|i| i.path.starts_with("scripts/DEFAULT"))
-        {
-            return Err(invalid(
-                "Incomplete disc: missing parameters or default scripts",
-            ));
+        let required_scripts = [
+            "ai",
+            "auctioncamera",
+            "blocksettings",
+            "buildingsettings",
+            "businesssettings",
+            "commoditysettings",
+            "default",
+            "general",
+            "hub",
+            "sound",
+        ];
+        let mut required = vec![
+            "parameters/parameter.prm".to_owned(),
+            "parameters/timetable.prm".to_owned(),
+            "scripts/FLYBY1/hub.lua".to_owned(),
+        ];
+        required.extend(
+            (1930..=2000)
+                .step_by(10)
+                .map(|year| format!("parameters/{year}.prm")),
+        );
+        required.extend(required_scripts.map(|name| format!("scripts/DEFAULT/{name}.lua")));
+        for path in required {
+            if !seen.contains(&path.to_lowercase()) {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("Incomplete disc: missing {path}"),
+                ));
+            }
         }
         let language = language_path(&items)
             .ok_or_else(|| invalid("Incomplete disc: missing language banks and loading images"))?;
