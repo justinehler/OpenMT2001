@@ -133,7 +133,7 @@ fn city(
 
 fn exercise(player: i32) {
     let bytes = image_bytes();
-    let image = PeImage::parse(&bytes).unwrap();
+    let image = openmt2001::game_data::test_support::session_image(&bytes).unwrap();
     let board = Board::from_v14(&image).unwrap();
     let (mut world, mut roster, mut population) = city(&image, &board);
     let mut host = Host::new([0.; 3]);
