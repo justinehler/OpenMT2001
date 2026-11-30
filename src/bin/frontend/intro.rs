@@ -235,7 +235,7 @@ impl Assets {
             capabilities.clone(),
         )?);
         let (process_runtime, activity) =
-            crate::live_host::process_runtime::startup(&executable, source_options)?;
+            crate::live_host::process_runtime::startup_from_data(&game_data, source_options)?;
         let style = crate::block_sidewalk_labels::load_style(
             &openmt2001::pe::PeImage::parse(&executable)?,
             &paths.installer,
@@ -247,8 +247,8 @@ impl Assets {
         let map = read(paths.map)?;
         let index = openmt2001::archive::ArchiveIndex::parse(&directory, archive.len() as u64)
             .map_err(|e| e.to_string())?;
-        let mut ui_text = camera_live::ui_text_resources::UiTextResources::load(
-            &executable,
+        let mut ui_text = camera_live::ui_text_resources::UiTextResources::load_from_image(
+            &openmt2001::pe::PeImage::with_game_data(&executable, &game_data)?,
             &paths.installer,
             &paths.language,
             &index,

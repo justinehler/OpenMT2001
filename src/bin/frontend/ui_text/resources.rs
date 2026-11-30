@@ -134,10 +134,24 @@ impl UiTextResources {
         index: &ArchiveIndex,
         archive: &[u8],
     ) -> Result<Self, String> {
-        let pe = PeImage::parse(executable)?;
+        Self::load_from_image(
+            &PeImage::parse(executable)?,
+            installer,
+            language,
+            index,
+            archive,
+        )
+    }
+    pub fn load_from_image(
+        pe: &PeImage<'_>,
+        installer: &Path,
+        language: &Path,
+        index: &ArchiveIndex,
+        archive: &[u8],
+    ) -> Result<Self, String> {
         //640 is the admitted frontend coordinate domain; other resolution
         //selection requires the actual display-width producer, not a fallback.
-        let name = ntbs(&pe, 0x547430, 64)?;
+        let name = ntbs(pe, 0x547430, 64)?;
         let name = String::from_utf8(name).map_err(|_| "font collection path is not ASCII")?;
         let entry = index
             .find(&name)
@@ -159,7 +173,7 @@ impl UiTextResources {
             .file_name()
             .and_then(|s| s.to_str())
             .ok_or("selected language directory absent/non-UTF8")?;
-        let native_language_stem = expand_one(&ntbs(&pe, 0x54cb20, 64)?, selected.as_bytes())?;
+        let native_language_stem = expand_one(&ntbs(pe, 0x54cb20, 64)?, selected.as_bytes())?;
         let language_stem = language.join("tycoon");
         let packed = PackedLanguage::load(&language_stem)?;
         let mut scratch = vec![ScratchByte::Unwritten; 1024];
@@ -171,7 +185,7 @@ impl UiTextResources {
             .into_iter()
             .enumerate()
         {
-            let native_stem = ntbs(&pe, pe_stem, 128)?;
+            let native_stem = ntbs(pe, pe_stem, 128)?;
             let filename = native_stem
                 .rsplit(|&b| b == b'\\')
                 .next()
@@ -204,12 +218,7 @@ impl UiTextResources {
         }
         //Static selector cache/counters are actual PE process-image products.
         //They are not fields of the newly allocated unknown manager heap.
-        let image = openmt2001::process_image::Cells::process_allocation(executable)?;
-        let selector = SelectorState {
-            cached: image.word(0x6aad08)?,
-            pending: [image.word(0x6aad00)?, image.word(0x6aad0c)?],
-            notify: 0,
-        };
+        let selector = selector_birth(pe)?;
         let manager = Fonts {
             fonts,
             language: packed,
@@ -231,7 +240,7 @@ impl UiTextResources {
         Ok(Self {
             construction_identity: super::ResourceIdentity::new(),
             manager: Box::new(manager),
-            literals: Literals::from_pe(&pe)?,
+            literals: Literals::from_pe(pe)?,
             tables,
             pages,
             language_stem,
@@ -273,6 +282,18 @@ impl UiTextResources {
         Ok(())
     }
 }
+fn selector_birth(pe: &PeImage<'_>) -> Result<SelectorState, String> {
+    let data = pe.game_data()?;
+    let birth = data
+        .get(openmt2001::game_data::process::FONT_SELECTOR)
+        .map_err(|error| error.to_string())?;
+    Ok(SelectorState {
+        cached: birth.cached,
+        pending: birth.pending,
+        notify: 0,
+    })
+}
+
 pub(crate) fn empty_group() -> Group {
     Group {
         bytes: Vec::new(),

@@ -258,7 +258,7 @@ pub(super) const ANCHORS: &[Anchor] = &[
     },
 ];
 
-const fn digest(hex: &str) -> [u8; 32] {
+pub(super) const fn digest(hex: &str) -> [u8; 32] {
     let bytes = hex.as_bytes();
     let mut out = [0; 32];
     let mut i = 0;

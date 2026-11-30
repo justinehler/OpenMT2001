@@ -204,7 +204,16 @@ fn moved_pe_produces_named_product_retained_after_source_is_dropped() {
             .unwrap(),
         0x43b2_8000
     );
-    assert!(report.notices().is_empty());
+    assert!(
+        report
+            .notices()
+            .iter()
+            .all(|row| row.feature != "AI offer retry")
+    );
+    assert_eq!(
+        data.get(process::FONT_SELECTOR).unwrap_err().reason,
+        Absence::Missing
+    );
 }
 
 #[test]
@@ -243,8 +252,13 @@ fn source_absence_preserves_named_reason_and_never_tries_native_fallback() {
         let report = Report::default();
         let data = executable::game_data::extract(&source.view(), report.clone()).unwrap();
         assert_eq!(data.get(OFFER_RETRY).unwrap_err().reason, reason);
-        assert_eq!(report.notices().len(), 1);
-        assert!(report.notices()[0].dependency.contains("ai.offer_retry@1"));
+        let notices = report.notices();
+        let retry: Vec<_> = notices
+            .iter()
+            .filter(|row| row.feature == "AI offer retry")
+            .collect();
+        assert_eq!(retry.len(), 1);
+        assert!(retry[0].dependency.contains("ai.offer_retry@1"));
         assert!(data.require_city("any_city").is_ok());
         // Exercise the real consumer with no other retry inputs in this PE.
         // Optional absence must stop before source reads or RNG advancement.

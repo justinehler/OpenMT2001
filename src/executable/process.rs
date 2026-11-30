@@ -8,6 +8,7 @@ use super::{raw_pe::RawPe, schema::UserVa};
 use crate::process_image::Cells;
 
 mod contexts;
+pub mod font_selector;
 
 /// Canonical keys describe fields, not offsets from a relocated section base.
 /// The ordinary constructors at 0x4b9140, 0x4c2b60 and 0x4bab70 supersede
@@ -138,22 +139,7 @@ impl ProcessSchema {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FrontendLoader {
-    pub pause: [u8; 9],
-    pub disable_music: u8,
-    pub suspended: u8,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LoaderProducts {
-    pub alternative: u8,
-    pub media: u8,
-    pub count: u32,
-    pub quit: u8,
-    pub activity: [u32; 2],
-    pub frontend: FrontendLoader,
-}
+pub use crate::game_data::process::{FrontendLoader, LoaderProducts};
 
 impl LoaderProducts {
     pub(crate) fn read(cells: &Cells) -> Result<Self, String> {
@@ -224,18 +210,31 @@ fn known_layout(raw: &RawPe<'_>, layouts: &[KnownCode]) -> Result<Option<Process
 /// Missing reference evidence can therefore degrade without changing the
 /// constructors. Located fields are still read and must satisfy that contract.
 pub fn startup_loader(raw: &RawPe<'_>) -> Result<LoaderProducts, String> {
-    startup_loader_with(raw, contexts::KNOWN_CODE, contexts::ANCHORS)
+    startup_loader_status(raw).map(|(products, _)| products)
 }
 
+pub(crate) fn startup_loader_status(raw: &RawPe<'_>) -> Result<(LoaderProducts, bool), String> {
+    startup_loader_with_status(raw, contexts::KNOWN_CODE, contexts::ANCHORS)
+}
+
+#[cfg(test)]
 fn startup_loader_with(
     raw: &RawPe<'_>,
     layouts: &[KnownCode],
     anchors: &[Anchor],
 ) -> Result<LoaderProducts, String> {
+    startup_loader_with_status(raw, layouts, anchors).map(|(products, _)| products)
+}
+
+fn startup_loader_with_status(
+    raw: &RawPe<'_>,
+    layouts: &[KnownCode],
+    anchors: &[Anchor],
+) -> Result<(LoaderProducts, bool), String> {
     if let Ok(Some(schema)) = known_layout(raw, layouts) {
-        return schema.products(raw);
+        return schema.products(raw).map(|products| (products, false));
     }
-    let candidates = reference_candidates(raw, anchors).unwrap_or_default();
+    let candidates = reference_candidates(raw, ROOTS, anchors).unwrap_or_default();
     let mut cells = Cells::zeroed_loader(ROOTS)?;
     let mut found = Vec::new();
     for (&(canonical, len), candidates) in ROOTS.iter().zip(&candidates) {
@@ -270,10 +269,49 @@ fn startup_loader_with(
             "Executable startup fields could not all be located; continuing with zero-initialized process loader storage.",
         );
     }
-    LoaderProducts::read(&cells)
+    LoaderProducts::read(&cells).map(|products| (products, found.len() != ROOTS.len() || aliases))
 }
 
-fn reference_candidates(raw: &RawPe<'_>, anchors: &[Anchor]) -> Result<Vec<BTreeSet<u32>>, String> {
+/// Register coherent startup products in the shared store. The fallback is
+/// the existing loader-zero contract, recorded as derived rather than resolved.
+pub(crate) fn extract_named(
+    image: &crate::pe::PeImage<'_>,
+    builder: &mut crate::game_data::StoreBuilder,
+) -> Result<(), String> {
+    use crate::game_data::{
+        Absence, Requirement, SourceId,
+        process::{FONT_SELECTOR, STARTUP},
+    };
+    builder.declare(
+        STARTUP,
+        SourceId(0),
+        0,
+        vec![Requirement::Optional("Process startup")],
+        vec![],
+    )?;
+    match startup_loader_status(image.raw()) {
+        Ok((value, derived)) => builder.insert(STARTUP, value, derived)?,
+        Err(_) => builder.unavailable(STARTUP, Absence::Malformed)?,
+    }
+    builder.declare(
+        FONT_SELECTOR,
+        SourceId(0),
+        0,
+        vec![Requirement::Optional("Font selector")],
+        vec![],
+    )?;
+    match font_selector::extract(image.raw()) {
+        Ok(value) => builder.insert(FONT_SELECTOR, value, false)?,
+        Err(reason) => builder.unavailable(FONT_SELECTOR, reason)?,
+    }
+    Ok(())
+}
+
+fn reference_candidates(
+    raw: &RawPe<'_>,
+    fields: &[(u32, u32)],
+    anchors: &[Anchor],
+) -> Result<Vec<BTreeSet<u32>>, String> {
     if raw.relocations().len() > MAX_REFERENCES {
         return Err("process discovery exceeds relocation work bound".into());
     }
@@ -286,8 +324,8 @@ fn reference_candidates(raw: &RawPe<'_>, anchors: &[Anchor]) -> Result<Vec<BTree
             by_digest.entry(hash).or_default().push(operand);
         }
     }
-    let mut fields = Vec::with_capacity(ROOTS.len());
-    for (root, &(_, len)) in ROOTS.iter().enumerate() {
+    let mut results = Vec::with_capacity(fields.len());
+    for (root, &(_, len)) in fields.iter().enumerate() {
         let mut candidates: Option<BTreeSet<u32>> = None;
         for anchor in anchors.iter().filter(|anchor| anchor.root == root) {
             // Known addresses merely prioritize a validated candidate; all
@@ -309,13 +347,13 @@ fn reference_candidates(raw: &RawPe<'_>, anchors: &[Anchor]) -> Result<Vec<BTree
                 Some(previous) => previous.intersection(&matches).copied().collect(),
             });
         }
-        fields.push(candidates.unwrap_or_default());
+        results.push(candidates.unwrap_or_default());
     }
-    Ok(fields)
+    Ok(results)
 }
 
 fn discover(raw: &RawPe<'_>, anchors: &[Anchor]) -> Result<ProcessSchema, String> {
-    let fields = reference_candidates(raw, anchors)?;
+    let fields = reference_candidates(raw, ROOTS, anchors)?;
     let mut bindings = Vec::with_capacity(ROOTS.len());
     for (&(canonical, len), candidates) in ROOTS.iter().zip(fields) {
         if candidates.len() != 1 {
@@ -403,7 +441,13 @@ fn context(raw: &RawPe<'_>, references: &[u32], operand: u32) -> Option<[u8; 32]
         }
         i += 1;
     }
-    if mask.iter().filter(|&&byte| byte == 0).count() < 64 {
+    if mask
+        .iter()
+        .zip(&bytes)
+        .filter(|(mask, byte)| **mask == 0 && !matches!(**byte, 0 | 0x90 | 0xcc))
+        .count()
+        < 64
+    {
         return None;
     }
     let mut hash = Sha256::new();

@@ -37,5 +37,6 @@ pub fn extract(
             builder.unavailable(OFFER_RETRY, reason)?;
         }
     }
+    super::process::extract_named(image, &mut builder)?;
     builder.finish()
 }

@@ -255,6 +255,25 @@ Native vtables become checked method-role/entity references, never code payload.
 Use the same mutable owner for preimage checks and later mutation. Then remove
 all whole-section imports; do not hide one inside an item called “process data.”
 
+N10 migration status: `process.startup@1` retains the #1157 loader-root
+projection; frontend and headless process birth use the installation's shared
+store. `process.font_selector@1` retains the cached font and two pending batch
+counts for the common text owner. Its extractor checks known-file positions or
+relocation-masked code relationships; missing, ambiguous and malformed results
+remain explicit availability. The text loader no longer imports whole sections
+for those three words. A missing startup reference retains #1157's existing
+loader-zero derivation and notice; this does not resolve the missing reference.
+
+Still open in N10: all 18 primary, 23 frontend and seven auction entity births,
+native method-role normalization, the generic PE/Cells helpers and static
+presentation reads in the constructor families. `Primitives::navigator` still
+uses `Cells::process_allocation`; its retained cells feed caption preimages,
+model/name registrations and subsequent main/property/business/child-five/tail
+construction. That section import cannot be removed until all those consumers
+have named inputs. Startup's separate bulk-allocation compatibility branch is
+compiled only for authored tests. These partial migrations do not establish
+older-version menu/setup/city rendering or N10/N12 closure.
+
 **Common gate for every Layer 1 subsystem PR:** behavior-neutral on actual 1.4
 files; existing original-backed tests still pass on the final head, including
 `executable::`, `initial_conditions` and `shopping`, plus the touched subsystem.

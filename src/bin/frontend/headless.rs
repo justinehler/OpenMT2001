@@ -927,7 +927,7 @@ fn run_city(options: &Options, out: &mut dyn Write) -> Result<End, String> {
     let names = crate::fresh_city::character_names(&image, &paths.language)?;
     let compatibility = crate::compatibility::Mode::default();
     let (process, mut activity) =
-        crate::live_host::process_runtime::startup(&files.executable, "")?;
+        crate::live_host::process_runtime::startup_from_data(&game_data, "")?;
     let custody =
         crate::process_dispatch::DispatchCustody::startup(activity.take_frontend_startup()?.pause)?;
     // A connected start first runs the lobby and validates the staged content
