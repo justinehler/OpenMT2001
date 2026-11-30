@@ -90,6 +90,10 @@ impl Inspection {
                     continue;
                 }
             };
+            if matches!(payload.input, camera_producer::Resolved::Suppressed) {
+                payload.receipt.complete(Ok(Vec::new()));
+                continue;
+            }
             let prepared = (|| {
                 if view.camera_epoch != Some(payload.turn.epoch) {
                     return Err("Retired camera selection origin".to_owned());
@@ -172,7 +176,9 @@ impl Inspection {
                             ..
                         } => (true, true),
                         camera_producer::Event::Actor {
-                            origin: camera_producer::ActorOrigin::Scene,
+                            origin:
+                                camera_producer::ActorOrigin::Scene
+                                | camera_producer::ActorOrigin::Action,
                             ..
                         } => (pending.open_adjustment, pending.open_adjustment),
                         camera_producer::Event::Actor {
@@ -506,6 +512,7 @@ impl Inspection {
         // Status carries drained, exactly-once prompt events. Retain its
         // receiver across menu transitions, then request current state again.
         self.last_status_query = Instant::now() - std::time::Duration::from_secs(1);
+        self.chat_panel.cancel_press();
         self.keys = [false; 4];
         self.taps = [false; 4];
         self.drag = [0; 2];
@@ -535,6 +542,17 @@ impl Inspection {
         adjustment: Option<crate::business_adjustment::State>,
         open_adjustment: bool,
     ) -> Result<&mut camera_producer::Pending, String> {
+        self.queue_camera_event_with_picks(event, building, adjustment, open_adjustment, Vec::new())
+    }
+    pub(super) fn queue_camera_event_with_picks(
+        &mut self,
+        event: camera_producer::Event,
+        building: Option<camera_producer::ExpectedBuilding>,
+        adjustment: Option<crate::business_adjustment::State>,
+        open_adjustment: bool,
+        picks: Vec<crate::tutorial_two_interaction::Pick>,
+    ) -> Result<&mut camera_producer::Pending, String> {
+        self.close_citizen()?;
         let turn = camera_producer::Turn {
             epoch: self
                 .camera_epoch
@@ -545,14 +563,26 @@ impl Inspection {
             ._fresh_session
             .as_ref()
             .ok_or("Camera UI Session closed")?;
-        camera_producer::enqueue(
-            &mut self.camera_turns,
-            sender,
-            turn,
-            event,
-            adjustment,
-            open_adjustment,
-        )?;
+        if picks.is_empty() {
+            camera_producer::enqueue(
+                &mut self.camera_turns,
+                sender,
+                turn,
+                event,
+                adjustment,
+                open_adjustment,
+            )?;
+        } else {
+            camera_producer::enqueue_with_picks(
+                &mut self.camera_turns,
+                sender,
+                turn,
+                event,
+                adjustment,
+                open_adjustment,
+                picks,
+            )?;
+        }
         Ok(self.camera_turns.back_mut().expect("enqueued camera turn"))
     }
     pub(super) fn queue_actor_camera(
@@ -1021,11 +1051,24 @@ impl Inspection {
             || self.adjustment.is_some()
             || self.auction.scene.is_some()
             || self.chat_panel.open
-            || self.prompts.request().is_some()
             || self
                 .live_status
                 .as_ref()
-                .is_some_and(|s| s.market_share.is_some() || s.tutorial_controls.all_disabled)
+                .is_some_and(|s| s.market_share.is_some())
+        {
+            return false;
+        }
+        // 43e81f..43e838 tests each control's own disabled byte, and 43e870
+        // applies its hover cursor. The toolbar policy already checks prompt
+        // occupancy and the tutorial's per-control whitelist.
+        if self.toolbar_target(menu, blocks).is_some() {
+            return true;
+        }
+        if self.prompts.request().is_some()
+            || self
+                .live_status
+                .as_ref()
+                .is_some_and(|s| s.tutorial_controls.all_disabled)
         {
             return false;
         }
@@ -1034,9 +1077,6 @@ impl Inspection {
                 .as_ref()
                 .is_none_or(|s| !s.tutorial_session || s.tutorial_enabled_controls.contains(&id))
         };
-        if self.toolbar_target(menu, blocks).is_some() {
-            return true;
-        }
         if self.main_panel_visible() && (self.ui_graph.is_none() || self.graph_input(PanelId::A)) {
             if crate::cursor::control_hover(
                 self.detail_bounds,
@@ -1204,23 +1244,32 @@ impl Inspection {
         {
             return None;
         }
-        self.scene_pointer().filter(|_| {
-            let Some(point) = self.pointer.map(|p| p.map(|v| v as f32 * 0.5)) else {
-                return true;
-            };
-            let time_covered = self
-                .live_status
-                .as_ref()
-                .is_some_and(|s| s.time_display.visible)
-                && time.contains(point);
-            let panel_covered = menu.is_some_and(|menu| {
-                self.live_status.as_ref().is_some_and(|s| {
-                    s.event_list_visible && menu.event_list_assets().contains(point)
-                        || s.card.is_some() && menu.card_assets().contains(Some(point))
-                })
-            });
-            !time_covered && !panel_covered
-        })
+        self.scene_pointer()
+            .filter(|_| !self.world_caption_panel_occupied(time, menu))
+    }
+    /// Presentation fallback for 4ba68d..4ba6b7's selected UI groups. Use the
+    /// existing panel hit regions while the native group graph is absent.
+    /// Occupancy skips a world caption update; it is not an empty city pick.
+    pub(super) fn world_caption_panel_occupied(
+        &self,
+        time: &crate::time_panel::Assets,
+        menu: Option<&crate::menu::Menu>,
+    ) -> bool {
+        let Some(point) = self.pointer.map(|p| p.map(|v| v as f32 * 0.5)) else {
+            return false;
+        };
+        let time_covered = self
+            .live_status
+            .as_ref()
+            .is_some_and(|s| s.time_display.visible)
+            && time.contains(point);
+        let panel_covered = menu.is_some_and(|menu| {
+            self.live_status.as_ref().is_some_and(|s| {
+                s.event_list_visible && menu.event_list_assets().contains(point)
+                    || s.card.is_some() && menu.card_assets().contains(Some(point))
+            })
+        });
+        self.scene_pointer().is_none() || time_covered || panel_covered
     }
     pub(super) fn scene_pointer(&self) -> Option<[i32; 2]> {
         if self.pointer.is_none() {
@@ -1244,6 +1293,12 @@ impl Inspection {
                     && self.main_panel_visible()
                     && self.details_visible
                     && !self.strategic
+                    && *x >= 0
+                    && *x <= 392
+                    && *y >= 0
+                    && *y <= 640)
+                || (self.citizen.active.is_some()
+                    && self.details_visible
                     && *x >= 0
                     && *x <= 392
                     && *y >= 0

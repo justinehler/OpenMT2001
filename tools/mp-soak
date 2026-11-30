@@ -31,6 +31,18 @@ timed action script (`game headless --actions`; examples in
 tools/mp-soak-actions/). After the comparison the script prints, per peer,
 how many of each action the game applied and refused.
 
+--drop-authority TICK is repeatable: kill the original host and then the
+promoted peer, e.g. --players 4 --drop-authority 5000 --drop-authority 10000.
+Each loss must promote another peer. Comparison includes each lost authority's
+hours, including the interval between losses, and all surviving peers afterward.
+
+--bankrupt-slot SLOT starts that nonhost human at -1000000 on every peer.
+The normal midnight warning/bankruptcy path removes it on the second midnight.
+Its process waits after the Lose sequence until the other peers end; as in the
+windowed game, elimination closes its transport. Use --days 3 and drop/quit after
+26000. For a later normal result, use --days 5 --pace-ms 2 --scenario net2 --target 1950 and give the
+host a unique starting wealth with --starting-cash 0:20000.
+
 --drop-host TICK kills only the host process this script started once its
 hourly log reaches TICK. --quit-host TICK uses Options > Quit > Yes instead.
 Survivors run to their own end; their hours are compared through the host's
@@ -52,6 +64,7 @@ import argparse
 import json
 import os
 import re
+import signal
 import socket
 import subprocess
 import sys
@@ -67,12 +80,22 @@ def free_port():
 
 def first_byte(summary, out, names, lost=()):
     """Name the first differing byte of a divergent hour's shared tag."""
-    if summary.startswith("survivors after host loss:"):
-        names = [name for peer, name in enumerate(names) if peer not in lost]
+    lost_names = {name for peer, name in enumerate(names) if peer in lost}
+    while summary.startswith("survivors after host loss"):
+        prefix = re.match(r"survivors after host loss \(reference client \d+\): ", summary)
+        if not prefix:
+            return
+        def last_hour(name):
+            log = events(os.path.join(out, f"{name}.log"))
+            return max((e["tick"] for e in log if "shared" in e), default=0)
+        names = sorted(names[1:], key=lambda n: last_hour(n) if n in lost_names else float("inf"))
+        summary = summary[prefix.end():]
     match = re.search(r"\(host tick (\d+), client (\d+) tick \d+\): shared tag (\d+)", summary)
     if not match:
         return
     tick, client, tag = match.groups()
+    if int(client) >= len(names):
+        return
     files = [
         os.path.join(out, f"{name}-shared", f"{tick}-{tag}.bin")
         for name in (names[0], names[int(client)])
@@ -118,6 +141,8 @@ def drop_when_reached(drop, peers, out):
     if not ticks or max(ticks) < tick:
         return False
     process = next(process for peer, process, _, _ in peers if peer == name)
+    if process.poll() is not None:
+        return False
     print(f"dropping {name} (pid {process.pid}) at tick {max(ticks)}", file=sys.stderr)
     process.kill()
     return True
@@ -217,6 +242,25 @@ def main():
         "--quit-host", type=int, metavar="TICK",
         help="have the host leave through Options > Quit > Yes at TICK",
     )
+    parser.add_argument(
+        "--drop-authority", type=int, action="append", default=[], metavar="TICK",
+        help="kill whoever is authority at TICK (repeatable, increasing ticks); "
+        "require a promotion after each loss and compare through every loss",
+    )
+    parser.add_argument(
+        "--starting-cash", action="append", default=[], metavar="SLOT:AMOUNT",
+        help="set a starting balance identically on all peers (repeatable)",
+    )
+    parser.add_argument(
+        "--bankrupt-slot", type=int, metavar="SLOT",
+        help="start this nonhost human slot at -1000000 on all peers; normal "
+        "midnight checks remove it on the second midnight; keep its process "
+        "alive until the others finish (original elimination closes its transport)",
+    )
+    parser.add_argument(
+        "--expect-result", action="store_true",
+        help="require every remaining human to show a result, with exactly one winner",
+    )
     parser.add_argument("--host-actions", metavar="FILE", help="action script for the host's human")
     parser.add_argument(
         "--client-actions", metavar="N:FILE", action="append", default=[],
@@ -230,6 +274,18 @@ def main():
         split = argv.index("--")
         argv, peer_options = argv[:split], argv[split + 1:]
     args = parser.parse_args(argv)
+
+    if not 2 <= args.players <= 6 or args.ai < 0 or args.players + args.ai > 6:
+        parser.error("need 2 to 6 humans and at most 6 human/computer rows total")
+    if args.drop_authority:
+        if (args.drop_client or args.drop_host is not None or args.quit_host is not None
+                or args.drop_host_in_auction):
+            parser.error("--drop-authority cannot be combined with other loss options")
+        if (args.drop_authority != sorted(set(args.drop_authority))
+                or args.drop_authority[0] < 0 or len(args.drop_authority) >= args.players):
+            parser.error("authority ticks must increase and leave at least one human")
+    if args.bankrupt_slot is not None and not 1 <= args.bankrupt_slot < args.players:
+        parser.error("--bankrupt-slot needs a nonhost human slot")
 
     # Validate loss options before starting any processes.
     drop = None
@@ -254,9 +310,16 @@ def main():
 
     out = args.out or tempfile.mkdtemp(prefix="mp-soak-")
     os.makedirs(out, exist_ok=True)
+    release_result = os.path.abspath(os.path.join(out, "release-result"))
+    if args.bankrupt_slot is not None and os.path.exists(release_result):
+        parser.error("--out contains a stale release-result file; use a fresh directory")
     port = free_port()
     length = ["--ticks", str(args.ticks)] if args.ticks else ["--days", str(args.days or 1)]
     common = [args.game, "headless", *length, "--pace-ms", str(args.pace_ms), *peer_options]
+    for cash in args.starting_cash:
+        common += ["--starting-cash", cash]
+    if args.bankrupt_slot is not None:
+        common += ["--starting-cash", f"{args.bankrupt_slot}:-1000000"]
     host = common + [
         "--host", str(port),
         "--scenario", args.scenario,
@@ -275,6 +338,9 @@ def main():
         (f"client{n}", common + ["--join", f"127.0.0.1:{port}"])
         for n in range(1, args.players)
     ]
+    if args.bankrupt_slot is not None:
+        commands = [(name, command + (["--hold-result", release_result] if name != "host" else []))
+                    for name, command in commands]
     scripts = {}
     if args.host_actions:
         scripts["host"] = args.host_actions
@@ -303,12 +369,48 @@ def main():
         print(f"started {name} (pid {process.pid}): {' '.join(command)}", file=sys.stderr)
 
     dropped = False
+    lost_peers = []
+    authority_drops = list(args.drop_authority)
+    authority = 0
+    removed_peer = None
+    removed_tick = None
+    held_during_loss = False
     auction_opened = None
 
     failed = False
     try:
         running = list(peers)
         while running:
+            observations = [list(events(os.path.join(out, f"{name}.log")))
+                            for name, _, _, _ in peers]
+            if args.bankrupt_slot is not None:
+                for index, log in enumerate(observations):
+                    if any(e.get("slot") == args.bankrupt_slot and "connected" in e for e in log):
+                        removed_peer = index
+                if removed_peer is not None:
+                    result = next((e for e in observations[removed_peer] if "sequence" in e), None)
+                    if result:
+                        removed_tick = result["tick"]
+                # Release held result processes only after all other peers have ended
+                # or printed their own result. A removed peer remains alive meanwhile.
+                if removed_tick is not None and all(
+                    index == removed_peer or process.poll() is not None
+                    or any("sequence" in e for e in observations[index])
+                    for index, (_, process, _, _) in enumerate(peers)
+                ):
+                    open(release_result, "a").close()
+            if authority_drops:
+                if authority in lost_peers:
+                    successors = [i for i, log in enumerate(observations)
+                                  if i not in lost_peers and peers[i][1].poll() is None
+                                  and any(e.get("event") == "promoted" for e in log)]
+                    if len(successors) == 1:
+                        authority = successors[0]
+                if authority not in lost_peers and peers[authority][1].poll() is None:
+                    name = peers[authority][0]
+                    if drop_when_reached((name, authority, authority_drops[0]), peers, out):
+                        lost_peers.append(authority)
+                        authority_drops.pop(0)
             if drop and not dropped:
                 if args.drop_host_in_auction:
                     bidding = bidding_on_both(out)
@@ -321,6 +423,11 @@ def main():
                         print("dropping host during auction bidding", file=sys.stderr)
                 else:
                     dropped = drop_when_reached(drop, peers, out)
+                if dropped and drop[1] not in lost_peers:
+                    lost_peers.append(drop[1])
+            if removed_tick is not None and removed_peer is not None:
+                loss_seen = 0 in lost_peers or any(e.get("end") == "quit" for e in observations[0])
+                held_during_loss |= loss_seen and peers[removed_peer][1].poll() is None
             for peer in list(running):
                 name, process = peer[0], peer[1]
                 status = process.poll()
@@ -328,7 +435,8 @@ def main():
                     continue
                 running.remove(peer)
                 print(f"{name} exited with status {status}", file=sys.stderr)
-                if status != 0 and not (dropped and name == drop[0]):
+                expected_kill = peers.index(peer) in lost_peers and status == -signal.SIGKILL
+                if status != 0 and not expected_kill:
                     failed = True
             if failed or (args.timeout and time.monotonic() - started > args.timeout):
                 if not failed:
@@ -371,19 +479,69 @@ def main():
             failed = True
         if not auction_survived(logs[1], auction_opened):
             failed = True
-    lost = ["--lost", str(drop[1])] if dropped else []
+    if authority_drops:
+        print(f"authority never reached requested drop ticks {authority_drops}", file=sys.stderr)
+        failed = True
+    promotions = sum(sum(e.get("event") == "promoted" for e in events(path)) for path in logs)
+    if args.drop_authority and promotions != len(args.drop_authority):
+        print(f"expected {len(args.drop_authority)} promotions, saw {promotions}", file=sys.stderr)
+        failed = True
+    if args.drop_authority:
+        survivors = [i for i in range(args.players) if i not in lost_peers]
+        for index in survivors:
+            log = list(events(logs[index]))
+            if len(survivors) == 1 and args.ai == 0:
+                if not any(e.get("sequence") == "Win" for e in log):
+                    print("sole survivor did not win", file=sys.stderr)
+                    failed = True
+            elif max((e.get("tick", 0) for e in log), default=0) <= args.drop_authority[-1]:
+                print("survivor did not play on after the last loss", file=sys.stderr)
+                failed = True
+    if args.bankrupt_slot is not None:
+        if removed_peer is None or removed_tick is None:
+            print("bankrupt human never reported its result", file=sys.stderr)
+            failed = True
+        else:
+            removed_events = list(events(logs[removed_peer]))
+            if any(e.get("event") == "promoted" for e in removed_events):
+                print("removed human was promoted", file=sys.stderr)
+                failed = True
+            others = [list(events(path)) for i, path in enumerate(logs) if i != removed_peer]
+            if not all(max((e.get("tick", 0) for e in log), default=0) > removed_tick for log in others):
+                print("other humans did not play on after the removal", file=sys.stderr)
+                failed = True
+            if (args.drop_host is not None or args.quit_host is not None) and not held_during_loss:
+                print("removed process was not held through host loss", file=sys.stderr)
+                failed = True
+            if not any(e.get("sequence") == "Lose" for e in removed_events):
+                print("removed human did not play its Lose result", file=sys.stderr)
+                failed = True
+            print(f"removed {peers[removed_peer][0]} (slot {args.bankrupt_slot}) at tick {removed_tick}; "
+                  f"process held through host loss: {held_during_loss}; no promotion")
+            lost_peers.append(removed_peer)
+    lost = [item for peer in lost_peers for item in ("--lost", str(peer))]
     if args.quit_host is not None:
         with open(logs[0]) as log:
             quit_reached = any(line.startswith('{"end":"quit",') for line in log)
         if not quit_reached:
             print(f"host never quit at tick {args.quit_host}", file=sys.stderr)
             failed = True
-        lost = ["--lost", "0"]
+        lost_peers.append(0)
+        lost = [item for peer in lost_peers for item in ("--lost", str(peer))]
+    if args.expect_result:
+        results = [next((e for e in events(path) if "sequence" in e), None)
+                   for i, path in enumerate(logs) if i not in lost_peers]
+        if not results or any(result is None for result in results) or sum(
+            result is not None and result.get("sequence") == "Win" for result in results
+        ) != 1:
+            print("remaining humans did not finish with exactly one winner", file=sys.stderr)
+            failed = True
     compare = subprocess.run(
         [args.game, "headless", "--compare", *lost, *logs], capture_output=True, text=True
     )
     print(compare.stdout, end="")
-    first_byte(compare.stdout, out, [name for name, _ in commands], [int(lost[1])] if lost else [])
+    print(compare.stderr, end="", file=sys.stderr)
+    first_byte(compare.stdout, out, [name for name, _ in commands], lost_peers)
     for name in scripts:
         counts = action_counts(os.path.join(out, f"{name}.log"))
         summary = ", ".join(

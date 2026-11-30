@@ -1,5 +1,9 @@
 //! Original40f260 Locator business list and live report navigation.
 use crate::ui::{self, Surface};
+#[path = "locator/activity.rs"]
+pub mod activity;
+#[path = "locator/citizen_panel.rs"]
+mod citizen_panel;
 #[path = "locator/navigator_report.rs"]
 mod navigator_report;
 #[path = "locator/report_text.rs"]
@@ -133,6 +137,7 @@ pub struct Assets {
     tab: Vec<u8>,
     strings: Vec<Vec<u8>>,
     order: [u32; 45],
+    citizen_business_labels: [u32; 45],
     owner_palette: [u32; 10],
     commodity_order: [u32; 32],
     memberships: [u32; 5],
@@ -144,6 +149,24 @@ pub struct Assets {
     scrollbar: [f32; 4],
     scrollbar_textures: [[Surface; 4]; 2],
 }
+// Native 0x42ad50 expresses projected markers in a 640x480 screen canvas.
+// Aspect expands that canvas with the world, preserving marker dimensions;
+// the legacy layouts retain the exact original coordinates and projection.
+pub(crate) fn world_overlay_canvas(renderer: &Renderer, world_size: [f32; 2]) -> [f32; 2] {
+    if renderer.aspect_ui_enabled() {
+        world_size.map(|side| side * 0.5)
+    } else {
+        [640., 480.]
+    }
+}
+
+fn world_overlay_point(clip: glam::Vec4, canvas: [f32; 2]) -> [f32; 2] {
+    [
+        (clip.x / clip.w + 1.) * (canvas[0] * 0.5),
+        (1. - clip.y / clip.w) * (canvas[1] * 0.5),
+    ]
+}
+
 impl Assets {
     pub fn apply_board(
         &mut self,
@@ -750,6 +773,15 @@ impl Assets {
             fonts,
             tab,
             strings: strings.iter().map(|s| s.to_vec()).collect(),
+            citizen_business_labels: (0..45)
+                .map(|i| {
+                    Ok(u32::from_le_bytes(
+                        image.at(0x53a964 + i * 116, 4)?.try_into().unwrap(),
+                    ))
+                })
+                .collect::<Result<Vec<_>, String>>()?
+                .try_into()
+                .unwrap(),
             order,
             owner_palette,
             commodity_order,
@@ -2314,6 +2346,7 @@ impl Assets {
         player.set_visible_rows(self.finance_layout().list.visible_rows());
         Ok(Locator {
             strategic_state: None,
+            activity: Default::default(),
             city_info: false,
             city_people: None,
             people_mode: 0,
@@ -2389,7 +2422,9 @@ impl Assets {
         report_mode: u32,
         message_counter: &mut u32,
     ) -> Result<PreparedScene, String> {
+        let canvas = world_overlay_canvas(renderer, scene.world_size);
         let mut surfaces = Vec::new();
+        let colors = colors.or_else(|| state.activity_colors());
         let layers = state.map_layers();
         // 0x42a752 submits residents on every City View page. Other pages
         // retain the marker mode selected by City Information (global5336bc).
@@ -2408,7 +2443,7 @@ impl Assets {
                     if clip.w <= 0. || clip.z < 0. || clip.z > clip.w {
                         continue;
                     }
-                    let point = [(clip.x / clip.w + 1.) * 320., (1. - clip.y / clip.w) * 240.];
+                    let point = world_overlay_point(clip, canvas);
                     dots.quad(
                         crate::people_markers::quad(point),
                         [[0., 1.], [0., 0.], [1., 0.], [1., 1.]],
@@ -2432,7 +2467,7 @@ impl Assets {
                     if clip.w <= 0. || clip.z < 0. || clip.z > clip.w {
                         continue;
                     }
-                    let point = [(clip.x / clip.w + 1.) * 320., (1. - clip.y / clip.w) * 240.];
+                    let point = world_overlay_point(clip, canvas);
                     for [l, t] in crate::prestige_stars::positions(
                         report.values[id],
                         point,
@@ -2461,7 +2496,7 @@ impl Assets {
                     if clip.w <= 0. || clip.z < 0. || clip.z > clip.w {
                         continue;
                     }
-                    let point = [(clip.x / clip.w + 1.) * 320., (1. - clip.y / clip.w) * 240.];
+                    let point = world_overlay_point(clip, canvas);
                     let badge = report.badges[id];
                     let mut background = Surface::solid();
                     for (radius, color) in [
@@ -2531,7 +2566,7 @@ impl Assets {
                     if clip.w <= 0. || clip.z < 0. || clip.z > clip.w {
                         continue;
                     }
-                    let point = [(clip.x / clip.w + 1.) * 320., (1. - clip.y / clip.w) * 240.];
+                    let point = world_overlay_point(clip, canvas);
                     let c = rights.categories[id];
                     // 0x42b773 skips mode 2 in the map producer, although
                     // the shared 0x42b3a0 marker painter supports that mode.
@@ -2590,7 +2625,7 @@ impl Assets {
                     if clip.w <= 0. || clip.z < 0. || clip.z > clip.w {
                         continue;
                     }
-                    let point = [(clip.x / clip.w + 1.) * 320., (1. - clip.y / clip.w) * 240.];
+                    let point = world_overlay_point(clip, canvas);
                     let label = crate::strategic_labels::label_point(
                         point,
                         self.ownership_label_widths[id],
@@ -2648,7 +2683,7 @@ impl Assets {
             let [x, z] = self.category_centers[id];
             let clip = glam::Mat4::from_cols_array(&scene.camera) * glam::Vec4::new(x, 0., z, 1.);
             if clip.w > 0. && clip.z >= 0. && clip.z <= clip.w {
-                let point = [(clip.x / clip.w + 1.) * 320., (1. - clip.y / clip.w) * 240.];
+                let point = world_overlay_point(clip, canvas);
                 //Actual42bff0 counter is owned by D, advanced at UI dispatch.
                 let bracket = crate::strategic_selection::brackets(point, *message_counter as i32);
                 *message_counter = bracket.counter as u32;
@@ -2844,6 +2879,10 @@ impl Assets {
             surfaces.push(solid);
             surfaces.extend(fonts);
         } //C body and child owners
+        // 0x42ad50 projects civic icons/labels from category world centres;
+        // footprints and the other D markers share the map viewport. Only the
+        // following C panel surfaces belong to the centred 4:3 HUD under aspect.
+        let world_overlay_count = 1 + world_surfaces.len();
         world_surfaces.extend(surfaces);
         surfaces = world_surfaces;
         let footprint = if d_body {
@@ -2853,30 +2892,38 @@ impl Assets {
         };
         let mut ground = footprint.draw();
         ground.view_projection = Some(scene.camera);
+        let camera = [
+            2. / 640.,
+            0.,
+            0.,
+            0.,
+            0.,
+            -2. / 480.,
+            0.,
+            0.,
+            0.,
+            0.,
+            1.,
+            0.,
+            -1.,
+            1.,
+            0.,
+            1.,
+        ];
+        let mut world_camera = camera;
+        world_camera[0] = 2. / canvas[0];
+        world_camera[5] = -2. / canvas[1];
         let mut draws = vec![ground];
-        draws.extend(surfaces.iter().map(Surface::draw));
-        renderer.prepare(
-            &draws,
-            [
-                2. / 640.,
-                0.,
-                0.,
-                0.,
-                0.,
-                -2. / 480.,
-                0.,
-                0.,
-                0.,
-                0.,
-                1.,
-                0.,
-                -1.,
-                1.,
-                0.,
-                1.,
-            ],
-            None,
-        )
+        draws.extend(surfaces.iter().enumerate().map(|(index, surface)| {
+            let mut draw = surface.draw();
+            if index < world_overlay_count - 1 {
+                draw.view_projection = Some(world_camera);
+            }
+            draw
+        }));
+        let mut prepared = renderer.prepare(&draws, camera, None)?;
+        prepared.set_world_overlay_prefix(world_overlay_count)?;
+        Ok(prepared)
     }
     // 40d080 creates the common font1/style4 page title; 40fe50 selects
     // LOCATOR (1451) or COMMISSION POLL (11) in that same widget.
@@ -3221,7 +3268,11 @@ impl Assets {
             );
             surfaces.push(icon);
         }
-        let name = state.player.name()?;
+        let name = finance_player_name(
+            &state.player,
+            &self.tab,
+            self.strings.first().ok_or("finance language map missing")?,
+        )?;
         let token = [b'%' - 32, b's' - 32];
         let format = &self.strings[1446];
         let at = format
@@ -3329,7 +3380,15 @@ impl Assets {
         let owned = state
             .strategic_state
             .as_ref()
-            .and_then(|s| (s.owned_index != u32::MAX).then_some(s.owned_index));
+            .and_then(|s| (s.owned_index != u32::MAX).then_some(s.owned_index))
+            .or_else(|| match state.hover {
+                Some(Action::OwnedBusiness(index)) => scene
+                    .inspection_buildings
+                    .get(index)
+                    .and_then(|b| b.runtime_slot.or(b.saved_slot))
+                    .and_then(|slot| state.activity_owned_reference(slot)),
+                _ => None,
+            });
         for building in &scene.inspection_buildings {
             let base = if let Some(colors) = colors {
                 let slot = building
@@ -3520,6 +3579,7 @@ fn tutorial_event(action: Action) -> Option<u32> {
     }
 }
 pub struct Locator {
+    activity: activity::View,
     strategic_state: Option<strategic::State>,
     saved_panels: bool,
     catalog: Option<BusinessCatalog>,
@@ -3717,6 +3777,7 @@ impl Locator {
         visible: usize,
         owned_visible: usize,
     ) -> Result<(), String> {
+        self.activity = old.activity.clone();
         self.flash_tick = old.flash_tick;
         // Resolve the financial roster slot, never the old roster position.
         let selected = old
@@ -3896,6 +3957,9 @@ impl Locator {
         if self.strategic_state.is_some() {
             return;
         } //owned rows update in the synchronous native callback
+        if self.refresh_activity_owned(&scene.inspection_buildings) {
+            return;
+        }
         let mut rows = Vec::new();
         if let Some(current) = self.player.current {
             for category in 0..52 {
@@ -6454,6 +6518,7 @@ pub mod refresh_ui_tests {
     pub fn fresh() -> Locator {
         Locator {
             strategic_state: None,
+            activity: Default::default(),
             city_info: false,
             city_people: None,
             people_mode: 0,
@@ -7118,3 +7183,38 @@ mod fidelity_tests;
 #[cfg(test)]
 #[path = "locator/people_entry_tests.rs"]
 mod people_entry_tests;
+
+fn finance_player_name(
+    state: &crate::player_info::State,
+    tab: &[u8],
+    alphabet: &[u8],
+) -> Result<Vec<u8>, String> {
+    ui::supported_text(tab, &state.name(alphabet)?)
+}
+
+#[test]
+fn peer_names_all_bytes_lengths_and_tokens_draw_in_finance_titles() {
+    use crate::ui::peer_text_test as peer;
+    let tab = ui::synthetic_text_font(5, 8);
+    let mut record = [0; 440];
+    record[0xc] = 1;
+    let mut state = crate::player_info::State::new(&[record]).unwrap();
+    for alphabet in [peer::alphabet(), (0..95).collect()] {
+        for name in peer::cases() {
+            let _ = peer::received_snapshot(&name, 2);
+            let field = &mut state.records[0][0x154..];
+            field.fill(0);
+            let count = name.len().min(field.len());
+            field[..count].copy_from_slice(&name[..count]);
+            let name = finance_player_name(&state, &tab, &alphabet).unwrap();
+            ui::text_widget_style4(
+                &mut [Surface::solid(), Surface::solid()],
+                &tab,
+                &name,
+                [0., 0., 200., 40.],
+                u32::MAX,
+            )
+            .unwrap();
+        }
+    }
+}

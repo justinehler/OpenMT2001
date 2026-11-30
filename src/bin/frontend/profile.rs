@@ -200,6 +200,14 @@ impl Profile {
         self.visible && self.name.is_some() && self.notice.is_none()
     }
 
+    /// Registration enables the full CONFIRM_TEXT input region, including its
+    /// vertical padding (0x495b50); its hit handler selects cursor1 (0x443860).
+    pub fn name_cursor_hover(&self, p: [f32; 2], button_held: bool) -> bool {
+        self.caret_pulses()
+            && !button_held
+            && openmt2001::ui_mesh::parent_hit(self.assets.confirm[3], p, [0.; 2])
+    }
+
     pub fn load(
         index: &ArchiveIndex,
         archive: &[u8],
@@ -343,11 +351,29 @@ impl Profile {
             ui_tick: 0,
         }
     }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn selection_layout_for_test(
+        &self,
+    ) -> (Option<usize>, usize, openmt2001::frontend_list::Layout) {
+        (self.chosen, self.first, self.assets.list_layout)
+    }
     pub fn open_selection(&mut self) {
         self.visible = true;
         self.list_held = false;
         self.name = None;
         self.first_registration = false;
+        self.rescan_selection();
+    }
+    fn rescan_selection(&mut self) {
+        // 498a00, 495f3c and 498d1f rescan on open, after New, and after
+        // deletion. 4988ff..498941 selects the active identity and sets both
+        // the list and scrollbar to zero or the active row minus capacity + 1.
+        self.chosen = self.store.current;
+        let rows = self.assets.list_layout.visible_rows();
+        self.first = self.chosen.map_or_else(
+            || self.first.min(self.store.names.len().saturating_sub(rows)),
+            |row| (row + 1).saturating_sub(rows),
+        );
     }
     fn open_notice(&mut self, notice: Notice) {
         self.notice = Some(notice);
@@ -365,7 +391,7 @@ impl Profile {
         };
         match self.notice? {
             Notice::Duplicate => {
-                // 495f8f..496007; reply 495ea0 restores registration unchanged.
+                // 495f8f..496007; reply 495ea0 reopens registration on OK.
                 dialog.title = 0x6cd;
                 dialog.body = 0x6ce;
                 dialog.buttons = [0x467, 0];
@@ -620,26 +646,21 @@ impl Profile {
                 // 495ea0 reopens registration only for reply zero. Original
                 // +498 marks New from selection (the inverse of startup);
                 // neither warning reply changes it or opens Player Selection.
-                if notice == Notice::Duplicate && index == 1 && !self.first_registration {
-                    self.name = None;
+                if notice == Notice::Duplicate {
+                    if index == 0 {
+                        // 495ea0 presents registration through 495cd0, which
+                        // clears and focuses the field and disables empty OK.
+                        self.name = Some(String::new());
+                    } else if !self.first_registration {
+                        self.name = None;
+                    }
                 }
                 if notice == Notice::Delete
                     && index == 0
                     && let Some(i) = self.chosen
                 {
                     self.store.delete_chosen(i)?;
-                    // 498cc5..498cdd clears the list and selection before
-                    // scanning; 4988c5..498966 reselects a surviving identity.
-                    self.chosen = self.store.current;
-                    self.first = self.first.min(
-                        self.store
-                            .names
-                            .len()
-                            .saturating_sub(self.assets.list_layout.visible_rows()),
-                    );
-                    if let Some(current) = self.chosen {
-                        self.reveal(4 + current);
-                    }
+                    self.rescan_selection();
                 }
                 return Ok(());
             }
@@ -672,6 +693,8 @@ impl Profile {
                 if self.first_registration {
                     self.visible = false;
                     self.first_registration = false;
+                } else {
+                    self.open_selection();
                 }
                 return Ok(());
             }
@@ -986,6 +1009,34 @@ mod tests {
         }
         assert_eq!(profile.name.as_deref(), Some(""));
     }
+
+    #[test]
+    fn registration_name_cursor_uses_full_field_and_respects_modal_and_buttons() {
+        let scratch = Scratch::new();
+        let mut profile = scratch.load();
+        profile.assets.confirm[3] = [200., 200., 440., 250.];
+        for point in [[201., 201.], [320., 225.], [439., 249.]] {
+            assert!(profile.name_cursor_hover(point, false));
+            assert!(!profile.name_cursor_hover(point, true));
+        }
+        for point in [
+            [199., 225.],
+            [441., 225.],
+            [320., 199.],
+            [320., 251.],
+            [250., 275.],
+        ] {
+            assert!(!profile.name_cursor_hover(point, false));
+        }
+        profile.notice = Some(super::Notice::Duplicate);
+        assert!(!profile.name_cursor_hover([320., 225.], false));
+        profile.notice = None;
+        profile.name = None;
+        assert!(!profile.name_cursor_hover([320., 225.], false));
+        profile.name = Some(String::new());
+        profile.visible = false;
+        assert!(!profile.name_cursor_hover([320., 225.], false));
+    }
     struct Scratch(PathBuf);
     impl Scratch {
         fn new() -> Self {
@@ -1041,6 +1092,79 @@ mod tests {
         relaunched.store.current = None;
         relaunched.store.save().unwrap();
         assert!(!scratch.load().visible);
+    }
+
+    #[test]
+    fn opening_selection_reveals_active_row_on_every_open() {
+        let scratch = Scratch::new();
+        for (active, first) in [(0, 0), (3, 0), (6, 0), (7, 1), (9, 3)] {
+            let mut profile = Profile::from_store(
+                synthetic_assets(),
+                Profiles {
+                    names: (0..12).map(|i| format!("Player {i}")).collect(),
+                    current: Some(active),
+                    path: scratch.0.join("profiles.txt"),
+                },
+            );
+            assert_eq!(profile.assets.list_layout.visible_rows(), 7);
+            profile.open_selection();
+            assert_eq!((profile.chosen, profile.first), (Some(active), first));
+            // Scroll away and highlight a different player without accepting it.
+            profile.scroll(if first == 0 { 5 } else { -5 });
+            profile.activate(4 + (active + 1) % 12);
+            profile.back();
+            profile.open_selection();
+            assert_eq!((profile.chosen, profile.first), (Some(active), first));
+            let visible_row = active - first;
+            assert_eq!(
+                profile.hit([210., 205. + visible_row as f32 * 11.]),
+                Some(4 + active)
+            );
+        }
+    }
+
+    #[test]
+    fn new_and_delete_rescan_and_reveal_the_active_identity() {
+        let scratch = Scratch::new();
+        let mut profile = Profile::from_store(
+            synthetic_assets(),
+            Profiles {
+                names: (0..9).map(|i| format!("Player {i}")).collect(),
+                current: Some(8),
+                path: scratch.0.join("profiles.txt"),
+            },
+        );
+        profile.open_selection();
+        profile.scroll(-2);
+        profile.activate(0);
+        profile.input("New Player");
+        profile.activate(0);
+        assert!(profile.error.is_none(), "{:?}", profile.error);
+        assert!(profile.visible && profile.name.is_none());
+        assert_eq!(
+            (profile.store.current, profile.chosen, profile.first),
+            (Some(9), Some(9), 3)
+        );
+        profile.scroll(-3);
+        profile.activate(4); // Delete a different player, leaving the active one.
+        profile.activate(1);
+        profile.activate(0);
+        assert_eq!(
+            (profile.store.current, profile.chosen, profile.first),
+            (Some(8), Some(8), 2)
+        );
+        profile.store.current = Some(1);
+        profile.scroll(10);
+        profile.activate(4 + 7);
+        profile.activate(1);
+        profile.activate(0);
+        assert_eq!(
+            (profile.store.current, profile.chosen, profile.first),
+            (Some(1), Some(1), 0)
+        );
+        profile.activate(1); // Deleting the active identity leaves no highlight.
+        profile.activate(0);
+        assert_eq!((profile.store.current, profile.chosen), (None, None));
     }
 
     #[test]
@@ -1170,7 +1294,7 @@ mod tests {
         assert!(profile.error.is_none());
         assert_eq!(profile.store.names, ["Alice"]);
         profile.activate(0); // Warning OK returns to registration.
-        clear_name(&mut profile);
+        assert_eq!(profile.name.as_deref(), Some(""));
         profile.input("Bob");
         profile.activate(0);
         assert!(profile.error.is_none());
@@ -1191,7 +1315,7 @@ mod tests {
     }
 
     #[test]
-    fn first_registration_duplicate_replies_preserve_text_and_startup_gate() {
+    fn first_registration_duplicate_replies_preserve_startup_gate() {
         use winit::keyboard::{KeyCode, PhysicalKey};
         for key in [KeyCode::Enter, KeyCode::Backspace] {
             let scratch = Scratch::new();
@@ -1208,12 +1332,13 @@ mod tests {
             assert!(profile.ui_event1(keys.sample()));
             assert!(!profile.prompt_pending());
             assert!(profile.visible && profile.first_registration);
-            assert_eq!(profile.name.as_deref(), Some("Alice"));
+            let expected_name = if key == KeyCode::Enter { "" } else { "Alice" };
+            assert_eq!(profile.name.as_deref(), Some(expected_name));
             assert_eq!(profile.count(), 1);
             assert_eq!(profile.hit([390., 275.]), None);
             profile.back();
             profile.activate(1);
-            assert_eq!(profile.name.as_deref(), Some("Alice"));
+            assert_eq!(profile.name.as_deref(), Some(expected_name));
             assert!(profile.first_registration);
             clear_name(&mut profile);
             profile.input("Bob");
@@ -1421,7 +1546,7 @@ mod tests {
         assert_eq!(reloaded.names, profile.store.names);
     }
     #[test]
-    fn duplicate_warning_restores_editable_name_and_keeps_modal_frame_faded() {
+    fn duplicate_warning_restores_empty_entry_and_keeps_modal_frame_faded() {
         let mut profile = profile(PathBuf::from("unused"));
         let strings = strings();
         profile.activate(0);
@@ -1454,10 +1579,54 @@ mod tests {
         assert!(!profile.prompt_pending());
         assert!(profile.visible && profile.modal_open());
         assert!(!fade.advance(profile.modal_open()));
-        profile.erase();
-        profile.input("ia");
+        assert_eq!(profile.name.as_deref(), Some(""));
+        profile.input("Alicia");
         assert_eq!(profile.name.as_deref(), Some("Alicia"));
         assert_eq!(profile.store.names, ["Alice", "Bob"]);
+    }
+    #[test]
+    fn duplicate_warning_ok_clears_and_focuses_entry_by_mouse_and_keyboard() {
+        use winit::keyboard::{KeyCode, PhysicalKey};
+        for first_registration in [false, true] {
+            for keyboard in [false, true] {
+                let scratch = Scratch::new();
+                let mut profile = scratch.load();
+                if first_registration {
+                    // Match a name discovered while startup entry is open.
+                    profile.store.names.push("Alice".into());
+                } else {
+                    profile.input("Alice");
+                    profile.activate(0);
+                    profile.open_selection();
+                    profile.activate(0);
+                }
+                profile.input("Alice");
+                assert_eq!(profile.hit([250., 275.]), Some(0));
+                profile.activate(0);
+                assert!(profile.prompt_pending());
+                if keyboard {
+                    let mut keys = crate::desktop_quit::Keys::default();
+                    profile.ui_event1(keys.sample());
+                    keys.physical(PhysicalKey::Code(KeyCode::Enter), true, false);
+                    assert!(profile.ui_event1(keys.sample()));
+                } else {
+                    profile.prompt_mouse(true, Some(0));
+                    assert!(profile.prompt_mouse(false, Some(0)));
+                }
+                assert!(!profile.prompt_pending());
+                assert!(profile.visible && profile.caret_pulses());
+                assert_eq!(profile.first_registration, first_registration);
+                assert_eq!(profile.name.as_deref(), Some(""));
+                assert!(!profile.modal_button_enabled(0));
+                assert_eq!(profile.hit([250., 275.]), None);
+                profile.activate(0); // Empty Return cannot resubmit the duplicate.
+                assert!(!profile.prompt_pending());
+                assert_eq!(profile.store.names, ["Alice"]);
+                profile.input("Bob"); // Focus accepts typing without another click.
+                assert_eq!(profile.name.as_deref(), Some("Bob"));
+                assert_eq!(profile.hit([250., 275.]), Some(0));
+            }
+        }
     }
     #[test]
     fn warning_backspace_matches_original_nonzero_reply() {
