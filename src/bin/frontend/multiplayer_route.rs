@@ -183,8 +183,8 @@ pub struct Route {
     catalog: Catalog,
     scripts: PathBuf,
     executable: Vec<u8>,
-    /// The game's own map transfer lines, or why this copy has none.
-    map_notices: Result<MapTransferNotices, String>,
+    /// The game's own map transfer lines, or the engine's for a copy without.
+    map_notices: MapTransferNotices,
     strings: Vec<Vec<u8>>,
     map: Vec<u8>,
     token_names: [Vec<u8>; 10],
@@ -265,7 +265,7 @@ impl Route {
             .game_data()?
             .get(MAP_TRANSFER_NOTICES)
             .cloned()
-            .map_err(|error| error.to_string());
+            .unwrap_or_else(|_| openmt2001::engine_wording::map_transfer_notices());
         Ok(Self {
             map_notices,
             request: None,
@@ -474,17 +474,12 @@ impl Route {
             self.page = Page::Waiting;
             return;
         }
-        match &self.map_notices {
-            Ok(notices) => {
-                let text = if status == MapStatus::AuthorityMissing {
-                    &notices.missing
-                } else {
-                    &notices.write_failed
-                };
-                self.notice = Some(notice_line(text).iter().map(|&b| char::from(b)).collect());
-            }
-            Err(error) => fail(error),
-        }
+        let text = if status == MapStatus::AuthorityMissing {
+            &self.map_notices.missing
+        } else {
+            &self.map_notices.write_failed
+        };
+        self.notice = Some(notice_line(text).iter().map(|&b| char::from(b)).collect());
     }
     fn map_label(&self, id: usize) -> Vec<u8> {
         self.strings
@@ -1356,14 +1351,11 @@ impl Route {
         let mut lines = Vec::new();
         let mut heading = Text::Title.get(&self.strings).to_vec();
         if let Some(status) = self.map_prompt {
-            // A copy without the line still shows the title and buttons.
-            if let Ok(notices) = &self.map_notices {
-                lines.push(notice_line(if status == MapStatus::Overwrite {
-                    &notices.overwrite
-                } else {
-                    &notices.downloading
-                }));
-            }
+            lines.push(notice_line(if status == MapStatus::Overwrite {
+                &self.map_notices.overwrite
+            } else {
+                &self.map_notices.downloading
+            }));
             heading = self.map_label(MAP_POPUP_TITLE);
         }
         let selected = match p.and_then(|p| self.target(p)) {
@@ -1825,16 +1817,22 @@ mod tests {
         }
     }
     #[test]
-    fn map_notices_show_the_copys_own_line_and_nothing_when_it_has_none() {
+    fn map_notices_prefer_the_copys_line_over_the_engines() {
         let mut route = test_route();
-        route.map_notice(MapStatus::AuthorityMissing);
-        assert!(route.notice.is_none());
-        route.map_notices = Ok(MapTransferNotices {
+        let own = openmt2001::engine_wording::map_transfer_notices();
+        for (status, line) in [
+            (MapStatus::AuthorityMissing, &own.missing),
+            (MapStatus::WriteFailed, &own.write_failed),
+        ] {
+            route.map_notice(status);
+            assert_eq!(route.notice.as_deref().map(str::as_bytes), Some(&line[..]));
+        }
+        route.map_notices = MapTransferNotices {
             downloading: b"fetching".to_vec(),
             overwrite: b"replace?".to_vec(),
             missing: b"no such\nmap".to_vec(),
             write_failed: b"not written".to_vec(),
-        });
+        };
         route.map_notice(MapStatus::AuthorityMissing);
         assert_eq!(route.notice.as_deref(), Some("no such map"));
         route.map_notice(MapStatus::WriteFailed);
@@ -1970,7 +1968,7 @@ mod tests {
             catalog: Catalog::default(),
             scripts: PathBuf::new(),
             executable: exe.clone(),
-            map_notices: Err("no map notices in this fixture".into()),
+            map_notices: openmt2001::engine_wording::map_transfer_notices(),
             strings: vec![vec![]; 2300],
             map: (0..95).collect(),
             token_names: std::array::from_fn(|i| vec![b'A' + i as u8]),

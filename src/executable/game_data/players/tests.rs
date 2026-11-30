@@ -133,7 +133,8 @@ fn missing_optional_player_inputs_remain_absent_with_one_notice() {
     }
     assert!(image.initial_player_cash().is_err());
     assert!(image.session_save_compatibility().is_err());
-    assert_eq!(data.capabilities().notices().len(), 5);
+    // The engine names an unnamed player itself, so that one raises no notice.
+    assert_eq!(data.capabilities().notices().len(), 4);
 }
 #[test]
 #[ignore = "requires supplied original executable"]

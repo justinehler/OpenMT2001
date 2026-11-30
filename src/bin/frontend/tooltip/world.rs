@@ -23,9 +23,14 @@ impl From<Hit> for Target {
     }
 }
 
+/// The descriptor kind whose caption the language bank also holds, and its row.
+const BANKED_KIND: u16 = 9;
+const BANKED_ROW: u32 = 2084;
+
 /// These five 43e0a0 branches use literal add_format strings, not language IDs
 /// or owner/type substitutions (43e155, 43e19e, 43e1b6, 43e1ce, 43e1e6), so
-/// they come from the player's executable; without them there is no caption.
+/// they come from the player's executable; without them the engine words the
+/// caption itself, or takes the language row that carries the same one.
 /// These formatter arms do not establish city pick eligibility: 4c2ba0 never
 /// walks their pools. Keep the literal formatting separate from the picker.
 pub fn descriptor_caption(
@@ -33,7 +38,14 @@ pub fn descriptor_caption(
     captions: Option<&DescriptorCaptions>,
     language: &PackedLanguage,
 ) -> Result<Option<Vec<u8>>, String> {
-    let Some(text) = captions.and_then(|captions| captions.get(kind)) else {
+    let text = match captions {
+        Some(captions) => captions.get(kind),
+        None if kind == BANKED_KIND => {
+            return language.row(BANKED_ROW).map(|row| Some(row.to_vec()));
+        }
+        None => openmt2001::engine_wording::descriptor_caption(kind),
+    };
+    let Some(text) = text else {
         return Ok(None);
     };
     prompt_format::map_text(text, language.row(0)?)
@@ -310,6 +322,35 @@ mod tests {
         );
     }
     #[test]
+    fn descriptor_kinds_without_captions_use_engine_words_or_the_banked_row() {
+        let mut rows = vec![(0..224).map(|i| i as u8).collect::<Vec<_>>(); 2];
+        rows.resize(super::BANKED_ROW as usize, Vec::new());
+        rows.push(b"banked row".to_vec());
+        let language = PackedLanguage::test_rows(rows);
+        let shown = |kind| {
+            caption(
+                Some(Target::Descriptor { kind, id: 7 }),
+                &[],
+                &[],
+                &[],
+                None,
+                &language,
+            )
+            .unwrap()
+        };
+        for kind in [3, 5, 6, 12] {
+            let own = openmt2001::engine_wording::descriptor_caption(kind).unwrap();
+            assert_eq!(
+                shown(kind),
+                Some(own.iter().map(|b| b - 32).collect::<Vec<_>>()),
+                "kind {kind}"
+            );
+        }
+        assert_eq!(shown(super::BANKED_KIND), Some(b"banked row".to_vec()));
+        assert_eq!(shown(1), None);
+        assert_eq!(shown(2), None);
+    }
+    #[test]
     fn descriptor_kinds_use_the_supplied_captions() {
         let language = language();
         // Invented captions, one per captioned kind.
@@ -340,7 +381,6 @@ mod tests {
                 Some(expected.bytes().map(|b| b - 32).collect::<Vec<_>>()),
                 "kind {kind}"
             );
-            assert_eq!(shown(kind, None), None, "kind {kind}");
         }
         assert_eq!(shown(1, Some(&captions)), None);
         assert_eq!(shown(2, Some(&captions)), None);

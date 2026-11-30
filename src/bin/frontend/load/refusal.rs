@@ -1,5 +1,6 @@
 //! Typed save refusals checked before the loader accepts a world.
 use openmt2001::{
+    engine_wording,
     game_data::front_end::{INCOMPATIBLE_SAVE_NOTICE, MISSING_LEVEL_NOTICE, Notice},
     level_catalog::Catalog,
     pe::PeImage,
@@ -63,7 +64,8 @@ pub(crate) fn validate<'a>(
     Ok((save, index, metadata))
 }
 
-/// The executable's own notices; a version may not carry both.
+/// The executable's own notices; a version may not carry both. The engine's
+/// wording stands in for an absent one.
 #[derive(Default)]
 pub(super) struct Messages {
     missing_level: Option<Notice>,
@@ -73,8 +75,6 @@ impl Messages {
     pub(super) fn from_original(image: &PeImage<'_>) -> Result<Self, String> {
         // These are executable literals, not language resource IDs. 0x59b
         // is the incompatible notice's OK button (4bc290), not its body.
-        // An absent notice is reported by the store and replaced by the load
-        // screen's own message.
         let data = image.game_data()?;
         Ok(Self {
             missing_level: data.get(MISSING_LEVEL_NOTICE).ok().cloned(),
@@ -84,8 +84,14 @@ impl Messages {
     pub(super) fn prompt(&self, failure: &Failure) -> Option<crate::prompt::Request> {
         let Notice { title, body } = match failure {
             // The validator at 48d990 formats one signed level identity.
-            Failure::UnavailableLevel(_) => self.missing_level.clone()?,
-            Failure::Incompatible => self.incompatible.clone()?,
+            Failure::UnavailableLevel(_) => self
+                .missing_level
+                .clone()
+                .unwrap_or_else(engine_wording::missing_level_notice),
+            Failure::Incompatible => self
+                .incompatible
+                .clone()
+                .unwrap_or_else(engine_wording::incompatible_save_notice),
             Failure::Storage(_) => return None,
         };
         let body = if let Failure::UnavailableLevel(id) = failure {
@@ -334,15 +340,26 @@ mod tests {
     }
 
     #[test]
-    fn a_version_without_the_notice_still_says_why_the_load_was_refused() {
-        let mut load = load(PathBuf::from("synthetic.sav"));
-        load.refusal_messages = Messages::default();
-        load.refuse(Failure::UnavailableLevel(7));
-        assert!(!load.busy && !load.prompt_pending());
-        assert_eq!(
-            load.message.as_deref(),
-            Some("Saved level 7 is unavailable")
-        );
+    fn a_version_without_the_notices_refuses_in_the_engines_words() {
+        for (failure, notice) in [
+            (
+                Failure::UnavailableLevel(7),
+                engine_wording::missing_level_notice(),
+            ),
+            (
+                Failure::Incompatible,
+                engine_wording::incompatible_save_notice(),
+            ),
+        ] {
+            let mut load = load(PathBuf::from("synthetic.sav"));
+            load.refusal_messages = Messages::default();
+            load.refuse(failure);
+            assert!(!load.busy && load.prompt_pending());
+            let script = load.prompt_request().unwrap().script.unwrap();
+            assert_eq!(script.title.as_deref(), Some(notice.title.as_slice()));
+            let body = String::from_utf8(notice.body).unwrap().replace("%d", "7");
+            assert_eq!(script.body.as_deref(), Some(body.as_bytes()));
+        }
     }
 
     #[test]

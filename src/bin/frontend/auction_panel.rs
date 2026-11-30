@@ -684,13 +684,12 @@ impl Assets {
                 .map_err(|e| e.to_string())
         });
         let [title, body] = tabs;
-        let timer_labels = image
-            .game_data()?
-            .get(openmt2001::game_data::panels::AUCTION_TIMER_LABELS)
-            .map_err(|e| e.to_string())?
-            .labels
-            .each_ref()
-            .map(|label| label.iter().map(|b| b - 32).collect::<Vec<_>>());
+        let timer_labels = timer_label_glyphs(
+            image
+                .game_data()?
+                .get(openmt2001::game_data::panels::AUCTION_TIMER_LABELS)
+                .ok(),
+        );
         Ok(Self {
             bid,
             timer,
@@ -1176,6 +1175,39 @@ impl Assets {
             }
         }
         Ok(surfaces)
+    }
+}
+
+/// The copy's timer labels, or the engine's, as indices into the label font.
+fn timer_label_glyphs(
+    supplied: Option<&openmt2001::game_data::panels::AuctionTimerLabels>,
+) -> [Vec<u8>; 2] {
+    let glyphs = |label: &[u8]| label.iter().map(|b| b - 32).collect::<Vec<_>>();
+    match supplied {
+        Some(item) => item.labels.each_ref().map(|label| glyphs(label)),
+        None => openmt2001::engine_wording::AUCTION_TIMER_LABELS_TEXT.map(glyphs),
+    }
+}
+
+#[cfg(test)]
+mod timer_label_tests {
+    #[test]
+    fn supplied_labels_win_and_absent_ones_use_the_engines_words() {
+        let item = openmt2001::game_data::panels::AuctionTimerLabels {
+            labels: [b"Ab".to_vec(), b"Cd".to_vec()],
+        };
+        assert_eq!(
+            super::timer_label_glyphs(Some(&item)),
+            [vec![33, 66], vec![35, 68]]
+        );
+        let own = super::timer_label_glyphs(None);
+        for (glyphs, text) in own
+            .iter()
+            .zip(openmt2001::engine_wording::AUCTION_TIMER_LABELS_TEXT)
+        {
+            assert!(!glyphs.is_empty());
+            assert!(glyphs.iter().map(|g| g + 32).eq(text.iter().copied()));
+        }
     }
 }
 
