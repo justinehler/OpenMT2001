@@ -23,8 +23,8 @@ pub struct Options {
 }
 
 impl Options {
-    /// Seven original 24-byte rows, retained in their table order. In
-    /// particular, kind5's initial3000 is clamped later, not corrected here.
+    /// Seven original 24-byte rows, retained in their table order. An initial
+    /// value outside its bounds is clamped later, not corrected here.
     pub fn from_pe(image: &PeImage<'_>) -> Result<Self, String> {
         let mut rules = [Rule {
             kind: 0,
@@ -151,15 +151,17 @@ pub fn scenario_rows(catalog: &Catalog) -> Vec<usize> {
 mod tests {
     use super::*;
 
+    /// Invented rows in an invented order. The kind5 row starts below its
+    /// minimum, so selecting it exercises the later clamp.
     fn options() -> Options {
         let rows = [
-            [3, 1884, 5000, 20000, 1000, 10000],
-            [6, 1885, 500, 10000, 500, 2000],
-            [4, 1886, 1940, 2000, 5, 1960],
-            [5, 1887, 10000, 100000, 10000, 3000],
-            [1, 1890, 1, 5, 1, 3],
-            [2, 1891, 1, 5, 1, 3],
-            [0, 2238, 0, 0, 0, 0],
+            [2, 31, 2, 9, 1, 4],
+            [5, 32, 700, 1600, 100, 200],
+            [0, 33, 0, 0, 0, 0],
+            [4, 34, 12, 72, 4, 32],
+            [3, 35, 300, 2100, 150, 900],
+            [1, 36, 3, 11, 2, 5],
+            [6, 37, 40, 400, 20, 120],
         ];
         Options {
             rules: rows.map(|r| Rule {
@@ -178,12 +180,12 @@ mod tests {
         let options = options();
         let mut m = Modifier::default();
         for (kind, initial, display) in [
-            (3, 10000, Display::Currency(10000)),
-            (6, 2000, Display::Integer(2000)),
-            (4, 1960, Display::Integer(1960)),
-            (5, 10000, Display::Currency(10000)),
-            (1, 3, Display::Integer(3)),
-            (2, 3, Display::Integer(3)),
+            (3, 900, Display::Currency(900)),
+            (6, 120, Display::Integer(120)),
+            (4, 32, Display::Integer(32)),
+            (5, 700, Display::Currency(700)),
+            (1, 5, Display::Integer(5)),
+            (2, 4, Display::Integer(4)),
             (0, 0, Display::Hidden),
         ] {
             m.select(&options, kind);
@@ -201,7 +203,7 @@ mod tests {
             assert_eq!(m.value(), rule.maximum);
             assert_eq!(m.target().to_bits(), (rule.maximum as f32).to_bits());
         }
-        assert_eq!(options.rules[3].initial, 3000);
+        assert_eq!(options.rules[1].initial, 200);
     }
 
     #[test]
@@ -215,15 +217,11 @@ mod tests {
         m.select(&options, 3);
         m.adjust(&options, true);
         m.select(&options, 99);
-        assert_eq!(m.value(), 10000);
-        assert_eq!(m.label(&options), Some(1884));
+        assert_eq!(m.value(), 900);
+        assert_eq!(m.label(&options), Some(35));
         m.value = 0;
         m.adjust(&options, false);
-        assert_eq!(
-            m.value(),
-            20000,
-            "wrapped subtraction clamps at upper bound"
-        );
+        assert_eq!(m.value(), 2100, "wrapped subtraction clamps at upper bound");
     }
 
     #[test]
@@ -262,10 +260,33 @@ mod tests {
 
     #[test]
     #[ignore = "requires player-supplied v1.4 PE as inert table data"]
-    fn original_skirmish_option_rows_match_recovered_contract() {
+    fn supplied_skirmish_option_rows_come_from_the_executable_in_order() {
         let bytes = std::fs::read(crate::fixtures::path("EXE")).unwrap();
         let image = PeImage::parse(&bytes).unwrap();
-        let original = Options::from_pe(&image).unwrap();
-        assert_eq!(original.rules, options().rules);
+        let supplied = Options::from_pe(&image).unwrap();
+        // This build's data section is mapped at its file offset.
+        let table = (OPTION_BASE - 0x400000) as usize;
+        let mut kinds = Vec::new();
+        for (row, rule) in supplied.rules.iter().enumerate() {
+            let fields = [
+                rule.kind as u32,
+                rule.label,
+                rule.minimum,
+                rule.maximum,
+                rule.step,
+                rule.initial,
+            ];
+            for (field, value) in fields.into_iter().enumerate() {
+                let at = table + row * 24 + field * 4;
+                assert!(
+                    value.to_le_bytes() == bytes[at..at + 4],
+                    "row {row}, field {field}"
+                );
+            }
+            kinds.push(rule.kind);
+        }
+        // Every objective the engine formats has exactly one row.
+        kinds.sort_unstable();
+        assert!(kinds.into_iter().eq(0..OPTION_COUNT as i32));
     }
 }

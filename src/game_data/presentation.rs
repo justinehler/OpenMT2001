@@ -211,3 +211,49 @@ pub struct FireworkFades {
 }
 impl GameItem for FireworkFades {}
 pub const FIREWORK_FADES: ItemKey<FireworkFades> = ItemKey::new("render", "firework_fades", 1);
+
+/// The six faces of a picking box, each as four of its eight corners in the
+/// winding order the projected-box test culls by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PickingBoxFaces {
+    rows: [[usize; 4]; 6],
+}
+impl PickingBoxFaces {
+    /// Accepts only a closed box: six different faces of four different
+    /// corners, with every corner shared by three faces.
+    pub fn new(rows: [[usize; 4]; 6]) -> Option<Self> {
+        let mut uses = [0; 8];
+        let mut faces = [0u8; 6];
+        for (face, row) in faces.iter_mut().zip(rows) {
+            for corner in row {
+                *uses.get_mut(corner)? += 1;
+                *face |= 1 << corner;
+            }
+            if face.count_ones() != 4 {
+                return None;
+            }
+        }
+        faces.sort_unstable();
+        (uses == [3; 8] && faces.windows(2).all(|pair| pair[0] != pair[1])).then_some(Self { rows })
+    }
+    pub fn rows(&self) -> &[[usize; 4]; 6] {
+        &self.rows
+    }
+    /// An invented table for synthetic boxes whose corner number holds one
+    /// bit per axis, as the engine's own box corners do.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn authored() -> Self {
+        Self::new([
+            [5, 7, 3, 1],
+            [7, 5, 4, 6],
+            [2, 6, 4, 0],
+            [7, 6, 2, 3],
+            [3, 2, 0, 1],
+            [5, 1, 0, 4],
+        ])
+        .expect("authored faces close a box")
+    }
+}
+impl GameItem for PickingBoxFaces {}
+pub const PICKING_BOX_FACES: ItemKey<PickingBoxFaces> =
+    ItemKey::new("render", "picking_box_faces", 1);

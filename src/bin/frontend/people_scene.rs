@@ -1,5 +1,5 @@
 //! Original resident submission eligibility, retained animation frames and poses.
-use openmt2001::{camera, picking::QueryProjection};
+use openmt2001::{camera, game_data::presentation::PickingBoxFaces, picking::QueryProjection};
 
 /// 004e0be4 -> 004e3380 shared object matrix. The mixed pitch/yaw/roll
 /// branch preserves its asymmetric native arithmetic; the yaw-only path
@@ -351,6 +351,7 @@ pub struct Resources {
     surfaces: Vec<openmt2001::render_scene::OwnedDraw>,
     models: Vec<Model>,
     owner_colors: Option<[u32; 10]>,
+    box_faces: PickingBoxFaces,
 }
 impl Resources {
     pub fn new(
@@ -451,10 +452,15 @@ impl Resources {
             .get(openmt2001::game_data::presentation::OWNER_COLORS)
             .ok()
             .map(|colors| colors.primary);
+        let box_faces = *image
+            .game_data()?
+            .get(openmt2001::game_data::presentation::PICKING_BOX_FACES)
+            .map_err(|e| e.to_string())?;
         Ok(Self {
             surfaces,
             models,
             owner_colors,
+            box_faces,
         })
     }
 }
@@ -467,6 +473,7 @@ pub struct Layer {
     initial_time: (u32, u32),
     surfaces: Vec<openmt2001::render_scene::OwnedDraw>,
     range: std::ops::Range<usize>,
+    box_faces: PickingBoxFaces,
 }
 impl Layer {
     /// Keep the existing material slots while replacing all actor poses/frames.
@@ -668,6 +675,7 @@ impl Layer {
             initial_time,
             surfaces,
             range: 0..0,
+            box_faces: resources.box_faces,
         })
     }
 
@@ -838,7 +846,14 @@ impl Layer {
                 )
             });
             let center = camera::transform_scene_point(object_view, [d(96), d(100), d(104)]);
-            if projection.query(&bounds, center, d(112), point, &mut nearest)? {
+            if projection.query(
+                &self.box_faces,
+                &bounds,
+                center,
+                d(112),
+                point,
+                &mut nearest,
+            )? {
                 hit = Some(crate::tooltip::world::Target::Descriptor {
                     kind: u16::from_le_bytes(resident.auxiliary[0x30..0x32].try_into().unwrap()),
                     id: u32::from_le_bytes(resident.auxiliary[0x38..0x3c].try_into().unwrap())
@@ -994,6 +1009,7 @@ mod tests {
             initial_time: (0, 0),
             surfaces: vec![],
             range: 0..0,
+            box_faces: PickingBoxFaces::authored(),
         }
     }
 
@@ -1069,6 +1085,7 @@ mod tests {
         let projection = QueryProjection::new(1024., 768., 45., 1., 3000.).unwrap();
         let building = crate::selection::pick_objects(
             &projection,
+            &PickingBoxFaces::authored(),
             view,
             &[openmt2001::render_scene::InspectionObject::from_definition(
                 9,
@@ -1288,6 +1305,7 @@ mod tests {
             initial_time: (0, 0),
             surfaces: vec![],
             range: 0..2,
+            box_faces: PickingBoxFaces::authored(),
         };
         let mut draws = (0..2)
             .map(|_| OwnedDraw::texture_page(SurfaceMode::StaticOpaque, 1, 1, vec![255; 4].into()))
