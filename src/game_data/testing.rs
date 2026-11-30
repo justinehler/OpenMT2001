@@ -272,32 +272,32 @@ fn behaviour(builder: &mut StoreBuilder, image: &crate::pe::PeImage<'_>) -> Resu
             // The fixtures' per-character constants, by routine.
             const ROUTINES: [[u32; 10]; 7] = [
                 [
-                    0x525cf4, 0x525cf0, 0x525b10, 0x525034, 0x525cf0, 0x525cf4, 0x525cf0,
-                    0x525b10, 0x525cf0, 0x525cf4,
+                    0x525cf4, 0x525cf0, 0x525b10, 0x525034, 0x525cf0, 0x525cf4, 0x525cf0, 0x525b10,
+                    0x525cf0, 0x525cf4,
                 ],
                 [
-                    0x525b64, 0x525bd0, 0x5251e8, 0x525034, 0x5251e8, 0x525cf4, 0x5251e8,
-                    0x525c78, 0x525cf0, 0x525b10,
+                    0x525b64, 0x525bd0, 0x5251e8, 0x525034, 0x5251e8, 0x525cf4, 0x5251e8, 0x525c78,
+                    0x525cf0, 0x525b10,
                 ],
                 [
-                    0x525cf0, 0x525b10, 0x525bd0, 0x525034, 0x5251e8, 0x525c78, 0x525b64,
-                    0x525bd0, 0x525b64, 0x5251e8,
+                    0x525cf0, 0x525b10, 0x525bd0, 0x525034, 0x5251e8, 0x525c78, 0x525b64, 0x525bd0,
+                    0x525b64, 0x5251e8,
                 ],
                 [
-                    0x525b64, 0x525af4, 0x525c50, 0x525034, 0x525cf8, 0x525c50, 0x525c50,
-                    0x52502c, 0x525af4, 0x525cdc,
+                    0x525b64, 0x525af4, 0x525c50, 0x525034, 0x525cf8, 0x525c50, 0x525c50, 0x52502c,
+                    0x525af4, 0x525cdc,
                 ],
                 [
-                    0x525cdc, 0x525bd0, 0x52502c, 0x525bd8, 0x525af4, 0x52502c, 0x525cdc,
-                    0x525b64, 0x525af4, 0x525c50,
+                    0x525cdc, 0x525bd0, 0x52502c, 0x525bd8, 0x525af4, 0x52502c, 0x525cdc, 0x525b64,
+                    0x525af4, 0x525c50,
                 ],
                 [
-                    0x525b64, 0x525c78, 0x525b10, 0x525034, 0x525034, 0x525cf4, 0x5251e8,
-                    0x525c78, 0x525cf4, 0x525bd0,
+                    0x525b64, 0x525c78, 0x525b10, 0x525034, 0x525034, 0x525cf4, 0x5251e8, 0x525c78,
+                    0x525cf4, 0x525bd0,
                 ],
                 [
-                    0x525d20, 0x5251dc, 0x52505c, 0x525d18, 0x525d14, 0x525d1c, 0x52505c,
-                    0x525d10, 0x525d14, 0x5251dc,
+                    0x525d20, 0x5251dc, 0x52505c, 0x525d18, 0x525d14, 0x525d1c, 0x52505c, 0x525d10,
+                    0x525d14, 0x5251dc,
                 ],
             ];
             let mut rows = [FactorRow {
@@ -341,12 +341,7 @@ fn behaviour(builder: &mut StoreBuilder, image: &crate::pe::PeImage<'_>) -> Resu
         UTILITY_PROPERTIES,
         (|| {
             let table = |top: u32| -> Result<[u32; 4], String> {
-                Ok([
-                    word(top)?,
-                    word(top - 4)?,
-                    word(top - 8)?,
-                    word(top - 12)?,
-                ])
+                Ok([word(top)?, word(top - 4)?, word(top - 8)?, word(top - 12)?])
             };
             Ok(UtilityProperties {
                 railroads: table(0x541ec8)?,

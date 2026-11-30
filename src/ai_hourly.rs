@@ -138,7 +138,11 @@ pub fn update(
                 .get(player.bytes[0x1bc] as usize)
                 .ok_or("AI hourly cash-status slot outside table")?;
             let cash = f32::from_bits(word(&player.bytes, 4));
-            let threshold = crate::game_data::ai_behaviour::get(image, crate::game_data::ai_behaviour::CONTROLLER_PARAMETERS)?.card_cash;
+            let threshold = crate::game_data::ai_behaviour::get(
+                image,
+                crate::game_data::ai_behaviour::CONTROLLER_PARAMETERS,
+            )?
+            .card_cash;
             if status != 0 && (cash.is_nan() || threshold.is_nan() || cash < threshold) {
                 return Ok(());
             }

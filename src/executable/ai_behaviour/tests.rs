@@ -1,8 +1,8 @@
 //! Authored executables: the shapes under test around invented operands and
 //! values. Wildcarded bytes take a different filler in each layout.
 use super::*;
-use crate::game_data::{Availability, GameDataStore};
 use crate::executable::notice::Report;
+use crate::game_data::{Availability, GameDataStore};
 
 const BASE: u32 = 0x40_0000;
 const TEXT_RVA: u32 = 0x1000;
@@ -38,7 +38,7 @@ impl Fixture {
     fn emit(&mut self, pattern: &Pattern, operand: usize, address: u32) {
         for (index, step) in pattern.steps.iter().enumerate() {
             let start = self.code.len();
-            for pair in step.as_bytes().chunks_exact(2) {
+            for pair in step.as_bytes().as_chunks::<2>().0 {
                 self.code.push(if pair == b".." {
                     self.filler
                 } else {
@@ -75,7 +75,8 @@ impl Fixture {
             .collect();
         let start = self.code.len();
         let address = |at: usize| BASE + TEXT_RVA + at as u32;
-        self.code.extend_from_slice(&[0x8b, 0x44, 0x24, 0x04, 0xd9, 0x05]);
+        self.code
+            .extend_from_slice(&[0x8b, 0x44, 0x24, 0x04, 0xd9, 0x05]);
         self.code.extend_from_slice(&fallback.to_le_bytes());
         self.code
             .extend_from_slice(&[0x83, 0xf8, CHARACTERS as u8 - 1, 0x77, self.filler]);
@@ -148,7 +149,7 @@ fn fixture(filler: u8, shift: usize, uses: impl Fn(Id) -> Use, switches: usize) 
             Id::ModeFourScript => fixture.store(b"AUTHORED_FOUR\0"),
             Id::PlanRecords => {
                 let mut records = vec![0; 2 * RECORDS * RECORD];
-                for (index, record) in records.chunks_exact_mut(RECORD).enumerate() {
+                for (index, record) in records.as_chunks_mut::<RECORD>().0.iter_mut().enumerate() {
                     record[0] = b'a' + index as u8;
                     record[RECORD - 8] = index as u8;
                 }
@@ -224,7 +225,13 @@ fn extracts_every_behaviour_input_from_moved_layouts() {
         let choice = data.get(CONSTRUCTION_CHOICE).unwrap();
         assert_eq!(
             choice.footprint_factors,
-            [Id::Footprint0, Id::Footprint1, Id::Footprint2, Id::Footprint3].map(scalar)
+            [
+                Id::Footprint0,
+                Id::Footprint1,
+                Id::Footprint2,
+                Id::Footprint3
+            ]
+            .map(scalar)
         );
         assert_eq!(
             choice.floor_factors,

@@ -91,7 +91,10 @@ pub fn floor_count_from_catalog(
 ///474080/474100 housing footprint/floor limits, retaining chained PC64 products.
 pub fn housing_limit(character: u32, floors: bool, image: &PeImage<'_>) -> Result<u32, String> {
     let mut value = Sum::from_i32(crate::ai_profiles::adjustment(character).wrapping_add(1000));
-    let choice = crate::game_data::ai_behaviour::get(image, crate::game_data::ai_behaviour::CONSTRUCTION_CHOICE)?;
+    let choice = crate::game_data::ai_behaviour::get(
+        image,
+        crate::game_data::ai_behaviour::CONSTRUCTION_CHOICE,
+    )?;
     let factors = if floors {
         choice.floor_factors
     } else {
@@ -221,7 +224,13 @@ pub fn reserve_blocked(player: &Player, cost: i32, image: &PeImage<'_>) -> Resul
         return Ok(true);
     }
     let mut available = Sum::from_f32(cash)?;
-    available.add_f32(-crate::game_data::ai_behaviour::get(image, crate::game_data::ai_behaviour::CONSTRUCTION_CHOICE)?.cash_reserve)?;
+    available.add_f32(
+        -crate::game_data::ai_behaviour::get(
+            image,
+            crate::game_data::ai_behaviour::CONSTRUCTION_CHOICE,
+        )?
+        .cash_reserve,
+    )?;
     Ok(available.compare(Sum::from_i32(cost)) == std::cmp::Ordering::Less)
 }
 ///46ba80 writes only the selected pairs and count, retaining all tail bytes.

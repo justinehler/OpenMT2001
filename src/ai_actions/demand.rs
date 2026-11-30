@@ -86,7 +86,13 @@ pub fn clamp(
     if player_count == 0 {
         return Err("AI demand clamp zero player divisor unresolved".into());
     }
-    let mut denominator = Sum::from_f32(crate::game_data::ai_behaviour::get(image, crate::game_data::ai_behaviour::CONSTRUCTION_CHOICE)?.demand_divisor)?;
+    let mut denominator = Sum::from_f32(
+        crate::game_data::ai_behaviour::get(
+            image,
+            crate::game_data::ai_behaviour::CONSTRUCTION_CHOICE,
+        )?
+        .demand_divisor,
+    )?;
     denominator.div(Sum::from_i32(player_count))?;
     let character = word(&player.bytes, 0x150);
     let mut ratio = Sum::from_i32(crate::ai_profiles::adjustment(character).wrapping_add(1000));

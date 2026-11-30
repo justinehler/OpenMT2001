@@ -57,7 +57,7 @@ fn compile(pattern: &Pattern, operand: usize) -> Compiled {
         if index == pattern.at {
             at = len + operand;
         }
-        for pair in step.as_bytes().chunks_exact(2) {
+        for pair in step.as_bytes().as_chunks::<2>().0 {
             if pair != b".." {
                 head.push((len, nibble(pair[0]) << 4 | nibble(pair[1])));
             }
@@ -238,9 +238,7 @@ impl<'a> Reader<'a, '_> {
             let at = address.checked_add(offset).ok_or(Absence::Malformed)?;
             match self.data(at, 1)?[0] {
                 0 if !name.is_empty() => return Ok(name),
-                byte if byte.is_ascii_alphanumeric() || byte == b'_' => {
-                    name.push(char::from(byte))
-                }
+                byte if byte.is_ascii_alphanumeric() || byte == b'_' => name.push(char::from(byte)),
                 _ => break,
             }
         }
@@ -269,7 +267,7 @@ impl<'a> Reader<'a, '_> {
         for (record, source) in strategies
             .iter_mut()
             .chain(&mut actions)
-            .zip(bytes.chunks_exact(RECORD))
+            .zip(bytes.as_chunks::<RECORD>().0)
         {
             // The name must end before the record's two trailing words.
             if !source[..RECORD - 8].contains(&0) {
@@ -473,9 +471,13 @@ pub(crate) fn register(
             })
         },
     )?;
-    add(builder, PLAN_RECORDS, "AI strategy selection", reader, |r| {
-        r.records()
-    })?;
+    add(
+        builder,
+        PLAN_RECORDS,
+        "AI strategy selection",
+        reader,
+        |r| r.records(),
+    )?;
     add(
         builder,
         UTILITY_PROPERTIES,

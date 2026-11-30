@@ -43,7 +43,10 @@ pub fn projected_income(
         if !matches!(group, 10 | 11) {
             continue;
         }
-        let properties = crate::game_data::ai_behaviour::get(image, crate::game_data::ai_behaviour::UTILITY_PROPERTIES)?;
+        let properties = crate::game_data::ai_behaviour::get(
+            image,
+            crate::game_data::ai_behaviour::UTILITY_PROPERTIES,
+        )?;
         let table = if group == 10 {
             properties.railroads
         } else {
@@ -68,7 +71,13 @@ pub fn projected_income(
                 utility_income[3 - index]
             };
             let mut amount = Sum::from_i32(count);
-            amount.mul_f32(crate::game_data::ai_behaviour::get(image, crate::game_data::ai_behaviour::FINANCE_PARAMETERS)?.utility_share)?;
+            amount.mul_f32(
+                crate::game_data::ai_behaviour::get(
+                    image,
+                    crate::game_data::ai_behaviour::FINANCE_PARAMETERS,
+                )?
+                .utility_share,
+            )?;
             amount.mul_f32(value)?;
             amount.add_f32(subtotal)?;
             subtotal = amount.to_f32();

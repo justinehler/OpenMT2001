@@ -85,7 +85,13 @@ pub fn produce(
     for i in 0..count {
         let top = records.get(&base).ok_or("liquidation top row missing")?;
         let mut threshold = Sum::from_i32(word(top, 0) as i32);
-        threshold.mul_f32(crate::game_data::ai_behaviour::get(w.developed.image, crate::game_data::ai_behaviour::FINANCE_PARAMETERS)?.liquidation_trim)?;
+        threshold.mul_f32(
+            crate::game_data::ai_behaviour::get(
+                w.developed.image,
+                crate::game_data::ai_behaviour::FINANCE_PARAMETERS,
+            )?
+            .liquidation_trim,
+        )?;
         let row = records
             .get_mut(&base.wrapping_add(i as u32 * 12))
             .ok_or("liquidation trim row missing")?;

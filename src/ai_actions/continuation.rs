@@ -105,7 +105,13 @@ pub fn advance(
                 let hours = if status != 0 { 24i32 } else { 48i32 };
                 let hours = hours.wrapping_sub(world.hour);
                 let mut projected = Sum::from_f32(f32::from_bits(word(&player.bytes, 0xca4)))?;
-                projected.mul_f32(crate::game_data::ai_behaviour::get(image, crate::game_data::ai_behaviour::FINANCE_PARAMETERS)?.recovery_income_scale)?;
+                projected.mul_f32(
+                    crate::game_data::ai_behaviour::get(
+                        image,
+                        crate::game_data::ai_behaviour::FINANCE_PARAMETERS,
+                    )?
+                    .recovery_income_scale,
+                )?;
                 let projected = projected.ftol_low_word().wrapping_mul(hours);
                 let required = call!(0x47d990, [player.reference]).value as i32;
                 let mut funds = Sum::from_i32(projected);
