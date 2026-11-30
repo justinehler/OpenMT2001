@@ -16,6 +16,8 @@ use std::{
     marker::PhantomData,
 };
 
+pub mod residents;
+
 pub const CATALOGUE_REVISION: u16 = 2;
 
 /// Engine-authored catalogue identity. A major change defines a new schema.
