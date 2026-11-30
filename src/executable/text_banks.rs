@@ -1,140 +1,76 @@
-//! Whole-file identities for banks whose native ordering is the canonical one.
-//! These are complete OFF and BIN file hashes, never row/string signatures.
+//! Complete-file identities and canonical/native row offsets only.
+//! No text payload, row digests or row-length signatures are shipped.
 use sha2::{Digest, Sha256};
 
-pub(super) fn has_canonical_order(off: &[u8], bin: &[u8]) -> bool {
-    let off_hash = format!("{:x}", Sha256::digest(off));
-    let bin_hash = format!("{:x}", Sha256::digest(bin));
-    BANKS.iter().any(|&(a, b)| off_hash == a && bin_hash == b)
+#[derive(Clone, Copy, Debug)]
+pub(super) struct OffsetRun {
+    pub canonical: u32,
+    pub native: u32,
+    pub count: u32,
 }
 
-const BANKS: &[(&str, &str)] = &[
+pub(super) fn offset_runs(off: &[u8], bin: &[u8]) -> Option<&'static [OffsetRun]> {
+    let off_hash = format!("{:x}", Sha256::digest(off));
+    let bin_hash = format!("{:x}", Sha256::digest(bin));
+    BANKS
+        .iter()
+        .find(|bank| off_hash == bank.0 && bin_hash == bank.1)
+        .map(|bank| bank.2)
+}
+
+const BANKS: &[(&str, &str, &[OffsetRun])] = &[
+    // v10: validated complete US OFF/BIN pair.
     (
-        "0cb07d00caba4717e0ae7ee5a757ce9e2a18eb3b3013d5812e9da485a1090f3a",
-        "42696b634f2b7517a645516317341cf40ed2d25efe6931e033f65c527a3d28e1",
+        "e82a0cc31cb2a733bad6aef00272e077f7177afc622ce97b0f8f99b1792b1a29",
+        "f0f421a27968db4a655aa0aecdb380cb7c31d79e14644712ee3efbc7a85bfeee",
+        &[
+            OffsetRun {
+                canonical: 0,
+                native: 0,
+                count: 23,
+            },
+            OffsetRun {
+                canonical: 25,
+                native: 23,
+                count: 1561,
+            },
+            OffsetRun {
+                canonical: 1587,
+                native: 1584,
+                count: 180,
+            },
+            OffsetRun {
+                canonical: 1770,
+                native: 1764,
+                count: 456,
+            },
+            OffsetRun {
+                canonical: 2241,
+                native: 2220,
+                count: 208,
+            },
+        ],
     ),
+    // v12: validated complete US OFF/BIN pair.
     (
-        "12887ffc29b0756a4e15434b0aad7d817b26f869467625dd9105ae9745cd19fc",
-        "270365bc4e31bb76878865ab68a1f43229ddd6c16d09b8e548591392a81a7611",
-    ),
-    (
-        "12f2b3b60a78e31472579b5b2aa6cd95ce1120350b6b3821f824da22dd22993f",
-        "b996906cf145e0e6f228b67272e0c68ce0912c2a2446e0acfc003cefe7002016",
-    ),
-    (
-        "19febd2cc864950f22681ab01ca1949e54e28e29fcc59e74ca3a1d98aadbe8dd",
-        "643583e77dc8389d3693923e3351d8dd1b36e9e50fef0a4137971e7678323335",
-    ),
-    (
-        "1cfb2610a883d90ca3ac7fb890910eab16e6a79a2ba21d8659252bcf81839e7d",
-        "74e1e193a1db8ce6e04dd6434602d581d7e52d5042012b289fc5c29396b0451d",
-    ),
-    (
-        "2449dd7d396c95009eb1858d3f25150a33858758a0ab551080c7ea3cf8cbc6d8",
-        "99c472db5cdaaecc52a259b734a3c373215a3bfaef49d854c725b9a0c39de1f7",
-    ),
-    (
-        "35b1ff2fbf963420e8f4e53422098d19a449ae2be413308c1a8517e7f6a677a2",
-        "f36414f64110b460a75da2a5d4777b095797a2155a772c92baf075f9b76ae8e9",
-    ),
-    (
-        "368ab372f50045d591e3bd3e3a8f6238bf1f35091480486b24966fa3710b8884",
-        "8df1a19a39be88ff960a886f6af107e55580c07e72ed8b74555df20f0ac0dbd6",
-    ),
-    (
-        "54a2c8adf44e37138bcaf36bf9c9218e0543880e308a0b9cc9a883ee98265b4d",
-        "4d5e302035f3579d2c0cb8cd35a58abae5ea6d8159e6c3661bef091fedff6c38",
-    ),
-    (
-        "6e6914491f6b4626c66d77202e8d4d6c9e7f01c5641fa1b6e3ff30896b68bf3f",
-        "679c021b06bea016fa625ae589b32e765a25e87508cac86f07008a0d70800c4b",
-    ),
-    (
-        "7177d402d2779709893a763b12a5b13713e78a4366f68d386bb32f45e6191381",
-        "6c6094fc605e9828a783583c0714926b940c32456df948ce59f864c17932bef4",
-    ),
-    (
-        "7699e45d4e2685b15e595abab1cc9fa14c5db3854ea0758a96cfc9e2b315a0c8",
-        "c8932c9659e483de9e0b24c2aab182df3d8c6485e9c82e8758b238e3ffc65099",
-    ),
-    (
-        "94f1acdece0a753b646e823e544d1626905ec135039d5b3240862202e1f38c4e",
-        "dffda783418919dcbdb29a170074c4d2d266702a01638556f3f99fcf5896615b",
-    ),
-    (
-        "a44ba8625a3214cc498929ff1c8c5fd6fc99f03526f46017177f37e78ac28c56",
-        "8155e028cd78faace9de1c8cfb52294712a14b00d66ae39a0a56ac1b0db3f9dc",
-    ),
-    (
-        "b2144dacdce956d7ff7bb2518d0a0e7cfcf94e1047b44decb91bb770dc35c1fa",
-        "6e09e99e26445362962a681b2e80a6225beb872f9e4f439ca02e7688f026e7e8",
-    ),
-    (
-        "c69ac1095f010cfda7f7a29992af3da23481fda78969d08f0f40b86bba2c1eb9",
-        "ecfbc7c7f97fcb5c114080847988dfe1d4e2189f6071d00f1f809f0684a95fdc",
-    ),
-    (
-        "c7627b868957cccc75da3e794789ca4d58adf7f40b0ee1339b3655a52f80fdaf",
-        "a0e0a9714640dce726b8f4805470f34a9d9cec367a36b14e26a52328942cf8c7",
-    ),
-    (
-        "ceb5c6e7ab5bb60a6f2bbb30c528ec5babac5371ce8d95e3f10840f384b8f8e2",
-        "3ba3513518abbbfa8e87c97b031298383383b478ce92c621819cea31b2b9b013",
-    ),
-    (
-        "da6a9a05281c0b440cdaa1a5f23f112e5adcab6fc6b149c0d698d345896ec6fa",
-        "579d8156a24cab6c3bb93ba0be1cff7f76f0f16d4f7f122e83932e59f96c14e7",
-    ),
-    (
-        "ebfa8905327bbb4237318136a7a40896da7034c8febc898945351d5f95fb3c92",
-        "20af5f1e8526be8803977ea2398e3c23fb1c6fe0b7e203202f090c0b41088118",
-    ),
-    (
-        "edc7513a8de6c91a10d5b50b687ab75078b85c4d6bb6b05557ccd1ea3b7a1b55",
-        "100aac9d61ce47dce6e8e3b01198150b9de0a0323ebb038facd2c3874bee800c",
-    ),
-    (
-        "fc42ff1efa56503307a6abec406e4a354bbba481318d4a94d628b5b50093dacb",
-        "a0c95b50056fe0a29df23f7d7ad0825fddecf2c0c1b7eb47770c8d145cdb0842",
-    ),
-    (
-        "3bb70bbf0d8de471361d586b3ab2764cd62000fa56229df173a62196a5356512",
-        "8e7176658f4fd7915a1ca13f405f955323a41e18723b597bb8bf8ad04d16d2f7",
-    ),
-    (
-        "6f7d1c6e60c9525a6fca00c19e57ebbfc6453a85ee13bd1d76e603dc5833908c",
-        "2ec96c0df418279d8e3ec92d2bdca95ae2bf4744653ec62713f40a648ff53dd0",
-    ),
-    (
-        "1743cdc41ef3efd908bb764b1c108e7db2596f420e8a5a547f9227fa9f36cf29",
-        "a9908c1cab064ec25641ac607734412f88dfbbe026ba5b27aaaeb77602a22301",
-    ),
-    (
-        "b698ef58b950a589457954a96d9749e913da05e1dc08bc987219b35df7cd42ed",
-        "511134ce0418d146c3d6995f7268f2e87dabb80ffdf0421701cc65b092a7599b",
-    ),
-    (
-        "be38de8fa9df85c4d351d021963e2bc4496d33e77d675481c4ee316aa1800bf1",
-        "57c92425996dbca2d1ea19ec097d573102d38310f128830263ba98b2c6dd60e6",
-    ),
-    (
-        "7c5eb1c79df7b52d4c24ac4b63f0b7d26e88ab33560ca9df71d6a2cf830b41d5",
-        "763a46f4bba9dbf14e18b5db810ebd974c1b35ec71df96eda2f4bc91078c8feb",
-    ),
-    (
-        "db0a85b95440af209a596fe39763c2f97419d7f143cddd10f1d2c854ce5ac290",
-        "2bb49856e4d93df3a8ea6c0eb6ff02ae4a9194f9080fc895bef38d2224bcc671",
-    ),
-    (
-        "e272590af097fb96ca8e6c2b318d4404814cd0e0eeb1aba318e166b1cc008a37",
-        "64f7984684f9ac2a1ed8a51db8e9d8e012baf36c54b97736d7dc7cc97265ce77",
-    ),
-    (
-        "e1205306878f64c52f2ab091c378f1eecd7e6c3b3adbd401c0c5df586d710299",
-        "d42093a54b68b03a7e5145744409bb73e47da08f45fb6e4abee5ed9febd6977b",
-    ),
-    (
-        "3a19e352cc0d5007391434c9dbaca81648e6e28b6eb5b8c6d779d457b8a34767",
-        "cc63e9f59950e00bf6e034c33da691d289ed359cccece3321edb277de669c63d",
+        "67d0007cddd278c778106dbafdd4c0e1a53007dc5bf4ce46d681190634160213",
+        "d9da08fa04ed24414a1b4c118838946b176e55b3d57cf2a1fb125a5a15c046ac",
+        &[
+            OffsetRun {
+                canonical: 0,
+                native: 0,
+                count: 2226,
+            },
+            OffsetRun {
+                canonical: 2226,
+                native: 2227,
+                count: 5,
+            },
+            OffsetRun {
+                canonical: 2241,
+                native: 2232,
+                count: 208,
+            },
+        ],
     ),
 ];

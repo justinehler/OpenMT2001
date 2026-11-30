@@ -1,5 +1,6 @@
 //! Canonical text identities and their validated native bank rows.
-//! A row count, row length, repeated label or global offset is not an identity.
+//! Validated older layouts use piecewise offsets. Other banks retain native
+//! ordering until a semantic decoder supplies a stronger relationship.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TextKey(pub u32);
@@ -13,6 +14,7 @@ pub const UI_TEXT_KEYS: usize = 2449;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Binding {
     Missing,
+    Legacy(NativeTextRow),
     Row(NativeTextRow),
     Ambiguous,
 }
@@ -50,7 +52,7 @@ impl TextNamespace {
             .get_mut(key.0 as usize)
             .ok_or("text binding canonical key outside namespace")?;
         *binding = match *binding {
-            Binding::Missing => Binding::Row(row),
+            Binding::Missing | Binding::Legacy(_) => Binding::Row(row),
             Binding::Row(previous) if previous == row => Binding::Row(row),
             _ => Binding::Ambiguous,
         };
@@ -59,7 +61,7 @@ impl TextNamespace {
 
     pub fn native_row(&self, key: TextKey) -> Option<NativeTextRow> {
         match self.rows.get(key.0 as usize)? {
-            Binding::Row(row) => Some(*row),
+            Binding::Row(row) | Binding::Legacy(row) => Some(*row),
             _ => None,
         }
     }
@@ -69,14 +71,9 @@ impl TextNamespace {
     }
 
     pub(crate) fn complete(&self) -> bool {
-        self.rows.iter().all(|r| matches!(r, Binding::Row(_)))
-    }
-
-    pub(crate) fn has_labels(&self) -> bool {
         self.rows
             .iter()
-            .skip(1)
-            .any(|r| matches!(r, Binding::Row(_)))
+            .all(|r| matches!(r, Binding::Row(_) | Binding::Legacy(_)))
     }
 
     pub(crate) fn accepts(&self, off: &[u8], bin: &[u8]) -> bool {
@@ -94,17 +91,99 @@ impl TextNamespace {
         }
     }
 
-    pub(crate) fn for_bank(off: &[u8], bin: &[u8], rows: usize) -> Self {
-        if super::text_banks::has_canonical_order(off, bin) {
-            let mut result = Self::identity(rows);
-            result.bank = Some(bank_identity(off, bin));
-            result
-        } else {
-            let mut result = Self::unresolved(UI_TEXT_KEYS, off, bin);
-            // Row zero is the format's character map, not a positional label.
-            result.rows[0] = Binding::Row(NativeTextRow(0));
-            result
+    fn bind_offsets(&mut self, runs: &[super::text_banks::OffsetRun]) -> Result<(), String> {
+        for run in runs {
+            for i in 0..run.count {
+                let key = run
+                    .canonical
+                    .checked_add(i)
+                    .ok_or("canonical text offset overflow")?;
+                let row = run
+                    .native
+                    .checked_add(i)
+                    .ok_or("native text offset overflow")?;
+                self.bind(TextKey(key), NativeTextRow(row))?;
+            }
         }
+        Ok(())
+    }
+
+    pub(crate) fn for_bank(off: &[u8], bin: &[u8], rows: usize) -> Self {
+        if let Some(runs) = super::text_banks::offset_runs(off, bin) {
+            let mut result = Self::unresolved(UI_TEXT_KEYS, off, bin);
+            if result.bind_offsets(runs).is_ok() {
+                return result;
+            }
+        }
+        // Row zero is always the format's character map. Neither row
+        // shapes nor format directives uniquely identify the other roles:
+        // preserve the existing supplied order instead of suppressing UI.
+        // A validated structural binding can replace this weaker fallback.
+        if rows != UI_TEXT_KEYS {
+            crate::content_notice::once(
+                crate::content_notice::Feature::Labels,
+                "This language bank has an unrecognized layout; retaining its supplied row ordering.",
+            );
+        }
+        Self {
+            bank: Some(bank_identity(off, bin)),
+            rows: (0..rows)
+                .map(|i| Binding::Legacy(NativeTextRow(i as u32)))
+                .collect(),
+            native_rows: rows,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::executable::text_banks::OffsetRun;
+
+    #[test]
+    fn piecewise_offsets_leave_only_declared_gaps_unavailable() {
+        let mut namespace = TextNamespace::unresolved(6, &[0; 8], &[]);
+        namespace
+            .bind_offsets(&[
+                OffsetRun {
+                    canonical: 0,
+                    native: 0,
+                    count: 2,
+                },
+                OffsetRun {
+                    canonical: 4,
+                    native: 2,
+                    count: 2,
+                },
+            ])
+            .unwrap();
+        for (key, expected) in [Some(0), Some(1), None, None, Some(2), Some(3)]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(
+                namespace.native_row(TextKey(key as u32)),
+                expected.map(NativeTextRow)
+            );
+        }
+        assert!(
+            namespace
+                .bind_offsets(&[OffsetRun {
+                    canonical: 5,
+                    native: 3,
+                    count: 2
+                }])
+                .is_err()
+        );
+        assert!(
+            namespace
+                .bind_offsets(&[OffsetRun {
+                    canonical: 1,
+                    native: u32::MAX,
+                    count: 2
+                }])
+                .is_err()
+        );
     }
 }
 

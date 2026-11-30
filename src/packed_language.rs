@@ -32,9 +32,9 @@ impl PackedLanguage {
         }
         let mut at = 0usize;
         let mut ranges = Vec::new();
-        for n in off.chunks_exact(2) {
+        for n in off.as_chunks::<2>().0 {
             let end = at
-                .checked_add(usize::from(u16::from_le_bytes(n.try_into().unwrap())))
+                .checked_add(usize::from(u16::from_le_bytes(*n)))
                 .ok_or("packed language: length overflow")?;
             bytes
                 .get(at..end)
@@ -185,13 +185,7 @@ pub fn overlay_rows(
     if start == 0 || start > rows.len() {
         return Err("board language: destination range".into());
     }
-    let added = if board.namespace.has_labels() {
-        board.row_count().saturating_sub(1)
-    } else {
-        // An unknown bank supplies no trustworthy suffix extent either. Clear
-        // the existing presentation span without manufacturing new key slots.
-        rows.len() - start
-    };
+    let added = board.row_count().saturating_sub(1);
     let end = start
         .checked_add(added)
         .ok_or("board language: row count overflow")?;
@@ -284,28 +278,58 @@ mod namespace_tests {
     }
 
     #[test]
-    fn same_count_unknown_bank_never_gains_positional_label_identity() {
-        let rows = vec![b"invented".to_vec(); crate::executable::text::UI_TEXT_KEYS];
+    fn same_count_unknown_bank_retains_all_existing_labels() {
+        let rows: Vec<Vec<u8>> = (0..crate::executable::text::UI_TEXT_KEYS)
+            .map(|i| format!("invented label {i}").into_bytes())
+            .collect();
         let off: Vec<_> = rows
             .iter()
             .flat_map(|r| (r.len() as u16).to_le_bytes())
             .collect();
         let bank = PackedLanguage::parse(&off, rows.concat()).unwrap();
-        assert_eq!(bank.row(0).unwrap(), b"invented");
-        assert_ne!(bank.row(1).unwrap(), b"invented");
-        assert_eq!(bank.rows()[1], bank.row(9999).unwrap());
+        let projected = bank.rows();
+        for (id, expected) in rows.iter().enumerate() {
+            assert_eq!(bank.row(id as u32).unwrap(), expected);
+            assert_eq!(projected[id], expected);
+        }
     }
 
     #[test]
-    fn unresolved_board_clears_suffix_without_growing_or_losing_prefix_bindings() {
+    fn unknown_short_and_long_banks_preserve_rows_and_structural_bindings_can_override() {
+        for count in [3, 2428, 2450] {
+            // Format directives/repeated row shapes alone do not identify a role.
+            let rows: Vec<Vec<u8>> = (0..count)
+                .map(|i| format!("value %i {i}").into_bytes())
+                .collect();
+            let off: Vec<_> = rows
+                .iter()
+                .flat_map(|r| (r.len() as u16).to_le_bytes())
+                .collect();
+            let mut bank = PackedLanguage::parse(&off, rows.concat()).unwrap();
+            assert_eq!(
+                bank.rows(),
+                rows.iter().map(Vec::as_slice).collect::<Vec<_>>()
+            );
+            assert_eq!(bank.row_count(), count);
+            bank.bind(TextKey(1), NativeTextRow(2)).unwrap();
+            assert_eq!(bank.row(1).unwrap(), rows[2]);
+            bank.bind(TextKey(1), NativeTextRow(1)).unwrap();
+            assert_eq!(bank.row(1).unwrap(), bank.neutral);
+            assert_eq!(bank.row(2).unwrap(), rows[2]);
+        }
+    }
+
+    #[test]
+    fn unknown_board_retains_supplied_suffix_and_prefix_bindings() {
         let mut base =
             PackedLanguage::test_rows(vec![b"map".to_vec(), b"keep".to_vec(), b"old".to_vec()]);
-        let (off, bin) = encoded(&[b"map", b"wrong", b"inserted"]);
+        let (off, bin) = encoded(&[b"map", b"new", b"inserted"]);
         let board = PackedLanguage::parse(&off, bin).unwrap();
         base.overlay(2, &board).unwrap();
-        assert_eq!(base.row_count(), 3);
+        assert_eq!(base.row_count(), 4);
         assert_eq!(base.row(1).unwrap(), b"keep");
-        assert_eq!(base.row(2).unwrap(), base.row(999).unwrap());
+        assert_eq!(base.row(2).unwrap(), b"new");
+        assert_eq!(base.row(3).unwrap(), b"inserted");
         assert!(base.bind(TextKey(1), NativeTextRow(1)).is_err());
         let mut copy = vec![b"map".to_vec(), b"keep".to_vec(), b"old".to_vec()];
         overlay_rows(&mut copy, 2, &board).unwrap();
@@ -323,7 +347,7 @@ mod namespace_tests {
         let bank = PackedLanguage::parse(&off, bin.clone()).unwrap();
         assert_eq!(bank.native_row_count(), off.len() / 2);
         let mut at = 0;
-        for (id, n) in off.chunks_exact(2).enumerate() {
+        for (id, n) in off.as_chunks::<2>().0.iter().enumerate() {
             let end = at + usize::from(u16::from_le_bytes([n[0], n[1]]));
             assert_eq!(
                 bank.row(id as u32).unwrap(),
@@ -335,15 +359,61 @@ mod namespace_tests {
         assert_eq!(at, bin.len());
     }
 
+    fn check_older_bank(
+        bank: &PackedLanguage,
+        expected_native_count: usize,
+        expected_missing: usize,
+    ) {
+        let off = fs::read(crate::fixtures::path("LANGUAGE_OFF")).unwrap();
+        let bin = fs::read(crate::fixtures::path("LANGUAGE_BIN")).unwrap();
+        let canonical = PackedLanguage::parse(&off, bin).unwrap();
+        assert_eq!(bank.native_row_count(), expected_native_count);
+        assert_eq!(bank.row_count(), canonical.row_count());
+        let mut missing = 0;
+        let revised = [(1265, 1263), (1345, 1343), (1347, 1345), (1372, 1370)];
+        for id in 0..canonical.row_count() as u32 {
+            if bank.row_range(id).is_err() {
+                missing += 1;
+                assert!(bank.row(id).unwrap() == bank.neutral, "missing key {id}");
+            } else if expected_native_count == 2428 && revised.iter().any(|&(key, _)| key == id) {
+                let (_, native) = revised.iter().find(|&&(key, _)| key == id).unwrap();
+                // Four bounded one-row revisions, confirmed between unchanged
+                // neighboring rows. Retain the user's earlier wording.
+                assert!(
+                    bank.row(id).unwrap() == bank.native_row(NativeTextRow(*native)).unwrap(),
+                    "revised key {id}"
+                );
+                assert_eq!(
+                    bank.row(id)
+                        .unwrap()
+                        .len()
+                        .abs_diff(canonical.row(id).unwrap().len()),
+                    1
+                );
+            } else {
+                assert!(
+                    bank.row(id).unwrap() == canonical.row(id).unwrap(),
+                    "mapped key {id}"
+                );
+            }
+        }
+        assert_eq!(missing, expected_missing);
+    }
+
     #[test]
-    #[ignore = "requires VOTING_OLD_LANGUAGE"]
-    fn supplied_older_bank_keeps_unresolved_labels_neutral() {
+    #[ignore = "requires VOTING_OLD_LANGUAGE and LANGUAGE_OFF/BIN"]
+    fn supplied_disc_bank_resolves_all_present_labels() {
         let root = crate::fixtures::path("VOTING_OLD_LANGUAGE");
         let bank = PackedLanguage::load(&root.join("tycoon")).unwrap();
-        assert_eq!(bank.native_row_count(), 2428);
-        for id in 1..bank.row_count() as u32 {
-            assert_eq!(bank.row(id).unwrap(), bank.neutral);
-        }
+        check_older_bank(&bank, 2428, 21);
+    }
+
+    #[test]
+    #[ignore = "requires TEXT_V12_LANGUAGE and LANGUAGE_OFF/BIN"]
+    fn supplied_v12_bank_resolves_all_present_labels() {
+        let root = crate::fixtures::path("TEXT_V12_LANGUAGE");
+        let bank = PackedLanguage::load(&root.join("tycoon")).unwrap();
+        check_older_bank(&bank, 2440, 10);
     }
 }
 
