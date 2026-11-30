@@ -91,7 +91,7 @@ fn synthetic() -> ExecutableData {
         }),
     })
     .collect();
-    ExecutableData::resolve(
+    let data = ExecutableData::resolve(
         bytes,
         Resolution::new(
             bindings,
@@ -102,7 +102,10 @@ fn synthetic() -> ExecutableData {
         )
         .unwrap(),
     )
-    .unwrap()
+    .unwrap();
+    let named = crate::game_data::testing::authored_ai_reset(&data.view()).unwrap();
+    assert!(data.named_data.set(Ok(named)).is_ok());
+    data
 }
 
 fn construct(image: &crate::pe::PeImage<'_>, kind: i32) -> Player {
@@ -336,6 +339,8 @@ fn v14_record_and_save_runtime_bytes_remain_canonical() {
         put(&mut bytes, at, value);
     }
     let legacy = crate::pe::PeImage::parse(&bytes).unwrap();
+    let named = crate::game_data::testing::authored_ai_reset(&legacy).unwrap();
+    let legacy = crate::pe::PeImage::with_game_data(&bytes, &named).unwrap();
     for kind in 0..=2 {
         let old = construct(&legacy, kind);
         let mut adapted = construct(&data.view(), kind);

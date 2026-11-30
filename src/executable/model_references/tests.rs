@@ -12,13 +12,13 @@ fn put32(b: &mut [u8], at: usize, value: u32) {
 fn put16(b: &mut [u8], at: usize, value: u16) {
     b[at..at + 2].copy_from_slice(&value.to_le_bytes());
 }
-struct Fixture {
-    bytes: Vec<u8>,
+pub(super) struct Fixture {
+    pub(super) bytes: Vec<u8>,
     cursor: usize,
     text: usize,
 }
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let mut bytes = vec![0; 0x18200];
         bytes[..2].copy_from_slice(b"MZ");
         put32(&mut bytes, 60, 0x80);
@@ -75,7 +75,7 @@ impl Fixture {
         self.call(target);
         self.emit(&[0x83, 0xc4, 12]);
     }
-    fn family(&mut self, f: Family) -> u32 {
+    pub(super) fn family(&mut self, f: Family) -> u32 {
         let start = CODE + (self.cursor - 0x200) as u32;
         self.emit(&[0x8b, 0x0d]);
         self.emit(&HANDLES.to_le_bytes());
@@ -102,7 +102,7 @@ impl Fixture {
                     HANDLES + (i / 58 * 29 + i % 29) as u32 * 16,
                 ),
                 Family::Actors if i == 17 => (1, HANDLES + 16 * 16),
-                Family::Actors | Family::Transport => (0, HANDLES + i as u32 * 16),
+                Family::Actors | Family::Transport | Family::Roofs => (0, HANDLES + i as u32 * 16),
             };
             let path = if matches!(f, Family::People) && i == 68 {
                 bag

@@ -36,3 +36,12 @@ item!(ConstructionAllowance, CONSTRUCTION_ALLOWANCE, "construction_allowance", {
 item!(DemolitionParameters, DEMOLITION_PARAMETERS, "demolition_parameters", {
     random_scale: f32, velocity_center: f32, drift: f32, rise: f32, point_size: f32,
 });
+
+item!(BusinessValuation, BUSINESS_VALUATION, "business_valuation", {
+    profit_factor: f64, sale_scale: f32, prestige_scale: f32, prestige_offset: f32,
+    age_scale: f32, monopoly_scale: f32, empty_value: f32, liquidation_cash_goal: f32,
+});
+item!(ReportGraphParameters, REPORT_GRAPH_PARAMETERS, "report_graph_parameters", {
+    left: f32, top: f32, width_inset: f32, plot_left: f32, plot_inset: f32, padding: f32,
+});
+item!(PropertyVolume, PROPERTY_VOLUME, "property_volume", { scale: f32 });

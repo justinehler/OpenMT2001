@@ -141,6 +141,78 @@ fn live_city_panel_tooltips_wait_for_26_interface_updates() {
             host.begin_presentation(&session).unwrap();
             view.live_status = Some(host.status(&session));
             view.ui_graph = None;
+            // 48dca0 followed by 48dd40: Tutorial 1 keeps control76 enabled
+            // for both packing and reopening, despite the bulk-disable state.
+            for tutorial in [false, true] {
+                let status = view.live_status.as_mut().unwrap();
+                status.tutorial_session = tutorial;
+                status.tutorial_controls.all_disabled = tutorial;
+                status.tutorial_enabled_controls = if tutorial { vec![76] } else { vec![] };
+                if tutorial {
+                    use openmt2001::lua4::Value;
+                    view.prompts.submit(
+                        openmt2001::prompt_queue::script_request(
+                            &[Value::Number(31.), Value::Number(32.), Value::Number(13.)],
+                            true,
+                            false,
+                        )
+                        .unwrap(),
+                    );
+                    assert!(view.prompts.request().is_some());
+                    assert!(!view.prompts.blocks_controls());
+                }
+                for open in [true, false] {
+                    view.comparison.as_mut().unwrap().state.open = open;
+                    let frame = if open { 9 } else { 0 };
+                    let [l, t, r, b] =
+                        openmt2001::ui_mesh::regions(&mesh, frame).unwrap()[57].bounds;
+                    view.pointer = Some([(l + r) as i32, (t + b) as i32]);
+                    let id = if open { 2 } else { 1 };
+                    assert!(view.control_cursor_hover(&menu, &assets.selection.blocks));
+                    assert_eq!(
+                        view.panel_tooltip(&menu, &assets.selection.blocks),
+                        Some((camera_live::focus::ChildKey::ComparisonToggle, id))
+                    );
+                    camera_live::focus::present(&mut view, &assets, Some(&menu), &renderer)
+                        .unwrap();
+                    for _ in 0..26 {
+                        camera_live::upper_f::central_focus_tail(&mut view);
+                    }
+                    camera_live::focus::present(&mut view, &assets, Some(&menu), &renderer)
+                        .unwrap();
+                    assert_eq!(view.tooltip_state.unwrap().0, id);
+                    assert!(view.tooltip.is_some());
+                }
+                if tutorial {
+                    view.live_status
+                        .as_mut()
+                        .unwrap()
+                        .tutorial_enabled_controls
+                        .clear();
+                    assert!(!view.control_cursor_hover(&menu, &assets.selection.blocks));
+                    assert!(
+                        view.panel_tooltip(&menu, &assets.selection.blocks)
+                            .is_none()
+                    );
+                    view.prompts = Default::default();
+                }
+            }
+            // The main panel's collapsed toggle already advertises its reopen
+            // caption in ordinary play; it is independent of comparison state.
+            view.live_status.as_mut().unwrap().tutorial_session = false;
+            view.live_status
+                .as_mut()
+                .unwrap()
+                .tutorial_controls
+                .all_disabled = false;
+            view.details_visible = false;
+            let [l, t, r, b] = view.detail_bounds;
+            view.pointer = Some([(l + r) as i32, (t + b) as i32]);
+            assert!(view.control_cursor_hover(&menu, &assets.selection.blocks));
+            assert_eq!(
+                view.panel_tooltip(&menu, &assets.selection.blocks),
+                Some((camera_live::focus::ChildKey::MainToggle, 1))
+            );
             let compass = view.navigation_bounds;
             let graph = [compass[0] + 38., compass[1], compass[2] + 38., compass[3]];
             for (bounds, id, text) in [
