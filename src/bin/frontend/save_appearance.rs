@@ -191,13 +191,14 @@ pub fn sign_material_indices(image: &PeImage<'_>, class: u32) -> Result<(usize, 
             "appearance sign texture class {class} is unverified"
         ));
     }
-    let offset = class
-        .checked_mul(4)
-        .ok_or("appearance class offset overflow")?;
-    let read = |address| -> Result<usize, String> {
-        Ok(u32::from_le_bytes(image.at(address, 4)?.try_into().unwrap()) as usize)
-    };
-    Ok((read(0x53a228 + offset)?, read(0x53a1d0 + offset)?))
+    let data = image.game_data()?;
+    let materials = data
+        .get(openmt2001::game_data::presentation::APPEARANCE_MATERIALS)
+        .map_err(|e| e.to_string())?;
+    Ok((
+        materials.sign_front[class as usize] as usize,
+        materials.sign_back[class as usize] as usize,
+    ))
 }
 
 /// Original 4575b0 chooses both curved-body and hanging-trim pages from
@@ -209,13 +210,14 @@ pub fn awning_material_indices(image: &PeImage<'_>, class: u32) -> Result<(usize
             "appearance awning texture class {class} is unverified"
         ));
     }
-    let offset = class
-        .checked_mul(4)
-        .ok_or("appearance class offset overflow")?;
-    let read = |address| -> Result<usize, String> {
-        Ok(u32::from_le_bytes(image.at(address, 4)?.try_into().unwrap()) as usize)
-    };
-    Ok((read(0x53a1d0 + offset)?, read(0x53a1fc + offset)?))
+    let data = image.game_data()?;
+    let materials = data
+        .get(openmt2001::game_data::presentation::APPEARANCE_MATERIALS)
+        .map_err(|e| e.to_string())?;
+    Ok((
+        materials.sign_back[class as usize] as usize,
+        materials.awning_trim[class as usize] as usize,
+    ))
 }
 
 ///457c60 selects an owner backing/portrait and an optional business lower pair.
@@ -234,7 +236,11 @@ pub fn banner_material_indices(
         read(0x541af8 + selection.owner_style * 40)?
     };
     Ok((
-        read(0x53a254 + selection.owner_style * 4)?,
+        image
+            .game_data()?
+            .get(openmt2001::game_data::presentation::APPEARANCE_MATERIALS)
+            .map_err(|e| e.to_string())?
+            .banner_back[selection.owner_style as usize] as usize,
         portrait,
         selection.business_page,
     ))
@@ -848,6 +854,41 @@ impl Adapter {
         {
             return Err("appearance detail pose is nonfinite".into());
         }
+        let uses_material_tables = matches!(
+            template.descriptor,
+            0x0104_0201
+                | 0x0104_0202
+                | 0x0104_0204
+                | 0x0108_0202
+                | 0x0101_0201
+                | 0x0102_0201
+                | 0x0101_0204
+                | 0x0102_0204
+                | 0x0200_0001
+        );
+        if template.descriptor == 0x0108_0202
+            && labels.is_some_and(|payload| payload.banner.is_none())
+        {
+            return Err("appearance banner refresh selectors missing".into());
+        }
+        if uses_material_tables && template.descriptor != 0x0108_0202 && class > 10 {
+            return Err("appearance texture class outside recovered domain".into());
+        }
+        if uses_material_tables
+            && image
+                .game_data()?
+                .get(openmt2001::game_data::presentation::APPEARANCE_MATERIALS)
+                .is_err()
+        {
+            // Keep handle ownership while omitting the unavailable decoration.
+            let handle = self
+                .next
+                .checked_add(1)
+                .ok_or("appearance draw handles exhausted")?;
+            self.next = handle;
+            self.draws.insert(handle, Vec::new());
+            return Ok(handle);
+        }
         let word = |at| u32::from_le_bytes(template.row[at..at + 4].try_into().unwrap());
         let width = f32::from_bits(word(44));
         let height = f32::from_bits(word(48));
@@ -1283,7 +1324,7 @@ mod tests {
     #[test]
     fn live_business_state_tints_signs_without_removing_striped_awnings() {
         use openmt2001::{build_file::ModelMatch, scene::BuildingSpec};
-        // Authored PE containing only zero-valued material selectors. No game
+        // Invented named material selectors and a minimal PE. No game
         // executable, profiles, textures, language or window is needed in CI.
         let mut bytes = vec![0; 0x300];
         bytes[..2].copy_from_slice(b"MZ");
@@ -1295,7 +1336,34 @@ mod tests {
         for (at, value) in [(116, 0x53a100_u32), (136, 0x200), (140, 0x100)] {
             bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
         }
-        let image = PeImage::parse(&bytes).unwrap();
+        use openmt2001::game_data::{
+            Requirement, SourceId, StoreBuilder,
+            presentation::{APPEARANCE_MATERIALS, AppearanceMaterials},
+        };
+        let mut builder = StoreBuilder::new(openmt2001::executable::notice::Report::default());
+        builder
+            .declare(
+                APPEARANCE_MATERIALS,
+                SourceId(0),
+                0,
+                vec![Requirement::Optional("Appearance materials")],
+                vec![],
+            )
+            .unwrap();
+        builder
+            .insert(
+                APPEARANCE_MATERIALS,
+                AppearanceMaterials {
+                    sign_back: [0; 11],
+                    awning_trim: [0; 11],
+                    sign_front: [0; 11],
+                    banner_back: [0; 11],
+                },
+                false,
+            )
+            .unwrap();
+        let data = builder.finish().unwrap();
+        let image = PeImage::with_game_data(&bytes, &data).unwrap();
         let page = TexturePage {
             width: 1,
             height: 1,
@@ -1371,6 +1439,20 @@ mod tests {
             )
             .unwrap()
         };
+        let unavailable = PeImage::parse(&bytes).unwrap();
+        let mut adapter = Adapter::default();
+        for template in &templates {
+            assert!(
+                adapter
+                    .construct(template, 11, Mat4::IDENTITY, &unavailable, &assets)
+                    .is_err()
+            );
+            let handle = adapter
+                .construct(template, 0, Mat4::IDENTITY, &unavailable, &assets)
+                .unwrap();
+            assert!(adapter.draws[&handle].is_empty());
+            adapter.release(handle).unwrap();
+        }
         let (open, _, spans) = draw(Some(0));
         assert_eq!(spans.len(), 2);
         for state in [None, Some(1), Some(2)] {

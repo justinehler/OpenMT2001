@@ -32,6 +32,38 @@ fn selector_image() -> Vec<u8> {
     bytes
 }
 
+fn selector_data(bytes: &[u8]) -> openmt2001::game_data::GameDataStore {
+    use openmt2001::game_data::{
+        Requirement, SourceId, StoreBuilder,
+        presentation::{APPEARANCE_MATERIALS, AppearanceMaterials},
+    };
+    let mut builder = StoreBuilder::new(openmt2001::executable::notice::Report::default());
+    builder
+        .declare(
+            APPEARANCE_MATERIALS,
+            SourceId(0),
+            0,
+            vec![Requirement::Optional("Appearance materials")],
+            vec![],
+        )
+        .unwrap();
+    builder
+        .insert(
+            APPEARANCE_MATERIALS,
+            AppearanceMaterials {
+                sign_back: [0; 11],
+                awning_trim: [0; 11],
+                sign_front: [0; 11],
+                banner_back: std::array::from_fn(|i| {
+                    u32::from_le_bytes(bytes[0x200 + i * 4..0x204 + i * 4].try_into().unwrap())
+                }),
+            },
+            false,
+        )
+        .unwrap();
+    builder.finish().unwrap()
+}
+
 fn marked_assets() -> Assets {
     let pages = |bank: u8, count| {
         (0..count)
@@ -98,7 +130,8 @@ fn assert_pages(draws: &[OwnedDraw], assets: &Assets, pages: (usize, usize, Opti
 #[test]
 fn banner_registry_owner_changes_replace_materials_without_reusing_initial_selectors() {
     let bytes = selector_image();
-    let image = PeImage::parse(&bytes).unwrap();
+    let data = selector_data(&bytes);
+    let image = PeImage::with_game_data(&bytes, &data).unwrap();
     let assets = marked_assets();
     let row = controlled_banner();
     let identity = ModelIdentity {
@@ -167,7 +200,8 @@ fn banner_refuses_unclaimed_or_out_of_domain_refresh_instead_of_guessing() {
     assert!(BannerSelection::refreshed(0, 0).is_ok());
     assert!(BannerSelection::refreshed(10, 44).is_ok());
     let bytes = selector_image();
-    let image = PeImage::parse(&bytes).unwrap();
+    let data = selector_data(&bytes);
+    let image = PeImage::with_game_data(&bytes, &data).unwrap();
     let mut assets = marked_assets();
     let mut adapter = Adapter::default();
     let labels = payload(None);
