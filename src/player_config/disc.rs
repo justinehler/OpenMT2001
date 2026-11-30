@@ -29,7 +29,6 @@ pub fn detect(path: &Path) -> Result<Detected, String> {
     if path.is_dir()
         && let Ok(paths) = super::discover(path, None)
     {
-        paths.validate()?;
         return Ok(Detected::Installed(paths));
     }
     DiscPlan::open(path).map(|p| Detected::Disc(Box::new(p)))
@@ -226,7 +225,7 @@ impl DiscPlan {
     }
     pub fn description(&self, data: &Path) -> String {
         format!(
-            "Read {} files from '{}', expand/copy exactly {} bytes into a new private folder under '{}', verify the files, then save the five game paths. The source is unchanged and no installer is run.\n\nBase discs supply version 1.0. Its executable is not yet supported; setup can preserve the files, but playing needs the separate version-support update. Reading your own patch file will be added later.{}",
+            "Read {} files from '{}', expand/copy exactly {} bytes into a new private folder under '{}', verify the files, then save the five game paths. The source is unchanged and no installer is run.\n\nOlder copies may need files from your own patch. Setup can read a patch file next, or you can skip it. Support for older executable layouts is still in progress.{}",
             self.file_count(),
             self.source.display(),
             self.total_bytes,
@@ -449,7 +448,7 @@ pub fn available_space(path: &Path) -> io::Result<u64> {
     space::available(path)
 }
 mod space;
-fn existing_ancestor(path: &Path) -> io::Result<PathBuf> {
+pub(super) fn existing_ancestor(path: &Path) -> io::Result<PathBuf> {
     let mut at = std::path::absolute(path)?;
     while !at.try_exists()? {
         if !at.pop() {
@@ -458,7 +457,7 @@ fn existing_ancestor(path: &Path) -> io::Result<PathBuf> {
     }
     Ok(at)
 }
-fn resolve_destination(path: &Path) -> io::Result<PathBuf> {
+pub(super) fn resolve_destination(path: &Path) -> io::Result<PathBuf> {
     let absolute = std::path::absolute(path)?;
     let ancestor = existing_ancestor(&absolute)?;
     let mut resolved = ancestor.canonicalize()?;
@@ -490,19 +489,7 @@ fn interrupted(data: &Path) -> bool {
         })
     })
 }
-pub fn version_blocker(paths: &GamePaths) -> Result<Option<String>, String> {
-    let digest = hash(&paths.executable).map_err(|e| e.to_string())?;
-    let known: [u8; 32] = [
-        0x35, 0x47, 0xd5, 0x5e, 0x1c, 0xd6, 0xfe, 0x60, 0x8b, 0x7d, 0x15, 0x5b, 0x9a, 0x32, 0x83,
-        0x53, 0x42, 0x04, 0xa1, 0x34, 0x66, 0x8c, 0x73, 0x01, 0x32, 0x15, 0xab, 0xf2, 0xe3, 0x5b,
-        0x1a, 0x95,
-    ];
-    Ok((digest == known).then(|| format!("Your game files are extracted and verified at '{}'. This disc supplies version 1.0. OpenMT2001 cannot yet load this executable's tables, so the game cannot start with these files. Version support is a separate update in progress. Setup will offer your own patch file in a later update; no patch installer has been read or run.", paths.assets.display())))
-}
-fn hash(path: &Path) -> io::Result<[u8; 32]> {
-    hash_cancellable(path, || true)
-}
-fn hash_cancellable(path: &Path, mut keep_going: impl FnMut() -> bool) -> io::Result<[u8; 32]> {
+pub(super) fn hash_cancellable(path: &Path, mut keep_going: impl FnMut() -> bool) -> io::Result<[u8; 32]> {
     let mut hash = Sha256::new();
     let mut file = fs::File::open(path)?;
     let mut bytes = [0; 65536];
@@ -518,7 +505,7 @@ fn hash_cancellable(path: &Path, mut keep_going: impl FnMut() -> bool) -> io::Re
     }
     Ok(hash.finalize().into())
 }
-fn safe_name(name: &str) -> io::Result<()> {
+pub(super) fn safe_name(name: &str) -> io::Result<()> {
     if name.is_empty()
         || name == "."
         || name == ".."

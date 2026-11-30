@@ -14,6 +14,7 @@ use std::{
 };
 
 pub mod disc;
+pub mod patch_overlay;
 mod discovery;
 pub use discovery::{VersionNotice, discover, languages, loading_image, version_notice};
 #[cfg(feature = "native")]
