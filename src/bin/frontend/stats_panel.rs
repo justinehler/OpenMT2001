@@ -328,17 +328,7 @@ impl Assets {
         self.glyphs(font, text_quads(tab, text, bounds, style)?, 0xffffffff)
     }
     fn name(&self, text: &[u8]) -> Result<Vec<u8>, String> {
-        let dictionary = self.text(0)?;
-        text.iter()
-            .map(|&c| {
-                dictionary
-                    .get(usize::from(
-                        c.checked_sub(32).ok_or("Stats name control byte")?,
-                    ))
-                    .copied()
-                    .ok_or_else(|| "Stats name dictionary range".into())
-            })
-            .collect()
+        ui::literal_text(&self.tabs[0], self.text(0)?, text)
     }
     pub fn prepare(
         &self,
@@ -804,6 +794,32 @@ fn axis_glyphs(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn peer_names_all_bytes_and_lengths_draw_in_statistics() {
+        use crate::ui::peer_text_test as peer;
+        let mut assets = Assets {
+            model: vec![],
+            regions: vec![],
+            generic: vec![],
+            fonts: vec![Surface::solid(); 10],
+            tabs: std::array::from_fn(|_| crate::ui::synthetic_text_font(5, 8)),
+            strings: vec![peer::alphabet()],
+            colors: [0; 10],
+            icons: [[0; 2]; 10],
+            body: 0,
+            root: [0.; 4],
+        };
+        for map in [peer::alphabet(), (0..95).collect()] {
+            assets.strings[0] = map;
+            for name in peer::cases() {
+                let _ = peer::received_snapshot(&name, 2);
+                assets
+                    .label(0, &assets.name(&name).unwrap(), [0., 0., 80., 40.], 3)
+                    .unwrap();
+            }
+        }
+    }
+
     #[test]
     #[ignore = "original Stats443360 full widget input and parent notification oracle /037f"]
     fn original_stats_widget_input() {
