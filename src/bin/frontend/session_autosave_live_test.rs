@@ -210,6 +210,21 @@ fn run(era: bool) {
         assert_eq!(recovering.world.clock.calendar,[0,1,0,24,1]);
         assert_eq!(std::fs::read(&prior).unwrap(),bytes);
 
+        // Even a comparison caller that forces another midnight after the
+        // result must not reach the autosave producer or surface a save error.
+        real_host.policy.scheduler.network_enabled=false;
+        real_host.policy.calendar.autosave_disabled=false;
+        recovering.world.city.result_notice=true;
+        recovering.world.clock.calendar=[23,0,0,23,0];
+        recovering.world.clock.timing=[1000,624,624,14999,0,1];
+        real_host.autosave_status=None;
+        real_host.tick(&mut recovering,&assets);
+        assert!(real_host.failure.is_none(),"{:?}",real_host.failure);
+        assert!(real_host.autosave_status.is_none());
+        assert_eq!(recovering.world.clock.calendar,[0,1,0,24,1]);
+        assert_eq!(std::fs::read(&prior).unwrap(),bytes);
+        recovering.world.city.result_notice=false;
+
         if !era {
             // Controlled real consumer coverage; the production Intro producer
             // remains a separate dependency, not fabricated by this fixture.
