@@ -2787,3 +2787,116 @@ fn wire_robustness_unexpected_client_lobby_messages_cannot_end_other_peers_sessi
         assert!(host.failure.lock().unwrap().is_none());
     }
 }
+
+/// A worker that does not run, as a stopped or suspended process does not.
+fn stall(worker: &Handle) -> mpsc::Sender<()> {
+    let (entered, waiting) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    worker
+        .stage(move || {
+            entered.send(()).unwrap();
+            let _ = held.recv_timeout(WAIT);
+            Err("stall ended".into())
+        })
+        .unwrap();
+    waiting.recv_timeout(WAIT).unwrap();
+    release
+}
+
+/// Wait for the worker to publish either an authority role or a lost session.
+fn migration_outcome(worker: &Handle) -> Option<network::commands::Gameplay> {
+    use network::commands::Gameplay;
+    let deadline = Instant::now() + WAIT;
+    loop {
+        match worker.poll_gameplay() {
+            Some(role @ (Gameplay::Promoted { .. } | Gameplay::Authority { .. })) => {
+                return Some(role);
+            }
+            _ if worker.host_lost() => return None,
+            _ => (),
+        }
+        assert!(Instant::now() < deadline, "migration did not settle");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Three humans: one survivor stops while the host is lost, long enough for the
+/// other to give it up and carry on alone. Only the other may be authority.
+fn given_up_survivor_loses_its_session(stalled_successor: bool) {
+    let (host, mut clients) = playing_peers(2);
+    let (second, _) = clients.pop().unwrap();
+    let (first, _) = clients.pop().unwrap();
+    host.bind_world(1).unwrap();
+    first.bind_world(2).unwrap();
+    second.bind_world(3).unwrap();
+    let (stalled, other) = if stalled_successor {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    let release = stall(&stalled);
+    drop(host);
+    assert!(matches!(
+        migration_outcome(&other),
+        Some(network::commands::Gameplay::Promoted { .. })
+    ));
+    release.send(()).unwrap();
+    assert!(
+        migration_outcome(&stalled).is_none(),
+        "a given-up survivor became a second authority"
+    );
+    assert!(!other.host_lost());
+}
+
+#[test]
+fn a_stalled_successor_that_was_given_up_on_loses_its_session() {
+    given_up_survivor_loses_its_session(true);
+}
+
+#[test]
+fn a_stalled_survivor_dropped_by_the_successor_loses_its_session() {
+    given_up_survivor_loses_its_session(false);
+}
+
+/// A survivor claiming to have given up cannot end a successor that was
+/// answering: it is removed like any other survivor that does not resume.
+#[test]
+fn a_false_give_up_does_not_end_a_responsive_successor() {
+    use std::io::Write;
+    let (host, mut clients) = playing_peers(2);
+    let (liar, liar_slot) = clients.pop().unwrap();
+    let (successor, successor_slot) = clients.pop().unwrap();
+    host.bind_world(1).unwrap();
+    successor.bind_world(2).unwrap();
+    let (session, address) = {
+        let state = successor.owner.lock().unwrap();
+        let entry = state.directory.iter().find(|e| e.0 == successor_slot);
+        (state.session.unwrap(), entry.unwrap().2)
+    };
+    drop(liar);
+    let mut socket = std::net::TcpStream::connect(address).unwrap();
+    for message in [
+        Message::Resume {
+            slot: liar_slot,
+            next_enqueued: 0,
+            deadline: 25,
+        },
+        Message::ResumeVerdict { follow: false },
+    ] {
+        let frame = network::Frame {
+            session,
+            sequence: 0,
+            message,
+        };
+        socket
+            .write_all(&network::codec::encode(&frame).unwrap())
+            .unwrap();
+    }
+    drop(host);
+    let Some(network::commands::Gameplay::Promoted { departed, .. }) =
+        migration_outcome(&successor)
+    else {
+        panic!("the successor did not take over");
+    };
+    assert!(departed[usize::from(liar_slot)]);
+}

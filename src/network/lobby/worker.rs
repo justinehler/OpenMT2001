@@ -5,6 +5,7 @@
 //! so a slow connect completion cannot install into or retire its replacement.
 mod ingress;
 mod migration;
+mod pulse;
 
 // Account retained objects and their payload allocations, rather than imposing
 // a small frame count. A paused simulation must not hide TCP EOF from migration.
@@ -710,6 +711,7 @@ fn run(
     let mut map = MapState::Idle;
     let mut uploads: Vec<(Connection, network::map_transfer::Source)> = Vec::new();
     while !cancel.load(Ordering::Relaxed) {
+        pulse::beat();
         if start_deadline.is_some_and(|d| !committed && Instant::now() > d) {
             return Err("Timed out validating connected startup content.".into());
         }
@@ -1163,7 +1165,7 @@ fn run(
                         peers[usize::from(old_authority)] = None;
                         departed[usize::from(old_authority)] = true;
                         let world = binding.ok_or("Migration without a world")?;
-                        authority = migration::Coordinator {
+                        let resumed = migration::Coordinator {
                             owner,
                             binding: world,
                             local_peer,
@@ -1175,10 +1177,20 @@ fn run(
                             gameplay,
                         }
                         .resume()?;
+                        let Some(successor) = resumed else {
+                            // The other players moved on without this peer:
+                            // end it as a lost host rather than act alone.
+                            eprintln!(
+                                "Multiplayer session lost: this peer was not \
+                                 responding while the host was replaced."
+                            );
+                            host_lost.store(true, Ordering::Relaxed);
+                            return Ok(());
+                        };
+                        authority = successor;
                         if authority != local_peer {
                             continue;
                         }
-                        authority = local_peer;
                         host = true;
                         promoting = true;
                         gameplay
