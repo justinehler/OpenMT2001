@@ -3827,9 +3827,14 @@ impl Host {
         }
         let player = local_player(session)?;
         let view = bidder_view(session, player)?;
+        let allowance = assets
+            .image
+            .game_data()?
+            .get(openmt2001::game_data::economy::CONSTRUCTION_ALLOWANCE)
+            .map_err(|e| e.to_string())?
+            .amount;
         let auction = self.auction.as_mut().unwrap();
         let mut controls = std::mem::take(&mut auction.controls);
-        let allowance = i32::from_le_bytes(assets.image.at(0x541c7c, 4)?.try_into().unwrap());
         let result = controls.button(button, view.current, player, view.price, |call| {
             use openmt2001::auction_controls::Call;
             match call {

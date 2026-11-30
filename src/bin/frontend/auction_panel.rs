@@ -498,7 +498,15 @@ impl Assets {
                 .ok_or("Auction panel range".into())
         };
         let image = PeImage::parse(exe)?;
-        let color = u32::from_le_bytes(image.at(0x5362c0, 4)?.try_into().unwrap());
+        let palette = image
+            .game_data()?
+            .get(openmt2001::game_data::panels::TEXT_PALETTE)
+            .map_err(|e| e.to_string())?;
+        let characters = image
+            .game_data()?
+            .get(openmt2001::game_data::panels::CHARACTER_STYLES)
+            .map_err(|e| e.to_string())?;
+        let color = palette.colors[14];
         let panel =
             |name: &str, backing: &str, title: &str, parts: &[usize]| -> Result<Panel, String> {
                 let mesh = CachedMesh::parse(payload(name)?)?;
@@ -597,8 +605,7 @@ impl Assets {
         });
         let portraits = (0..10)
             .map(|character| {
-                let texture =
-                    u32::from_le_bytes(image.at(0x541b00 + character * 40, 4)?.try_into().unwrap());
+                let texture = characters.rows[character].auction_portrait;
                 generic
                     .textures
                     .get(texture as usize)
@@ -613,15 +620,13 @@ impl Assets {
                 .map_err(|e| e.to_string())
         });
         let [title, body] = tabs;
-        let timer_labels = [0x533a5c, 0x533a74].map(|address| {
-            let bytes = image.at(address, 24)?;
-            let end = bytes
-                .iter()
-                .position(|b| *b == 0)
-                .ok_or("Auction timer label terminator")?;
-            Ok(bytes[..end].iter().map(|b| b - 32).collect::<Vec<_>>())
-        });
-        let [waiting, sold]: [Result<Vec<u8>, String>; 2] = timer_labels;
+        let timer_labels = image
+            .game_data()?
+            .get(openmt2001::game_data::panels::AUCTION_TIMER_LABELS)
+            .map_err(|e| e.to_string())?
+            .labels
+            .each_ref()
+            .map(|label| label.iter().map(|b| b - 32).collect::<Vec<_>>());
         Ok(Self {
             bid,
             timer,
@@ -634,13 +639,12 @@ impl Assets {
             category_titles: (0..52)
                 .map(|i| image.text_id(TextEntry::CategoryLabel(i)))
                 .collect::<Result<_, _>>()?,
-            character_colors: (0..10)
-                .map(|i| {
-                    image
-                        .at(0x541af0 + i * 40, 4)
-                        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
-                })
-                .collect::<Result<_, _>>()?,
+            character_colors: image
+                .game_data()?
+                .get(openmt2001::game_data::presentation::OWNER_COLORS)
+                .map_err(|e| e.to_string())?
+                .primary
+                .to_vec(),
             buttons: [a?, b?, c?, d?, e?],
             hidden_bid_toggle,
             textures,
@@ -666,15 +670,9 @@ impl Assets {
                 .collect(),
             label_tab: fs::read(installer.content_join("Standard/fonts/cust640p.tab"))
                 .map_err(|e| e.to_string())?,
-            text_colors: (0..18)
-                .map(|i| {
-                    image
-                        .at(0x536288 + i * 4, 4)
-                        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
-                })
-                .collect::<Result<_, _>>()?,
+            text_colors: palette.colors[..18].to_vec(),
             strings: crate::tooltip::localized_strings(installer, strings)?,
-            timer_labels: [waiting?, sold?],
+            timer_labels,
         })
     }
     fn text(

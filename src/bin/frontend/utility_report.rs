@@ -104,12 +104,12 @@ impl Report {
         }
         let mut total = [0.; 4];
         let mut projections = [[0.; 4]; 4];
-        let factors = [
-            image.f32_at(0x525048)?,
-            image.f32_at(0x52502c)?,
-            image.f32_at(0x525044)?,
-            1.,
-        ];
+        let source_factors = image
+            .game_data()?
+            .get(openmt2001::game_data::panels::UTILITY_PROJECTIONS)
+            .map_err(|e| e.to_string())?
+            .factors;
+        let factors = [source_factors[0], source_factors[1], source_factors[2], 1.];
         for i in 0..4 {
             let mut amount = Sum::from_f32(groups[i][0])?;
             for &v in &groups[i][1..] {

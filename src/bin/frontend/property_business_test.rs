@@ -237,18 +237,42 @@ fn put(bytes: &mut [u8], at: usize, value: u32) {
 }
 
 fn synthetic_image() -> Vec<u8> {
-    let mut bytes = vec![0; 0x40100];
+    let mut bytes = vec![0; 0x40140];
     bytes[..2].copy_from_slice(b"MZ");
     put(&mut bytes, 0x3c, 0x40);
     bytes[0x40..0x44].copy_from_slice(b"PE\0\0");
     bytes[0x44..0x46].copy_from_slice(&0x14cu16.to_le_bytes());
-    bytes[0x46..0x48].copy_from_slice(&1u16.to_le_bytes());
+    bytes[0x46..0x48].copy_from_slice(&2u16.to_le_bytes());
     bytes[0x54..0x56].copy_from_slice(&32u16.to_le_bytes());
     bytes[0x58..0x5a].copy_from_slice(&0x10bu16.to_le_bytes());
     put(&mut bytes, 0x74, 0x400000);
     put(&mut bytes, 0x84, 0x120000);
     put(&mut bytes, 0x88, 0x40000);
     put(&mut bytes, 0x8c, 0x100);
+    // This authored report initializer is discovered through its bounded
+    // thirteen-field sum, rather than an implicit canonical-address fallback.
+    for (at, value) in [
+        (0xa8, 64),
+        (0xac, 0x1000),
+        (0xb0, 64),
+        (0xb4, 0x40100),
+        (0xc4, 0x60000020),
+    ] {
+        put(&mut bytes, at, value);
+    }
+    let mut code = vec![0xd9, 0x05];
+    code.extend(0x525040u32.to_le_bytes());
+    code.extend([0x8d, 0x42, 0x24]);
+    code.push(0xbb);
+    code.extend(13u32.to_le_bytes());
+    code.extend([0xd8, 0x00]);
+    code.extend([0x83, 0xc0, 4]);
+    code.push(0x4b);
+    code.extend([0x75, 0xf8]);
+    code.push(0xc3);
+    bytes[0x40100..0x40100 + code.len()].copy_from_slice(&code);
+    put(&mut bytes, 0x525040 - 0x520000 + 0x100, 0f32.to_bits());
+
     for (address, value) in [
         (0x52502c, 0.5f32),
         (0x525034, 1.),

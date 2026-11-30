@@ -242,7 +242,11 @@ impl Navigator {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let image = openmt2001::pe::PeImage::parse(executable)?;
-        let color = u32::from_le_bytes(image.at(0x5362c0, 4)?.try_into().unwrap());
+        let color = image
+            .game_data()?
+            .get(openmt2001::game_data::panels::TEXT_PALETTE)
+            .map_err(|e| e.to_string())?
+            .colors[14];
         let mut backing = Surface::solid();
         backing.rect(
             *regions.first().ok_or("Navigator backing missing")?,

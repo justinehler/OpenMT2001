@@ -475,8 +475,3 @@ pub(super) fn snapshot_fixture() -> (openmt2001::resident::AuxiliaryPool, Snapsh
 #[cfg(test)]
 #[path = "citizen_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-pub(super) fn test_epoch() -> openmt2001::level_startup::SourceEpoch {
-    tests::epoch()
-}
