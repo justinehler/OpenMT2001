@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     game_data::{
         Absence,
-        cards::{AMOUNTS, RECORDS},
+        cards::{AMOUNTS, RECORDS, TEXT},
     },
     pe::PeImage,
 };
@@ -231,12 +231,34 @@ fn check_supplied_copy(fixture: &str) {
     let image = PeImage::parse(&bytes).unwrap();
     let data = image.game_data().unwrap();
     let product = data.get(RECORDS).unwrap();
+    let labels = data.get(TEXT).unwrap();
     assert_eq!(*product, discovered.0);
     for (i, row) in product.rows.iter().enumerate() {
         assert!(
             row.encoded().as_slice() == &bytes[offset + i * 20..offset + (i + 1) * 20],
             "card row {i}"
         );
+        let native_body = u32::from_le_bytes(
+            bytes[offset + i * 20 + 4..offset + i * 20 + 8]
+                .try_into()
+                .unwrap(),
+        );
+        for (variant, actual) in [
+            labels.rows[i].body,
+            labels.rows[i].notice,
+            labels.rows[i].affected,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let expected = native_body
+                .checked_add(variant as u32)
+                .filter(|native| *native <= i32::MAX as u32)
+                .map(|native| image.canonical_text_id(native))
+                .filter(|key| *key < i32::MAX as u32)
+                .map(crate::executable::text::TextKey);
+            assert!(actual == expected, "card label {i}, variant {variant}");
+        }
     }
     assert_eq!(
         data.get(AMOUNTS).unwrap().scale.to_bits(),
