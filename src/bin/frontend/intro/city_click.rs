@@ -101,7 +101,7 @@ impl Inspection {
                 .as_ref()
                 .and_then(|s| s.chat.as_ref())
                 .and_then(|chat| {
-                    crate::chat_panel::Panel::click_target(
+                    self.chat_panel.click_target(
                         self.pointer,
                         menu.comparison_assets().chat_layout(),
                         chat,

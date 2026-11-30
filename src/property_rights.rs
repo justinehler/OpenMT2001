@@ -140,3 +140,49 @@ fn matches_native_property_rights() {
     }
     assert!(r.0.is_empty());
 }
+
+#[test]
+fn activation_marks_pending_after_submission_then_waits_one_day() {
+    let mut categories = [[0; 380]; 52];
+    categories[7][..4].copy_from_slice(&7u32.to_le_bytes());
+    assert!(inspect_values(0, true, 0, 0).activate_visible);
+    assert!(!inspect_values(0, false, 0, 0).activate_visible);
+    let mut selected = Some(7);
+    let mut queue = crate::local_commands::Queue::default();
+    activate(
+        &mut categories,
+        &mut selected,
+        [0; 24],
+        |packet, categories, _| {
+            assert_eq!(categories[7][0x6d], 0);
+            assert_eq!((word(&packet, 4), word(&packet, 20)), (25, 7));
+            queue.submit(packet, 10000, true, |_| {
+                panic!("rights applied at submission")
+            })
+        },
+    )
+    .unwrap();
+    assert_eq!(categories[7][0x6d], 1);
+    assert!(!inspect_values(1, true, 0, 0).activate_visible);
+    let mut ready = None;
+    for tick in [10001, 10024, 10025, 10026] {
+        queue
+            .drain(&mut [tick, tick], |_| {
+                ready = Some(crate::category_ownership::begin_wait(
+                    &mut categories[7],
+                    tick,
+                ));
+                Ok(())
+            })
+            .unwrap();
+        if tick < 10025 {
+            assert_eq!(word(&categories[7], 0x78), 0);
+        }
+    }
+    assert_eq!(ready, Some(25025));
+    assert_eq!(categories[7][0x6d], 0);
+    assert_eq!(word(&categories[7], 0x78), 1);
+    assert_eq!(word(&categories[7], 0x80), 24);
+    crate::category_ownership::end_wait(&mut categories[7]);
+    assert_eq!(word(&categories[7], 0x78), 2);
+}

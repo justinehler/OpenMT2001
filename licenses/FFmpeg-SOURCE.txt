@@ -1,0 +1,20 @@
+FFmpeg 8.0.3 — unmodified upstream source, LGPL 2.1 or later
+Source: https://ffmpeg.org/releases/ffmpeg-8.0.3.tar.xz
+SHA-256: 6136812ea6d4e68bdba27e33c2a94382711cdf4f8602ffef056ff792bd6f9818
+
+Build with bash packaging/build-ffmpeg.sh TARGET OUTPUT_DIR.
+FFmpeg libraries are static; platform C/runtime libraries are system dependencies.
+Each package carries this complete source archive and its actual buildconf.
+
+linux-x86_64
+./configure --disable-everything --disable-autodetect --disable-iconv --disable-gpl --disable-nonfree --disable-version3 --disable-shared --enable-static --disable-network --disable-doc --disable-debug --disable-programs --enable-ffmpeg --disable-avdevice --enable-avcodec --enable-avformat --enable-avfilter --enable-swscale --enable-swresample --enable-demuxer=mpegps,mpegvideo,asf --enable-decoder=mpeg1video,mp2,wmav2 --enable-parser=mpegvideo,mpegaudio --enable-muxer=rawvideo,pcm_f32le --enable-encoder=rawvideo,pcm_f32le --enable-protocol=file,pipe --enable-filter=scale,fps,format,aresample,aformat,anull,null --arch=x86_64 --target-os=linux --enable-x86asm
+make -j2 ffmpeg
+
+macos-arm64
+./configure --disable-everything --disable-autodetect --disable-iconv --disable-gpl --disable-nonfree --disable-version3 --disable-shared --enable-static --disable-network --disable-doc --disable-debug --disable-programs --enable-ffmpeg --disable-avdevice --enable-avcodec --enable-avformat --enable-avfilter --enable-swscale --enable-swresample --enable-demuxer=mpegps,mpegvideo,asf --enable-decoder=mpeg1video,mp2,wmav2 --enable-parser=mpegvideo,mpegaudio --enable-muxer=rawvideo,pcm_f32le --enable-encoder=rawvideo,pcm_f32le --enable-protocol=file,pipe --enable-filter=scale,fps,format,aresample,aformat,anull,null --arch=aarch64 --target-os=darwin
+make -j2 ffmpeg
+
+windows-x86_64
+./configure --disable-everything --disable-autodetect --disable-iconv --disable-gpl --disable-nonfree --disable-version3 --disable-shared --enable-static --disable-network --disable-doc --disable-debug --disable-programs --enable-ffmpeg --disable-avdevice --enable-avcodec --enable-avformat --enable-avfilter --enable-swscale --enable-swresample --enable-demuxer=mpegps,mpegvideo,asf --enable-decoder=mpeg1video,mp2,wmav2 --enable-parser=mpegvideo,mpegaudio --enable-muxer=rawvideo,pcm_f32le --enable-encoder=rawvideo,pcm_f32le --enable-protocol=file,pipe --enable-filter=scale,fps,format,aresample,aformat,anull,null --arch=x86_64 --target-os=mingw32 --enable-x86asm --extra-ldflags=-static
+make -j2 ffmpeg.exe
+

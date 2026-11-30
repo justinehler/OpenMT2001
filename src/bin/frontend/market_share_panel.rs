@@ -140,6 +140,13 @@ impl Assets {
         let alphabet = self.strings.first().ok_or("Voting alphabet absent")?;
         encode_raw(raw, alphabet)
     }
+    fn name(&self, raw: &[u8]) -> Result<Vec<u8>, String> {
+        ui::literal_text(
+            &self.tabs[3],
+            self.strings.first().ok_or("Voting alphabet absent")?,
+            raw,
+        )
+    }
     fn text(
         &self,
         surfaces: &mut Vec<Surface>,
@@ -256,7 +263,7 @@ impl Assets {
                 .windows(2)
                 .position(|s| s == placeholder)
                 .ok_or("Voting name placeholder absent")?;
-            notice.splice(at..at + 2, self.encode(&row.name)?);
+            notice.splice(at..at + 2, self.name(&row.name)?);
         }
         self.text(
             &mut surfaces,
@@ -459,6 +466,36 @@ mod tests {
         .unwrap();
         result_proceeded
     }
+    #[test]
+    fn peer_names_all_bytes_and_lengths_draw_in_voting_notice() {
+        use crate::ui::peer_text_test as peer;
+        let mut assets = Assets {
+            base: vec![],
+            regions: vec![],
+            generic: vec![],
+            fonts: vec![vec![Surface::solid(); 2]; 4],
+            tabs: vec![ui::synthetic_text_font(5, 8); 4],
+            strings: vec![peer::alphabet()],
+            colors: vec![],
+            tokens: vec![],
+            body: 0,
+        };
+        for map in [peer::alphabet(), (0..95).collect()] {
+            assets.strings[0] = map;
+            for name in peer::cases() {
+                let _ = peer::received_snapshot(&name, 2);
+                assets
+                    .text(
+                        &mut vec![],
+                        3,
+                        &assets.name(&name).unwrap(),
+                        [0., 0., 200., 80.],
+                    )
+                    .unwrap();
+            }
+        }
+    }
+
     #[test]
     fn mayor_callbacks_present_names_shares_and_incremented_rosettes() {
         let mut state = State::default();

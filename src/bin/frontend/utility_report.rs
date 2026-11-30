@@ -373,7 +373,10 @@ impl View {
                     100 | 101 => self.adjust_property_amount(control == 101),
                     _ => (),
                 }
-                if control <= 35 {
+                // 0x41fc80 publishes mode/report events9..19 and period
+                // events33/34. Confirm35 only submits the offer (0x41ffdf);
+                // the prepared announcement later publishes61 (0x41d794).
+                if matches!(control, 9..=19 | 33 | 34) {
                     self.tutorial_activated = Some(control);
                 }
             }
@@ -848,6 +851,43 @@ mod tests {
             assert_eq!(actual, expected, "{name} {utility} {details} {owner}");
         }
         assert_eq!(at, b.len());
+    }
+    #[test]
+    fn property_controls_only_publish_original_tutorial_events() {
+        for control in 0..=35 {
+            let mut view = View::default();
+            view.select(Some(0));
+            view.property_control_hover = Some(control);
+            assert!(view.mouse(true));
+            assert!(view.mouse(false));
+            let expected = matches!(control, 9..=19 | 33 | 34).then_some(control);
+            assert_eq!(view.take_tutorial_control(), expected, "control{control}");
+        }
+        let mut view = View::default();
+        view.open_property_offer(0);
+        view.take_property_request();
+        view.apply_property_inspection(
+            0,
+            Ok(openmt2001::session::property::Inspection {
+                category: 0,
+                owned: false,
+                panel: openmt2001::property_offer::Panel {
+                    visible: 1,
+                    action_visible: 1,
+                    ..Default::default()
+                },
+                submitted: false,
+            }),
+        );
+        view.property_control_hover = Some(35);
+        assert!(view.mouse(true));
+        assert!(
+            view.tutorial_control_pressed(),
+            "confirmation remains an admitted control"
+        );
+        assert!(view.mouse(false));
+        assert!(view.take_property_request().unwrap().submit);
+        assert_eq!(view.take_tutorial_control(), None);
     }
     #[test]
     fn tutorial_rights_child_requires_its_enabled_control() {

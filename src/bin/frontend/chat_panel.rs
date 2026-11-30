@@ -1,6 +1,38 @@
 //! In-game Chat panel opened from Player Comparison (0x41a920/0x427210): recipient
-//! toggles, All, Close and the input line.
+//! removal, All, Cancel and the retained input line.
 use openmt2001::network::chat::{Recipients, View};
+
+use winit::{
+    event::ElementState,
+    keyboard::{Key, ModifiersState, NamedKey},
+};
+
+/// The logical-key dispatch used by the inspection WindowEvent branch. Winit
+/// reports Space as a named key, so a focused chat editor must take it before
+/// the city's named-key shortcuts. Releases still retire their physical state.
+#[derive(Debug, PartialEq, Eq)]
+pub enum InspectionKey<'a> {
+    Named(NamedKey),
+    Text(&'a str),
+}
+pub fn inspection_key_route<'a>(
+    key: &'a Key,
+    state: ElementState,
+    modifiers: ModifiersState,
+    chat_focused: bool,
+    synthetic: bool,
+) -> Option<InspectionKey<'a>> {
+    let typing =
+        state == ElementState::Pressed && !modifiers.control_key() && !modifiers.super_key();
+    match key {
+        Key::Named(NamedKey::Space) if typing && chat_focused && !synthetic => {
+            Some(InspectionKey::Text(" "))
+        }
+        Key::Named(key) => Some(InspectionKey::Named(*key)),
+        Key::Character(text) if typing => Some(InspectionKey::Text(text)),
+        _ => None,
+    }
+}
 
 /// The common byte editor (443aa0) admits each character separately, including
 /// multi-character input events. Widths use the drawing font's reference units.
@@ -27,12 +59,20 @@ pub fn glyphs(text: &[u8]) -> Vec<u8> {
     text.iter().map(|b| b.saturating_sub(32)).collect()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Recipient(usize),
+    All,
+    Cancel,
+}
+
 #[derive(Default)]
 pub struct Panel {
     pub open: bool,
     pub recipients: Recipients,
     pub input: Vec<u8>,
-    pressed: Option<usize>,
+    pressed: Option<Target>,
+    pointer: Option<[i32; 2]>,
 }
 impl Panel {
     /// A token clicked in Player Comparison (compact manager index). The first click
@@ -81,39 +121,78 @@ impl Panel {
     }
     pub fn close(&mut self) {
         self.open = false;
-        self.input.clear();
+        // Hiding the original editor only releases focus (41a9d0).
+        self.cancel_press();
+    }
+    pub fn cancel_press(&mut self) {
         self.pressed = None;
+        self.pointer = None;
+    }
+    /// Shared by drawing and clicks: selected opponents, highest player first.
+    pub fn recipient_rows(&self, chat: &View) -> Vec<usize> {
+        other_rows(chat)
+            .into_iter()
+            .rev()
+            .filter(|&row| self.recipients.0[row])
+            .collect()
+    }
+    pub fn pointer(&mut self, point: Option<[i32; 2]>) {
+        self.pointer = point;
+    }
+    fn target(&self, layout: &Layout, chat: &View) -> Option<Target> {
+        self.target_at(self.pointer, layout, chat)
+    }
+    fn target_at(&self, point: Option<[i32; 2]>, layout: &Layout, chat: &View) -> Option<Target> {
+        let p = point?.map(|v| v as f32 * 0.5);
+        if inside(layout.all, p) {
+            Some(Target::All)
+        } else if inside(layout.close, p) {
+            Some(Target::Cancel)
+        } else {
+            layout
+                .icons
+                .iter()
+                .zip(self.recipient_rows(chat))
+                .find(|(bounds, _)| inside(**bounds, p))
+                .map(|(_, row)| Target::Recipient(row))
+        }
+    }
+    pub fn click_target(
+        &self,
+        point: Option<[i32; 2]>,
+        layout: &Layout,
+        chat: &View,
+    ) -> Option<usize> {
+        self.target_at(point, layout, chat)
+            .map(|target| match target {
+                Target::Recipient(row) => row,
+                Target::All => 6,
+                Target::Cancel => 7,
+            })
+    }
+    /// Texture order is normal, held, hover (442c80).
+    pub fn image_state(&self, target: Target, layout: &Layout, chat: &View) -> usize {
+        if self.target(layout, chat) != Some(target) {
+            0
+        } else if self.pressed == Some(target) {
+            1
+        } else {
+            2
+        }
     }
     pub fn mouse(&mut self, point: Option<[i32; 2]>, down: bool, layout: &Layout, chat: &View) {
-        let target = Self::click_target(point, layout, chat);
+        self.pointer(point);
+        let target = self.target(layout, chat);
         if down {
             self.pressed = target;
         } else if self.pressed.take().is_some_and(|p| Some(p) == target) {
             match target {
-                Some(6) => self.recipients.all(),
-                Some(7) => self.close(),
-                Some(i) if i < 6 => self.recipients.0[i] = !self.recipients.0[i],
-                _ => (),
+                Some(Target::All) => self.recipients.all(),
+                Some(Target::Cancel) => self.close(),
+                Some(Target::Recipient(row)) => self.recipients.0[row] = false,
+                None => (),
             }
         }
-    }
-    pub fn click_target(point: Option<[i32; 2]>, layout: &Layout, chat: &View) -> Option<usize> {
-        let others = other_rows(chat);
-        point.and_then(|p| {
-            let p = p.map(|v| v as f32 * 0.5);
-            if inside(layout.all, p) {
-                Some(6)
-            } else if inside(layout.close, p) {
-                Some(7)
-            } else {
-                layout
-                    .icons
-                    .iter()
-                    .zip(&others)
-                    .find(|(b, _)| inside(**b, p))
-                    .map(|(_, &row)| row)
-            }
-        })
     }
 }
 fn inside([l, t, r, b]: [f32; 4], [x, y]: [f32; 2]) -> bool {
@@ -129,6 +208,7 @@ pub fn other_rows(chat: &View) -> Vec<usize> {
                 row.player.kind,
                 openmt2001::network::RowKind::Human | openmt2001::network::RowKind::Ai
             ) && row.peer != Some(chat.local_peer)
+                && (0..10).contains(&row.player.token)
         })
         .map(|(i, _)| i)
         .collect()
@@ -267,7 +347,7 @@ mod tests {
         assert!(panel.input.is_empty());
     }
     #[test]
-    fn chat_panel_selects_opponents_all_six_and_cancels_unsent_text() {
+    fn chat_panel_cancel_click_preserves_draft_and_reopen_resets_recipients() {
         use openmt2001::network::lobby::{Request, Settings, Snapshot};
         let mut snapshot = Snapshot::host(
             Settings {
@@ -305,19 +385,13 @@ mod tests {
             close: [130., 10., 160., 30.],
             icons: [[10., 10., 30., 30.]; 5],
         };
-        assert_eq!(Panel::click_target(Some([40, 40]), &layout, &chat), Some(1));
-        assert_eq!(
-            Panel::click_target(Some([220, 40]), &layout, &chat),
-            Some(6)
-        );
-        assert_eq!(
-            Panel::click_target(Some([280, 40]), &layout, &chat),
-            Some(7)
-        );
-        assert_eq!(Panel::click_target(Some([400, 400]), &layout, &chat), None);
-        assert_eq!(Panel::click_target(None, &layout, &chat), None);
         let mut panel = Panel::default();
         panel.recipients.all();
+        assert_eq!(panel.click_target(Some([40, 40]), &layout, &chat), Some(1));
+        assert_eq!(panel.click_target(Some([220, 40]), &layout, &chat), Some(6));
+        assert_eq!(panel.click_target(Some([280, 40]), &layout, &chat), Some(7));
+        assert_eq!(panel.click_target(Some([400, 400]), &layout, &chat), None);
+        assert_eq!(panel.click_target(None, &layout, &chat), None);
         panel.select_player(1, &chat);
         assert!(panel.open);
         assert_eq!(
@@ -335,9 +409,16 @@ mod tests {
         panel.mouse(Some([280, 40]), true, &layout, &chat);
         panel.mouse(Some([280, 40]), false, &layout, &chat);
         assert!(!panel.open);
-        assert!(panel.input.is_empty());
-        panel.select_player(0, &chat);
-        assert_eq!(panel.recipients.0, [true; 6]);
+        assert_eq!(panel.input, vec![b'x'; 128]);
+        panel.select_player(1, &chat);
+        assert!(panel.open, "reopening makes the editor the text target");
+        assert_eq!(panel.input, vec![b'x'; 128]);
+        assert_eq!(
+            panel.recipients.0,
+            [false, true, false, false, false, false]
+        );
+        panel.text(" ", |_| Ok(0));
+        assert_eq!(panel.input.len(), 128, "retained drafts obey the same cap");
     }
     #[test]
     fn enter_clears_and_keeps_focus_but_only_submits_for_another_player() {
