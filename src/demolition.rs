@@ -1,16 +1,6 @@
 //! Original48ad20 descriptor and451458 local demolition consumer.
-/// Original445520 quote, retaining the extended result until its caller stores.
-pub fn quote(
-    building: &[u8; 916],
-    categories: &[[u8; 380]; 52],
-    image: &crate::pe::PeImage<'_>,
-) -> Result<crate::x87::Sum, String> {
-    let kind = crate::player_manager::word(building, 0x24);
-    let at = 0x5365f4u32.wrapping_add(kind.wrapping_mul(46));
-    let cost = u16::from_le_bytes(image.at(at, 2)?.try_into().unwrap());
-    quote_word(building, categories, cost, image)
-}
-/// Quote using the configured Session resource. The command retains its quote.
+/// Original445520 quote, retaining the extended result until its caller stores,
+/// using the configured Session resource. The command retains its quote.
 pub fn quote_with_parameters(
     building: &[u8; 916],
     categories: &[[u8; 380]; 52],
@@ -18,14 +8,6 @@ pub fn quote_with_parameters(
     image: &crate::pe::PeImage<'_>,
 ) -> Result<crate::x87::Sum, String> {
     let cost = parameters.row(crate::player_manager::word(building, 0x24))?[2];
-    quote_word(building, categories, cost, image)
-}
-fn quote_word(
-    building: &[u8; 916],
-    categories: &[[u8; 380]; 52],
-    cost: u16,
-    image: &crate::pe::PeImage<'_>,
-) -> Result<crate::x87::Sum, String> {
     use crate::{player_manager::word, x87::Sum};
     let offset = word(building, 0x40)
         .checked_sub(0x617628)
@@ -43,8 +25,9 @@ fn quote_word(
         .wrapping_mul(i32::from(building[6]) - i32::from(building[4]) + 1)
         .wrapping_mul(i32::from(building[8]));
     let mut value = Sum::from_f32(f32::from_bits(word(category, 0x84)))?;
-    value.mul_f32(image.f32_at(0x52502c)?)?;
-    value.add_f32(image.f32_at(0x525034)?)?;
+    let parameters = image.item(crate::game_data::economy::CONSTRUCTION_PARAMETERS)?;
+    value.mul_f32(parameters.category_scale)?;
+    value.add_f32(parameters.category_bias)?;
     value.mul(Sum::from_i32(i32::from(cost)));
     value.mul(Sum::from_i32(volume));
     Ok(value)

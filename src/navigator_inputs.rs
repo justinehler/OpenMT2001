@@ -54,10 +54,9 @@ impl Producer {
 }
 impl Tables {
     pub fn capture(image: &PeImage<'_>) -> Result<Self> {
-        let mut palette = [0; 10];
-        for (i, v) in palette.iter_mut().enumerate() {
-            *v = word(image.at(0x541af0 + i as u32 * 40, 4)?, 0);
-        }
+        let palette = image
+            .item(crate::game_data::presentation::OWNER_COLORS)?
+            .primary;
         let mut property_labels = [0; 52];
         for (i, v) in property_labels.iter_mut().enumerate() {
             *v = image.text_id(TextEntry::CategoryLabel(i as u32))?;

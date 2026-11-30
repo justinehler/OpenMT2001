@@ -215,15 +215,19 @@ pub fn empire_value(
     };
     let int = |b: &[u8], at| i32::from_le_bytes(b[at..at + 4].try_into().unwrap());
     let float = |b: &[u8], at| f32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+    let valuation = image
+        .game_data()?
+        .get(crate::game_data::ai::OFFER_VALUATION)
+        .map_err(|error| error.to_string())?;
     let category_value = |category: usize| -> Result<Sum, String> {
         let mut v = Sum::from_f32(categories[category].1)?;
-        v.mul_f32(image.f32_at(0x52502c)?)?;
-        v.add_f32(image.f32_at(0x525034)?)?;
-        v.mul_f32(image.f32_at(0x525b20)?)?;
-        v.mul_f32(image.f32_at(0x525b1c)?)?;
+        v.mul_f32(valuation.prestige_scale)?;
+        v.add_f32(valuation.prestige_offset)?;
+        v.mul_f32(valuation.property_scale)?;
+        v.mul_f32(valuation.value_scale)?;
         v.add_f32(0.5)?;
         let mut v = Sum::from_i32(v.ftol_low_word());
-        v.mul_f32(image.f32_at(0x525248)?)?;
+        v.mul_f32(valuation.integer_scale)?;
         Ok(v)
     };
     let catalogue = image

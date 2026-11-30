@@ -497,14 +497,6 @@ impl Manager {
         Ok(())
     }
 
-    /// Initial image value only. Level scripts mutate541c78 before registration;
-    /// the host must pass that live value through Creation::initial_cash.
-    pub fn initial_cash(image: &crate::pe::PeImage<'_>) -> Result<f32, String> {
-        Ok(f32::from_le_bytes(
-            image.at(0x541c78, 4)?.try_into().unwrap(),
-        ))
-    }
-
     /// `construct` must run the appropriate common/full constructor, returning
     /// initialized storage and a unique nonzero reference. This method never
     /// substitutes zeroed bytes for those constructor effects.
@@ -1049,7 +1041,10 @@ mod tests {
     fn matches_native_creation() {
         let bytes = std::fs::read(crate::fixtures::path("NATIVE_PLAYER_CREATION")).unwrap();
         let exe = std::fs::read(crate::fixtures::path("EXE")).unwrap();
-        let cash = Manager::initial_cash(&crate::pe::PeImage::parse(&exe).unwrap()).unwrap();
+        let cash = crate::pe::PeImage::parse(&exe)
+            .unwrap()
+            .initial_player_cash()
+            .unwrap();
         assert_eq!(&bytes[..8], b"MTPCRT01");
         assert_eq!(word(&bytes, 8), 1);
         let mut at = 16;
