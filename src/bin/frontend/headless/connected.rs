@@ -742,7 +742,6 @@ pub fn advance(
         line(out, &script.summary_line())?;
     }
     line(out, &samples.summary(&end, session.world.clock.timing[0]))?;
-    super::end_line(out, &end, session.world.clock.timing[0] - start)?;
     if matches!(end, End::Result { .. })
         && let Some(path) = &options.hold_result
     {

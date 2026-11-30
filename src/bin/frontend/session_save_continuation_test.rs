@@ -144,6 +144,11 @@ const REBUILT_OPPONENT_FIELDS: [std::ops::Range<usize>; 6] = [
     0x1e1c..0x1e24, // timetable event pointers, cleared
 ];
 
+/// The engine's own reference to an opponent's first ownership list. It is not
+/// compared by value: a load rebuilds the list in a new allocation, and
+/// `moved_ownership_lists` compares the list it points to instead.
+const OWNERSHIP_LIST_REFERENCE: std::ops::Range<usize> = 0xb3c..0xb40;
+
 /// Apply native load's opponent rebuild to the uninterrupted control. Every
 /// other player and profile byte must already match, so a genuine save/load
 /// loss still fails here. Afterwards both sessions must continue identically.
@@ -152,6 +157,7 @@ fn loaded_opponents(control: &mut Session<'_>, loaded: &Session<'_>) {
         control.roster.manager.players.len(),
         loaded.roster.manager.players.len()
     );
+    let mut moved = Vec::new();
     for (slot, (expected, actual)) in control
         .roster
         .manager
@@ -183,15 +189,24 @@ fn loaded_opponents(control: &mut Session<'_>, loaded: &Session<'_>) {
         for (at, (before, after)) in expected.bytes.iter().zip(&actual.bytes).enumerate() {
             if before != after {
                 assert!(
-                    REBUILT_OPPONENT_FIELDS
-                        .iter()
-                        .any(|range| range.contains(&at)),
+                    OWNERSHIP_LIST_REFERENCE.contains(&at)
+                        || REBUILT_OPPONENT_FIELDS
+                            .iter()
+                            .any(|range| range.contains(&at)),
                     "opponent {slot} +{at:#x} changed across load: {before} -> {after}"
                 );
             }
         }
+        let references = (
+            word(&expected.bytes, OWNERSHIP_LIST_REFERENCE.start),
+            word(&actual.bytes, OWNERSHIP_LIST_REFERENCE.start),
+        );
+        if references.0 != references.1 {
+            moved.push(references);
+        }
         expected.bytes.clone_from(&actual.bytes);
     }
+    moved_ownership_lists(control, loaded, moved);
     // Load also reruns ai.lua for the rebuilt opponents. Its timetable setup
     // zeroes each opponent profile's primary and secondary cursors (+0x14,
     // +0x18), and the first poll after 466870 cleared the opponent's
@@ -223,6 +238,31 @@ fn loaded_opponents(control: &mut Session<'_>, loaded: &Session<'_>) {
         }
         assert_eq!(expected, actual, "loaded profile {index}");
     }
+}
+
+/// An engine load puts the rebuilt ownership lists above the saved arena. Move
+/// each control list to the reference its player now holds, so that the list
+/// comparison in `opponent_load_boundary` checks the contents that player
+/// points to. Those lists must be all that the allocation cursor passed over.
+fn moved_ownership_lists(
+    control: &mut Session<'_>,
+    loaded: &Session<'_>,
+    mut moved: Vec<(u32, u32)>,
+) {
+    moved.sort_unstable_by_key(|&(_, new)| new);
+    let lists = &mut control.roster.ai_ownership.lists;
+    let taken: Vec<_> = moved
+        .iter()
+        .map(|&(old, new)| (new, lists.remove(&old).expect("control ownership list")))
+        .collect();
+    let mut cursor = control.allocation_next;
+    for (reference, list) in taken {
+        assert_eq!(reference, cursor, "rebuilt ownership list allocation");
+        cursor += (list.len() as u32 * 28).next_multiple_of(0x1000);
+        assert!(lists.insert(reference, list).is_none());
+    }
+    assert_eq!(loaded.allocation_next, cursor);
+    control.allocation_next = cursor;
 }
 
 /// Native load effects for a city with opponents: the resident movement step
