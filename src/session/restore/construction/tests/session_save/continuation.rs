@@ -331,3 +331,37 @@ fn native_load_movement_explains_zero_tick_digest_difference() {
         &loaded.as_bytes()[0xf4..0x148]
     );
 }
+
+#[test]
+fn optional_art_and_labels_preserve_synthetic_city_ticks_with_one_notice_each() {
+    use crate::executable::notice::Report;
+    let report = Report::default();
+    let _scope = report.enter();
+    let bytes = image_bytes();
+    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let mut city = State::new(&image);
+    let mut control = State::new(&image);
+    let index = crate::archive::ArchiveIndex {
+        header_words: [0; 8],
+        version: 0,
+        header_flags: 0,
+        entries: vec![],
+    };
+    let language =
+        crate::packed_language::PackedLanguage::parse(&[95, 0], (0..95).collect()).unwrap();
+    for _ in 0..3 {
+        assert!(crate::city_light_locators::optional(&index, &[]).is_none());
+        assert!(!language.row(999).unwrap().is_empty());
+        assert_eq!(city.advance(&image), control.advance(&image));
+        assert_eq!(city.digest(), control.digest());
+    }
+    let rows = report.snapshot();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.feature == "Ambient lights")
+            .count(),
+        1
+    );
+    assert_eq!(rows.iter().filter(|row| row.feature == "Labels").count(), 1);
+}

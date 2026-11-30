@@ -112,6 +112,7 @@ impl SceneInputs {
         exit_failures: camera_producer::ExitFailures,
         custody: Option<crate::process_dispatch::DispatchCustody>,
     ) -> Option<crate::process_dispatch::DispatchCustody> {
+        let _scope = self.capabilities.enter();
         let frame_profile = crate::frame_profile::Profile::from_env();
         let joined = custody.is_some();
         let fresh_completion = matches!(

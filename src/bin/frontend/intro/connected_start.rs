@@ -31,6 +31,7 @@ impl Pending {
         let (tx, staged) = mpsc::sync_channel(1);
         let ticket = request.ticket.clone();
         request.worker.stage(move || {
+            let _scope = inputs.capabilities.enter();
             let stage = inputs.stage_connected(&ticket)?;
             let content = stage.content;
             tx.try_send(stage)
@@ -610,6 +611,7 @@ pub(crate) fn headless_inputs(
     let style = crate::block_sidewalk_labels::load_style(&image, installer)?;
     let character_names = crate::fresh_city::character_names(&image, language)?;
     Ok(Arc::new(SceneInputs {
+        capabilities: openmt2001::executable::notice::Report::current(),
         process_runtime: Some(process),
         compatibility: crate::compatibility::Mode::default(),
         style,

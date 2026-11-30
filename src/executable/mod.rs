@@ -3,6 +3,7 @@
 
 pub mod identity;
 pub mod known;
+pub mod notice;
 pub mod raw_pe;
 pub mod registrations;
 pub mod resolver;
@@ -28,6 +29,7 @@ impl ExecutableData {
     pub fn resolve(bytes: Vec<u8>, resolution: Resolution) -> Result<Self, ResolveError> {
         let raw = RawPe::parse_owned(bytes).map_err(ResolveError::Malformed)?;
         resolution.validate_sources(&raw)?;
+        notice::Report::current().include_resolution(&resolution);
         Ok(Self {
             raw,
             resolution,

@@ -367,6 +367,9 @@ fn startup_textures<'a>(
                 .position(|&b| b == 0)
                 .ok_or("unterminated scenery path")?;
             let path = std::str::from_utf8(&path[..end]).map_err(|_| "invalid scenery path")?;
+            if crate::city_light_locators::skip_unavailable_startup_mesh(path, index, archive) {
+                continue;
+            }
             let entry = index
                 .find(path)
                 .ok_or_else(|| format!("missing startup mesh {path}"))?;

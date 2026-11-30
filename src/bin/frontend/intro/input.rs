@@ -10,6 +10,7 @@ impl Intro {
         event: &winit::event::WindowEvent,
         size: [u32; 2],
     ) -> bool {
+        let _scope = self.assets.inputs.capabilities.enter();
         use winit::{
             event::{ElementState, MouseButton, WindowEvent},
             keyboard::{KeyCode, PhysicalKey},
