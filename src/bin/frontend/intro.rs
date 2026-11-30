@@ -228,6 +228,10 @@ impl Assets {
         };
         let build_file = read(paths.scene.join("BuildEditorModels/BuildFile.dat"))?;
         let executable = read(paths.executable)?;
+        let game_data = Arc::new(openmt2001::executable::game_data::extract(
+            &openmt2001::pe::PeImage::parse(&executable)?,
+            capabilities.clone(),
+        )?);
         let (process_runtime, activity) =
             crate::live_host::process_runtime::startup(&executable, source_options)?;
         let style = crate::block_sidewalk_labels::load_style(
@@ -461,6 +465,7 @@ impl Assets {
             backdrop.track
         );
         let inputs = Arc::new(SceneInputs {
+            game_data,
             capabilities,
             compatibility: paths.compatibility,
             style,
@@ -528,8 +533,21 @@ impl Assets {
     }
 }
 
+#[cfg(test)]
+fn test_game_data(executable: &[u8]) -> Arc<openmt2001::game_data::GameDataStore> {
+    Arc::new(
+        openmt2001::executable::game_data::extract(
+            &openmt2001::pe::PeImage::parse(executable).unwrap(),
+            openmt2001::executable::notice::Report::current(),
+        )
+        .unwrap(),
+    )
+}
+
 #[derive(Clone)]
 pub(crate) struct SceneInputs {
+    /// Shared by Assets and every session/presentation worker for this source.
+    game_data: Arc<openmt2001::game_data::GameDataStore>,
     capabilities: openmt2001::executable::notice::Report,
     process_runtime: Option<crate::live_host::process_runtime::Handle>,
     compatibility: crate::compatibility::Mode,

@@ -2,6 +2,7 @@
 //! All parsing is read-only; native code and addresses are never executed.
 
 pub mod derived;
+pub mod game_data;
 pub mod identity;
 pub mod known;
 pub mod notice;
@@ -20,6 +21,7 @@ use schema::*;
 /// can share this owner (e.g. via Arc) and issue cheap PeImage views. There is no
 /// global cache or lifetime extension; derived bytes live exactly as long as it.
 pub struct ExecutableData {
+    named_data: std::sync::OnceLock<Result<crate::game_data::GameDataStore, String>>,
     raw: RawPe<'static>,
     resolution: Resolution,
     pub(crate) names: registrations::names::Names,
@@ -32,6 +34,7 @@ impl ExecutableData {
         resolution.validate_sources(&raw)?;
         notice::Report::current().include_resolution(&resolution);
         Ok(Self {
+            named_data: std::sync::OnceLock::new(),
             raw,
             resolution,
             names: Default::default(),
@@ -55,6 +58,13 @@ impl ExecutableData {
 
     pub fn view(&self) -> crate::pe::PeImage<'_> {
         crate::pe::PeImage::resolved(self)
+    }
+
+    pub fn game_data(&self) -> Result<&crate::game_data::GameDataStore, String> {
+        self.named_data
+            .get_or_init(|| game_data::extract(&self.view(), notice::Report::current()))
+            .as_ref()
+            .map_err(Clone::clone)
     }
 }
 
