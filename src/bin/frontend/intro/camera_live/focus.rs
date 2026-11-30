@@ -115,6 +115,25 @@ impl Focus {
     pub(crate) fn world_target(&self) -> Option<crate::tooltip::world::Target> {
         self.world.as_ref().map(|(hit, _)| *hit)
     }
+    /// 4c2bdc..4c2bed returns on UI occupancy before either primary show or
+    /// clear. Keep the descriptor, related building and dwell; UI children
+    /// still have their own independent show/clear producers.
+    pub(crate) fn update_world(
+        &mut self,
+        activity: u32,
+        alternate: bool,
+        pick: impl FnOnce() -> Result<Option<crate::tooltip::world::Target>, String>,
+        caption: impl FnOnce(Option<crate::tooltip::world::Target>) -> Result<Option<Vec<u8>>, String>,
+    ) -> Result<(), String> {
+        if activity != 0 {
+            return Ok(());
+        }
+        let target = pick()?;
+        if target != self.world_target() {
+            self.show_world(target.zip(caption(target)?), alternate);
+        }
+        Ok(())
+    }
     /// Saved cities without a process UI graph still publish actual interface
     /// updates. Count those, including updates between renders, not GPU frames.
     pub(crate) fn advance_world_clock(&mut self, tick: u64) {
@@ -286,6 +305,117 @@ pub fn present(
 #[cfg(test)]
 mod panel_tests {
     use super::{ChildKey, Focus};
+
+    fn world_target(building: Option<usize>) -> crate::tooltip::world::Target {
+        crate::selection::Hit {
+            category: 0,
+            building,
+        }
+        .into()
+    }
+
+    #[test]
+    fn occupied_ui_retains_world_identity_and_dwell_without_querying() {
+        for strategic in [false, true] {
+            let mut focus = Focus::default();
+            let target = world_target(Some(0));
+            focus
+                .update_world(
+                    0,
+                    strategic,
+                    || Ok(Some(target)),
+                    |_| Ok(Some(b"Bakery".to_vec())),
+                )
+                .unwrap();
+            for _ in 0..26 {
+                focus.advance();
+            }
+            for activity in [1, 7] {
+                focus
+                    .update_world(
+                        activity,
+                        strategic,
+                        || panic!("occupied UI must not query world descriptors"),
+                        |_| panic!("occupied UI must not format a new caption"),
+                    )
+                    .unwrap();
+                assert_eq!(focus.world_target(), Some(target));
+                assert_eq!(focus.world_caption(), Some(b"Bakery".as_slice()));
+                focus.advance();
+            }
+            // Returning to the same related building must not restart dwell.
+            focus
+                .update_world(
+                    0,
+                    strategic,
+                    || Ok(Some(target)),
+                    |_| panic!("same identity"),
+                )
+                .unwrap();
+            assert_eq!(focus.world_caption(), Some(b"Bakery".as_slice()));
+            // A real city miss still clears the primary.
+            focus
+                .update_world(0, strategic, || Ok(None), |_| Ok(None))
+                .unwrap();
+            assert_eq!(focus.world_target(), None);
+            assert_eq!(focus.world_caption(), None);
+        }
+    }
+
+    #[test]
+    fn occupied_ui_leaves_child_and_related_building_untouched() {
+        let mut focus = Focus::default();
+        let target = world_target(Some(0));
+        focus.show_world(Some((target, b"Bakery".to_vec())), true);
+        focus.show_child(ChildKey::MainToggle, 2, true).unwrap();
+        focus
+            .update_world(1, false, || Ok(None), |_| Ok(None))
+            .unwrap();
+        assert_eq!(focus.caption(), Some(2));
+        assert_eq!(focus.world_target(), Some(target));
+        focus.clear_child();
+        for _ in 0..26 {
+            focus.advance();
+        }
+        assert_eq!(focus.world_caption(), Some(b"Bakery".as_slice()));
+        // Changing the related building resets normal dwell.
+        focus
+            .update_world(
+                0,
+                false,
+                || Ok(Some(world_target(Some(1)))),
+                |_| Ok(Some(b"Shop".to_vec())),
+            )
+            .unwrap();
+        assert_eq!(focus.world_caption(), None);
+        assert_eq!(focus.world_target(), Some(world_target(Some(1))));
+    }
+
+    #[test]
+    fn fresh_process_world_caption_needs_no_media_probe_and_preserves_query_errors() {
+        use crate::live_host::process_runtime::{self, Byte, Error};
+        let (process, activity) =
+            process_runtime::startup(&process_runtime::synthetic_loader(), "").unwrap();
+        assert_eq!(
+            process.byte(Byte::Media8fca98),
+            Err(Error::MediaProbeUnavailable)
+        );
+        let mut focus = Focus::default();
+        focus
+            .update_world(
+                activity.presentation4c2bdc(),
+                false,
+                || Ok(Some(world_target(None))),
+                |_| Ok(Some(b"Property".to_vec())),
+            )
+            .unwrap();
+        assert_eq!(focus.world_target(), Some(world_target(None)));
+        assert_eq!(
+            focus.update_world(0, false, || Err("query failed".into()), |_| panic!()),
+            Err("query failed".into())
+        );
+        assert_eq!(focus.world_target(), Some(world_target(None)));
+    }
 
     #[test]
     fn saved_city_world_dwell_counts_interface_updates_between_renders() {
