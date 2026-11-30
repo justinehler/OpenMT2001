@@ -122,9 +122,16 @@ fn names_at_section_end_are_bounded_and_missing_voices_do_not_block_a_city() {
     );
 }
 #[test]
-#[ignore = "requires a supplied executable; checks each pointer against its own file"]
+#[ignore = "requires four supplied executable fixtures"]
 fn supplied_voice_bindings_match_own_pointer_positions() {
-    let bytes = std::fs::read(crate::fixtures::path("EXE")).unwrap();
+    for fixture in ["EXE_10", "EXE_12", "EXE_13", "EXE"] {
+        let report = crate::executable::notice::Report::default();
+        let _scope = report.enter();
+        check_supplied_copy(fixture);
+    }
+}
+fn check_supplied_copy(fixture: &str) {
+    let bytes = std::fs::read(crate::fixtures::path(fixture)).unwrap();
     let hash = format!("{:x}", Sha256::digest(&bytes));
     let (_, offset) = KNOWN
         .iter()
