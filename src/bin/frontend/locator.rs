@@ -77,7 +77,8 @@ pub struct Assets {
     pub property_side_bounds: [[f32; 4]; 3],
     toolbar_closed_base: Vec<Surface>,
     toolbar_disabled: Surface,
-    offer_buttons: [Surface; 3],
+    offer_buttons: [[Surface; 3]; 3],
+    display: [u32; 2],
     offer_arrows: [[Surface; 3]; 2],
     pub period_bounds: [[f32; 4]; 2],
     amount_bounds: [f32; 4],
@@ -95,6 +96,7 @@ pub struct Assets {
     pub city_layout: ui::MppModes,
     city_header: [f32; 4],
     city_tab_heights: [u32; 3],
+    city_slider_widths: [u32; 3],
     people_selector: [f32; 4],
     /// Generic images 13..=17, the tab-row backings of `ui::TabState`.
     tab_backings: [Surface; 5],
@@ -426,6 +428,9 @@ impl Assets {
         }
         let city_layout = ui::mpp_modes(regions[9], [button.width, button.height])?;
         let mut city_tab_heights = [generic.textures[195].height, 0, 0];
+        let mut city_slider_widths = [generic.textures[105].width, 0, 0];
+        let mut offer_buttons =
+            vec![[76, 78, 77].map(|i| Surface::from_cached_texture(&generic.textures[i]))];
         for (bank, path) in [
             "gamedata2/GenericTextures800/textures.gtd",
             "gamedata2/GenericTextures1024/textures.gtd",
@@ -434,6 +439,13 @@ impl Assets {
         .enumerate()
         {
             let textures = TextureSet::parse(payload(path)?).map_err(|e| e.to_string())?;
+            offer_buttons
+                .push([76, 78, 77].map(|i| Surface::from_cached_texture(&textures.textures[i])));
+            city_slider_widths[bank + 1] = textures
+                .textures
+                .get(105)
+                .ok_or("missing city scrollbar image")?
+                .width;
             city_tab_heights[bank + 1] = textures
                 .textures
                 .get(195)
@@ -502,9 +514,11 @@ impl Assets {
                 amount_bounds[3],
             ],
         ];
-        let bw = generic.textures[76].width as f32;
-        let bx = (((r - l) * 0.5) - (bw as i32 / 2) as f32).trunc() + l;
-        let offer_button_bounds = [bx, 117., bx + bw, 117. + generic.textures[76].height as f32];
+        let offer_button_bounds = report_text::offer_button_bounds(
+            regions[9],
+            117.,
+            [generic.textures[76].width, generic.textures[76].height],
+        );
         let utility_tabs = [291, 301].map(|i| Surface::from_cached_texture(&generic.textures[i]));
         let font_textures = TextureSet::parse(payload("gamedata2/font640/textures.gtd")?)
             .map_err(|e| e.to_string())?;
@@ -670,7 +684,10 @@ impl Assets {
             toolbar_closed_base,
             // Original mode images[2]=68ae6c => generic17 for blocked(+333).
             toolbar_disabled: Surface::from_cached_texture(&generic.textures[17]),
-            offer_buttons: [76, 78, 77].map(|i| Surface::from_cached_texture(&generic.textures[i])),
+            offer_buttons: offer_buttons
+                .try_into()
+                .map_err(|_| "offer button bank count")?,
+            display: [640, 480],
             offer_arrows: [118usize, 122].map(|first| {
                 [first, first + 2, first + 1]
                     .map(|i| Surface::from_cached_texture(&generic.textures[i]))
@@ -679,12 +696,11 @@ impl Assets {
             amount_bounds,
             amount_arrow_bounds,
             offer_button_bounds,
-            rights_button_bounds: [
-                bx,
+            rights_button_bounds: report_text::offer_button_bounds(
+                regions[9],
                 t + 20.,
-                bx + bw,
-                t + 20. + generic.textures[76].height as f32,
-            ],
+                [generic.textures[76].width, generic.textures[76].height],
+            ),
             rights_fonts: TextureSet::parse(payload("gamedata2/font640/textures.gtd")?)
                 .map_err(|e| e.to_string())?
                 .textures[..2]
@@ -706,6 +722,7 @@ impl Assets {
             currency_suffix: names.get(3).and_then(|s| s.first()).copied() != Some(0x4c),
             city_header: city_layout.header,
             city_tab_heights,
+            city_slider_widths,
             city_layout,
             people_selector,
             prestige_star: Surface::from_cached_texture(&generic.textures[109]),
@@ -780,8 +797,20 @@ impl Assets {
             return false;
         }
         let header = ui::city_header(self.main_window, self.city_tab_heights, display);
-        let changed = self.city_header != header;
+        let changed = self.city_header != header || self.display != display;
         self.city_header = header;
+        self.display = display;
+        let (bank, divisor) = ui::resolution_bank(display);
+        let image = &self.offer_buttons[bank][0];
+        // 405d72..405e4a and 406030..406105 use the active image bank,
+        // integer 432ff0/433010 dimensions, then integer half-width centring.
+        let size = [
+            image.width * 640 / divisor[0],
+            image.height * 480 / divisor[1],
+        ];
+        self.offer_button_bounds = report_text::offer_button_bounds(self.bounds, 117., size);
+        self.rights_button_bounds =
+            report_text::offer_button_bounds(self.bounds, self.bounds[1] + 20., size);
         changed
     }
     fn city_bar_title(&self, fonts: &mut [Surface], encoded: &[u8]) -> Result<(), String> {
@@ -1790,7 +1819,7 @@ impl Assets {
             }
             self.control_surface(
                 surfaces,
-                &self.offer_buttons,
+                &self.offer_buttons[ui::resolution_bank(self.display).0],
                 state,
                 35,
                 self.offer_button_bounds,
@@ -1833,7 +1862,7 @@ impl Assets {
         if inspection.activate_visible {
             self.control_surface(
                 surfaces,
-                &self.offer_buttons,
+                &self.offer_buttons[ui::resolution_bank(self.display).0],
                 state,
                 102,
                 self.rights_button_bounds,
@@ -3304,7 +3333,11 @@ impl Assets {
         }
     }
     fn city_report_layout(&self) -> navigator_report::Layout {
-        navigator_report::Layout::city(self.bounds, self.scrollbar[2] - self.scrollbar[0])
+        // 40d080 stores 432ff0(image105.width) at +b50; 40e690/40e9d0
+        // reserve that integer width, which is 15 rather than 16 at 1024.
+        let (bank, divisor) = ui::resolution_bank(self.display);
+        let width = self.city_slider_widths[bank] * 640 / divisor[0];
+        navigator_report::Layout::city(self.bounds, width as f32)
     }
     fn finance_layout(&self) -> navigator_report::Layout {
         navigator_report::Layout::new(self.bounds, self.scrollbar[2] - self.scrollbar[0])
@@ -6995,6 +7028,12 @@ mod main_title_tests {
         let property_header = assets.city_layout.header;
         assert!(assets.update_city_header([1024, 768]));
         assert_eq!(assets.city_header[1], 55.6);
+        let [l, t, r, b] = assets.offer_button_bounds;
+        assert_eq!([r - l, b - t], [93., 24.]);
+        assert_eq!(assets.offer_buttons[2][0].width, 150);
+        let city = assets.city_report_layout();
+        assert_eq!(city.list.bounds[2], assets.bounds[2] - 15.);
+        assert_eq!(city.list.bounds[0], assets.bounds[0]);
         assert_eq!((assets.city_header[1] * 1.6).floor(), 88.);
         assert_eq!(assets.city_header[3] - assets.city_header[1], 14.);
         assert_eq!(
