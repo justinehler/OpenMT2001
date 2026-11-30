@@ -260,8 +260,9 @@ projection; frontend and headless process birth use the installation's shared
 store. `process.font_selector@1` retains the cached font and two pending batch
 counts for the common text owner. Its extractor checks known-file positions or
 relocation-masked code relationships; missing, ambiguous and malformed results
-remain explicit availability. The text loader no longer imports whole sections
-for those three words. A missing startup reference retains #1157's existing
+remain explicit availability. An unavailable selector disables its cache/batch
+state; registered fonts remain selectable directly with one capability notice.
+The text loader no longer imports whole sections for those three words. A missing startup reference retains #1157's existing
 loader-zero derivation and notice; this does not resolve the missing reference.
 
 Still open in N10: all 18 primary, 23 frontend and seven auction entity births,

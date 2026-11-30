@@ -284,14 +284,34 @@ impl UiTextResources {
 }
 fn selector_birth(pe: &PeImage<'_>) -> Result<SelectorState, String> {
     let data = pe.game_data()?;
-    let birth = data
-        .get(openmt2001::game_data::process::FONT_SELECTOR)
-        .map_err(|error| error.to_string())?;
-    Ok(SelectorState {
-        cached: birth.cached,
-        pending: birth.pending,
-        notify: 0,
-    })
+    match data.get(openmt2001::game_data::process::FONT_SELECTOR) {
+        Ok(birth) => Ok(SelectorState {
+            source_available: true,
+            cached: birth.cached,
+            pending: birth.pending,
+            notify: 0,
+        }),
+        Err(error) => {
+            use openmt2001::game_data::Absence;
+            match error.reason {
+                Absence::Missing
+                | Absence::Ambiguous
+                | Absence::Malformed
+                | Absence::DependencyMissing => {
+                    // Preserve the named absence and its once-per-feature notice.
+                    // Disable the cache instead of guessing source initialization;
+                    // font selection uses the registered manager directly.
+                    Ok(SelectorState {
+                        source_available: false,
+                        cached: 0,
+                        pending: [0; 2],
+                        notify: 0,
+                    })
+                }
+                _ => Err(error.to_string()),
+            }
+        }
+    }
 }
 
 pub(crate) fn empty_group() -> Group {
@@ -409,6 +429,7 @@ mod named_selector_tests {
             (selector.cached, selector.pending, selector.notify),
             (87, [3, 5], 0)
         );
+        assert!(selector.source_available);
         selector.cached = 23;
         assert_eq!(selector.cached, 23);
         assert_eq!(store.get(FONT_SELECTOR).unwrap().cached, 87);
@@ -432,9 +453,23 @@ mod named_selector_tests {
             let bytes = openmt2001::process_runtime::synthetic_loader();
             let pe = PeImage::with_game_data(&bytes, &store).unwrap();
             for _ in 0..3 {
-                let error = selector_birth(&pe).unwrap_err();
-                assert!(error.contains("process.font_selector@1"));
-                assert!(error.contains(&format!("{reason:?}")));
+                let selector = selector_birth(&pe).unwrap();
+                assert!(!selector.source_available);
+                let mut fonts = super::super::case_zero_text::fixtures::fonts();
+                fonts.selector = selector;
+                // Poison every unavailable word. Neither the cache hit nor
+                // pending-batch guard may observe those placeholder bytes.
+                fonts.selector.cached = 93;
+                fonts.selector.pending = [13, 23];
+                fonts.current = u32::MAX;
+                fonts.select(0).unwrap();
+                assert_eq!(fonts.current, 0);
+                assert!(fonts.select(93).is_err());
+                fonts.current = u32::MAX;
+                fonts.select455420_retained(0).unwrap();
+                assert_eq!(fonts.current, 0);
+                assert_eq!(fonts.selector.cached, 93);
+                assert_eq!(store.get(FONT_SELECTOR).unwrap_err().reason, reason);
             }
             assert_eq!(store.capabilities().notices().len(), 1);
         }
