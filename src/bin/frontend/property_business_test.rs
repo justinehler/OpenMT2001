@@ -342,7 +342,8 @@ fn money(report: &Report, slot: usize) -> f32 {
 #[test]
 fn own_business_uses_sale_while_rival_and_city_use_takeover_for_each_viewer() {
     let bytes = synthetic_image();
-    let image = PeImage::parse(&bytes).unwrap();
+    let data = openmt2001::game_data::testing::authored_ai(&bytes).unwrap();
+    let image = PeImage::with_game_data(&bytes, &data).unwrap();
     let block = SyntheticBlock::new();
     for (viewer, expected) in [(0, [400., 2000., 2000.]), (1, [2000., 400., 2000.])] {
         let report = block.report(viewer, &image).unwrap();
@@ -357,7 +358,8 @@ fn own_business_uses_sale_while_rival_and_city_use_takeover_for_each_viewer() {
 #[test]
 fn takeover_decay_uses_normal_ticks_at_the_625_tick_boundary() {
     let bytes = synthetic_image();
-    let image = PeImage::parse(&bytes).unwrap();
+    let data = openmt2001::game_data::testing::authored_ai(&bytes).unwrap();
+    let image = PeImage::with_game_data(&bytes, &data).unwrap();
     let mut block = SyntheticBlock::new();
     for normal in [100, 724, 725] {
         block.clock.timing[1] = normal;
@@ -380,7 +382,8 @@ fn takeover_decay_uses_normal_ticks_at_the_625_tick_boundary() {
 #[test]
 fn takeover_rows_keep_location_premium_and_complete_group_discount() {
     let bytes = synthetic_image();
-    let image = PeImage::parse(&bytes).unwrap();
+    let data = openmt2001::game_data::testing::authored_ai(&bytes).unwrap();
+    let image = PeImage::with_game_data(&bytes, &data).unwrap();
     let mut block = SyntheticBlock::new();
     put(&mut block.categories[0], 0x84, 1f32.to_bits());
     let report = block.report(1, &image).unwrap();

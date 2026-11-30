@@ -29,34 +29,12 @@ impl Style {
         Ok(style)
     }
     pub fn from_v14(image: &PeImage<'_>) -> Result<Self, String> {
-        let mut names: [String; 12] = std::array::from_fn(|_| String::new());
-        let mut pavement = [0; 12];
-        let mut text = [0; 12];
-        for (district, name) in names.iter_mut().enumerate() {
-            let at = 0x539780 + district as u32 * 60;
-            let row = image.at(at, 60)?;
-            pavement[district] = u32::from_le_bytes(row[..4].try_into().unwrap());
-            text[district] = u32::from_le_bytes(row[4..8].try_into().unwrap());
-            let end = row[8..]
-                .iter()
-                .position(|&c| c == 0)
-                .ok_or("original district name is unterminated")?;
-            *name = std::str::from_utf8(&row[8..8 + end])
-                .map_err(|_| "original district name is not UTF-8")?
-                .to_owned();
-        }
-        let mut category_kinds = [0; 52];
-        for (category, kind) in category_kinds.iter_mut().enumerate() {
-            *kind = image.at(0x5385a4 + category as u32 * 0x58, 1)?[0];
-            if usize::from(*kind) >= 12 {
-                return Err("original category district is outside the style table".into());
-            }
-        }
+        let data = image.world_board_styles()?;
         Ok(Self {
-            names,
-            category_kinds,
-            pavement,
-            text,
+            names: data.names,
+            category_kinds: data.category_districts,
+            pavement: data.pavement,
+            text: data.text,
         })
     }
 

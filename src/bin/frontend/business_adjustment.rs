@@ -210,6 +210,8 @@ pub struct Assets {
     apartment_numeric: Vec<(crate::business_edit::Action, [f32; 4])>,
     numeric_arrows: Vec<Surface>,
     block_names: Vec<u32>,
+    // 0x417830 initializes this once for the report, not on each opening.
+    remembered_row: std::cell::Cell<usize>,
 }
 // 417830 resolves these rectangles from bap_v2.tm in 640x480 units.
 // The supplied mesh's BAP_BACKING starts at x=34.56726; the cost, selling,
@@ -521,6 +523,7 @@ pub struct State {
     pub rows: Vec<Row>,
     stock_capacity: i32,
     row_hover: Option<usize>,
+    active_row: usize,
     pub apartment: Option<Apartment>,
     pub name: u32,
     block_name: u32,
@@ -537,6 +540,15 @@ pub struct State {
     tutorial_producer: Option<(u32, u32)>,
 }
 impl State {
+    fn edit_enabled(&self, action: crate::business_edit::Action) -> bool {
+        use crate::business_edit::Action;
+        self.edit_target.is_some()
+            && match action {
+                Action::Price { slot, .. } | Action::Stock { slot, .. } => slot == self.active_row,
+                Action::Apply => self.dirty_terms && self.edit_pending.is_none(),
+                _ => true,
+            }
+    }
     pub fn tutorial_control_pressed(&self) -> bool {
         self.pressed || self.edit_pressed.is_some() || self.arrow_pressed.is_some()
     }
@@ -574,7 +586,7 @@ impl State {
     }
     pub fn pointer(&mut self, assets: &Assets, point: Option<[i32; 2]>) {
         let row = point.and_then(|p| {
-            (0..self.rows.len()).find(|&row| {
+            (0..self.rows.len()).rev().find(|&row| {
                 let b = retail_row_bounds(&assets.regions, row);
                 let [x, y] = p.map(|v| v as f32 * 0.5);
                 // Original 4342c0 excludes the left and right edges.
@@ -585,15 +597,25 @@ impl State {
             self.row_hover = row;
             self.dirty = true;
         }
+        // 0x418fb0 changes the enabled arrows only on a new remembered row.
+        // 0x4166a0 resets the enabled row on business changes, not that memory.
+        if let Some(row) = row
+            && row != assets.remembered_row.get()
+            && self.edit_target.is_some()
+        {
+            assets.remembered_row.set(row);
+            self.active_row = row;
+            self.edit_pressed = None;
+            self.edit_repeat.cancel();
+            self.dirty = true;
+        }
         let edit = if self.edit_target.is_some() {
             point.and_then(|p| {
                 assets
                     .edit_controls(self)
                     .into_iter()
                     .find(|(action, bounds)| {
-                        (*action != crate::business_edit::Action::Apply
-                            || (self.dirty_terms && self.edit_pending.is_none()))
-                            && inside(p.map(|v| v as f32 * 0.5), *bounds)
+                        self.edit_enabled(*action) && inside(p.map(|v| v as f32 * 0.5), *bounds)
                     })
                     .map(|(action, _)| action)
             })
@@ -650,7 +672,7 @@ impl State {
         if down {
             if let Some(
                 action @ (Action::Price { .. } | Action::Stock { .. } | Action::Rent { .. }),
-            ) = self.edit_hover.filter(|_| self.edit_target.is_some())
+            ) = self.edit_hover.filter(|&action| self.edit_enabled(action))
             {
                 self.queue_edit(action);
                 self.edit_repeat.press();
@@ -710,6 +732,9 @@ impl State {
         if !self.closing
             && self.edit_target.is_some()
             && self.edit_pressed == self.edit_hover
+            && self
+                .edit_pressed
+                .is_some_and(|action| self.edit_enabled(action))
             && self.edit_repeat.held()
             && let Some(action) = self.edit_pressed
         {
@@ -1061,12 +1086,11 @@ impl Assets {
         fonts: &mut [Surface],
     ) -> Result<(), String> {
         use crate::business_edit::Action;
-        if state.edit_target.is_none() {
+        if state.edit_target.is_none() && state.apartment.is_some() {
             return Ok(());
         }
         for (action, b) in self.edit_controls(state) {
-            let disabled =
-                action == Action::Apply && (state.edit_pending.is_some() || !state.dirty_terms);
+            let disabled = !state.edit_enabled(action);
             let phase = if state.edit_hover == Some(action) && !disabled {
                 if state.edit_pressed == Some(action) {
                     2
@@ -1257,6 +1281,7 @@ impl Assets {
             apartment_numeric,
             numeric_arrows,
             block_names,
+            remembered_row: Default::default(),
         })
     }
     pub fn open(&self, scene: &Scene, building: usize) -> Result<Option<State>, String> {
@@ -1309,6 +1334,7 @@ impl Assets {
                 rows: vec![],
                 stock_capacity: 0,
                 row_hover: None,
+                active_row: 0,
                 apartment: Some(Apartment::from_record(record, false, false)?),
                 name: b
                     .business()
@@ -1365,6 +1391,7 @@ impl Assets {
                     .ok_or("adjustment business kind")?,
             ),
             row_hover: None,
+            active_row: 0,
             apartment: None,
             name: business.name_text_id,
             block_name: self.block_names[b.category],
@@ -1382,11 +1409,19 @@ impl Assets {
         }))
     }
     pub fn navigate(&self, scene: &Scene, state: &State, building: usize) -> Result<State, String> {
+        self.navigate_view(scene.into(), state, building)
+    }
+    fn navigate_view(
+        &self,
+        scene: RefreshScene<'_>,
+        state: &State,
+        building: usize,
+    ) -> Result<State, String> {
         if !state.navigation.contains(&building) {
             return Err("adjustment navigation target outside original list".into());
         }
         let mut next = self
-            .open(scene, building)?
+            .open_view(scene, building)?
             .ok_or("adjustment navigation target missing")?;
         if state.edit_target.is_none() {
             next.edit_target = None;
@@ -1977,6 +2012,7 @@ pub fn refresh_assets_fixture() -> Assets {
         apartment_numeric: vec![],
         numeric_arrows: vec![],
         block_names: vec![0; 52],
+        remembered_row: Default::default(),
     }
 }
 
@@ -2386,6 +2422,7 @@ mod tests {
             rows: retail_fixture().0,
             stock_capacity: 30,
             row_hover: None,
+            active_row: 0,
             apartment: None,
             name: 0,
             block_name: 0,
@@ -2401,6 +2438,201 @@ mod tests {
             tutorial_control: None,
             tutorial_producer: None,
         }
+    }
+
+    #[test]
+    fn retail_active_row_survives_two_business_navigation_without_enabling_remembered_row() {
+        use crate::business_edit::Action;
+        use openmt2001::render_scene::{InspectionBuilding, SavedBusinessInspection};
+        let mut assets = refresh_assets_fixture();
+        assets.products = vec![vec![2, 0]];
+        assets.regions = vec![[0.; 4]; 30];
+        assets.regions[1] = [35., 100., 635., 300.];
+        assets.regions[15] = [35., 145., 150., 247.];
+        assets.regions[5] = [40., 105., 50., 115.];
+        assets.regions[29] = [100., 260., 160., 284.];
+        assets.retail_numeric = (0..6)
+            .flat_map(|slot| {
+                [false, true].into_iter().flat_map(move |increase| {
+                    [
+                        (Action::Price { slot, increase }, 220.),
+                        (Action::Stock { slot, increase }, 400.),
+                    ]
+                    .map(|(action, x)| {
+                        let x = x + if increase { 15. } else { 0. };
+                        (
+                            action,
+                            [
+                                x,
+                                146. + slot as f32 * 17.,
+                                x + 10.,
+                                160. + slot as f32 * 17.,
+                            ],
+                        )
+                    })
+                })
+            })
+            .collect();
+        assets.tab = ui::synthetic_text_font(4, 8);
+        assets.strings = vec![vec![]; APPLY_LABEL + 1];
+        assets.apply_buttons = vec![Surface::solid(); 4];
+        assets.numeric_arrows = (0..8)
+            .map(|i| {
+                let mut surface = Surface::solid();
+                surface.pixels[0] = i;
+                surface
+            })
+            .collect();
+        let (_, mut record) = retail_fixture();
+        record[10] = 1;
+        record[0x21c] = 1;
+        record[0x208] = 1; // Also submit existing pending terms after the blocked click.
+        record[0x1f0..0x1f4].copy_from_slice(&3.5f32.to_le_bytes());
+        let buildings: Vec<_> = (0..2)
+            .map(|slot| InspectionBuilding {
+                category: 0,
+                saved_slot: None,
+                runtime_slot: Some(slot),
+                lot: [0; 4],
+                height: 1,
+                kind: 0,
+                quality: 0,
+                saved_business: None,
+                initialized_business: Some(SavedBusinessInspection {
+                    slot,
+                    record,
+                    owner_character: Some(0),
+                    business_type: 0,
+                    name_text_id: 0,
+                    account: openmt2001::economy::BusinessAccount {
+                        cost_balance: 0.,
+                        balance: 0.,
+                    },
+                }),
+                initialized_apartment: None,
+                saved_owner_character: None,
+                camera_entrance: None,
+                bounds: [[0.; 3]; 8],
+                center: [0.; 3],
+                radius: 1.,
+                translation: [0.; 3],
+            })
+            .collect();
+        let mut catalog = [[0; 116]; 45];
+        catalog[0][0x4c] = 2;
+        catalog[0][0x70..0x74].copy_from_slice(&5u32.to_le_bytes());
+        let catalog = BusinessCatalog::from_rows(catalog);
+        let commodities = [[0; 28]; 32];
+        let scene = RefreshScene {
+            buildings: &buildings,
+            catalog: Some(&catalog),
+            commodities: Some(&commodities),
+        };
+        let mut state = assets
+            .open_for_owner_view(scene, 0, Some(1))
+            .unwrap()
+            .unwrap();
+        state.edit_request = None;
+        let up = Action::Price {
+            slot: 1,
+            increase: true,
+        };
+        let draw = |state: &State| {
+            let mut surfaces = Vec::new();
+            assets
+                .prepare_edits(
+                    state,
+                    &mut surfaces,
+                    &mut [Surface::solid(), Surface::solid()],
+                )
+                .unwrap();
+            // Empty product rows submit no arrows; occupied rows have all four.
+            assert_eq!(surfaces.len(), 9);
+            surfaces[..8]
+                .iter()
+                .map(|s| s.pixels[0])
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(draw(&state), [0, 0, 4, 4, 3, 3, 7, 7]);
+        state.pointer(&assets, Some([160, 335]));
+        assert_eq!(state.active_row, 1);
+        assert_eq!(draw(&state), [3, 3, 7, 7, 0, 0, 4, 4]);
+        // Reach Next without crossing another product row, as in issue #1051.
+        state.pointer(&assets, Some([90, 220]));
+        state.mouse(true);
+        state.mouse(false);
+        let next_building = state.requested_building.take().unwrap();
+        state = assets.navigate_view(scene, &state, next_building).unwrap();
+        assert_eq!(state.building, 1);
+        assert_eq!(state.active_row, 0);
+        state.edit_request = None;
+        state.pointer(&assets, Some([480, 335]));
+        assert!(!state.edit_enabled(up));
+        state.mouse(true);
+        for _ in 0..20 {
+            state.held_update();
+        }
+        state.mouse(false);
+        assert_eq!(
+            state.take_edit_request(),
+            None,
+            "blocked press/hold/release queues no edit"
+        );
+        assert_eq!(state.rows[1].price, 3.5, "pending price remains unchanged");
+        state.pointer(&assets, Some([240, 540]));
+        state.mouse(true);
+        state.mouse(false);
+        assert_eq!(state.take_edit_request(), Some(Action::Apply));
+        let mut businesses = vec![[0; 544]; 600];
+        for (slot, business) in businesses.iter_mut().take(2).enumerate() {
+            *business = record;
+            business[0x210..0x214].copy_from_slice(&(slot as u32).to_le_bytes());
+        }
+        let mut submitted = Vec::new();
+        openmt2001::economy::submit_business_terms(&mut businesses, 0, |command, _| {
+            submitted.push(command);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(submitted.len(), 2);
+        assert!(
+            submitted
+                .iter()
+                .all(|command| command.terms.prices[1] == 3.5)
+        );
+        assert_eq!(businesses[1][0x1f0..0x1f4], 3.5f32.to_le_bytes());
+        // Leaving the report area does not clear memory. A different row does.
+        state.pointer(&assets, None);
+        state.pointer(&assets, Some([480, 335]));
+        assert!(!state.edit_enabled(up));
+        state.pointer(&assets, Some([160, 300]));
+        state.pointer(&assets, Some([480, 335]));
+        state.mouse(true);
+        assert_eq!(state.take_edit_request(), Some(up));
+        state.mouse(false);
+        let mut reopened = assets
+            .open_for_owner_view(scene, 0, Some(1))
+            .unwrap()
+            .unwrap();
+        reopened.pointer(&assets, Some([480, 335]));
+        assert!(
+            !reopened.edit_enabled(up),
+            "opening resets arrows but retains hover memory"
+        );
+        let mut readonly = assets
+            .open_for_owner_view(scene, 0, Some(2))
+            .unwrap()
+            .unwrap();
+        readonly.pointer(&assets, Some([160, 300]));
+        assert_eq!(
+            assets.remembered_row.get(),
+            1,
+            "foreign business cannot change memory"
+        );
+        assert_eq!(draw(&readonly), [3, 3, 7, 7, 3, 3, 7, 7]);
+        readonly.mouse(true);
+        readonly.mouse(false);
+        assert_eq!(readonly.take_edit_request(), None);
     }
 
     #[test]
@@ -2433,6 +2665,9 @@ mod tests {
             ]);
         for action in actions {
             let mut state = retail_state_fixture();
+            if let Action::Price { slot, .. } | Action::Stock { slot, .. } = action {
+                state.active_row = slot;
+            }
             state.edit_hover = Some(action);
             state.mouse(true);
             assert_eq!(state.take_edit_request(), Some(action), "initial press");
@@ -2562,6 +2797,7 @@ mod tests {
             state.held_update();
         }
         state.mouse(false);
+        state.active_row = 1;
         state.edit_hover = Some(minus);
         state.mouse(true);
         state.mouse(false);

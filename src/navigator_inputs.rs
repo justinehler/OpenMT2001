@@ -2,6 +2,7 @@
 //! owners and colours copied from the actual World and Manager at one worker
 //! boundary, and the PE tables they are read with. The binary's
 //! `navigator::upper` lays them out and draws them.
+use crate::executable::text_fields::TextEntry;
 use crate::{level_startup::World, pe::PeImage, player_manager::Manager};
 use std::sync::Arc;
 type Result<T> = std::result::Result<T, String>;
@@ -59,7 +60,7 @@ impl Tables {
         }
         let mut property_labels = [0; 52];
         for (i, v) in property_labels.iter_mut().enumerate() {
-            *v = word(image.at(0x5385a0 + i as u32 * 88, 4)?, 0);
+            *v = image.text_id(TextEntry::CategoryLabel(i as u32))?;
         }
         Ok(Self {
             palette,

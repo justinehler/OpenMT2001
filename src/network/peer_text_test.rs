@@ -64,8 +64,8 @@ pub fn snapshot_frame(text: &[u8], field: usize) -> Vec<u8> {
 }
 
 pub fn valid_metadata(text: &[u8], field: usize) -> bool {
-    !text.is_empty()
-        && text.len() <= if field == 0 { 16 } else { 31 }
+    (field == 2 || !text.is_empty())
+        && text.len() <= 31
         && text.iter().all(|&byte| byte >= 32 && byte != 127)
 }
 

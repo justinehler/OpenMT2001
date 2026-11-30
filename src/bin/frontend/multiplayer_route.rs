@@ -154,7 +154,14 @@ enum Target {
     Lobby(usize),
     Difficulty(usize),
     Chat,
+    Name,
     JoinButton,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LobbyFocus {
+    None,
+    Name,
+    Chat,
 }
 pub struct Route {
     pub request: Option<crate::intro::connected_start::Request>,
@@ -180,9 +187,11 @@ pub struct Route {
     token: i8,
     press: Option<Target>,
     browser_panel: BrowserPanel,
-    /// The lobby's Chat Window input (0x4a0ff0). It is the lobby's only text field, so
-    /// typing always goes here and Return sends it.
+    /// The lobby's Chat Window input (0x4a0ff0).
     chat_input: Vec<u8>,
+    /// Local name text, retained across blur and until its publication arrives.
+    name_input: Option<Vec<u8>>,
+    lobby_focus: LobbyFocus,
     /// The map popup a joining player sees at Start (0x49f1e0): downloading
     /// with Cancel, or the overwrite question with two answers.
     map_prompt: Option<MapStatus>,
@@ -284,6 +293,8 @@ impl Route {
             press: None,
             browser_panel: BrowserPanel::new(index, archive, installer)?,
             chat_input: vec![],
+            name_input: None,
+            lobby_focus: LobbyFocus::Chat,
             map_prompt: None,
             join_prompt: None,
             join_modal: Default::default(),
@@ -303,6 +314,8 @@ impl Route {
         self.busy = false;
         self.view = None;
         self.chat_input.clear();
+        self.name_input = None;
+        self.lobby_focus = LobbyFocus::Chat;
         self.catalog = catalog;
         self.name = name.to_vec();
         self.token = token as i8;
@@ -514,6 +527,8 @@ impl Route {
         self.notice = None;
         self.press = None;
         self.chat_input.clear();
+        self.name_input = None;
+        self.lobby_focus = LobbyFocus::Chat;
     }
     pub fn advance_highlight(&mut self) {
         if self.visible && self.page == Page::Lobby {
@@ -562,6 +577,8 @@ impl Route {
     fn apply_update(&mut self, update: Update) {
         match update {
             Update::Prepare(ticket) => {
+                self.name_input = None;
+                self.lobby_focus = LobbyFocus::Chat;
                 self.cancellation = self.worker.as_ref().map(Handle::cancellation);
                 let Some(worker) = self.worker.take() else {
                     return;
@@ -576,7 +593,31 @@ impl Route {
             Update::Probed(selection) => {
                 self.probed(selection);
             }
-            Update::Lobby(view) => {
+            Update::Lobby(mut view) => {
+                // Ready belongs to this client and changes at the click
+                // (0x4a1b40), before any roster acknowledgement arrives.
+                // An older publication must not undo a later local toggle.
+                if !view.host
+                    && let Some(old) = &self.view
+                    && !old.host
+                    && old.local_peer == view.local_peer
+                    && let Some(old_row) = old.snapshot.local_row(old.local_peer)
+                    && let Some(row) = view.snapshot.local_row(view.local_peer)
+                {
+                    view.snapshot.rows[row].player.ready = old.snapshot.rows[old_row].player.ready;
+                }
+                if view.snapshot.local_row(view.local_peer).is_none() {
+                    self.name_input = None;
+                    self.lobby_focus = LobbyFocus::Chat;
+                }
+                if self.lobby_focus != LobbyFocus::Name
+                    && let Some(row) = view.snapshot.local_row(view.local_peer)
+                    && self.name_input.as_ref() == Some(&view.snapshot.rows[row].player.name)
+                {
+                    // Keep the submitted text visible until its publication
+                    // arrives, rather than flashing the previous name.
+                    self.name_input = None;
+                }
                 self.clear_join_prompt();
                 self.view = Some(view);
                 self.page = Page::Lobby;
@@ -677,6 +718,25 @@ impl Route {
             description,
         ])
     }
+    fn start_available(&self) -> bool {
+        let Some(view) = &self.view else {
+            return false;
+        };
+        let snapshot = &view.snapshot;
+        // Original status() enables Start from occupancy/readiness. The
+        // click handler separately reads the text fields and refuses empties.
+        snapshot.validate().is_ok()
+            && snapshot
+                .rows
+                .iter()
+                .filter(|r| matches!(r.player.kind, RowKind::Human | RowKind::Ai))
+                .count()
+                > 1
+            && snapshot.rows.iter().all(|r| {
+                !matches!(r.player.kind, RowKind::Human | RowKind::Ai)
+                    || (r.player.ready && r.player.token >= 0)
+            })
+    }
     fn enabled(&self, id: usize) -> bool {
         let Some(view) = &self.view else {
             return false;
@@ -691,7 +751,7 @@ impl Route {
             12..=17 => view.host && local != Some(id - 12),
             18..=23 => local == Some(id - 18),
             24 => true,
-            25 => view.host && view.snapshot.start_enabled(),
+            25 => view.host && self.start_available(),
             _ => false,
         }
     }
@@ -740,6 +800,12 @@ impl Route {
                 .find(|(_, b, ..)| inside(*b, p))
                 .map(|(id, ..)| Target::Browser(*id)),
             Page::Lobby => {
+                let view = self.view.as_ref()?;
+                if let Some(row) = view.snapshot.local_row(view.local_peer)
+                    && inside(self.roster_panel.name_bounds(row).ok()?, p)
+                {
+                    return Some(Target::Name);
+                }
                 if inside(self.roster_panel.chat_bounds().ok()?, p) {
                     return Some(Target::Chat);
                 }
@@ -807,6 +873,16 @@ impl Route {
         }
         if down {
             self.press = target;
+            if self.page == Page::Lobby && self.notice.is_none() {
+                self.lobby_focus = match target {
+                    Some(Target::Name) => {
+                        self.focus_name();
+                        LobbyFocus::Name
+                    }
+                    Some(Target::Chat) => LobbyFocus::Chat,
+                    _ => LobbyFocus::None,
+                };
+            }
             if let Some(p) = p {
                 self.pointer(p);
             }
@@ -832,6 +908,7 @@ impl Route {
         p: Option<[f32; 2]>,
     ) -> Result<(), String> {
         match target {
+            Some(Target::Name) => (),
             Some(Target::Browser(0)) if !self.browser.join_only => self.open_host_setup()?,
             Some(Target::Browser(1)) => self.browser.editing = true,
             Some(Target::Browser(2)) => {
@@ -923,7 +1000,18 @@ impl Route {
                     25 => Action::Start,
                     _ => return Ok(()),
                 };
-                self.worker.as_ref().ok_or("Lobby closed")?.action(action)?;
+                let worker = self.worker.as_ref().ok_or("Lobby closed")?;
+                if action == Action::Start {
+                    worker.start_with_name(self.name_input.clone())?;
+                } else {
+                    worker.action(action)?;
+                }
+                if action == Action::Ready
+                    && let Some(view) = self.view.as_mut().filter(|view| !view.host)
+                    && let Some(row) = view.snapshot.local_row(view.local_peer)
+                {
+                    view.snapshot.rows[row].player.ready = !view.snapshot.rows[row].player.ready;
+                }
             }
             Some(Target::Difficulty(row)) => self
                 .worker
@@ -938,8 +1026,25 @@ impl Route {
         self.press = None;
         Ok(())
     }
-    /// Return on a focused field (443aa0). Lobby chat submits its text
-    /// and stays focused; the setup name field commits and loses focus.
+    fn focus_name(&mut self) {
+        if self.name_input.is_none()
+            && let Some(view) = &self.view
+            && let Some(row) = view.snapshot.local_row(view.local_peer)
+        {
+            self.name_input = Some(view.snapshot.rows[row].player.name.clone());
+        }
+    }
+    fn commit_name(&mut self) {
+        self.lobby_focus = LobbyFocus::None;
+        if let Some(name) = self.name_input.clone()
+            && let Some(worker) = &self.worker
+            && let Err(error) = worker.rename(name)
+        {
+            fail(error);
+        }
+    }
+    /// Return publishes a focused name and releases the keyboard (443aa0).
+    /// Lobby chat submits its text and stays focused.
     pub fn commit_text(&mut self) {
         match self.page {
             Page::Browser if self.is_editing() => {
@@ -947,7 +1052,8 @@ impl Route {
                     fail(error);
                 }
             }
-            Page::Lobby => {
+            Page::Lobby if self.lobby_focus == LobbyFocus::Name => self.commit_name(),
+            Page::Lobby if self.lobby_focus == LobbyFocus::Chat => {
                 let text = std::mem::take(&mut self.chat_input);
                 if let Some(worker) = &self.worker
                     && let Err(error) = worker.submit_chat(text, None)
@@ -970,7 +1076,7 @@ impl Route {
         match self.page {
             Page::Browser => self.browser.editing && self.worker.is_none(),
             Page::Setup => self.setup.as_ref().is_some_and(|s| s.name_focused),
-            Page::Lobby => true,
+            Page::Lobby => self.lobby_focus != LobbyFocus::None,
             _ => false,
         }
     }
@@ -979,10 +1085,21 @@ impl Route {
             return;
         }
         if self.page == Page::Lobby {
-            type_chat_text(&mut self.chat_input, text, |candidate| {
-                self.roster_panel
-                    .chat_text_width(&encode(&self.map, candidate)?)
-            });
+            if self.lobby_focus == LobbyFocus::Name
+                && let Some(name) = &mut self.name_input
+            {
+                crate::chat_panel::append_text(name, text, 31, 80, |candidate| {
+                    self.roster_panel
+                        .name_text_width(&encode(&self.map, candidate)?)
+                });
+                return;
+            }
+            if self.lobby_focus == LobbyFocus::Chat {
+                type_chat_text(&mut self.chat_input, text, |candidate| {
+                    self.roster_panel
+                        .chat_text_width(&encode(&self.map, candidate)?)
+                });
+            }
         } else if self.page == Page::Setup {
             if let Some(s) = &mut self.setup {
                 s.text(text);
@@ -999,7 +1116,15 @@ impl Route {
     }
     pub fn erase(&mut self) {
         if self.page == Page::Lobby {
-            self.chat_input.pop();
+            if self.lobby_focus == LobbyFocus::Name
+                && let Some(name) = &mut self.name_input
+            {
+                name.pop();
+                return;
+            }
+            if self.lobby_focus == LobbyFocus::Chat {
+                self.chat_input.pop();
+            }
             return;
         }
         if self.page == Page::Setup {
@@ -1058,6 +1183,8 @@ impl Route {
         self.request = None;
         self.busy = false;
         self.chat_input.clear();
+        self.name_input = None;
+        self.lobby_focus = LobbyFocus::Chat;
         self.worker = None;
         self.view = None;
         self.press = None;
@@ -1110,7 +1237,11 @@ impl Route {
                         _ => Kind::Empty,
                     },
                     token: usize::try_from(row.player.token).ok(),
-                    name: row.player.name.clone(),
+                    name: if row.peer == Some(view.local_peer) {
+                        self.name_input.as_ref().unwrap_or(&row.player.name).clone()
+                    } else {
+                        row.player.name.clone()
+                    },
                     ready: row.player.ready,
                     difficulty: row.difficulty as i32,
                 }
@@ -1134,10 +1265,11 @@ impl Route {
                     chat: chat.as_ref().map(|c| (c, self.chat_input.as_slice())),
                     network_host: Some(view.host),
                     visible: true,
-                    name_focused: false,
+                    name_focused: self.lobby_focus == LobbyFocus::Name,
+                    chat_focused: self.lobby_focus == LobbyFocus::Chat,
                     rows: &rows,
                     enabled: std::array::from_fn(|id| self.enabled(id)),
-                    start_enabled: view.snapshot.start_enabled(),
+                    start_enabled: self.start_available(),
                     local_row: view.snapshot.local_row(view.local_peer).unwrap_or(0),
                     closed: std::array::from_fn(|i| {
                         view.snapshot.rows[i].player.kind == RowKind::Closed
@@ -1745,6 +1877,8 @@ mod tests {
             press: None,
             browser_panel: BrowserPanel::inert(),
             chat_input: vec![],
+            name_input: None,
+            lobby_focus: LobbyFocus::Chat,
             map_prompt: None,
             join_prompt: None,
             join_modal: Default::default(),
@@ -1994,13 +2128,93 @@ mod tests {
         client
             .activate_inner(Some(Target::Lobby(id)), None)
             .unwrap();
-        poll_lobby_until(&mut client, |v| v.snapshot.revision > revision);
+        // Ready is local immediately, so its older acknowledgements can still
+        // precede this character result. Wait for the requested field itself.
+        poll_lobby_until(&mut client, |v| {
+            v.snapshot.revision > revision && v.snapshot.rows[row].player.token != original
+        });
         assert_ne!(
             client.view.as_ref().unwrap().snapshot.rows[row]
                 .player
                 .token,
             original
         );
+        client.back();
+        host.back();
+    }
+    #[test]
+    fn rapid_ready_clicks_update_arrow_gating_before_acknowledgement() {
+        let mut host = host_route();
+        let probe =
+            Handle::open_isolated(Open::Probe(host.view.as_ref().unwrap().address), None).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let selection = loop {
+            match probe.poll() {
+                Some(Update::Probed(selection)) => break selection,
+                Some(Update::Failed(error)) => panic!("{error}"),
+                _ => (),
+            }
+            assert!(std::time::Instant::now() < deadline, "probe did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        drop(probe);
+        let mut client = test_route();
+        client.worker = Some(
+            Handle::open_isolated(
+                Open::Join {
+                    selection,
+                    name: b"Guest".to_vec(),
+                    token: 2,
+                },
+                None,
+            )
+            .unwrap(),
+        );
+        poll_lobby_until(&mut client, |_| true);
+        let initial = client.view.as_ref().unwrap();
+        let revision = initial.snapshot.revision;
+        let row = initial.snapshot.local_row(initial.local_peer).unwrap();
+        let token = initial.snapshot.rows[row].player.token;
+        client
+            .activate_inner(Some(Target::Lobby(18 + row)), None)
+            .unwrap();
+        assert!(
+            client.view.as_ref().unwrap().snapshot.rows[row]
+                .player
+                .ready
+        );
+        assert!(!client.enabled(2 * row + 1));
+        // Ready gates both input and drawing immediately, even before poll.
+        client
+            .activate_inner(Some(Target::Lobby(2 * row + 1)), None)
+            .unwrap();
+        poll_lobby_until(&mut host, |v| v.snapshot.revision > revision);
+        assert!(host.view.as_ref().unwrap().snapshot.rows[row].player.ready);
+        client
+            .activate_inner(Some(Target::Lobby(18 + row)), None)
+            .unwrap();
+        assert!(
+            !client.view.as_ref().unwrap().snapshot.rows[row]
+                .player
+                .ready
+        );
+        assert!(client.enabled(2 * row + 1));
+        // The queued first acknowledgement cannot undo the second click.
+        client.poll();
+        assert!(
+            !client.view.as_ref().unwrap().snapshot.rows[row]
+                .player
+                .ready
+        );
+        assert!(client.enabled(2 * row + 1));
+        poll_lobby_until(&mut host, |v| v.snapshot.revision >= revision + 2);
+        poll_lobby_until(&mut client, |v| v.snapshot.revision >= revision + 2);
+        assert!(!host.view.as_ref().unwrap().snapshot.rows[row].player.ready);
+        assert_eq!(
+            host.view.as_ref().unwrap().snapshot.rows[row].player.token,
+            token
+        );
+        assert!(!client.enabled(0));
         client.back();
         host.back();
     }
@@ -2075,6 +2289,201 @@ mod tests {
             client.back();
             host.back();
         }
+    }
+
+    #[test]
+    fn own_name_press_routes_input_and_publishes_host_and_nonzero_guest() {
+        let mut host = host_route();
+        host.roster_panel.test_name_fields();
+        // Occupy row 1 with an AI, so the guest's transport slot 1 owns row 2.
+        host.worker
+            .as_ref()
+            .unwrap()
+            .action(Action::Kind(1))
+            .unwrap();
+        poll_lobby_until(&mut host, |v| v.snapshot.rows[1].player.kind == RowKind::Ai);
+        let probe =
+            Handle::open_isolated(Open::Probe(host.view.as_ref().unwrap().address), None).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let selection = loop {
+            match probe.poll() {
+                Some(Update::Probed(selection)) => break selection,
+                Some(Update::Failed(error)) => panic!("{error}"),
+                _ => (),
+            }
+            assert!(std::time::Instant::now() < deadline, "probe did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        drop(probe);
+        let mut guest = test_route();
+        guest.roster_panel.test_name_fields();
+        guest.worker = Some(
+            Handle::open_isolated(
+                Open::Join {
+                    selection,
+                    name: b"Guest".to_vec(),
+                    token: 3,
+                },
+                None,
+            )
+            .unwrap(),
+        );
+        poll_lobby_until(&mut guest, |_| true);
+        let peer = guest.view.as_ref().unwrap().local_peer;
+        assert_ne!(peer, 0);
+        assert_eq!(
+            guest.view.as_ref().unwrap().snapshot.local_row(peer),
+            Some(2)
+        );
+        assert_ne!(usize::from(peer), 2);
+        poll_lobby_until(&mut host, |v| v.snapshot.local_row(peer) == Some(2));
+        let before = host.view.as_ref().unwrap().snapshot.clone();
+        for (route, row, expected) in [
+            (&mut host, 0, b"Host!".as_slice()),
+            (&mut guest, 2, b"Guest!".as_slice()),
+        ] {
+            let point = [150., 110. + row as f32 * 30.];
+            assert!(route.target(point) == Some(Target::Name));
+            let remote = [150., 110. + (if row == 0 { 2 } else { 0 }) as f32 * 30.];
+            assert!(route.target(remote) != Some(Target::Name));
+            route.mouse(Some(point), true);
+            assert!(route.name_input.is_some(), "focus on press, before release");
+            route.text("x東京\n");
+            route.erase();
+            route.text("!");
+            route.mouse(None, false);
+            assert_eq!(route.name_input.as_deref(), Some(expected));
+            assert!(route.chat_input.is_empty());
+            route.commit_text();
+            assert_eq!(route.name_input.as_deref(), Some(expected));
+            poll_lobby_until(route, |v| v.snapshot.rows[row].player.name == expected);
+            assert!(!route.is_editing());
+            route.text("ignored");
+            route.erase();
+            route.commit_text();
+            assert!(route.chat_input.is_empty(), "Return does not focus chat");
+            // Empty Return publishes the empty row and prevents Start.
+            route.mouse(Some(point), true);
+            for _ in 0..expected.len() {
+                route.erase();
+            }
+            route.commit_text();
+            assert_eq!(route.name_input.as_deref(), Some(b"".as_slice()));
+            poll_lobby_until(route, |v| v.snapshot.rows[row].player.name.is_empty());
+            assert!(!route.view.as_ref().unwrap().snapshot.start_enabled());
+            route.mouse(Some(point), true);
+            route.text(std::str::from_utf8(expected).unwrap());
+            route.commit_text();
+            poll_lobby_until(route, |v| v.snapshot.rows[row].player.name == expected);
+            // Blur retains the visible draft but neither Ready nor chat
+            // submits it. A later focus/Return still submits that same draft.
+            route.mouse(Some(point), true);
+            route.text("?");
+            let ready = [450., 110. + row as f32 * 30.];
+            let revision = route.view.as_ref().unwrap().snapshot.revision;
+            route.mouse(Some(ready), true);
+            route.mouse(Some(ready), false);
+            assert!(!route.is_editing());
+            route
+                .activate_inner(Some(Target::Lobby(18 + row)), None)
+                .unwrap();
+            poll_lobby_until(route, |v| v.snapshot.revision > revision);
+            assert_eq!(
+                route.view.as_ref().unwrap().snapshot.rows[row].player.name,
+                expected
+            );
+            // Restore readiness after the blur check.
+            let revision = route.view.as_ref().unwrap().snapshot.revision;
+            route
+                .activate_inner(Some(Target::Lobby(18 + row)), None)
+                .unwrap();
+            poll_lobby_until(route, |v| v.snapshot.revision > revision);
+            let chat = [350., 310.];
+            route.mouse(Some(chat), true);
+            route.mouse(Some(chat), false);
+            assert!(route.name_input.is_some());
+            route.text("chat");
+            assert_eq!(route.chat_input, b"chat");
+            route.mouse(Some(point), true);
+            assert_eq!(route.name_input.as_deref().unwrap().last(), Some(&b'?'));
+            route.erase();
+            route.commit_text();
+            poll_lobby_until(route, |v| v.snapshot.rows[row].player.name == expected);
+        }
+        poll_lobby_until(&mut host, |v| v.snapshot.rows[2].player.name == b"Guest!");
+        let final_view = host.view.as_ref().unwrap();
+        for row in [1, 3, 4, 5] {
+            assert_eq!(final_view.snapshot.rows[row], before.rows[row]);
+        }
+        for row in [0, 2] {
+            assert_eq!(final_view.snapshot.rows[row].peer, before.rows[row].peer);
+            assert_eq!(
+                final_view.snapshot.rows[row].player.token,
+                before.rows[row].player.token
+            );
+            assert_eq!(
+                final_view.snapshot.rows[row].player.ready,
+                before.rows[row].player.ready
+            );
+        }
+        guest.back();
+        host.back();
+    }
+
+    #[test]
+    fn start_reads_the_visible_name_draft_after_blur() {
+        let mut route = host_route();
+        route.roster_panel.test_name_fields();
+        route
+            .worker
+            .as_ref()
+            .unwrap()
+            .action(Action::Kind(1))
+            .unwrap();
+        poll_lobby_until(&mut route, |v| v.snapshot.start_enabled());
+        let point = [150., 110.];
+        route.mouse(Some(point), true);
+        for _ in 0..4 {
+            route.erase();
+        }
+        route.mouse(Some([500., 400.]), true);
+        assert!(!route.is_editing());
+        assert_eq!(route.name_input.as_deref(), Some(b"".as_slice()));
+        assert!(route.start_available());
+        route.activate_inner(Some(Target::Lobby(25)), None).unwrap();
+        // A subsequent row edit exposes the value Start read locally, while
+        // proving the refused Start did not prepare a game.
+        route
+            .worker
+            .as_ref()
+            .unwrap()
+            .action(Action::Ready)
+            .unwrap();
+        poll_lobby_until(&mut route, |v| v.snapshot.rows[0].player.name.is_empty());
+        assert!(route.request.is_none());
+        assert!(route.name_input.is_none());
+        assert_eq!(
+            route.view.as_ref().unwrap().snapshot.rows[0].player.name,
+            b""
+        );
+        route.mouse(Some(point), true);
+        route.text("Draft");
+        route.mouse(Some([500., 400.]), true);
+        assert!(route.start_available());
+        route.activate_inner(Some(Target::Lobby(25)), None).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while route.request.is_none() {
+            route.poll();
+            assert!(std::time::Instant::now() < deadline, "Start missing");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(
+            route.request.as_ref().unwrap().ticket.view.snapshot.rows[0]
+                .player
+                .name,
+            b"Draft"
+        );
+        route.back();
     }
 
     #[test]

@@ -493,6 +493,14 @@ impl Inspection {
         .then_some(self.settings_menu.graphics.detail)
     }
     pub(super) fn open_options(&mut self) -> Result<(), String> {
+        if self
+            .live_status
+            .as_ref()
+            .is_some_and(|status| status.result_notice)
+        {
+            return Ok(());
+        }
+        self.cancel_navigator_input()?;
         self.game_options
             .open(self.live_status.as_ref().is_some_and(|s| s.running));
         // Before the first worker status, keep Save inert; authoritative
@@ -1225,6 +1233,21 @@ impl Inspection {
         });
         utility_report_category(selected, blocks, self.block_information.as_ref())
     }
+    pub(super) fn world_picking(&self) -> openmt2001::tutorial_two_interaction::State {
+        let mut picking = self
+            .live_status
+            .as_ref()
+            .map_or(Default::default(), |s| s.tutorial_interaction);
+        if self
+            .live_status
+            .as_ref()
+            .is_some_and(|s| s.tutorial_controls.picking_disabled)
+        {
+            picking.disable_all_picking();
+        }
+        picking
+    }
+
     pub(super) fn world_caption_pointer(
         &self,
         time: &crate::time_panel::Assets,

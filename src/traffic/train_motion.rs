@@ -14,11 +14,15 @@ pub struct Constants {
 }
 impl Constants {
     pub fn from_original(image: &crate::pe::PeImage<'_>, camera: [f32; 3]) -> Result<Self, String> {
+        let data = image.game_data()?;
+        let v = data
+            .get(crate::game_data::transport::TRAIN_MOTION)
+            .map_err(|e| e.to_string())?;
         Ok(Self {
-            speed_scale: image.f32_at(0x525248)?,
-            step: image.f32_at(0x525b74)?,
-            zero: image.f32_at(0x525040)?,
-            max_distance: image.f32_at(0x525028)?,
+            speed_scale: v.speed_scale,
+            step: v.step,
+            zero: v.zero,
+            max_distance: v.max_distance,
             origin: camera,
         })
     }
