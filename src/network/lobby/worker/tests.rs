@@ -369,6 +369,7 @@ fn in_flight_ready_edit_cannot_change_frozen_start_or_hide_prepare() {
     assert!(ready.snapshot.start_enabled());
     relay.held.store(true, Ordering::Relaxed);
     relay.requests_held.store(true, Ordering::Relaxed);
+    client.rename(b"name in flight".to_vec()).unwrap();
     client.action(Action::Ready).unwrap();
     assert!(
         client
@@ -2341,6 +2342,9 @@ fn removed_peers_late_edits_rejoins_chat_failure_and_eof_cannot_affect_the_lobby
         v.snapshot.rows[1].player.kind == network::RowKind::Ai
     });
     for message in [
+        Message::LobbyRequest(Request::Name {
+            name: b"Removed late name".to_vec(),
+        }),
         Message::LobbyRequest(Request::Edit {
             token: 9,
             ready: true,
@@ -2471,5 +2475,112 @@ fn peer_chat_all_admitted_bytes_and_maximum_length_keep_city_workers_bound() {
         }
         assert!(host.validate_binding(binding).is_ok());
         assert!(client.validate_binding(other).is_ok());
+    }
+}
+
+#[test]
+fn malformed_name_frames_disconnect_only_the_sender_and_keep_the_host_alive() {
+    use std::io::{Read, Write};
+    fn read_frame(socket: &mut std::net::TcpStream) -> network::Frame {
+        let mut bytes = vec![0; network::codec::HEADER];
+        socket.read_exact(&mut bytes).unwrap();
+        let length = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+        assert!(length <= network::codec::MAX_FRAME);
+        bytes.resize(network::codec::HEADER + length, 0);
+        socket
+            .read_exact(&mut bytes[network::codec::HEADER..])
+            .unwrap();
+        network::codec::decode(&bytes).unwrap()
+    }
+    let host = spawn_worker(owner(), host_open(settings())).unwrap();
+    let initial = lobby_view(&host, |_| true);
+    let (other, other_view) = join_lobby(owner(), initial.address, 2);
+    let other_row = other_view
+        .snapshot
+        .local_row(other_view.local_peer)
+        .unwrap();
+    let preserved = other_view.snapshot.rows[other_row].clone();
+    for (index, name) in [
+        vec![],
+        vec![b'x'; 32],
+        b"control\n".to_vec(),
+        vec![0],
+        vec![127],
+        vec![0x81],
+        vec![0x8d],
+        vec![0x8f],
+        vec![0x90],
+        vec![0x9d],
+        b"extra row".to_vec(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut socket = std::net::TcpStream::connect_timeout(&initial.address, WAIT).unwrap();
+        socket.set_read_timeout(Some(WAIT)).unwrap();
+        socket.set_write_timeout(Some(WAIT)).unwrap();
+        socket
+            .write_all(
+                &network::codec::encode(&network::Frame {
+                    session: [0; 16],
+                    sequence: 0,
+                    message: Message::Hello,
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        let welcome = read_frame(&mut socket);
+        let Message::Welcome { slot } = welcome.message else {
+            panic!("expected Welcome")
+        };
+        socket
+            .write_all(
+                &network::codec::encode(&network::Frame {
+                    session: welcome.session,
+                    sequence: 0,
+                    message: Message::LobbyRequest(Request::Join {
+                        name: b"Untrusted".to_vec(),
+                        token: 3,
+                    }),
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        loop {
+            if let Message::Lobby(snapshot) = read_frame(&mut socket).message
+                && snapshot.local_row(slot).is_some()
+            {
+                break;
+            }
+        }
+        lobby_view(&host, |v| v.snapshot.local_row(slot).is_some());
+        let mut bytes = network::codec::encode(&network::Frame {
+            session: welcome.session,
+            sequence: 1,
+            message: Message::LobbyRequest(Request::Name {
+                name: b"A".to_vec(),
+            }),
+        })
+        .unwrap();
+        bytes[network::codec::HEADER + 1] = name.len() as u8;
+        bytes.splice(network::codec::HEADER + 2.., name);
+        if index == 10 {
+            bytes.push(other_row as u8);
+        }
+        let length = (bytes.len() - network::codec::HEADER) as u32;
+        bytes[8..12].copy_from_slice(&length.to_le_bytes());
+        socket.write_all(&bytes).unwrap();
+        let removed = lobby_view(&host, |v| v.snapshot.local_row(slot).is_none());
+        assert_eq!(removed.snapshot.rows[other_row], preserved);
+        assert_eq!(removed.snapshot.rows[0].player.name, b"Host");
+        assert!(host.failure.lock().unwrap().is_none());
+        assert_eq!(host.owner.phase(), Ok(network::Phase::Lobby));
+        // A subsequent owned edit reaches the authority, proving it still processes input.
+        other.rename(format!("Other {index}").into_bytes()).unwrap();
+        lobby_view(&host, |v| {
+            v.snapshot.rows[other_row].player.name == format!("Other {index}").as_bytes()
+        });
+        other.rename(preserved.player.name.clone()).unwrap();
+        lobby_view(&host, |v| v.snapshot.rows[other_row] == preserved);
     }
 }
