@@ -325,3 +325,148 @@ fn citizen_home_and_workplace_links_require_matching_press_and_release() {
     activate_link(&mut held, Some(home), true);
     assert!(activate_link(&mut held, None, false).is_none());
 }
+
+fn linked_panel() -> (openmt2001::resident::AuxiliaryPool, State) {
+    let (pool, mut snapshot) = snapshot_fixture();
+    let link = openmt2001::citizen::Link {
+        category: 2,
+        building: 27,
+        business_kind: None,
+        category_kind: 1,
+    };
+    snapshot.report.home = Some(link.clone());
+    let report = snapshot.report.clone();
+    let (camera, controls) = super::super::fresh_city_camera();
+    let mut state = State::default();
+    state.select(
+        snapshot,
+        false,
+        Return {
+            controls: camera_producer::Controls {
+                camera,
+                controls,
+                inertia: openmt2001::camera::BlockCameraInertia::new(camera.eye, camera.target),
+                saved: false,
+                building: false,
+                building_angle: 0.,
+                selected: None,
+            },
+            raw: Capture::from_records([[0; 196]; 2]),
+            selection: None,
+            details: true,
+        },
+    );
+    state.panel = Some(Panel {
+        report,
+        scroll: 0,
+        prepared: Default::default(),
+        targets: vec![crate::locator::CitizenTarget {
+            bounds: [30., 100., 190., 120.],
+            link,
+        }],
+    });
+    (pool, state)
+}
+
+#[test]
+fn citizen_link_capture_passes_collapse_buttons_selector_arrows_and_panel_body() {
+    use winit::event::MouseButton::{Left, Middle, Right};
+    let (_pool, mut state) = linked_panel();
+    // Main toggle, Comparison toggle and its two selector arrows all lie in
+    // the old blanket report rectangle. None belongs to the synthetic link.
+    for point in [
+        [18., 18.],
+        [18., 315.],
+        [43., 315.],
+        [177., 315.],
+        [90., 270.],
+    ] {
+        for button in [Left, Right, Middle] {
+            for pressed in [true, false] {
+                assert_eq!(
+                    state.link_mouse(button, Some(point), pressed),
+                    (false, None)
+                );
+            }
+        }
+    }
+    assert!(state.active.is_some());
+}
+
+#[test]
+fn citizen_link_capture_owns_only_left_link_gestures_and_retires_outside_releases() {
+    use winit::event::MouseButton::{Left, Middle, Right};
+    let (_pool, mut state) = linked_panel();
+    let point = Some([70., 110.]);
+    for button in [Right, Middle] {
+        for pressed in [true, false] {
+            assert_eq!(state.link_mouse(button, point, pressed), (false, None));
+        }
+    }
+    // A drag that began in the world must release through the ordinary path.
+    assert_eq!(state.link_mouse(Left, None, true), (false, None));
+    assert_eq!(state.link_mouse(Left, point, false), (false, None));
+    assert_eq!(state.link_mouse(Left, point, true), (true, None));
+    assert_eq!(state.link_mouse(Left, None, false), (true, None));
+    assert_eq!(state.link_mouse(Left, point, false), (false, None));
+    assert_eq!(state.link_mouse(Left, point, true), (true, None));
+    let (consumed, link) = state.link_mouse(Left, point, false);
+    assert!(consumed);
+    assert_eq!(link, state.panel.as_ref().unwrap().report.home);
+    state.link_mouse(Left, point, true);
+    state.link_mouse(Right, point, true);
+    assert_eq!(state.link_mouse(Left, point, false), (false, None));
+    state.link_mouse(Left, point, true);
+    state.scroll = 1;
+    assert_eq!(state.link_mouse(Left, point, false), (true, None));
+}
+
+#[test]
+fn citizen_g_is_blocked_by_registered_tutorial_levels() {
+    use super::super::{camera_keys, process_frontend::PhysicalSample};
+    use openmt2001::level_catalog::{Catalog, Labels, Registration};
+    use winit::keyboard::{KeyCode, PhysicalKey};
+    let mut catalog = Catalog::default();
+    // 48d320 sets +85c for registration categories 1 and 7.
+    for (id, blocked) in [
+        (100000, true),
+        (700000, true),
+        (200000, false),
+        (300000, false),
+    ] {
+        let index = catalog
+            .register(
+                Registration {
+                    id,
+                    directory: vec![],
+                    checksum: 0,
+                    labels: Labels::Literal {
+                        title: vec![],
+                        description: vec![],
+                    },
+                },
+                true,
+                true,
+            )
+            .unwrap()
+            .unwrap();
+        catalog.selected = Some(index);
+        assert_eq!(catalog.selected_level().unwrap().tutorial(), blocked);
+        let action = camera_keys::Input::default().sample(
+            PhysicalSample::Key {
+                key: PhysicalKey::Code(KeyCode::KeyG),
+                down: true,
+                repeat: false,
+            },
+            camera_keys::Gates {
+                active: true,
+                resident_cycle: selected_level_busy(&catalog) == 0,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            action,
+            (!blocked).then_some(camera_keys::Action::NextResident)
+        );
+    }
+}

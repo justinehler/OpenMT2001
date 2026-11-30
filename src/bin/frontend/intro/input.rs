@@ -1605,18 +1605,21 @@ impl Intro {
                     return;
                 }
             }
-            if view.citizen.active.is_some()
-                && view.main_panel_visible()
-                && view.details_visible
-                && !view.strategic
-                && view
-                    .pointer
-                    .is_some_and(|[x, y]| (0..392).contains(&x) && (0..640).contains(&y))
-            {
-                if button == winit::event::MouseButton::Left
-                    && let Some(link) = view
-                        .citizen
-                        .link_mouse(view.pointer.map(|p| p.map(|v| v as f32 * 0.5)), pressed)
+            if view.citizen.active.is_some() {
+                let point = view.pointer.filter(|_| {
+                    view.main_panel_visible()
+                        && view.details_visible
+                        && !view.strategic
+                        && !view.toolbar_right_held
+                });
+                // Only the link owns its gesture. scene_pointer excludes the
+                // report body from world picking; sibling controls keep input.
+                let (consumed, link) = view.citizen.link_mouse(
+                    button,
+                    point.map(|p| p.map(|v| v as f32 * 0.5)),
+                    pressed,
+                );
+                if let Some(link) = link
                     && let Some(hit) = super::citizen::link_hit(
                         &link,
                         &self.assets.selection.blocks,
@@ -1632,9 +1635,11 @@ impl Intro {
                 {
                     view.save_dialog.fail(error);
                 }
-                view.mouse_buttons = [false; 2];
-                view.double_click.clear();
-                return;
+                if consumed {
+                    view.mouse_buttons[0] = false;
+                    view.double_click.clear();
+                    return;
+                }
             }
             if button == winit::event::MouseButton::Left
                 && let Some(policy) = self

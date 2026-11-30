@@ -184,9 +184,16 @@ impl State {
     }
     pub(super) fn link_mouse(
         &mut self,
+        button: winit::event::MouseButton,
         point: Option<[f32; 2]>,
         pressed: bool,
-    ) -> Option<openmt2001::citizen::Link> {
+    ) -> (bool, Option<openmt2001::citizen::Link>) {
+        if button != winit::event::MouseButton::Left {
+            if button == winit::event::MouseButton::Right && pressed {
+                self.link_pressed = None;
+            }
+            return (false, None);
+        }
         // A refreshed/scrolled report cannot activate a stale prepared row.
         let target = self
             .panel
@@ -205,7 +212,13 @@ impl State {
                     .find(|target| point.is_some_and(|p| target.contains(p)))
             })
             .map(|target| target.link.clone());
-        activate_link(&mut self.link_pressed, target, pressed)
+        let consumed = if pressed {
+            target.is_some()
+        } else {
+            self.link_pressed.is_some()
+        };
+        let link = activate_link(&mut self.link_pressed, target, pressed);
+        (consumed, link)
     }
     pub(super) fn panel(
         &mut self,
@@ -248,7 +261,8 @@ fn activate_link(
     }
 }
 
-/// 0x48dbf0 returns one for any nonzero selected-record +85c, zero for null.
+/// 0x48dbf0 reads the selected level's tutorial flag (+85c), zero for null.
+/// Registration 0x48d320 sets it for level categories 1 and 7.
 pub(super) fn selected_level_busy(catalog: &openmt2001::level_catalog::Catalog) -> u8 {
     u8::from(
         catalog
