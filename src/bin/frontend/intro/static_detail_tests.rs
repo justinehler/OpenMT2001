@@ -53,8 +53,8 @@ fn scenario9_static_detail_scale_reaches_live_city() {
                         }
                     }
                 }
-                if building.selected.index == 1959 {
-                    assert_eq!(building.spec.block, "MARVIN_GARDENS");
+                if building.spec.block == "MARVIN_GARDENS" && building.spec.lot == [2, 0, 3, 4] {
+                    assert_eq!(building.selected.index, 1959);
                     assert_eq!(source.height(), 9);
                     let row = identity
                         .renderer_templates
