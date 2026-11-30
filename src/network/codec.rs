@@ -5,7 +5,8 @@
 //! Tags: 1=roster, 2=start, 3=committed transfer, 4=Hello, 5=Welcome,
 //! 6=lobby snapshot, 7=client lobby request, 8=denied, 9=read-only probe,
 //! Lobby request subtypes: 0=join, 1=legacy absolute edit, 2=character direction
-//! (signed byte), 3=ready toggle. New actions require peers supporting 2/3;
+//! (signed byte), 3=ready toggle, 4=owned name (blob). New actions require peers
+//! supporting their subtype;
 //! existing request and snapshot encodings are unchanged.
 //! 10=validated startup content, 11=start commit, 12=start content failure,
 //! 13=command request, 14=ordered command commit, 15=kind8 deadline, 16=command rejected, 17=barrier, 18=state sample, 19=chat (payload sender, recipient mask, text),
@@ -223,6 +224,10 @@ pub fn encode(frame: &Frame) -> Result<Vec<u8>> {
                     payload.extend_from_slice(&[2, *direction as u8]);
                 }
                 Request::ToggleReady => payload.push(3),
+                Request::Name { name } => {
+                    payload.push(4);
+                    blob(&mut payload, name);
+                }
             }
             7
         }
@@ -671,6 +676,9 @@ pub fn decode(bytes: &[u8]) -> Result<Frame> {
                 direction: reader.byte()? as i8,
             },
             3 => Request::ToggleReady,
+            4 => Request::Name {
+                name: reader.blob()?,
+            },
             _ => return Err(Error::Tag),
         }),
         1 => {
