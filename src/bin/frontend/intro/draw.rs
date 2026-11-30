@@ -632,6 +632,24 @@ impl Intro {
     }
 
     pub fn draw(&mut self, presenter: &Presenter) -> Result<(), String> {
+        let saved_city = self.presenting_saved_city();
+        let result = self.draw_inner(presenter);
+        if saved_city || self.presenting_saved_city() {
+            result.map_err(|error| format!("Load Game: present saved city: {error}"))
+        } else {
+            result
+        }
+    }
+
+    fn presenting_saved_city(&self) -> bool {
+        (self.loading.is_some() && !self.loading_from_setup && !self.loading_connected)
+            || self
+                .inspection
+                .as_ref()
+                .is_some_and(|view| view.saved_camera)
+    }
+
+    fn draw_inner(&mut self, presenter: &Presenter) -> Result<(), String> {
         let _stage = openmt2001::stall_stage!("Intro draw");
         // Failed/cancelled loads return to the frontend without a retained city.
         // An accepted start below arms monitoring again in this same draw pass.
@@ -785,7 +803,8 @@ impl Intro {
                     .as_ref()
                     .is_some_and(|s| s.result_request.is_some() || s.result_review.is_some())
         }) {
-            self.inspection_update()?;
+            self.inspection_update()
+                .map_err(|error| format!("Update city camera: {error}"))?;
         }
         self.poll_world_sessions()?;
         self.poll_adjustment()?;
