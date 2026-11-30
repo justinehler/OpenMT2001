@@ -1228,20 +1228,7 @@ fn tutorial_eight(mode: crate::compatibility::Mode) {
         file: &file,
     };
 
-    struct Scratch(std::path::PathBuf);
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-    let scratch = Scratch(openmt2001::fixtures::scratch("TEST_SCRATCH").join(format!(
-                "tutorial8-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            )));
+    let scratch = openmt2001::fixtures::ScratchDirectory::new("TEST_SCRATCH");
     fs::create_dir_all(&scratch.0).unwrap();
     let profile = scratch.0.join("progress.profile");
     let mut session = Session::initialize_campaign_compatible(
