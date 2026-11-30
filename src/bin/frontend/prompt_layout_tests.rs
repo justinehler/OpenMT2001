@@ -344,6 +344,32 @@ fn synchronization_warning_ids_render_through_the_prompt_owner() {
 }
 
 #[test]
+fn late_command_warning_uses_the_blocking_prompt_owner_and_original_literal_id() {
+    use openmt2001::network::{
+        commands::LATE_MESSAGE,
+        synchronization::sample::{Dialogs, WARNING_TITLE},
+    };
+    let mut assets = synthetic_assets();
+    for id in [LATE_MESSAGE, WARNING_TITLE] {
+        assets.warning_strings.insert(id, vec![b'W' - 32; 8]);
+    }
+    let mut dialogs = Dialogs::default();
+    dialogs.push(LATE_MESSAGE);
+    let mut state = State::default();
+    state.submit(dialogs.next_request().unwrap());
+    assert!(dialogs.is_waiting());
+    assert!(dialogs.next_request().is_none());
+    let surfaces = assets
+        .message_surfaces(&state, true, [0.; 2], None)
+        .unwrap();
+    assert!(portraits_drawn(&surfaces).is_empty());
+    assert!(surfaces.iter().any(|s| !s.vertices.is_empty()));
+    state.dialog_button(0);
+    assert!(dialogs.dismiss(state.take_dialog_replies()[0]));
+    assert!(!dialogs.is_waiting());
+}
+
+#[test]
 fn abandonment_prompt_and_unknown_portraits_draw_without_portrait() {
     let assets = synthetic_assets();
     assert_eq!(

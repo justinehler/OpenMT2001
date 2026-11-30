@@ -691,7 +691,7 @@ impl Intro {
                             } else {
                                 menu.load.message = None;
                             }
-                            presenter.window.set_title("OpenMT2001 - city inspection (simulation paused) / arrows pan, right-drag orbit/zoom, Esc returns");
+                            presenter.set_title("OpenMT2001 - city inspection (simulation paused) / arrows pan, right-drag orbit/zoom, Esc returns");
                         }
                         Err(e) => {
                             if refreshing {

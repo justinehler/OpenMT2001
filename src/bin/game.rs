@@ -43,6 +43,9 @@ mod headless;
 mod intro;
 #[path = "frontend/load.rs"]
 mod load;
+#[cfg(target_os = "macos")]
+#[path = "frontend/macos_log.rs"]
+mod macos_log;
 #[path = "frontend/menu.rs"]
 mod menu;
 #[path = "frontend/multiplayer_launch.rs"]
@@ -58,14 +61,23 @@ mod skirmish_setup;
 #[path = "frontend/time_panel.rs"]
 pub mod time_panel;
 fn main() -> std::process::ExitCode {
-    if std::env::args().nth(1).as_deref() == Some("headless") {
-        std::process::exit(headless::main(std::env::args().skip(2)));
-    }
     use std::io::IsTerminal;
     let mut launch = openmt2001::player_config::native::Launch::new(
         std::env::args_os().nth(1).is_some(),
         std::io::stderr().is_terminal(),
     );
+    // Capture launch context before Finder redirects stderr to its log.
+
+    #[cfg(target_os = "macos")]
+    if std::env::args().nth(1).as_deref() != Some("headless")
+        && let Err(error) = macos_log::initialize()
+    {
+        eprintln!("Cannot open the OpenMT2001 log: {error}");
+    }
+    eprintln!("{}", openmt_frontend::build_info::startup_line());
+    if std::env::args().nth(1).as_deref() == Some("headless") {
+        std::process::exit(headless::main(std::env::args().skip(2)));
+    }
     match app::run(&mut launch) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {

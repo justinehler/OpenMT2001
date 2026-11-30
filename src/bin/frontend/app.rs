@@ -489,7 +489,7 @@ impl App {
         if self.stage == 3
             && let Some(p) = &self.presenter
         {
-            p.window.set_title("OpenMT2001 - loading original intro");
+            p.set_title("OpenMT2001 - loading original intro");
         }
     }
 }
@@ -498,7 +498,8 @@ impl ApplicationHandler for App {
         if self.presenter.is_some() {
             return;
         }
-        let attributes = Window::default_attributes().with_title("OpenMT2001");
+        let attributes = Window::default_attributes()
+            .with_title(openmt_frontend::build_info::window_title("OpenMT2001"));
         let attributes = match self.window_size {
             Some((width, height)) => {
                 attributes.with_inner_size(winit::dpi::PhysicalSize::new(width, height))
@@ -934,7 +935,7 @@ impl App {
                                             .as_ref()
                                             .unwrap()
                                             .reset_presentation_profile();
-                                        self.presenter.as_ref().unwrap().window.set_title(
+                                        self.presenter.as_ref().unwrap().set_title(
                                             "OpenMT2001 - original 3D intro / main menu",
                                         );
                                         eprintln!("Boot stage: original 3D intro");

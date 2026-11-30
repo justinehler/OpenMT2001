@@ -35,12 +35,14 @@ are published every night as the
 They contain only the engine; you still need your own game files.
 
 1. Download and extract the archive for your platform.
-2. The builds are unsigned. On macOS, clear the download quarantine first:
-   `xattr -dr com.apple.quarantine openmt2001-macos-arm64`. On Windows,
+2. The builds are unsigned. On macOS, clear the download quarantine on the
+   extracted app first: `xattr -dr com.apple.quarantine "/path/to/OpenMT2001.app"`.
+   Only do this for a build you trust. On Windows,
    choose "More info", then "Run anyway" if SmartScreen warns. On Linux,
    install the ALSA and xkbcommon runtime libraries (`libasound2`,
    `libxkbcommon0`) if they are missing.
-3. Open `openmt2001` (or `openmt2001.exe`) and choose your installed Monopoly
+3. Double-click `OpenMT2001.app` on macOS, or open `openmt2001`
+   (`openmt2001.exe` on Windows), and choose your installed Monopoly
    Tycoon folder once. The folder should contain `mc.exe`, `gamedata/`, `max/`,
    `scripts/` and `language/`. The v1.4 patch is recommended. Older,
    modified or unrecognized files show a notice and are attempted best effort;
@@ -64,6 +66,32 @@ They contain only the engine; you still need your own game files.
 
 Install FFmpeg on PATH, or pass `--ffmpeg /path/to/ffmpeg`; it is required for
 movies and compressed audio, including when using `--menu`.
+
+### macOS application
+
+Extract `OpenMT2001.app`, move it to a location of your choice (such
+as `~/Applications`), and double-click it in Finder. No Terminal window is
+needed. The app runs natively on Apple Silicon; its metadata records the
+minimum macOS version required by the packaged engine and decoder.
+
+On first launch, choose your installed Monopoly Tycoon folder in the native
+picker. Setup saves the paths for later launches; moving or removing those
+files brings setup back automatically. To choose another folder manually, run
+`open "/path/to/OpenMT2001.app" --args --setup`. The same setup and path-override
+rules above apply on every platform.
+
+Finder starts the app without a shell and with a minimal PATH. Startup errors,
+native messages and panic output are saved to
+`~/Library/Logs/OpenMT2001/openmt2001.log`. In Finder, choose **Go → Go to
+Folder** and paste `~/Library/Logs/OpenMT2001` to find it. Logs append across
+launches; on a launch after 8 MiB, the old log becomes `openmt2001.previous.log`.
+Fatal startup errors from Finder also show a dialog; the same error is written
+to the log first. Terminal and explicit-path launches use their output stream
+without dialogs. Profiles, saves and engine
+settings use `~/Library/Application Support/OpenMT2001`; Alt+F5 screenshots
+are saved in its `screenshots` folder. The app never needs to write inside
+its bundle. Allow local-network access when using multiplayer; it is used
+to discover and connect to other players.
 
 ## Running a source build
 
