@@ -220,8 +220,62 @@ impl Patch {
     }
 
     pub fn plan(&self, selection: Selection<'_>) -> io::Result<Plan> {
-        let selected = self.cabinet.plan(selection.components)?;
-        let indices: HashSet<_> = selected.files.iter().map(|f| f.index).collect();
+        // Resolve selection against metadata first. Installer groups can have
+        // display labels that are not filesystem names; never ask the inner
+        // extractor to plan those excluded groups, even for `All`.
+        let mut indices = HashSet::new();
+        match selection.components {
+            installshield::Selection::All => {
+                indices.extend(self.entries.iter().map(|entry| entry.index));
+            }
+            installshield::Selection::Groups(names) => {
+                for name in names {
+                    if !self
+                        .cabinet
+                        .file_groups()
+                        .iter()
+                        .any(|group| group.name == *name)
+                    {
+                        return Err(invalid("unknown patch file group"));
+                    }
+                    indices.extend(
+                        self.entries
+                            .iter()
+                            .filter(|entry| entry.group == *name)
+                            .map(|entry| entry.index),
+                    );
+                }
+            }
+            installshield::Selection::Components(names) => {
+                for name in names {
+                    let component = self
+                        .cabinet
+                        .components()
+                        .iter()
+                        .find(|component| component.name == *name)
+                        .ok_or_else(|| invalid("unknown patch component"))?;
+                    indices.extend(
+                        self.entries
+                            .iter()
+                            .filter(|entry| component.file_groups.contains(&entry.group))
+                            .map(|entry| entry.index),
+                    );
+                }
+            }
+            installshield::Selection::Files(files) => {
+                for &index in files {
+                    if !self
+                        .cabinet
+                        .files()
+                        .get(index)
+                        .is_some_and(|file| file.valid)
+                    {
+                        return Err(invalid("invalid patch file index"));
+                    }
+                    indices.insert(index);
+                }
+            }
+        }
         for language in selection.languages {
             if !self.entries.iter().any(|entry| {
                 indices.contains(&entry.index)

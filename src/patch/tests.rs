@@ -39,12 +39,7 @@ fn inner() -> Vec<(String, Vec<u8>)> {
             "tycoon.bin",
             b"synthetic translation".to_vec(),
         ),
-        (
-            "_Support_English_Files",
-            "",
-            "support.dll",
-            b"unused".to_vec(),
-        ),
+        ("Installer/Support", "", "support.dll", b"unused".to_vec()),
     ];
     let mut descriptor = vec![0; 4096];
     put32(&mut descriptor, 12, 4096);
