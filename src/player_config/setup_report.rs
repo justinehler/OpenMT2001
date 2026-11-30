@@ -24,8 +24,10 @@ impl SourceSpec {
                 "Installed folder"
             } else if source.is_file() {
                 "ISO disc image"
+            } else if mounted_disc(source) {
+                "Mounted disc"
             } else {
-                "Disc folder / mounted disc"
+                "Disc folder"
             }
             .into(),
             version: discovery::executable_version(&hash).into(),
@@ -85,4 +87,35 @@ impl SetupReport {
         lines.push("Save setup and start? Cancel keeps your previous setup.".into());
         lines.join("\n\n")
     }
+}
+
+#[cfg(target_os = "linux")]
+fn mounted_disc(source: &Path) -> bool {
+    std::fs::read_to_string("/proc/self/mountinfo").is_ok_and(|text| {
+        let Ok(source) = source.canonicalize() else {
+            return false;
+        };
+        text.lines().any(|line| {
+            let Some((fields, filesystem)) = line.split_once(" - ") else {
+                return false;
+            };
+            let kind = filesystem.split_whitespace().next().unwrap_or("");
+            if !["iso9660", "udf", "fuse.fuseiso"].contains(&kind) {
+                return false;
+            }
+            let Some(mount) = fields.split_whitespace().nth(4) else {
+                return false;
+            };
+            let mount = mount
+                .replace("\\040", " ")
+                .replace("\\011", "\t")
+                .replace("\\012", "\n")
+                .replace("\\134", "\\");
+            source.starts_with(mount)
+        })
+    })
+}
+#[cfg(not(target_os = "linux"))]
+fn mounted_disc(_: &Path) -> bool {
+    false
 }

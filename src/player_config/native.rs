@@ -102,6 +102,9 @@ trait Dialogs {
         Ok(true)
     }
     fn retry(&mut self, message: &str) -> bool;
+    fn retry_patch(&mut self, message: &str) -> bool {
+        self.retry(message)
+    }
     fn pick_patch(&mut self, _source: &str) -> PatchChoice {
         PatchChoice::Skip
     }
@@ -241,6 +244,12 @@ impl Dialogs for NativeDialogs<'_> {
             window.update(progress)
         })
     }
+    fn retry_patch(&mut self, message: &str) -> bool {
+        MessageDialog::new().set_title("OpenMT2001 patch")
+            .set_level(MessageLevel::Error)
+            .set_description(format!("{message}\n\nChoose OK to choose another patch or skip it, or Cancel to quit setup."))
+            .set_buttons(MessageButtons::OkCancel).show() == MessageDialogResult::Ok
+    }
     fn retry(&mut self, message: &str) -> bool {
         retry(message)
     }
@@ -289,7 +298,9 @@ fn finish(
             report.findings.push(
                 notice
                     .message
-                    .trim_end_matches("\n\nContinue with this copy?")
+                    .split("\n\nOpenMT2001 will try")
+                    .next()
+                    .unwrap_or(&notice.message)
                     .into(),
             );
         }
@@ -382,9 +393,7 @@ fn optional_patch(
                 let plan = match super::patch_overlay::OverlayPlan::open(&paths, &patch) {
                     Ok(plan) => plan,
                     Err(error) => {
-                        if dialogs.retry(&format!(
-                            "{error}\nChoose a patch again, skip the patch, or cancel setup."
-                        )) {
+                        if dialogs.retry_patch(&error) {
                             continue;
                         }
                         return Ok(None);
@@ -396,7 +405,20 @@ fn optional_patch(
                 )
                 .map_err(|e| e.to_string())?;
                 if !dialogs.confirm_disc(&format!("Patch staging and overlay need {} bytes under '{}'; {available} bytes available. Your source and patch stay unchanged. Continue?", plan.total_bytes, data.display())) { return Ok(None); }
-                let staged = dialogs.extract_patch(&plan, &data)?;
+                let staged = match dialogs.extract_patch(&plan, &data) {
+                    Ok(staged) => staged,
+                    Err(error)
+                        if error.ends_with("Extraction cancelled; configuration unchanged") =>
+                    {
+                        return Ok(None);
+                    }
+                    Err(error) => {
+                        if dialogs.retry_patch(&error) {
+                            continue;
+                        }
+                        return Ok(None);
+                    }
+                };
                 let mut updated = config.clone();
                 staged.record(&mut updated);
                 let mut report = SetupReport::inspect(source, &staged.paths)?;
@@ -618,7 +640,7 @@ fn resolve_workflow(
                         &data_directory,
                         source,
                     )?;
-                    if result.is_some() && updated.extensions.get("patch_overlay").is_none() {
+                    if result.is_some() && !updated.extensions.contains_key("patch_overlay") {
                         staged.retain();
                     }
                     *config = updated;
@@ -949,6 +971,48 @@ mod tests {
         );
         assert_eq!(std::fs::read(&file).unwrap(), before);
         assert_eq!(std::fs::read_dir(data).unwrap().count(), 0);
+    }
+    #[test]
+    fn malformed_patch_can_be_skipped_in_the_same_source_attempt() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = install(&temp.path().join("game"));
+        let patch = temp.path().join("bad-patch.exe");
+        std::fs::write(&patch, b"invented invalid patch").unwrap();
+        struct Recover(Ui);
+        impl Dialogs for Recover {
+            fn pick_folder(&mut self) -> Option<PathBuf> {
+                self.0.pick_folder()
+            }
+            fn retry(&mut self, _: &str) -> bool {
+                panic!("must not ask for another source")
+            }
+            fn retry_patch(&mut self, message: &str) -> bool {
+                self.0.errors.push(message.into());
+                true
+            }
+            fn pick_patch(&mut self, source: &str) -> PatchChoice {
+                self.0.pick_patch(source)
+            }
+            fn final_report(&mut self, message: &str, warning: bool) -> bool {
+                self.0.final_report(message, warning)
+            }
+            fn continue_version(&mut self, _: &str) -> bool {
+                true
+            }
+        }
+        let mut ui = Recover(Ui::new(vec![source.assets]));
+        ui.0.patch = Some(patch);
+        let file = temp.path().join("config/config.json");
+        assert!(
+            resolve_setup_at(true, &file, missing(temp.path()), &mut ui)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(ui.0.picks, 1);
+        assert_eq!(ui.0.patch_picks, 2);
+        assert_eq!(ui.0.reports.len(), 1);
+        assert_eq!(ui.0.errors.len(), 1);
+        assert!(Config::load(&file).unwrap().game.is_some());
     }
     #[test]
     #[ignore = "requires supplied original executable versions; opens no UI"]

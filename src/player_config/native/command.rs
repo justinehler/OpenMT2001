@@ -107,7 +107,7 @@ fn resolve_options(
     options: Options,
     launch: &mut Launch,
 ) -> Result<Option<GamePaths>, String> {
-    if !options.supplied() && !(options.non_interactive && setup) {
+    if !(options.supplied() || options.non_interactive && setup) {
         if options.non_interactive {
             launch.automation = true;
         }
@@ -116,6 +116,7 @@ fn resolve_options(
     // Explicit source options, tests and CI never invoke native controls.
     let file = config_path()?;
     let mut config = Config::load(&file)?;
+    let reuse_saved = options.source.is_none();
     let source = options.source.or_else(|| {
         config.extensions.get("setup_source")
             .and_then(|value| serde_json::from_value::<SourceSpec>(value.clone()).ok())
@@ -127,7 +128,18 @@ fn resolve_options(
         .unwrap_or_else(super::super::disc::data_directory)?;
     let mut dialogs = ConsoleDialogs {
         source: Some(source),
-        patch: options.patch,
+        patch: options.patch.or_else(|| {
+            reuse_saved
+                .then(|| {
+                    config
+                        .extensions
+                        .get("patch_overlay")?
+                        .get("patch")?
+                        .as_str()
+                        .map(PathBuf::from)
+                })
+                .flatten()
+        }),
         error: None,
         save: setup,
         locale: options.locale,
