@@ -2117,11 +2117,14 @@ impl Intro {
                         && view.scene_pointer().is_some()
                     {
                         let mut picked = view.scene_pointer().and_then(|point| {
-                            self.assets.selection.pick(
+                            self.assets.selection.pick_restricted(
                                 view.camera,
                                 &view.scene,
                                 point,
                                 view.selected,
+                                view.live_status.as_ref().and_then(|status| {
+                                    status.tutorial_interaction.building_restriction()
+                                }),
                             )
                         });
                         let tutorial_pick = picked.and_then(|hit| {

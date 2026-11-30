@@ -1352,6 +1352,7 @@ struct Inspection {
     navigator: PreparedScene,
     navigator_owners: Vec<Option<crate::navigator::Owner>>,
     navigator_bounds: [f32; 4],
+    navigator_hover: crate::navigator::CaptionHover,
     navigator_pressed: bool,
     tutorial_go_to_block_pressed: bool,
     tooltip: Option<PreparedScene>,
