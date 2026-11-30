@@ -71,11 +71,11 @@ def probes(case, slot):
                  (0x16, struct.pack("<ihB", 1, 32767, owner))]
         return [(13, request(100000 + i, owner, kind, payload))
                 for i, (kind, payload) in enumerate(pairs)]
-    if case in ("inbox", "flood"):
+    if case in ("inbox", "flood", "flood-sustained"):
         packets = [(20, inbox(slot, 0xff, kind, 0xffffffff, 0xffffffff))
                    for kind in [0x22, 0x23, 0x24, 0x26, 0x27, 0x29, 0x2a,
                                 0x2e, 0x2f, 0x30, 0x32, 0x33, 0x34]]
-        return packets * (1000 if case == "flood" else 1)
+        return packets * {"inbox": 1, "flood": 1000, "flood-sustained": 20}[case]
     if case in ("quote-max", "quote-max-one"):
         # One construction whose quote components are finite but enormous:
         # all four, or only the first.
@@ -155,6 +155,7 @@ LOBBY_AUTHORITY = {
     "lobby-map-chunk": (22, bytes([1]) + b"a" + bytes([1]) + struct.pack("<H", 0xffff)),
     "lobby-directory": (24, bytes([0xff])),
 }
+SUSTAINED_SECONDS = 90
 FRAMING = ("malformed", "truncated", "oversized", "session", "sequence")
 
 
@@ -308,6 +309,7 @@ class Relay:
             buffers = {s: bytearray() for s in sockets}
             queues = {s: bytearray() for s in sockets}
             session, next_sequence, delta, slot = None, 0, 0, None
+            flood_until = 0
             while not self.stop.is_set():
                 if self.fire.is_set() and session and slot and not self.injected.is_set():
                     output = bytearray()
@@ -333,6 +335,15 @@ class Relay:
                         self.sent += 1
                     queues[server].extend(output)
                     self.injected.set()
+                    flood_until = time.monotonic() + SUSTAINED_SECONDS
+                # Keep the peer's socket full for as long as the flood lasts.
+                if (self.case == "flood-sustained" and time.monotonic() < flood_until
+                        and not queues[server]):
+                    for tag, payload in probes(self.case, slot):
+                        queues[server].extend(frame(tag, payload, session, next_sequence))
+                        next_sequence += 1
+                        delta += 1
+                        self.sent += 1
                 readable = [s for s in sockets if len(queues[sockets[1 - sockets.index(s)]]) < 1024 * 1024]
                 if self.case == "deaf" and self.injected.is_set():
                     readable = [s for s in readable if s is client]
@@ -625,7 +636,7 @@ CASES = {
              "terms-floats", "offers",
              "wrong-owner", "auction", "authority", "authority-result", "generation",
              "malformed", "truncated", "oversized", "session", "sequence", "flood",
-             "stall", "deaf"],
+             "flood-sustained", "stall", "deaf"],
 }
 CASES["auction"] = CASES["city"]
 CASES["migration"] = ["none", "indices", "inbox", "offers", "wrong-owner", "auction",
