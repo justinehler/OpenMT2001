@@ -161,3 +161,32 @@ fn tabs_tokens_periods_and_linked_rows_still_require_matching_release() {
     service(&mut state, &layout(), Action::Scroll(1), 360);
     assert_eq!(offset(&state), 1, "cancel retires held input");
 }
+
+#[test]
+fn captured_track_keeps_sampling_across_rows_and_outside_the_panel() {
+    let mut assets = super::people_entry_tests::synthetic_assets();
+    let layout = layout();
+    assets.list = layout.list.bounds;
+    assets.scrollbar = layout.scrollbar;
+    let track = ui::slider_track(assets.scrollbar, true);
+    let press = [(track[0] + track[2]) as i32, (track[1] + track[3]) as i32];
+    for index in 0..2 {
+        let mut state = page(index);
+        state.rows = (0..50).map(|kind| Row { label: kind, kind }).collect();
+        state.selected = Some(7);
+        assert_eq!(assets.hit(&state, press), Action::ScrollTrack);
+        state.mouse_input(&assets, Some(press), true);
+        // Crossing the row column must scroll the indicator, never select a row.
+        let row = [100, 300];
+        assert!(matches!(assets.hit(&state, row), Action::Select(_)));
+        for point in [row, [800, 280], [800, 600], [800, 0]] {
+            state.service_held(&assets, Some(point));
+            assert_eq!(state.scroll, layout.selection(point[1] as f32 * 0.5, 50));
+            assert_eq!(state.selected, Some(7));
+        }
+        state.mouse_input(&assets, Some([800, 0]), false);
+        state.service_held(&assets, Some(row));
+        assert_eq!(state.scroll, 0, "release retires the indicator capture");
+        assert_eq!(state.selected, Some(7));
+    }
+}

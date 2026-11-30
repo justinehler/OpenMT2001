@@ -4240,7 +4240,12 @@ impl Locator {
     }
     /// One phase5 input service, including when the pointer is stationary.
     pub fn service_held(&mut self, assets: &Assets, point: Option<[i32; 2]>) {
-        let action = point.map_or(Action::None, |p| assets.hit(self, p));
+        // 432360 phase5 retains the pressed indicator even outside its bounds.
+        let action = if self.pressed == Some(Action::ScrollTrack) {
+            Action::ScrollTrack
+        } else {
+            point.map_or(Action::None, |p| assets.hit(self, p))
+        };
         if let Some(action) = self.list_input.service(action)
             && let Some((layout, count)) = assets.active_list(self)
         {

@@ -1,6 +1,6 @@
 use super::*;
 
-fn synthetic_assets() -> Assets {
+pub(super) fn synthetic_assets() -> Assets {
     let mut assets = Assets {
         base: Vec::new(),
         property_base: Vec::new(),
