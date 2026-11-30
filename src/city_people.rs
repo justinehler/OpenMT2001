@@ -1,5 +1,10 @@
 //! Original4112a0 city People report over immutable resident prefixes.
 use crate::{pe::PeImage, save::SaveFile, x87::Sum};
+/// The 1.4 report's two f32 unit factors, which every copy runs with. The
+/// original-backed test checks them against the 1.4 words.
+const CENTI: f32 = 0.01;
+const PERCENT: f32 = 100.0;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     pub style: u32,
@@ -25,24 +30,17 @@ impl Report {
             .nodes
             .get(..count)
             .ok_or("fresh People active count outside pool")?;
-        let mut report = Self::from_nodes(nodes.iter().map(|r| r.as_bytes()), image)?;
+        let mut report = Self::from_nodes(nodes.iter().map(|r| r.as_bytes()))?;
         report.markers = crate::people_markers::from_world(world, image, players)?;
         report.initialized = true;
         Ok(report)
     }
     pub fn from_save(save: &SaveFile<'_>, image: &PeImage<'_>) -> Result<Self, String> {
-        let mut report = Self::from_nodes(save.residents()?.nodes.into_iter(), image)?;
+        let mut report = Self::from_nodes(save.residents()?.nodes.into_iter())?;
         report.markers = crate::people_markers::from_save(save, image)?;
         Ok(report)
     }
-    pub fn from_nodes<'a>(
-        nodes: impl Iterator<Item = &'a [u8; 0x14a]>,
-        image: &PeImage<'_>,
-    ) -> Result<Self, String> {
-        Self::from_nodes_with_constants(nodes, image.f32_at(0x5250e0)?, image.f32_at(0x525058)?)
-    }
     /// Live 4112a0 report values from the authoritative retained population.
-    /// The two f32 literals are pinned v1.4 words, checked by the native test.
     pub fn live_rows(world: &crate::level_startup::World) -> Result<Vec<Row>, String> {
         Self::live_rows_from_pool(&world.ledgers.residents)
     }
@@ -54,18 +52,9 @@ impl Report {
             .nodes
             .get(..count)
             .ok_or("live People active count outside pool")?;
-        Ok(Self::from_nodes_with_constants(
-            nodes.iter().map(|r| r.as_bytes()),
-            0.01_f32,
-            100.0_f32,
-        )?
-        .rows)
+        Ok(Self::from_nodes(nodes.iter().map(|r| r.as_bytes()))?.rows)
     }
-    fn from_nodes_with_constants<'a>(
-        nodes: impl Iterator<Item = &'a [u8; 0x14a]>,
-        centi: f32,
-        percent: f32,
-    ) -> Result<Self, String> {
+    pub fn from_nodes<'a>(nodes: impl Iterator<Item = &'a [u8; 0x14a]>) -> Result<Self, String> {
         let mut total = 0u32;
         let mut counts = [[0u32; 3]; 3];
         for node in nodes {
@@ -128,12 +117,12 @@ impl Report {
                     ratio.div_f32(total as f32)?;
                     if i != 0 {
                         let mut error = Sum::from_i32(previous_rounded);
-                        error.mul_f32(centi)?;
+                        error.mul_f32(CENTI)?;
                         error.add_f32(-previous_ratio)?;
                         ratio.add(error.negated());
                     }
                     previous_ratio = ratio.to_f32();
-                    ratio.mul_f32(percent)?;
+                    ratio.mul_f32(PERCENT)?;
                     ratio.add_f32(0.5)?;
                     previous_rounded = ratio.ftol_low_word();
                     previous_rounded
@@ -173,14 +162,8 @@ mod tests {
         let word = |at| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
         let exe = std::fs::read(crate::fixtures::path("EXE")).unwrap();
         let image = PeImage::parse(&exe).unwrap();
-        assert_eq!(
-            image.f32_at(0x5250e0).unwrap().to_bits(),
-            0.01_f32.to_bits()
-        );
-        assert_eq!(
-            image.f32_at(0x525058).unwrap().to_bits(),
-            100.0_f32.to_bits()
-        );
+        assert_eq!(image.f32_at(0x5250e0).unwrap().to_bits(), CENTI.to_bits());
+        assert_eq!(image.f32_at(0x525058).unwrap().to_bits(), PERCENT.to_bits());
         let mut at = 12;
         for case in 0..word(8) {
             let count = word(at) as usize;
@@ -206,16 +189,9 @@ mod tests {
                 at += 12;
             }
             assert_eq!(
-                Report::from_nodes(nodes.iter(), &image).unwrap().rows,
+                Report::from_nodes(nodes.iter()).unwrap().rows,
                 expected,
                 "case{case}"
-            );
-            assert_eq!(
-                Report::from_nodes_with_constants(nodes.iter(), 0.01_f32, 100.0_f32)
-                    .unwrap()
-                    .rows,
-                expected,
-                "live case{case}"
             );
         }
         assert_eq!(at, b.len());

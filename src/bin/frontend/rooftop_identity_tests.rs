@@ -35,7 +35,7 @@ fn selector_image() -> Vec<u8> {
 fn selector_data(bytes: &[u8]) -> openmt2001::game_data::GameDataStore {
     use openmt2001::game_data::{
         Requirement, SourceId, StoreBuilder,
-        presentation::{APPEARANCE_MATERIALS, AppearanceMaterials},
+        presentation::{APPEARANCE_MATERIALS, AppearanceMaterials, CHARACTER_ART, CharacterArt},
     };
     let mut builder = StoreBuilder::new(openmt2001::executable::notice::Report::default());
     builder
@@ -56,6 +56,27 @@ fn selector_data(bytes: &[u8]) -> openmt2001::game_data::GameDataStore {
                 sign_front: [0; 11],
                 banner_back: std::array::from_fn(|i| {
                     u32::from_le_bytes(bytes[0x200 + i * 4..0x204 + i * 4].try_into().unwrap())
+                }),
+            },
+            false,
+        )
+        .unwrap();
+    builder
+        .declare(
+            CHARACTER_ART,
+            SourceId(0),
+            0,
+            vec![Requirement::Optional("Character badges and portraits")],
+            vec![],
+        )
+        .unwrap();
+    builder
+        .insert(
+            CHARACTER_ART,
+            CharacterArt {
+                badges: [0; 10],
+                portraits: std::array::from_fn(|i| {
+                    u32::from_le_bytes(bytes[0x300 + i * 40..0x304 + i * 40].try_into().unwrap())
                 }),
             },
             false,

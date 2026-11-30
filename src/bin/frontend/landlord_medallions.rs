@@ -29,7 +29,8 @@ struct Texture {
 
 pub struct Assets {
     /// Original 541af4 contains ten 0x28-byte player-character records.
-    texture_for_character: [usize; 10],
+    /// Absent when the supplied copy does not name them; no medallions then.
+    texture_for_character: Option<[usize; 10]>,
     regions: Vec<SceneryRegion>,
     textures: Vec<Texture>,
 }
@@ -43,13 +44,15 @@ impl Assets {
             .get(entry.offset as usize..(entry.offset + entry.length) as usize)
             .ok_or("medallion generic textures range")?;
         let set = TextureSet::parse(bytes).map_err(|e| e.to_string())?;
-        let mut texture_for_character = [0; 10];
-        for (kind, selected) in texture_for_character.iter_mut().enumerate() {
-            let address = 0x541af4 + kind as u32 * 0x28;
-            *selected = u32::from_le_bytes(image.at(address, 4)?.try_into().unwrap()) as usize;
-            if *selected >= set.textures.len() {
-                return Err("character medallion texture outside generic set".into());
-            }
+        let texture_for_character = image
+            .game_data()?
+            .get(openmt2001::game_data::presentation::CHARACTER_ART)
+            .ok()
+            .map(|art| art.badges.map(|badge| badge as usize));
+        if texture_for_character
+            .is_some_and(|rows| rows.iter().any(|&row| row >= set.textures.len()))
+        {
+            return Err("character medallion texture outside generic set".into());
         }
         let (pages, regions) = scene_assets::landlord_medallion_pages(&set)?;
         let textures = pages
@@ -77,12 +80,14 @@ impl Assets {
         characters: &[Option<u8>; 52],
     ) -> Result<Vec<OwnedDraw>, String> {
         let mut batches: Vec<Option<OwnedDraw>> = vec![None; self.textures.len()];
+        let Some(texture_for_character) = &self.texture_for_character else {
+            return Ok(Vec::new());
+        };
         for block in blocks {
             let Some(character) = characters.get(block.id).copied().flatten() else {
                 continue;
             };
-            let texture_index = *self
-                .texture_for_character
+            let texture_index = *texture_for_character
                 .get(character as usize)
                 .ok_or("medallion character outside original table")?;
             let region = self
@@ -170,7 +175,7 @@ mod tests {
         let mut texture_for_character = [0; 10];
         texture_for_character[3] = 1;
         let assets = Assets {
-            texture_for_character,
+            texture_for_character: Some(texture_for_character),
             regions: vec![
                 SceneryRegion {
                     page: 0,
@@ -238,9 +243,10 @@ mod tests {
         assert_eq!(&fixture[..8], b"MTRESMD1");
         let word = |at| u32::from_le_bytes(fixture[at..at + 4].try_into().unwrap());
         assert_eq!(word(8), 4);
+        let texture_for_character = assets.texture_for_character.unwrap();
         for character in 0..10 {
             assert_eq!(
-                assets.texture_for_character[character],
+                texture_for_character[character],
                 word(12 + character * 4) as usize
             );
         }
@@ -267,7 +273,7 @@ mod tests {
             assert_eq!(draws.len(), 1, "case {case}");
             let vertices = &draws[0].vertices;
             assert_eq!(vertices.len(), 24);
-            let region = &assets.regions[assets.texture_for_character[0]];
+            let region = &assets.regions[texture_for_character[0]];
             for quad in 0..4 {
                 for (index, corner) in [0, 1, 2, 0, 2, 3].into_iter().enumerate() {
                     let source = at + (quad * 4 + corner) * 12;
