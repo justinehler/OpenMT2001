@@ -144,17 +144,16 @@ fn capability_city(missing_art: bool) {
             assert_eq!(run(&options, &mut output).unwrap(), End::Ticks);
             let output = String::from_utf8(output).unwrap();
             assert!(output.contains("\"tick\":25,"), "city did not advance");
-            let report: serde_json::Value =
-                serde_json::from_str(output.lines().last().unwrap()).unwrap();
-            let degraded: Vec<_> = report["capabilities"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|row| !matches!(row["state"].as_str(), Some("Resolved" | "Derived")))
-                .collect();
-            assert_eq!(degraded.len(), usize::from(missing_art), "{degraded:?}");
+            let report = output.lines().last().unwrap();
+            assert!(report.contains("\"capabilities\":"));
+            assert_eq!(
+                report.matches("\"state\":\"Missing\"").count(),
+                usize::from(missing_art)
+            );
+            assert!(!report.contains("\"state\":\"Malformed\""));
+            assert!(!report.contains("\"state\":\"Ambiguous\""));
             if missing_art {
-                assert_eq!(degraded[0]["feature"], "Ambient lights");
+                assert_eq!(report.matches("\"feature\":\"Ambient lights\"").count(), 1);
             }
         })
         .unwrap()

@@ -59,30 +59,37 @@ mod tests {
     #[test]
     #[ignore = "requires supplied complete 1.4 asset set and ffmpeg; no window"]
     fn complete_v14_asset_load_has_no_notices() {
-        use openmt2001::fixtures::{ScratchDirectory, path};
-        let scratch = ScratchDirectory::new("CAPABILITY_V14");
-        let assets = super::super::Assets::load(super::super::Paths {
-            compatibility: crate::compatibility::Mode::StrictV14,
-            installer: path("INSTALLER"),
-            ffmpeg: path("FFMPEG"),
-            scene: path("SCENE"),
-            executable: path("EXE"),
-            map: path("INTRO_MAP"),
-            quality: Some("low".into()),
-            language: path("LANGUAGE"),
-            profile_root: scratch.0.join("profiles"),
-            save_root: scratch.0.join("saves"),
-        })
-        .unwrap();
-        assert!(
-            assets
-                .inputs
-                .capabilities
-                .snapshot()
-                .iter()
-                .all(|row| !row.degraded()),
-            "{:?}",
-            assets.inputs.capabilities.snapshot()
-        );
+        std::thread::Builder::new()
+            .stack_size(32 * 1024 * 1024)
+            .spawn(|| {
+                use openmt2001::fixtures::{ScratchDirectory, path};
+                let scratch = ScratchDirectory::new("CAPABILITY_V14");
+                let assets = super::super::Assets::load(super::super::Paths {
+                    compatibility: crate::compatibility::Mode::StrictV14,
+                    installer: path("INSTALLER"),
+                    ffmpeg: openmt2001::fixtures::ffmpeg(),
+                    scene: path("SCENE"),
+                    executable: path("EXE"),
+                    map: path("INTRO_MAP"),
+                    quality: Some("low".into()),
+                    language: path("LANGUAGE"),
+                    profile_root: scratch.0.join("profiles"),
+                    save_root: scratch.0.join("saves"),
+                })
+                .unwrap();
+                assert!(
+                    assets
+                        .inputs
+                        .capabilities
+                        .snapshot()
+                        .iter()
+                        .all(|row| !row.degraded()),
+                    "{:?}",
+                    assets.inputs.capabilities.snapshot()
+                );
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }

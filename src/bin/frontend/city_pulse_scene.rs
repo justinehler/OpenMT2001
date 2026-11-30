@@ -14,13 +14,12 @@ pub struct Assets {
 
 impl Assets {
     pub fn load(index: &ArchiveIndex, archive: &[u8]) -> Result<Self, String> {
-        Self::from_locators(openmt2001::city_light_locators::read(index, archive)?)
+        Ok(Self::from_positions(openmt2001::city_light_locators::read(
+            index, archive,
+        )?))
     }
     pub fn load_optional(index: &ArchiveIndex, archive: &[u8]) -> Option<Self> {
         openmt2001::city_light_locators::optional(index, archive).map(Self::from_positions)
-    }
-    fn from_locators(positions: [[f32; 3]; 2]) -> Result<Self, String> {
-        Ok(Self::from_positions(positions))
     }
     fn from_positions([mut first, mut second]: [[f32; 3]; 2]) -> Self {
         // 004b57a1 adds the caller's literal 0.5 to these two heights.
