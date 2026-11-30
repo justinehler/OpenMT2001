@@ -3967,7 +3967,7 @@ mod plate_readout_tests {
             eye: [150., 140., 180.],
             target: [25., 0., 0.],
             up: [0., 1., 0.],
-            vertical_fov: 0.8,
+            vertical_fov: 53.,
         };
         let center = [40., 50.];
         let view = cpu::translated_scene_view(
