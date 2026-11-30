@@ -86,7 +86,7 @@ fn queued(session: &TestSession) -> Vec<(String, u32)> {
 fn departed_client_request_then_status_and_removal_apply_identically_on_host_and_remaining_client()
 {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut left = three_humans(&image, &board);
     let mut right = three_humans(&image, &board);
@@ -226,7 +226,7 @@ fn departed_client_request_then_status_and_removal_apply_identically_on_host_and
 #[test]
 fn startup_departure_removes_the_player_on_host_and_survivor_without_ai_takeover() {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut left = three_humans(&image, &board);
     let mut right = three_humans(&image, &board);
@@ -287,7 +287,7 @@ fn startup_departure_removes_the_player_on_host_and_survivor_without_ai_takeover
 #[test]
 fn loss_of_an_inactive_player_schedules_nothing() {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut left = TestSession::new(&image, &board);
     left.world.clock.timing[0] = TICK;
@@ -328,7 +328,7 @@ fn loss_of_an_inactive_player_schedules_nothing() {
 
 fn retry_departure_after_publish_failure(failed_kind: u32, retry_in_pump: bool) {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut left = three_humans(&image, &board);
     let mut right = three_humans(&image, &board);
@@ -473,7 +473,7 @@ fn departure_pump_retries_failed_removal_publication_without_repeating_status() 
 fn departure_queue_backpressure_does_not_fail_the_live_pump() {
     use crate::network::lobby::worker::tests as workers;
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut left = three_humans(&image, &board);
     let mut right = three_humans(&image, &board);
@@ -596,7 +596,7 @@ fn quit(link: crate::network::SessionLink, timer: usize, session: &mut TestSessi
 #[test]
 fn a_client_that_quits_is_removed_on_every_remaining_peer_at_one_tick() {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut left = three_humans(&image, &board);
     let mut right = three_humans(&image, &board);
@@ -656,7 +656,7 @@ fn a_client_that_quits_is_removed_on_every_remaining_peer_at_one_tick() {
 #[test]
 fn a_host_that_quits_allows_its_clients_to_resume_on_the_successor() {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut session = TestSession::new(&image, &board);
     let (host, mut clients) = crate::network::lobby::worker::tests::playing_peers(2);
@@ -693,7 +693,7 @@ fn a_host_that_quits_allows_its_clients_to_resume_on_the_successor() {
 #[test]
 fn late_departure_retry_resumes_after_its_warning_without_duplicate_enqueue() {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut session = TestSession::new(&image, &board);
     let (_, binding, _) = owner();
