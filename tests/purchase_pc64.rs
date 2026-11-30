@@ -27,6 +27,101 @@ fn account(cell: f32) -> SpendingAccount {
 }
 
 #[test]
+fn purchase_candidate_adds_cancelling_terms_before_the_retained_factor() {
+    let mut resident = resident();
+    let accounts = [account(1.25)];
+    let mut businesses = [[0; 544]; 2];
+    for (index, business) in businesses.iter_mut().enumerate() {
+        word(business, 0x218, 1);
+        word(business, 0x70, 1);
+        word(business, 0x1c4, 1_f32.to_bits());
+        business[8..10].copy_from_slice(&(index as i16).to_le_bytes());
+    }
+    let weights = [-33. * 2_f32.powi(60), 1. / 64., 100. * 2_f32.powi(60)];
+    for (factor, expected) in [(1., 0.3125), (2., 0.625)] {
+        let score = resident
+            .score_purchase_candidate(
+                &businesses[0],
+                &accounts,
+                PurchaseCandidateInputs {
+                    commodity: 0,
+                    value: 1.,
+                    markup: 1.,
+                    building_attribute: 0,
+                    weights,
+                },
+                |_, _| Ok(1.),
+                |_| Ok(factor),
+            )
+            .unwrap();
+        assert_eq!(score.value.to_f32(), expected);
+        // Both binary64 and the former PC64 grouping lose the factor when
+        // adding it to the large map term before cancellation.
+        let mut ratio = openmt2001::x87::Sum::from_i32(100);
+        ratio.mul_f32(weights[0]).unwrap();
+        let mut map = openmt2001::x87::Sum::from_i32(33);
+        map.mul_f32(weights[2]).unwrap();
+        let mut quality = openmt2001::x87::Sum::from_f32(factor).unwrap();
+        quality.mul_f32(20.).unwrap();
+        quality.mul_f32(weights[1]).unwrap();
+        map.add(quality);
+        ratio.add(map);
+        assert_eq!(ratio.to_f32(), 0.);
+        assert_eq!(
+            100. * f64::from(weights[0])
+                + (33. * f64::from(weights[2]) + f64::from(factor) * 20. / 64.),
+            0.
+        );
+    }
+    let mut chains = std::array::from_fn(|_| vec![]);
+    chains[0] = vec![Some(0), Some(1)];
+    let mut category_factors = [0.; 52];
+    category_factors[..2].copy_from_slice(&[1., 2.]);
+    let world = PurchaseWorld {
+        businesses: &businesses,
+        catalogs: &[vec![0]],
+        chains: &chains,
+        category_masks: &[1; 52],
+        category_factors: &category_factors,
+        centers: &[[0.; 2]; 52],
+        building_categories: &[0, 1],
+        building_attributes: &[0, 0],
+        commodities: &[Commodity {
+            active: true,
+            value: 1.,
+            markup: 1.,
+        }; 32],
+        weights: &[[weights[0], weights[1], weights[2], 0.]],
+        distance_disabled: true,
+    };
+    let nodes = [0, 1].map(|building| PurchaseNode {
+        building,
+        position: [0.; 2],
+        business_mask: Some(1),
+    });
+    assert!(
+        resident
+            .choose_purchase_business(
+                &world,
+                &accounts,
+                PurchaseBusinessInputs {
+                    preferences: &[0],
+                    account_mask: 1,
+                    nodes: &nodes,
+                    auxiliary_position: [0.; 2],
+                    distance_weight: 0.,
+                },
+                &[[0.; 3]; 2],
+            )
+            .unwrap()
+    );
+    assert_eq!(
+        i16::from_le_bytes(resident.as_bytes()[0x46..0x48].try_into().unwrap()),
+        1
+    );
+}
+
+#[test]
 fn purchase_candidate_cancellation_survives_both_composed_choices() {
     let mut resident = resident();
     let accounts = [account(1.25)];

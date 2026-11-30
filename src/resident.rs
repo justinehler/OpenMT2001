@@ -1540,6 +1540,24 @@ fn heading_position(heading: u32, displacement: i8) -> [f32; 3] {
     ]
 }
 
+// Local/world and crossing conversions retain both additions until the
+// destination f32 store (45d5a3..45d5c9, 45ea0e..45ea33, 45d1db..45d201).
+fn movement_coordinate(value: f32, offset: f32, translation: f32) -> f32 {
+    use crate::x87::Sum;
+    match (
+        Sum::from_f32(value),
+        Sum::from_f32(offset),
+        Sum::from_f32(translation),
+    ) {
+        (Ok(mut value), Ok(offset), Ok(translation)) => {
+            value.add(offset);
+            value.add(translation);
+            value.to_f32()
+        }
+        _ => (f64::from(value) + f64::from(offset) + f64::from(translation)) as f32,
+    }
+}
+
 /// Original0045df80: perimeter and sign heading masks, in output-pointer order.
 pub fn position_headings(position: [f32; 3], boundary: i32) -> [u32; 2] {
     let mut edge = 0;
@@ -1716,11 +1734,11 @@ impl Resident {
                 self.bytes[0x7c] = target as u8;
                 counts[target] = counts[target].wrapping_add(1);
                 self.bytes[0x2c + target / 4] |= 3 << ((target % 4) * 2);
-                let local_x = f64::from(f32::from_bits(word(self, 0xac)));
-                let local_z = f64::from(f32::from_bits(word(self, 0xb4)));
+                let local_x = f32::from_bits(word(self, 0xac));
+                let local_z = f32::from_bits(word(self, 0xb4));
                 let position = [
-                    (local_x + f64::from(centers[target][0]) + 470.) as f32,
-                    (local_z + f64::from(centers[target][1]) + 450.) as f32,
+                    movement_coordinate(local_x, centers[target][0], 470.),
+                    movement_coordinate(local_z, centers[target][1], 450.),
                 ];
                 self.set_movement_origin(position);
                 self.set_movement_target(position);
@@ -2221,8 +2239,8 @@ impl Resident {
             .get(usize::from(self.bytes[0x7c]))
             .ok_or("crossing source outside centers")?;
         let mut position = heading_position(next, self.bytes[0x8c] as i8);
-        position[0] = (f64::from(target[0]) - f64::from(source[0]) + f64::from(position[0])) as f32;
-        position[2] = (f64::from(target[1]) - f64::from(source[1]) + f64::from(position[2])) as f32;
+        position[0] = movement_coordinate(target[0], -source[0], position[0]);
+        position[2] = movement_coordinate(target[1], -source[1], position[2]);
         self.bytes[0x84..0x88].copy_from_slice(&next.to_le_bytes());
         for (at, value) in [0x9c, 0xa0, 0xa4].into_iter().zip(position) {
             self.bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
@@ -2889,8 +2907,8 @@ impl Resident {
             let x = f32::from_le_bytes(self.bytes[0x9c..0xa0].try_into().unwrap());
             let z = f32::from_le_bytes(self.bytes[0xa4..0xa8].try_into().unwrap());
             self.set_movement_target([
-                (f64::from(x) + f64::from(center[0]) + 470.) as f32,
-                (f64::from(z) + f64::from(center[1]) + 450.) as f32,
+                movement_coordinate(x, center[0], 470.),
+                movement_coordinate(z, center[1], 450.),
             ]);
             self.bytes[0x7e] |= 4;
             self.bytes[0xb8..0xbc].copy_from_slice(&1_u32.to_le_bytes());
@@ -3465,7 +3483,9 @@ impl Resident {
         // survives its output store (0x45a95c..0x45a9b7).
         let ratio_term = PurchaseValue::from(result.ratio.unwrap()).times(inputs.weights[0].into());
         let factor_term = factor.times(inputs.weights[1].into());
-        result.value = ratio_term.plus(map_term.plus(factor_term));
+        // 45a9b1 adds the ratio and map terms before 45a9b7 adds the
+        // retained factor. Cancellation must happen in that order.
+        result.value = ratio_term.plus(map_term).plus(factor_term);
         if modified && (1..=2).contains(&mode) {
             result.value = result.value.times(multiplier);
         }
