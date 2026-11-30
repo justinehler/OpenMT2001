@@ -214,6 +214,9 @@ impl Fonts {
             .get(&self.current)
             .ok_or_else(|| "actual active font missing".into())
     }
+    pub fn supported_text(&self, glyphs: &[u8]) -> Result<Vec<u8>, String> {
+        crate::ui::supported_text(&self.data()?.table, glyphs)
+    }
     pub fn metric(&self, g: u8, at: usize) -> Result<i32, String> {
         let t = &self.data()?.table;
         let at = 4 + usize::from(g) * 44 + at;

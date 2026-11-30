@@ -30,11 +30,20 @@ mod connected;
 mod actions;
 #[path = "headless/auction_actions.rs"]
 mod auction_actions;
+#[path = "headless/autosave_profile.rs"]
+mod autosave_profile;
 #[path = "headless/business_actions.rs"]
 mod business_actions;
+#[path = "headless/card_actions.rs"]
+mod card_actions;
 #[cfg(feature = "native")]
 #[path = "headless/connected_actions.rs"]
 mod connected_actions;
+#[path = "headless/construction_actions.rs"]
+mod construction_actions;
+#[cfg(test)]
+#[path = "headless/full_day_tests.rs"]
+mod full_day_tests;
 
 const USAGE: &str = "\
 usage: game headless (--scenario TOKEN | --save FILE) [options]
@@ -68,11 +77,12 @@ connected options (--host only):
   --hold-result FILE    keep the process alive after its result until FILE
                         exists (transport still closes at normal elimination)
   --actions FILE        timed actions for the local human (local runs support
-                        price, stock and rent, or standalone auction-leave scripts;
+                        price, stock, rent, sell, demolish, convert, build, card, card-target and rights;
+                        auction-leave scripts run separately;
                         connected peers support all listed actions).
                         One `TICK ACTION ARGS...` per line: buy,
                         offer, build, price, stock, rent, sell, convert,
-                        demolish, card, chat, auction-leave (see headless/actions.rs). Each
+                        demolish, card, card-target, rights, chat, auction-leave (see headless/actions.rs). Each
                         goes through the windowed game's entry point for the
                         same clicks; a refused action prints a refusal line
 `game headless --compare [--lost N]... HOST_LOG CLIENT_LOG...` checks connected outputs
@@ -112,8 +122,8 @@ run:
   --dialogs first|last|stop   reply to modal dialogs (default last)
   --auctions pass|wait|stop   human auction turn (default pass)
   --write-save FILE     write a V2 save when the run ends
-  --autosave-dir DIR    save starts: write each midnight autosave, as the
-                        original does, and copy it to DIR/autosave-N.sav
+  --autosave-dir DIR    copy each midnight autosave to DIR/autosave-N.sav;
+                        local runs always autosave to a disposable profile
   --autosaves N         stop after the Nth autosave (needs --autosave-dir)
   --checkpoint-saves DIR  save starts: also write a V2 save at every checkpoint
                         to DIR/checkpoint-<tick>.sav
@@ -597,9 +607,6 @@ impl Options {
             // A fresh city has no camera records to save; no camera owner runs headless.
             return Err("--write-save needs a run started with --save".into());
         }
-        if options.autosave_dir.is_some() && !save_start {
-            return Err("--autosave-dir needs a run started with --save".into());
-        }
         if options.checkpoint_saves.is_some() && !save_start {
             return Err("--checkpoint-saves needs a run started with --save".into());
         }
@@ -641,7 +648,7 @@ pub enum End {
     Stalled {
         frames: u32,
     },
-    /// A connected peer quit through Options (`--quit-at`).
+    /// A connected peer left through Options (`--quit-at`) or lobby removal.
     Quit,
     /// A connected client played its granted ticks after losing its host,
     /// then the live Host stopped its city and returned to the main menu.
@@ -916,7 +923,10 @@ pub fn run(options: &Options, out: &mut dyn Write) -> Result<End, String> {
     };
     let (mut connected_start, mut peer) = (None, None);
     if let Some(inputs) = &connected_inputs {
-        let (request, local) = connected::lobby(&options.start, &image, paths, &names)?;
+        let Some((request, local)) = connected::lobby(&options.start, &image, paths, &names)?
+        else {
+            return Ok(End::Quit);
+        };
         connected_start = Some(connected::stage(inputs, request)?);
         peer = Some(local);
     }
@@ -1046,15 +1056,18 @@ pub fn run(options: &Options, out: &mut dyn Write) -> Result<End, String> {
     let presenter = auction_stand_in(auction_requests);
     host.process_runtime = Some(process);
     host.auction_renderer = Some(auction_renderer);
+    // Keep the private profile alive through the last frame and remove it on
+    // every return, including setup/encoding failures. Connected games never save.
+    let _autosave_profile = if session.connected.is_none() {
+        Some(autosave_profile::Profile::bind(
+            &mut host,
+            session.saved_cameras,
+        )?)
+    } else {
+        None
+    };
     if let Some(dir) = &options.autosave_dir {
-        // No camera owner runs headless: autosaves keep the loaded cameras,
-        // like --write-save, and the city view (interface mode 0).
-        let cameras = session
-            .saved_cameras
-            .ok_or("--autosave-dir: the loaded save has no camera records")?;
-        host.fixed_save_cameras = Some((cameras, 0));
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        host.autosave_profile_root = Some(dir.join("profile"));
     }
     if session.connected.is_some() {
         // The session worker opens the first tick-ceiling window this way.
@@ -1303,18 +1316,19 @@ fn collect_autosave(
             return Ok(Some(End::Failure(format!("autosave failed: {error:?}"))));
         }
     };
-    let Some(dir) = &options.autosave_dir else {
-        return Ok(None);
-    };
     *count += 1;
-    let copy = dir.join(format!("autosave-{count}.sav"));
-    std::fs::copy(&path, &copy).map_err(|e| format!("{}: {e}", copy.display()))?;
+    let file = if let Some(dir) = &options.autosave_dir {
+        let copy = dir.join(format!("autosave-{count}.sav"));
+        std::fs::copy(&path, &copy).map_err(|e| format!("{}: {e}", copy.display()))?;
+        format!(",\"file\":{:?}", copy.display().to_string())
+    } else {
+        String::new()
+    };
     line(
         out,
         &format!(
-            "{{\"tick\":{},\"autosave\":{count},\"file\":{:?}}}",
+            "{{\"tick\":{},\"autosave\":{count}{file}}}",
             session.world.clock.timing[0],
-            copy.display().to_string()
         ),
     )?;
     if options.rng {
@@ -1596,7 +1610,7 @@ mod tests {
         assert!(with(&["--save", "y", "--frame-ms", "0"]).is_err());
         assert!(with(&["--scenario", "x", "--write-save", "z"]).is_err());
         assert!(with(&["--save", "y", "--write-save", "z"]).is_ok());
-        assert!(with(&["--scenario", "x", "--autosave-dir", "d"]).is_err());
+        assert!(with(&["--scenario", "x", "--autosave-dir", "d"]).is_ok());
         assert!(with(&["--save", "y", "--autosaves", "1"]).is_err());
         assert!(with(&["--save", "y", "--autosave-dir", "d", "--autosaves", "0"]).is_err());
         assert!(with(&["--scenario", "x", "--checkpoint-saves", "d"]).is_err());
@@ -1980,10 +1994,24 @@ mod tests {
         std::fs::write(&file, "10000 rent 30 +1").unwrap();
         assert!(parse_file().is_ok());
         std::fs::write(&file, "10000 demolish 30").unwrap();
+        assert!(parse_file().is_ok());
+        std::fs::write(&file, "10000 convert 30 12").unwrap();
+        assert!(parse_file().is_ok());
+        for action in [
+            "10000 build 30 12 2x2 h2 q0",
+            "10000 card 2",
+            "10000 card-target 30 31",
+            "10000 rights 30",
+            "10000 sell 30",
+        ] {
+            std::fs::write(&file, action).unwrap();
+            assert!(parse_file().is_ok());
+        }
+        std::fs::write(&file, "10000 buy 30").unwrap();
         assert!(
             parse_file()
                 .unwrap_err()
-                .contains("demolish is unsupported in a local run")
+                .contains("buy is unsupported in a local run")
         );
         std::fs::remove_file(file).unwrap();
     }

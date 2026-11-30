@@ -360,30 +360,38 @@ impl State {
         self.scroll = 0;
         Ok(())
     }
-    pub fn name(&self) -> Result<Vec<u8>, String> {
-        let Some(&index) = self.players.get(self.selected) else {
-            return Ok(b"No active players".iter().map(|b| b - 32).collect());
+    pub fn name(&self, alphabet: &[u8]) -> Result<Vec<u8>, String> {
+        let text = if let Some(&index) = self.players.get(self.selected) {
+            &self
+                .records
+                .get(index)
+                .ok_or("financial player record missing")?[0x154..]
+        } else {
+            b"No active players".as_slice()
         };
-        let bytes = &self.records[index][0x154..];
-        let end = bytes
-            .iter()
-            .position(|b| *b == 0)
-            .ok_or("unterminated saved player name")?;
-        bytes[..end]
-            .iter()
-            .map(|b| {
-                if (32..=126).contains(b) {
-                    Ok(b - 32)
-                } else {
-                    Err("saved player name needs an unrecovered glyph mapping".into())
-                }
-            })
-            .collect()
+        Ok(crate::prompt_format::map_text_lossy(text, alphabet))
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn peer_names_all_bytes_lengths_and_controls_use_the_financial_title_alphabet() {
+        let mut record = [0; 440];
+        record[0xc] = 1;
+        let mut state = State::new(&[record]).unwrap();
+        for map in [(0..95).collect::<Vec<u8>>(), (0..224).collect()] {
+            for name in crate::network::peer_text_test::cases() {
+                let field = &mut state.records[0][0x154..];
+                field.fill(0);
+                let count = name.len().min(field.len());
+                field[..count].copy_from_slice(&name[..count]);
+                let expected = crate::prompt_format::map_text_lossy(field, &map);
+                assert_eq!(state.name(&map).unwrap(), expected);
+            }
+        }
+    }
+
     #[test]
     fn live_snapshot_preserves_selection_period_and_scroll() {
         fn record() -> [u8; 440] {
@@ -456,7 +464,10 @@ mod tests {
         };
         let mut state = State::from_runtime(&manager, &[account], 123).unwrap();
         assert_eq!(state.current, Some(0));
-        assert_eq!(state.name().unwrap(), b"Human".map(|b| b - 32));
+        assert_eq!(
+            state.name(&(0..224).collect::<Vec<_>>()).unwrap(),
+            b"Human".map(|b| b - 32)
+        );
         assert_eq!(
             f32::from_le_bytes(state.records[0][..4].try_into().unwrap()),
             165.
