@@ -225,20 +225,25 @@ pub fn awning_material_indices(image: &PeImage<'_>, class: u32) -> Result<(usize
 pub fn banner_material_indices(
     image: &PeImage<'_>,
     selection: BannerSelection,
-) -> Result<(usize, usize, Option<usize>), String> {
-    let read = |address| -> Result<usize, String> {
-        Ok(u32::from_le_bytes(image.at(address, 4)?.try_into().unwrap()) as usize)
-    };
+) -> Result<(usize, Option<usize>, Option<usize>), String> {
+    let data = image.game_data()?;
     let portrait = if selection.owner_style == 10 {
         //68b2a0 is generic UI bank68ae28+286*4; no character record10 lookup.
-        286
+        Some(286)
     } else {
-        read(0x541af8 + selection.owner_style * 40)?
+        // A copy without the character records draws the banner unportraited.
+        data.get(openmt2001::game_data::presentation::CHARACTER_ART)
+            .ok()
+            .map(|art| {
+                art.portraits
+                    .get(selection.owner_style as usize)
+                    .map(|&row| row as usize)
+                    .ok_or("appearance banner owner outside character records")
+            })
+            .transpose()?
     };
     Ok((
-        image
-            .game_data()?
-            .get(openmt2001::game_data::presentation::APPEARANCE_MATERIALS)
+        data.get(openmt2001::game_data::presentation::APPEARANCE_MATERIALS)
             .map_err(|e| e.to_string())?
             .banner_back[selection.owner_style as usize] as usize,
         portrait,
@@ -960,22 +965,22 @@ impl Adapter {
                 };
                 let geometry = banner_geometry(width, height)?;
                 let (outer, portrait, lower) = banner_material_indices(image, selection)?;
-                let mut parts = vec![
-                    (
-                        assets
-                            .signs
-                            .get(outer)
-                            .ok_or("appearance banner backing texture leaves collection")?,
-                        0..12,
-                    ),
-                    (
+                let mut parts = vec![(
+                    assets
+                        .signs
+                        .get(outer)
+                        .ok_or("appearance banner backing texture leaves collection")?,
+                    0..12,
+                )];
+                if let Some(portrait) = portrait {
+                    parts.push((
                         assets
                             .generic640
                             .get(portrait)
                             .ok_or("appearance banner portrait texture leaves collection")?,
                         12..24,
-                    ),
-                ];
+                    ));
+                }
                 if let Some(lower) = lower {
                     parts.push((
                         assets
@@ -2432,7 +2437,7 @@ mod tests {
                 banner_material_indices(&image, BannerSelection::INITIAL).unwrap(),
                 (
                     word(at + 8) as usize,
-                    word(at + 12) as usize,
+                    Some(word(at + 12) as usize),
                     Some(word(at + 16) as usize)
                 )
             );

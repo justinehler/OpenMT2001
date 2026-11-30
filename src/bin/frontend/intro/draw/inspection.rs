@@ -666,13 +666,18 @@ impl Intro {
                 self.renderer
                     .update_dynamic_vertices_batch(&mut view.prepared, &updates)?;
             }
-            if view.strategic {
+            if let Some(map_assets) = self
+                .assets
+                .strategic_scene
+                .as_ref()
+                .filter(|_| view.strategic)
+            {
                 let colors = view
                     .block_information
                     .as_ref()
                     .map(|report| &report.title_colors);
                 let map = self.strategic_scene.prepare(
-                    &self.assets.strategic_scene,
+                    map_assets,
                     &self.renderer,
                     view.scene.camera,
                     colors,

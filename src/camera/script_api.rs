@@ -1,8 +1,6 @@
 //! Script operations on the existing raw camera bank. Paths are separate native
 //! process globals (551dc8/551df8), not a second evolving camera record.
 use super::bank::Bank;
-use crate::executable::schema::{FileOffset, SourceSpan};
-use sha2::{Digest, Sha256};
 
 const PROPERTIES: [Property; 9] = [
     Property::X,
@@ -98,14 +96,18 @@ pub struct Paths {
 }
 impl Paths {
     /// The two initial curves are executable data. Read the supplied image;
-    /// do not ship original path data or assume loader-zero globals. They sit
-    /// at a different place in each known build, so those are read by file
-    /// offset; any other image is read at the 1.4 addresses. An image that
-    /// cannot supply them keeps empty curves and says so once, instead of
+    /// do not ship original path data or assume loader-zero globals. An image
+    /// that cannot supply them keeps empty curves and says so once, instead of
     /// preventing the city from starting.
     pub fn from_image(image: &crate::pe::PeImage<'_>) -> Result<Self, String> {
-        match Self::read(image) {
-            Ok(paths) => Ok(paths),
+        match image.game_data().and_then(|data| {
+            data.get(crate::game_data::presentation::CAMERA_PATHS)
+                .map_err(|error| error.to_string())
+        }) {
+            Ok(paths) => Ok(Self {
+                position: paths.position,
+                lookat: paths.lookat,
+            }),
             Err(error) => {
                 crate::content_notice::once(
                     crate::content_notice::Feature::CameraPaths,
@@ -114,46 +116,6 @@ impl Paths {
                 Ok(Self::default())
             }
         }
-    }
-
-    fn read(image: &crate::pe::PeImage<'_>) -> Result<Self, String> {
-        // Whole-file hash and file offset of the position curve; the look-at
-        // curve follows it at the same distance in every known build.
-        const KNOWN: [(&str, usize); 3] = [
-            (
-                "3547d55e1cd6fe608b7d155b9a3283534204a134668c73013215abf2e35b1a95",
-                0x1419b0,
-            ),
-            (
-                "c92fb2c76bd5318540a58b748b574f97db99e1361b9889be326b1c7dd8f7d55d",
-                0x1428a8,
-            ),
-            (
-                "91bb79b697c9c8b4a06145c655ffc54a300952f600674886252215128d6c2928",
-                0x14fbe8,
-            ),
-        ];
-        let raw = image.raw();
-        let hash = format!("{:x}", Sha256::digest(raw.file_bytes()));
-        let known = KNOWN.iter().find(|(known, _)| *known == hash);
-        let read = |index: usize| -> Result<[u32; 12], String> {
-            let bytes = match known {
-                Some((_, offset)) => raw.file_at(SourceSpan {
-                    offset: FileOffset(offset + index * 48),
-                    len: 48,
-                })?,
-                None => image.at(0x551dc8 + index as u32 * 48, 48)?,
-            };
-            let mut path = [0; 12];
-            for (word, bytes) in path.iter_mut().zip(bytes.as_chunks::<4>().0) {
-                *word = u32::from_le_bytes(*bytes);
-            }
-            Ok(path)
-        };
-        Ok(Self {
-            position: read(0)?,
-            lookat: read(1)?,
-        })
     }
 
     /// All writes go to the bank's requested vectors, just as 4d9ea0/4d9ef0

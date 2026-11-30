@@ -204,7 +204,7 @@ pub struct Assets {
     sidewalk_labels: crate::block_sidewalk_labels::Assets,
     tutorial_visual: crate::tutorial_visual::Overlay,
     city_pulse: Option<crate::city_pulse_scene::Assets>,
-    strategic_scene: crate::strategic_scene::Assets,
+    strategic_scene: Option<crate::strategic_scene::Assets>,
 }
 impl Assets {
     pub(crate) fn set_spatial_audio(&mut self, enabled: bool) {
@@ -406,7 +406,7 @@ impl Assets {
         let city_pulse = crate::city_pulse_scene::Assets::load_optional(&index, &archive);
         let result_firework_texture =
             crate::result_presentation::particles_gpu::FireworkTexture::load(&index, &archive)?;
-        let strategic_scene = crate::strategic_scene::Assets::load(
+        let strategic_scene = crate::strategic_scene::Assets::load_optional(
             &openmt2001::pe::PeImage::parse(&executable)?,
             &index,
             &archive,

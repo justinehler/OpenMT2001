@@ -21,30 +21,46 @@ pub struct Tables {
     pub owner_palette: [u32; 10],
 }
 impl Tables {
-    pub fn capture(image: &PeImage<'_>) -> Result<Self, String> {
-        fn words<const N: usize>(
-            image: &PeImage<'_>,
-            at: u32,
-            stride: u32,
-        ) -> Result<[u32; N], String> {
-            (0..N)
-                .map(|i| image.at(at + i as u32 * stride, 4).map(|b| word(b, 0)))
-                .collect::<Result<Vec<_>, _>>()?
-                .try_into()
-                .map_err(|_| "UI table extent".into())
+    /// Missing optional selector data disables this presentation supplier.
+    /// Unrelated malformed session inputs keep their ordinary error path.
+    pub fn capture_optional(image: &PeImage<'_>) -> Result<Option<Self>, String> {
+        let data = image.game_data()?;
+        for item in [
+            crate::game_data::presentation::STRATEGIC_SELECTORS.id(),
+            crate::game_data::presentation::OWNER_COLORS.id(),
+        ] {
+            let info = data
+                .info(&item)
+                .ok_or_else(|| format!("Uncatalogued strategic input {item}"))?;
+            if matches!(
+                info.availability,
+                crate::game_data::Availability::Unavailable(_)
+            ) {
+                return Ok(None);
+            }
         }
+        Self::capture(image).map(Some)
+    }
+    pub fn capture(image: &PeImage<'_>) -> Result<Self, String> {
+        let data = image.game_data()?;
+        let selectors = data
+            .get(crate::game_data::presentation::STRATEGIC_SELECTORS)
+            .map_err(|e| e.to_string())?;
+        let owners = data
+            .get(crate::game_data::presentation::OWNER_COLORS)
+            .map_err(|e| e.to_string())?;
         Ok(Self {
-            business_order: words(image, 0x53bdc4, 4)?,
-            commodity_order: words(image, 0x53c218, 4)?,
-            business_count: word(image.at(0x525c30, 4)?, 0),
-            commodity_count: word(image.at(0x525c54, 4)?, 0),
+            business_order: selectors.business_order,
+            commodity_order: selectors.commodity_order,
+            business_count: selectors.business_count,
+            commodity_count: selectors.commodity_count,
             property_labels: (0..52)
                 .map(|i| image.text_id(TextEntry::CategoryLabel(i)))
                 .collect::<Result<Vec<_>, _>>()?
                 .try_into()
                 .map_err(|_| "property label extent")?,
-            default_colors: words(image, 0x535920, 4)?,
-            owner_palette: words(image, 0x541af0, 40)?,
+            default_colors: selectors.default_colors,
+            owner_palette: owners.primary,
         })
     }
 }

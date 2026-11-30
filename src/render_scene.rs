@@ -992,27 +992,31 @@ fn assemble_with_style_internal(
         // 0044a0a0 creates this quad; 0044faf0 places the owning scene
         // object at the block center. 004b8760/004b8870 exclude flag 1
         // objects and flag 2 ground. 00689624 is BuildingTextures index 1.
-        for block in board.blocks.iter().filter(|b| b.flags & 3 == 0) {
-            // Hardware path 004b8760 copies the pavement object's color.
-            let rgb = [16, 8, 0].map(|shift| ((block.pavement_color >> shift) & 255) as f32 / 255.);
-            for index in [0u32, 1, 2, 0, 2, 3] {
-                let x = image.f32_at(0x539a58 + index * 12)?;
-                let y = image.f32_at(0x539a5c + index * 12)?;
-                let z = image.f32_at(0x539a60 + index * 12)?;
-                let u = image.f32_at(0x539a88 + index * 8)?;
-                let v = image.f32_at(0x539a8c + index * 8)?;
-                batches.entry((3, 1)).or_default().push([
-                    block.center[0] + x,
-                    y,
-                    block.center[1] - z,
-                    rgb[0],
-                    rgb[1],
-                    rgb[2],
-                    u,
-                    v,
-                ]);
-                if light.is_some() {
-                    specular_batches.entry((3, 1)).or_default().push([0.; 3]);
+        // The strategic map shares the quad; without it the ground is omitted.
+        if let Ok(quad) = image
+            .game_data()?
+            .get(crate::game_data::presentation::STRATEGIC_GEOMETRY)
+        {
+            for block in board.blocks.iter().filter(|b| b.flags & 3 == 0) {
+                // Hardware path 004b8760 copies the pavement object's color.
+                let rgb =
+                    [16, 8, 0].map(|shift| ((block.pavement_color >> shift) & 255) as f32 / 255.);
+                for index in [0usize, 1, 2, 0, 2, 3] {
+                    let [x, y, z] = quad.positions[index];
+                    let [u, v] = quad.uvs[index];
+                    batches.entry((3, 1)).or_default().push([
+                        block.center[0] + x,
+                        y,
+                        block.center[1] - z,
+                        rgb[0],
+                        rgb[1],
+                        rgb[2],
+                        u,
+                        v,
+                    ]);
+                    if light.is_some() {
+                        specular_batches.entry((3, 1)).or_default().push([0.; 3]);
+                    }
                 }
             }
         }
