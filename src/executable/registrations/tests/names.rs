@@ -269,3 +269,60 @@ fn original_names_match_legacy_v14_and_reconstructed_v13() {
         }
     }
 }
+
+#[test]
+#[cfg(feature = "lua4")]
+fn named_language_ids_translate_without_rewriting_callback_numbers() {
+    use crate::executable::text::{NativeTextRow, TextKey, TextNamespace};
+    let mut f = Fixture::new();
+    languages(&mut f, false);
+    let mut namespace = TextNamespace::unresolved(110, &[0; 2048], &[]);
+    for id in 0..97 {
+        namespace
+            .bind(TextKey(10 + id), NativeTextRow(700 + id * 3))
+            .unwrap();
+    }
+    let image = PeImage::parse(&f.bytes)
+        .unwrap()
+        .with_text_namespace(namespace);
+    let mut runtime = crate::lua4::Runtime::new().unwrap();
+    crate::level_catalog::script::register_language(&mut runtime, &image).unwrap();
+    runtime.register("capture", 8123).unwrap();
+    let mut calls = Vec::new();
+    runtime
+        .execute(
+            "invented numeric arguments",
+            b"capture(829,label_43,700,3)",
+            &mut |id, args| {
+                calls.push((id, args.to_vec()));
+                Ok(None)
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        calls,
+        vec![(
+            8123,
+            vec![
+                crate::lua4::Value::Number(829.),
+                crate::lua4::Value::Number(53.),
+                crate::lua4::Value::Number(700.),
+                crate::lua4::Value::Number(3.)
+            ]
+        )]
+    );
+    let catalog = crate::level_catalog::script::load(
+        &image,
+        b"Frontend.RegisterLevel_Id(500001,'invented',label_43,label_44)",
+        false,
+        |_| Ok(Some(123)),
+    )
+    .unwrap();
+    assert!(matches!(
+        catalog.levels[0].labels(),
+        crate::level_catalog::Labels::Localized {
+            title: 53,
+            description: 54
+        }
+    ));
+}

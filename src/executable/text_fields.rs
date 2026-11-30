@@ -43,3 +43,6 @@ pub(crate) fn read(image: &PeImage<'_>, entry: TextEntry<'_>) -> Result<u32, Str
     };
     Ok(image.canonical_text_id(native))
 }
+
+#[cfg(test)]
+mod tests;
