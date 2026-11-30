@@ -578,14 +578,24 @@ impl<'a> Targets<'a> {
     fn stale(&self, request: &Request, refurbishment: bool) -> bool {
         request.kind != 0x19 && self.check(request, refurbishment).is_err()
     }
-    /// A construction or demolition amount no honest quote gives.
-    fn dishonest(&self, request: &Request) -> Result<bool> {
+    /// An amount no honest peer can have sent. `owners` names the rows that
+    /// have a human behind them.
+    fn dishonest(&self, request: &Request, owners: &[Option<u8>]) -> Result<bool> {
         let Some(quotes) = &self.quotes else {
             return Ok(false);
         };
         let honest = match request.kind {
             0x0f => quotes.construction(&request.construction_payload()?),
             0x10 => quotes.demolition(&request.demolition_payload()?, self.buildings),
+            0x18 => quotes.terms(&request.terms_payload()?, self.businesses),
+            // Only the authority's broadcaster transfers property directly.
+            0x16 if !request.is_auction() => false,
+            0x1d if request.is_auction() && request.owner != 0 => {
+                let (descriptor, additional) = request.auction_payload()?;
+                let bidder = crate::player_manager::word(&descriptor, 24) as usize;
+                let human = matches!(owners.get(bidder), Some(Some(_)));
+                quotes.acceptance(&descriptor, additional, human)
+            }
             _ => true,
         };
         if !honest {
@@ -595,6 +605,26 @@ impl<'a> Targets<'a> {
             );
         }
         Ok(!honest)
+    }
+    /// A city or owner offer (kinds 34 and 35) whose amount the property panel
+    /// cannot send. Other messages, and bad categories, are left to routing.
+    fn dishonest_offer(&self, packet: &crate::player_messages::Packet) -> bool {
+        let Some(quotes) = &self.quotes else {
+            return false;
+        };
+        let kind = crate::player_manager::word(packet, 4);
+        let category = crate::player_manager::word(packet, 0x18);
+        let amount = crate::player_manager::word(packet, 0x1c) as i32;
+        let dishonest = matches!(kind, 0x22 | 0x23)
+            && category < 52
+            && !quotes.offer(category, amount, kind == 0x22);
+        if dishonest {
+            eprintln!(
+                "[multiplayer] Dropped an offer from player {}: its amount is not one the panel sends.",
+                u32::from(packet[0x14]) + 1
+            );
+        }
+        dishonest
     }
     fn check(&self, request: &Request, refurbishment: bool) -> Result<()> {
         match request.kind {
@@ -946,7 +976,7 @@ impl Adapter {
                 // An unquotable amount is dropped the same way, so a sender's
                 // pending demolition flag is released.
                 if targets.stale(&request, self.refurbishment(&request, false))
-                    || targets.dishonest(&request)?
+                    || targets.dishonest(&request, &self.owners)?
                 {
                     self.requests[usize::from(peer)] = Some(request.serial);
                     return Ok(Message::CommandDropped(request));
@@ -1619,6 +1649,13 @@ impl Adapter {
                 && request.kind == 0x0f
                 && self.authorize(ingress.connection.slot(), request).is_ok()
                 && check_placement(request, categories).is_err()
+            {
+                continue;
+            }
+            // A dropped offer reaches neither the broadcaster nor its recipient.
+            if let Message::PlayerMessage(packet) = &ingress.message
+                && self.host
+                && targets.dishonest_offer(packet)
             {
                 continue;
             }

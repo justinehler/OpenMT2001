@@ -2,6 +2,9 @@
 //! player remain authoritative session inputs; this owns only interface state.
 use crate::ai_messages::offers::auction::Command;
 
+/// How far above the current price each of the three bid buttons bids.
+pub const BID_INCREMENTS: [u32; 3] = [50, 100, 500];
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Call {
     Affordable(f32),
@@ -165,7 +168,7 @@ impl State {
             return Ok(());
         }
         let command = if button < 3 {
-            let amount = price.wrapping_add([50, 100, 500][button as usize]);
+            let amount = price.wrapping_add(BID_INCREMENTS[button as usize]);
             // Original ADD wraps, then FILD signed DWORD/FSTP single precision.
             call(Call::Affordable(amount as i32 as f32))?.then_some(Command {
                 action: 0,

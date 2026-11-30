@@ -1,5 +1,9 @@
 //! Authority-side check of the money amounts a remote peer's command carries.
 //!
+//! Business terms, property offers and offer acceptances are held to what the
+//! arrows and the property panel can send. A direct property transfer comes
+//! only from the authority's broadcaster, so a peer's is never accepted.
+//!
 //! Construction (kind 0x0f) and demolition (kind 0x10) snapshot a quote on the
 //! sender, and every peer posts it unchanged. The authority therefore accepts
 //! only amounts the game's own quote functions can produce for that target.
@@ -82,6 +86,79 @@ impl<'a> Quotes<'a> {
             land,
             identities: std::array::from_fn(|index| word(&categories[index], 0)),
         })
+    }
+
+    /// Whether an owner can have sent these prices and rent: each is a value
+    /// the business already holds, or one the arrows can step up to.
+    pub fn terms(
+        &self,
+        command: &crate::economy::PendingBusinessTerms,
+        businesses: &[[u8; 0x220]],
+    ) -> bool {
+        let Some(record) = businesses.get(command.business_index as usize) else {
+            return true;
+        };
+        let honest = |value: f32, active: usize, pending: usize| {
+            let [a, b] = [active, pending].map(|at| f32::from_bits(word(record, at)));
+            (a.min(b).min(0.)..=a.max(b)).contains(&value)
+                || value >= 0.
+                    && crate::economy::adjust_price(value.next_down(), true, false) >= value
+        };
+        let terms = &command.terms;
+        (0..6).all(|i| honest(terms.prices[i], 0x1c4 + i * 4, 0x1ec + i * 4))
+            && honest(terms.rent, 0x1dc, 0x204)
+    }
+
+    /// Whether the property panel can have sent this amount: its computed price
+    /// for selling to the city, or a bid from its minimum to its maximum.
+    pub fn offer(&self, category: u32, amount: i32, sale: bool) -> bool {
+        self.offer_checked(category, amount, sale).unwrap_or(false)
+    }
+
+    fn offer_checked(&self, category: u32, amount: i32, sale: bool) -> Result<bool, String> {
+        let land = self
+            .land
+            .get(category as usize)
+            .ok_or("offer category leaves city")?;
+        let panel = |value: f32| -> Result<crate::property_offer::Panel, String> {
+            let mut row = [0; 0x17c];
+            // The panel computes a sale price for the viewer's own district.
+            row[5] = u8::from(sale);
+            row[0x84..0x88].copy_from_slice(&value.to_le_bytes());
+            let mut panel = crate::property_offer::Panel {
+                visible: 1,
+                ..Default::default()
+            };
+            crate::property_offer::display(&mut panel, &row, 0, false, self.image)?;
+            Ok(panel)
+        };
+        let [low, high] = [panel(land.low)?, panel(land.high)?];
+        let (a, b) = if sale {
+            (low.amount, high.amount)
+        } else {
+            (low.minimum.min(high.minimum), high.maximum)
+        };
+        let (a, b) = (a as i32, b as i32);
+        Ok(if sale {
+            (a.min(b)..=a.max(b)).contains(&amount)
+        } else {
+            (a..=b).contains(&amount)
+        })
+    }
+
+    /// Whether an owner can have accepted an offer with this descriptor. The
+    /// dialog always schedules it without extra delay. A human proposer's
+    /// amount came from the panel; a computer player's has no fixed ceiling,
+    /// but is never negative.
+    pub fn acceptance(&self, descriptor: &[u8; 52], additional: u32, human: bool) -> bool {
+        let amount = word(descriptor, 28) as i32;
+        descriptor[16] == 1
+            && additional == 0
+            && if human {
+                self.offer(word(descriptor, 20), amount, false)
+            } else {
+                amount >= 0
+            }
     }
 
     /// Whether an honest planner can have quoted these four components.

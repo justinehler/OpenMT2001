@@ -1,5 +1,6 @@
 //! Host-authorized bad targets must be harmless at the live consumer on both peers.
 use super::*;
+use crate::property_offer;
 
 fn cases() -> Vec<Request> {
     let mut requests = vec![
@@ -1029,4 +1030,172 @@ fn authority_drops_amounts_no_quote_gives_and_keeps_honest_ones() {
         })
         .collect();
     assert_eq!(committed, [honest, early.components]);
+}
+
+/// Issue 1295: business terms, direct transfers, offers and acceptances.
+#[test]
+fn authority_drops_terms_transfers_and_offers_no_player_sends() {
+    let bytes = image_bytes();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
+    let board = crate::board::Board::from_v14(&image).unwrap();
+    let mut session = TestSession::new(&image, &board);
+    let (host, client, peer) = crate::network::lobby::worker::tests::playing_pair(false);
+    let hb = host.bind_world(1).unwrap();
+    let cb = client.bind_world(2).unwrap();
+    let mut adapter = Adapter::new(hb, true, 0, vec![Some(0), Some(peer), None]).unwrap();
+    let city = &mut session.world.city;
+    // The client's business, holding one price far above the arrows' reach,
+    // as a computer player's pricing can leave it.
+    let business = &mut city.ledgers.businesses[3];
+    business[0x21c] = 1;
+    business[0xa] = 2;
+    business[8..10].copy_from_slice(&5u16.to_le_bytes());
+    business[0x1c8..0x1cc].copy_from_slice(&1e9f32.to_le_bytes());
+    let building = &mut city.buildings[5];
+    building[0x3f] = 1;
+    for (at, value) in [(0, 5), (0x14, 4), (0x1c, 3)] {
+        put(building, at, value);
+    }
+    let category = &mut city.categories[7];
+    category[0x84..0x88].copy_from_slice(&50f32.to_le_bytes());
+    let value = crate::ai_messages::offers::execution::category_value(category, &image)
+        .unwrap()
+        .to_f32() as i32;
+    let mut panel = property_offer::Panel {
+        visible: 1,
+        ..Default::default()
+    };
+    let mut owned = *category;
+    owned[5] = 1;
+    property_offer::display(&mut panel, &owned, 0, false, &image).unwrap();
+    let (sale, maximum) = (panel.amount as i32, panel.maximum as i32);
+    assert!(value > 0 && value < maximum, "{value}");
+
+    let honest_terms = |price: f32, inherited: f32, rent: f32| economy::PendingBusinessTerms {
+        business_index: 3,
+        terms: economy::BusinessTerms {
+            stock_targets: [4; 6],
+            prices: [price, inherited, 0., 0., 0., 0.],
+            rent,
+        },
+    };
+    // The arrows stop moving at 2^21.
+    let ceiling = 2_097_152.;
+    assert_eq!(economy::adjust_price(ceiling, true, false), ceiling);
+    let honest = [
+        honest_terms(0.1, 1e9, 0.),
+        honest_terms(ceiling, 12.5, ceiling),
+    ];
+    let refused = [
+        honest_terms(f32::MAX, 0., 1.),
+        honest_terms(1., 2e9, 1.),
+        honest_terms(1., 0., f32::MAX),
+        honest_terms(-1., 0., 1.),
+        honest_terms(1., 0., 2_097_153.),
+    ];
+    let accept = |amount: i32, bidder: u32| {
+        let mut descriptor = [0; 52];
+        for (at, word) in [(4, 0x1d), (20, 7), (24, bidder), (28, amount as u32)] {
+            put(&mut descriptor, at, word);
+        }
+        descriptor[16] = 1;
+        descriptor
+    };
+    let mut requests = Vec::new();
+    let serial = std::cell::Cell::new(0);
+    let next = || {
+        serial.set(serial.get() + 1);
+        serial.get()
+    };
+    for terms in honest.iter().chain(&refused) {
+        requests.push(Request::terms(next(), 2, terms));
+    }
+    requests.push(Request::transfer(
+        next(),
+        Transfer {
+            category: 7,
+            owner: 2,
+            amount: -i32::MAX,
+            due: 0,
+        },
+    ));
+    // The host's person proposed within the panel's range, or did not; the
+    // computer player in row 3 may name any amount that is not negative.
+    for (amount, bidder) in [
+        (value, 0),
+        (maximum + 1, 0),
+        (i32::MAX, 0),
+        (maximum + 1, 2),
+        (-1, 2),
+    ] {
+        requests.push(Request::auction(next(), 2, accept(amount, bidder), 0));
+    }
+    requests.push(Request::auction(next(), 2, accept(value, 0), u32::MAX / 2));
+    for request in requests {
+        client
+            .send_gameplay(cb, None, Message::CommandRequest(request))
+            .unwrap();
+    }
+    let offer = |kind: u32, amount: i32| {
+        let mut packet = [0; 48];
+        for (at, word) in [(4, kind), (0x18, 7), (0x1c, amount as u32)] {
+            put(&mut packet, at, word);
+        }
+        packet[0x14] = 1;
+        packet[0x15] = 0xff;
+        packet
+    };
+    let offers = [offer(0x23, value), offer(0x23, maximum), offer(0x22, sale)];
+    for packet in offers.iter().copied().chain([
+        offer(0x23, maximum + 1),
+        offer(0x23, i32::MAX),
+        offer(0x23, -1),
+        offer(0x22, sale + 1),
+        offer(0x22, i32::MAX),
+    ]) {
+        client
+            .send_gameplay(cb, None, Message::PlayerMessage(packet))
+            .unwrap();
+    }
+    crate::network::lobby::worker::tests::gameplay_fence(&client, cb, &host);
+    let city = &mut session.world.city;
+    let mut targets = Targets::new(&city.buildings, &city.ledgers.businesses, &city.categories);
+    targets.quotes = Some(
+        Quotes::new(
+            &image,
+            &city.building_parameters,
+            &city.catalog,
+            &city.commodities,
+            &city.categories,
+            city.definitions.reset_values(),
+        )
+        .unwrap(),
+    );
+    adapter
+        .pump(
+            &host,
+            100,
+            &mut session.queue,
+            &mut city.categories,
+            targets,
+            &mut city.pause,
+            &mut session.tasks,
+        )
+        .unwrap();
+    let mut terms = Vec::new();
+    let mut accepted = Vec::new();
+    for (.., command) in session.queue.snapshot().unwrap() {
+        match command {
+            live_commands::Command::Terms(command) => terms.push(command.clone()),
+            live_commands::Command::Auction { descriptor } => accepted.push((
+                crate::player_manager::word(descriptor, 28) as i32,
+                crate::player_manager::word(descriptor, 24),
+            )),
+            _ => panic!("unexpected command family"),
+        }
+    }
+    assert_eq!(terms, honest);
+    assert_eq!(accepted, [(value, 0), (maximum + 1, 2)]);
+    let received: Vec<_> = std::iter::from_fn(|| adapter.next_player_message()).collect();
+    assert_eq!(received, offers);
 }
