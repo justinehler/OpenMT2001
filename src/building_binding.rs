@@ -107,16 +107,11 @@ pub fn construction_cost(
     input: &ConstructionInputs<'_>,
     image: &crate::pe::PeImage<'_>,
 ) -> Result<ConstructionCost, String> {
-    let type_address = input
-        .kind
-        .checked_mul(0x2e)
-        .and_then(|n| n.checked_add(0x5365f0))
-        .ok_or("building type address overflow")?;
-    let type_row = image.at(type_address, 4)?;
-    let unit_price = u16::from_le_bytes(type_row[..2].try_into().unwrap());
-    let base_price = u16::from_le_bytes(type_row[2..].try_into().unwrap());
-    construction_cost_words(input, image, [unit_price, base_price])
+    let [rent, cost, _] =
+        crate::building_parameters::BuildingKinds::from_image(image)?.row(input.kind)?;
+    construction_cost_words(input, image, [rent, cost])
 }
+
 /// Quote using the configured Session resource; literal image helper remains
 /// available for original observations and geometry previews.
 pub fn construction_cost_with_parameters(
@@ -134,21 +129,20 @@ fn construction_cost_words(
 ) -> Result<ConstructionCost, String> {
     let word = |offset| u32::from_le_bytes(input.business[offset..offset + 4].try_into().unwrap());
     let float = |offset| f32::from_bits(word(offset));
-    let double = |address| -> Result<f64, String> {
-        Ok(f64::from_le_bytes(
-            image.at(address, 8)?.try_into().unwrap(),
-        ))
-    };
+    let parameters = image
+        .game_data()?
+        .get(crate::game_data::economy::CONSTRUCTION_PARAMETERS)
+        .map_err(|e| e.to_string())?;
     let quality = match input.quality {
         0 => 1_f32,
         1 => 1.2_f32,
         _ => 1.5_f32,
     };
-    let installation_quality = image.f32_at(match input.quality {
-        0 => 0x525034,
-        1 => 0x525b10,
-        _ => 0x5251e8,
-    })?;
+    let installation_quality = parameters.quality[match input.quality {
+        0 => 0,
+        1 => 1,
+        _ => 2,
+    }];
     use crate::x87::Sum;
     let precision = input.precision;
     let f = |value| Sum::from_f32(value);
@@ -156,15 +150,15 @@ fn construction_cost_words(
         .add(
             precision.mul(
                 Sum::from_i32(input.volume),
-                Sum::from_f64(double(0x525b08)?)?,
+                Sum::from_f64(parameters.volume_scale)?,
             ),
-            Sum::from_f64(double(0x525b00)?)?,
+            Sum::from_f64(parameters.volume_bias)?,
         )
         .to_f32();
     let category = precision
         .add(
-            precision.mul(f(input.category_value)?, f(image.f32_at(0x52502c)?)?),
-            f(image.f32_at(0x525034)?)?,
+            precision.mul(f(input.category_value)?, f(parameters.category_scale)?),
+            f(parameters.category_bias)?,
         )
         .to_f32();
     let mut base = precision.mul(
@@ -203,7 +197,7 @@ fn construction_cost_words(
                 mul(f64::from(unit_price), f64::from(category)),
                 f64::from(quality),
             );
-            let one = double(0x525c40)?;
+            let one = parameters.rent_unit;
             let reduction = sub(one, div(one, sqrt(volume)));
             let discount = mul(f64::from(input.discount), rent_base);
             let rent = mul(sub(rent_base, mul(reduction, discount)), volume);
@@ -214,7 +208,7 @@ fn construction_cost_words(
                 precision.mul(Sum::from_i32(i32::from(unit_price)), f(category)?),
                 f(quality)?,
             );
-            let one = Sum::from_f64(double(0x525c40)?)?;
+            let one = Sum::from_f64(parameters.rent_unit)?;
             let reciprocal = precision.div(one, precision.sqrt(f(volume)?)?)?;
             let reduction = precision.add(one, reciprocal.negated());
             let discount = precision.mul(f(input.discount)?, rent_base);
@@ -267,15 +261,19 @@ pub fn initial_rent(
     let area = (i32::from(building[7]) - i32::from(building[5]) + 1)
         .wrapping_mul(i32::from(building[6]) - i32::from(building[4]) + 1);
     let volume = area.wrapping_mul(i32::from(building[8])) as f32;
-    let quality = image.f32_at(match building[0x2c] as i8 {
-        0 => 0x525034,
-        1 => 0x525b10,
-        _ => 0x5251e8,
-    })?;
-    let half = image.f32_at(0x52502c)?;
-    let category_one = image.f32_at(0x525034)?;
+    let parameters = image
+        .game_data()?
+        .get(crate::game_data::economy::CONSTRUCTION_PARAMETERS)
+        .map_err(|e| e.to_string())?;
+    let quality = parameters.quality[match building[0x2c] as i8 {
+        0 => 0,
+        1 => 1,
+        _ => 2,
+    }];
+    let half = parameters.category_scale;
+    let category_one = parameters.category_bias;
     let unit_price = i32::from_le_bytes(building[0x28..0x2c].try_into().unwrap());
-    let one = f64::from_le_bytes(image.at(0x525c40, 8)?.try_into().unwrap());
+    let one = parameters.rent_unit;
     if volume <= 0.
         || [category_value, half, category_one, quality, discount]
             .iter()
