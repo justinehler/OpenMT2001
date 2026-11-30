@@ -108,13 +108,19 @@ fn duplicate_player_contexts_reject_equal_and_different_target_data() {
     let (mut bytes, anchors, offsets) = fixture(0x700000, 0);
     let context = bytes[0x500..0x500 + CONTEXT_SIZE].to_vec();
     bytes[0xc00..0xc00 + CONTEXT_SIZE].copy_from_slice(&context);
+    // Relocate the authored CALL along with its context so it still targets
+    // the executable helper and remains a normalized relative operand.
+    put(&mut bytes, 0xc00 + 17, 0x701f00u32 - (0x701800 + 21));
     put(
         &mut bytes,
         0xc00 + PREFIX,
         0x705000 + (offsets[0] + 64 - 0x1400) as u32,
     );
-    let raw = RawPe::parse(&bytes).unwrap();
-    assert_eq!(discover(&raw, &anchors)[0], Err(Absence::Ambiguous));
+    for value in [12345.5f32, -29.25] {
+        put(&mut bytes, offsets[0] + 64, value.to_bits());
+        let raw = RawPe::parse(&bytes).unwrap();
+        assert_eq!(discover(&raw, &anchors)[0], Err(Absence::Ambiguous));
+    }
 }
 #[test]
 fn missing_optional_player_inputs_remain_absent_with_one_notice() {
