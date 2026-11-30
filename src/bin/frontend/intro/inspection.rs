@@ -512,6 +512,7 @@ impl Inspection {
         // Status carries drained, exactly-once prompt events. Retain its
         // receiver across menu transitions, then request current state again.
         self.last_status_query = Instant::now() - std::time::Duration::from_secs(1);
+        self.chat_panel.cancel_press();
         self.keys = [false; 4];
         self.taps = [false; 4];
         self.drag = [0; 2];
@@ -1232,23 +1233,32 @@ impl Inspection {
         {
             return None;
         }
-        self.scene_pointer().filter(|_| {
-            let Some(point) = self.pointer.map(|p| p.map(|v| v as f32 * 0.5)) else {
-                return true;
-            };
-            let time_covered = self
-                .live_status
-                .as_ref()
-                .is_some_and(|s| s.time_display.visible)
-                && time.contains(point);
-            let panel_covered = menu.is_some_and(|menu| {
-                self.live_status.as_ref().is_some_and(|s| {
-                    s.event_list_visible && menu.event_list_assets().contains(point)
-                        || s.card.is_some() && menu.card_assets().contains(Some(point))
-                })
-            });
-            !time_covered && !panel_covered
-        })
+        self.scene_pointer()
+            .filter(|_| !self.world_caption_panel_occupied(time, menu))
+    }
+    /// Presentation fallback for 4ba68d..4ba6b7's selected UI groups. Use the
+    /// existing panel hit regions while the native group graph is absent.
+    /// Occupancy skips a world caption update; it is not an empty city pick.
+    pub(super) fn world_caption_panel_occupied(
+        &self,
+        time: &crate::time_panel::Assets,
+        menu: Option<&crate::menu::Menu>,
+    ) -> bool {
+        let Some(point) = self.pointer.map(|p| p.map(|v| v as f32 * 0.5)) else {
+            return false;
+        };
+        let time_covered = self
+            .live_status
+            .as_ref()
+            .is_some_and(|s| s.time_display.visible)
+            && time.contains(point);
+        let panel_covered = menu.is_some_and(|menu| {
+            self.live_status.as_ref().is_some_and(|s| {
+                s.event_list_visible && menu.event_list_assets().contains(point)
+                    || s.card.is_some() && menu.card_assets().contains(Some(point))
+            })
+        });
+        self.scene_pointer().is_none() || time_covered || panel_covered
     }
     pub(super) fn scene_pointer(&self) -> Option<[i32; 2]> {
         if self.pointer.is_none() {
