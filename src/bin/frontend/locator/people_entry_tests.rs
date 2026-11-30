@@ -60,6 +60,7 @@ fn synthetic_assets() -> Assets {
         ownership_tab: Vec::new(),
         ownership_label_widths: std::array::from_fn(|_| 0.),
         short_labels: std::array::from_fn(|_| Vec::new()),
+        citizen_business_labels: [0; 45],
         ownership_report_labels: std::array::from_fn(|_| Vec::new()),
         civic_icons: std::array::from_fn(|_| None),
         ownership_styles: std::array::from_fn(|_| (0, None)),
