@@ -205,6 +205,7 @@ const PREPARED_READBACK: wgpu::BufferUsages = if cfg!(any(test, feature = "test-
 #[derive(Default)]
 pub struct PreparedScene {
     draws: Vec<GpuDraw>,
+    material_revision: u64,
 }
 
 impl PreparedScene {
@@ -329,6 +330,7 @@ pub struct Renderer {
     window_texture: RefCell<Option<WindowTextureGpu>>,
     surface_sampler: wgpu::Sampler,
     ui_mmpx: bool,
+    material_revision: u64,
     aspect_ui: bool,
     anisotropic_surface_sampler: Option<wgpu::Sampler>,
     #[cfg(any(test, feature = "capture"))]
@@ -339,6 +341,7 @@ impl Renderer {
     /// Set before preparing scenes. Previously prepared scenes retain their GPU
     /// bindings; new uploads use this startup index. `None` skips lookup entirely.
     pub fn set_texture_overrides(&mut self, index: Option<crate::texture_override::OverrideIndex>) {
+        self.material_revision = self.material_revision.wrapping_add(1);
         self.texture_overrides = index;
         *self.texture_cache.get_mut() = TextureCache::default();
     }
@@ -346,7 +349,10 @@ impl Renderer {
     /// Select the opt-in UI filter before preparing scenes. World material
     /// uploads always retain their original dimensions and bytes.
     pub fn set_ui_mmpx(&mut self, enabled: bool) {
-        self.ui_mmpx = enabled;
+        if self.ui_mmpx != enabled {
+            self.material_revision = self.material_revision.wrapping_add(1);
+            self.ui_mmpx = enabled;
+        }
     }
 
     /// Constrain all UI overlay passes to a centred 4:3 viewport. World
@@ -739,6 +745,7 @@ impl Renderer {
             window_texture: RefCell::default(),
             surface_sampler,
             ui_mmpx: false,
+            material_revision: 0,
             aspect_ui: false,
             anisotropic_surface_sampler: None,
             #[cfg(any(test, feature = "capture"))]
@@ -923,7 +930,10 @@ impl Renderer {
         for (index, draw) in draws.iter().enumerate() {
             prepared.push(self.upload_draw(draw, uniform.clone(), (index * stride) as u64)?);
         }
-        Ok(PreparedScene { draws: prepared })
+        Ok(PreparedScene {
+            draws: prepared,
+            material_revision: self.material_revision,
+        })
     }
 
     pub fn draw_prepared(
@@ -1004,6 +1014,44 @@ impl Renderer {
             .collect::<Vec<_>>();
         self.update_cameras(scene, &cameras, fog)?;
         Ok(())
+    }
+
+    /// Refresh a world snapshot using the sources of the retained materials.
+    /// Unchanged image bytes keep their GPU resources even after the bounded
+    /// texture cache has evicted them. Vertex and camera values are refreshed
+    /// for every draw; a different material replaces only that draw's binding.
+    /// `previous` must describe the snapshot currently held by `scene`.
+    pub fn refresh_prepared_from(
+        &self,
+        scene: &mut PreparedScene,
+        previous: &[TexturedDraw<'_>],
+        draws: &[TexturedDraw<'_>],
+        camera: [f32; 16],
+        fog: Option<EyeFog>,
+    ) -> Result<(), String> {
+        if scene.draws.len() != draws.len()
+            || previous.len() != draws.len()
+            || scene.material_revision != self.material_revision
+        {
+            *scene = self.prepare(draws, camera, fog)?;
+            return Ok(());
+        }
+        let mut updates = Vec::with_capacity(draws.len());
+        for (index, (old, draw)) in previous.iter().zip(draws).enumerate() {
+            if same_material(old, draw) && scene.draws[index].mode == draw.mode {
+                updates.push((index, *draw));
+            } else {
+                let surface = &scene.draws[index];
+                scene.draws[index] =
+                    self.upload_draw(draw, surface.camera.clone(), surface.camera_offset)?;
+            }
+        }
+        self.update_dynamic_vertices_batch(scene, &updates)?;
+        let cameras = draws
+            .iter()
+            .map(|draw| draw.view_projection.unwrap_or(camera))
+            .collect::<Vec<_>>();
+        self.update_cameras(scene, &cameras, fog)
     }
 
     /// Draw world geometry after the base scene using its retained depth.
@@ -1688,7 +1736,13 @@ impl Renderer {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: COLOR_FORMAT,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | if cfg!(any(test, feature = "test-support")) {
+                    wgpu::TextureUsages::COPY_SRC
+                } else {
+                    wgpu::TextureUsages::empty()
+                },
             view_formats: &[],
         });
         self.queue.write_texture(
@@ -1998,6 +2052,27 @@ mod aspect_ui_viewport_tests {
 
 #[cfg(all(test, feature = "capture"))]
 mod ui_pixel_center_tests;
+
+// UVs and diffuse alpha are vertex inputs, and matrices/fog are uniforms;
+// all are refreshed independently of this exact image/pipeline comparison.
+fn same_material(a: &TexturedDraw<'_>, b: &TexturedDraw<'_>) -> bool {
+    let pixels = |a: &[u8], b: &[u8]| std::ptr::eq(a, b) || a == b;
+    a.mode == b.mode
+        && a.width == b.width
+        && a.height == b.height
+        && a.mipmaps == b.mipmaps
+        && pixels(a.rgba, b.rgba)
+        && match (&a.secondary, &b.secondary) {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                a.width == b.width
+                    && a.height == b.height
+                    && a.mipmaps == b.mipmaps
+                    && pixels(a.rgba, b.rgba)
+            }
+            _ => false,
+        }
+}
 
 fn camera_uniform(camera: [f32; 16], fog: Option<EyeFog>) -> Result<[f32; 24], String> {
     if !camera.into_iter().all(f32::is_finite) {

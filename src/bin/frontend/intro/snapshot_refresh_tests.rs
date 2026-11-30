@@ -79,6 +79,7 @@ fn run() {
     let renderer = pollster::block_on(Renderer::new(descriptor)).unwrap();
     eprintln!("FRONTEND_SNAPSHOT adapter={}", renderer.adapter_name);
     let mut prepared = PreparedScene::default();
+    let mut previous_scene: Option<Scene> = None;
     for hour in [9, 21] {
         for (camera_index, camera) in cameras.into_iter().enumerate() {
             let mut host = crate::live_host::Host::new(camera.eye);
@@ -110,8 +111,18 @@ fn run() {
                 scene.advance_daylight(hour, counter, camera).unwrap();
                 scene.reframe(camera).unwrap();
                 let draws = scene.draws.iter().map(|d| d.borrowed()).collect::<Vec<_>>();
+                let previous_draws = previous_scene
+                    .as_ref()
+                    .map(|s| s.draws.iter().map(|d| d.borrowed()).collect::<Vec<_>>())
+                    .unwrap_or_default();
                 renderer
-                    .refresh_prepared(&mut prepared, &draws, scene.camera, scene.fog)
+                    .refresh_prepared_from(
+                        &mut prepared,
+                        &previous_draws,
+                        &draws,
+                        scene.camera,
+                        scene.fog,
+                    )
                     .unwrap();
                 let fresh = renderer.prepare(&draws, scene.camera, scene.fog).unwrap();
                 let digest = assert_same(&renderer, &fresh, &prepared);
@@ -139,6 +150,7 @@ fn run() {
                         eprintln!("FRONTEND_SNAPSHOT_CAPTURE {}", path.display());
                     }
                 }
+                previous_scene = Some(scene);
             }
         }
     }

@@ -109,13 +109,18 @@ impl Intro {
                     stages.next("loading_gpu_prepare");
                     // A reused CPU city still has fresh actor/environment data. Retain
                     // the GPU allocations and bindings, and refresh their contents;
-                    // refresh_prepared replaces changed materials/layouts exactly.
-                    let mut prepared = if refreshing && loaded.reuse_city {
+                    // refresh_prepared_from replaces changed materials/layouts exactly.
+                    let reuse_prepared = refreshing && loaded.reuse_city
+                        && self.inspection.as_ref().is_some_and(|previous|
+                            previous.scene.draws.len() == draws.len());
+                    let mut prepared = if reuse_prepared {
                         let previous = self.inspection.as_mut()
                             .ok_or("refresh has no retained inspection")?;
+                        let previous_draws = previous.scene.draws.iter()
+                            .map(|draw| draw.borrowed()).collect::<Vec<_>>();
                         let mut prepared = std::mem::take(&mut previous.prepared);
-                        self.renderer.refresh_prepared(
-                            &mut prepared, &draws, scene.camera, scene.fog,
+                        self.renderer.refresh_prepared_from(
+                            &mut prepared, &previous_draws, &draws, scene.camera, scene.fog,
                         )?;
                         prepared
                     } else {
@@ -126,7 +131,7 @@ impl Intro {
                         eprintln!(
                             "Snapshot frontend tick{:?} refreshing{refreshing} reuse_city{} full_prepare{} draws{} detached_prepare host elapsed {:?}; includes waits, excludes subsequent updates and GPU execution",
                             loaded.logic_tick, loaded.reuse_city,
-                            !(refreshing && loaded.reuse_city), draws.len(), started.elapsed(),
+                            !reuse_prepared, draws.len(), started.elapsed(),
                         );
                     }
                     if refreshing && loaded.reuse_city {

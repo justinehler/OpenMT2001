@@ -56,22 +56,33 @@ fn gpu_bytes(renderer: &Renderer, scene: &PreparedScene) -> Vec<u8> {
 
 pub fn assert_same(renderer: &Renderer, full: &PreparedScene, retained: &PreparedScene) -> String {
     assert_eq!(full.draws.len(), retained.draws.len());
+    let mut pairs = Vec::new();
     for (index, (a, b)) in full.draws.iter().zip(&retained.draws).enumerate() {
         assert_eq!(
             (a.mode, a.count, a.world_overlay),
             (b.mode, b.count, b.world_overlay),
             "draw {index}"
         );
-        // Both preparations use the exact-byte texture cache. Equal GPU handles
-        // establish identical pixels/mips and sampler selection for each draw.
-        assert_eq!(a.texture, b.texture, "draw {index} primary");
-        assert_eq!(
-            a.secondary.as_ref().map(|i| &i.0),
-            b.secondary.as_ref().map(|i| &i.0),
-            "draw {index} secondary"
-        );
+        for (a, b) in [
+            (Some(&a.texture), Some(&b.texture)),
+            (
+                a.secondary.as_ref().map(|i| &i.0),
+                b.secondary.as_ref().map(|i| &i.0),
+            ),
+        ] {
+            match (a, b) {
+                (Some(a), Some(b)) if a != b => {
+                    if !pairs.iter().any(|(x, y)| x == a && y == b) {
+                        pairs.push((a.clone(), b.clone()));
+                    }
+                }
+                (None, None) | (Some(_), Some(_)) => (),
+                _ => panic!("draw {index} secondary presence"),
+            }
+        }
         assert_eq!(a.sampler, b.sampler, "draw {index} sampler");
     }
+    assert_texture_pixels(renderer, &pairs);
     let a = gpu_bytes(renderer, full);
     let b = gpu_bytes(renderer, retained);
     assert!(
@@ -80,6 +91,89 @@ pub fn assert_same(renderer: &Renderer, full: &PreparedScene, retained: &Prepare
         a.iter().zip(&b).position(|(a, b)| a != b)
     );
     format!("{:x}", Sha256::digest(&a))
+}
+
+// The working set can exceed the upload cache. Compare every mip's actual GPU
+// pixels when equal source images happen to occupy different texture objects.
+fn assert_texture_pixels(renderer: &Renderer, pairs: &[(wgpu::Texture, wgpu::Texture)]) {
+    if pairs.is_empty() {
+        return;
+    }
+    let mut size = 0;
+    let mut regions = Vec::new();
+    for (index, (a, b)) in pairs.iter().enumerate() {
+        assert_eq!(
+            (a.width(), a.height(), a.mip_level_count(), a.format()),
+            (b.width(), b.height(), b.mip_level_count(), b.format())
+        );
+        for level in 0..a.mip_level_count() {
+            let width = (a.width() >> level).max(1);
+            let height = (a.height() >> level).max(1);
+            let stride = (width * 4).div_ceil(256) * 256;
+            let length = u64::from(stride) * u64::from(height);
+            regions.push((index, level, width, height, stride, size, size + length));
+            size += length * 2;
+        }
+    }
+    assert!(
+        size <= renderer.device.limits().max_buffer_size,
+        "texture readback allocation"
+    );
+    let buffer = renderer.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("snapshot material parity"),
+        size,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let mut encoder = renderer.device.create_command_encoder(&Default::default());
+    for &(index, level, width, height, stride, a, b) in &regions {
+        for (texture, offset) in [(&pairs[index].0, a), (&pairs[index].1, b)] {
+            encoder.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture,
+                    mip_level: level,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset,
+                        bytes_per_row: Some(stride),
+                        rows_per_image: Some(height),
+                    },
+                },
+                wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+    }
+    renderer.queue.submit([encoder.finish()]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+        tx.send(r).unwrap();
+    });
+    renderer
+        .device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .unwrap();
+    rx.recv().unwrap().unwrap();
+    let bytes = buffer.slice(..).get_mapped_range().unwrap();
+    for &(index, level, width, height, stride, a, b) in &regions {
+        for row in 0..height {
+            let a = (a + u64::from(row) * u64::from(stride)) as usize;
+            let b = (b + u64::from(row) * u64::from(stride)) as usize;
+            assert!(
+                bytes[a..a + width as usize * 4] == bytes[b..b + width as usize * 4],
+                "texture {index} mip {level} row {row}"
+            );
+        }
+    }
+    drop(bytes);
+    buffer.unmap();
 }
 
 pub fn capture(renderer: &Renderer, scene: &PreparedScene, width: u32, height: u32) -> Vec<u8> {
@@ -153,7 +247,7 @@ pub fn capture(renderer: &Renderer, scene: &PreparedScene, width: u32, height: u
 
 #[test]
 fn material_and_layout_changes_match_fresh_preparation() {
-    let r = renderer();
+    let mut r = renderer();
     let vertices = [[0., 0., 0., 1., 1., 1., 0., 0.]; 6];
     let red = [255, 0, 0, 255];
     let green = [0, 255, 0, 255];
@@ -173,7 +267,8 @@ fn material_and_layout_changes_match_fresh_preparation() {
     let mut retained = r.prepare(&[draw], camera, None).unwrap();
     let allocation = retained.draws[0].vertices.clone();
     let binding = retained.draws[0].bind_group.clone();
-    r.refresh_prepared(&mut retained, &[draw], camera, None)
+    let mut previous = vec![draw];
+    r.refresh_prepared_from(&mut retained, &previous, &[draw], camera, None)
         .unwrap();
     assert_eq!(allocation, retained.draws[0].vertices);
     assert_eq!(binding, retained.draws[0].bind_group);
@@ -192,10 +287,11 @@ fn material_and_layout_changes_match_fresh_preparation() {
             start: 10.,
             end: 100.,
         });
-        r.refresh_prepared(&mut retained, &[draw], camera, fog)
+        r.refresh_prepared_from(&mut retained, &previous, &[draw], camera, fog)
             .unwrap();
         let full = r.prepare(&[draw], camera, fog).unwrap();
         assert_same(&r, &full, &retained);
+        previous = vec![draw];
     }
     let uv = [[0., 0.]; 6];
     draw.mode = SurfaceMode::FacadeBlend;
@@ -209,12 +305,26 @@ fn material_and_layout_changes_match_fresh_preparation() {
     });
     for pixels in [&red, &green] {
         draw.secondary.as_mut().unwrap().rgba = pixels;
-        r.refresh_prepared(&mut retained, &[draw], camera, None)
+        r.refresh_prepared_from(&mut retained, &previous, &[draw], camera, None)
             .unwrap();
         assert_same(&r, &r.prepare(&[draw], camera, None).unwrap(), &retained);
+        previous = vec![draw];
     }
-    r.refresh_prepared(&mut retained, &[draw, draw], camera, None)
+    r.refresh_prepared_from(&mut retained, &previous, &[draw, draw], camera, None)
         .unwrap();
+    assert_same(
+        &r,
+        &r.prepare(&[draw, draw], camera, None).unwrap(),
+        &retained,
+    );
+    let allocation = retained.draws[0].vertices.clone();
+    r.set_texture_overrides(None);
+    r.refresh_prepared_from(&mut retained, &[draw, draw], &[draw, draw], camera, None)
+        .unwrap();
+    assert_ne!(
+        allocation, retained.draws[0].vertices,
+        "material-setting invalidation"
+    );
     assert_same(
         &r,
         &r.prepare(&[draw, draw], camera, None).unwrap(),
@@ -262,6 +372,7 @@ fn developed_city_snapshot_refresh_matches_full_gpu_data() {
     .unwrap();
     let r = renderer();
     let mut retained = PreparedScene::default();
+    let mut previous_scene: Option<render_scene::Scene> = None;
     for hour in [9, 21] {
         for (camera_index, camera) in cameras.into_iter().enumerate() {
             let mut previous = None;
@@ -276,8 +387,18 @@ fn developed_city_snapshot_refresh_matches_full_gpu_data() {
                 scene.advance_daylight(hour, counter, camera).unwrap();
                 scene.reframe(camera).unwrap();
                 let draws = scene.draws.iter().map(|d| d.borrowed()).collect::<Vec<_>>();
-                r.refresh_prepared(&mut retained, &draws, scene.camera, scene.fog)
-                    .unwrap();
+                let previous_draws = previous_scene
+                    .as_ref()
+                    .map(|s| s.draws.iter().map(|d| d.borrowed()).collect::<Vec<_>>())
+                    .unwrap_or_default();
+                r.refresh_prepared_from(
+                    &mut retained,
+                    &previous_draws,
+                    &draws,
+                    scene.camera,
+                    scene.fog,
+                )
+                .unwrap();
                 let full = r.prepare(&draws, scene.camera, scene.fog).unwrap();
                 let digest = assert_same(&r, &full, &retained);
                 if let Some(previous) = &previous {
@@ -310,6 +431,7 @@ fn developed_city_snapshot_refresh_matches_full_gpu_data() {
                         eprintln!("SNAPSHOT_CAPTURE {}", path.display());
                     }
                 }
+                previous_scene = Some(scene);
             }
         }
     }
