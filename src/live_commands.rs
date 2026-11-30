@@ -75,23 +75,11 @@ pub fn quote(
         .info
         .row(command.business as usize)
         .ok_or("quote business type leaves catalog")?;
-    let mut products = Vec::new();
-    if hour >= 6 && command.kind == 0 {
-        let entries = city.catalog.products[command.business as usize]
-            .get(..usize::from(info[0x4c]))
-            .ok_or("quote stock catalog exceeds six")?;
-        for entry in entries {
-            let row = city
-                .commodities
-                .rows
-                .get(entry[0] as usize)
-                .ok_or("quote commodity outside catalog")?;
-            products.push(crate::building_binding::StockProduct {
-                value: f32::from_le_bytes(row[0x14..0x18].try_into().unwrap()),
-                fraction: f32::from_bits(entry[1]),
-            });
-        }
-    }
+    let products = if hour >= 6 && command.kind == 0 {
+        stock_products(&city.catalog, &city.commodities, command.business)?
+    } else {
+        Vec::new()
+    };
     let [x0, y0, x1, y1] = command.rectangle.map(i32::from);
     let cost = quote_components(
         command,
@@ -115,6 +103,33 @@ pub fn quote(
     )?;
     city.construction_components = cost.components;
     Ok(cost.total)
+}
+
+/// The products 445720 prices as a new retail business's initial stock.
+pub(crate) fn stock_products(
+    catalog: &crate::business_script::State,
+    commodities: &crate::commodity_script::State,
+    business: u32,
+) -> Result<Vec<crate::building_binding::StockProduct>, String> {
+    let info = catalog
+        .info
+        .row(business as usize)
+        .ok_or("quote business type leaves catalog")?;
+    catalog.products[business as usize]
+        .get(..usize::from(info[0x4c]))
+        .ok_or("quote stock catalog exceeds six")?
+        .iter()
+        .map(|entry| {
+            let row = commodities
+                .rows
+                .get(entry[0] as usize)
+                .ok_or("quote commodity outside catalog")?;
+            Ok(crate::building_binding::StockProduct {
+                value: f32::from_le_bytes(row[0x14..0x18].try_into().unwrap()),
+                fraction: f32::from_bits(entry[1]),
+            })
+        })
+        .collect()
 }
 
 /// Shared command producer boundary: snapshot all four original quote globals
