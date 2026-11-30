@@ -180,12 +180,37 @@ fn compare_tables(image: &PeImage<'_>, bank: &PackedLanguage) {
     }
 }
 
+#[cfg(feature = "lua4")]
+fn compare_language(image: &PeImage<'_>, bank: &PackedLanguage) {
+    let mut runtime = crate::lua4::Runtime::new().unwrap();
+    crate::level_catalog::script::register_language(&mut runtime, image).unwrap();
+    let bindings = image.language_bindings().unwrap();
+    assert_eq!(bindings.len(), 97);
+    for binding in bindings {
+        let key = image
+            .text_id(TextEntry::LanguageConstant(&binding.name))
+            .unwrap();
+        assert!(
+            bank.row(key).unwrap() == bank.native_row(NativeTextRow(binding.native_id)).unwrap()
+        );
+        assert!(
+            runtime
+                .number(std::str::from_utf8(&binding.name).unwrap())
+                .unwrap()
+                == Some(f64::from(key))
+        );
+    }
+}
+
 #[test]
 #[ignore = "requires EXE and LANGUAGE"]
 fn supplied_v14_named_labels_preserve_native_rows() {
     let bytes = std::fs::read(crate::fixtures::path("EXE")).unwrap();
     let bank = PackedLanguage::load(&crate::fixtures::path("LANGUAGE").join("tycoon")).unwrap();
-    compare_tables(&PeImage::parse(&bytes).unwrap(), &bank);
+    let image = PeImage::parse(&bytes).unwrap();
+    compare_tables(&image, &bank);
+    #[cfg(feature = "lua4")]
+    compare_language(&image, &bank);
 }
 
 #[test]
@@ -196,6 +221,8 @@ fn supplied_v13_named_labels_preserve_native_rows() {
     let owner = ExecutableData::resolve(bytes, resolution).unwrap();
     let bank = PackedLanguage::load(&crate::fixtures::path("LANGUAGE").join("tycoon")).unwrap();
     compare_tables(&owner.view(), &bank);
+    #[cfg(feature = "lua4")]
+    compare_language(&owner.view(), &bank);
 }
 
 #[test]
@@ -236,4 +263,6 @@ fn supplied_disc_named_labels_use_shifted_native_rows() {
     let bank =
         PackedLanguage::load(&crate::fixtures::path("VOTING_OLD_LANGUAGE").join("tycoon")).unwrap();
     compare_tables(&owner.view(), &bank);
+    #[cfg(feature = "lua4")]
+    compare_language(&owner.view(), &bank);
 }
