@@ -44,6 +44,8 @@ mod construction_actions;
 #[cfg(test)]
 #[path = "headless/full_day_tests.rs"]
 mod full_day_tests;
+#[path = "headless/property_actions.rs"]
+mod property_actions;
 
 const USAGE: &str = "\
 usage: game headless (--scenario TOKEN | --save FILE) [options]
@@ -77,7 +79,8 @@ connected options (--host only):
   --hold-result FILE    keep the process alive after its result until FILE
                         exists (transport still closes at normal elimination)
   --actions FILE        timed actions for the local human (local runs support
-                        price, stock, rent, sell, demolish, convert, build, card, card-target and rights;
+                        buy, offer, property-sell, price, stock, rent, sell, demolish, convert, build,
+                        card, card-target and rights;
                         auction-leave scripts run separately;
                         connected peers support all listed actions).
                         One `TICK ACTION ARGS...` per line: buy,
@@ -2029,15 +2032,18 @@ mod tests {
             "10000 card-target 30 31",
             "10000 rights 30",
             "10000 sell 30",
+            "10000 buy 30",
+            "10000 offer 30 3000",
+            "10000 property-sell 30",
         ] {
             std::fs::write(&file, action).unwrap();
             assert!(parse_file().is_ok());
         }
-        std::fs::write(&file, "10000 buy 30").unwrap();
+        std::fs::write(&file, "10000 chat hello").unwrap();
         assert!(
             parse_file()
                 .unwrap_err()
-                .contains("buy is unsupported in a local run")
+                .contains("chat is unsupported in a local run")
         );
         std::fs::remove_file(file).unwrap();
     }
