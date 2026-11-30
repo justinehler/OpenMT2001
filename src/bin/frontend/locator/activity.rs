@@ -321,6 +321,11 @@ mod tests {
             .unwrap()
             .world
             .message(20);
+        replacement.world_frame(false, pointer).unwrap();
+        assert_eq!(
+            replacement.activity.shared.lock().unwrap().world.messages,
+            41
+        );
         replacement.dirty = false;
         replacement.world_frame(true, pointer).unwrap();
         assert!(replacement.dirty, "message 41 must reach the render reset");

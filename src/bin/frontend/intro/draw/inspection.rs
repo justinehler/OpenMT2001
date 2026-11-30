@@ -233,6 +233,7 @@ impl Intro {
                 );
             }
             if view.strategic
+                && (view.ui_graph.is_some() || world_visible)
                 && let (Some(locator), Some(menu)) = (&mut view.locator, &self.menu)
                 && (view.ui_graph.is_some() || locator.dirty || locator.prepared.is_none())
             {
