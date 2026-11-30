@@ -187,6 +187,18 @@ impl Navigator {
         blocks: &[Block],
         executable: &[u8],
     ) -> Result<Self, String> {
+        let source = openmt2001::pe::PeImage::parse(executable)?;
+        Self::load_from_image(index, archive, blocks, executable, &source)
+    }
+    /// `source` supplies the named game data, so a store that is already
+    /// extracted is reused.
+    pub fn load_from_image(
+        index: &ArchiveIndex,
+        archive: &[u8],
+        blocks: &[Block],
+        executable: &[u8],
+        source: &openmt2001::pe::PeImage<'_>,
+    ) -> Result<Self, String> {
         let (mut surfaces, regions) = ui::panel_base(
             index,
             archive,
@@ -214,7 +226,8 @@ impl Navigator {
         )?;
         let native_primitives =
             crate::intro::camera_live::primitive_factory::Primitives::navigator(
-                executable, cpu_model,
+                crate::intro::camera_live::construction_data::ConstructionData::from_image(source)?,
+                cpu_model,
             )?;
         let upper_shells = (0..mesh.frames)
             .map(|frame| {

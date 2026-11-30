@@ -1,6 +1,7 @@
 //! Successful normal-field A construction through41e70b, never FullMain.
 //! Source VAs label provenance. Modern node identities are allocated here;
 //! neither a Cells heap nor a legacy NativeObject key represents these nodes.
+use super::construction_data::ConstructionData;
 use super::{
     case_zero::{List, ListBirth},
     case_zero_text::{Fonts, Text},
@@ -14,11 +15,18 @@ use super::{
     ui_text_resources::UiTextResources,
 };
 pub(super) use crate::ui_text::ResourceIdentity;
-use openmt2001::{archive::ArchiveIndex, mesh::CachedMesh, pe::PeImage, x87::Sum};
+use openmt2001::game_data::interface::PanelMode;
+use openmt2001::{archive::ArchiveIndex, mesh::CachedMesh, x87::Sum};
 use std::{
     collections::BTreeMap,
     sync::atomic::{AtomicU64, Ordering},
 };
+#[cfg(test)]
+#[path = "construction_test_support.rs"]
+mod test_support;
+#[cfg(test)]
+use test_support::{float, ntbs, word};
+
 const A: u32 = 0x58e3c0;
 static NEXT_OWNER: AtomicU64 = AtomicU64::new(1);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -190,7 +198,7 @@ struct Product {
     infos: [Option<NodeId>; 5],
     counter: u32,
     regions: Vec<([f32; 5], [u32; 4])>,
-    mode_metadata: Vec<[u32; 5]>,
+    mode_metadata: Vec<PanelMode>,
     main_window: [f32; 5],
     scrollbar_width: f32,
     child0: Option<ChildZero>,
@@ -240,7 +248,7 @@ impl AwaitingOtherMainChildren {
     pub fn counter(&self) -> u32 {
         self.inner.counter
     }
-    pub fn mode_metadata(&self) -> &[[u32; 5]] {
+    pub fn mode_metadata(&self) -> &[PanelMode] {
         &self.inner.mode_metadata
     }
     pub fn regions(&self) -> &[([f32; 5], [u32; 4])] {
@@ -268,7 +276,6 @@ impl AwaitingOtherMainChildren {
 pub struct Prefix;
 impl Prefix {
     pub fn load(
-        executable: &[u8],
         index: &ArchiveIndex,
         archive: &[u8],
         ui: [u32; 2],
@@ -278,7 +285,7 @@ impl Prefix {
     ) -> Result<AwaitingOtherMainChildren, String> {
         //Duplicate/retry rejection precedes PE/model/font/image mutation.
         primitives.claim_main()?;
-        let result = Self::load_claimed(executable, index, archive, ui, text, primitives, images)
+        let result = Self::load_claimed(index, archive, ui, text, primitives, images)
             .map_err(|e| format!("41dcf0/40a950 A construction through41e70b: {e}"));
         if result.is_ok() {
             primitives.main_complete_prefix()
@@ -288,7 +295,6 @@ impl Prefix {
         result
     }
     fn load_claimed(
-        executable: &[u8],
         index: &ArchiveIndex,
         archive: &[u8],
         ui: [u32; 2],
@@ -299,24 +305,8 @@ impl Prefix {
         if ui != [640, 480] || images.ui_dimensions != ui {
             return Err("41dcf0 requires same actual640 image/display producer".into());
         }
-        let pe = PeImage::parse(executable)?;
-        for (table, slot, target) in [
-            (0x525668, 4, 0x41dcf0),
-            (0x525668, 0x30, 0x41eb40),
-            (0x525908, 4, 0x42f140),
-            (0x525908, 0, 0x440900),
-            (0x525908, 0x2c, 0x43b370),
-            (0x5259a4, 4, 0x442600),
-            (0x5252e0, 4, 0x42fdf0),
-            (0x525330, 4, 0x42f140),
-        ] {
-            if word(&pe, table + slot)? != target {
-                return Err(format!(
-                    "A construction concrete subtype dispatch {table:x}+{slot:x} differs"
-                ));
-            }
-        }
-        let path = registration::asset(p.cells(), Group::Primary, 4)?;
+        let d = p.data();
+        let path = registration::asset(&d.models, Group::Primary, 4)?;
         let e = index
             .find(&path)
             .ok_or_else(|| format!("43b770 A: actual Primary4 model {path} absent"))?;
@@ -382,8 +372,8 @@ impl Prefix {
         product.record(0x439ae0, root, Event::Constructor(0x439ae0));
         product.record(0x40a770, root, Event::Constructor(0x40a770));
         product.record(0x43b770, root, Event::Constructor(0x43b770));
-        product.parent(&pe, p, text.fonts_mut(), images)?;
-        product.child_zero(&pe, p, text.fonts_mut(), images)?;
+        product.parent(&d, p, text.fonts_mut(), images)?;
+        product.child_zero(&d, p, text.fonts_mut(), images)?;
         if p.cells().byte(A + 0x184)? != 0 {
             return Err("A184 must remain incomplete through41e70b".into());
         }
@@ -400,31 +390,6 @@ impl Prefix {
             inner: Box::new(product),
         })
     }
-}
-fn word(pe: &PeImage<'_>, at: u32) -> Result<u32, String> {
-    Ok(u32::from_le_bytes(pe.at(at, 4)?.try_into().unwrap()))
-}
-fn float(pe: &PeImage<'_>, at: u32) -> Result<f32, String> {
-    let v = f32::from_bits(word(pe, at)?);
-    if !v.is_finite() {
-        return Err(format!("A constant{at:x} is nonfinite"));
-    }
-    Ok(v)
-}
-fn double(pe: &PeImage<'_>, at: u32) -> Result<f64, String> {
-    let v = f64::from_le_bytes(pe.at(at, 8)?.try_into().unwrap());
-    if !v.is_finite() {
-        return Err(format!("A constant{at:x} is nonfinite"));
-    }
-    Ok(v)
-}
-fn ntbs(pe: &PeImage<'_>, at: u32) -> Result<Vec<u8>, String> {
-    let b = pe.at(at, 256)?;
-    let n = b
-        .iter()
-        .position(|&b| b == 0)
-        .ok_or_else(|| format!("A name{at:x} unterminated"))?;
-    Ok(b[..n].to_vec())
 }
 fn sum(v: f32) -> Result<Sum, String> {
     Sum::from_f32(v).map_err(str::to_owned)
@@ -668,37 +633,23 @@ impl Product {
         v.state33c = 0;
         Ok(())
     }
-    fn named(
-        pe: &PeImage<'_>,
-        p: &mut Primitives,
-        name: u32,
-        temp: bool,
-    ) -> Result<[f32; 5], String> {
-        let name = if name == 0 {
-            None
-        } else {
-            Some(ntbs(pe, name)?)
-        };
-        p.main_named(name.as_deref(), temp)
-    }
     fn temporary(
         &mut self,
-        pe: &PeImage<'_>,
         p: &mut Primitives,
-        name: u32,
+        name: &[u8],
         source: u32,
     ) -> Result<[f32; 5], String> {
         //43b040 creates/destroys a normal Text temporary and copies its five
         //extent words. Missing required name is a stated finite-domain error.
         let mut t = Text::normal_fields();
-        let e = Self::named(pe, p, name, true)?;
+        let e = p.main_named(Some(name), true)?;
         t.bounds = bounds(e);
         self.record(source, self.root, Event::TextCall(0x43b040));
         Ok([t.bounds[0], t.bounds[1], t.bounds[2], t.bounds[3], t.depth])
     }
     fn parent(
         &mut self,
-        pe: &PeImage<'_>,
+        d: &ConstructionData,
         p: &mut Primitives,
         fonts: &mut Fonts,
         images: &mut Images,
@@ -716,15 +667,9 @@ impl Product {
                 c.set_word(A + o, v)?;
             }
         }
-        for i in 0..6 {
-            let at = 0x534c70 + i * 20;
-            let e = Self::named(pe, p, word(pe, at)?, false)?;
-            let meta = [
-                word(pe, at + 4)?,
-                word(pe, at + 8)?,
-                word(pe, at + 12)?,
-                word(pe, at + 16)?,
-            ];
+        for (i, region) in (0..).zip(&d.layout.regions) {
+            let e = p.main_named(region.name.as_deref(), false)?;
+            let meta = region.colors;
             write_extent(p, 0x3b0 + i * 0x24, e)?;
             for (j, v) in meta.into_iter().enumerate() {
                 p.construction_cells()?
@@ -732,7 +677,7 @@ impl Product {
             }
             self.regions.push((e, meta));
         }
-        let e = Self::named(pe, p, 0x534dac, false)?;
+        let e = p.main_named(Some(&d.layout.names.overlay), false)?;
         let overlay = self.make_visual(Label::Overlay, e, self.root, self.counter, 0x41ddd9)?;
         self.alias(0x488, overlay, 0x41dde4)?;
         p.construction_cells()?.set_word(A + 0x4f0, self.counter)?;
@@ -749,14 +694,14 @@ impl Product {
             n.completion38 = 0;
         }
         let icon = images.id(0x68af44)?;
-        let extent = Self::named(pe, p, 0x534dac, false)?;
+        let extent = p.main_named(Some(&d.layout.names.overlay), false)?;
         {
             let v = self.visual_mut(overlay)?;
             v.icon = Some(icon);
             v.icon_bounds = extent;
         }
         self.increment(p, 0x41deb9)?;
-        let e = Self::named(pe, p, 0x5338dc, false)?;
+        let e = p.main_named(Some(&d.layout.names.previous), false)?;
         let prev = self.make_visual(Label::Previous, e, self.root, self.counter, 0x41deea)?;
         self.alias(0x4c4, prev, 0x41def5)?;
         self.increment(p, 0x41defc)?;
@@ -767,7 +712,7 @@ impl Product {
         )?;
         self.caption_mode(prev, 3)?;
         self.increment(p, 0x41df58)?;
-        let e = Self::named(pe, p, 0x5338c0, false)?;
+        let e = p.main_named(Some(&d.layout.names.next), false)?;
         let next = self.make_visual(Label::Next, e, self.root, self.counter, 0x41df87)?;
         self.alias(0x4c8, next, 0x41df92)?;
         self.increment(p, 0x41df99)?;
@@ -783,9 +728,9 @@ impl Product {
         )?;
         p.construction_cells()?
             .set_word(A + 0x4d0, self.scrollbar_width.to_bits())?;
-        let title1 = self.temporary(pe, p, 0x53385c, 0x41e04b)?;
-        let title2 = self.temporary(pe, p, 0x533848, 0x41e090)?;
-        let offset = float(pe, 0x5250a0)?;
+        let title1 = self.temporary(p, &d.layout.names.title_first, 0x41e04b)?;
+        let title2 = self.temporary(p, &d.layout.names.title_second, 0x41e090)?;
+        let offset = d.layout.metrics.notice_offset;
         let notice_extent = [
             add(title1[0], offset)?,
             title1[1],
@@ -796,7 +741,7 @@ impl Product {
         let notice = self.make_text(Label::Notice, notice_extent, self.counter, 0x41e10a)?;
         self.alias(0x3a0, notice, 0x41e11c)?;
         self.increment(p, 0x41e122)?;
-        let space = ntbs(pe, 0x533278)?;
+        let space = &d.space;
         self.text_mut(notice)?
             .literal(fonts, &space, &[])
             .map_err(|e| format!("41e128 Notice Text/441770: {e}"))?;
@@ -807,8 +752,8 @@ impl Product {
             .map_err(|e| format!("41e14f Notice Text/440b70: {e}"))?;
         self.record(0x41e14f, notice, Event::TextCall(0x440b70));
         p.construction_cells()?.set_word(A + 0x500, 100)?;
-        let t1 = self.temporary(pe, p, 0x53385c, 0x41e179)?;
-        let t2 = self.temporary(pe, p, 0x533848, 0x41e1be)?;
+        let t1 = self.temporary(p, &d.layout.names.title_first, 0x41e179)?;
+        let t2 = self.temporary(p, &d.layout.names.title_second, 0x41e1be)?;
         let extra = self.make_visual(
             Label::Extra,
             [t1[0], t1[1], t1[2], t2[3], 0.5],
@@ -819,7 +764,7 @@ impl Product {
         self.alias(0x3a8, extra, 0x41e231)?;
         p.construction_cells()?.set_word(A + 0x3ac, self.counter)?;
         self.increment(p, 0x41e24e)?;
-        self.main_window = Self::named(pe, p, 0x53381c, false)?;
+        self.main_window = p.main_named(Some(&d.layout.names.window), false)?;
         write_extent(p, 0x4d4, self.main_window)?;
         let x = ftol(sub(self.main_window[2], self.scrollbar_width)?)?;
         let mut y = Sum::from_i32(100);
@@ -834,7 +779,7 @@ impl Product {
             y,
             h,
             self.counter,
-            pe,
+            d,
             images,
             0x41e2c4,
         )?;
@@ -844,16 +789,9 @@ impl Product {
         }
         self.increment(p, 0x41e2ea)?;
         p.construction_cells()?.set_word(A + 0x4e8, self.counter)?;
-        for i in 0..6 {
-            let at = 0x534cfc + i * 20;
-            self.mode_metadata.push([
-                word(pe, at)?,
-                word(pe, at + 4)?,
-                word(pe, at + 8)?,
-                word(pe, at + 12)?,
-                word(pe, at + 16)?,
-            ]);
-            let e = Self::named(pe, p, word(pe, at)?, false)?;
+        for (i, mode) in (0..).zip(&d.layout.modes) {
+            self.mode_metadata.push(mode.clone());
+            let e = p.main_named(Some(&mode.name), false)?;
             let id = self.make_visual(
                 Label::Mode(i as usize),
                 e,
@@ -862,7 +800,7 @@ impl Product {
                 0x41e32e,
             )?;
             self.alias(0x48c + i * 4, id, 0x41e337)?;
-            let index = word(pe, at + 12)?;
+            let index = mode.button;
             if self.buttons.insert(index, id).is_some() {
                 return Err("A mode table duplicate published index".into());
             }
@@ -889,14 +827,16 @@ impl Product {
         let width = images.dimension(0x68ae5c, 0)?;
         let height = images.dimension(0x68ae5c, 1)?;
         let mut xx = sum(self.main_window[0])?;
-        xx.add_f32(float(pe, 0x525034)?).map_err(str::to_owned)?;
+        xx.add_f32(d.layout.metrics.edge_margin)
+            .map_err(str::to_owned)?;
         let mut xx = ftol(xx)?.wrapping_add(1);
         let mut yy = sum(self.main_window[1])?;
-        yy.add_f32(float(pe, 0x525028)?).map_err(str::to_owned)?;
+        yy.add_f32(d.layout.metrics.bottom_margin)
+            .map_err(str::to_owned)?;
         let yy = ftol(yy)?.wrapping_add(1);
         //Native FILDs below are signed32, unlike dimension return storage's
         //earlier zero-extended conversion for scrollbar width.
-        let factor = Sum::from_f64(double(pe, 0x5250b8)?).map_err(str::to_owned)?;
+        let factor = Sum::from_f64(d.layout.metrics.info_scale).map_err(str::to_owned)?;
         let mut width_scaled = Sum::from_i32(width as i32);
         width_scaled.mul(factor);
         //FSTP QWORD at41e53a, then FLD QWORD at41e56d.
@@ -942,7 +882,7 @@ impl Product {
             .map_err(str::to_owned)?;
         let top = store(title_y)?;
         title_y
-            .add_f32(float(pe, 0x5250b0)?)
+            .add_f32(d.layout.metrics.shared_title_height)
             .map_err(str::to_owned)?;
         let bottom = store(title_y)?;
         let title = self.make_text(
@@ -968,7 +908,7 @@ impl Product {
         self.record(0x41e6b3, title, Event::TextCall(0x440b70));
         {
             let t = self.text_mut(title)?;
-            t.background_color = word(pe, 0x5362cc)?;
+            t.background_color = d.layout.title_color;
             t.background = 1;
             t.style440650(4, -999, -999);
         }
@@ -984,7 +924,7 @@ impl Product {
         y: i32,
         height: i32,
         number: u32,
-        pe: &PeImage<'_>,
+        d: &ConstructionData,
         images: &mut Images,
         source: u32,
     ) -> Result<NodeId, String> {
@@ -1068,12 +1008,12 @@ impl Product {
         )?;
         let mut adjusted = body;
         let difference = sub(body[3], body[1])?;
-        let minimum = float(pe, 0x5250a4)?;
+        let minimum = d.layout.metrics.row_height;
         if difference.compare(sum(minimum)?) == std::cmp::Ordering::Less {
             let mut expansion = sum(minimum)?;
             expansion.add(difference.negated());
             expansion
-                .mul_f32(float(pe, 0x52502c)?)
+                .mul_f32(d.layout.metrics.center_factor)
                 .map_err(str::to_owned)?;
             let mut t = sum(body[1])?;
             t.add(expansion.negated());
@@ -1246,7 +1186,7 @@ impl Product {
     }
     fn child_zero(
         &mut self,
-        pe: &PeImage<'_>,
+        d: &ConstructionData,
         p: &mut Primitives,
         fonts: &mut Fonts,
         images: &mut Images,
@@ -1254,13 +1194,14 @@ impl Product {
         //40a950: child0 parent store occurs before41f750, state after it.
         p.construction_cells()?.set_word(0x560920, A)?;
         let mut y = sum(self.main_window[1])?;
-        y.add_f32(float(pe, 0x525020)?).map_err(str::to_owned)?;
+        y.add_f32(d.layout.metrics.content_inset)
+            .map_err(str::to_owned)?;
         let y = ftol(y)?;
         //41f750 no-title branch, selector output present.
         let right = store(sub(self.main_window[2], self.scrollbar_width)?)?;
         //FILD QWORD uses zero high word: negative low values become unsigned.
         let top = store(Sum::from_f64(f64::from(y as u32)).map_err(str::to_owned)?)?;
-        let bottom = store(sub(self.main_window[3], float(pe, 0x525028)?)?)?;
+        let bottom = store(sub(self.main_window[3], d.layout.metrics.bottom_margin)?)?;
         let extent = [self.main_window[0], top, right, bottom, 0.5];
         let id = self.make_plain_list(Label::Child0List, extent, fonts, 0x41f88c)?;
         self.configure_plain_list(id, fonts)?;
@@ -1273,7 +1214,7 @@ impl Product {
             y,
             h,
             self.counter,
-            pe,
+            d,
             images,
             0x41f947,
         )?;
@@ -1291,7 +1232,7 @@ impl Product {
             s.first_list = Some(id);
         }
         self.record(0x431e80, selector, Event::Attach(id));
-        let zero = float(pe, 0x525040)?;
+        let zero = d.layout.metrics.zero;
         self.show_selector(selector, 0, zero, 0x41f977)?;
         p.construction_cells()?.set_word(0x560920 + 4, 0)?;
         //Typed fields+8/+c carry these modern references; raw Cells retain

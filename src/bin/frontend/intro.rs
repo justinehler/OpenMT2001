@@ -275,13 +275,17 @@ impl Assets {
             &archive,
         )?;
         style.apply_blocks(&mut selection.blocks)?;
-        let mut navigator =
-            crate::navigator::Navigator::load(&index, &archive, &selection.blocks, &executable)?;
+        let mut navigator = crate::navigator::Navigator::load_from_image(
+            &index,
+            &archive,
+            &selection.blocks,
+            &executable,
+            &openmt2001::pe::PeImage::with_game_data(&executable, &game_data)?,
+        )?;
         //The current frontend selects the supplied USA board here.
         ui_text.install_usa_board(&executable, &paths.installer)?;
         let primary_products = {
             let mut prefix = Some(camera_live::main_construction::Prefix::load(
-                &executable,
                 &index,
                 &archive,
                 [640, 480],
@@ -292,7 +296,6 @@ impl Assets {
             let mut child5 = Some(
                 camera_live::main_construction::AwaitingChild5::continue_child1(
                     &mut prefix,
-                    &executable,
                     &mut ui_text,
                     navigator.process_primitives_mut(),
                     &mut ui_images,
@@ -301,7 +304,6 @@ impl Assets {
             let mut child2 = Some(
                 camera_live::main_construction::AwaitingChild2::continue_child5(
                     &mut child5,
-                    &executable,
                     &mut ui_text,
                     navigator.process_primitives_mut(),
                     &mut ui_images,
@@ -310,7 +312,6 @@ impl Assets {
             let mut parent_tail = Some(
                 camera_live::main_construction::AwaitingParentTail::continue_child2(
                     &mut child2,
-                    &executable,
                     &mut ui_text,
                     navigator.process_primitives_mut(),
                     &mut ui_images,
@@ -319,7 +320,6 @@ impl Assets {
             let main_prefix =
                 camera_live::main_construction::CompletedMainLayout::continue_parent_tail(
                     &mut parent_tail,
-                    &executable,
                     &mut ui_text,
                     navigator.process_primitives_mut(),
                     &mut ui_images,

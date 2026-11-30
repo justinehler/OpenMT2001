@@ -74,7 +74,6 @@ impl AwaitingChild2 {
     ///phase Failed rejects replay even after the missing resource is restored.
     pub fn continue_child5(
         slot: &mut Option<AwaitingChild5>,
-        executable: &[u8],
         text: &mut UiTextResources,
         p: &mut Primitives,
         images: &mut Images,
@@ -98,42 +97,7 @@ impl AwaitingChild2 {
         if images.ui_dimensions != [640, 480] {
             return Err("409ec0 retained640 image domain changed".into());
         }
-        let pe = PeImage::parse(executable)?;
-        //409dd0 static constructor,409ec0 layout, actual caller, common
-        //ordinary list/wrapper/Text dispatch and reached coordinate constants.
-        for (at, n) in [
-            (0x41dbc0, 0x18),
-            (0x409dd0, 0x19),
-            (0x409ec0, 0x48),
-            (0x41e725, 0x1a),
-            (0x41f750, 0x236),
-            (0x42f3d0, 0x140),
-            (0x42f510, 0x230),
-            (0x42fdf0, 0x96),
-            (0x43eb40, 0xf0),
-            (0x440160, 0x100),
-            (0x440650, 0x570),
-            (0x441940, 0xb0),
-            (0x525020, 12),
-            (0x5252e0, 52),
-            (0x525908, 52),
-        ] {
-            if pe.at(at, n)? != p.cells().read(at, n)? {
-                return Err(format!(
-                    "409ec0 source{at:x} differs from retained prefix PE"
-                ));
-            }
-        }
-        for (at, target) in [
-            (0x5252e0 + 4, 0x42fdf0),
-            (0x525908, 0x440900),
-            (0x525908 + 4, 0x42f140),
-            (0x525908 + 0x2c, 0x43b370),
-        ] {
-            if word(&pe, at)? != target {
-                return Err("409ec0 required ordinary List/Text dispatch differs".into());
-            }
-        }
+        let d = p.data();
         if p.cells().word(A + 0x394)? != FIVE {
             return Err("409ec0 actual parent+394 static child identity differs".into());
         }
@@ -145,8 +109,8 @@ impl AwaitingChild2 {
                 return Err("409ec0 retained main-window geometry differs from SAME parent".into());
             }
         }
-        if pe.at(FIVE, 0x38)? != p.cells().read(FIVE, 0x38)? {
-            return Err("409dd0 child5 static preimage differs from SAME retained source".into());
+        if p.cells().read(FIVE, 0x38)?.iter().any(|&byte| byte != 0) {
+            return Err("409dd0 child5 static preimage differs from process birth".into());
         }
         p.claim_main_child5(product.owner)?;
         slot.as_mut().unwrap().prefix.inner.phase = MainPhase::ConstructingChild5;
@@ -155,7 +119,7 @@ impl AwaitingChild2 {
             .unwrap()
             .prefix
             .inner
-            .child_five(&pe, p, text.fonts_mut())
+            .child_five(&d, p, text.fonts_mut())
             .map_err(|e| format!("409dd0/409ec0 actual child5: {e}"));
         match result {
             Ok(()) => {
@@ -176,7 +140,7 @@ impl AwaitingChild2 {
 impl Product {
     fn child_five(
         &mut self,
-        pe: &PeImage<'_>,
+        d: &ConstructionData,
         p: &mut Primitives,
         fonts: &mut Fonts,
     ) -> Result<(), String> {
@@ -207,12 +171,13 @@ impl Product {
             native_return: Field::Unknown,
         });
         let mut y = sum(self.main_window[1])?;
-        y.add_f32(float(pe, 0x525020)?).map_err(str::to_owned)?;
+        y.add_f32(d.layout.metrics.content_inset)
+            .map_err(str::to_owned)?;
         let y = ftol(y)?;
         //41f750 receives NULL selector output: right is full main_window[2],
         //not scrollbar-subtracted. Its zero high FILD word is intentional.
         let top = store(Sum::from_f64(f64::from(y as u32)).map_err(str::to_owned)?)?;
-        let bottom = store(sub(self.main_window[3], float(pe, 0x525028)?)?)?;
+        let bottom = store(sub(self.main_window[3], d.layout.metrics.bottom_margin)?)?;
         let extent = [self.main_window[0], top, self.main_window[2], bottom, 0.5];
         let list = self.make_plain_list(Label::Child5List, extent, fonts, 0x41f88c)?;
         self.child5.as_mut().unwrap().list = Field::Known(list);
