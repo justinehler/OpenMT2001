@@ -141,7 +141,7 @@ impl DiscPlan {
         let mut seen = HashSet::new();
         let mut total_bytes = 0u64;
         for item in &items {
-            if !seen.insert(item.path.to_string_lossy().to_lowercase()) {
+            if !seen.insert(path_key(&item.path)) {
                 return Err(invalid("Duplicate planned path"));
             }
             total_bytes = total_bytes
@@ -154,7 +154,7 @@ impl DiscPlan {
                 .path
                 .ancestors()
                 .skip(1)
-                .any(|p| seen.contains(&p.to_string_lossy().to_lowercase()))
+                .any(|p| seen.contains(&path_key(p)))
             {
                 return Err(invalid("Disc file/directory collision"));
             }
@@ -210,7 +210,7 @@ impl DiscPlan {
         let language = language_path(&items)
             .ok_or_else(|| invalid("Incomplete disc: missing language banks and loading images"))?;
         for name in ["tycoon.off", "tycoon.bin", "Warning.tga", "loading.tga"] {
-            if !seen.contains(&language.join(name).to_string_lossy().to_lowercase()) {
+            if !seen.contains(&path_key(&language.join(name))) {
                 return Err(invalid("Incomplete disc language files"));
             }
         }
@@ -413,6 +413,9 @@ fn language_path(items: &[Item]) -> Option<PathBuf> {
                 .map(move |group| PathBuf::from(group).join("language").join(locale))
         })
         .find(|dir| items.iter().any(|i| i.path == dir.join("tycoon.bin")))
+}
+fn path_key(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/").to_lowercase()
 }
 fn canonical_scene_name(name: &str) -> &str {
     [

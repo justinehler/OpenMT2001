@@ -419,6 +419,13 @@ fn source_symlinks_and_destination_aliases_cannot_modify_the_disc() {
     assert!(detect(&folder).is_err());
 }
 #[test]
+fn required_file_keys_use_portable_separators() {
+    assert_eq!(
+        path_key(&Path::new("Standard").join("Screens").join("DeepRed.tga")),
+        "standard/screens/deepred.tga"
+    );
+}
+#[test]
 fn data_locations_are_separate_from_config() {
     let scratch = crate::fixtures::ScratchDirectory::new("DISC_SETUP_LOCATIONS");
     let root = &scratch.0;
