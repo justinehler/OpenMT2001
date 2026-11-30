@@ -1895,6 +1895,7 @@ impl<'data> Session<'data> {
         } else {
             Hooks::new()
         };
+        hooks.load_script_camera_paths(input.image)?;
         hooks.process = process; // Before top-level, initialize and Level dispatch.
         // Session launches (campaign, Sandbox, Skirmish, network, tutorial
         // and restore) originate after 4b9c3c. The pre-reset boot/flyby
@@ -2417,6 +2418,9 @@ impl<'data> Session<'data> {
 /// Recorded UI work is retained for a later presenter, never treated as applied.
 /// Non-city ownership, new-resident events and cash charges fail explicitly.
 pub struct Hooks {
+    pub script_camera: Option<Box<crate::camera::script_api::Handler>>,
+    pub script_camera_result: bool,
+    script_camera_state: Option<crate::camera::script_api::State>,
     process: Option<crate::process_runtime::Handle>,
     /// Only an audited original terminal forced-auction EVENT invocation.
     forced_auction_allowed: bool,
@@ -2463,6 +2467,38 @@ impl Hooks {
             self.script_prompt_closes.push(self.commands.len());
         }
     }
+    pub fn load_script_camera_paths(
+        &mut self,
+        image: &crate::pe::PeImage<'_>,
+    ) -> Result<(), String> {
+        self.script_camera_state
+            .as_mut()
+            .ok_or("script camera already installed")?
+            .load_paths(image)
+    }
+    pub(crate) fn headless_script_camera(&self) -> Option<&crate::camera::script_api::State> {
+        if self.script_camera.is_some() {
+            None
+        } else {
+            self.script_camera_state.as_ref()
+        }
+    }
+    pub fn take_script_camera_state(&mut self) -> Result<crate::camera::script_api::State, String> {
+        self.script_camera_state
+            .take()
+            .ok_or_else(|| "script camera already installed".into())
+    }
+    /// Move, never mirror, the initializer camera values and executable paths.
+    /// A failed transfer stops installation; it cannot resume a stale fallback.
+    pub fn install_script_camera(
+        &mut self,
+        mut handler: Box<crate::camera::script_api::Handler>,
+    ) -> Result<(), String> {
+        let state = self.take_script_camera_state()?;
+        let result = handler(state.into_request());
+        self.script_camera = Some(handler);
+        result.map(|_| ())
+    }
     pub fn new() -> Self {
         Self::with_dispatch(
             crate::timers::startup_tasks([0; 20]),
@@ -2479,6 +2515,9 @@ impl Hooks {
     ) -> Self {
         Self {
             process: None,
+            script_camera: None,
+            script_camera_state: Some(Default::default()),
+            script_camera_result: false,
             forced_auction_allowed: false,
             forced_auction_handlers: Default::default(),
             notifications: vec![],
@@ -2582,6 +2621,76 @@ impl level_script::Hooks for Hooks {
         &mut [crate::timers::Task],
     ) {
         (&mut self.frequency, &mut self.timers)
+    }
+    fn camera_mode(&mut self, arguments: &[Value]) -> Result<(), String> {
+        if !self.script_camera_result
+            && let Some(camera) = &mut self.script_camera
+        {
+            let [Value::Number(mode), Value::Number(target)] = arguments else {
+                return Err("Camera.SetMode arguments changed".into());
+            };
+            camera(crate::camera::script_api::Request::Mode {
+                mode: crate::economy::ftol_low_word(*mode) as u32,
+                target: crate::economy::ftol_low_word(*target) as u32,
+            })?;
+            return Ok(());
+        }
+        let (command, args) = level_script::camera::command(arguments)?;
+        self.command(command, args)
+    }
+    fn camera_mode_with_state(
+        &mut self,
+        arguments: &[Value],
+        state: &level_script::State<'_>,
+    ) -> Result<(), String> {
+        if !self.script_camera_result
+            && self.script_camera.is_some()
+            && let [Value::Number(mode), Value::Number(target)] = arguments
+            && crate::economy::ftol_low_word(*mode) == 13
+        {
+            let selected = crate::camera::script_api::selected_business(
+                state.businesses,
+                state.buildings,
+                state.categories,
+                crate::economy::ftol_low_word(*target) as u32,
+            )?;
+            return self
+                .camera(crate::camera::script_api::Request::Building(selected))
+                .map(|_| ());
+        }
+        self.camera_mode(arguments)
+    }
+    fn camera_view(&mut self, plan: bool) -> Result<(), String> {
+        if let Some(camera) = &mut self.script_camera {
+            camera(crate::camera::script_api::Request::View(if plan {
+                3
+            } else {
+                0
+            }))?;
+            Ok(())
+        } else {
+            self.command(
+                if plan {
+                    level_script::Command::TutorialPlanView
+                } else {
+                    level_script::Command::TutorialCityView
+                },
+                &[],
+            )
+        }
+    }
+    fn camera(
+        &mut self,
+        request: crate::camera::script_api::Request,
+    ) -> Result<Option<f64>, String> {
+        if let Some(camera) = &mut self.script_camera {
+            camera(request)
+        } else {
+            self.script_camera_state
+                .as_mut()
+                .ok_or("script camera authority already transferred")?
+                .apply(request)
+        }
     }
     fn command(
         &mut self,

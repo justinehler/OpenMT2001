@@ -83,6 +83,33 @@ pub trait Hooks: crate::map_script::Hooks {
         &mut [crate::timers::Task],
     );
     fn command(&mut self, command: Command, arguments: &[Value]) -> Result<(), String>;
+    fn camera_mode(&mut self, arguments: &[Value]) -> Result<(), String> {
+        let (command, arguments) = camera::command(arguments)?;
+        self.command(command, arguments)
+    }
+    fn camera_mode_with_state(
+        &mut self,
+        arguments: &[Value],
+        _state: &State<'_>,
+    ) -> Result<(), String> {
+        self.camera_mode(arguments)
+    }
+    fn camera_view(&mut self, plan: bool) -> Result<(), String> {
+        self.command(
+            if plan {
+                Command::TutorialPlanView
+            } else {
+                Command::TutorialCityView
+            },
+            &[],
+        )
+    }
+    fn camera(
+        &mut self,
+        _request: crate::camera::script_api::Request,
+    ) -> Result<Option<f64>, String> {
+        Err("script camera owner absent".into())
+    }
     /// Return the active modal context, retaining its head through the nested
     /// Lua catch. None skips both the catch and finish; zero skips only catch.
     fn begin_prompt_dismiss(&mut self) -> Result<Option<i32>, String> {
@@ -658,9 +685,13 @@ impl Bindings {
                 hooks.command(Command::PlaySound, arguments)?;
                 Ok(None)
             }
+            780..=786 => camera::handle(id, arguments, hooks),
+            787 | 788 => {
+                hooks.camera_view(id == 788)?;
+                Ok(None)
+            }
             701 => {
-                let (command, arguments) = camera::command(arguments)?;
-                hooks.command(command, arguments)?;
+                hooks.camera_mode_with_state(arguments, state)?;
                 Ok(None)
             }
             700..=707 => {

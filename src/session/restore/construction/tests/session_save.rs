@@ -71,6 +71,7 @@ fn encode(
         image,
         autosave,
         &crate::event_cards::Deck::new([1, 2, 3]),
+        None,
     )
 }
 
@@ -81,6 +82,7 @@ fn encode_with_cards(
     image: &crate::pe::PeImage<'_>,
     autosave: bool,
     cards: &crate::event_cards::Deck,
+    script_camera: Option<&crate::camera::script_api::State>,
 ) -> Result<Vec<u8>, String> {
     let population = population(&world.city, image)?;
     let city = &mut world.city;
@@ -114,6 +116,7 @@ fn encode_with_cards(
         put(&mut lights, i * 24 + 4, 1);
     }
     let projection = SaveProjection {
+        script_camera,
         live_commands: queue,
         city,
         clock: &world.clock,
@@ -175,6 +178,73 @@ fn encode_with_cards(
     } else {
         projection.encode(image, [[0; 196]; 2], 1, None, 0)
     }
+}
+
+#[test]
+fn no_script_camera_activity_keeps_main_save_bytes() -> Result<(), String> {
+    let bytes = image_bytes();
+    let image = crate::pe::PeImage::parse(&bytes)?;
+    for autosave in [false, true] {
+        let encode_state = |state: Option<&crate::camera::script_api::State>| {
+            let (mut world, mut roster) = world(&image);
+            encode_with_cards(
+                &mut world,
+                &mut roster,
+                &live_commands::Queue::default(),
+                &image,
+                autosave,
+                &crate::event_cards::Deck::new([1, 2, 3]),
+                state,
+            )
+        };
+        // None is main's existing SaveProjection path; readonly Camera access
+        // must not add a field, extension or alter either raw camera record.
+        let main = encode_state(None)?;
+        let mut state = crate::camera::script_api::State::default();
+        state.apply(crate::camera::script_api::Request::Get(
+            crate::camera::script_api::Property::X,
+        ))?;
+        assert_eq!(encode_state(Some(&state))?, main);
+    }
+    Ok(())
+}
+
+#[test]
+fn headless_camera_writes_reach_manual_and_autosave_records() -> Result<(), String> {
+    use crate::camera::{
+        bank::Capture,
+        script_api::{Property, Request, State},
+    };
+    let image_bytes = image_bytes();
+    let image = crate::pe::PeImage::parse(&image_bytes)?;
+    let mut state = State::default();
+    state.apply(Request::Set(Property::X, 42.5f32.to_bits()))?;
+    state.apply(Request::Set(Property::TargetInertia, 1))?;
+    for autosave in [false, true] {
+        let (mut world, mut roster) = world(&image);
+        let bytes = encode_with_cards(
+            &mut world,
+            &mut roster,
+            &live_commands::Queue::default(),
+            &image,
+            autosave,
+            &crate::event_cards::Deck::new([1, 2, 3]),
+            Some(&state),
+        )?;
+        let saved = SaveFile::parse(&bytes)?.cameras()?.map(|record| *record);
+        let mut expected = [[0; 196]; 2];
+        expected[0][0x34..0x38].copy_from_slice(&42.5f32.to_le_bytes());
+        expected[0][0x71] = 1;
+        assert_eq!(saved, expected);
+        let mut restored = State::default();
+        restored.restore_values(Capture::from_records(saved));
+        assert_eq!(restored.apply(Request::Get(Property::X))?, Some(42.5));
+        assert_eq!(
+            restored.apply(Request::Get(Property::TargetInertia))?,
+            Some(1.)
+        );
+    }
+    Ok(())
 }
 
 fn late_game_ai_allocations_round_trip(

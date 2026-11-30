@@ -469,6 +469,74 @@ fn departure_pump_retries_failed_removal_publication_without_repeating_status() 
     retry_departure_after_publish_failure(0x0a, true);
 }
 
+#[test]
+fn departure_queue_backpressure_does_not_fail_the_live_pump() {
+    use crate::network::lobby::worker::tests as workers;
+    let bytes = image_bytes();
+    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let board = crate::board::Board::from_v14(&image).unwrap();
+    let mut left = three_humans(&image, &board);
+    let mut right = three_humans(&image, &board);
+    let (mut host, mut clients) = workers::playing_peers(2);
+    let (remaining, remaining_peer) = clients.pop().unwrap();
+    let (departing, departing_peer) = clients.pop().unwrap();
+    let hb = host.bind_world(1).unwrap();
+    let rb = remaining.bind_world(3).unwrap();
+    let owners = vec![Some(0), Some(departing_peer), Some(remaining_peer)];
+    let mut authority = Adapter::new(hb, true, 0, owners.clone()).unwrap();
+    let mut replica = Adapter::new(rb, false, remaining_peer, owners).unwrap();
+    drop(departing);
+    authority.lose_peer(departing_peer).unwrap();
+
+    // Keep the real worker's outgoing queue full across repeated live calls.
+    // An error here makes Host::frame permanently stop the connected city.
+    let capacity = workers::gameplay_capacity(&mut host, 0);
+    authority
+        .remove_departed(
+            &host,
+            &left.roster.manager.players,
+            &mut left.queue,
+            &mut left.world.city.categories,
+            TICK,
+        )
+        .expect("temporary publication backpressure must retain the city");
+    for _ in 0..3 {
+        authority
+            .pump(
+                &host,
+                TICK,
+                &mut left.queue,
+                &mut left.world.city.categories,
+                Targets::default(),
+                &mut left.world.city.pause,
+                &mut left.tasks,
+            )
+            .expect("the live pump must wait for publication capacity");
+        assert_eq!(queued(&left), vec![("status 1 3".into(), TICK + 25)]);
+        assert_eq!(authority.next_enqueued, 1);
+        assert!(authority.pending_departure.is_some());
+    }
+    workers::gameplay_capacity(&mut host, capacity);
+    let expected = vec![
+        ("status 1 3".into(), TICK + 25),
+        ("removal 1".into(), TICK + 25),
+    ];
+    let limit = Instant::now() + WAIT;
+    while queued(&right) != expected {
+        pump(&mut authority, &host, &mut left);
+        pump(&mut replica, &remaining, &mut right);
+        assert!(
+            Instant::now() < limit,
+            "retained departure never reached the survivor"
+        );
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(queued(&left), expected);
+    assert!(authority.pending_departure.is_none());
+    assert_eq!(authority.next_enqueued, 2);
+    assert_eq!(replica.next_enqueued, 2);
+}
+
 /// Link a started peer's worker as a connected start does, with the 0x450410
 /// network task enabled in the session's timers.
 fn session_link(

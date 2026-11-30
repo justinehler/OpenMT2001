@@ -554,7 +554,12 @@ impl Session<'_> {
     ) -> Result<(), String> {
         self.pump_connected_commands(assets.image, policy)?;
         // The receive router runs in network maintenance, even while paused.
-        if self.scripts.runtime.session_ended() {
+        if self.scripts.runtime.session_ended()
+            || self
+                .connected
+                .as_ref()
+                .is_some_and(|c| c.commands.publication_blocked())
+        {
             return Ok(());
         }
         self.receive_connected_messages(assets.image, policy.player_message_prior, &mut boundary)?;
@@ -761,6 +766,7 @@ impl Session<'_> {
                                         CalendarEvent::Clock(crate::clock::Event::Autosave) => {
                                             if city.result_notice { return Ok(false); }
                                             let projection=crate::session_save::SaveProjection {
+                                                script_camera: self.hooks.headless_script_camera(),
                                                 live_commands: &self.live_commands,
                                                 city,
                                                 clock,
