@@ -432,16 +432,14 @@ fn every_production_item_key_has_an_explicit_encoding() {
                         syn::Expr::Lit(name),
                         syn::Expr::Lit(major),
                     ] = values.as_slice()
-                    {
-                        if let (syn::Lit::Str(ns), syn::Lit::Str(name), syn::Lit::Int(major)) =
+                        && let (syn::Lit::Str(ns), syn::Lit::Str(name), syn::Lit::Int(major)) =
                             (&ns.lit, &name.lit, &major.lit)
-                        {
-                            self.0.insert(Key {
-                                namespace: ns.value(),
-                                name: name.value(),
-                                major: major.base10_parse().unwrap(),
-                            });
-                        }
+                    {
+                        self.0.insert(Key {
+                            namespace: ns.value(),
+                            name: name.value(),
+                            major: major.base10_parse().unwrap(),
+                        });
                     }
                 }
             }
