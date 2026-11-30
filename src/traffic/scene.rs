@@ -253,8 +253,9 @@ impl Scene {
         models: &Models<'_>,
         mut callback: impl FnMut(EnvironmentCall, &mut Self) -> Result<(), String>,
     ) -> Result<(), String> {
-        if models.crane_available() {
-            self.environment.crane_position = models.crane_position()?;
+        let crane_position = models.crane_position().ok();
+        if let Some(position) = crane_position {
+            self.environment.crane_position = position;
         } else {
             // A restored crane sequence must not freeze the remaining ship
             // animation when the optional crane resources are unavailable.
@@ -281,7 +282,9 @@ impl Scene {
                 callback(EnvironmentCall::Ship(self.hourly.model_choice), self)?;
             }
         }
-        if !models.crane_available() {
+        // Sequence timing needs the base position, not the crane's optional
+        // draw meshes. Keep it independent of presentation availability.
+        if crane_position.is_none() {
             return Ok(());
         }
         if self.environment.sequence_active == 1 {
