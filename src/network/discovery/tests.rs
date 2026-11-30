@@ -316,3 +316,70 @@ fn peer_lan_and_direct_probe_preserve_all_admitted_code_page_bytes() {
         assert_eq!(discovered, vec![direct]);
     }
 }
+
+#[test]
+fn wire_robustness_fixed_seed_datagrams_and_endpoint_flood_are_bounded() {
+    use crate::network::wire_robustness_tests::Random;
+    let source = (Ipv4Addr::LOCALHOST, 1234).into();
+    let mut random = Random::new(0xd15c_0a11_5eed_1234);
+    let mut reply = query().to_vec();
+    reply.extend_from_slice(&2310u16.to_le_bytes());
+    for _ in 0..4096 {
+        let mut bytes = reply.clone();
+        bytes.resize(random.next() % 32, 0);
+        if !bytes.is_empty() {
+            let at = random.next() % bytes.len();
+            bytes[at] = random.next() as u8;
+        }
+        if let Some(address) = endpoint(&bytes, source) {
+            assert_eq!(bytes.len(), REPLY);
+            assert_eq!(&bytes[..QUERY], query());
+            assert_eq!(address.ip(), source.ip());
+            assert_ne!(address.port(), 0);
+        }
+        assert!(endpoint(&bytes, "[::1]:1234".parse().unwrap()).is_none());
+    }
+    let mut entries = Vec::new();
+    for port in 1..=4096 {
+        record_reply(&mut entries, (Ipv4Addr::LOCALHOST, port).into(), 1);
+        assert!(entries.len() <= MAX_SESSIONS);
+    }
+}
+
+#[test]
+fn wire_robustness_same_session_alias_flood_cannot_grow_retained_state() {
+    let snapshot = Snapshot::host(
+        Settings {
+            name: b"Alias flood".to_vec(),
+            level: 300001,
+            parameter_bits: 1f32.to_bits(),
+            difficulty: 0,
+            map: b"test.lua".to_vec(),
+            map_checksum: 0,
+        },
+        b"Host".to_vec(),
+        0,
+    )
+    .unwrap();
+    let mut entries = Vec::new();
+    let first: SocketAddr = (Ipv4Addr::LOCALHOST, 1).into();
+    for port in 1..=1024 {
+        let address = (Ipv4Addr::LOCALHOST, port).into();
+        record_reply(&mut entries, address, u64::from(port));
+        entries.last_mut().unwrap().selection = Some(Selection {
+            address,
+            session: [7; 16],
+            snapshot: snapshot.clone(),
+        });
+        merge_sessions(&mut entries);
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].addresses.len() <= MAX_SESSIONS);
+        assert_eq!(entries[0].addresses[0], first);
+        assert_eq!(entries[0].selection.as_ref().unwrap().address, first);
+        assert_eq!(entries[0].seen, u64::from(port));
+    }
+    // The newest alias still refreshes the original session without a probe.
+    record_reply(&mut entries, (Ipv4Addr::LOCALHOST, 1024).into(), 2048);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].seen, 2048);
+}

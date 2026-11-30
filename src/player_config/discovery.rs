@@ -118,9 +118,9 @@ pub fn version_notice(paths: &GamePaths) -> Result<Option<VersionNotice>, String
     fingerprint.update(&exe);
     let mut differences = Vec::new();
     if exe == "3547d55e1cd6fe608b7d155b9a3283534204a134668c73013215abf2e35b1a95" {
-        differences.push("Detected the known pre-1.4 disc executable. This engine currently reads tables at v1.4 addresses; the observed older executable fails during initialization.".to_owned());
+        differences.push("Detected the known pre-1.4 disc executable. This executable still fails during initialization in this engine. Setup can read your own patch into a private overlay; without a usable replacement this copy cannot start yet.".to_owned());
     } else if exe != EXE_HASH {
-        differences.push(format!("Unrecognized executable build at '{}' (SHA-256 {exe}). Its data layout has not been verified against this engine's v1.4 tables.", paths.executable.display()));
+        differences.push(format!("Unrecognized executable build at '{}' (SHA-256 {exe}). Its executable data may be incomplete or unsupported by this engine.", paths.executable.display()));
     }
     let scripts = paths
         .intro_map
@@ -169,7 +169,7 @@ pub fn version_notice(paths: &GamePaths) -> Result<Option<VersionNotice>, String
     Ok(Some(VersionNotice {
         fingerprint: format!("{:x}", fingerprint.finalize()),
         message: format!(
-            "{}\n\nOpenMT2001 will try these files as supplied. Some features may fail or behave differently. Installing the 1.4 patch is recommended. Reading a supplied patch file inside setup is planned for a later update.\n\nContinue with this copy?",
+            "{}\n\nOpenMT2001 will try these files as supplied. Some features may fail or behave differently. Rules target version 1.4 for all copies; older versions are not yet fully supported. Run --setup to select your source and optionally read your own patch file into a private overlay.\n\nContinue with this copy?",
             differences.join("\n\n")
         ),
     }))
@@ -248,14 +248,21 @@ pub fn discover(folder: &Path, locale: Option<&str>) -> Result<GamePaths, String
     let folder = fs::canonicalize(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let installed = [folder.clone(), folder.join("Monopoly Tycoon")]
         .into_iter()
-        .find(|p| p.join("gamedata").is_dir() && p.join("mc.exe").is_file());
+        .find(|p| p.join("gamedata").is_dir());
     if let Some(root) = installed {
         let language_root = root.join("language");
         let mut codes = languages().collect::<Vec<_>>();
         codes.sort_by_key(|code| (*code != locale.unwrap_or("usa"), *code));
-        let language = codes.into_iter().map(|code| language_root.join(code))
+        let candidates = codes
+            .into_iter()
+            .map(|code| language_root.join(code))
+            .collect::<Vec<_>>();
+        let language = candidates
+            .iter()
             .find(|p| p.join("tycoon.off").is_file() && p.join("tycoon.bin").is_file())
-            .ok_or_else(|| format!("Missing supported language banks in '{}'. Reinstall your game and apply the 1.4 patch.", language_root.display()))?;
+            .or_else(|| candidates.iter().find(|p| p.is_dir()))
+            .cloned()
+            .unwrap_or_else(|| language_root.join(locale.unwrap_or("usa")));
         return Ok(GamePaths {
             assets: root.clone(),
             scene_root: root.join("max"),

@@ -90,10 +90,11 @@ fn scene(sequence_tick: u32, active: u8, cargo: u32) -> Scene {
             variant: cargo,
             auxiliaries: [[0; 300]; 2],
             effects: [[0; 20]; 9],
-            models: [0; 4],
+            models: Some([0; 4]),
         },
         aircraft: [[0; 304]; 8],
         trains: [[0; 60]; 10],
+        train_motion: None,
         environment: Environment {
             frame: 1500,
             sequence_tick,

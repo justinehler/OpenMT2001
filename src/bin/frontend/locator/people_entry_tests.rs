@@ -1,6 +1,6 @@
 use super::*;
 
-fn synthetic_assets() -> Assets {
+pub(super) fn synthetic_assets() -> Assets {
     let mut assets = Assets {
         base: Vec::new(),
         property_base: Vec::new(),
@@ -24,7 +24,8 @@ fn synthetic_assets() -> Assets {
         property_side_bounds: std::array::from_fn(|_| std::array::from_fn(|_| 0.)),
         toolbar_closed_base: Vec::new(),
         toolbar_disabled: Surface::solid(),
-        offer_buttons: std::array::from_fn(|_| Surface::solid()),
+        offer_buttons: std::array::from_fn(|_| std::array::from_fn(|_| Surface::solid())),
+        display: [640, 480],
         offer_arrows: std::array::from_fn(|_| std::array::from_fn(|_| Surface::solid())),
         period_bounds: std::array::from_fn(|_| std::array::from_fn(|_| 0.)),
         amount_bounds: std::array::from_fn(|_| 0.),
@@ -53,6 +54,7 @@ fn synthetic_assets() -> Assets {
         },
         city_tab_size: [0; 2],
         city_button_size: [0; 2],
+        city_slider_widths: [16, 19, 25],
         people_selector: std::array::from_fn(|_| 0.),
         tab_backings: std::array::from_fn(|_| Surface::solid()),
         strip_tabs: std::array::from_fn(|_| Surface::solid()),
@@ -299,4 +301,37 @@ fn city_tab_icon_painter_replaces_loaded_geometry_at_each_resolution() {
             );
         }
     }
+}
+
+#[test]
+fn welcome_body_keeps_native_origin_pitch_and_wrapping() {
+    let mut assets = synthetic_assets();
+    assets.welcome_body_bounds = [10., 35., 66., 300.];
+    assets.property_title_text_bounds = [10., 10., 66., 30.];
+    assets.tab = ui::synthetic_text_font(6, 9);
+    assets.property_title_tab = assets.tab.clone();
+    assets.fonts = vec![Surface::solid(); 2];
+    assets.property_title_fonts = assets.fonts.clone();
+    assets.strings = vec![Vec::new(); 1421];
+    let encode = |text: &[u8]| text.iter().map(|b| b - 32).collect::<Vec<_>>();
+    assets.strings[1417] = encode(b"Title");
+    assets.strings[1418] = encode(b"Game");
+    assets.strings[1419] = encode(b"%f");
+    assets.strings[1420] = encode(b"Select any block now");
+    let surfaces = assets.welcome_surfaces().unwrap();
+    // Empty base, icon, two title pages, then the two body pages.
+    let body = &surfaces[3];
+    let mut tops = body
+        .vertices
+        .as_chunks::<6>()
+        .0
+        .iter()
+        .map(|glyph| glyph.iter().map(|v| v[1]).fold(f32::INFINITY, f32::min))
+        .collect::<Vec<_>>();
+    tops.sort_by(f32::total_cmp);
+    tops.dedup();
+    // Game, version, blank row, and the same two instruction rows.
+    assert_eq!(tops, [37.5, 48.5, 59.5, 70.5, 81.5]);
+    assert_eq!(body.vertices.len(), (4 + 3 + 1 + 10 + 9) * 6);
+    assert_eq!(body.vertices[0][0], 11.5, "keep horizontal inset");
 }

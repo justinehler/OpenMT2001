@@ -422,6 +422,36 @@ fn chat_lines_use_sender_colour_and_stack_up_from_city_bottom() {
 }
 
 #[test]
+fn comparison_hover_respects_individual_tutorial_controls_in_both_frames() {
+    let assets = synthetic_assets();
+    let mut view = View::new(Data {
+        objective: 0,
+        rows: vec![],
+    });
+    for open in [false, true] {
+        view.state.open = open;
+        let [l, t, r, b] = assets.regions[usize::from(open)][57];
+        let point = [(l + r) as i32, (t + b) as i32];
+        assert!(view.enabled_cursor_hover(&assets, Some(point), None));
+        assert!(view.enabled_cursor_hover(&assets, Some(point), Some(&[76])));
+        assert!(!view.enabled_cursor_hover(&assets, Some(point), Some(&[])));
+        assert!(!view.enabled_cursor_hover(&assets, Some(point), Some(&[77, 78])));
+        assert_eq!(
+            view.toggle_tooltip_at(&assets, point),
+            Some(if open { 2 } else { 1 })
+        );
+        assert!(!view.enabled_cursor_hover(&assets, None, Some(&[76])));
+    }
+    view.set_city_view(true);
+    let [l, t, r, b] = assets.regions[1][57];
+    assert!(!view.enabled_cursor_hover(
+        &assets,
+        Some([(l + r) as i32, (t + b) as i32]),
+        Some(&[76])
+    ));
+}
+
+#[test]
 fn city_view_holds_the_panel_open_without_its_toggle() {
     let mut assets = synthetic_assets();
     // Tag row 8's button (88..=90) and contour (71/72) textures.
@@ -1160,4 +1190,69 @@ fn city_chat_bad_recipient_roster_and_hostile_peer_line_remain_drawable() {
     panel.mouse(p, false, &assets.chat_art.layout, &chat);
     assert!(panel.open);
     assert!(panel.recipient_rows(&chat).is_empty());
+}
+
+#[test]
+fn comparison_token_click_selects_the_ranked_player_on_matching_release() {
+    let mut assets = synthetic_assets();
+    for regions in &mut assets.regions {
+        for slot in 0..6 {
+            let top = 328. + slot as f32 * 24.;
+            regions[59 + slot] = [6., top, 29., top + 24.];
+        }
+    }
+    let mut view = View::new(Data {
+        objective: 0,
+        rows: vec![(2, [200.; 9]), (0, [100.; 9]), (1, [300.; 9])],
+    });
+    let chat = recipient_chat(4);
+    let mut panel = crate::chat_panel::Panel::default();
+    for open in [false, true] {
+        view.state.open = open;
+        for (slot, expected) in [1, 2, 0].into_iter().enumerate() {
+            let point = Some([36, 680 + slot as i32 * 48]);
+            assert_eq!(view.chat_mouse(&assets, point, true), None);
+            let player = view.chat_mouse(&assets, point, false).unwrap();
+            assert_eq!(player, expected);
+            panel.select_player(player, &chat);
+            assert!(panel.open);
+            if player == 0 {
+                assert_eq!(panel.recipient_rows(&chat), [3, 2, 1]);
+            } else {
+                assert_eq!(panel.recipient_rows(&chat), [player]);
+            }
+            panel.close();
+        }
+        view.chat_mouse(&assets, Some([36, 680]), true);
+        assert_eq!(view.chat_mouse(&assets, Some([36, 728]), false), None);
+        view.chat_mouse(&assets, Some([36, 680]), true);
+        assert_eq!(view.chat_mouse(&assets, None, false), None);
+        assert_eq!(view.chat_mouse(&assets, Some([36, 824]), true), None);
+        assert_eq!(view.chat_mouse(&assets, Some([36, 824]), false), None);
+    }
+}
+
+#[test]
+fn comparison_token_press_survives_refresh_but_still_checks_the_released_player() {
+    let mut assets = synthetic_assets();
+    for regions in &mut assets.regions {
+        regions[59] = [6., 328., 29., 352.];
+    }
+    let mut old = View::new(Data {
+        objective: 0,
+        rows: vec![(1, [200.; 9]), (0, [100.; 9])],
+    });
+    let point = Some([36, 680]);
+    assert_eq!(old.chat_mouse(&assets, point, true), None);
+    let mut refreshed = View::new(old.data.clone());
+    refreshed.retain_ui_from(&old);
+    assert_eq!(refreshed.chat_mouse(&assets, point, false), Some(1));
+
+    // A rank change must not redirect a held gesture to another player.
+    let mut reordered = View::new(Data {
+        objective: 0,
+        rows: vec![(1, [100.; 9]), (0, [300.; 9])],
+    });
+    reordered.retain_ui_from(&old);
+    assert_eq!(reordered.chat_mouse(&assets, point, false), None);
 }

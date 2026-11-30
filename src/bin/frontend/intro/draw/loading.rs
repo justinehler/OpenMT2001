@@ -84,15 +84,12 @@ impl Intro {
                     if let Some(menu) = &self.menu {
                         menu.validate_inspection_names(&scene)?;
                     }
-                    let pulse_draw = retained_session.as_ref().map(|_| {
-                        let index = scene.draws.len();
-                        scene.draws.push(
-                            self.assets
-                                .city_pulse
-                                .empty_draw(&self.assets.result_firework_texture),
-                        );
-                        index
-                    });
+                    let pulse_draw = retained_session.as_ref()
+                        .and(self.assets.city_pulse.as_ref()).map(|assets| {
+                            let index = scene.draws.len();
+                            scene.draws.push(assets.empty_draw(&self.assets.result_firework_texture));
+                            index
+                        });
                     let smoke_draw = retained_session.as_ref().map(|_| {
                         let index = scene.draws.len();
                         scene.draws.push(crate::chimney_smoke_scene::empty(&self.assets.dust));
@@ -259,6 +256,7 @@ impl Intro {
                     let imported_cameras = loaded.imported_cameras;
                     let pending_music_era=loaded.music_era;
                     let mut view = Inspection {
+                        navigator_input: loaded.navigator_input,
         citizen: Default::default(),
                         tutorial_start: camera_producer::TutorialStart::new(loaded.tutorial_session),
                         music_admission:self.focus.enabled().then(||self.focus.music_admission()),
@@ -267,6 +265,7 @@ impl Intro {
                         camera_producer: None,
                         camera_ready: None,
                         camera_endpoint: None,
+                        camera_script_inbox: loaded.camera_script_inbox,
                         camera_capture_pending: None,
                         camera_ui: None,
                         ui_graph:None,
@@ -493,6 +492,7 @@ impl Intro {
                                 // immutable navigation assets and renderer, not city reports.
                                 view.detail_icons = std::mem::take(&mut previous.detail_icons);
                                 view.navigation = std::mem::take(&mut previous.navigation);
+                                view.navigator_input = previous.navigator_input.take();
                                 view.auction_requests = previous.auction_requests.take();
                                 view.auction_audio_requests =
                                     previous.auction_audio_requests.take();
@@ -524,6 +524,7 @@ impl Intro {
                                 view.planning = previous.planning.take();
                                 view.planning_pending = previous.planning_pending.take();
                                 view.live_status = previous.live_status.take();
+                                view.chat_panel = std::mem::take(&mut previous.chat_panel);
                                 view.time_panel = std::mem::take(&mut previous.time_panel);
                                 view.cash_arrow = std::mem::take(&mut previous.cash_arrow);
                                 view.dust = std::mem::take(&mut previous.dust);

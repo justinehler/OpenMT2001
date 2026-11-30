@@ -174,7 +174,9 @@ impl Resources {
             // registrations retain route/ship/aircraft locators, the separate
             // helicopter auxiliary and crane base. This callback never submits
             // those identities to4e0d00 as draw models.
-            if !submitted_model(reference) {
+            if !submitted_model(reference)
+                || (is_crane_model(reference) && !catalogue.crane_available())
+            {
                 continue;
             }
             models.insert(
@@ -183,11 +185,14 @@ impl Resources {
                     .map_err(|error| format!("transport model {reference:08x}: {error}"))?,
             );
         }
-        let rope = models
-            .get(&transport::CRANE_ROPE)
-            .ok_or("crane rope model absent from group 10")?;
-        let rope_sources =
-            rope_sources(rope, &catalogue.mesh(transport::CRANE_ROPE)?.positions(0)?)?;
+        let rope_sources = if catalogue.crane_available() {
+            let rope = models
+                .get(&transport::CRANE_ROPE)
+                .ok_or("crane rope model absent from group 10")?;
+            rope_sources(rope, &catalogue.mesh(transport::CRANE_ROPE)?.positions(0)?)?
+        } else {
+            Vec::new()
+        };
         Ok(Self {
             surfaces,
             models: Arc::new(models),
