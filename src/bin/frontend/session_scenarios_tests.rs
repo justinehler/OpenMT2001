@@ -168,6 +168,48 @@ fn assert_tutorial_message_only(status: &crate::live_host::Status, dismissal_id:
 #[test]
 #[ignore = "requires supplied v1.4 bonus scripts and original assets"]
 fn original_bonus_initializes_at_all_difficulties() {
+    on_session_worker_stack(exercise_original_bonus_initialization);
+}
+
+fn on_session_worker_stack(body: fn()) {
+    // The game runs this initialization on the 16 MiB city worker in
+    // intro/camera_producer.rs::spawn_session (and spawn_session_joined).
+    // This acceptance test also retains multiple cities and their by-value
+    // startup results; its debug frame alone exceeds 1 MiB on Linux.
+    std::thread::Builder::new()
+        .name("bonus-initialization".into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(body)
+        .expect("spawn session test worker")
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+}
+
+#[test]
+fn bonus_initialization_worker_handles_large_frames() {
+    #[inline(never)]
+    fn large_frame() {
+        let mut bytes = [0u8; 3 * 1024 * 1024];
+        std::hint::black_box(&mut bytes).fill(0x5a);
+        assert_eq!(
+            std::hint::black_box(&bytes)
+                .iter()
+                .map(|&byte| usize::from(byte))
+                .sum::<usize>(),
+            bytes.len() * 0x5a
+        );
+    }
+    on_session_worker_stack(large_frame);
+}
+
+#[test]
+#[should_panic(expected = "session assertion reaches the test harness")]
+fn bonus_initialization_worker_propagates_assertion_failures() {
+    on_session_worker_stack(|| panic!("session assertion reaches the test harness"));
+}
+
+fn exercise_original_bonus_initialization() {
+    let _warnings = openmt2001::lua4::deny_warnings();
     let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
     let executable = read("OPENMT2001_EXE");
     let image = openmt2001::pe::PeImage::parse(&executable).unwrap();
@@ -1145,29 +1187,41 @@ fn original_bonus_initializes_at_all_difficulties() {
 #[test]
 #[ignore = "requires supplied v1.4 Tutorial 3 scripts and original assets"]
 fn original_tutorial_three_strategic_flow() {
-    tutorial_three_to_five(None);
+    let _warnings = openmt2001::lua4::deny_warnings();
+    tutorial_three_to_five(None, 89);
 }
 
 #[test]
 #[ignore = "requires original inputs; verifies strict v1.4 Tutorial5 rights defect"]
 fn original_tutorial_five_rights_frontier() {
-    tutorial_three_to_five(Some(crate::compatibility::Mode::StrictV14));
+    let _warnings = openmt2001::lua4::deny_warnings();
+    tutorial_three_to_five(Some(crate::compatibility::Mode::StrictV14), 89);
 }
 
 #[test]
 #[ignore = "requires original Tutorial5 scripts and assets; modern documented-blocker repair"]
 fn original_tutorial_five_compatibility_flow() {
-    tutorial_three_to_five(Some(crate::compatibility::Mode::Modern));
+    let _warnings = openmt2001::lua4::deny_warnings();
+    tutorial_three_to_five(Some(crate::compatibility::Mode::Modern), 89);
+}
+
+#[test]
+#[ignore = "requires original Tutorial5 scripts and assets; completed-footprint pointer input"]
+fn original_tutorial_five_completed_footprint_flow() {
+    let _warnings = openmt2001::lua4::deny_warnings();
+    tutorial_three_to_five(Some(crate::compatibility::Mode::Modern), 102);
 }
 
 #[test]
 #[ignore = "requires supplied original Tutorial8 inputs"]
 fn original_tutorial_eight_strict_rights_gate() {
+    let _warnings = openmt2001::lua4::deny_warnings();
     tutorial_eight(crate::compatibility::Mode::StrictV14);
 }
 #[test]
 #[ignore = "requires supplied original Tutorial8 inputs"]
 fn original_tutorial_eight_three_business_flow() {
+    let _warnings = openmt2001::lua4::deny_warnings();
     tutorial_eight(crate::compatibility::Mode::Modern);
 }
 fn tutorial_eight(mode: crate::compatibility::Mode) {
@@ -1222,20 +1276,7 @@ fn tutorial_eight(mode: crate::compatibility::Mode) {
         file: &file,
     };
 
-    struct Scratch(std::path::PathBuf);
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-    let scratch = Scratch(openmt2001::fixtures::scratch("TEST_SCRATCH").join(format!(
-                "tutorial8-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            )));
+    let scratch = openmt2001::fixtures::ScratchDirectory::new("TEST_SCRATCH");
     fs::create_dir_all(&scratch.0).unwrap();
     let profile = scratch.0.join("progress.profile");
     let mut session = Session::initialize_campaign_compatible(
@@ -1459,15 +1500,19 @@ fn tutorial_eight(mode: crate::compatibility::Mode) {
         assert_eq!(planning.step, 0, "wrong type rejected");
         assert_eq!(click(&mut planning, [100, 100]), Some(86));
         host.tutorial_event(&mut session, &assets, 86).unwrap();
-        assert_eq!(click(&mut planning, [100, 186]), Some(87));
+        let wrong_row = if use_index == 1 { 2 } else { 1 };
+        let wrong_use = crate::build_view::business_row_points()
+            .nth(wrong_row)
+            .unwrap();
+        assert_eq!(click(&mut planning, wrong_use), Some(87));
         host.tutorial_event(&mut session, &assets, 87).unwrap();
         assert_eq!(planning.step, 1, "wrong use rejected");
         'uses: for scroll in 0..45 {
             if scroll > 0 {
                 planning.scroll(-1);
             }
-            for row in 0..10 {
-                if click(&mut planning, [100, 150 + row * 18]) == Some(87) {
+            for point in crate::build_view::business_row_points() {
+                if click(&mut planning, point) == Some(87) {
                     host.tutorial_event(&mut session, &assets, 87).unwrap();
                     if planning.step == 2 {
                         break 'uses;
@@ -1652,7 +1697,23 @@ fn tutorial_eight(mode: crate::compatibility::Mode) {
     );
 }
 
-fn tutorial_three_to_five(fifth_mode: Option<crate::compatibility::Mode>) {
+fn tutorial_three_to_five(fifth_mode: Option<crate::compatibility::Mode>, footprint_back: u32) {
+    // Retaining three cities exceeds the default debug test-thread stack.
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(move || {
+            let _warnings = openmt2001::lua4::deny_warnings();
+            tutorial_three_to_five_body(fifth_mode, footprint_back);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn tutorial_three_to_five_body(
+    fifth_mode: Option<crate::compatibility::Mode>,
+    footprint_back: u32,
+) {
     let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
     let executable = read("OPENMT2001_EXE");
     let image = openmt2001::pe::PeImage::parse(&executable).unwrap();
@@ -1946,7 +2007,18 @@ fn tutorial_three_to_five(fifth_mode: Option<crate::compatibility::Mode>) {
             .unwrap_or_else(|| panic!("Tutorial 3 Locator control {control} is missing"));
         locator.mouse(&locator_assets, &scene, Some(point), true);
         let building = locator.mouse(&locator_assets, &scene, Some(point), false);
-        (locator.take_tutorial_control().unwrap(), building)
+        let event = locator.take_tutorial_control();
+        assert_eq!(
+            event,
+            if control == 31 {
+                None
+            } else if control == 30 {
+                Some(6)
+            } else {
+                Some(control)
+            }
+        );
+        (event.unwrap_or(control), building)
     };
     let (control, _) = click(&mut locator, 22);
     third_host
@@ -1997,10 +2069,33 @@ fn tutorial_three_to_five(fifth_mode: Option<crate::compatibility::Mode>) {
         .tutorial_event(&mut third, &assets, control)
         .unwrap();
     assert_eq!(third_host.status(&third).prompts[0].dismissal_id, 13);
-    let (control, _) = click(&mut locator, 31);
-    third_host
-        .tutorial_event(&mut third, &assets, control)
-        .unwrap();
+    for _ in 0..3 {
+        click(&mut locator, 31);
+        let status = third_host.status(&third);
+        assert!(status.tutorial_enabled_controls.contains(&31));
+        assert_eq!(third.hooks.script_prompt().unwrap().dismissal_id, 13);
+        assert!(status.prompts.is_empty());
+    }
+    let prompt_assets =
+        crate::prompt::Assets::load(&index, &archive, &installer, &strings, &image).unwrap();
+    let mut modal = crate::prompt::State::default();
+    let _ = modal.submit(third.hooks.script_prompt().unwrap());
+    let bounds = prompt_assets.button_at(
+        third_host
+            .status(&third)
+            .tutorial_interaction
+            .prompt_offset(),
+    );
+    modal.cursor([(bounds[0] + bounds[2]) * 0.5, (bounds[1] + bounds[3]) * 0.5]);
+    assert_eq!(modal.left_button(true, bounds), None);
+    assert_eq!(
+        modal.left_button_with(false, bounds, |_, id| {
+            third
+                .dispatch_session_event("InterfacePromptDismiss", id as i32, &assets, false)
+                .unwrap();
+        }),
+        Some(13)
+    );
     assert_eq!(
         third_host
             .status(&third)
@@ -2200,7 +2295,13 @@ fn tutorial_three_to_five(fifth_mode: Option<crate::compatibility::Mode>) {
         assert!(property.mouse(true));
         locator_assets.property_pointer(property, Some(point), &report, pacific);
         assert!(property.mouse(false));
-        property.take_tutorial_control().unwrap()
+        let event = property.take_tutorial_control();
+        if id == 35 {
+            assert_eq!(event, None);
+            id
+        } else {
+            event.unwrap()
+        }
     };
     for dismissal in [2, 3] {
         fourth
@@ -2384,10 +2485,7 @@ fn tutorial_three_to_five(fifth_mode: Option<crate::compatibility::Mode>) {
         !offer.tutorial_enabled_controls.contains(&61),
         "internal61 is independent of GUI enablement"
     );
-    let control = click_property(&mut property, 35);
-    fourth_host
-        .tutorial_event(&mut fourth, &assets, control)
-        .unwrap();
+    assert_eq!(click_property(&mut property, 35), 35);
     let request = property
         .take_property_request()
         .expect("Confirm button submits its legal panel");
@@ -2665,8 +2763,15 @@ fn tutorial_three_to_five(fifth_mode: Option<crate::compatibility::Mode>) {
                 )
             });
         planning.pointer(Some(point));
-        planning.mouse(true);
-        planning.mouse(false);
+        let step = planning.step;
+        let pressed = planning.mouse(true);
+        if id == 89 || id == 102 {
+            assert!(!pressed, "native mode-3 back control waits for release");
+            assert_eq!(planning.step, step);
+            assert_eq!(planning.take_tutorial_control(), None);
+        }
+        let released = planning.mouse(false);
+        assert!(pressed || released);
         planning
             .take_tutorial_control()
             .unwrap_or_else(|| panic!("same-target planner control{id} emits no callback"))
@@ -2795,7 +2900,9 @@ fn tutorial_three_to_five(fifth_mode: Option<crate::compatibility::Mode>) {
     let status = fifth_host.status(&fifth);
     assert_eq!(status.tutorial_message.unwrap().dismissal_id, 11);
     assert!(status.tutorial_enabled_controls.contains(&89));
-    let control = planner_click(&mut planning, 89);
+    assert!(status.tutorial_enabled_controls.contains(&90));
+    assert!(status.tutorial_enabled_controls.contains(&102));
+    let control = planner_click(&mut planning, footprint_back);
     assert_eq!(control, 89);
     assert_eq!(planning.step, 2);
     fifth_host
@@ -2808,6 +2915,9 @@ fn tutorial_three_to_five(fifth_mode: Option<crate::compatibility::Mode>) {
             .unwrap()
             .dismissal_id,
         12
+    );
+    println!(
+        "Tutorial5 control{footprint_back} pointer release emitted89 and advanced the re-drag lesson"
     );
     planning.pointer(Some(start));
     assert!(planning.tutorial_drag_at());
@@ -2968,6 +3078,7 @@ fn tutorial_three_to_five(fifth_mode: Option<crate::compatibility::Mode>) {
 #[test]
 #[ignore = "requires original Tutorial6 scripts, models and management assets"]
 fn original_tutorial_six_management_flow() {
+    let _warnings = openmt2001::lua4::deny_warnings();
     let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
     let executable = read("OPENMT2001_EXE");
     let archive = read("OPENMT2001_ARCHIVE_BIN");
@@ -3878,6 +3989,7 @@ fn original_tutorial_six_management_flow() {
 #[test]
 #[ignore = "requires original v1.4 Tutorial 12 script, map, assets and GPU"]
 fn original_tutorial_twelve_lease_auction_flow() {
+    let _warnings = openmt2001::lua4::deny_warnings();
     let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
     let executable = read("OPENMT2001_EXE");
     let image = openmt2001::pe::PeImage::parse(&executable).unwrap();
@@ -4107,7 +4219,11 @@ fn original_tutorial_twelve_lease_auction_flow() {
         assert!(property.mouse(true));
         locator_assets.property_pointer(property, Some(point), &report, target as usize);
         assert!(property.mouse(false));
-        property.take_tutorial_control().unwrap()
+        assert_eq!(
+            property.take_tutorial_control(),
+            (control != 35).then_some(control)
+        );
+        control
     };
     assert_eq!(click_property(&mut property, green), green);
     host.tutorial_event(&mut session, &assets, green).unwrap();
@@ -4133,7 +4249,11 @@ fn original_tutorial_twelve_lease_auction_flow() {
         .unwrap() as u32;
     assert!(status.tutorial_enabled_controls.contains(&buy));
     assert_eq!(click_property(&mut property, buy), buy);
-    host.tutorial_event(&mut session, &assets, buy).unwrap();
+    assert_eq!(buy, 35);
+    let status = host.status(&session);
+    assert_eq!(status.tutorial_message.unwrap().dismissal_id, 5);
+    assert!(!session.world.pause.has_reason());
+    assert!(!session.world.city.auction.presentation.visible);
     let request = property.take_property_request().unwrap();
     assert!(request.submit);
     let submitted = host
@@ -4147,10 +4267,29 @@ fn original_tutorial_twelve_lease_auction_flow() {
         "Tutorial12 buy-block callback: {:?}",
         status.failure
     );
-    assert!(
-        status.tutorial_message.is_none(),
-        "original prompt4 unpauses pending auction"
-    );
+    assert_eq!(status.tutorial_message.unwrap().dismissal_id, 5);
+    assert!(!session.world.pause.has_reason());
+    assert!(!session.world.city.auction.presentation.visible);
+    for _ in 0..100 {
+        host.frame(&mut session, &assets, 40);
+        let status = host.status(&session);
+        assert!(
+            status.failure.is_none(),
+            "Tutorial12 announcement: {:?}",
+            status.failure
+        );
+        assert!(!session.world.pause.has_reason());
+        if session.world.city.auction.presentation.visible {
+            assert!(
+                status.tutorial_message.is_none(),
+                "prepared announcement61 dismisses lease instruction"
+            );
+            assert!(session.world.city.auction.presentation.countdown > 0);
+            break;
+        }
+        assert_eq!(status.tutorial_message.unwrap().dismissal_id, 5);
+    }
+    assert!(session.world.city.auction.presentation.visible);
     for _ in 0..1500 {
         host.frame(&mut session, &assets, 40);
         let status = host.status(&session);
@@ -4421,7 +4560,9 @@ fn original_tutorial_twelve_lease_auction_flow() {
     );
     // 42504d compares the selected list index with SetTutorialUse(1).
     // Use row1 is visible without scrolling in the original list.
-    planning.pointer(Some([200, 175]));
+    planning.pointer(Some(
+        crate::build_view::business_row_points().nth(1).unwrap(),
+    ));
     assert_eq!(planning.tutorial_control_at(), Some(87));
     assert!(!planning.mouse(true));
     assert!(planning.mouse(false));
@@ -4603,6 +4744,7 @@ fn original_tutorial_twelve_lease_auction_flow() {
 #[test]
 #[ignore = "requires original v1.4 Tutorial 10/11 scripts and assets"]
 fn original_tutorial_ten_eleven_utility_railroad_flow() {
+    let _warnings = openmt2001::lua4::deny_warnings();
     let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
     let executable = read("OPENMT2001_EXE");
     let image = openmt2001::pe::PeImage::parse(&executable).unwrap();
@@ -4862,6 +5004,17 @@ fn original_tutorial_ten_eleven_utility_railroad_flow() {
 #[test]
 #[ignore = "requires actual v1.4 scripts, original model/road assets"]
 fn original_tutorial_nine_auction_flow() {
+    tutorial_nine_auction_flow(false);
+}
+
+#[test]
+#[ignore = "requires original Tutorial9 script and property assets"]
+fn original_tutorial_nine_lease_waits_for_announcement() {
+    tutorial_nine_auction_flow(true);
+}
+
+fn tutorial_nine_auction_flow(lease_only: bool) {
+    let _warnings = openmt2001::lua4::deny_warnings();
     let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
     let executable = read("OPENMT2001_EXE");
     let archive = read("OPENMT2001_ARCHIVE_BIN");
@@ -5079,7 +5232,13 @@ fn original_tutorial_nine_auction_flow() {
         assert!(property.mouse(true));
         locator_assets.property_pointer(property, Some(point), &report, pacific);
         assert!(property.mouse(false));
-        property.take_tutorial_control().unwrap()
+        let event = property.take_tutorial_control();
+        if id == 35 {
+            assert_eq!(event, None);
+            id
+        } else {
+            event.unwrap()
+        }
     };
     let status = host.status(&session);
     assert_eq!(status.tutorial_message.unwrap().dismissal_id, 4);
@@ -5098,8 +5257,13 @@ fn original_tutorial_nine_auction_flow() {
     assert_eq!(status.tutorial_message.unwrap().dismissal_id, 5);
     modal.apply_requests(status.prompts, &status.prompt_closes);
     assert_eq!(modal.request().unwrap().dismissal_id, 5);
-    let control = property_click(&mut property, 35);
-    host.tutorial_event(&mut session, &assets, control).unwrap();
+    assert_eq!(property_click(&mut property, 35), 35);
+    assert_eq!(
+        host.status(&session).tutorial_message.unwrap().dismissal_id,
+        5
+    );
+    assert!(!session.world.pause.has_reason());
+    assert!(!session.world.city.auction.presentation.visible);
     let request = property.take_property_request().unwrap();
     assert!(request.submit);
     let submitted = host
@@ -5109,9 +5273,52 @@ fn original_tutorial_nine_auction_flow() {
     property.apply_property_inspection(request.category, Ok(submitted));
     let status = host.status(&session);
     assert!(status.failure.is_none());
+    assert_eq!(status.tutorial_message.unwrap().dismissal_id, 5);
+    assert!(!session.world.pause.has_reason());
+    assert!(!session.world.city.auction.presentation.visible);
     modal.apply_requests(status.prompts, &status.prompt_closes);
+    for _ in 0..100 {
+        host.frame(&mut session, &assets, 40);
+        let status = host.status(&session);
+        assert!(
+            status.failure.is_none(),
+            "Tutorial9 announcement: {:?}",
+            status.failure
+        );
+        modal.apply_requests(status.prompts, &status.prompt_closes);
+        if session.world.pause.has_reason() {
+            assert!(session.world.city.auction.presentation.visible);
+            assert!(session.world.city.auction.presentation.countdown > 0);
+            assert_eq!(modal.request().unwrap().dismissal_id, 6);
+            break;
+        }
+        assert_eq!(status.tutorial_message.unwrap().dismissal_id, 5);
+    }
+    assert!(
+        session.world.pause.has_reason(),
+        "admitted announcement61 pauses Tutorial9"
+    );
+    assert_eq!(
+        session.world.pause.bytes[0], 1,
+        "announcement continuation pauses exactly once"
+    );
     modal_continue(&mut session, &mut host, &mut modal, 6);
+    assert_eq!(modal.request().unwrap().dismissal_id, 7);
+    assert!(session.world.pause.has_reason());
+    assert!(session.world.city.auction.presentation.visible);
+    assert!(session.world.city.auction.presentation.countdown > 0);
+    if lease_only {
+        drop(host.auction_renderer.take());
+        assert_eq!(presenter.join().unwrap(), [0; 3]);
+        fs::remove_file(profile).unwrap();
+        return;
+    }
     modal_continue(&mut session, &mut host, &mut modal, 7);
+    assert!(
+        !session.world.pause.has_reason(),
+        "Continue releases announcement pause: {:?}",
+        session.world.pause.bytes
+    );
     assert_eq!(session.hooks.forced_auction_handlers.len(), 3);
     // The native announcement/interface clock queues Start; the normal
     // auction progress consumer delivers63 inline. No tutorial injection.
@@ -5132,9 +5339,14 @@ fn original_tutorial_nine_auction_flow() {
         }
     }
     assert_eq!(
-        modal.request().unwrap().dismissal_id,
-        8,
-        "native63 must create original room introduction"
+        modal.request().map(|request| request.dismissal_id),
+        Some(8),
+        "native63 must create original room introduction: paused={:?}, running={}, countdown={}, ticks={}, prompt={:?}",
+        session.world.pause.bytes,
+        host.running,
+        session.world.city.auction.presentation.countdown,
+        session.world.clock.timing[0],
+        session.scripts.runtime.number("g_currentprompt").unwrap()
     );
     for id in 8..=16 {
         modal_continue(&mut session, &mut host, &mut modal, id);
@@ -5287,6 +5499,7 @@ fn original_tutorial_nine_auction_flow() {
 #[test]
 #[ignore = "requires actual v1.4 scripts, original model/road assets"]
 fn all_original_campaign_scenarios_initialize() {
+    let _warnings = openmt2001::lua4::deny_warnings();
     let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
     let executable = read("OPENMT2001_EXE");
     let archive = read("OPENMT2001_ARCHIVE_BIN");

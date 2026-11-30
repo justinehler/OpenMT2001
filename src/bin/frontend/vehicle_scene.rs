@@ -33,6 +33,7 @@ fn visible_height(height: f32) -> bool {
 pub struct Resources {
     surfaces: Vec<OwnedDraw>,
     models: Arc<Vec<Option<Model>>>,
+    light_tiers: [u8; 16],
 }
 
 impl Resources {
@@ -54,7 +55,7 @@ impl Resources {
         use openmt2001::{render::SurfaceMode, scene_assets};
         let textures = scene_assets::vehicle_textures(image, index, archive, 1280)?;
         let (pages, regions) = scene_assets::scenery_pages(&textures)?;
-        let surfaces = pages
+        let mut surfaces: Vec<_> = pages
             .into_iter()
             .map(|page| {
                 OwnedDraw::texture_page(
@@ -69,6 +70,24 @@ impl Resources {
                 )
             })
             .collect();
+        // 004b61a0 selects 00687c80: the lamp/traffic-signal halo page.
+        let entry = index
+            .find(openmt2001::light_halos::TEXTURES)
+            .ok_or("original vehicle light texture set missing")?;
+        let textures_bytes = archive
+            .get(entry.offset as usize..(entry.offset + entry.length) as usize)
+            .ok_or("vehicle light texture set outside archive")?;
+        let halos = openmt2001::texture::TextureSet::parse(textures_bytes)
+            .map_err(|error| error.to_string())?;
+        let texture = halos.textures.get(2).ok_or("vehicle halo page missing")?;
+        let mut halo = OwnedDraw::texture_page(
+            SurfaceMode::LightHalos,
+            texture.width,
+            texture.height,
+            texture.texels.into(),
+        );
+        halo.diffuse_alpha = Some(Vec::new());
+        surfaces.push(halo);
         let mut models = Vec::with_capacity(87 * 2);
         for slot in 0..87 {
             for lod in [false, true] {
@@ -82,6 +101,7 @@ impl Resources {
         Ok(Self {
             surfaces,
             models: Arc::new(models),
+            light_tiers: image.at(0x545568, 16)?.try_into().unwrap(),
         })
     }
 }
@@ -91,6 +111,7 @@ pub struct Layer {
     auxiliaries: Vec<[u8; 284]>,
     definitions: Vec<Option<[u8; 116]>>,
     models: Arc<Vec<Option<Model>>>,
+    light_tiers: [u8; 16],
     suncolors: openmt2001::lighting::SunColors,
     surfaces: Vec<OwnedDraw>,
     range: Range<usize>,
@@ -145,6 +166,7 @@ impl Layer {
                 .to_vec(),
             definitions,
             models: Arc::clone(&resources.models),
+            light_tiers: resources.light_tiers,
             suncolors,
             surfaces: resources.surfaces.clone(),
             range: 0..0,
@@ -166,86 +188,23 @@ impl Layer {
     }
 
     pub fn attach(&mut self, scene: &mut openmt2001::render_scene::Scene) {
+        self.attach_draws(&mut scene.draws);
+    }
+
+    fn attach_draws(&mut self, draws: &mut Vec<OwnedDraw>) {
         // Empty material pages still need an uploadable initial vertex buffer.
         // The first reframe below replaces these placeholders before drawing.
         for surface in &mut self.surfaces {
             surface.vertices.resize(3, [0.; 8]);
-            surface.specular.as_mut().unwrap().resize(3, [0.; 3]);
-        }
-        self.range = scene.draws.len()..scene.draws.len() + self.surfaces.len();
-        scene.draws.append(&mut self.surfaces);
-    }
-
-    /// 500220's descriptor narrow phase, gated by the same active/height/LOD
-    /// policy as 44d4b0's visible vehicles. Preserve the auxiliary instance ID.
-    pub fn pick(
-        &self,
-        sample: openmt2001::flyby::CameraSample,
-        detail: u32,
-        scale: f32,
-        world_size: [f32; 2],
-        point: [i32; 2],
-        nearest: &mut f32,
-    ) -> Result<Option<usize>, String> {
-        let policy = Policy::from_detail(detail, scale)?.distances;
-        let [near, _] = camera::city_clip(sample.eye[1])?;
-        if near >= policy.far_distance {
-            return Ok(None);
-        }
-        let projection = QueryProjection::new(
-            world_size[0],
-            world_size[1],
-            sample.vertical_fov,
-            near,
-            policy.far_distance,
-        )?;
-        let view = camera::scene_view_with_up(sample.eye, sample.target, sample.up);
-        let mut hit = None;
-        for (id, auxiliary) in self.auxiliaries.iter().enumerate() {
-            let vehicle = u32::from_le_bytes(auxiliary[0x38..0x3c].try_into().unwrap()) as usize;
-            let y = f32::from_le_bytes(auxiliary[8..12].try_into().unwrap());
-            if self
-                .records
-                .get(vehicle)
-                .ok_or("road auxiliary vehicle outside pool")?[0x14]
-                == 0
-                || !visible_height(y)
-            {
-                continue;
+            if let Some(specular) = &mut surface.specular {
+                specular.resize(3, [0.; 3]);
             }
-            let handle = u32::from_le_bytes(auxiliary[..4].try_into().unwrap());
-            let offset = handle
-                .checked_sub(0x689080)
-                .ok_or("road model below catalogue")?;
-            if offset % 16 != 0 || offset / 16 >= 87 {
-                return Err("road model outside catalogue".into());
-            }
-            let definition = self.definitions[(offset / 16) as usize]
-                .as_ref()
-                .ok_or("active road model absent")?;
-            if policy
-                .initial_pose(auxiliary, definition, view, &projection)?
-                .is_none()
-            {
-                continue;
-            }
-            let object_view = crate::people_scene::object_view(
-                view,
-                crate::people_scene::object_matrix(auxiliary)?,
-            );
-            let d = |at| f32::from_le_bytes(definition[at..at + 4].try_into().unwrap());
-            let bounds = std::array::from_fn(|i| {
-                camera::transform_scene_point(
-                    object_view,
-                    [d(i * 12), d(i * 12 + 4), d(i * 12 + 8)],
-                )
-            });
-            let center = camera::transform_scene_point(object_view, [d(96), d(100), d(104)]);
-            if projection.query(&bounds, center, d(112), point, nearest)? {
-                hit = Some(id);
+            if let Some(alpha) = &mut surface.diffuse_alpha {
+                alpha.resize(3, 0);
             }
         }
-        Ok(hit)
+        self.range = draws.len()..draws.len() + self.surfaces.len();
+        draws.append(&mut self.surfaces);
     }
 
     pub fn reframe(
@@ -294,10 +253,26 @@ impl Layer {
         for draw in draws.iter_mut() {
             draw.vertices.clear();
             draw.specular.as_mut().unwrap().clear();
+            if let Some(alpha) = &mut draw.diffuse_alpha {
+                alpha.clear();
+            }
         }
         let policy = Policy::from_detail(detail, draw_distance_scale)?.distances;
         let view = camera::scene_view_with_up(sample.eye, sample.target, sample.up);
-        let [near, _] = camera::city_clip(sample.eye[1])?;
+        let [near, far] = camera::city_clip(sample.eye[1])?;
+        let halo_draw = draws.last_mut().ok_or("vehicle halo draw missing")?;
+        halo_draw.view_projection = Some(camera::projection_for_size(
+            sample.vertical_fov,
+            near,
+            far,
+            world_size,
+            [0., 1., 0., 1.],
+        )?);
+        let halo_view = glam::Mat4::from_cols_array(&camera::view_with_up(
+            sample.eye,
+            sample.target,
+            sample.up,
+        ));
         if near >= policy.far_distance {
             return Ok(());
         }
@@ -309,7 +284,7 @@ impl Layer {
             policy.far_distance,
         )?;
         let color = |value: u32| [16, 8, 0].map(|shift| ((value >> shift) & 255) as f32 / 255.);
-        for auxiliary in &self.auxiliaries {
+        for (index, auxiliary) in self.auxiliaries.iter().enumerate() {
             let vehicle = u32::from_le_bytes(auxiliary[0x38..0x3c].try_into().unwrap()) as usize;
             if self
                 .records
@@ -334,7 +309,15 @@ impl Layer {
             let definition = self.definitions[slot]
                 .as_ref()
                 .ok_or("active road model absent")?;
-            let Some(lod) = policy.initial_pose(auxiliary, definition, view, &projection)? else {
+            // 0x4e0b50 reads the normal model flags before choosing a LOD.
+            let normal = self
+                .models
+                .get(slot * 2)
+                .and_then(Option::as_ref)
+                .ok_or("active road model absent")?;
+            let Some(lod) =
+                policy.initial_pose(auxiliary, definition, normal.flags, view, &projection)?
+            else {
                 continue;
             };
             let model = self.models[slot * 2 + lod]
@@ -367,9 +350,55 @@ impl Layer {
                     draw.specular.as_mut().unwrap().push(color(shades[1]));
                 }
             }
+            // 004b61a0 indexes the descriptor pool, not the traffic record ID.
+            // Body submission above supplies the original visibility and LOD gate.
+            if light.night_threshold != 255 && self.light_tiers[index & 15] > light.night_threshold
+            {
+                let facing = crate::people_scene::object_view(view, matrix)[8];
+                let draw = draws.last_mut().ok_or("vehicle halo draw missing")?;
+                // The point pass reads the reference's first handle even when
+                // body submission chose its second (distant) geometry handle.
+                let light_model = self.models[slot * 2]
+                    .as_ref()
+                    .ok_or("visible road model absent")?;
+                for locator in &light_model.locators {
+                    if let Some(halo) = vehicle_light(*locator, facing, &transform) {
+                        openmt2001::light_halos::push_billboard(draw, halo_view, near, far, halo)?;
+                    }
+                }
+            }
         }
+        let halo = draws.last_mut().ok_or("vehicle halo draw missing")?;
+        halo.specular
+            .as_mut()
+            .ok_or("vehicle halo specular buffer missing")?
+            .resize(halo.vertices.len(), [0.; 3]);
         Ok(())
     }
+}
+
+/// 004b61a0: model kinds 1/2 are front/rear lamps. The collector multiplies
+/// their sizes by 3 and applies its depth offset after the camera transform.
+fn vehicle_light(
+    locator: crate::object_scene::Locator,
+    facing: f32,
+    transform: &openmt2001::people::PeopleTransform,
+) -> Option<openmt2001::light_halos::Halo> {
+    let alpha = (f64::from(facing) * 255.).trunc() as i32;
+    let (rgb, size) = if alpha > 0 && locator.kind == 1 {
+        (0xffffff, 1.)
+    } else if alpha <= 0 && locator.kind == 2 {
+        (0xff0000, 0.35_f32)
+    } else {
+        return None;
+    };
+    Some(openmt2001::light_halos::Halo {
+        position: transform.position(locator.position),
+        threshold: 0,
+        radius: size * 3.,
+        depth_offset: -0.7,
+        argb: ((alpha.unsigned_abs() & 255) << 24) | rgb,
+    })
 }
 
 #[cfg(test)]
@@ -386,6 +415,339 @@ mod tests {
         tga[markers] = 64;
         tga[markers + 4] = 192;
         tga
+    }
+
+    fn locator_model() -> Model {
+        let mut bytes = vec![0; 164];
+        bytes[4..6].copy_from_slice(&1_u16.to_le_bytes());
+        bytes[12..16].copy_from_slice(&3_u32.to_le_bytes());
+        // Deliberately asymmetric front/rear positions from a synthetic car.
+        for (position, kind) in [([2_f32, 3., 6.], 1_u32), ([-2., 3., -7.], 2), ([0.; 3], 9)] {
+            for value in position.into_iter().chain([0.; 3]) {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+            bytes.extend_from_slice(&kind.to_le_bytes());
+        }
+        let mesh = openmt2001::mesh::CachedMesh::parse(&bytes).unwrap();
+        Model::from_mesh(&mesh, &[], &[], Some(0)).unwrap()
+    }
+
+    #[test]
+    fn vehicle_locator_kinds_facing_alpha_and_transformed_offsets() {
+        let model = locator_model();
+        assert_eq!(model.locators.len(), 3);
+        let transform = openmt2001::people::PeopleTransform {
+            matrix: [[0., 0., 1.], [0., 1., 0.], [1., 0., 0.], [10., 2., 30.]],
+            translation_only: false,
+        };
+        let front = vehicle_light(model.locators[0], 0.55, &transform).unwrap();
+        assert_eq!(front.position, [16., 5., 32.]);
+        assert_eq!(front.argb, 0x8cffffff);
+        assert_eq!((front.radius, front.depth_offset), (3., -0.7));
+        let rear = vehicle_light(model.locators[1], -0.55, &transform).unwrap();
+        assert_eq!(rear.position, [3., 5., 28.]);
+        assert_eq!(rear.argb, 0x8cff0000);
+        assert_eq!((rear.radius, rear.depth_offset), (0.35_f32 * 3., -0.7));
+        assert!(vehicle_light(model.locators[0], -0.55, &transform).is_none());
+        assert!(vehicle_light(model.locators[1], 0.55, &transform).is_none());
+        assert!(vehicle_light(model.locators[2], 0.55, &transform).is_none());
+        // The native integer alpha branch admits zero-alpha rear points.
+        assert_eq!(
+            vehicle_light(model.locators[1], 0.001, &transform)
+                .unwrap()
+                .argb,
+            0xff0000
+        );
+    }
+
+    #[test]
+    fn road_lights_follow_daylight_pool_tiers_visibility_and_detail_distance() {
+        use openmt2001::{lighting, render::SurfaceMode};
+        let mut auxiliary = [0; 284];
+        auxiliary[..4].copy_from_slice(&0x689080_u32.to_le_bytes());
+        // Descriptor slot 0 intentionally refers to traffic record 17.
+        auxiliary[0x38..0x3c].copy_from_slice(&17_u32.to_le_bytes());
+        auxiliary[0xb8] = 1;
+        for (at, value) in [
+            (4, 10_f32),
+            (8, 2.),
+            (12, 30.),
+            (0x1c, 1.),
+            (0x20, 1.),
+            (0x24, 1.),
+        ] {
+            auxiliary[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        let mut definition = [0; 116];
+        for corner in 0..8 {
+            for axis in 0..3 {
+                let value = if corner & (1 << axis) == 0 {
+                    -10_f32
+                } else {
+                    10.
+                };
+                let at = corner * 12 + axis * 4;
+                definition[at..at + 4].copy_from_slice(&value.to_le_bytes());
+            }
+        }
+        definition[112..].copy_from_slice(&18_f32.to_le_bytes());
+        let mut records: Box<[[u8; 208]; 200]> =
+            vec![[0; 208]; 200].into_boxed_slice().try_into().unwrap();
+        records[17][0x14] = 1;
+        let mut layer = Layer {
+            records,
+            auxiliaries: vec![auxiliary],
+            definitions: vec![Some(definition)],
+            models: Arc::new(vec![
+                Some(locator_model()),
+                Some(Model {
+                    flags: 0,
+                    parts: vec![],
+                    locators: vec![],
+                }),
+            ]),
+            light_tiers: [100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            suncolors: lighting::SunColors::parse(&synthetic_suncols()).unwrap(),
+            surfaces: vec![],
+            range: 0..2,
+            signal_lanes: vec![],
+        };
+        let mut halo = OwnedDraw::texture_page(SurfaceMode::LightHalos, 1, 1, vec![255; 4].into());
+        halo.diffuse_alpha = Some(Vec::new());
+        let mut draws = vec![
+            OwnedDraw::texture_page(SurfaceMode::StaticLit, 1, 1, vec![255; 4].into()),
+            halo,
+        ];
+        let mut light = lighting::SceneLight {
+            direction: [0., 1., 0.],
+            diffuse: 0xffffff,
+            ambient: 0,
+            scale: 1.,
+            night_threshold: 0,
+            fog: lighting::SceneFog {
+                color: 0,
+                start_fraction: 0.,
+                range_fraction: 1.,
+            },
+        };
+        let sample = openmt2001::flyby::CameraSample {
+            eye: [10., 2., -70.],
+            target: [10., 2., 30.],
+            up: [0., 1., 0.],
+            vertical_fov: 45.,
+        };
+        for (threshold, expected) in [(0, 6), (99, 6), (100, 0), (255, 0), (0, 6)] {
+            light.night_threshold = threshold;
+            layer
+                .fill(&mut draws, sample, 0, 1., &light, [1280., 960.])
+                .unwrap();
+            let halo = &draws[1];
+            assert_eq!(halo.vertices.len(), expected, "threshold {threshold}");
+            assert_eq!(halo.diffuse_alpha.as_ref().unwrap().len(), expected);
+            assert_eq!(halo.specular.as_ref().unwrap().len(), expected);
+            if expected != 0 {
+                // Front locator [2,3,6] becomes world [12,5,24], then eye space.
+                assert_eq!(halo.vertices[0], [-1., 0., 93.3, 1., 1., 1., 0., 1.]);
+                assert_eq!(halo.diffuse_alpha.as_ref().unwrap(), &[255; 6]);
+                assert!(halo.view_projection.is_some());
+            }
+        }
+        let rear = openmt2001::flyby::CameraSample {
+            eye: [10., 2., 130.],
+            ..sample
+        };
+        layer
+            .fill(&mut draws, rear, 0, 1., &light, [1280., 960.])
+            .unwrap();
+        assert_eq!(draws[1].vertices.len(), 6);
+        assert!(draws[1].vertices.iter().all(|v| v[3..6] == [1., 0., 0.]));
+        // Low detail's far gate is 500; high detail extends it to 1550.
+        let distant = openmt2001::flyby::CameraSample {
+            eye: [10., 2., -670.],
+            ..sample
+        };
+        for (detail, expected) in [(0, 0), (100, 6)] {
+            layer
+                .fill(&mut draws, distant, detail, 1., &light, [1280., 960.])
+                .unwrap();
+            assert_eq!(draws[1].vertices.len(), expected, "detail {detail}");
+        }
+        layer.auxiliaries[0][0xb8] = 0;
+        layer
+            .fill(&mut draws, sample, 100, 1., &light, [1280., 960.])
+            .unwrap();
+        assert!(draws[1].vertices.is_empty());
+        layer.auxiliaries[0][0xb8] = 1;
+        layer.records[17][0x14] = 0;
+        layer
+            .fill(&mut draws, sample, 100, 1., &light, [1280., 960.])
+            .unwrap();
+        assert!(draws[1].vertices.is_empty());
+    }
+
+    fn clipping_layer(flags: u32) -> Layer {
+        let mut auxiliary = [0; 284];
+        auxiliary[..4].copy_from_slice(&0x689080_u32.to_le_bytes());
+        auxiliary[0xb8] = 1;
+        for at in [0x1c, 0x20, 0x24] {
+            auxiliary[at..at + 4].copy_from_slice(&1_f32.to_le_bytes());
+        }
+        auxiliary[8..12].copy_from_slice(&2_f32.to_le_bytes());
+        let mut definition = [0; 116];
+        for corner in 0..8 {
+            for axis in 0..3 {
+                let value = if corner & (1 << axis) == 0 {
+                    -4_f32
+                } else {
+                    4.
+                };
+                let at = corner * 12 + axis * 4;
+                definition[at..at + 4].copy_from_slice(&value.to_le_bytes());
+            }
+        }
+        definition[112..].copy_from_slice(&7_f32.to_le_bytes());
+        let mut records: Box<[[u8; 208]; 200]> =
+            vec![[0; 208]; 200].into_boxed_slice().try_into().unwrap();
+        records[0][0x14] = 1;
+        // Different LOD flags catch consulting the selected LOD's flags instead
+        // of the normal model's flags, as required by 0x4e0b50.
+        let models = [flags, flags ^ 8]
+            .into_iter()
+            .enumerate()
+            .map(|(lod, flags)| {
+                Some(Model {
+                    flags,
+                    locators: vec![],
+                    parts: vec![crate::object_scene::Part {
+                        page: 0,
+                        vertices: vec![[0., 0., 0., 0., 0., 0., lod as f32, 0.]; 3],
+                        normals: vec![[0., 0., 1.]; 3],
+                    }],
+                })
+            })
+            .collect();
+        Layer {
+            records,
+            auxiliaries: vec![auxiliary],
+            definitions: vec![Some(definition)],
+            models: Arc::new(models),
+            light_tiers: [255; 16],
+            suncolors: openmt2001::lighting::SunColors::parse(&synthetic_suncols()).unwrap(),
+            surfaces: vec![],
+            range: 0..1,
+            signal_lanes: vec![],
+        }
+    }
+
+    #[test]
+    fn attached_vehicle_halo_is_borrowable_before_first_reframe() {
+        use openmt2001::render::SurfaceMode;
+        let mut layer = clipping_layer(0x1001);
+        let mut halo = OwnedDraw::texture_page(SurfaceMode::LightHalos, 1, 1, vec![255; 4].into());
+        halo.diffuse_alpha = Some(Vec::new());
+        layer.surfaces = vec![
+            OwnedDraw::texture_page(SurfaceMode::StaticOpaque, 1, 1, vec![255; 4].into()),
+            halo,
+        ];
+        let mut draws = vec![OwnedDraw::texture_page(
+            SurfaceMode::StaticOpaque,
+            1,
+            1,
+            vec![255; 4].into(),
+        )];
+        // City loading attaches the materials, then borrows every draw for
+        // renderer preparation before the first vehicle visibility update.
+        layer.attach_draws(&mut draws);
+        assert_eq!(layer.range, 1..3);
+        assert!(layer.surfaces.is_empty());
+        for draw in &draws[layer.range.clone()] {
+            assert_eq!(draw.borrowed().vertices.len(), 3);
+            assert_eq!(draw.specular.as_ref().unwrap().len(), 3);
+        }
+        assert_eq!(draws[2].diffuse_alpha.as_ref().unwrap().len(), 3);
+
+        let light = layer.suncolors.sample(12, 0).unwrap();
+        for depth in [30., 5000., 30.] {
+            layer
+                .fill(
+                    &mut draws[layer.range.clone()],
+                    openmt2001::flyby::CameraSample {
+                        eye: [0., 2., -depth],
+                        target: [0., 2., 0.],
+                        up: [0., 1., 0.],
+                        vertical_fov: 45.,
+                    },
+                    100,
+                    1.,
+                    &light,
+                    [640., 480.],
+                )
+                .unwrap();
+            for draw in &draws[layer.range.clone()] {
+                let borrowed = draw.borrowed();
+                assert_eq!(borrowed.vertices.len(), draw.vertices.len());
+                assert_eq!(borrowed.specular.unwrap().len(), draw.vertices.len());
+                if let Some(alpha) = borrowed.diffuse_alpha {
+                    assert_eq!(alpha.len(), draw.vertices.len());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn road_drawing_uses_normal_mesh_flags_at_depth_boundaries() {
+        let sample = openmt2001::flyby::CameraSample {
+            eye: [0., 2., 0.],
+            target: [0., 2., 1.],
+            up: [0., 1., 0.],
+            vertical_fov: 45.,
+        };
+        let mut draws = vec![OwnedDraw::texture_page(
+            openmt2001::render::SurfaceMode::StaticOpaque,
+            1,
+            1,
+            vec![255; 4].into(),
+        )];
+        let mut halo = OwnedDraw::texture_page(
+            openmt2001::render::SurfaceMode::LightHalos,
+            1,
+            1,
+            vec![255; 4].into(),
+        );
+        halo.diffuse_alpha = Some(Vec::new());
+        draws.push(halo);
+        for flags in [0x1001, 0x1009] {
+            let mut layer = clipping_layer(flags);
+            let light = layer.suncolors.sample(12, 0).unwrap();
+            for scale in [1_f32, 2.] {
+                let far = 500. * scale;
+                for (depth, visible, lod) in [
+                    (100., true, 0.),
+                    (far - 8., true, 1.),
+                    (far, flags & 8 == 0, 1.),
+                    (far + 0.25, flags & 8 == 0, 1.),
+                    (far + 8., false, 1.),
+                    (-0.25, flags & 8 == 0, 0.),
+                    (-8., false, 0.),
+                ] {
+                    layer.auxiliaries[0][12..16].copy_from_slice(&depth.to_le_bytes());
+                    layer
+                        .fill(&mut draws, sample, 0, scale, &light, [1280., 960.])
+                        .unwrap();
+                    let context = format!("flags {flags:x}, scale {scale}, depth {depth}");
+                    assert_eq!(!draws[0].vertices.is_empty(), visible, "{context}");
+                    if visible {
+                        assert_eq!(draws[0].vertices[0][6], lod, "{context}");
+                    }
+                }
+            }
+            layer.auxiliaries[0][12..16].copy_from_slice(&100_f32.to_le_bytes());
+            layer.auxiliaries[0][0xb8] = 0;
+            layer
+                .fill(&mut draws, sample, 0, 1., &light, [1280., 960.])
+                .unwrap();
+            assert!(draws[0].vertices.is_empty());
+        }
     }
 
     #[test]
@@ -427,12 +789,14 @@ mod tests {
             definitions: vec![Some(definition)],
             models: Arc::new(vec![Some(Model {
                 flags: 0x1001,
+                locators: vec![],
                 parts: vec![crate::object_scene::Part {
                     page: 0,
                     vertices: vec![[1., 20., 3., 0., 0., 0., 0.25, 0.75]; 3],
                     normals: vec![[0., 0., 1.]; 3],
                 }],
             })]),
+            light_tiers: [255; 16],
             suncolors: lighting::SunColors::parse(&synthetic_suncols()).unwrap(),
             surfaces: vec![],
             range: 0..1,
@@ -456,61 +820,15 @@ mod tests {
             1,
             vec![255; 4].into(),
         )];
+        let mut halo = OwnedDraw::texture_page(SurfaceMode::LightHalos, 1, 1, vec![255; 4].into());
+        halo.diffuse_alpha = Some(Vec::new());
+        draws.push(halo);
         let sample = openmt2001::flyby::CameraSample {
             eye: [110., 2., 30.],
             target: [10., 2., 30.],
             up: [0., 1., 0.],
             vertical_fov: 45.,
         };
-        assert_eq!(
-            layer
-                .pick(sample, 50, 1., [1280., 960.], [640, 480], &mut 1_000_000.)
-                .unwrap(),
-            Some(0)
-        );
-        assert_eq!(
-            layer
-                .pick(sample, 50, 1., [1280., 960.], [640, 480], &mut 1.)
-                .unwrap(),
-            None
-        );
-        layer.records[0][0x14] = 0;
-        assert_eq!(
-            layer
-                .pick(sample, 50, 1., [1280., 960.], [640, 480], &mut 1_000_000.)
-                .unwrap(),
-            None
-        );
-        layer.records[0][0x14] = 1;
-        layer.auxiliaries[0][8..12].copy_from_slice(&(-2_f32).to_le_bytes());
-        assert_eq!(
-            layer
-                .pick(sample, 50, 1., [1280., 960.], [640, 480], &mut 1_000_000.)
-                .unwrap(),
-            None
-        );
-        layer.auxiliaries[0][8..12].copy_from_slice(&2_f32.to_le_bytes());
-        // The vertical FOV is fixed, so a 16:9 viewport moves the same pick
-        // region right by half the added width. A 4:3 pick would not move it.
-        let wide = crate::frame_target::world_logical_size(
-            [1920, 1080],
-            crate::render_settings::FrameLayout::Stretch,
-        );
-        let region = |size: [f32; 2]| -> Vec<i32> {
-            (0..size[0] as i32)
-                .filter(|&x| {
-                    layer
-                        .pick(sample, 50, 1., size, [x, 480], &mut 1_000_000.)
-                        .unwrap()
-                        == Some(0)
-                })
-                .collect()
-        };
-        let (narrow, shifted) = (region([1280., 960.]), region(wide));
-        assert!(narrow[0] > 0, "the region must not be clipped at the edge");
-        let offset = ((wide[0] - 1280.) / 2.).round() as i32;
-        assert!((shifted[0] - narrow[0] - offset).abs() <= 1);
-        assert!((shifted[shifted.len() - 1] - narrow[narrow.len() - 1] - offset).abs() <= 1);
         layer
             .fill(&mut draws, sample, 50, 1., &light, [1280., 960.])
             .unwrap();
@@ -535,6 +853,71 @@ mod tests {
         assert_eq!(draws[0].vertices.len(), 3);
         assert_eq!(draws[0].vertices[0][3..6], [159. / 255.; 3]);
         assert_eq!(draws[0].specular.as_ref().unwrap(), &vec![[0.; 3]; 3]);
+    }
+
+    #[test]
+    #[ignore = "requires original vehicle models, executable and halo textures"]
+    fn original_vehicle_locator_rows_and_lamp_page_are_retained() {
+        let read = |key| std::fs::read(openmt2001::fixtures::path(key)).unwrap();
+        let exe = read("EXE");
+        let directory = read("ARCHIVE_DIR");
+        let archive = read("ARCHIVE_BIN");
+        let image = openmt2001::pe::PeImage::parse(&exe).unwrap();
+        let index =
+            openmt2001::archive::ArchiveIndex::parse(&directory, archive.len() as u64).unwrap();
+        let models =
+            openmt2001::traffic::road::models::Models::from_original(&image, &index, &archive)
+                .unwrap();
+        let resources = Resources::from_models(&models, &image, &index, &archive).unwrap();
+        let mut kinds = [0; 3];
+        for slot in 0..87 {
+            for lod in [false, true] {
+                let Some(source) = models.source(slot, lod) else {
+                    continue;
+                };
+                let model = resources.models[slot * 2 + usize::from(lod)]
+                    .as_ref()
+                    .unwrap();
+                assert_eq!(model.locators.len() * 28, source.opaque_records_28.len());
+                for (locator, row) in model
+                    .locators
+                    .iter()
+                    .zip(source.opaque_records_28.as_chunks::<28>().0.iter())
+                {
+                    assert_eq!(
+                        locator.kind,
+                        u32::from_le_bytes(row[24..28].try_into().unwrap())
+                    );
+                    for axis in 0..3 {
+                        assert_eq!(
+                            locator.position[axis].to_bits(),
+                            u32::from_le_bytes(row[axis * 4..axis * 4 + 4].try_into().unwrap())
+                        );
+                    }
+                    if let Some(count) = kinds.get_mut(locator.kind as usize) {
+                        *count += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            kinds[1] > 0 && kinds[2] > 0,
+            "original front/rear locators absent"
+        );
+        let halo = resources.surfaces.last().unwrap();
+        assert_eq!(halo.mode, openmt2001::render::SurfaceMode::LightHalos);
+        assert!(halo.width > 1 && halo.height > 1);
+        assert!(
+            halo.rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|texel| texel[..3] != [255; 3])
+        );
+        assert_eq!(
+            resources.light_tiers.as_slice(),
+            image.at(0x545568, 16).unwrap()
+        );
     }
 
     #[test]
@@ -607,6 +990,7 @@ mod tests {
                 .map(|slot| models.definition(slot).copied())
                 .collect(),
             models: Arc::clone(&resources.models),
+            light_tiers: resources.light_tiers,
             suncolors: openmt2001::lighting::SunColors::parse(&suncols).unwrap(),
             surfaces: resources.surfaces,
             range: 0..0,
@@ -697,6 +1081,7 @@ mod tests {
                 .initial_pose(
                     auxiliary,
                     layer.definitions[slot].as_ref().unwrap(),
+                    layer.models[slot * 2].as_ref().unwrap().flags,
                     view,
                     &projection,
                 )

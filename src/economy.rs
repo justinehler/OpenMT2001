@@ -1591,12 +1591,27 @@ pub fn replenish_business_record(
 
 /// Original 004722f0 quote calculation, not a purchase or money transfer.
 /// Preserve product order and the original per-product f32 accumulation store.
+/// No caller was found in v1.4. Live restocking instead uses 00461c40 through
+/// `replenish_business_record`: turnover, capacity and modifiers make its cost
+/// different, and it retains the total across slots until the accounting stores.
 pub fn restocking_cost(lines: &[RestockLine]) -> f32 {
     let mut total = 0f32;
     for line in lines {
         let deficit = i32::from(line.target) - i32::from(line.stock);
         if deficit > 0 {
-            total = (f64::from(total) + f64::from(deficit) * f64::from(line.unit_cost)) as f32;
+            // 4723d4..4723e0 keeps the product through FADD, then spills
+            // the running quote to f32 after each slot.
+            total = match (
+                crate::x87::Sum::from_f32(line.unit_cost),
+                crate::x87::Sum::from_f32(total),
+            ) {
+                (Ok(mut term), Ok(previous)) => {
+                    term.mul(crate::x87::Sum::from_i32(deficit));
+                    term.add(previous);
+                    term.to_f32()
+                }
+                _ => (f64::from(line.unit_cost) * f64::from(deficit) + f64::from(total)) as f32,
+            };
         }
     }
     total

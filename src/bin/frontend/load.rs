@@ -14,7 +14,9 @@ pub(crate) use refusal::Failure;
 // The level text helpers are library code (#99).
 pub(crate) use openmt2001::level_text::{LevelTextCatalog, ascii, level_labels, wrap_lines};
 
-const LIST_SCROLL: [f32; 4] = [305., 70., 321., 383.];
+// 4945c6 / 497153 use BACKING3 (region 8), below the title,
+// after restoring the 25 units removed from the list viewport.
+const LIST_SCROLL: [f32; 4] = [303., 95., 319., 382.];
 const INFO_SCROLL: [f32; 4] = [588., 287., 604., 378.];
 
 struct Entry {
@@ -460,6 +462,40 @@ impl Load {
                 .saturating_sub(self.list_layout.visible_rows()) as i32,
         ) as usize;
     }
+    pub fn is_scroll_track(&self, origin: Option<usize>) -> bool {
+        origin.is_some_and(|i| i == 3 + self.entries.len() + 2 || i == 3 + self.entries.len() + 5)
+    }
+    /// 0x43c8e0 sends held event 5 to 0x432360; 0x432260 samples and
+    /// clamps the pointer before 0x432600 synchronizes the attached list.
+    /// Retain the pressed track even when the pointer leaves its bounds.
+    pub fn drag_track(&mut self, origin: Option<usize>, p: [f32; 2]) -> bool {
+        if !self.visible || self.busy || self.prompt_pending() || !self.is_scroll_track(origin) {
+            return false;
+        }
+        let index = usize::from(origin == Some(3 + self.entries.len() + 5));
+        let maximum = if index == 0 {
+            self.entries
+                .len()
+                .saturating_sub(self.list_layout.visible_rows())
+        } else {
+            self.info_rows()
+                .saturating_sub(self.info_layout.visible_rows())
+        };
+        let next = ui::slider_selection(
+            ui::slider_track([LIST_SCROLL, INFO_SCROLL][index], true),
+            p[1],
+            maximum as i32,
+            true,
+        ) as usize;
+        let first = if index == 0 {
+            &mut self.first
+        } else {
+            &mut self.description_first
+        };
+        let changed = *first != next;
+        *first = next;
+        changed
+    }
     pub fn pointer(&mut self, p: [f32; 2]) {
         self.pointer_position = Some(p);
         if self.prompt_pending() {
@@ -825,26 +861,17 @@ impl Load {
                 .then_some(self.pointer_position)
                 .flatten(),
             };
-            if index == 1 {
-                // 431ba0→4326d0 keeps the selected information list's
-                // paint extent positive even when its scroll offset is 0.
-                // Native 432a80 then gives the short list a half-track blue
-                // handle. The actual scroll limit remains `maximum` above.
-                let rows = self.info_rows();
-                let extent = if rows > 0 {
-                    rows.max(self.info_layout.visible_rows()) - self.info_layout.visible_rows() + 1
-                } else {
-                    0
-                };
-                slider.paint_with_extent(
-                    &mut slider_shapes,
-                    &mut controls,
-                    &self.slider_textures,
-                    extent as i32,
-                );
+            let (rows, visible) = if index == 1 {
+                (self.info_rows(), self.info_layout.visible_rows())
             } else {
-                slider.paint(&mut slider_shapes, &mut controls, &self.slider_textures);
-            }
+                (self.entries.len(), self.list_layout.visible_rows())
+            };
+            slider.paint_with_extent(
+                &mut slider_shapes,
+                &mut controls,
+                &self.slider_textures,
+                ui::list_slider_extent(rows, visible),
+            );
         }
         for (i, part) in [23, 24, 22].iter().enumerate() {
             let b = self.bounds[*part];
@@ -857,14 +884,12 @@ impl Load {
                 pressed && selected == Some(i),
                 disabled,
             )?;
-            let mut text = b;
-            text[1] += (b[3] - b[1] - 14.) / 2.;
-            ui::text(
+            // Load action builder 493f90 selects style 9.
+            ui::text_widget_style9(
                 &mut fonts,
                 &self.tab,
                 &self.strings[[1435, 1439, 1434][i]],
-                text,
-                true,
+                b,
                 if disabled { 0xff777777 } else { 0xffffffff },
             )?;
         }
@@ -919,6 +944,18 @@ mod tests {
                 true,
             )
             .unwrap();
+    }
+
+    #[test]
+    fn load_list_arrows_start_below_the_header() {
+        assert_eq!(
+            ui::slider_arrows(LIST_SCROLL, true),
+            [[303., 95., 319., 111.], [303., 366., 319., 382.]]
+        );
+        assert_eq!(
+            ui::slider_track(LIST_SCROLL, true),
+            [303., 113., 319., 364.]
+        );
     }
 
     #[test]
@@ -1055,7 +1092,7 @@ mod tests {
             let height = (parent[3] - parent[1]).trunc();
             [x, y, x + 16., y + height]
         };
-        assert_eq!(native_slider(bounds[7]), LIST_SCROLL);
+        assert_eq!(native_slider(bounds[8]), LIST_SCROLL);
         assert_eq!(native_slider(bounds[21]), INFO_SCROLL);
         // v1.4 4321e0→432a80, recorded by native_load_info_slider.py for
         // the original Load information track with paint extent one. Its
@@ -1072,12 +1109,8 @@ mod tests {
         assert_eq!(ui::slider_background(info_track, true, true).1, 0xcc183088);
         let original = openmt2001::fixtures::path("SAVE_ONE");
         let original_bytes = fs::read(&original).unwrap();
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root =
-            std::env::temp_dir().join(format!("omt-v2-load-delete-{}-{stamp}", std::process::id()));
+        let scratch_root = openmt2001::fixtures::ScratchDirectory::new("LOAD_DELETE");
+        let root = scratch_root.0.clone();
         fs::create_dir_all(&root).unwrap();
         let slot = crate::save_menu::write_target(
             &root,
@@ -1332,14 +1365,8 @@ mod tests {
             &openmt2001::pe::PeImage::parse(&fs::read(&executable).unwrap()).unwrap(),
         )
         .unwrap();
-        let stamp = SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = openmt2001::fixtures::scratch("LOAD_CAPTURE").join(format!(
-            "omt-v2-load-capture-{}-{stamp}",
-            std::process::id()
-        ));
+        let scratch_root = openmt2001::fixtures::ScratchDirectory::new("LOAD_CAPTURE");
+        let root = scratch_root.0.clone();
         fs::create_dir_all(&root).unwrap();
         let original = openmt2001::fixtures::path("SAVE_ONE");
         let mut load = Load::new(

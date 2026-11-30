@@ -1,5 +1,6 @@
 //! `Intro::sync_management_selection`, a phase of `Intro::draw` (#99).
 use super::*;
+use openmt2001::stall::SenderExt;
 
 impl Intro {
     pub(super) fn sync_management_selection(&mut self) -> Result<(), String> {
@@ -26,16 +27,19 @@ impl Intro {
             {
                 let (reply, answer) = mpsc::channel();
                 sender
-                    .send(FreshRequest::InspectOperations {
-                        building,
-                        bounds: self
-                            .menu
-                            .as_ref()
-                            .ok_or("building menu assets missing")?
-                            .business_assets()
-                            .bounds(),
-                        reply,
-                    })
+                    .stall_send(
+                        FreshRequest::InspectOperations {
+                            building,
+                            bounds: self
+                                .menu
+                                .as_ref()
+                                .ok_or("building menu assets missing")?
+                                .business_assets()
+                                .bounds(),
+                            reply,
+                        },
+                        openmt2001::stall_site!("channel send"),
+                    )
                     .map_err(|e| e.to_string())?;
                 view.operations.pending = Some(answer);
                 view.operations.refresh = false;
@@ -45,11 +49,14 @@ impl Intro {
             {
                 let (reply, answer) = mpsc::channel();
                 sender
-                    .send(FreshRequest::BusinessOperation {
-                        building,
-                        action,
-                        reply,
-                    })
+                    .stall_send(
+                        FreshRequest::BusinessOperation {
+                            building,
+                            action,
+                            reply,
+                        },
+                        openmt2001::stall_site!("channel send"),
+                    )
                     .map_err(|e| e.to_string())?;
                 view.operations.action_pending = Some(answer);
             }

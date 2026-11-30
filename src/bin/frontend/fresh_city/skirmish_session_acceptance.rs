@@ -26,7 +26,7 @@ fn original_net1_skirmish_session() {
 
     let names = character_names(&image, &language).unwrap();
     use openmt2001::skirmish::roster::{Kind, Participant};
-    let catalog = crate::campaign_store::load_catalog(&image, scripts).unwrap();
+    let mut catalog = crate::campaign_store::load_catalog(&image, scripts).unwrap();
     let launch = SkirmishLaunch {
         level_id: 300001,
         directory: "net1".into(),
@@ -51,7 +51,19 @@ fn original_net1_skirmish_session() {
             },
         ],
     };
-    let session = Session::initialize_skirmish(
+    let scratch = openmt2001::fixtures::ScratchDirectory::new("SKIRMISH_START");
+    let profile = crate::campaign_store::profile_path(&scratch.0, b"Fixture Player");
+    crate::campaign_store::load_progress(&mut catalog, &profile).unwrap();
+    let installer = openmt2001::fixtures::path("PARAMETERS");
+    let style = crate::block_sidewalk_labels::load_style(
+        &image,
+        installer.parent().unwrap().parent().unwrap(),
+    )
+    .unwrap();
+    let process = crate::live_host::process_runtime::startup(&executable, "")
+        .unwrap()
+        .0;
+    let mut session = Session::initialize_skirmish_with_style_in_process(
         Inputs {
             tree_locators: None,
             image: &image,
@@ -88,9 +100,13 @@ fn original_net1_skirmish_session() {
         },
         catalog,
         launch,
+        Some(profile.clone()),
+        &style,
+        Some(process.clone()),
     )
     .unwrap();
     let word = |bytes: &[u8], at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    assert_eq!(session.campaign_profile.as_ref(), Some(&profile));
     assert_eq!(session.catalog.selected_level().unwrap().id(), 300001);
     assert!(!session.catalog.selected_level().unwrap().single_player());
     assert_eq!(
@@ -133,8 +149,107 @@ fn original_net1_skirmish_session() {
         }
         assert_eq!(session.world.ledgers.players[slot].cash, 6500.);
     }
-    assert!(session.campaign_profile.is_none());
+    // The profile is a persistence destination, not campaign session identity.
+    assert_eq!(session.session_option_word, 1);
+    assert_eq!(session.tutorial_state, 0);
     assert!(session.network_command_timer.is_none());
+    let campaign_progress = |catalog: &openmt2001::level_catalog::Catalog| {
+        catalog
+            .levels
+            .iter()
+            .filter(|level| level.single_player())
+            .map(|level| {
+                (
+                    level.id(),
+                    level.attempts(),
+                    level.completed(),
+                    // Profile import lists every tutorial as unlocked.
+                    (!level.tutorial()).then(|| level.unlocked()),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let campaign_before = campaign_progress(&session.catalog);
+    let assets = CommandAssets {
+        image: &image,
+        board: &board,
+        file: &file,
+    };
+    let mut host = crate::live_host::Host::new([100., 120., 100.]);
+    host.process_runtime = Some(process);
+    host.set_running(true);
+    session
+        .submit_command(
+            openmt2001::live_commands::Command::OutcomeNotice {
+                player: 0,
+                reason: 2,
+            },
+            &assets,
+            |_| Err("outcome dispatched before its delay".into()),
+        )
+        .unwrap();
+    let mut dialog = None;
+    for _ in 0..30 {
+        host.frame(&mut session, &assets, 40);
+        assert!(host.failure.is_none(), "{:?}", host.failure);
+        dialog = host
+            .take_prompts(&session)
+            .into_iter()
+            .find_map(|request| request.dialog.filter(|dialog| dialog.callback == 0x48b490));
+        if dialog.is_some() {
+            break;
+        }
+    }
+    let dialog = dialog.expect("Skirmish win did not reach the outcome modal");
+    host.human_dialog_reply(
+        &mut session,
+        &assets,
+        openmt2001::human_dialog::Reply {
+            callback: dialog.callback,
+            context: dialog.context,
+            button: 0,
+        },
+    )
+    .unwrap();
+    use openmt2001::outcome_notice::Sequence;
+    assert_eq!(host.result_sequence(), Some(Sequence::Win));
+    let result = session.result_presentation().unwrap();
+    assert_eq!(result.sequence, Sequence::Win); // Never the campaign finale.
+    assert!(!result.credits);
+    assert_eq!(campaign_progress(&session.catalog), campaign_before);
+    assert!(!profile.exists(), "result persisted before Game.End");
+    host.dispatch_result_event(&mut session, &assets, "FlybyEnded")
+        .unwrap();
+    host.dispatch_result_event(&mut session, &assets, "CutSceneEnded")
+        .unwrap();
+    assert_eq!(
+        host.complete_result_sequence(&mut session).unwrap(),
+        Sequence::Win
+    );
+    assert_eq!(campaign_progress(&session.catalog), campaign_before);
+    let played = session.catalog.selected_level().unwrap();
+    assert_eq!(played.id(), 300001);
+    assert_eq!(played.attempts(), 1);
+    assert_eq!(played.completed(), [false, true, false]);
+    let mut reopened = crate::campaign_store::load_catalog(&image, scripts).unwrap();
+    crate::campaign_store::load_progress(&mut reopened, &profile).unwrap();
+    assert_eq!(campaign_progress(&reopened), campaign_before);
+    let played = &reopened.levels[reopened.find(300001).unwrap()];
+    assert_eq!(played.attempts(), 1);
+    assert_eq!(played.completed(), [false, true, false]);
+    assert_eq!(
+        host.status(&session).result_review,
+        Some(crate::live_host::ResultReview::Statistics)
+    );
+    host.stats_action(&mut session, openmt2001::stats_panel::Action::Close)
+        .unwrap();
+    assert_eq!(
+        host.status(&session).result_review,
+        Some(crate::live_host::ResultReview::Menu(
+            crate::live_host::ResultMenu::Main
+        ))
+    );
+    assert!(host.failure.is_none(), "{:?}", host.failure);
 }
 #[test]
 #[ignore = "requires supplied originals; bounded net1 cold reload Host continuation"]
@@ -223,9 +338,11 @@ fn check_authored_records(
         assert_ne!(binding.handle, 0);
         let model = &state.models.models[binding.handle as usize - 1];
         let prepared = openmt2001::geometry::prepare(&scene.layers);
+        // The original lot rectangle (004873b1) participates in model bounds.
         let positions: Vec<_> = openmt2001::geometry::facade_positions(&prepared)
             .into_iter()
             .chain(openmt2001::roof::mesh(&prepared).positions)
+            .chain(scene.ground_mesh().positions)
             .map(|p| scene.local_position(p))
             .collect();
         assert!(!positions.is_empty());
@@ -328,7 +445,7 @@ fn original_25_skirmish_maps_net1_startup_matrix() {
                     parameters: std::str::from_utf8(&parameters).unwrap(), era_styles: era_styles.clone(),
                     timetable: std::str::from_utf8(&timetable).unwrap(), scenario: "NET1",
                     difficulty: 0, selected_character: 0, profile_name: &names[0], character_names: &names,
-                }, Policy { seed: 0x12345678, auxiliary_prior_bytes: [0;0x11c] }, catalog, launch).unwrap();
+                }, Policy { seed: 0x12345678, auxiliary_prior_bytes: [0;0x11c] }, catalog, launch, None).unwrap();
                 assert_eq!(session.skirmish_map.as_ref(), Some(&expected_identity), "{basename}");
                 let selected = session.catalog.selected_level().unwrap();
                 assert_eq!(selected.id(), 300001);
@@ -352,6 +469,7 @@ fn original_25_skirmish_maps_net1_startup_matrix() {
                     assert_eq!(word(player,0x150), token);
                     assert_eq!(word(player,0x154), kind);
                 }
+                // The startup matrix explicitly passes no named profile.
                 assert!(session.campaign_profile.is_none());
                 assert!(session.network_command_timer.is_none());
                 let buildings = session.world.buildings.iter().filter(|row| row[0x3f] != 0).count();
@@ -494,7 +612,7 @@ fn skirmish_map_cold_reload_continuation(map: &'static str) {
                 auxiliary_prior_bytes: [0; 0x11c],
             };
             let mut session =
-                Session::initialize_skirmish(inputs(), policy(), catalog, launch).unwrap();
+                Session::initialize_skirmish(inputs(), policy(), catalog, launch, None).unwrap();
             let word =
                 |bytes: &[u8], at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
             // Preserve the cold fixture's two-pair distinctness assertions.
@@ -614,6 +732,7 @@ fn skirmish_map_cold_reload_continuation(map: &'static str) {
                 }
                 assert_eq!(session.world.ledgers.players[slot].cash, 6500.);
             }
+            // This reload fixture was initialized with profile_path=None.
             assert!(session.campaign_profile.is_none());
             assert!(session.network_command_timer.is_none());
             // A deliberately distinct active objective must not replace selected+870.
@@ -638,23 +757,7 @@ fn skirmish_map_cold_reload_continuation(map: &'static str) {
                 assert!(host.failure.is_none(), "{:?}", host.failure);
             }
             assert!(session.world.clock.timing[0] > initial);
-            struct Scratch(std::path::PathBuf);
-            impl Drop for Scratch {
-                fn drop(&mut self) {
-                    let _ = fs::remove_dir_all(&self.0);
-                }
-            }
-            let path = openmt2001::fixtures::scratch("SAVE").join(format!(
-                "net1-cold-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::create_dir(&path).unwrap();
-            let scratch = Scratch(path);
+            let scratch = openmt2001::fixtures::ScratchDirectory::new("SAVE");
             let bytes = session.save_v2(&image, cameras, 1).unwrap();
             let saved_path = crate::save_menu::write_new(&scratch.0, &bytes).unwrap();
             let bytes = fs::read(saved_path).unwrap();
@@ -682,6 +785,7 @@ fn skirmish_map_cold_reload_continuation(map: &'static str) {
                 &resumed.saved_player_metadata[..2],
                 &session.saved_player_metadata[..2]
             );
+            // Its save has no profile owner, so cold restore cannot attach one.
             assert!(resumed.campaign_profile.is_none());
             assert!(resumed.network_command_timer.is_none());
             assert_eq!(resumed.skirmish_map, session.skirmish_map);

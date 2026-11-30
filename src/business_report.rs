@@ -1,6 +1,7 @@
 //! Original407010 building report and406d00/406e50 detail pages.
 //! Read-only snapshots preserve the original arithmetic and language identifiers.
 use crate::{player_manager::word, x87::Sum};
+pub mod activity;
 mod axes;
 pub mod text;
 pub use axes::AxisItem;

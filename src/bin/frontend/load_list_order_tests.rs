@@ -1,5 +1,5 @@
 use super::*;
-use std::{path::Path, time::UNIX_EPOCH};
+use std::path::Path;
 
 /// A Load menu over `profile`'s V2 saves and `imports`, with no assets.
 fn synthetic_load(root: &Path, profile: &Path, imports: &Path) -> Load {
@@ -47,14 +47,8 @@ fn synthetic_load(root: &Path, profile: &Path, imports: &Path) -> Load {
 
 #[test]
 fn mixed_case_load_rows_target_the_displayed_file_after_refresh() {
-    let root = std::env::temp_dir().join(format!(
-        "omt-load-order-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let scratch_root = openmt2001::fixtures::ScratchDirectory::new("LOAD_ORDER");
+    let root = scratch_root.0.clone();
     let profile = root.join("profile");
     let imports = root.join("imports");
     fs::create_dir_all(&imports).unwrap();
@@ -129,14 +123,8 @@ fn mixed_case_load_rows_target_the_displayed_file_after_refresh() {
 
 #[test]
 fn accented_save_names_reach_the_list_and_delete_prompt_as_code_page_text() {
-    let root = std::env::temp_dir().join(format!(
-        "omt-load-accent-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let scratch_root = openmt2001::fixtures::ScratchDirectory::new("LOAD_ACCENT");
+    let root = scratch_root.0.clone();
     let profile = root.join("profile");
     let imports = root.join("imports");
     fs::create_dir_all(&imports).unwrap();
@@ -181,4 +169,87 @@ fn accented_save_names_reach_the_list_and_delete_prompt_as_code_page_text() {
         glyphs(b"Delete Caf\xe9?")
     );
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn both_load_scrollbars_follow_the_held_pointer_outside_the_track() {
+    let mut load = synthetic_load(
+        Path::new("unused"),
+        Path::new("unused"),
+        Path::new("unused"),
+    );
+    load.visible = true;
+    load.bounds[21] = [338., 287., 604., 379.];
+    load.description_tab = ui::synthetic_text_font(6, 10);
+    load.strings = vec![Vec::new(); 2002];
+    load.strings[2001] = [33, 28, 46].repeat(24);
+    load.entries = (0..40)
+        .map(|i| Entry {
+            path: PathBuf::new(),
+            name: format!("Slot{i}"),
+            metadata: Ok([300005, 0, 0, 0]),
+            modified: None,
+            writable_id: None,
+        })
+        .collect();
+    load.chosen = Some(0);
+    for (index, bounds, maximum) in [
+        (0, LIST_SCROLL, 40 - load.list_layout.visible_rows()),
+        (
+            1,
+            INFO_SCROLL,
+            load.info_rows() - load.info_layout.visible_rows(),
+        ),
+    ] {
+        assert!(maximum > 1);
+        let track = ui::slider_track(bounds, true);
+        let point = [(track[0] + track[2]) / 2., (track[1] + track[3]) / 2.];
+        let first = |load: &Load| {
+            if index == 0 {
+                load.first
+            } else {
+                load.description_first
+            }
+        };
+        let origin = load.hit(point);
+        assert!(load.is_scroll_track(origin));
+        load.drag_track(origin, point);
+        let middle = ui::slider_selection(track, point[1], maximum as i32, true) as usize;
+        assert_eq!(first(&load), middle, "press samples before release");
+        assert!(middle > 0 && middle < maximum);
+        load.drag_track(origin, [700., track[3] + 50.]);
+        assert_eq!(first(&load), maximum, "held drag clamps outside the track");
+        load.drag_track(origin, [-50., track[1] - 50.]);
+        assert_eq!(first(&load), 0);
+        load.drag_track(origin, point);
+        load.pointer([700., -50.]);
+        assert_eq!(
+            first(&load),
+            middle,
+            "pointer tracking alone does not resample"
+        );
+        assert!(!load.drag_track(None, [700., 700.]));
+        assert_eq!(
+            first(&load),
+            middle,
+            "a held press outside a track cannot start a drag"
+        );
+        let arrow = 3 + load.entries.len() + index * 3 + 1;
+        assert!(!load.drag_track(Some(arrow), point));
+        load.activate(arrow);
+        assert_eq!(
+            first(&load),
+            middle + 1,
+            "arrow activation still moves one row"
+        );
+    }
+    load.entries.truncate(1);
+    load.first = 0;
+    load.description_first = 0;
+    load.strings[2001] = vec![33];
+    for bounds in [LIST_SCROLL, INFO_SCROLL] {
+        let origin = load.hit([bounds[0] + 8., bounds[1] + 30.]);
+        assert!(!load.drag_track(origin, [700., 700.]));
+        assert_eq!((load.first, load.description_first), (0, 0));
+    }
 }

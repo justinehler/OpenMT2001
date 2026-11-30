@@ -15,7 +15,7 @@ fn profile<'a>(player: &Player, profiles: &'a [[u8; 0x650]]) -> Result<&'a [u8; 
         .get(word(&player.bytes, 0x150) as usize)
         .ok_or_else(|| "AI planning profile missing".into())
 }
-fn random(player: &mut Player, divisor: u32) -> Result<u32, String> {
+pub(crate) fn random(player: &mut Player, divisor: u32) -> Result<u32, String> {
     let seed = word(&player.bytes, 0x224)
         .wrapping_mul(word(&player.bytes, 0x228))
         .wrapping_add(word(&player.bytes, 0x22c));
@@ -45,6 +45,15 @@ pub fn floor_count_from_catalog(
     profiles: &[[u8; 0x650]],
     catalog: &BusinessCatalog,
 ) -> Result<u32, String> {
+    if let Some(tick) = crate::ai_trace::tick() {
+        eprintln!(
+            "FLOOR t={tick} slot={} b68={} b90={} st={} ch={character}",
+            player.bytes[0x1bc],
+            word(&player.bytes, 0xb68),
+            word(&player.bytes, 0xb90),
+            word(&player.bytes, 0x224),
+        );
+    }
     let weights = profiles
         .get(character as usize)
         .ok_or("AI floor profile missing")?

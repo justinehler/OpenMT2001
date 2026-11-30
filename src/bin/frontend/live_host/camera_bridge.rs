@@ -2,6 +2,7 @@
 //! the event loop must drain Inbox during modal UI and pending worker requests.
 //! This transport never owns a second bank, advances a clock, or invents an ack.
 use openmt2001::camera::bank::Capture;
+use openmt2001::stall::{ReceiverExt, SenderExt};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -147,7 +148,84 @@ pub struct Admission {
 /// resolves their actual target and initializer or rejects them. No mode6->12
 /// promotion, arbitrary pose replacement, or guessed fresh/menu history.
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EndPresentation {
+    StopFireworks,
+    HideScenes,
+    ResetTransport,
+    Mode0,
+    Mode4,
+    Frontend,
+}
+/// One ordinary-UI effect and its actual application result. Publishing a
+/// Status only transfers the request; it never authorizes the next End step.
+#[derive(Clone, Debug)]
+pub struct EndEffect {
+    step: EndPresentation,
+    result: Arc<std::sync::Mutex<EndReceipt>>,
+}
+#[derive(Debug, Default)]
+struct EndReceipt {
+    started: bool,
+    result: Option<Result<(), String>>,
+}
+impl PartialEq for EndEffect {
+    fn eq(&self, other: &Self) -> bool {
+        self.step == other.step && Arc::ptr_eq(&self.result, &other.result)
+    }
+}
+impl EndEffect {
+    pub fn new(step: EndPresentation) -> Self {
+        Self {
+            step,
+            result: Arc::new(std::sync::Mutex::new(EndReceipt::default())),
+        }
+    }
+    pub fn step(&self) -> &EndPresentation {
+        &self.step
+    }
+    /// Only the UI runs this closure. Even a cloned publication cannot replay
+    /// a completed effect; errors are acknowledged just as successes are.
+    pub fn apply(
+        &self,
+        apply: impl FnOnce(EndPresentation, bool) -> Result<bool, String>,
+    ) -> Result<bool, String> {
+        let mut receipt = match self.result.try_lock() {
+            Ok(receipt) => receipt,
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(false),
+            Err(std::sync::TryLockError::Poisoned(_)) => {
+                return Err("End presentation receipt poisoned".into());
+            }
+        };
+        if let Some(result) = &receipt.result {
+            return result.clone().map(|()| true);
+        }
+        let first = !receipt.started;
+        receipt.started = true;
+        let result = apply(self.step.clone(), first);
+        match &result {
+            Ok(false) => {} // e.g. frontend decoding is still in progress.
+            Ok(true) => receipt.result = Some(Ok(())),
+            Err(error) => receipt.result = Some(Err(error.clone())),
+        }
+        result
+    }
+    /// The worker never waits for the draw thread, including during an effect.
+    pub fn completed(&self) -> Result<bool, String> {
+        match self.result.try_lock() {
+            Ok(receipt) => match &receipt.result {
+                Some(result) => result.clone().map(|()| true),
+                None => Ok(false),
+            },
+            Err(std::sync::TryLockError::WouldBlock) => Ok(false),
+            Err(std::sync::TryLockError::Poisoned(_)) => {
+                Err("End presentation receipt poisoned".into())
+            }
+        }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NativeOperation {
+    EndPresentation(EndPresentation),
     SetKind(u32),
     SetTargetWords([u32; 3]),
     SetImmediateWords([u32; 3]),
@@ -452,14 +530,17 @@ impl SessionServices<'_> {
         };
         let (reply, response) = mpsc::channel();
         self.sender
-            .send(Reply::Session(SessionRequest {
-                id,
-                call: call.clone(),
-                reply,
-            }))
+            .stall_send(
+                Reply::Session(SessionRequest {
+                    id,
+                    call: call.clone(),
+                    reply,
+                }),
+                openmt2001::stall_site!("channel send"),
+            )
             .map_err(|_| self.disconnected("Host dropped operation reply stream"))?;
         let response = response
-            .recv()
+            .stall_recv(openmt2001::stall_site!("channel recv"))
             .map_err(|_| self.disconnected("Host dropped Session callback reply"))?;
         // Validate even when a retirement races receipt. No stale/cross-op
         // result, including an error, is allowed to authorize continuation.
@@ -679,12 +760,15 @@ impl Worker {
             .ok_or("Camera sequence exhausted")?;
         let (reply, response) = mpsc::channel();
         self.sender
-            .send(Request {
-                generation: self.generation,
-                sequence: self.next,
-                operation,
-                reply,
-            })
+            .stall_send(
+                Request {
+                    generation: self.generation,
+                    sequence: self.next,
+                    operation,
+                    reply,
+                },
+                openmt2001::stall_site!("channel send"),
+            )
             .map_err(|_| self.disconnected("Camera event-thread inbox disconnected"))?;
         #[cfg(any(test, feature = "test-support"))]
         if self
@@ -694,17 +778,19 @@ impl Worker {
         {
             let (_, enqueued) = self.enqueued.take().unwrap();
             enqueued
-                .send(())
+                .stall_send((), openmt2001::stall_site!("channel send"))
                 .expect("request enqueue observer disconnected");
         }
         let mut subcalls = 0u64;
         let mut callback_failure: Option<RequestError> = None;
         let ack = loop {
-            let frame = response.recv().map_err(|_| {
-                callback_failure.clone().unwrap_or_else(|| {
-                    self.disconnected("Camera event thread dropped acknowledgement")
-                })
-            })?;
+            let frame = response
+                .stall_recv(openmt2001::stall_site!("channel recv"))
+                .map_err(|_| {
+                    callback_failure.clone().unwrap_or_else(|| {
+                        self.disconnected("Camera event thread dropped acknowledgement")
+                    })
+                })?;
             match frame {
                 Reply::Complete(result) => {
                     if let Some(error) = callback_failure {
@@ -760,10 +846,13 @@ impl Worker {
                     }
                     request
                         .reply
-                        .send(SessionResponse {
-                            id: request.id,
-                            result,
-                        })
+                        .stall_send(
+                            SessionResponse {
+                                id: request.id,
+                                result,
+                            },
+                            openmt2001::stall_site!("channel send"),
+                        )
                         .map_err(|_| {
                             callback_failure.clone().unwrap_or_else(|| {
                                 self.disconnected("UI dropped Session callback receiver")
@@ -861,7 +950,10 @@ impl Inbox {
         apply: impl FnOnce(Operation, &mut SessionServices<'_>) -> Result<Observation, String>,
     ) -> Result<Service, String> {
         let request = if let Some(timeout) = wait {
-            match self.receiver.recv_timeout(timeout) {
+            match self
+                .receiver
+                .stall_recv_timeout(timeout, openmt2001::stall_site!("channel recv_timeout"))
+            {
                 Ok(request) => request,
                 Err(mpsc::RecvTimeoutError::Timeout) => return Ok(Service::Idle),
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -928,9 +1020,12 @@ impl Inbox {
         };
         request
             .reply
-            .send(Reply::Complete(result.map_err(|error| {
-                service_error.unwrap_or_else(|| error.into())
-            })))
+            .stall_send(
+                Reply::Complete(
+                    result.map_err(|error| service_error.unwrap_or_else(|| error.into())),
+                ),
+                openmt2001::stall_site!("channel send"),
+            )
             .map_err(|_| "Camera worker dropped direct reply receiver")?;
         if let Some(error) = failure {
             return Err(error);

@@ -186,6 +186,8 @@ fn rights_acquisition_services(
                 drop(view.take_cues());
                 if let Ok((auction, reply)) = capture_rx.try_recv() {
                     println!("Auction capture renderer: {}", renderer.adapter_name);
+                    view.update_participants(&renderer, &auction.participants)
+                        .unwrap();
                     view.update_spotlights(&renderer, &auction.spotlights)
                         .unwrap();
                     let offsets = fs::read(inputs.language.join("tycoon.off")).unwrap();
@@ -281,9 +283,8 @@ fn saved_worker_rights_input_and_native_delay() {
         .parent()
         .unwrap()
         .join("US/language/usa");
-    let scratch = openmt2001::fixtures::scratch("RIGHTS_WORKER").join(format!(
-        "worker-{}-{}", std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    let scratch_owner = openmt2001::fixtures::ScratchDirectory::new("RIGHTS_WORKER");
+    let scratch = scratch_owner.0.clone();
     let selected = crate::save_menu::selected_profile_root(&scratch, b"Rights worker");
     let inputs = Arc::new(SceneInputs {
             process_runtime: None, //legacy fixture, not a process-owner assertion

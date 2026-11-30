@@ -42,6 +42,8 @@ pub enum Call {
 }
 
 pub struct Inputs {
+    /// Incoming context for people capacity and initial retail pricing.
+    pub precision: crate::x87::Precision,
     pub business: usize,
     pub building: usize,
     pub stock_argument: u32,
@@ -143,6 +145,7 @@ impl Runtime<'_> {
                     &mut world.businesses[business],
                     &mut world.buildings[building],
                     &crate::business_initialize::Inputs {
+                        precision: input.precision,
                         hour: input.hour,
                         timestamp: self.timestamp,
                         initializer: argument as u8,
@@ -363,8 +366,11 @@ pub fn bind(
         .catalog
         .row(kind)
         .ok_or("binding business type leaves catalog")?;
-    let capacity =
-        building_pool::capacity(&world.buildings[linked], f32::from_bits(word(info, 0x34)));
+    let capacity = building_pool::capacity_with_precision(
+        &world.buildings[linked],
+        f32::from_bits(word(info, 0x34)),
+        input.precision,
+    );
     world.businesses[business][0xe..0x10].copy_from_slice(&(capacity as u16).to_le_bytes());
     let category = world.category(linked)?;
     let rent = world.refresh_rent(business, input.discount, image)?;
@@ -528,6 +534,7 @@ mod tests {
             bind(
                 &mut world,
                 &Inputs {
+                    precision: crate::x87::Precision::Pc64,
                     business: 0,
                     building: 0,
                     stock_argument: 0,
@@ -722,6 +729,7 @@ mod tests {
                 .bind(
                     &mut world,
                     &Inputs {
+                        precision: crate::x87::Precision::Pc64,
                         business: 0,
                         building: 0,
                         stock_argument: controls[3],
@@ -836,6 +844,7 @@ mod tests {
                 resident_count: 0,
             };
             let input = Inputs {
+                precision: crate::x87::Precision::Pc64,
                 business: controls[0] as usize,
                 building: controls[1] as usize,
                 stock_argument: controls[2],

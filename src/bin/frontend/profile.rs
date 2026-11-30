@@ -183,6 +183,7 @@ pub struct Profile {
     pub name: Option<String>,
     first_registration: bool,
     chosen: Option<usize>,
+    list_held: bool,
     first: usize,
     error: Option<String>,
     notice: Option<Notice>,
@@ -333,6 +334,7 @@ impl Profile {
             name: first_registration.then(String::new),
             first_registration,
             chosen,
+            list_held: false,
             first: 0,
             error: None,
             notice: None,
@@ -343,6 +345,7 @@ impl Profile {
     }
     pub fn open_selection(&mut self) {
         self.visible = true;
+        self.list_held = false;
         self.name = None;
         self.first_registration = false;
     }
@@ -543,6 +546,7 @@ impl Profile {
     }
     pub fn cancel_input(&mut self) {
         self.pointer_position = None;
+        self.list_held = false;
         self.notice_keys.cancel_pointer();
     }
     pub fn prompt_controls(&self) -> &crate::desktop_quit::Modal {
@@ -551,6 +555,33 @@ impl Profile {
     pub fn pointer(&mut self, p: [f32; 2]) {
         self.pointer_position = Some(p);
         self.notice_keys.cursor(p);
+    }
+    /// 42eae0 selects on the first held event; release or leaving the list
+    /// clears the latch without reverting the selected row.
+    /// Return true for list rows so Menu never activates them again on release.
+    pub fn list_mouse(&mut self, pressed: bool, target: Option<usize>) -> bool {
+        let held = self.list_held;
+        self.list_held = false;
+        if self.name.is_some() || self.notice.is_some() {
+            return false;
+        }
+        // A held event over an empty part of the list still latches it.
+        self.list_held = pressed
+            && self.pointer_position.is_some_and(|[x, y]| {
+                let [l, t, r, b] = self.assets.bounds[5];
+                x >= l && x <= r && y >= t && y <= b
+            });
+        let Some(row) = target.and_then(|i| i.checked_sub(4)) else {
+            return false;
+        };
+        if row >= self.store.names.len() {
+            return false;
+        }
+        self.list_held = pressed;
+        if pressed && !held {
+            self.chosen = Some(row);
+        }
+        true
     }
     pub fn drag_track(&mut self, origin: Option<usize>, p: [f32; 2]) -> bool {
         if self.name.is_some()
@@ -792,14 +823,12 @@ impl Profile {
                 pressed && selected == Some(i),
                 disabled,
             )?;
-            let mut text = bounds;
-            text[1] += (bounds[3] - bounds[1] - 14.) / 2.;
-            ui::text(
+            // Player Selection action builder 498420 selects style 9.
+            ui::text_widget_style9(
                 &mut fonts,
                 &self.assets.tab,
                 &self.assets.labels[i],
-                text,
-                true,
+                bounds,
                 if disabled { 0xff808080 } else { 0xffffffff },
             )?;
         }
@@ -851,14 +880,12 @@ impl Profile {
                     pressed && selected == Some(i),
                     !self.modal_button_enabled(i),
                 )?;
-                let mut text = bounds;
-                text[1] += 5.;
-                ui::text(
+                // Registration action builder 4959f0 selects style 9.
+                ui::text_widget_style9(
                     &mut modal_fonts,
                     &self.assets.tab,
                     &self.assets.labels[if i == 0 { 2 } else { 3 }],
-                    text,
-                    true,
+                    bounds,
                     if i == 1 && self.first_registration {
                         0xff808080
                     } else {
@@ -962,15 +989,7 @@ mod tests {
     struct Scratch(PathBuf);
     impl Scratch {
         fn new() -> Self {
-            let root = openmt2001::fixtures::scratch("PROFILE_SELECTION_TESTS").join(format!(
-                "omt-first-registration-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-            fs::create_dir_all(&root).unwrap();
+            let root = openmt2001::fixtures::unique_scratch("PROFILE_SELECTION_TESTS");
             Self(root)
         }
         fn load(&self) -> Profile {
@@ -1252,6 +1271,7 @@ mod tests {
             name: None,
             first_registration: false,
             chosen: Some(1),
+            list_held: false,
             first: 0,
             error: None,
             notice: None,
@@ -1278,6 +1298,75 @@ mod tests {
             strings[id] = text.bytes().map(|b| b - 32).collect();
         }
         strings
+    }
+    #[test]
+    fn profile_list_selects_on_press_and_keeps_selection_after_drag_off() {
+        let mut profile = profile(PathBuf::from("unused"));
+        profile.chosen = Some(0);
+        let alice = profile.hit([210., 205.]);
+        let bob = profile.hit([210., 216.]);
+        assert_eq!((alice, bob), (Some(4), Some(5)));
+
+        assert!(profile.list_mouse(true, bob));
+        assert_eq!(profile.chosen, Some(1), "select before release");
+        profile.pointer([210., 205.]);
+        assert!(profile.list_mouse(true, alice));
+        assert_eq!(profile.chosen, Some(1), "held input stays latched");
+        profile.pointer([100., 100.]);
+        assert!(!profile.list_mouse(false, profile.hit([100., 100.])));
+        assert_eq!(profile.chosen, Some(1), "release off-list keeps Bob");
+        assert_eq!(
+            profile.store.current,
+            Some(0),
+            "OK still commits the profile"
+        );
+
+        assert!(profile.list_mouse(true, alice));
+        assert_eq!(profile.chosen, Some(0), "release permits a new selection");
+        assert!(profile.list_mouse(false, bob));
+        assert_eq!(
+            profile.chosen,
+            Some(0),
+            "release over another row keeps Alice"
+        );
+    }
+    #[test]
+    fn profile_list_mouse_excludes_buttons_scrollbar_and_modals() {
+        let mut profile = profile(PathBuf::from("unused"));
+        for target in [None, Some(0), Some(1), Some(2), Some(3), Some(6), Some(8)] {
+            assert!(!profile.list_mouse(true, target));
+            assert!(!profile.list_mouse(false, target));
+            assert_eq!(profile.chosen, Some(1));
+            assert!(profile.visible && profile.name.is_none());
+        }
+        profile.assets.bounds[5] = [198., 200., 440., 287.];
+        profile.pointer([210., 250.]);
+        profile.list_mouse(true, profile.hit([210., 250.]));
+        profile.pointer([210., 205.]);
+        profile.list_mouse(true, Some(4));
+        assert_eq!(profile.chosen, Some(1), "empty list space also latches");
+        profile.list_mouse(false, None);
+        // 42eae0 handles held entry too; leaving the list clears its latch.
+        profile.pointer([100., 100.]);
+        profile.list_mouse(true, None);
+        profile.list_mouse(true, Some(4));
+        assert_eq!(profile.chosen, Some(0));
+        profile.cancel_input();
+        profile.list_mouse(true, Some(5));
+        assert_eq!(profile.chosen, Some(1));
+        profile.list_mouse(false, None);
+
+        profile.activate(0); // New keeps its existing activation path.
+        assert!(profile.name.is_some());
+        assert!(!profile.list_mouse(true, Some(5)));
+        assert!(!profile.list_mouse(false, Some(5)));
+        assert_eq!(profile.chosen, Some(1));
+        profile.back();
+        profile.activate(1); // Delete opens a modal.
+        assert!(profile.prompt_pending());
+        assert!(!profile.list_mouse(true, Some(5)));
+        assert!(!profile.list_mouse(false, Some(5)));
+        assert_eq!(profile.chosen, Some(1));
     }
     fn text(bytes: &[u8]) -> String {
         bytes
@@ -1315,14 +1404,8 @@ mod tests {
     }
     #[test]
     fn all_space_name_registers_and_names_compare_exactly() {
-        let root = std::env::temp_dir().join(format!(
-            "openmt-profile-names-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let scratch = Scratch::new();
+        let root = scratch.0.clone();
         let mut profile = profile(root.clone());
         // 495ed0 refuses only an empty name, and 498580 compares names byte
         // for byte, so `bob` is a different player from `Bob`.
@@ -1336,7 +1419,6 @@ mod tests {
         assert_eq!(profile.store.names, ["Alice", "Bob", "   ", "bob"]);
         let reloaded = Profiles::load(root.clone()).unwrap();
         assert_eq!(reloaded.names, profile.store.names);
-        let _ = fs::remove_dir_all(root);
     }
     #[test]
     fn duplicate_warning_restores_editable_name_and_keeps_modal_frame_faded() {
@@ -1394,14 +1476,8 @@ mod tests {
     #[test]
     fn delete_prompt_mouse_and_original_key_replies_share_completion() {
         use winit::keyboard::{KeyCode, PhysicalKey};
-        let root = std::env::temp_dir().join(format!(
-            "openmt-profile-dialog-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let scratch = Scratch::new();
+        let root = scratch.0.clone();
         let mut profile = profile(root.clone());
         let mut keys = crate::desktop_quit::Keys::default();
         profile.activate(1);
@@ -1447,7 +1523,6 @@ mod tests {
         profile.prompt_mouse(false, Some(0));
         assert!(profile.store.names.is_empty());
         assert!(!profile.modal_open());
-        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     #[ignore = "requires original v1.4 language resources"]
@@ -1473,14 +1548,8 @@ mod tests {
 
     #[test]
     fn deleting_a_different_profile_preserves_and_reindexes_the_active_one() {
-        let root = std::env::temp_dir().join(format!(
-            "omt2-profile-delete-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let scratch = Scratch::new();
+        let root = scratch.0.clone();
         let mut store = Profiles {
             names: vec!["Alice".into(), "Bob".into(), "Carol".into()],
             current: Some(0),
@@ -1503,8 +1572,6 @@ mod tests {
         );
         store.delete_chosen(0).unwrap();
         assert!(store.current.is_none());
-        fs::remove_file(root.join("profiles.txt")).unwrap();
-        fs::remove_dir(root).unwrap();
     }
 
     #[test]
@@ -1553,6 +1620,7 @@ mod tests {
             name: None,
             first_registration: false,
             chosen: None,
+            list_held: false,
             first: 0,
             error: None,
             notice: None,
@@ -1652,13 +1720,8 @@ mod tests {
             .collect::<Vec<_>>();
         let strings = crate::tooltip::localized_strings(&installer, &rows).unwrap();
         let refs = strings.iter().map(Vec::as_slice).collect::<Vec<_>>();
-        let root = std::env::temp_dir().join(format!(
-            "omt-v2-profile-scroll-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let scratch = Scratch::new();
+        let root = scratch.0.clone();
         let mut profile = Profile::load(&index, &archive, &installer, &refs, root.clone()).unwrap();
         profile.store.names = vec!["Justin".into()];
         profile.chosen = Some(0);

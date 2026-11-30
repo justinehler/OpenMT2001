@@ -444,15 +444,16 @@ fn validate_stem(name: &str, new_name: bool) -> Result<(), String> {
     }
     // Most file systems allow 255 bytes per name, counted in UTF-8 on
     // Linux and macOS: 128 accented letters need 256.
-    if name.len() + ".sav".len() > 255 {
+    let filename = format!("{name}.sav");
+    if filename.len() > 255 {
         return Err("Save name is too long for the file system".into());
     }
     if name.is_empty()
         || name == "."
         || name == ".."
-        || name.ends_with(' ')
-        || name.ends_with('.')
-        || name
+        // 4965c0 appends the extension before writing, so a trailing dot
+        // or space in the typed stem is inside the final filename.
+        || filename
             .chars()
             .any(|c| c.is_control() || "\\/:*?\"<>|".contains(c))
     {
@@ -618,23 +619,29 @@ fn same_autosave_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
     }
     a.len() == b.len() && a.modified().ok() == b.modified().ok()
 }
+fn autosave_destination(directory: &Path) -> Result<PathBuf, String> {
+    let mut destination = None;
+    for entry in fs::read_dir(directory).map_err(|e| format!("List autosave directory: {e}"))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        if let Some(name) = entry.file_name().to_str()
+            && name.eq_ignore_ascii_case("autosave.sav")
+        {
+            if destination.is_some() {
+                return Err("Autosave fixed slot has case-colliding filenames".into());
+            }
+            // The manual name and midnight slot are one file on the
+            // original filesystem. Retain its spelling on every host.
+            destination = Some(entry.path());
+        }
+    }
+    Ok(destination.unwrap_or_else(|| directory.join("autosave.sav")))
+}
 impl PreparedAutosave {
     pub fn prepare(selected_profile_root: &Path) -> Result<Self, String> {
         // Reuse the manual publisher's reference/containment and directory
         // checks. Reject case collisions and nonregular fixed-slot entries.
         let directory = writable_directory(selected_profile_root)?;
-        for entry in
-            fs::read_dir(&directory).map_err(|e| format!("List autosave directory: {e}"))?
-        {
-            let entry = entry.map_err(|e| e.to_string())?;
-            if let Some(name) = entry.file_name().to_str()
-                && name.eq_ignore_ascii_case("autosave.sav")
-                && name != "autosave.sav"
-            {
-                return Err("Autosave fixed slot has a case-colliding filename".into());
-            }
-        }
-        let destination = directory.join("autosave.sav");
+        let destination = autosave_destination(&directory)?;
         let previous = autosave_metadata(&destination)?;
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -690,6 +697,13 @@ impl PreparedAutosave {
         drop(file);
         write.map_err(|e| format!("Write V2 save: {e}"))?;
         let publish = || {
+            let directory = self
+                .destination
+                .parent()
+                .ok_or("Autosave slot has no directory")?;
+            if autosave_destination(directory)? != self.destination {
+                return Err("Autosave slot changed during capture; prior file preserved".into());
+            }
             let now = autosave_metadata(&self.destination)?;
             match (&self.previous, &now) {
                 (None, None) => fs::hard_link(&self.temporary, &self.destination),
@@ -817,14 +831,8 @@ mod tests {
     const TERMINATOR: [u8; 8] = [255, 255, 255, 255, 0, 0, 0, 0];
     #[test]
     fn selected_profiles_isolate_save_overwrite_delete_and_legacy_rows() {
-        let app = std::env::temp_dir().join(format!(
-            "omt2-profile-saves-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let scratch_app = crate::fixtures::ScratchDirectory::new("PROFILE_SAVES");
+        let app = scratch_app.0.clone();
         fs::create_dir_all(&app).unwrap();
         let alice = selected_profile_root(&app, b"Alice");
         let bob = selected_profile_root(&app, b"Bob");
@@ -952,14 +960,8 @@ mod tests {
 
     #[test]
     fn save_dialog_lists_only_profile_slots_with_metadata() {
-        let root = std::env::temp_dir().join(format!(
-            "omt2-save-list-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let scratch_root = crate::fixtures::ScratchDirectory::new("SAVE_LIST");
+        let root = scratch_root.0.clone();
         let mut bytes = Vec::new();
         bytes.extend_from_slice(&0x2000u32.to_le_bytes());
         bytes.extend_from_slice(&16u32.to_le_bytes());
@@ -996,14 +998,8 @@ mod tests {
 
     #[test]
     fn named_save_requires_explicit_existing_slot_for_atomic_replace() {
-        let root = std::env::temp_dir().join(format!(
-            "omt2-save-named-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let scratch_root = crate::fixtures::ScratchDirectory::new("SAVE_NAMED");
+        let root = scratch_root.0.clone();
         let with_cash = |cash: u32| {
             let mut bytes = Vec::new();
             bytes.extend_from_slice(&0x2000u32.to_le_bytes());

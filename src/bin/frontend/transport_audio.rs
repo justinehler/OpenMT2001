@@ -62,6 +62,7 @@ pub struct Assets {
     resident_crowd: Vec<f32>,
     coast: Option<Vec<f32>>,
     near_aircraft: Vec<f32>,
+    later_aircraft: Option<Vec<f32>>,
     ship_engine: Vec<f32>,
     ship_horn: Vec<f32>,
     ocean_liner: Vec<f32>,
@@ -95,7 +96,8 @@ fn checked_name(
 
 fn pcm16(path: &Path) -> Result<Vec<f32>, String> {
     let path = original_case_path(path)?;
-    let bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let bytes = openmt2001::stall::read(&path, openmt2001::stall_site!("scenario/audio file read"))
+        .map_err(|error| format!("{}: {error}", path.display()))?;
     if bytes.len() < 44
         || &bytes[..4] != b"RIFF"
         || &bytes[8..12] != b"WAVE"
@@ -127,18 +129,19 @@ fn pcm16(path: &Path) -> Result<Vec<f32>, String> {
 
 /// The supplied installer retains the original mixed-case WAV filenames,
 /// while v1.4 requests some of them through lowercase PE strings. Resolve the
-/// actual directory entry so the same private assets load on case-sensitive
-/// Linux/macOS filesystems as well as Windows.
-pub(crate) fn original_case_path(path: &Path) -> Result<PathBuf, String> {
-    if path.is_file() {
-        return Ok(path.to_path_buf());
-    }
+/// actual final directory entry, even on case-insensitive filesystems. The
+/// parent must already exist. Prefer an exact spelling; otherwise require one
+/// ASCII case-insensitive match. Never use this disk spelling as an effect key:
+/// original 0x4aaa50 compares the caller's requested bytes case-sensitively.
+pub fn original_case_path(path: &Path) -> Result<PathBuf, String> {
+    let _stage = openmt2001::stall_stage!("audio file path lookup");
     let parent = path.parent().ok_or("original sound path has no parent")?;
     let requested = path
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or("original sound filename is not UTF-8")?;
     let mut folded = None;
+    let mut ambiguous = false;
     for entry in
         std::fs::read_dir(parent).map_err(|error| format!("{}: {error}", parent.display()))?
     {
@@ -150,16 +153,22 @@ pub(crate) fn original_case_path(path: &Path) -> Result<PathBuf, String> {
             return Ok(entry.path());
         }
         if name.eq_ignore_ascii_case(requested) {
-            if folded.is_some() {
-                return Err(format!(
-                    "{}: ambiguous case-folded original sound",
-                    path.display()
-                ));
-            }
+            ambiguous |= folded.is_some();
             folded = Some(entry.path());
         }
     }
+    if ambiguous {
+        return Err(format!(
+            "{}: ambiguous case-folded original sound",
+            path.display()
+        ));
+    }
     folded.ok_or_else(|| format!("{}: original sound missing", path.display()))
+}
+
+#[cfg(test)]
+mod case_tests {
+    include!("transport_audio_case_tests.rs");
 }
 
 // Missing/unsupported optional coast audio must not disable the other city beds.
@@ -220,6 +229,9 @@ impl Assets {
                 0x54511c,
                 "ambi_any_traff_carengine006.wav",
             )?))?,
+            // 4af788 requests this name, but some original installations
+            // omit it. A failed optional voice must not disable all city audio.
+            later_aircraft: pcm16(&directory.join(checked_name(image, 0x545114, "air.wav")?)).ok(),
             ship_engine: pcm16(&directory.join(checked_name(image, 0x5451a0, "shipengine.wav")?))?,
             ship_horn: pcm16(&directory.join(checked_name(image, 0x5451ec, "shiphorn.wav")?))?,
             ocean_liner: pcm16(&directory.join(checked_name(image, 0x5451dc, "oceanlin.wav")?))?,
@@ -262,6 +274,7 @@ pub struct Player {
     pub resident_crowd: Option<Handle>,
     pub coast: Option<Handle>,
     near_aircraft: Option<Handle>,
+    later_aircraft: Option<Handle>,
     ship_engine: Option<Handle>,
     ship_horn: Option<Handle>,
     crane_start: Option<Handle>,
@@ -290,6 +303,7 @@ impl Player {
             resident_crowd: None,
             coast: None,
             near_aircraft: None,
+            later_aircraft: None,
             ship_engine: None,
             ship_horn: None,
             crane_start: None,
@@ -417,32 +431,28 @@ impl Player {
         };
         self.road(inputs.reciprocal_sum, inputs.nearest);
         self.crowd(resident_crowd_weight(&inputs.categories, camera));
-        let groups = if matches!(self.interface_mode, 1 | 3) {
-            [[None; 2]; 4]
+        if matches!(self.interface_mode, 1 | 3) {
+            // 4afd4a calls 4af650, which clears only +2c..+40. The
+            // hammer pair (+44/+48) keeps its position, level and cursor.
+            for handle in &mut self.construction[..6] {
+                stop(handle);
+            }
         } else {
-            inputs.construction.map(|group| {
-                group.map(|source| {
-                    source.map(|mut source| {
-                        let delta: [f64; 3] = std::array::from_fn(|axis| {
-                            f64::from(source.position[axis]) - f64::from(camera[axis])
-                        });
-                        source.distance = ((delta[2] * delta[2] + delta[1] * delta[1])
-                            + delta[0] * delta[0])
-                            .sqrt() as f32;
-                        source
-                    })
-                })
-            })
-        };
-        self.construction(groups);
-        self.blocks(block_audio::Snapshot::from_categories(
-            &inputs.categories,
+            // 4ad8b0 reads 4b0750's stored distance for admission and
+            // fallback gain; listener movement only changes spatial attenuation.
+            self.construction(inputs.construction);
+        }
+        self.blocks_at(
+            block_audio::Snapshot::from_categories(
+                &inputs.categories,
+                inputs.source_camera,
+                inputs.hour,
+                inputs.tick,
+                inputs.previous_tick,
+                inputs.initial_random_state,
+            ),
             camera,
-            inputs.hour,
-            inputs.tick,
-            inputs.previous_tick,
-            inputs.initial_random_state,
-        ));
+        );
         self.coast(camera[2]);
         // All parks consume the same elapsed simulation ticks, and repeated
         // renders at the same tick consume zero. Store only after consumers.
@@ -460,6 +470,7 @@ impl Player {
             &mut self.resident_crowd,
             &mut self.coast,
             &mut self.near_aircraft,
+            &mut self.later_aircraft,
             &mut self.ship_engine,
             &mut self.ship_horn,
             &mut self.crane_start,
@@ -481,6 +492,10 @@ impl Player {
     }
 
     fn blocks(&mut self, snapshot: block_audio::Snapshot) {
+        self.blocks_at(snapshot, snapshot.camera);
+    }
+
+    fn blocks_at(&mut self, snapshot: block_audio::Snapshot, camera: [f32; 3]) {
         let playing = std::array::from_fn(|index| {
             self.block_sinks[index]
                 .as_ref()
@@ -539,7 +554,7 @@ impl Player {
                             });
                             sink.set_volume(self.audio.source_gain(100));
                         } else {
-                            sink.set_volume(self.audio.source_gain(source.level(snapshot.camera)));
+                            sink.set_volume(self.audio.source_gain(source.level(camera)));
                         }
                     }
                 }
@@ -575,12 +590,18 @@ impl Player {
     // 4ad8b0: both ranked sources, 80/250 range and source level 70.
     fn construction_spatial(&mut self, groups: [[Option<ConstructionSource>; 2]; 4]) {
         for (group, candidates) in groups.into_iter().enumerate() {
+            if candidates.iter().all(Option::is_none) {
+                // 4ad8c1..4ad8fb releases both cells only at zero count.
+                for slot in &mut self.construction[group * 2..group * 2 + 2] {
+                    stop(slot);
+                }
+                continue;
+            }
             for (slot, source) in candidates.into_iter().enumerate() {
                 let index = group * 2 + slot;
-                let Some(source) = source else {
-                    stop(&mut self.construction[index]);
-                    continue;
-                };
+                // 4adaef..4adafb visits only the live count: an unvisited
+                // second cell retains its previous position and level.
+                let Some(source) = source else { continue };
                 if source.distance > 250. || !source.distance.is_finite() {
                     if let Some(sink) = &self.construction[index] {
                         sink.set_volume(0.);
@@ -677,31 +698,60 @@ impl Player {
     }
 
     fn route(&mut self, call: RouteSound) {
-        // 4aefc0 index 0 dispatches to 4af6e0. The tier-0 aircraft bed uses
-        // the original car-engine WAV; its distance is refreshed every 5 ticks.
-        if call.id == 0 {
-            if !(call.distance.is_finite() && call.distance < 500.) {
-                if let Some(sink) = self.near_aircraft.take() {
-                    sink.stop();
-                }
+        // 4aefdc..4af0ca rejects every route ID before dispatch in these
+        // modes. Keep the strategic road bed, and mute rather than release toot.
+        if matches!(self.interface_mode, 1 | 3) {
+            self.road(0., [[0; 3]; 3]);
+            for handle in [
+                &mut self.resident_crowd,
+                &mut self.near_aircraft,
+                &mut self.later_aircraft,
+                &mut self.train_motion,
+                &mut self.coast,
+            ] {
+                stop(handle);
+            }
+            if let Some(sink) = &self.train_toot {
+                sink.set_volume(self.audio.source_gain(0));
+            }
+            self.construction([[None; 2]; 4]);
+            return;
+        }
+        // 4af0d8's aircraft dispatch includes cue IDs with no near action.
+        // Every dispatched far call releases both retained aircraft loops.
+        if matches!(call.id, 0 | 1 | 3 | 4 | 5) {
+            if !(call.distance.is_finite() && call.distance <= 500.) {
+                stop(&mut self.near_aircraft);
+                stop(&mut self.later_aircraft);
                 return;
             }
-            if self.near_aircraft.is_none() {
-                let samples = self.assets.near_aircraft.clone();
-                self.near_aircraft = self.voice(
+            let (handle, name, samples) = match call.id {
+                0 => (
+                    &mut self.near_aircraft,
                     "ambi_any_traff_carengine006.wav",
-                    &samples,
-                    false,
-                    true,
-                    true,
-                    0.,
-                );
-                return;
-            }
-            if let Some(sink) = &self.near_aircraft {
-                // 4af6e0 sends a signed, truncated gain to its backend;
-                // Rodio's nonnegative volume uses the audible portion.
+                    &self.assets.near_aircraft,
+                ),
+                3 => {
+                    let Some(samples) = &self.assets.later_aircraft else {
+                        return;
+                    };
+                    (&mut self.later_aircraft, "air.wav", samples)
+                }
+                _ => return,
+            };
+            if let Some(sink) = handle {
+                // 4af6e4 admits equality; 4af76c forwards the signed level.
                 sink.set_volume(self.audio.source_gain(aircraft_volume(call.distance)));
+            } else {
+                // 4af72e/4af788 create independent cached unique loops at
+                // level zero; the next event applies the distance level.
+                let samples = samples.clone();
+                let sink = self.voice(name, &samples, false, true, true, 0.);
+                if call.id == 0 {
+                    self.near_aircraft = sink;
+                } else {
+                    self.later_aircraft = sink;
+                }
             }
             return;
         }
@@ -980,7 +1030,7 @@ impl Player {
                     stop(&mut self.crane_loop);
                     return;
                 }
-                if self.assets.spatial_enabled && distance > 300. {
+                if distance > 300. {
                     stop(&mut self.crane_start);
                     stop(&mut self.crane_lift);
                     stop(&mut self.crane_loop);
@@ -992,9 +1042,6 @@ impl Player {
                 }
                 if id == 32 {
                     stop(&mut self.crane_loop);
-                    return;
-                }
-                if !self.assets.spatial_enabled && distance >= 300. {
                     return;
                 }
                 let (has_handle, samples, looping) = match id {
@@ -1069,14 +1116,8 @@ impl Player {
                 if self.assets.spatial_enabled {
                     return;
                 }
-                if distance >= 300. {
-                    // Native 4ae73d releases +140/+144/+148; +14c is not
-                    // visited on this branch.
-                    stop(&mut self.crane_start);
-                    stop(&mut self.crane_lift);
-                    stop(&mut self.crane_loop);
-                    return;
-                }
+                // 4ae215..4ae29a always updates all four fallback voices.
+                // Far refreshes mute retained cursors; only far cues release.
                 let gain = self.audio.source_gain(positional_level(distance, 300.));
                 for sink in [
                     &self.crane_start,
@@ -1184,6 +1225,7 @@ pub fn test_owner() -> (
         resident_crowd: samples.clone(),
         coast: Some(samples.clone()),
         near_aircraft: samples.clone(),
+        later_aircraft: Some(samples.clone()),
         ship_engine: samples.clone(),
         ship_horn: samples.clone(),
         ocean_liner: samples.clone(),
@@ -1228,6 +1270,7 @@ pub fn test_city_inputs(tick: u32) -> CityInputs {
         reciprocal_sum: 0.1,
         nearest: [[101f32.to_bits(), 0, 0]; 3],
         categories,
+        source_camera: [0., 40., -300.],
         construction,
         hour: 8,
         tick,
@@ -1235,6 +1278,14 @@ pub fn test_city_inputs(tick: u32) -> CityInputs {
         initial_random_state: 205,
     }
 }
+
+#[cfg(test)]
+#[path = "transport_audio_route_crane_tests.rs"]
+mod route_crane_tests;
+
+#[cfg(test)]
+#[path = "transport_audio_strategic_tests.rs"]
+mod strategic_tests;
 
 #[cfg(test)]
 mod focus_tests {
@@ -1323,6 +1374,7 @@ mod tests {
             resident_crowd: samples.clone(),
             coast: Some(samples.clone()),
             near_aircraft: samples.clone(),
+            later_aircraft: Some(samples.clone()),
             ship_engine: samples.clone(),
             ship_horn: samples.clone(),
             ocean_liner: samples.clone(),
@@ -1442,6 +1494,7 @@ mod tests {
             resident_crowd: samples.clone(),
             coast: Some(samples.clone()),
             near_aircraft: samples.clone(),
+            later_aircraft: Some(samples.clone()),
             ship_engine: samples.clone(),
             ship_horn: samples.clone(),
             ocean_liner: samples.clone(),
@@ -1663,6 +1716,7 @@ mod tests {
         assert_eq!(assets.resident_crowd.len(), 84_446);
         assert_eq!(assets.coast.as_ref().unwrap().len(), 165_184);
         assert_eq!(assets.near_aircraft.len(), 33_604);
+
         assert_eq!(assets.ship_engine.len(), 16_689);
         assert_eq!(assets.ship_horn.len(), 215_882);
         assert_eq!(assets.ocean_liner.len(), 197_866);

@@ -14,6 +14,8 @@ pub struct World<'a> {
     pub businesses: &'a [[u8; 544]],
     pub catalog: &'a BusinessCatalog,
     pub ownership: &'a crate::ai_ownership::Storage,
+    /// Native business[-1] fields read by unchecked AI scans.
+    pub removed_business: crate::business_pool::RemovedBusiness,
     pub residents: &'a crate::economy::ResidentAccounts,
     pub commodity_active: &'a [bool; 32],
 }
@@ -64,10 +66,10 @@ pub fn owned_kind(player: &Player, kind: u32, w: &World<'_>) -> Result<i32, Stri
     for row in owned_rows(player, w, false)? {
         let id = word(row, 4);
         // 474210 scans physical rows without checking their active byte.
-        // A removed -1 row reads the zero-initialized kind word just before
-        // the business pool, so it counts as kind 0.
+        // Cleared rows still read the adjacent timetable word, rather than
+        // contributing an invented bakery (catalog 0) to the count.
         let row_kind = if id == u32::MAX {
-            0
+            w.removed_business.kind
         } else {
             let business = w
                 .businesses
@@ -454,6 +456,8 @@ fn matches_native_developed_targets() {
             businesses: &businesses,
             catalog: &catalog,
             ownership: &ownership,
+            // This isolated native capture starts with zeroed timetable storage.
+            removed_business: Default::default(),
             residents: &residents,
             commodity_active: &[false; 32],
         };
@@ -500,4 +504,70 @@ fn matches_native_developed_targets() {
         assert_eq!(result_out, out, "case{case} outputrows");
     }
     assert!(r.0.is_empty());
+}
+
+#[test]
+fn cleared_ownership_rows_use_the_adjacent_timetable_kind() {
+    // A PE header is enough: counting owned kinds does not read image data.
+    let mut bytes = [0u8; 128];
+    bytes[..2].copy_from_slice(b"MZ");
+    put(&mut bytes, 0x3c, 64);
+    bytes[64..68].copy_from_slice(b"PE\0\0");
+    bytes[68..70].copy_from_slice(&0x14cu16.to_le_bytes());
+    bytes[84..86].copy_from_slice(&32u16.to_le_bytes());
+    bytes[88..90].copy_from_slice(&0x10bu16.to_le_bytes());
+    let image = PeImage::parse(&bytes).unwrap();
+    let mut player = Player {
+        reference: 1,
+        bytes: vec![0; 0x1e50],
+        auxiliaries: vec![],
+    };
+    put(&mut player.bytes, 0xb3c, 2);
+    player.bytes[0xb44..0xb46].copy_from_slice(&3u16.to_le_bytes());
+    player.bytes[0xb46..0xb48].copy_from_slice(&4u16.to_le_bytes());
+    let mut rows = vec![[0; 28]; 4];
+    for (row, id) in rows.iter_mut().zip([0, u32::MAX, 1, 0]) {
+        put(row, 4, id);
+    }
+    rows[0][0] = 1;
+    rows[3][0] = 1;
+    let mut ownership = crate::ai_ownership::Storage::default();
+    ownership.lists.insert(2, rows);
+    let mut businesses = [[0; 544]; 2];
+    put(&mut businesses[1], 4, 3);
+    let catalog = BusinessCatalog::from_rows([[0; 116]; 45]);
+    let residents = crate::economy::ResidentAccounts {
+        active_count: 0,
+        nodes: vec![],
+        accounts: vec![],
+    };
+    let timetables = crate::resident::Timetables::from_timetable("").unwrap();
+    let mut world = World {
+        image: &image,
+        profiles: &[],
+        hour: 16,
+        categories: &[[0; 380]; 52],
+        buildings: &[],
+        businesses: &businesses,
+        catalog: &catalog,
+        ownership: &ownership,
+        removed_business: crate::business_pool::RemovedBusiness::from_live(&timetables, 0),
+        residents: &residents,
+        commodity_active: &[false; 32],
+    };
+    // The physical prefix includes the cleared row and the inactive kind-3
+    // row, but excludes the active bakery beyond the count. The cleared row
+    // must not invent a second bakery and add 10 to its liquidation score.
+    assert_eq!(owned_kind(&player, 0, &world).unwrap(), 1);
+    assert_eq!(owned_kind(&player, 3, &world).unwrap(), 1);
+
+    // Bind the exact adjacent cell through the same parameter parser as a
+    // live city. The next hour is the building word, not this kind word.
+    let timetables = crate::resident::Timetables::from_timetable(
+        "Timetable 94 HOUR15 SLEEP\nTimetable 94 HOUR16 MAIN_SHOPPING",
+    )
+    .unwrap();
+    world.removed_business = crate::business_pool::RemovedBusiness::from_live(&timetables, 0);
+    assert_eq!(owned_kind(&player, 0, &world).unwrap(), 2);
+    assert_eq!(owned_kind(&player, 3, &world).unwrap(), 1);
 }

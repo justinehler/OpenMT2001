@@ -237,8 +237,17 @@ pub struct Layer {
     previous_size: Option<[f32; 2]>,
     previous_distance_scale: Option<f32>,
     previous_palette: Option<[u32; 9]>,
+    previous_detail: Option<u8>,
     pub submissions: Vec<i32>,
     pub foliage_counts: [usize; 3],
+}
+
+struct Frame {
+    camera: CameraSample,
+    size: [f32; 2],
+    time: (u32, u32),
+    distance_scale: f32,
+    detail: u8,
 }
 
 impl Layer {
@@ -261,6 +270,7 @@ impl Layer {
             previous_size: None,
             previous_distance_scale: None,
             previous_palette: None,
+            previous_detail: None,
             submissions: Vec::new(),
             foliage_counts: [0; 3],
         }
@@ -280,6 +290,7 @@ impl Layer {
         self.previous_size = None;
         self.previous_distance_scale = None;
         self.previous_palette = None;
+        self.previous_detail = None;
         let r = &self.resources;
         let mut surfaces = r.surfaces.clone();
         let mut capacity = vec![0; surfaces.len()];
@@ -308,17 +319,72 @@ impl Layer {
         scene.draws.append(&mut surfaces);
     }
 
+    pub fn set_detail(
+        &mut self,
+        scene: &mut Scene,
+        sample: CameraSample,
+        detail: u8,
+    ) -> Result<Vec<usize>, String> {
+        if self.previous_detail == Some(detail) {
+            return Ok(Vec::new());
+        }
+        self.reframe(scene, sample, detail)
+    }
+
     pub fn reframe(
         &mut self,
         scene: &mut Scene,
         sample: CameraSample,
+        detail: u8,
     ) -> Result<Vec<usize>, String> {
+        let frame = Frame {
+            camera: sample,
+            size: scene.world_size,
+            time: scene
+                .daylight_time()
+                .ok_or("tree layer needs original scene daylight")?,
+            distance_scale: scene.draw_distance_scale(),
+            detail,
+        };
+        self.fill(&mut scene.draws, frame)
+    }
+
+    fn fill(&mut self, draws: &mut [OwnedDraw], frame: Frame) -> Result<Vec<usize>, String> {
+        let Frame {
+            camera: sample,
+            size,
+            time,
+            distance_scale,
+            detail,
+        } = frame;
+        if detail > 2 {
+            return Err("unsupported tree detail level".into());
+        }
+        let draws = draws
+            .get_mut(self.range.clone())
+            .ok_or("tree layer not attached")?;
+        // 0x4b3870 gates all of 0x4b6370 through 0x4525a0: Low skips
+        // both trunks and foliage, independently of the distance slider.
+        if detail == 0 {
+            if self.previous_detail == Some(0) {
+                return Ok(Vec::new());
+            }
+            for draw in draws {
+                draw.vertices.clear();
+                draw.specular.as_mut().unwrap().clear();
+                if let Some(alpha) = &mut draw.diffuse_alpha {
+                    alpha.clear();
+                }
+            }
+            self.submissions.clear();
+            self.foliage_counts = [0; 3];
+            self.previous_detail = Some(0);
+            // Keep the last palette: the skipped original pass also leaves
+            // that shared table available to chimney smoke.
+            return Ok(self.range.clone().collect());
+        }
+        let resumed = self.previous_detail == Some(0);
         let r = &self.resources;
-        let distance_scale = scene.draw_distance_scale();
-        let size = scene.world_size;
-        let time = scene
-            .daylight_time()
-            .ok_or("tree layer needs original scene daylight")?;
         let light = r.sun.sample(time.0, time.1)?;
         let palette = r.assets.tables.palette(
             sample.eye,
@@ -327,7 +393,8 @@ impl Layer {
             light.diffuse,
             light.ambient,
         )?;
-        let changed_foliage = self.previous_camera != Some(sample)
+        let changed_foliage = resumed
+            || self.previous_camera != Some(sample)
             || self.previous_size != Some(size)
             || self.previous_distance_scale != Some(distance_scale)
             || self.previous_palette != Some(palette);
@@ -373,11 +440,8 @@ impl Layer {
             self.submissions
                 .push(trees::submission_depth(accepted, center[2])?);
         }
-        let changed_trunks = self.previous_visible != visible || self.previous_time != Some(time);
-        let draws = scene
-            .draws
-            .get_mut(self.range.clone())
-            .ok_or("tree layer not attached")?;
+        let changed_trunks =
+            resumed || self.previous_visible != visible || self.previous_time != Some(time);
         let rgb = |color: u32| [16, 8, 0].map(|shift| ((color >> shift) & 255) as f32 / 255.);
         let mut changed = Vec::with_capacity(draws.len());
         if changed_trunks {
@@ -424,6 +488,7 @@ impl Layer {
         self.previous_size = Some(size);
         self.previous_distance_scale = Some(distance_scale);
         self.previous_palette = Some(palette);
+        self.previous_detail = Some(detail);
         // Immutable world points, unchanged camera/viewport and identical
         // quantized colours produce the same leaves. Fog/camera uniforms are
         // updated independently by the host, including on this no-upload path.
@@ -511,6 +576,148 @@ fn trunk_shade(
 mod tests {
     use super::*;
     use openmt2001::render_scene::{self, OriginalAssets, Request, Source};
+
+    fn synthetic_layer() -> (Layer, Vec<OwnedDraw>) {
+        let mut tga = vec![0; 18 + 384 * 177 * 4];
+        tga[2] = 2;
+        tga[12..14].copy_from_slice(&384_u16.to_le_bytes());
+        tga[14..16].copy_from_slice(&177_u16.to_le_bytes());
+        tga[16..18].copy_from_slice(&[32, 8]);
+        let markers = 18 + (177 - 97) * 384 * 4;
+        tga[markers] = 64;
+        tga[markers + 4] = 192;
+        let assets = trees::Assets {
+            locators: vec![[0.; 3]; 3],
+            attachments: vec![trees::Attachment {
+                position: [0., 2., 0.],
+                kind: 1,
+            }],
+            tables: trees::Tables::synthetic(),
+        };
+        let vertices = vec![
+            [-1., 0., -1., 1., 1., 1., 0., 0.],
+            [1., 4., 1., 1., 1., 1., 1., 1.],
+            [1., 0., -1., 1., 1., 1., 1., 0.],
+        ];
+        let positions: Vec<_> = vertices
+            .iter()
+            .flat_map(|v| v[..3].iter().copied().flat_map(f32::to_le_bytes))
+            .collect();
+        let definition = openmt2001::mesh::model_definition(&positions).unwrap();
+        let model = object_scene::Model {
+            flags: 1,
+            locators: vec![],
+            parts: vec![object_scene::Part {
+                page: 0,
+                vertices,
+                normals: vec![[0., 0., 1.]; 3],
+            }],
+        };
+        let ambient = Arc::new(
+            Instances::prepare(
+                &assets,
+                &model,
+                trees::Pool::ambient(&assets.locators).unwrap(),
+            )
+            .unwrap(),
+        );
+        let surfaces: Vec<_> = (0..4)
+            .map(|i| {
+                let mut draw = OwnedDraw::texture_page(
+                    if i == 0 {
+                        SurfaceMode::StaticOpaque
+                    } else {
+                        SurfaceMode::TreeFoliage
+                    },
+                    1,
+                    1,
+                    vec![255; 4].into(),
+                );
+                // Attach reserves populated GPU capacity before the first fill.
+                draw.vertices = vec![[0.; 8]; 9];
+                draw.specular = Some(vec![[0.; 3]; 9]);
+                if i != 0 {
+                    draw.diffuse_alpha = Some(vec![0; 9]);
+                }
+                draw
+            })
+            .collect();
+        let resources = Arc::new(Resources {
+            assets,
+            ambient,
+            definition,
+            model,
+            surfaces: surfaces.clone(),
+            trunk_pages: 1,
+            sun: SunColors::parse(&tga).unwrap(),
+        });
+        let mut layer = Layer::new(resources, Mode::Modern);
+        layer.range = 0..surfaces.len();
+        (layer, surfaces)
+    }
+
+    fn frame(detail: u8) -> Frame {
+        Frame {
+            camera: CameraSample {
+                eye: [0., 2., -100.],
+                target: [0., 2., 0.],
+                up: [0., 1., 0.],
+                vertical_fov: 60.,
+            },
+            size: [640., 480.],
+            time: (12, 0),
+            distance_scale: 1.,
+            detail,
+        }
+    }
+
+    #[test]
+    fn geometry_detail_gates_trunks_and_foliage_and_restores_stationary_trees() {
+        let (mut layer, mut draws) = synthetic_layer();
+        // Includes starting on Low, both enabled levels, and repeated returns
+        // to the same camera/time after hiding already-populated surfaces.
+        for detail in [0, 1, 0, 2, 1, 2, 0, 2] {
+            layer.fill(&mut draws, frame(detail)).unwrap();
+            assert_eq!(
+                draws[0].borrowed().vertices.len(),
+                if detail == 0 { 0 } else { 9 }
+            );
+            for draw in &draws[1..] {
+                assert_eq!(
+                    draw.borrowed().vertices.len(),
+                    if detail == 0 { 0 } else { 6 }
+                );
+                assert_eq!(draw.specular.as_ref().unwrap().len(), draw.vertices.len());
+                assert_eq!(
+                    draw.diffuse_alpha.as_ref().unwrap().len(),
+                    draw.vertices.len()
+                );
+            }
+            assert_eq!(layer.foliage_counts, [usize::from(detail != 0); 3]);
+            let palette = layer.palette();
+            assert!(layer.fill(&mut draws, frame(detail)).unwrap().is_empty());
+            assert_eq!(layer.palette(), palette);
+        }
+        assert!(layer.fill(&mut draws, frame(3)).is_err());
+    }
+
+    #[test]
+    fn hidden_tree_pass_retains_palette_and_stays_hidden_when_frame_changes() {
+        let (mut layer, mut draws) = synthetic_layer();
+        layer.fill(&mut draws, frame(2)).unwrap();
+        let palette = layer.palette().unwrap();
+        assert_eq!(layer.fill(&mut draws, frame(0)).unwrap(), [0, 1, 2, 3]);
+        let mut low = frame(0);
+        low.camera.eye[0] += 10.;
+        low.time = (13, 10);
+        low.distance_scale = 2.;
+        assert!(layer.fill(&mut draws, low).unwrap().is_empty());
+        assert!(draws.iter().all(|d| d.borrowed().vertices.is_empty()));
+        assert!(layer.submissions.is_empty());
+        assert_eq!(layer.palette(), Some(palette));
+        assert_eq!(layer.fill(&mut draws, frame(1)).unwrap(), [0, 1, 2, 3]);
+        assert!(draws.iter().all(|d| !d.borrowed().vertices.is_empty()));
+    }
 
     #[test]
     fn scaled_trunk_lighting_bounds_only_in_modern_mode() {
@@ -605,7 +812,7 @@ mod tests {
             .iter()
             .map(|d| d.rgba.clone())
             .collect();
-        let changed = layer.reframe(&mut scene, camera).unwrap();
+        let changed = layer.reframe(&mut scene, camera, 2).unwrap();
         assert_eq!(changed.len(), resources.trunk_pages + 3);
         assert!(
             layer.submissions[0] > 0 && layer.submissions[0] < 300,
@@ -640,18 +847,38 @@ mod tests {
                 );
             }
         }
-        let unchanged = layer.reframe(&mut scene, camera).unwrap();
+        let unchanged = layer.reframe(&mut scene, camera, 2).unwrap();
         assert!(unchanged.is_empty());
+        for detail in [0, 1, 0, 2] {
+            assert_eq!(
+                layer.set_detail(&mut scene, camera, detail).unwrap().len(),
+                resources.trunk_pages + 3
+            );
+            let draws = &scene.draws[layer.range.clone()];
+            assert_eq!(draws[0].borrowed().vertices.is_empty(), detail == 0);
+            assert_eq!(
+                draws[resources.trunk_pages..]
+                    .iter()
+                    .all(|draw| draw.borrowed().vertices.is_empty()),
+                detail == 0
+            );
+            assert!(
+                layer
+                    .set_detail(&mut scene, camera, detail)
+                    .unwrap()
+                    .is_empty()
+            );
+        }
         camera.eye[2] = target[2] - 400.;
         scene.reframe(camera).unwrap();
-        layer.reframe(&mut scene, camera).unwrap();
+        layer.reframe(&mut scene, camera, 2).unwrap();
         assert!(
             layer.submissions[0] >= 300,
             "far submission {}",
             layer.submissions[0]
         );
         scene.advance_daylight(15, 10, camera).unwrap();
-        let daylight = layer.reframe(&mut scene, camera).unwrap();
+        let daylight = layer.reframe(&mut scene, camera, 2).unwrap();
         assert!(daylight.contains(&layer.range.start));
         for (draw, texture) in scene.draws[layer.range.clone()].iter().zip(&retained) {
             assert!(Arc::ptr_eq(&draw.rgba, texture));
@@ -667,7 +894,7 @@ mod tests {
             camera.eye[0] = target[0] + if frame % 12 < 6 { 0. } else { 20. };
             scene.reframe(camera).unwrap();
             scene.advance_daylight(hour, counter, camera).unwrap();
-            let updates = layer.reframe(&mut scene, camera).unwrap();
+            let updates = layer.reframe(&mut scene, camera, 2).unwrap();
             skipped += usize::from(
                 !updates
                     .iter()
@@ -678,7 +905,7 @@ mod tests {
             fresh_scene.advance_daylight(hour, counter, camera).unwrap();
             let mut fresh = Layer::new(resources.clone(), Mode::Modern);
             fresh.attach(&mut fresh_scene);
-            fresh.reframe(&mut fresh_scene, camera).unwrap();
+            fresh.reframe(&mut fresh_scene, camera, 2).unwrap();
             for (a, b) in scene.draws[layer.range.clone()]
                 .iter()
                 .zip(&fresh_scene.draws[fresh.range.clone()])
@@ -697,7 +924,7 @@ mod tests {
         let mut reattached = base_scene.clone();
         layer.attach(&mut reattached);
         assert_eq!(
-            layer.reframe(&mut reattached, camera).unwrap().len(),
+            layer.reframe(&mut reattached, camera, 2).unwrap().len(),
             resources.trunk_pages + 3
         );
         eprintln!(
@@ -735,7 +962,7 @@ mod tests {
             let mut sparse =
                 Layer::with_instances(resources.clone(), instances.clone(), Mode::Modern);
             sparse.attach(&mut sparse_scene);
-            sparse.reframe(&mut sparse_scene, camera).unwrap();
+            sparse.reframe(&mut sparse_scene, camera, 2).unwrap();
             assert_eq!(sparse.submissions.len(), if step == 1 { 138 } else { 139 });
             if step == 1 {
                 assert_eq!(sparse.submissions[137], 0);
@@ -757,7 +984,7 @@ mod tests {
             assert_eq!(sparse.foliage_counts, expected);
             assert!(
                 sparse
-                    .reframe(&mut sparse_scene, camera)
+                    .reframe(&mut sparse_scene, camera, 2)
                     .unwrap()
                     .is_empty()
             );

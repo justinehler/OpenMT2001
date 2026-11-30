@@ -57,6 +57,17 @@ pub fn apply_process(
     use SessionCall::*;
     let process = process.ok_or_else(|| super::process_runtime::Error::Absent.to_string())?;
     match call {
+        ProcessByte(super::process_runtime::Byte::Media8fca98) => {
+            // 0x4ba5eb branches on the media byte. Like refresh_reports and
+            // pause_keys, an unprobed modern host must leave that branch clear.
+            match process.byte(super::process_runtime::Byte::Media8fca98) {
+                Ok(byte) => Ok(SessionReply::Byte(byte)),
+                Err(super::process_runtime::Error::MediaProbeUnavailable) => {
+                    Ok(SessionReply::Byte(0))
+                }
+                Err(error) => Err(error.to_string().into()),
+            }
+        }
         ProcessByte(cell) => process
             .byte(cell)
             .map(SessionReply::Byte)

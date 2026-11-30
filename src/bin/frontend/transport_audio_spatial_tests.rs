@@ -75,7 +75,8 @@ fn spatial_frame_visits_both_construction_sources_and_mutes_far_candidates() {
     current_listener(&mut player, [0., 0., -300.], [0., 0., -299.]);
     player.service_frame([0., 0., -300.]);
     for sink in player.construction.iter().flatten() {
-        assert_eq!(sink.volume(), 0.);
+        assert_eq!(sink.volume(), player.audio.source_gain(70));
+        assert_eq!(sink.spatial_gains(), [0.; 2]);
         assert!(!sink.empty());
     }
 }
@@ -156,7 +157,7 @@ fn spatial_block_admission_and_nonspatial_transport_layers_stay_distinct() {
         centers: [None; 52],
         camera: [1000.; 3],
         hour: 16,
-        tick: 1,
+        tick: 2,
         previous_tick: 0,
         initial_random_state: 1,
     };

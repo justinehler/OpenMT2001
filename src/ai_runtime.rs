@@ -39,6 +39,7 @@ pub struct World<'a> {
     pub buildings: &'a [[u8; 0x394]],
     pub businesses: &'a mut [[u8; 0x220]],
     pub ownership: &'a mut crate::ai_ownership::Storage,
+    pub removed_business: crate::business_pool::RemovedBusiness,
     pub allocation_next: &'a mut u32,
     pub message_routing: Option<crate::player_messages::Routing>,
     pub global_reset: &'a mut u8,
@@ -322,12 +323,10 @@ fn finance(
             .ok_or("AI finance count exceeds ownership list")?
         {
             let slot = word(row, 4);
-            // Native 466fa0 reads the first b44 physical rows even after
-            // 46ae20 leaves a cleared -1 row among them. Index -1 reads
-            // 0x7a3fa8, the zero-initialized word before the business pool
-            // in this v1.4 fresh process (native_ai_finance_list_edges.py).
+            // 466fa0 scans the physical prefix without an active-byte or -1
+            // guard. business[-1]+0x20 aliases timetable row 94, hour 22.
             let balance = if slot == u32::MAX {
-                0.0
+                world.removed_business.balance
             } else {
                 let business = world
                     .businesses
@@ -703,6 +702,7 @@ fn liquidation_finalize(
             businesses: world.businesses,
             catalog: world.catalog,
             ownership: world.ownership,
+            removed_business: world.removed_business,
             residents: world.residents,
             commodity_active: &world.commodity_active,
         },
@@ -936,6 +936,7 @@ fn maintain_businesses(
         businesses: world.businesses,
         catalog: world.catalog,
         entries,
+        removed_business: world.removed_business,
         counts: world.category_counts,
         identity: world.proposal_identity,
         prior: [0; 104],
@@ -1035,6 +1036,7 @@ fn portfolio_value(
             businesses: world.businesses,
             catalog: world.catalog,
             entries,
+            removed_business: world.removed_business,
             counts: world.category_counts,
             identity: world.proposal_identity,
             prior: [0; 104],
@@ -1066,6 +1068,7 @@ fn developed_target(
         businesses: world.businesses,
         catalog: world.catalog,
         ownership: world.ownership,
+        removed_business: world.removed_business,
         residents: world.residents,
         commodity_active: &world.commodity_active,
     };
@@ -1256,6 +1259,7 @@ fn dispatch(
                         businesses: world.businesses,
                         catalog: world.catalog,
                         entries: &[],
+                        removed_business: world.removed_business,
                         counts: world.category_counts,
                         identity: world.proposal_identity,
                         prior: [0; 104],
@@ -1343,6 +1347,7 @@ fn script_event(
     address: u32,
     character: u32,
     hour: i32,
+    world: &mut World<'_>,
 ) -> Result<u32, String> {
     let raw = image.at(address, 128)?;
     let len = raw
@@ -1350,7 +1355,39 @@ fn script_event(
         .position(|&b| b == 0)
         .ok_or("AI script name unterminated")?;
     let name = std::str::from_utf8(&raw[..len]).map_err(|error| error.to_string())?;
-    scripts.trigger_timetable(events, profiles, players, name, character as i32, hour)?;
+    let mut planner = crate::ai_script::planning::World {
+        image,
+        parameters: world.building_parameters,
+        categories: world.categories,
+        buildings: world.buildings,
+        catalog: world.catalog,
+        products: world.products,
+        commodities: world.commodities,
+        residents: world.residents,
+        components: world.construction_components,
+        hour,
+        mode: world.strategy_mode as u32,
+        allowance: world.construction_allowance,
+        discount: world.construction_discount,
+        affordability_override: world.affordability_override,
+    };
+    let mut context = crate::ai_script::selection::World {
+        planner: Some(&mut planner),
+        catalog: world.catalog,
+        products: world.products,
+        ownership: &*world.ownership,
+        buildings: world.buildings,
+        businesses: world.businesses,
+    };
+    scripts.trigger_timetable_in(
+        events,
+        profiles,
+        players,
+        name,
+        character as i32,
+        hour,
+        Some(&mut context),
+    )?;
     scripts.apply_twiddle_thumbs(players.current)?;
     Ok(0)
 }
@@ -1396,7 +1433,7 @@ pub fn advance(
                             let result=crate::ai_actions::continuation::advance(address,player,profiles,image,&mut state,|call,player,profiles,state|{
                                 let a=call.arguments;let mut reply=crate::ai_actions::continuation::Reply::default();
                                 reply.value=match call.address {
-                                    0x4d5d00=>script_event(scripts,events,profiles,&mut crate::player_messages::SplitPlayers{before,current:player,after},image,a[0],a[2],world.strategy_time.ok_or("AI script clock missing")?.hour)?,
+                                    0x4d5d00=>script_event(scripts,events,profiles,&mut crate::player_messages::SplitPlayers{before,current:player,after},image,a[0],a[2],world.strategy_time.ok_or("AI script clock missing")?.hour,world)?,
                                     0x46b6c0=>{crate::ai_actions::queries::mark_category(player,a[0]);0},
                                     0x4727d0=>crate::ai_actions::queries::trouble_hours(player,state.cash_statuses,state.hour)? as u32,
                                     0x47d700|0x47d990=>crate::ai_actions::queries::limit(player,profiles,call.address==0x47d990)?,
@@ -1460,7 +1497,7 @@ pub fn advance(
                                         // tables. Finish the read-only traversal before that callback.
                                         let mut needs_fallback=false;
                                         let value=crate::ai_targets::perimeter_preference(player,id,
-                                            world.categories.get(id as usize).ok_or("AI perimeter category missing")?,world.buildings,world.businesses,
+                                            world.categories.get(id as usize).ok_or("AI perimeter category missing")?,world.buildings,world.businesses,world.removed_business.owner,
                                             |_,_|{needs_fallback=true;Ok(0)})?;
                                         if needs_fallback {
                                             crate::ai_targets::vacant_edge(player,&world.categories[id as usize]) as u32
@@ -1479,12 +1516,12 @@ pub fn advance(
                             let window=crate::ai_selection::windows(player,profiles,time.hour)?;
                             crate::ai_strategy::development_in_window(player,image,window,|call,player|{
                                 if let crate::ai_strategy::Call::Script{address,character}=call {
-                                    script_event(scripts,events,profiles,&mut crate::player_messages::SplitPlayers{before,current:player,after},image,address,character,time.hour)
+                                    script_event(scripts,events,profiles,&mut crate::player_messages::SplitPlayers{before,current:player,after},image,address,character,time.hour,world)
                                 }else{callback(Call::Strategy(call),player,profiles,world).map(|r|r.value)}
                             })
                         },
                         (crate::ai_strategy::Call::PrepareAuction,_)=>portfolio_value(player,profiles,image,world).map(|v|v as u32),
-                        (crate::ai_strategy::Call::Script{address,character},_)=>script_event(scripts,events,profiles,&mut crate::player_messages::SplitPlayers{before,current:player,after},image,address,character,world.strategy_time.ok_or("AI script clock missing")?.hour),
+                        (crate::ai_strategy::Call::Script{address,character},_)=>script_event(scripts,events,profiles,&mut crate::player_messages::SplitPlayers{before,current:player,after},image,address,character,world.strategy_time.ok_or("AI script clock missing")?.hour,world),
                         _=>callback(Call::Strategy(call), player, profiles, world).map(|r| r.value),
                     }
                 })?;
@@ -1497,7 +1534,7 @@ pub fn advance(
                     if call==crate::ai_strategy::Call::Finalize {liquidation_finalize(player,profiles,image,world)?;Ok(0)}
                     else if let crate::ai_strategy::Call::CategoryPrice(id)=call {Ok(ai_messages::offers::execution::category_value(world.categories.get(id as usize).ok_or("AI acquisition category missing")?,image)?.ftol_low_word() as u32)}
                     else if let crate::ai_strategy::Call::Script{address,character}=call {
-                        script_event(scripts,events,profiles,&mut crate::player_messages::SplitPlayers{before,current:player,after},image,address,character,world.strategy_time.ok_or("AI script clock missing")?.hour)
+                        script_event(scripts,events,profiles,&mut crate::player_messages::SplitPlayers{before,current:player,after},image,address,character,world.strategy_time.ok_or("AI script clock missing")?.hour,world)
                     }else {callback(Call::Strategy(call), player, profiles, world).map(|r| r.value)}
                 },
             )?)),

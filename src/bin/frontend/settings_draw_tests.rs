@@ -34,6 +34,55 @@ pub(super) fn synthetic_assets() -> Assets {
     assets
 }
 
+#[test]
+fn settings_radio_checkbox_and_slider_cursor_inherits_hand() {
+    let assets = synthetic_assets();
+    for (page, buttons) in [
+        (
+            Page::Graphics,
+            vec![
+                Button::DetailLow,
+                Button::DetailMedium,
+                Button::DetailHigh,
+                Button::Bilinear,
+                Button::Trilinear,
+            ],
+        ),
+        (
+            Page::Gameplay,
+            vec![
+                Button::AutoRotate,
+                Button::InvertVertical,
+                Button::HardwareCursor,
+            ],
+        ),
+        (
+            Page::Sound,
+            vec![
+                Button::MusicLeft,
+                Button::MusicTrack,
+                Button::MusicRight,
+                Button::EffectsLeft,
+                Button::EffectsTrack,
+                Button::EffectsRight,
+            ],
+        ),
+    ] {
+        for button in buttons {
+            let [l, t, r, b] = assets.bounds(page, button).unwrap();
+            assert_eq!(
+                crate::cursor::control_kind(assets.action_cursor_hover(
+                    page,
+                    Some([(l + r) / 2., (t + b) / 2.]),
+                    true
+                )),
+                3,
+                "{button:?}"
+            );
+        }
+    }
+}
+
 fn state(page: Page) -> MenuState {
     MenuState {
         page,
@@ -430,14 +479,8 @@ fn hardware_cursor_click_updates_caption_and_survives_profile_reload() {
     assert!(view.gameplay.hardware_cursor);
     assert_eq!(caption_vertices(view.gameplay) + 6, disabled);
 
-    let root = openmt2001::fixtures::scratch("hardware-cursor-profile").join(format!(
-        "{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let scratch_root = openmt2001::fixtures::ScratchDirectory::new("hardware-cursor-profile");
+    let root = scratch_root.0.clone();
     let path = crate::profile_settings::profile_path(&root, b"Cursor test");
     let snapshot = crate::profile_settings::Snapshot {
         gameplay: view.gameplay,

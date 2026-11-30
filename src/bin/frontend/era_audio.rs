@@ -2,6 +2,7 @@
 //! 4952f0 registers seven music files; 4ad6f0 forwards (era, repeat) to
 //! the sound manager. Music decoding is deferred until an era is selected.
 use openmt2001::pe::PeImage;
+use openmt2001::stall::SenderExt;
 use rodio::Source;
 use std::{
     path::{Path, PathBuf},
@@ -37,7 +38,8 @@ pub struct Assets {
 
 fn pcm16(path: &Path) -> Result<Vec<f32>, String> {
     let path = crate::transport_audio::original_case_path(path)?;
-    let bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let bytes = openmt2001::stall::read(&path, openmt2001::stall_site!("audio file read"))
+        .map_err(|error| format!("{}: {error}", path.display()))?;
     if bytes.len() < 44
         || &bytes[..4] != b"RIFF"
         || &bytes[8..12] != b"WAVE"
@@ -68,6 +70,7 @@ fn pcm16(path: &Path) -> Result<Vec<f32>, String> {
 }
 
 fn decode(ffmpeg: &Path, path: &Path) -> Result<Vec<f32>, String> {
+    let _stage = openmt2001::stall_stage!("audio ffmpeg decode");
     let mut command = Command::new(ffmpeg);
     command
         .args(["-v", "error", "-nostdin", "-i"])
@@ -101,15 +104,16 @@ impl Assets {
         let mut found = Vec::with_capacity(SONGS.len());
         for (address, name) in SONGS {
             checked_name(image, address, name)?;
-            let path = directory.join(name);
+            let path = crate::transport_audio::original_case_path(&directory.join(name))?;
             if !path.is_file() {
                 return Err(format!("{}: original era song missing", path.display()));
             }
             found.push(path);
         }
         let songs: [PathBuf; 7] = found.try_into().map_err(|_| "era song catalog length")?;
+        checked_name(image, 0x542c20, "music_intro.wma")?;
         checked_name(image, 0x5419bc, "presixoclock.wav")?;
-        let before_six = pcm16(&installer.join("Standard/sound/high/Presixoclock.wav"))?;
+        let before_six = pcm16(&installer.join("Standard/sound/high/presixoclock.wav"))?;
         Ok(Self {
             songs,
             before_six,
@@ -131,6 +135,8 @@ pub struct Player {
     pending_token: Option<crate::audio_bus::focus::MusicToken>,
     prepared: Option<(bool, Vec<f32>)>,
     change_queued: bool,
+    frontend_pending: bool,
+    frontend_result: Option<Result<(), String>>,
     pub before_six: Option<(u32, crate::audio_bus::effects::Handle)>,
     next_handle: u32,
     warned_before_six_release: bool,
@@ -149,6 +155,8 @@ impl Player {
             pending_token: None,
             prepared: None,
             change_queued: false,
+            frontend_pending: false,
+            frontend_result: None,
             before_six: None,
             next_handle: 1,
             warned_before_six_release: false,
@@ -182,6 +190,50 @@ impl Player {
         Ok(())
     }
 
+    ///4952f0 resets the music catalog, starts music_intro and leaves the era
+    ///registrations available. The retained Player also owns music on the final
+    ///statistics screen, where the city worker is still retained.
+    pub fn start_frontend_music(&mut self) -> Result<(), String> {
+        let path = self.assets.songs[0]
+            .parent()
+            .ok_or("music directory absent")?
+            .join("music_intro.wma");
+        let ffmpeg = self.assets.ffmpeg.clone();
+        let (sender, receiver) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("openmt-frontend-music".into())
+            .spawn(move || {
+                let _ = sender.send(decode(&ffmpeg, &path));
+            })
+            .map_err(|error| format!("frontend music decoder thread: {error}"))?;
+        self.frontend_with(receiver)
+    }
+    fn frontend_with(&mut self, receiver: TrackDecode) -> Result<(), String> {
+        self.music_owner.cancel()?;
+        if let Some(song) = self.song.take() {
+            song.stop();
+        }
+        self.music_owner = crate::audio_bus::focus::MusicOwner::new();
+        self.pending = Some((true, receiver));
+        self.pending_token = Some(self.music_owner.token()?);
+        self.prepared = None;
+        self.change_queued = false;
+        self.frontend_pending = true;
+        self.frontend_result = None;
+        Ok(())
+    }
+    /// End waits for decode and attachment, not merely decoder creation. Keep
+    /// failures even when the ordinary draw audio service observes them first.
+    pub fn frontend_music_ready(&mut self) -> Result<bool, String> {
+        if let Some(result) = &self.frontend_result {
+            return result.clone().map(|()| true);
+        }
+        self.poll()?;
+        match &self.frontend_result {
+            Some(result) => result.clone().map(|()| true),
+            None => Ok(false),
+        }
+    }
     fn start_song(
         &mut self,
         source: rodio::buffer::SamplesBuffer,
@@ -206,6 +258,19 @@ impl Player {
     /// Poll decoding without advancing the per-frame fade. Camera request drains
     /// can call this several times in one draw; they are not audio services.
     pub fn poll(&mut self) -> Result<(), String> {
+        let result = self.poll_inner();
+        if self.frontend_pending {
+            if let Err(error) = &result {
+                self.frontend_result = Some(Err(error.clone()));
+                self.frontend_pending = false;
+            } else if self.pending.is_none() && self.prepared.is_none() {
+                self.frontend_result = Some(Ok(()));
+                self.frontend_pending = false;
+            }
+        }
+        result
+    }
+    fn poll_inner(&mut self) -> Result<(), String> {
         let Some((_, receiver)) = &self.pending else {
             if !self.change_queued {
                 self.replace_song()?;
@@ -322,6 +387,12 @@ impl Player {
         music_bus || effects_bus
     }
 
+    /// Result music replaces the era song on this same asynchronously opened
+    /// output. Callers use combined_mixer because SharedAudio owns their gain.
+    pub fn music_output(&mut self) -> &mut crate::audio_bus::Bus {
+        &mut self.music_bus
+    }
+
     pub fn apply(&mut self, operation: Operation) -> Result<u32, String> {
         match operation {
             Operation::Stop => {
@@ -344,7 +415,11 @@ impl Player {
                     std::thread::Builder::new()
                         .name(format!("openmt-era-music-{index}"))
                         .spawn(move || {
-                            let _ = sender.send(decode(&ffmpeg, &path));
+                            let _diagnostic = openmt2001::stall::register("era-music-decode");
+                            let _ = sender.stall_send(
+                                decode(&ffmpeg, &path),
+                                openmt2001::stall_site!("channel send"),
+                            );
                         })
                         .map_err(|error| format!("era music decoder thread: {error}"))?;
                     Ok(receiver)

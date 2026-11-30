@@ -40,6 +40,14 @@ fn with_world(final_utility: bool, run: impl FnOnce(&mut World<'_>, &PeImage<'_>
 }
 
 pub(super) fn with_image(bytes: &[u8], run: impl FnOnce(&mut World<'_>, &PeImage<'_>)) {
+    with_image_and_buildings(bytes, &vec![[0; 916]; 600], run);
+}
+
+fn with_image_and_buildings(
+    bytes: &[u8],
+    buildings: &[[u8; 916]],
+    run: impl FnOnce(&mut World<'_>, &PeImage<'_>),
+) {
     let image = PeImage::parse(bytes).unwrap();
     let properties = economy::PropertyIncome {
         owners: [1, 0, 0, 1],
@@ -87,9 +95,13 @@ pub(super) fn with_image(bytes: &[u8], run: impl FnOnce(&mut World<'_>, &PeImage
             values: [0; 6],
         }),
         categories: &mut categories,
-        buildings: &vec![[0; 916]; 600],
+        buildings,
         businesses: &mut vec![[0; 544]; 600],
         ownership: &mut Default::default(),
+        removed_business: crate::business_pool::RemovedBusiness::from_live(
+            &crate::resident::Timetables::from_timetable("").unwrap(),
+            0,
+        ),
         allocation_next: &mut 0,
         message_routing: None,
         global_reset: &mut 0,
@@ -154,5 +166,89 @@ fn ai_railroad_investment_uses_only_railroad_income() {
         assert_eq!(investment(world), 17);
         world.income.railroads[1] += 8.0;
         assert_eq!(investment(world), 19);
+    });
+}
+
+#[test]
+fn cleared_ownership_finance_reads_live_timetable_balance() {
+    with_world(false, |world, image| {
+        let mut player = player();
+        put(&mut player.bytes, 0xb3c, 7);
+        player.bytes[0xb44..0xb46].copy_from_slice(&3u16.to_le_bytes());
+        let mut rows = vec![[0; 28]; 4];
+        for (row, id) in rows.iter_mut().zip([0, u32::MAX, 1, 2]) {
+            put(row, 4, id);
+        }
+        rows[0][0] = 1;
+        rows[3][0] = 1;
+        world.ownership.lists.insert(7, rows);
+        for (business, balance) in world.businesses.iter_mut().zip([40f32, -5.0, 300.0]) {
+            put(business, 0x20, balance.to_bits());
+        }
+        finance(&mut player, &[None], &[[0; 0x650]], image, world, 0, false).unwrap();
+        // Native NaN propagation reaches _ftol; zero substitution gave 236.
+        assert_eq!(word(&player.bytes, 0xca8), 0);
+
+        let timetable =
+            crate::resident::Timetables::from_timetable("Timetable 94 HOUR22 MAIN_SHOPPING")
+                .unwrap();
+        world.removed_business = crate::business_pool::RemovedBusiness::from_live(&timetable, 0);
+        assert_eq!(world.removed_business.balance.to_bits(), 12);
+        finance(&mut player, &[None], &[[0; 0x650]], image, world, 0, false).unwrap();
+        // The inactive business 1 still counts; business 2 lies beyond b44.
+        assert_eq!(f32::from_bits(word(&player.bytes, 0xca8)), 236.0);
+    });
+}
+
+#[test]
+fn cleared_ownership_portfolio_reads_timetable_history_and_building() {
+    let mut bytes = income_image(false);
+    let offset = |address: usize| address - 0x400000 + 0x1000;
+    bytes[offset(0x5250e8)..offset(0x5250e8) + 8].copy_from_slice(&0.5f64.to_le_bytes());
+    put(&mut bytes, offset(0x525c50), 1f32.to_bits());
+    let mut buildings = vec![[0; 916]; 2];
+    put(&mut buildings[0], 0x38, 100f32.to_bits());
+    put(&mut buildings[1], 0x38, 200f32.to_bits());
+    with_image_and_buildings(&bytes, &buildings, |world, image| {
+        let mut player = player();
+        put(&mut player.bytes, 0xb3c, 7);
+        player.bytes[0xb44..0xb46].copy_from_slice(&2u16.to_le_bytes());
+        let mut rows = vec![[0; 28]; 3];
+        for (row, id) in rows.iter_mut().zip([0, u32::MAX, 1]) {
+            put(row, 4, id);
+        }
+        rows[0][0] = 1;
+        rows[2][0] = 1;
+        world.ownership.lists.insert(7, rows);
+        put(&mut world.businesses[0], 0x20, 20f32.to_bits());
+        put(&mut world.businesses[0], 0x64, 10f32.to_bits());
+
+        // Unassigned balance/history cells are NaNs. The old all-zero
+        // synthetic business instead added building 0's 100 to the total.
+        assert_eq!(portfolio_value(&player, &[], image, world).unwrap(), 0);
+        let timetable = crate::resident::Timetables::from_timetable(
+            "Timetable 94 HOUR22 SLEEP\nTimetable 95 HOUR12 MAIN_SHOPPING",
+        )
+        .unwrap();
+        world.removed_business =
+            crate::business_pool::RemovedBusiness::from_live(&timetable, 0x100);
+        // The unassigned building cell is -1: read 0x590fbc's zero,
+        // not building 0. The active row beyond b44 remains excluded.
+        assert_eq!(world.removed_business.building, -1);
+        assert_eq!(world.removed_business.previous_income.to_bits(), 12);
+        assert_eq!(portfolio_value(&player, &[], image, world).unwrap(), 120);
+
+        // RNG byte 1 selects the previous bank. Bank 3 is still unassigned.
+        world.removed_business = crate::business_pool::RemovedBusiness::from_live(&timetable, 0);
+        assert!(world.removed_business.previous_income.is_nan());
+        assert_eq!(portfolio_value(&player, &[], image, world).unwrap(), 0);
+
+        let timetable = crate::resident::Timetables::from_timetable(
+            "Timetable 94 HOUR16 SLEEP\nTimetable 94 HOUR22 SLEEP\nTimetable 95 HOUR12 MAIN_SHOPPING",
+        ).unwrap();
+        world.removed_business =
+            crate::business_pool::RemovedBusiness::from_live(&timetable, 0x100);
+        // A binding can deliberately select live building 0.
+        assert_eq!(portfolio_value(&player, &[], image, world).unwrap(), 220);
     });
 }

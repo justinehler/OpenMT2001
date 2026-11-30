@@ -39,14 +39,7 @@ mod campaign_picker_tests {
     struct Scratch(PathBuf);
     impl Scratch {
         fn new() -> Self {
-            let nonce = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            Self(
-                std::env::temp_dir()
-                    .join(format!("campaign-picker-{}-{nonce}", std::process::id())),
-            )
+            Self(openmt2001::fixtures::unique_scratch("CAMPAIGN_PICKER"))
         }
         fn profile(&self) -> PathBuf {
             crate::campaign_store::profile_path(&self.0, b"Player")
@@ -142,6 +135,40 @@ mod campaign_picker_tests {
         }
     }
 
+    #[test]
+    fn campaign_difficulty_cursor_is_hand_for_each_radio_including_selected() {
+        let mut panel = panel();
+        panel.visible = true;
+        panel.scenario.bounds.fill([700., 500., 710., 510.]);
+        for (i, part) in [19, 18, 17].into_iter().enumerate() {
+            panel.scenario.bounds[part] =
+                [100. + i as f32 * 40., 100., 120. + i as f32 * 40., 120.];
+        }
+        for difficulty in 0..3 {
+            panel.difficulty = difficulty;
+            for radio in 0..3 {
+                let point = [110. + radio as f32 * 40., 110.];
+                assert_eq!(panel.hit(point), Some(2 + radio));
+                assert_eq!(
+                    crate::cursor::control_kind(panel.enabled_cursor_hover(point)),
+                    3
+                );
+                panel.busy = true;
+                assert_eq!(
+                    crate::cursor::control_kind(panel.enabled_cursor_hover(point)),
+                    0
+                );
+                panel.busy = false;
+            }
+        }
+        assert_eq!(
+            crate::cursor::control_kind(panel.enabled_cursor_hover([400., 100.])),
+            0
+        );
+        panel.visible = false;
+        assert!(!panel.enabled_cursor_hover([110., 110.]));
+    }
+
     fn tutorial_test_font() -> Vec<u8> {
         let mut tab = vec![0; 4 + 96 * 44];
         tab[..4].copy_from_slice(&96u32.to_le_bytes());
@@ -159,6 +186,46 @@ mod campaign_picker_tests {
         let at = 4 + usize::from(b'g' - 32) * 44;
         tab[at + 40..at + 44].copy_from_slice(&5i32.to_le_bytes());
         tab
+    }
+
+    #[test]
+    fn tutorial_button_captions_center_the_glyph_extent_inside_each_button() {
+        let mut panel = panel();
+        let mut tab = tutorial_test_font();
+        // Style 9 measures the caption's height + offset (13), not W (18)
+        // or the hardcoded 14-unit line box used by older menu painters.
+        let w_height = 4 + usize::from(b'W' - 32) * 44 + 36;
+        tab[w_height..w_height + 4].copy_from_slice(&18i32.to_le_bytes());
+        panel.tab = tab.clone();
+        panel.title_tab = tab.clone();
+        panel.scenario_list_tab = tab;
+        panel.fonts = vec![Surface::solid(), Surface::solid()];
+        panel.title_fonts = panel.fonts.clone();
+        panel.scenario_list_fonts = panel.fonts.clone();
+        panel.strings.resize(0x900, vec![]);
+        panel.strings[1435] = ascii("Ok");
+        panel.strings[1439] = ascii("Back");
+        for part in [12, 13] {
+            panel.tutorial_panel.bounds[part] = [30.75, 413.25, 130.75, 449.25];
+        }
+        for selected in [None, Some(0), Some(1)] {
+            for pressed in [false, true] {
+                let surfaces = panel.tutorial_surfaces(selected, pressed).unwrap();
+                let vertices = &surfaces[1].vertices;
+                assert_eq!(vertices.len(), (2 + 4) * 6);
+                for caption in [&vertices[..12], &vertices[12..]] {
+                    let top = caption.iter().map(|v| v[1]).fold(f32::INFINITY, f32::min);
+                    let bottom = caption
+                        .iter()
+                        .map(|v| v[1])
+                        .fold(f32::NEG_INFINITY, f32::max);
+                    // Truncated widget top + truncated centering offset,
+                    // then the font's 3-unit rise and renderer half pixel.
+                    assert_eq!((top, bottom), (426.5, 436.5));
+                    assert!(((top + bottom) * 0.5 - (413.25 + 449.25) * 0.5).abs() < 1.);
+                }
+            }
+        }
     }
 
     fn custom_panel(scratch: &Scratch) -> SinglePlayer {
@@ -853,19 +920,7 @@ mod tutorial_progress_tests {
 
     #[test]
     fn restart_and_profile_switch_read_saved_tutorial_progress() {
-        struct Scratch(std::path::PathBuf);
-        impl Drop for Scratch {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let scratch = Scratch(
-            std::env::temp_dir().join(format!("tutorial-progress-{}-{nonce}", std::process::id())),
-        );
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("TUTORIAL_PROGRESS");
         let alice = crate::campaign_store::profile_path(&scratch.0, b"Alice");
         let bob = crate::campaign_store::profile_path(&scratch.0, b"Bob");
         let mut active = catalog();
@@ -1947,6 +2002,16 @@ impl SinglePlayer {
         }
         native_generic_click(self.visible, self.busy, self.character_screen, i)
     }
+    /// Radios use image triggers (0x4992f0 -> 0x43ef70 -> 0x42f1e0),
+    /// which share the hand with the ordinary buttons. List rows and slider
+    /// children also inherit the base widget cursor (0x43e700/43e870).
+    pub fn enabled_cursor_hover(&self, point: [f32; 2]) -> bool {
+        if !self.visible {
+            return false;
+        }
+        self.hit(point)
+            .is_some_and(|i| self.keyboard_enabled(i) && (!self.busy || i == 1))
+    }
     /// Identity of the actual active displayed roster slot, never an editable
     /// human selection. Ordinary non-Custom display has only its human slot.
     fn participant_character(&self, slot: usize) -> Option<usize> {
@@ -2542,12 +2607,13 @@ impl SinglePlayer {
                 pressed && selected == Some(i),
                 i == 0 && (self.busy || self.tutorial_index.is_none()),
             )?;
-            ui::text(
+            // 49c260 creates both action captions; 49c2ee selects style 9,
+            // centering the glyph extent in the full button rectangle.
+            ui::text_widget_style9(
                 &mut fonts,
                 &self.tab,
                 &self.strings[label],
                 b[part],
-                true,
                 0xffffffff,
             )?;
         }
@@ -2929,9 +2995,8 @@ impl SinglePlayer {
                 pressed && selected == Some(i),
                 i == 0 && (self.busy || !self.keyboard_enabled(i)),
             )?;
-            let mut text = r;
-            text[1] += (r[3] - r[1] - 14.) / 2.;
-            ui::text(
+            // Scenario/character action builders 499230 and 49a670 select style 9.
+            ui::text_widget_style9(
                 &mut fonts,
                 &self.tab,
                 &self.strings[if i == 1 {
@@ -2941,8 +3006,7 @@ impl SinglePlayer {
                 } else {
                     1435
                 }],
-                text,
-                true,
+                r,
                 0xffffffff,
             )?;
         }
@@ -3078,21 +3142,12 @@ mod preferred_flow_tests {
         );
     }
 
-    fn scratch_root(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "{name}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ))
-    }
     #[test]
     #[ignore = "requires supplied original assets; source-only candidate"]
     fn ordinary_arrows_persist_active_name_and_reopen_isolated() {
         let (mut panel, catalog) = supplied();
-        let root = scratch_root("ordinary-token");
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("ordinary-token");
+        let root = scratch.0.clone();
         let a = crate::campaign_store::profile_path(&root, b"Alice");
         let b = crate::campaign_store::profile_path(&root, b"Bob");
         panel.open(true, "Alice", catalog.clone(), a.clone());
@@ -3130,7 +3185,8 @@ mod preferred_flow_tests {
     #[ignore = "requires supplied original assets and scripts"]
     fn shipped_scenarios_show_their_scripted_opponents() {
         let (mut panel, mut catalog) = supplied();
-        let root = scratch_root("scripted-opponents");
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("scripted-opponents");
+        let root = scratch.0.clone();
         let profile = crate::campaign_store::profile_path(&root, b"ref");
         let id = |catalog: &openmt2001::level_catalog::Catalog, directory: &[u8]| {
             catalog
@@ -3251,24 +3307,8 @@ mod participant_biography_contract_tests {
         let parameter = openmt2001::fixtures::path("PARAMETERS");
         let exe = openmt2001::fixtures::path("EXE");
         let scripts = openmt2001::fixtures::path("SCRIPTS");
-        let parent = openmt2001::fixtures::scratch("BIOGRAPHY_TEST_ROOT");
-        assert!(parent.is_dir());
-        let root = parent.join(format!(
-            "participant-biography-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&root).unwrap();
-        struct Cleanup(PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.0);
-            }
-        }
-        let _cleanup = Cleanup(root.clone());
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("BIOGRAPHY_TEST_ROOT");
+        let root = scratch.0.clone();
         let assets = crate::menu::Assets::load(
             &index,
             &archive,
