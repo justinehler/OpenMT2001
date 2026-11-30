@@ -297,6 +297,7 @@ impl Intro {
                             &status.demolition_points,
                             view.camera,
                             view.scene.camera,
+                            view.scene.fog,
                         )?;
                         if let Some(error) = &status.failure {
                             if let Some(state) = &mut view.camera_ui {

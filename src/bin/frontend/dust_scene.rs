@@ -5,7 +5,7 @@ use openmt2001::{
     archive::ArchiveIndex,
     demolition_effect::Point,
     flyby::CameraSample,
-    render::{PreparedScene, Renderer},
+    render::{EyeFog, PreparedScene, Renderer},
     render_scene::OwnedDraw,
     texture::TextureSet,
 };
@@ -52,6 +52,15 @@ impl Assets {
             pixels: Arc::from(texture.texels),
         })
     }
+    /// A single opaque white texel, for tests without the original bank.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn synthetic() -> Self {
+        Self {
+            width: 1,
+            height: 1,
+            pixels: Arc::from([255; 4]),
+        }
+    }
     pub(crate) fn empty(&self) -> OwnedDraw {
         let mut draw = particles_gpu::empty_draw();
         draw.width = self.width;
@@ -74,6 +83,7 @@ impl View {
         points: &[Point],
         camera: CameraSample,
         projection: [f32; 16],
+        _fog: Option<EyeFog>,
     ) -> Result<(), String> {
         self.active = !points.is_empty();
         if !self.active {
@@ -229,7 +239,7 @@ mod tests {
             manager.advance(&image).unwrap();
             if [0, 99, 139].contains(&tick) {
                 let points = manager.points(&image).unwrap();
-                view.update(&assets, &renderer, &points, camera, vp)
+                view.update(&assets, &renderer, &points, camera, vp, None)
                     .unwrap();
                 assert_eq!(
                     view.draws
@@ -263,6 +273,7 @@ mod tests {
             &manager.points(&image).unwrap(),
             camera,
             vp,
+            None,
         )
         .unwrap();
         assert!(!view.active);

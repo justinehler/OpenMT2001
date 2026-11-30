@@ -3149,6 +3149,10 @@ mod input;
 #[path = "intro/navigator_input.rs"]
 mod navigator_input;
 
+#[cfg(all(test, feature = "capture"))]
+#[path = "intro/particle_fog_tests.rs"]
+mod particle_fog_tests;
+
 #[cfg(test)]
 #[path = "intro/static_detail_tests.rs"]
 mod static_detail_tests;
