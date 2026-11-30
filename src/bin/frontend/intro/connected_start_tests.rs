@@ -680,7 +680,12 @@ fn with_linked_peers_after_lobby<const PEERS: usize>(
     ),
 ) {
     let inputs: [_; PEERS] = std::array::from_fn(|_| inputs());
-    let sessions = linked_sessions(&inputs, std::array::from_fn(|_| None), before_start);
+    let sessions = linked_sessions(
+        &inputs,
+        transport_owners(),
+        std::array::from_fn(|_| None),
+        before_start,
+    );
     let image = openmt2001::pe::PeImage::parse(&inputs[0].executable).unwrap();
     let board = inputs[0].styled_board(&image).unwrap();
     let file = openmt2001::build_file::BuildFile::parse(&inputs[0].build_file).unwrap();
@@ -692,9 +697,14 @@ fn with_linked_peers_after_lobby<const PEERS: usize>(
     body(sessions, &assets, &image);
 }
 
+fn transport_owners<const PEERS: usize>() -> [&'static network::Owner; PEERS] {
+    std::array::from_fn(|_| &*Box::leak(Box::new(network::Owner::new().unwrap())))
+}
+
 /// Retain each process's inputs and dispatch custody across city lifetimes.
 fn linked_sessions<'s, const PEERS: usize>(
     inputs: &'s [Arc<SceneInputs>; PEERS],
+    owners: [&'static network::Owner; PEERS],
     seeds: [Option<crate::process_dispatch::Seed>; PEERS],
     before_start: impl FnOnce(&[Handle]),
 ) -> [crate::fresh_city::Session<'s>; PEERS] {
@@ -718,13 +728,13 @@ fn linked_sessions<'s, const PEERS: usize>(
         }
     }
     let names: [Vec<u8>; 10] = std::array::from_fn(|i| format!("Character {i}").into_bytes());
-    let host_worker = Handle::open_isolated(
+    let host_worker = Handle::open_on_owner(
+        owners[0],
         Open::Host {
             address: "127.0.0.1:0".parse().unwrap(),
             snapshot: Snapshot::host(settings(), b"Host".to_vec(), 4).unwrap(),
             token_names: names,
         },
-        None,
     )
     .unwrap();
     let Update::Lobby(initial) = wait(&host_worker, |u| matches!(u, Update::Lobby(_))) else {
@@ -732,12 +742,13 @@ fn linked_sessions<'s, const PEERS: usize>(
     };
     let mut workers = vec![host_worker];
     for client in 1..PEERS {
-        let probe = Handle::open_isolated(Open::Probe(initial.address), None).unwrap();
+        let probe = Handle::open_on_owner(owners[client], Open::Probe(initial.address)).unwrap();
         let Update::Probed(selection) = wait(&probe, |u| matches!(u, Update::Probed(_))) else {
             unreachable!()
         };
         drop(probe);
-        let worker = Handle::open_isolated(
+        let worker = Handle::open_on_owner(
+            owners[client],
             Open::Join {
                 selection,
                 name: if client == 1 {
@@ -747,7 +758,6 @@ fn linked_sessions<'s, const PEERS: usize>(
                 },
                 token: 4 - client as i8,
             },
-            None,
         )
         .unwrap();
         wait(&worker, |u| matches!(u, Update::Lobby(_)));
@@ -1570,12 +1580,16 @@ fn return_dispatch(
 /// adapters, readiness barriers and presenters are reconstructed each time.
 fn restart_connected_pair(host_quits_first: bool, swap_roles: bool, result: bool) {
     let mut inputs = [inputs(), inputs()];
+    let mut owners = transport_owners();
+    let mut attempts = [None; 2];
     let mut custody: [crate::process_dispatch::DispatchCustody; 2] = std::array::from_fn(|_| {
         crate::process_dispatch::DispatchCustody::startup(Default::default()).unwrap()
     });
     for game in 0..2 {
         if game == 1 && swap_roles {
             inputs.swap(0, 1);
+            owners.swap(0, 1);
+            attempts.swap(0, 1);
             custody.swap(0, 1);
         }
         let prepared = custody.map(|c| {
@@ -1583,15 +1597,31 @@ fn restart_connected_pair(host_quits_first: bool, swap_roles: bool, result: bool
             (Some(seed), timing)
         });
         let (seeds, timing): (Vec<_>, Vec<_>) = prepared.into_iter().unzip();
-        let mut sessions = linked_sessions(&inputs, seeds.try_into().ok().unwrap(), |workers| {
-            if host_quits_first {
-                // Keep a competitor after the host leaves, so takeover can
-                // continue playing rather than immediately win by survival.
-                workers[0]
-                    .action(openmt2001::network::lobby::Action::Kind(2))
-                    .unwrap();
-            }
-        });
+        let mut sessions =
+            linked_sessions(&inputs, owners, seeds.try_into().ok().unwrap(), |workers| {
+                if host_quits_first {
+                    // Keep a competitor after the host leaves, so takeover can
+                    // continue playing rather than immediately win by survival.
+                    workers[0]
+                        .action(openmt2001::network::lobby::Action::Kind(2))
+                        .unwrap();
+                }
+            });
+        for (peer, session) in sessions.iter().enumerate() {
+            let link = session.connected.as_ref().unwrap();
+            let attempt = link.binding.attempt();
+            assert_ne!(attempts[peer], Some(attempt));
+            attempts[peer] = Some(attempt);
+            assert!(link.worker.chat_view().unwrap().lines.is_empty());
+            assert!(
+                session
+                    .roster
+                    .manager
+                    .players
+                    .iter()
+                    .all(|p| p.bytes[0x10] != 0)
+            );
+        }
         let image = openmt2001::pe::PeImage::parse(&inputs[0].executable).unwrap();
         let board = inputs[0].styled_board(&image).unwrap();
         let file = openmt2001::build_file::BuildFile::parse(&inputs[0].build_file).unwrap();
@@ -1767,7 +1797,12 @@ fn consecutive_offline_network_offline_games() {
             let (seeds, timing): (Vec<_>, Vec<_>) = prepared.into_iter().unzip();
             let mut seeds = seeds.into_iter();
             let mut sessions = if network {
-                linked_sessions(&inputs, std::array::from_fn(|_| seeds.next()), |_| {})
+                linked_sessions(
+                    &inputs,
+                    transport_owners(),
+                    std::array::from_fn(|_| seeds.next()),
+                    |_| {},
+                )
             } else {
                 std::array::from_fn(|peer| {
                     let mut setup = super::super::camera_producer_live_tests::setup(&inputs[peer]);
