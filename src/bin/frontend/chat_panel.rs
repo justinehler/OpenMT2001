@@ -11,11 +11,7 @@ pub fn append_text(
     max_width: i32,
     mut measure: impl FnMut(&[u8]) -> Result<i32, String>,
 ) {
-    for byte in text
-        .chars()
-        .filter_map(|c| u8::try_from(c as u32).ok())
-        .filter(|&b| b >= 32 && b != 127)
-    {
+    for byte in text.chars().filter_map(openmt2001::code_page::windows_1252) {
         if input.len() >= max_bytes {
             break;
         }
@@ -199,6 +195,36 @@ impl Art {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chat_entry_preserves_windows_1252_bytes_through_submission_codec() {
+        use openmt2001::network::{Frame, Message, chat::Packet, codec};
+        // Both lobby (50/250) and city (128/230) use the common byte editor.
+        for (max_bytes, max_width) in [(50, 250), (128, 230)] {
+            let mut input = Vec::new();
+            append_text(
+                &mut input,
+                "é€’—東京\n\u{7f}\u{81}",
+                max_bytes,
+                max_width,
+                |_| Ok(0),
+            );
+            assert_eq!(input, [0xe9, 0x80, 0x92, 0x97]);
+            let frame = Frame {
+                session: [1; 16],
+                sequence: 0,
+                message: Message::Chat(Packet {
+                    sender: 0,
+                    recipients: 0,
+                    text: input,
+                }),
+            };
+            assert_eq!(
+                codec::decode(&codec::encode(&frame).unwrap()).unwrap(),
+                frame
+            );
+        }
+    }
 
     #[test]
     fn city_chat_refuses_overwidth_characters_and_admits_equality() {
