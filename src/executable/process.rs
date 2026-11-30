@@ -8,7 +8,7 @@ use super::{raw_pe::RawPe, schema::UserVa};
 use crate::process_image::Cells;
 
 mod contexts;
-pub mod font_selector;
+mod font_selector;
 
 /// Canonical keys describe fields, not offsets from a relocated section base.
 /// The ordinary constructors at 0x4b9140, 0x4c2b60 and 0x4bab70 supersede
