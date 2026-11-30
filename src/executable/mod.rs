@@ -7,6 +7,8 @@ pub mod raw_pe;
 pub mod registrations;
 pub mod resolver;
 pub mod schema;
+pub mod text;
+mod text_banks;
 
 use raw_pe::RawPe;
 use resolver::{Resolution, ResolveError, ResolvedSpan, Resolver};
