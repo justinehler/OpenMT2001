@@ -4,6 +4,49 @@ use openmt2001::network::{
     lobby::{Settings, Slot, Snapshot, worker::View},
 };
 
+#[test]
+fn per_peer_economy_blanks_reported_byte241_and_cache_but_keeps_shared_fields() {
+    let make = |cached_max: u32| {
+        let mut record = vec![7; 80]; // Utility and property state.
+        record.extend_from_slice(&[0; 9 + 12]); // Pause and frequency words.
+        record.extend_from_slice(&100u32.to_le_bytes());
+        record.extend_from_slice(&[3; 100]); // Five process timer records.
+        record.extend_from_slice(&[5; 8]); // Building selection pair.
+        record.extend_from_slice(&[9; 16]); // Construction quote scratch.
+        for category in 0..52 {
+            record.extend_from_slice(&1u32.to_le_bytes());
+            let maximum = if category == 0 { 36 } else { cached_max };
+            record.extend_from_slice(&maximum.to_le_bytes());
+        }
+        record
+    };
+    // This is the connected five-timer layout: byte 241 is the low byte
+    // of category 1's maximum vacant area, not a utility/property balance.
+    let (mut host, mut client) = (make(30), make(20));
+    assert_eq!((host[241], client[241]), (30, 20));
+    assert_eq!(
+        host.iter().zip(&client).position(|(a, b)| a != b),
+        Some(241)
+    );
+    per_peer_economy(&mut host, 80).unwrap();
+    per_peer_economy(&mut client, 80).unwrap();
+    assert_eq!(host, client);
+    assert_eq!(&host[..80], &[7; 80]);
+    let end = 80 + 9 + 12 + 4 + 100;
+    assert_eq!(&host[end..end + 8], &[5; 8]);
+    client[0] ^= 1;
+    assert_ne!(host, client, "utility state must still be compared");
+    client[0] ^= 1;
+    client[end] ^= 1;
+    assert_ne!(host, client, "building selection must still be compared");
+}
+
+#[test]
+fn per_peer_economy_rejects_truncated_cache() {
+    let mut record = vec![0; 80 + 9 + 12 + 4 + 24 + 52 * 8 - 1];
+    assert!(per_peer_economy(&mut record, 80).is_err());
+}
+
 fn settings() -> Settings {
     Settings {
         name: b"Shared city".to_vec(),
@@ -187,6 +230,68 @@ fn two_sessions_share_gameplay_and_live_rng_with_native_ai_and_distinct_local_hu
         .join()
         .unwrap();
 }
+#[test]
+#[ignore = "requires original assets; live tag-12 serializer and native-style samples"]
+fn economy_cache_capture_preserves_live_state_saves_and_native_samples() {
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(|| {
+            let inputs = inputs();
+            let ticket = ticket();
+            let stage = inputs.stage_connected(&ticket).unwrap();
+            let mut session = inputs.construct_connected(&ticket, &stage, None).unwrap();
+            let image = openmt2001::pe::PeImage::parse(&inputs.executable).unwrap();
+            let raw_economy = |session: &mut crate::fresh_city::Session<'_>| {
+                let cameras = crate::save_menu::cameras(None, fresh_city_camera().0).unwrap();
+                let bytes = session.save_v2(&image, cameras, 1).unwrap();
+                let save = openmt2001::save::SaveFile::parse(&bytes).unwrap();
+                openmt2001::save::extension::Extension::parse(&save)
+                    .unwrap()
+                    .unwrap()
+                    .required(12)
+                    .unwrap()
+                    .to_vec()
+            };
+            let native_sample = |session: &mut crate::fresh_city::Session<'_>| {
+                openmt2001::network::synchronization::sample::capture(
+                    0,
+                    0,
+                    &mut session.world.city,
+                    &session.road_traffic,
+                    &session.roster.manager.players,
+                )
+                .unwrap()
+            };
+            session.world.category_footprints[1][1] = 20;
+            let raw_before = raw_economy(&mut session);
+            let sample_before = native_sample(&mut session);
+            let shared_before = shared_state(&mut session, &image);
+            assert_eq!(session.world.category_footprints[1][1], 20);
+            assert_eq!(raw_economy(&mut session), raw_before);
+
+            session.world.category_footprints[1][1] = 30;
+            let raw_after = raw_economy(&mut session);
+            let mut input = openmt2001::session_save::Input::new(&raw_after[80..]);
+            openmt2001::session_save::skip_saved_dispatch(&mut input).unwrap();
+            let maximum = 80 + input.position() + 24 + 8 + 4;
+            assert_eq!((raw_before[maximum], raw_after[maximum]), (20, 30));
+            assert_eq!(
+                raw_before.iter().zip(&raw_after).position(|(a, b)| a != b),
+                Some(maximum)
+            );
+            assert_eq!(shared_state(&mut session, &image), shared_before);
+            assert_eq!(native_sample(&mut session), sample_before);
+            assert_eq!(session.world.category_footprints[1][1], 30);
+            assert_eq!(raw_economy(&mut session), raw_after);
+
+            session.hooks.utilities.totals[0] += 1.;
+            assert_ne!(shared_state(&mut session, &image), shared_before);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
 #[test]
 #[ignore = "requires original connected content validation"]
 fn rejects_missing_map_bad_parameters_version_and_compact_registration_mismatch() {
@@ -530,47 +635,6 @@ fn per_peer_ai_offer_context_is_blanked_and_accounts_are_kept() {
     }
 }
 
-/// Construct one staged city and link it to its lobby worker exactly as
-/// `fresh_connected_joined` does.
-fn link<'s>(
-    inputs: &'s SceneInputs,
-    ticket: &Ticket,
-    stage: &Staged,
-    worker: Handle,
-) -> crate::fresh_city::Session<'s> {
-    let mut session = inputs.construct_connected(ticket, stage, None).unwrap();
-    let binding = worker
-        .bind_world(session.world.topology.epoch().serial())
-        .unwrap();
-    let commands = network::commands::Adapter::new(
-        binding,
-        ticket.view.host,
-        ticket.view.local_peer,
-        stage.peers.clone(),
-    )
-    .unwrap();
-    let mut synchronization = network::synchronization::Synchronization::new(
-        binding,
-        ticket.view.host,
-        ticket.view.local_peer,
-        stage.peers.clone(),
-    )
-    .unwrap();
-    session.network_command_timer =
-        Some(synchronization.enable(&mut session.hooks.timers).unwrap());
-    synchronization
-        .barrier
-        .open(&mut session.world.city.pause, &mut session.hooks.timers)
-        .unwrap();
-    session.connected = Some(Connection {
-        synchronization,
-        commands,
-        binding,
-        worker,
-    });
-    session
-}
-
 /// A host and a client brought up through the real lobby over loopback and
 /// linked as a connected start links them: host slot 0, client slot 1.
 fn with_linked_pair(body: impl for<'s> FnOnce(&mut LinkedPair<'s, '_>)) {
@@ -598,6 +662,17 @@ fn with_linked_pair(body: impl for<'s> FnOnce(&mut LinkedPair<'s, '_>)) {
 /// loopback and linked as a connected start links them. Peer `n` is compact
 /// player slot `n`; the host is peer 0.
 fn with_linked_peers<const PEERS: usize>(
+    body: impl for<'s> FnOnce(
+        [crate::fresh_city::Session<'s>; PEERS],
+        &crate::fresh_city::CommandAssets<'_, '_>,
+        &openmt2001::pe::PeImage<'_>,
+    ),
+) {
+    with_linked_peers_after_lobby(|_| {}, body);
+}
+
+fn with_linked_peers_after_lobby<const PEERS: usize>(
+    before_start: impl FnOnce(&[Handle]),
     body: impl for<'s> FnOnce(
         [crate::fresh_city::Session<'s>; PEERS],
         &crate::fresh_city::CommandAssets<'_, '_>,
@@ -664,6 +739,7 @@ fn with_linked_peers<const PEERS: usize>(
         matches!(u, Update::Lobby(v)
             if v.snapshot.capacity().0 == PEERS && v.snapshot.start_enabled())
     });
+    before_start(&workers);
     workers[0].action(Action::Start).unwrap();
     let inputs: [_; PEERS] = std::array::from_fn(|_| inputs());
     let staged: Vec<_> = workers
@@ -681,10 +757,18 @@ fn with_linked_peers<const PEERS: usize>(
     for worker in &workers {
         wait(worker, |u| matches!(u, Update::Validated));
     }
-    let mut peers = workers.into_iter().zip(&staged).zip(&inputs);
+    let mut peers = workers.into_iter().zip(staged).zip(&inputs);
     let sessions: [_; PEERS] = std::array::from_fn(|_| {
         let ((worker, (ticket, stage)), inputs) = peers.next().unwrap();
-        link(inputs, ticket, stage, worker)
+        inputs
+            .connect_joined(
+                Prepared {
+                    request: Request { ticket, worker },
+                    stage,
+                },
+                None,
+            )
+            .unwrap()
     });
     let image = openmt2001::pe::PeImage::parse(&inputs[0].executable).unwrap();
     let board = inputs[0].styled_board(&image).unwrap();
@@ -695,6 +779,87 @@ fn with_linked_peers<const PEERS: usize>(
         file: &file,
     };
     body(sessions, &assets, &image);
+}
+
+#[test]
+#[ignore = "requires original assets; lobby chat through real connected Start and Sessions"]
+fn connected_start_clears_lobby_chat_and_city_delivery_echo_survives_repaint() {
+    fn wait_lines(worker: &Handle, expected: &[&[u8]]) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            worker.validate().unwrap();
+            let view = worker.chat_view().unwrap();
+            if view.lines.len() == expected.len() {
+                assert_eq!(
+                    view.lines
+                        .iter()
+                        .map(|l| l.text.as_slice())
+                        .collect::<Vec<_>>(),
+                    expected
+                );
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < until,
+                "chat delivery timed out: {view:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(|| {
+            with_linked_peers_after_lobby(
+                |workers| {
+                    assert!(workers[0].submit_chat(b"lobby".to_vec(), None).unwrap());
+                    for worker in workers {
+                        wait_lines(worker, &[b"Host: lobby"]);
+                    }
+                    assert!(workers[1].submit_chat(b"ready".to_vec(), None).unwrap());
+                    for worker in workers {
+                        wait_lines(worker, &[b"Host: lobby", b"Client: ready"]);
+                    }
+                },
+                |sessions: [crate::fresh_city::Session<'_>; 2], _, _| {
+                    let mut frames = std::array::from_fn::<_, 2, _>(|_| {
+                        crate::live_host::Host::new([100., 120., 100.])
+                    });
+                    for (session, frame) in sessions.iter().zip(&mut frames) {
+                        let connection = session.connected.as_ref().unwrap();
+                        connection
+                            .worker
+                            .validate_binding(connection.binding)
+                            .unwrap();
+                        assert!(frame.status(session).chat.unwrap().lines.is_empty());
+                    }
+                    let mut recipients = network::chat::Recipients::default();
+                    recipients.all();
+                    assert!(
+                        sessions[1]
+                            .connected
+                            .as_ref()
+                            .unwrap()
+                            .worker
+                            .submit_chat(b"city".to_vec(), Some(recipients))
+                            .unwrap()
+                    );
+                    for (session, frame) in sessions.iter().zip(&mut frames) {
+                        wait_lines(
+                            &session.connected.as_ref().unwrap().worker,
+                            &[b"Client: city"],
+                        );
+                        for _ in 0..3 {
+                            let chat = frame.status(session).chat.unwrap();
+                            assert_eq!(chat.lines.len(), 1);
+                            assert_eq!(chat.lines[0].text, b"Client: city");
+                        }
+                    }
+                },
+            );
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 /// Record 12 without its activity timer list. Those timers accumulate each
@@ -1302,4 +1467,76 @@ fn options_quit_removes_a_client_then_promotes_the_sole_survivor() {
         .unwrap()
         .join()
         .unwrap();
+}
+
+#[test]
+#[ignore = "requires original assets; departed-host shared capture and ended-save guard"]
+fn shared_capture_after_host_removal_preserves_the_local_ended_save_guard() {
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(|| {
+            let inputs = inputs();
+            let host_ticket = ticket();
+            let host_stage = inputs.stage_connected(&host_ticket).unwrap();
+            let mut client_ticket = host_ticket.clone();
+            client_ticket.view.local_peer = 4;
+            client_ticket.view.host = false;
+            client_ticket.expected = Some(host_stage.content);
+            let stage = inputs.stage_connected(&client_ticket).unwrap();
+            let mut session = inputs
+                .construct_connected(&client_ticket, &stage, None)
+                .unwrap();
+            let image = openmt2001::pe::PeImage::parse(&inputs.executable).unwrap();
+            let local = session.roster.status.current_player;
+            let cameras = crate::save_menu::cameras(None, fresh_city_camera().0).unwrap();
+            // 48af20 keeps the departed player's table slot and changes these
+            // fields in place. The remaining client's game has not ended.
+            let host = &mut session.roster.manager.players[0];
+            host.bytes[0x10] = 0;
+            openmt2001::session_save::put(&mut host.bytes, 0x154, 2);
+            let before = session.save_v2(&image, cameras, 1).unwrap();
+            assert!(!session.world.city.result_notice);
+            assert!(session.result_presentation.is_none());
+            super::shared_state(&mut session, &image).unwrap();
+            assert_eq!(session.roster.status.current_player, local);
+            assert_eq!(session.save_v2(&image, cameras, 1).unwrap(), before);
+
+            let client = &mut session.roster.manager.players[2];
+            client.bytes[0x10] = 0;
+            openmt2001::session_save::put(&mut client.bytes, 0x154, 2);
+            assert_eq!(
+                session.save_v2(&image, cameras, 1).unwrap_err(),
+                openmt2001::session_save::ENDED_GAME_SAVE_ERROR
+            );
+            assert_eq!(session.roster.status.current_player, local);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn shared_capture_player_skips_departed_humans_and_computer_controllers() {
+    let player = |reference, active, kind| {
+        let mut bytes = vec![0; 0x224];
+        bytes[0x10] = active;
+        openmt2001::session_save::put(&mut bytes, 0x154, kind);
+        openmt2001::player_manager::Player {
+            reference,
+            bytes,
+            auxiliaries: vec![],
+        }
+    };
+    let mut players = [
+        player(10, 0, 2),
+        player(20, 1, 1),
+        player(30, 1, 0),
+        player(40, 1, 0),
+    ];
+    assert_eq!(shared_current_player(&players), Some(30));
+    players[2].bytes[0x10] = 0;
+    openmt2001::session_save::put(&mut players[2].bytes, 0x154, 2);
+    assert_eq!(shared_current_player(&players), Some(40));
+    players[3].bytes[0x10] = 0;
+    assert_eq!(shared_current_player(&players), None);
 }

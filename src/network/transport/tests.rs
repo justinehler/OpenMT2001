@@ -3,6 +3,17 @@ use crate::network::{Content, Error as OwnerError, Start, stream::MAX_OUTPUT_FRA
 use std::{io::Write, net::Shutdown, thread};
 
 const WAIT: Duration = Duration::from_secs(3);
+
+/// Inject a broken peer's wire sequence without changing its command serial.
+pub(crate) fn send_with_skipped_sequence(owner: &Owner, message: Message) {
+    let mut state = owner.lock().unwrap();
+    let session = state.session.unwrap();
+    let transport = state.transport.as_mut().unwrap();
+    let link = transport.links[0].as_mut().unwrap();
+    link.next_out += 1;
+    let connection = link.connection().unwrap();
+    transport.send(connection, session, message, true).unwrap();
+}
 fn address() -> SocketAddr {
     "127.0.0.1:0".parse().unwrap()
 }
@@ -87,6 +98,34 @@ fn pair() -> (Owner, Attempt, Connection, Owner, Attempt, Connection) {
     assert_eq!(client.phase(), Ok(Phase::Lobby));
     (host, ha, hp, client, ca, cp.unwrap())
 }
+#[test]
+fn transport_end_is_visible_while_simulation_departures_are_deferred() {
+    let (host, ha, hp, client, ca, _) = pair();
+    host.begin_start(ha).unwrap();
+    let binding = host.bind_world(ha, 1).unwrap();
+    client.begin_start(ca).unwrap();
+    client.bind_world(ca, 2).unwrap();
+    let adapter =
+        crate::network::commands::Adapter::new(binding, true, 0, vec![Some(0), Some(hp.slot())])
+            .unwrap();
+    assert!(!host.connections_ended(binding).unwrap());
+    client.retire(ca).unwrap();
+    // Result presentation does not advance logic through the next authority
+    // grant. EOF must be observable before the command adapter admits Lost.
+    until(|| {
+        host.pump(ha, Some(binding)).unwrap();
+        host.connections_ended(binding).unwrap()
+    });
+    assert!(!adapter.connection_ended(1));
+    let wrong = SessionBinding {
+        world: 2,
+        ..binding
+    };
+    assert_eq!(host.connections_ended(wrong), Err(OwnerError::World));
+    host.retire(ha).unwrap();
+    assert_eq!(host.connections_ended(binding), Err(OwnerError::Phase));
+}
+
 fn write(socket: &mut TcpStream, bytes: &[u8]) {
     socket.set_nonblocking(true).unwrap();
     let mut at = 0;
@@ -698,4 +737,118 @@ fn standby_resume_refuses_unknown_connected_and_wrong_session_slots() {
     }
     assert!(client.lock().unwrap().peers[2].is_none());
     assert!(client.lock().unwrap().peers[4].is_some());
+}
+
+#[test]
+fn wire_robustness_reliable_backlog_failure_is_bounded_and_isolates_one_link() {
+    let (host, ha, hp, _client, _ca, _cp) = pair();
+    let healthy = Owner::new().unwrap();
+    let healthy_attempt = healthy.begin().unwrap();
+    let address = host
+        .lock()
+        .unwrap()
+        .transport
+        .as_ref()
+        .unwrap()
+        .listener
+        .as_ref()
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    healthy.connect(healthy_attempt, address, WAIT).unwrap();
+    let mut healthy_peer = None;
+    let mut healthy_host = None;
+    until(|| {
+        for event in host.pump(ha, None).unwrap() {
+            if let Event::Connected { connection, .. } = event {
+                healthy_peer = Some(connection);
+            }
+        }
+        for event in healthy.pump(healthy_attempt, None).unwrap() {
+            if let Event::Connected { connection, .. } = event {
+                healthy_host = Some(connection);
+            }
+        }
+        healthy_peer.is_some() && healthy_host.is_some()
+    });
+    let frame_bytes = codec::encode(&Frame {
+        session: [1; 16],
+        sequence: 0,
+        message: start(1),
+    })
+    .unwrap()
+    .len();
+    let max_frames = MAX_PENDING_BYTES / frame_bytes;
+    for _ in 0..max_frames + MAX_OUTPUT_FRAMES + 100 {
+        host.send_reliable(hp, start(1)).unwrap();
+    }
+    {
+        let state = host.lock().unwrap();
+        let link = state.transport.as_ref().unwrap().links[hp.slot() as usize]
+            .as_ref()
+            .unwrap();
+        assert_eq!(link.pending.len(), max_frames);
+        assert_eq!(link.pending_bytes, max_frames * frame_bytes);
+        assert!(link.pending_bytes <= MAX_PENDING_BYTES);
+        assert_eq!(link.write_failure, Some(Error::QueueFull));
+        assert_eq!(link.next_out, (max_frames + MAX_OUTPUT_FRAMES) as u64);
+    }
+    let events = host.pump(ha, None).unwrap();
+    assert_eq!(
+        events,
+        [Event::Failed {
+            connection: Some(hp),
+            error: Error::QueueFull
+        }]
+    );
+    healthy
+        .send(
+            healthy_host.unwrap(),
+            Message::LobbyRequest(super::super::lobby::Request::ToggleReady),
+        )
+        .unwrap();
+    until(|| {
+        healthy.pump(healthy_attempt, None).unwrap();
+        host.pump(ha, None).unwrap().iter().any(|event| {
+            matches!(event,
+                Event::Message { connection, message } if Some(*connection) == healthy_peer
+                && **message == Message::LobbyRequest(super::super::lobby::Request::ToggleReady)
+            )
+        })
+    });
+    assert_eq!(host.phase(), Ok(Phase::Lobby));
+}
+
+#[test]
+fn wire_robustness_partial_hello_expires_without_extending_on_progress() {
+    let (host, attempt, address) = host();
+    let mut socket = TcpStream::connect_timeout(&address, WAIT).unwrap();
+    write(&mut socket, b"O");
+    until(|| {
+        host.pump(attempt, None).unwrap();
+        host.lock()
+            .unwrap()
+            .transport
+            .as_ref()
+            .unwrap()
+            .links
+            .iter()
+            .any(Option::is_some)
+    });
+    {
+        let mut state = host.lock().unwrap();
+        for link in state.transport.as_mut().unwrap().links.iter_mut().flatten() {
+            link.deadline = Instant::now();
+        }
+    }
+    write(&mut socket, b"MT1");
+    assert_eq!(
+        host.pump(attempt, None).unwrap(),
+        [Event::Failed {
+            connection: None,
+            error: Error::Timeout
+        }]
+    );
+    assert!(host.lock().unwrap().peers.iter().all(Option::is_none));
+    assert_eq!(host.phase(), Ok(Phase::Lobby));
 }

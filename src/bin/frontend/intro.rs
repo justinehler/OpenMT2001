@@ -13,12 +13,16 @@ mod camera_keys;
 pub(crate) mod camera_live;
 #[path = "intro/camera_producer.rs"]
 mod camera_producer;
+#[path = "intro/citizen.rs"]
+mod citizen;
 #[path = "intro/city_keys.rs"]
 mod city_keys;
 #[path = "intro/city_ui.rs"]
 pub(crate) mod city_ui;
 #[path = "intro/dialog_keys.rs"]
 mod dialog_keys;
+#[path = "intro/end_failure.rs"]
+mod end_failure;
 #[path = "intro/focus.rs"]
 pub(crate) mod focus;
 #[path = "intro/frontend_draw.rs"]
@@ -53,6 +57,8 @@ use std::{
 
 #[path = "construction_scaffold.rs"]
 mod construction_scaffold;
+#[path = "intro/content_notice.rs"]
+mod content_notice;
 
 // Normal city reset004b9d40 loads53.0 from00545acc into renderer slot14.
 const NORMAL_CITY_VERTICAL_FOV: f32 = 53.;
@@ -81,7 +87,9 @@ fn update_locator_financial(
     status: &crate::live_host::Status,
 ) -> Result<(), String> {
     if let (Some(locator), Some(snapshot)) = (locator, status.financial.as_ref()) {
-        locator.apply_financial_snapshot(snapshot.clone())?;
+        if !locator.activity_watched() {
+            locator.apply_financial_snapshot(snapshot.clone())?;
+        }
     }
     Ok(())
 }
@@ -109,7 +117,17 @@ fn sync_graphics_options(
     renderer: &Renderer,
     prepared: &mut PreparedScene,
     graphics: crate::settings_menu::GraphicsLevels,
+    fog_enabled: bool,
 ) -> Result<(), String> {
+    if scene.fog_enabled() != fog_enabled {
+        scene.set_fog_enabled(fog_enabled)?;
+        let cameras = scene
+            .draws
+            .iter()
+            .map(|draw| draw.view_projection.unwrap_or(scene.camera))
+            .collect::<Vec<_>>();
+        renderer.update_cameras(prepared, &cameras, scene.fog)?;
+    }
     let mut changed = scene.apply_water_options(graphics.water_effects, graphics.detail)?;
     changed.extend(scene.apply_halo_options(graphics.halos, graphics.detail)?);
     changed.extend(scene.set_signal_distance(graphics.distance)?);
@@ -185,7 +203,7 @@ pub struct Assets {
     settings_menu: crate::settings_menu::Assets,
     sidewalk_labels: crate::block_sidewalk_labels::Assets,
     tutorial_visual: crate::tutorial_visual::Overlay,
-    city_pulse: crate::city_pulse_scene::Assets,
+    city_pulse: Option<crate::city_pulse_scene::Assets>,
     strategic_scene: crate::strategic_scene::Assets,
 }
 impl Assets {
@@ -204,12 +222,20 @@ impl Assets {
         Ok(&self.primary_products)
     }
     fn load_primary_path(paths: Paths, source_options: &str) -> Result<Self, String> {
+        let capabilities = openmt2001::executable::notice::Report::default();
+        let _scope = capabilities.enter();
         let read = |path: PathBuf| {
             openmt2001::stall::read(&path, openmt2001::stall_site!("frontend asset file read"))
                 .map_err(|e| format!("{}: {e}", path.display()))
         };
         let build_file = read(paths.scene.join("BuildEditorModels/BuildFile.dat"))?;
         let executable = read(paths.executable)?;
+        let game_data = Arc::new(openmt2001::executable::game_data::extract(
+            &openmt2001::pe::PeImage::parse(&executable)?.with_source_language(
+                &openmt2001::packed_language::PackedLanguage::load(&paths.language.join("tycoon"))?,
+            ),
+            capabilities.clone(),
+        )?);
         let (process_runtime, activity) =
             crate::live_host::process_runtime::startup(&executable, source_options)?;
         let style = crate::block_sidewalk_labels::load_style(
@@ -373,7 +399,7 @@ impl Assets {
             &style,
         )?;
         let tutorial_visual = crate::tutorial_visual::Overlay::at_city_start();
-        let city_pulse = crate::city_pulse_scene::Assets::load(&index, &archive)?;
+        let city_pulse = crate::city_pulse_scene::Assets::load_optional(&index, &archive);
         let result_firework_texture =
             crate::result_presentation::particles_gpu::FireworkTexture::load(&index, &archive)?;
         let strategic_scene = crate::strategic_scene::Assets::load(
@@ -443,6 +469,8 @@ impl Assets {
             backdrop.track
         );
         let inputs = Arc::new(SceneInputs {
+            game_data,
+            capabilities,
             compatibility: paths.compatibility,
             style,
             process_runtime: Some(process_runtime.clone()),
@@ -509,8 +537,22 @@ impl Assets {
     }
 }
 
+#[cfg(test)]
+fn test_game_data(executable: &[u8]) -> Arc<openmt2001::game_data::GameDataStore> {
+    Arc::new(
+        openmt2001::executable::game_data::extract(
+            &openmt2001::pe::PeImage::parse(executable).unwrap(),
+            openmt2001::executable::notice::Report::current(),
+        )
+        .unwrap(),
+    )
+}
+
 #[derive(Clone)]
 pub(crate) struct SceneInputs {
+    /// Shared by Assets and every session/presentation worker for this source.
+    game_data: Arc<openmt2001::game_data::GameDataStore>,
+    capabilities: openmt2001::executable::notice::Report,
     process_runtime: Option<crate::live_host::process_runtime::Handle>,
     compatibility: crate::compatibility::Mode,
     style: openmt2001::board_style::Style,
@@ -933,6 +975,7 @@ impl DetailVisibility {
 
 struct LoadedInspection {
     tutorial_session: bool,
+    navigator_input: Option<crate::live_host::navigator_input::Ui>,
     camera_epoch: Option<openmt2001::level_startup::SourceEpoch>,
     camera_publisher: Option<crate::save_menu::camera_source::Publisher>,
     camera_inbox: Option<crate::live_host::camera_bridge::Inbox>,
@@ -1131,6 +1174,11 @@ enum FreshRequest {
         turn: camera_producer::Turn,
         reply: mpsc::Sender<Result<camera_producer::Payload, String>>,
     },
+    PickedCameraTurn {
+        picks: Vec<crate::tutorial_two_interaction::Pick>,
+        turn: camera_producer::Turn,
+        reply: mpsc::Sender<Result<camera_producer::Payload, String>>,
+    },
     UiCameraReady {
         reply: mpsc::Sender<Result<(), String>>,
     },
@@ -1192,6 +1240,14 @@ enum FreshRequest {
     Residents {
         reply: mpsc::Sender<Result<crate::people_scene::Layer, String>>,
     },
+    Citizen {
+        query: citizen::Query,
+        reply: mpsc::Sender<Result<Option<citizen::Snapshot>, String>>,
+    },
+    NextCitizen {
+        after: Option<usize>,
+        reply: mpsc::Sender<Result<Option<citizen::Snapshot>, String>>,
+    },
     Vehicles {
         reply: mpsc::Sender<Result<crate::vehicle_scene::Layer, String>>,
     },
@@ -1229,6 +1285,7 @@ enum FreshRequest {
         category: usize,
         reply: mpsc::Sender<Result<crate::build_panel::Context, String>>,
     },
+    WatchStrategic(std::sync::Weak<std::sync::Mutex<crate::locator::activity::Activity>>),
     WatchPlanning(std::sync::Weak<std::sync::Mutex<crate::build_panel::Activity>>),
     BuildDrag {
         category: usize,
@@ -1248,6 +1305,8 @@ enum FreshRequest {
 #[path = "intro/scene_inputs.rs"]
 mod scene_inputs;
 struct Inspection {
+    navigator_input: Option<crate::live_host::navigator_input::Ui>,
+    citizen: citizen::State,
     tutorial_start: camera_producer::TutorialStart,
     music_admission: Option<focus::MusicAdmission>,
     camera_epoch: Option<openmt2001::level_startup::SourceEpoch>,
@@ -1347,6 +1406,7 @@ struct Inspection {
     navigator: PreparedScene,
     navigator_owners: Vec<Option<crate::navigator::Owner>>,
     navigator_bounds: [f32; 4],
+    navigator_hover: crate::navigator::CaptionHover,
     navigator_pressed: bool,
     tutorial_go_to_block_pressed: bool,
     tooltip: Option<PreparedScene>,
@@ -1394,7 +1454,7 @@ struct Inspection {
 }
 
 fn update_city_pulse(
-    assets: &crate::city_pulse_scene::Assets,
+    assets: &Option<crate::city_pulse_scene::Assets>,
     renderer: &Renderer,
     index: Option<usize>,
     state: Option<&openmt2001::pulse_lights::PulseLights>,
@@ -1402,7 +1462,7 @@ fn update_city_pulse(
     scene: &mut Scene,
     prepared: &mut PreparedScene,
 ) -> Result<(), String> {
-    if let (Some(index), Some(state)) = (index, state) {
+    if let (Some(assets), Some(index), Some(state)) = (assets, index, state) {
         let draw = &mut scene.draws[index];
         assets.fill(draw, state, camera)?;
         renderer.update_surface(prepared, index, &draw.borrowed(), scene.camera, None)?;
@@ -1440,7 +1500,8 @@ struct ResultView {
     fireworks_draw: Option<usize>,
     fireworks_ticks: usize,
     music: Option<crate::result_presentation::audio::Playback>,
-    samples: Vec<CameraSample>,
+    flyby: Playback,
+    flyby_step: Option<openmt2001::flyby::route::Step>,
     started: Instant,
     phase: ResultPhase,
     controller: crate::result_controller::Controller,
@@ -1526,10 +1587,27 @@ impl MenuCamera {
     }
 }
 
+// Kept separate from the renderer so retirement can be exercised with the
+// real city/audio owners on an in-memory output.
+fn take_retired_inspection(inspection: &mut Option<Inspection>) -> Option<Inspection> {
+    let mut view = inspection.take()?;
+    retire_city_audio(&mut view.transport_audio_player);
+    Some(view)
+}
+
+fn retire_city_audio(transport: &mut crate::transport_audio::Player) {
+    // 49e940 -> 4ba1d0 -> 4ad5f0 -> 4a9b30 stops/releases every cached
+    // and streamed effect. Dropping the city's output alone leaves the shared
+    // allocator's retained loops occupied. Reset also clears transport handles;
+    // music has its own owner and must survive this effect-only boundary.
+    transport.apply(crate::transport_audio::Operation::Reset);
+}
+
 pub struct Intro {
     software_cursor: Option<crate::cursor::Software>,
     camera_worker: Option<camera_producer::WorkerExit>,
     camera_worker_failure: Option<String>,
+    end_failure: Option<PreparedScene>,
     focus: focus::Route,
     pub(crate) process_frontend: Option<process_frontend::Owner>,
     camera_physical: camera_live::PhysicalInput,
@@ -1550,8 +1628,11 @@ pub struct Intro {
     frame_target: FrameTarget,
     render_scale: crate::render_settings::RenderScale,
     frame_layout: crate::render_settings::FrameLayout,
+    fog_enabled: bool,
     world_size: [f32; 2],
+    content_notice: content_notice::Overlay,
     engine_page: crate::render_settings::EnginePage,
+    engine_store: crate::render_settings::storage::Store,
     engine_page_prepared: Option<(
         crate::render_settings::RenderSettings,
         usize,
@@ -1559,6 +1640,8 @@ pub struct Intro {
         PreparedScene,
     )>,
     started: Instant,
+    city_ui_clock: crate::menu::front_main::Clock,
+    city_ui_updated: Instant,
     last_sample: Option<usize>,
     ended: bool,
     opening: openmt2001::opening_sequence::Controller,
@@ -1623,6 +1706,7 @@ impl Intro {
         self.dialog_keys.physical(sample);
     }
     pub(crate) fn dialog_ui_event1(&mut self) -> Result<(), String> {
+        self.navigator_pointer_pass()?;
         let active = !self.focus_pending() && self.loading.is_none();
         let Some(view) = self.inspection.as_mut().filter(|view| {
             active
@@ -1663,6 +1747,9 @@ impl Intro {
                 &self.assets.selection,
                 self.menu.as_ref().map(|menu| menu.adjustment_assets()),
             );
+            if let Err(error) = view.service_navigator_input(&self.assets.selection) {
+                view.save_dialog.fail(error);
+            }
         }
     }
     /// Full default activation waits for the real audio prefix provider.
@@ -1841,6 +1928,11 @@ impl Intro {
     fn retire_inspection(&mut self) {
         openmt2001::stall::end_session();
         self.focus.detach();
+        if let Some(view) = &mut self.inspection
+            && let Err(error) = view.close_citizen()
+        {
+            eprintln!("Citizen inspection exit failed: {error}");
+        }
         if let Some(process) = &self.process_frontend {
             process.borrow_mut().draining();
         }
@@ -1873,7 +1965,7 @@ impl Intro {
         ) {
             eprintln!("Property source retirement failed (latched in parked Owner): {error}");
         }
-        if let Some(view) = self.inspection.take() {
+        if let Some(view) = take_retired_inspection(&mut self.inspection) {
             self.graphics_levels = view.settings_menu.graphics;
             self.gameplay_levels = view.settings_menu.gameplay;
             if let Some(menu) = &mut self.menu {
@@ -1924,11 +2016,29 @@ impl Intro {
         }
         Ok(())
     }
+    #[cfg(test)]
     pub fn new(
+        presenter: &Presenter,
+        assets: Assets,
+        texture_override_directory: Option<std::path::PathBuf>,
+        settings: &crate::render_settings::RenderSettings,
+    ) -> Result<Self, String> {
+        let store =
+            crate::render_settings::storage::Store::Profile(assets.inputs.profile_root.clone());
+        Self::new_with_engine_store(
+            presenter,
+            assets,
+            texture_override_directory,
+            settings,
+            &store,
+        )
+    }
+    pub fn new_with_engine_store(
         presenter: &Presenter,
         mut assets: Assets,
         texture_override_directory: Option<std::path::PathBuf>,
         settings: &crate::render_settings::RenderSettings,
+        engine_store: &crate::render_settings::storage::Store,
     ) -> Result<Self, String> {
         let window = presenter.window.inner_size();
         assets.scene.world_size = crate::frame_target::world_logical_size(
@@ -1941,6 +2051,9 @@ impl Intro {
                 .scene
                 .set_draw_distance_scale(settings.draw_distance_scale)?;
             assets.scene.reframe(sidewalk_camera)?;
+        }
+        if !settings.fog {
+            assets.scene.set_fog_enabled(false)?;
         }
         let mut renderer = Renderer::from_device_with_scaled_stars(
             presenter.device.clone(),
@@ -1992,15 +2105,14 @@ impl Intro {
             [window.width, window.height],
         );
         frame_target.set_post_aa(&renderer, settings.post_aa);
-        // Seed the page from engine.ini, not the effective settings, so that
+        // Seed the page from saved preferences, not the effective settings, so that
         // --preset/--render overrides are never written back to the file.
-        let engine_page = crate::render_settings::EnginePage::new(
-            crate::render_settings::RenderSettings::load(&assets.inputs.profile_root),
-        );
+        let engine_page = crate::render_settings::EnginePage::new(engine_store.load());
         Ok(Self {
             software_cursor,
             camera_worker: None,
             camera_worker_failure: None,
+            end_failure: None,
             focus: focus::Route::default(),
             process_frontend: None,
             assets,
@@ -2015,13 +2127,18 @@ impl Intro {
             frame_target,
             render_scale: settings.render_scale,
             frame_layout: settings.frame_layout,
+            fog_enabled: settings.fog,
             world_size: crate::frame_target::world_logical_size(
                 [window.width, window.height],
                 settings.frame_layout,
             ),
+            content_notice: Default::default(),
             engine_page,
+            engine_store: engine_store.clone(),
             engine_page_prepared: None,
             started: Instant::now(),
+            city_ui_clock: Default::default(),
+            city_ui_updated: Instant::now(),
             last_sample: None,
             ended: false,
             opening: Default::default(),
@@ -2138,7 +2255,17 @@ impl Intro {
         }
         Ok(())
     }
+    pub(crate) fn capabilities(&self) -> openmt2001::executable::notice::Report {
+        self.assets.inputs.capabilities.clone()
+    }
     fn present_frame(&self, presenter: &Presenter) -> Result<(), String> {
+        self.content_notice.draw(
+            &self.assets.inputs.capabilities,
+            self.started.elapsed().as_secs(),
+            &self.assets.settings_menu,
+            &self.renderer,
+            &self.frame_target,
+        )?;
         let size = presenter.window.inner_size();
         let pointer = presenter.cursor_pointer.get().and_then(|point| {
             crate::cursor::pointer(point, [size.width, size.height], self.frame_layout)
@@ -2237,7 +2364,11 @@ impl Intro {
             }
             // Otherwise the pass shows what the cached world pick holds; a
             // pointer over a panel leaves that pick empty.
-            let pick = if self.camera_physical.left_shift() && !view.strategic {
+            let pick = if view
+                .world_picking()
+                .hover_mode()
+                .person_pool(view.strategic, self.camera_physical.left_shift())
+            {
                 view.world_caption_pointer(&self.assets.time_panel, self.menu.as_ref())
                     .and_then(|point| {
                         crate::selection::person_pick(
@@ -2396,6 +2527,7 @@ impl Intro {
                     winit::keyboard::KeyCode::Tab
                         | winit::keyboard::KeyCode::Home
                         | winit::keyboard::KeyCode::KeyF
+                        | winit::keyboard::KeyCode::KeyG
                 ),
                 down: true,
                 repeat: false,
@@ -2420,6 +2552,22 @@ impl Intro {
                 .as_ref()
                 .is_none_or(|n| n.mode() != 1)
                 && (view.ui_graph.is_none() || view.graph_input(camera_live::ui_graph::PanelId::E));
+            // 0x4ba7c9 requires ordinary frame mode0; camera sequences and
+            // media suppression bypass central keyboard dispatch entirely.
+            gates.resident_cycle = view._fresh_session.is_some()
+                && view.camera_producer.is_some()
+                && !self.engine_page.visible()
+                && !view.strategic
+                && !view
+                    .live_status
+                    .as_ref()
+                    .is_some_and(|s| s.tutorial_session)
+                && view
+                    .camera_navigation
+                    .as_ref()
+                    .is_none_or(|n| n.mode() == 0)
+                && pause_keys::suppressed(&self.assets.process_runtime)
+                    .is_ok_and(|blocked| !blocked);
             if let Some(graph) = &view.ui_graph {
                 // The installed UI owns text focus on this route, including
                 // chat. The native continuation is not the live input route.
@@ -2444,6 +2592,7 @@ impl Intro {
                 // The compass transaction owns both raw records and the return pose.
                 camera_keys::Action::CityView => view.toggle_navigation(&self.assets.navigation),
                 camera_keys::Action::ParentBlock => view.focus_parent_block(&self.assets.selection),
+                camera_keys::Action::NextResident => view.citizen.queue_next(),
                 camera_keys::Action::FreeCamera => {
                     if let Err(error) = view.queue_camera_event(
                         camera_producer::Event::FreeCamera,
@@ -2527,6 +2676,17 @@ impl Intro {
             }
             let callback_time = view.started.elapsed().as_secs_f64() * 50.;
             let tick = callback_time.floor() as usize;
+            if view.citizen.active.is_some() {
+                while view.tick <= tick {
+                    view.update_citizen_camera(&self.assets.selection, 0.)?;
+                    view.tick += 1;
+                }
+                if let Some(producer) = &mut view.camera_producer {
+                    view.camera = producer.sample_citizen(callback_time.fract() as f32)?;
+                }
+                view.reframe_pending = true;
+                return self.refresh_inspection_projection();
+            }
             let previous = view.camera;
             // Interface.DisableCameraControl clears the camera-input byte at
             // 0x920889, but the camera callback keeps running: it still eases
@@ -2694,9 +2854,7 @@ impl Intro {
         review: Option<crate::live_host::ResultReview>,
     ) -> Result<(), String> {
         if self.menu.is_some() && self.last_sample.is_none() {
-            presenter
-                .window
-                .set_title("OpenMT2001 - main menu / screens in development");
+            presenter.set_title("OpenMT2001 - main menu / screens in development");
             eprintln!("Main menu: original mode15 orbit and seven original buttons");
         }
         // Original startup registers camera callback4ba580 at50Hz; presentation
@@ -2715,11 +2873,7 @@ impl Intro {
                 .ok_or("menu camera missing")?
                 .sample(tick, phase)
         } else {
-            if self.credit_rows.is_empty() {
-                self.assets.flyby.advance_to(tick)?;
-            } else {
-                self.assets.flyby.advance_looping_to(tick)?;
-            }
+            self.assets.flyby.advance_looping_to(tick)?;
             self.assets.flyby.sample((time - tick as f64) as f32)?
         };
         if self.inspection.is_none() && self.loading.is_none() {
@@ -2793,7 +2947,7 @@ impl Intro {
             self.ended = true;
             self.open_menu();
             eprintln!("FlybyEnded: main menu");
-            presenter.window.set_title("OpenMT2001 - main menu");
+            presenter.set_title("OpenMT2001 - main menu");
         }
         let submit_started = presenter.profile_menu_prepare(prepare_started);
         for layer in frontend_draw::layers(review) {
@@ -2865,6 +3019,13 @@ impl Intro {
             }
         }
         self.draw_engine_page()?;
+        if let Some(error) = &self.end_failure {
+            self.renderer.draw_overlay(
+                &self.frame_target.color_view,
+                &self.frame_target.depth_view,
+                error,
+            );
+        }
         presenter.profile_menu_submit(submit_started);
         self.present_frame(presenter)
     }
@@ -2873,7 +3034,12 @@ impl Intro {
 mod draw;
 #[path = "intro/input.rs"]
 mod input;
+#[path = "intro/navigator_input.rs"]
+mod navigator_input;
 
+#[cfg(test)]
+#[path = "intro/static_detail_tests.rs"]
+mod static_detail_tests;
 #[cfg(test)]
 #[path = "intro/tests.rs"]
 mod tests;
@@ -2900,3 +3066,11 @@ mod board_names;
 #[cfg(test)]
 #[path = "intro/panel_tooltip_tests.rs"]
 mod panel_tooltip_tests;
+
+#[cfg(test)]
+#[path = "intro/city_audio_retirement_tests.rs"]
+mod city_audio_retirement_tests;
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "intro/chat_open_tests.rs"]
+mod chat_open_tests;

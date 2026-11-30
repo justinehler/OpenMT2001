@@ -140,6 +140,85 @@ fn click(view: &mut View, assets: &Assets, rect: [f32; 4]) {
     view.mouse(assets, p, false);
 }
 
+#[test]
+fn detail_selector_draws_translucent_navy_before_arrows_and_caption_only_in_summary() {
+    use openmt2001::business_report::{Row, Value};
+    for offset in [[0., 0.], [100., 50.]] {
+        let mut assets = assets();
+        assets.bounds = [32. + offset[0], 20. + offset[1], 190. + offset[0], 300.];
+        assets.textures[97].height = 16;
+        assets.detail_buttons = [
+            [
+                56. + offset[0],
+                160. + offset[1],
+                72. + offset[0],
+                176. + offset[1],
+            ],
+            [
+                150. + offset[0],
+                160. + offset[1],
+                166. + offset[0],
+                176. + offset[1],
+            ],
+        ];
+        for id in 1502..=1504 {
+            assets.strings[id] = ascii("Detail");
+        }
+        let mut data = inspection();
+        data.graph.rect = [34., 180., 150., 102.];
+        data.graph.plot = [50., 190., 125., 75.];
+        data.graph.domain = [0., 0., 10., 100.];
+        // Both retail and apartment reports have expense rows. Class 2
+        // returns an empty expense list (0x407010), hiding the selector.
+        data.report.expenses.push(Row {
+            label: 0,
+            value: Value::Empty,
+        });
+        let mut view = View {
+            inspection: Some(data),
+            ..Default::default()
+        };
+        let band_index = |surfaces: &[Surface]| {
+            surfaces.iter().position(|s| {
+                s.alpha == [0xcc; 6]
+                    && s.vertices
+                        .iter()
+                        .all(|v| v[3..6] == [24. / 255., 48. / 255., 136. / 255.])
+            })
+        };
+        for detail in 0..3 {
+            view.detail = detail;
+            let surfaces = assets.surfaces(&view, 128).unwrap();
+            let index = band_index(&surfaces).expect("ordinary summary selector band");
+            let band = &surfaces[index];
+            assert_eq!(band.vertices[0][..2], [58. + offset[0], 162. + offset[1]]);
+            assert_eq!(band.vertices[2][..2], [155. + offset[0], 174. + offset[1]]);
+            for (i, texture) in [97, 101].into_iter().enumerate() {
+                assert_eq!(surfaces[index + i + 1].pixels[0], texture);
+            }
+            assert!(
+                surfaces
+                    .iter()
+                    .position(|s| std::ptr::eq(s, bold(&surfaces)))
+                    .unwrap()
+                    > index
+            );
+            assert!(text(bold(&surfaces)).contains("Detail"));
+        }
+        for (mode, info) in [(0, 1), (1, 0), (2, 0), (3, 0), (4, 0)] {
+            view.mode = mode;
+            view.info = info;
+            assert_eq!(band_index(&assets.surfaces(&view, 128).unwrap()), None);
+        }
+        view.mode = 0;
+        view.info = 0;
+        view.inspection.as_mut().unwrap().report.expenses.clear();
+        assert_eq!(band_index(&assets.surfaces(&view, 128).unwrap()), None);
+        view.inspection = None;
+        assert_eq!(band_index(&assets.surfaces(&view, 128).unwrap()), None);
+    }
+}
+
 fn permissions(owner: u32) -> openmt2001::business_permissions::Permissions {
     openmt2001::business_permissions::evaluate(&openmt2001::business_permissions::Inputs {
         building_present: true,
@@ -379,7 +458,7 @@ fn demolish_page_shows_not_owner_sentence_instead_of_owner_caption() {
     );
 }
 #[test]
-fn refurbish_draws_centered_white_header_and_each_price_without_cost_row() {
+fn refurbish_draws_centered_white_header_and_each_price() {
     let assets = assets();
     let mut view = View {
         mode: 3,
@@ -414,7 +493,7 @@ fn refurbish_draws_centered_white_header_and_each_price_without_cost_row() {
             .iter()
             .any(|s| s.pixels[0] == 143 && !s.vertices.is_empty())
     );
-    for arrow in [105, 93] {
+    for arrow in [108, 96] {
         assert!(
             surfaces
                 .iter()
@@ -440,6 +519,56 @@ fn refurbish_draws_centered_white_header_and_each_price_without_cost_row() {
     );
 }
 #[test]
+fn refurbish_quote_tracks_selection_and_hides_after_reset() {
+    let assets = assets();
+    let mut view = View {
+        mode: 3,
+        inspection: Some(inspection()),
+        ..Default::default()
+    };
+    let list = assets.conversion_list().unwrap();
+    let rows = "Book Store$920.00Clothes Store$1082.00";
+    let assert_quote = |view: &View, quote: &str| {
+        let surfaces = assets.surfaces(view, 128).unwrap();
+        assert_eq!(text(bold(&surfaces)), format!("ref: Bakery{quote}{rows}"));
+        if !quote.is_empty() {
+            let mut expected = assets.fonts[0].clone();
+            ui::text_fit(
+                &mut expected,
+                &assets.tabs[0],
+                &assets.strings[87],
+                assets.layout.quote,
+                false,
+                assets.color,
+            )
+            .unwrap();
+            let caption = &bold(&surfaces).vertices[11 * 6..(11 + 18) * 6];
+            assert_eq!(caption, expected[0].vertices);
+        }
+    };
+    assert_quote(&view, "");
+    click(&mut view, &assets, list.highlight(0));
+    assert_quote(&view, "Cost to Refurbish:$920.00");
+    assert_eq!(view.take_tutorial_producer(), Some((40, 7)));
+    click(&mut view, &assets, list.highlight(1));
+    assert_quote(&view, "Cost to Refurbish:$1082.00");
+    assert_eq!(view.take_tutorial_producer(), Some((40, 7)));
+
+    click(&mut view, &assets, assets.modes[2]);
+    assert_eq!(view.selected, None);
+    assert!(!text(bold(&assets.surfaces(&view, 128).unwrap())).contains("Cost to Refurbish"));
+    click(&mut view, &assets, assets.modes[3]);
+    assert_quote(&view, "");
+
+    click(&mut view, &assets, list.highlight(0));
+    let (tx, rx) = std::sync::mpsc::channel();
+    view.action_pending = Some(rx);
+    tx.send(Ok(true)).unwrap();
+    view.poll();
+    assert_eq!(view.selected, None);
+    assert_quote(&view, "");
+}
+#[test]
 fn refurbish_scrollbar_changes_visible_rows_and_hit_selection() {
     let assets = assets();
     let mut data = inspection();
@@ -463,17 +592,158 @@ fn refurbish_scrollbar_changes_visible_rows_and_hit_selection() {
     click(&mut view, &assets, list.highlight(0));
     assert_eq!(view.selected, Some(1));
     let surfaces = assets.surfaces(&view, 128).unwrap();
-    assert!(text(bold(&surfaces)).starts_with("ref: BakeryBook Store$101.00"));
+    assert!(
+        text(bold(&surfaces)).starts_with("ref: BakeryCost to Refurbish:$101.00Book Store$101.00")
+    );
     let track = ui::slider_track(assets.conversion_scrollbar(), true);
     view.mouse(&assets, Some([188., track[1]]), true);
     view.pointer(&assets, Some([188., track[3] + 30.]));
     view.mouse(&assets, Some([188., track[3] + 30.]), false);
-    assert_eq!(view.scroll, 40 - list.visible_rows());
+    assert_eq!(view.scroll, 41 - list.visible_rows());
+    click(&mut view, &assets, list.highlight(list.visible_rows() - 2));
+    assert_eq!(view.selected, Some(39));
     click(&mut view, &assets, list.highlight(list.visible_rows() - 1));
-    assert_eq!(view.selected, Some(39));
+    assert_eq!(
+        view.selected,
+        Some(39),
+        "blank bottom slot is not selectable"
+    );
     click(&mut view, &assets, arrows[1]);
-    assert_eq!(view.scroll, 40 - list.visible_rows());
+    assert_eq!(view.scroll, 41 - list.visible_rows());
     assert_eq!(view.selected, Some(39));
+}
+#[test]
+fn refurbish_hover_pulses_on_ui_ticks_and_keeps_selected_band() {
+    let assets = assets();
+    let list = assets.conversion_list().unwrap();
+    let mut view = View {
+        mode: 3,
+        inspection: Some(inspection()),
+        ..Default::default()
+    };
+    let rect = list.highlight(1);
+    let point = Some([(rect[0] + rect[2]) * 0.5, (rect[1] + rect[3]) * 0.5]);
+    view.pointer(&assets, point);
+    for (tick, color) in [(0, 0xf76ed1e1), (15, 0x7f6ed1e1), (31, 0xff6ed1e1)] {
+        // The world/report clock stays frozen, as it does while paused.
+        view.ui_tick = tick;
+        let mut expected = Surface::solid();
+        expected.rect(rect, [color; 4]);
+        let surfaces = assets.surfaces(&view, 128).unwrap();
+        assert!(surfaces.iter().any(|s| s.vertices == expected.vertices));
+        assert_eq!(view.selected, None);
+        assert_eq!(view.logic_tick, 0);
+    }
+    click(&mut view, &assets, list.highlight(0));
+    view.pointer(&assets, point);
+    let surfaces = assets.surfaces(&view, 128).unwrap();
+    for (row, color) in [(0, 0xff288be1), (1, 0xff6ed1e1)] {
+        let mut expected = Surface::solid();
+        expected.rect(list.highlight(row), [color; 4]);
+        assert!(surfaces.iter().any(|s| s.vertices == expected.vertices));
+    }
+    view.pointer(&assets, None);
+    let surfaces = assets.surfaces(&view, 128).unwrap();
+    let mut hover = Surface::solid();
+    hover.rect(rect, [0xff6ed1e1; 4]);
+    assert!(!surfaces.iter().any(|s| s.vertices == hover.vertices));
+    // A selected row retains its solid blue band even under the pointer.
+    view.pointer(&assets, point);
+    view.selected = Some(1);
+    let surfaces = assets.surfaces(&view, 128).unwrap();
+    let mut selected = Surface::solid();
+    selected.rect(rect, [0xff288be1; 4]);
+    assert!(surfaces.iter().any(|s| s.vertices == selected.vertices));
+    assert!(!surfaces.iter().any(|s| s.vertices == hover.vertices));
+
+    view.selected = None;
+    for disabled in 0..3 {
+        let mut data = inspection();
+        data.permissions.convert = disabled != 0;
+        data.owned = disabled != 1;
+        view.inspection = Some(data);
+        view.action_pending = (disabled == 2).then(|| mpsc::channel().1);
+        view.pointer(&assets, point);
+        let surfaces = assets.surfaces(&view, 128).unwrap();
+        assert!(!surfaces.iter().any(|s| s.vertices == hover.vertices));
+        assert!(!view.enabled_cursor_hover(&assets, point));
+    }
+}
+
+#[test]
+fn refurbish_short_lists_disable_scrollbar_and_full_lists_admit_blank_slot() {
+    let assets = assets();
+    let list = assets.conversion_list().unwrap();
+    let visible = list.visible_rows();
+    let bounds = assets.conversion_scrollbar();
+    let arrows = ui::slider_arrows(bounds, true);
+    let track = ui::slider_track(bounds, true);
+    for count in [0, 1, visible - 1, visible, visible + 1, 40] {
+        let mut data = inspection();
+        data.conversions = (0..count)
+            .map(|i| crate::business_operations::Conversion {
+                kind: i as u32,
+                label: 129,
+                price: 100. + i as f32,
+            })
+            .collect();
+        let mut view = View {
+            mode: 3,
+            inspection: Some(data),
+            ..Default::default()
+        };
+        let enabled = count >= visible;
+        let maximum = if enabled { count - visible + 1 } else { 0 };
+        let surfaces = assets.surfaces(&view, 128).unwrap();
+        let mut background = Surface::solid();
+        let (rect, _) = ui::slider_background(track, true, enabled);
+        background.rect(rect, [if enabled { 0xcc183088 } else { 0xcc444444 }; 4]);
+        assert!(
+            surfaces
+                .iter()
+                .any(|s| s.vertices.starts_with(&background.vertices))
+        );
+        for tag in if enabled { [105, 93] } else { [108, 96] } {
+            assert!(
+                surfaces
+                    .iter()
+                    .any(|s| s.pixels[0] == tag && !s.vertices.is_empty())
+            );
+        }
+        let point = Some([(arrows[1][0] + arrows[1][2]) * 0.5, arrows[1][1] + 8.]);
+        assert_eq!(view.enabled_cursor_hover(&assets, point), enabled);
+        click(&mut view, &assets, arrows[1]);
+        assert_eq!(view.scroll, usize::from(enabled));
+        let point = Some([(track[0] + track[2]) * 0.5, track[1]]);
+        assert_eq!(view.enabled_cursor_hover(&assets, point), enabled);
+        view.mouse(&assets, point, true);
+        let bottom = Some([(track[0] + track[2]) * 0.5, track[3] + 30.]);
+        view.pointer(&assets, bottom);
+        view.mouse(&assets, bottom, false);
+        assert_eq!(view.scroll, maximum);
+        if enabled {
+            let surfaces = assets.surfaces(&view, 128).unwrap();
+            assert_eq!(
+                text(bold(&surfaces)).matches("Book Store").count(),
+                visible - 1
+            );
+            click(&mut view, &assets, list.highlight(visible - 2));
+            assert_eq!(view.selected, Some(count - 1));
+            view.selected = None;
+            click(&mut view, &assets, list.highlight(visible - 1));
+            assert_eq!(view.selected, None);
+        }
+        // Every real choice is selectable, including after either scroll clamp.
+        for index in 0..count {
+            view.scroll = index.min(maximum);
+            let row = index - view.scroll;
+            click(&mut view, &assets, list.highlight(row));
+            assert_eq!(view.selected, Some(index));
+        }
+        view.scroll = usize::MAX;
+        view.pointer(&assets, None);
+        assert_eq!(view.scroll, maximum);
+    }
 }
 #[test]
 fn demolition_draws_white_header_and_quote_then_submits_demolition() {
@@ -521,4 +791,33 @@ fn supplied_action_pages_build_through_production_surface_path() {
         );
         assert!(surfaces.iter().map(|s| s.vertices.len()).sum::<usize>() > 100);
     }
+}
+
+#[test]
+fn trade_completion_cancels_subcontrol_input_and_reloads_inspection() {
+    let assets = assets();
+    let mut view = View {
+        building: Some(17),
+        mode: 2,
+        info: 1,
+        inspection: Some(inspection()),
+        ..Default::default()
+    };
+    let p = Some([
+        (assets.layout.action[0] + assets.layout.action[2]) / 2.,
+        (assets.layout.action[1] + assets.layout.action[3]) / 2.,
+    ]);
+    view.mouse(&assets, p, true);
+    assert!(view.captured());
+    view.trade_completed(16);
+    assert!(view.captured());
+    assert!(!view.refresh);
+    view.trade_completed(17);
+    assert!(!view.captured());
+    assert_eq!(view.mode, 0);
+    assert_eq!(view.info, 0);
+    assert!(view.refresh);
+    view.mouse(&assets, p, false);
+    assert!(view.action.is_none());
+    assert_eq!(view.take_tutorial_control(), None);
 }

@@ -1,6 +1,6 @@
 //! Player comparison panel drawing and input (original 426ba0/427210/425900).
 //! The state lives in `openmt2001::comparison`.
-pub use openmt2001::comparison::{Data, Runtime, Snapshot, State, order};
+pub use openmt2001::comparison::{Data, Presentation, Runtime, Snapshot, State, order};
 
 /// Test helper: build the live comparison data and check it against the world.
 #[cfg(any(test, feature = "test-support"))]
@@ -60,6 +60,8 @@ pub struct View {
     dirty: bool,
     up: [[bool; 6]; 9],
     live: bool,
+    presentation: Presentation,
+    presentation_mode: usize,
     chat_pressed: Option<usize>,
     /// Original 427210 under interface mode 3 (City View): the panel is held
     /// open and its open/close toggle (row 8) is hidden.
@@ -72,6 +74,8 @@ pub struct View {
 impl View {
     pub fn new(data: Data) -> Self {
         Self {
+            presentation: Presentation::new(&data.values(State::new(data.objective).mode)),
+            presentation_mode: State::new(data.objective).mode,
             state: State::new(data.objective),
             data,
             prepared: None,
@@ -149,17 +153,29 @@ impl View {
         self.live = old.live;
         if self.live {
             self.data = old.data.clone();
+            self.presentation = old.presentation.clone();
+            self.presentation_mode = old.presentation_mode;
+        } else {
+            self.presentation = Presentation::new(&self.data.values(self.state.mode));
+            self.presentation_mode = self.state.mode;
         }
         self.cancel_press();
+        // Replacing the scene does not release a held portrait. chat_mouse
+        // still requires the release to resolve to the same player.
+        self.chat_pressed = old.chat_pressed;
         self.prepared = None;
     }
     pub fn apply_live(&mut self, snapshot: &Snapshot) {
         // A poll sent before a mode click can arrive after it. Wait for the
         // worker's selected-mode acknowledgement before accepting its rows.
         if snapshot.mode == self.state.mode {
-            self.dirty |= self.data != snapshot.data || self.up != snapshot.up;
+            self.dirty |= self.data != snapshot.data
+                || self.up != snapshot.up
+                || self.presentation != snapshot.presentation;
             self.data = snapshot.data.clone();
             self.up = snapshot.up;
+            self.presentation = snapshot.presentation.clone();
+            self.presentation_mode = snapshot.mode;
             self.live = true;
         }
     }
@@ -234,6 +250,11 @@ impl View {
         renderer: &openmt2001::render::Renderer,
         players: &[[u8; 440]],
     ) -> Result<(), String> {
+        if !self.live && self.presentation_mode != self.state.mode {
+            self.presentation.select(&self.data.values(self.state.mode));
+            self.presentation_mode = self.state.mode;
+            self.dirty = true;
+        }
         if self.dirty || self.prepared.is_none() {
             self.prepared = Some(assets.prepare(
                 renderer,
@@ -241,6 +262,7 @@ impl View {
                 players,
                 &self.data.values(self.state.mode),
                 &self.up[self.state.mode],
+                &self.presentation,
                 self.hover,
                 self.pressed,
                 self.toggle_visible(),
@@ -334,6 +356,7 @@ pub struct Assets {
     chat_art: crate::chat_panel::Art,
     colors: [u32; 10],
     icons: [usize; 10],
+    chat_portraits: [[usize; 3]; 10],
     suncolors: openmt2001::lighting::SunColors,
 }
 impl Assets {
@@ -419,12 +442,25 @@ impl Assets {
         add_background(&mut open, &open_regions, 9, body)?;
         let mut colors = [0; 10];
         let mut icons = [0; 10];
+        let mut chat_portraits = [[0; 3]; 10];
         for i in 0..10 {
             colors[i] =
                 u32::from_le_bytes(image.at(0x541af0 + i as u32 * 40, 4)?.try_into().unwrap());
             icons[i] =
                 u32::from_le_bytes(image.at(0x541b00 + i as u32 * 40, 4)?.try_into().unwrap())
                     as usize;
+        }
+        // 419fa0 installs the 541b00 portrait table in normal/held/hover
+        // image slots; the table itself stores normal/hover/held.
+        for (token, states) in chat_portraits.iter_mut().enumerate() {
+            for (state, texture) in states.iter_mut().enumerate() {
+                *texture = u32::from_le_bytes(
+                    image
+                        .at(0x541b00 + token as u32 * 40 + [0, 8, 4][state], 4)?
+                        .try_into()
+                        .unwrap(),
+                ) as usize;
+            }
         }
         Ok(Self {
             base: [closed, open],
@@ -437,6 +473,7 @@ impl Assets {
             chat_art: crate::chat_panel::Art::load(index, archive, body)?,
             colors,
             icons,
+            chat_portraits,
             suncolors: openmt2001::lighting::SunColors::parse(
                 &std::fs::read(installer.join("Standard/SUNCOLS.tga"))
                     .map_err(|e| e.to_string())?,
@@ -461,11 +498,11 @@ impl Assets {
     }
     fn chat_glyphs(&self, text: &[u8]) -> Result<Vec<u8>, String> {
         // 41a510's editor and chat history both draw through 4e7690.
-        openmt2001::prompt_format::map_text(
-            text,
+        crate::ui::literal_text(
+            &self.tab,
             self.strings.first().ok_or("Missing chat language map")?,
+            text,
         )
-        .ok_or("Unmapped chat byte".into())
     }
     pub fn chat_text_width(&self, text: &[u8]) -> Result<i32, String> {
         crate::ui::text_width(&self.tab, &self.chat_glyphs(text)?, 1.)
@@ -515,18 +552,19 @@ impl Assets {
         let mut shapes = Surface::solid();
         let mut surfaces = Vec::new();
         use crate::chat_panel::glyphs;
-        let mut bottom = 478.;
-        for line in chat.lines.iter().rev() {
+        // 452250/452370 draws oldest first, at the normal font size. The
+        // newest origin is always (200, 460); long lines reach the screen edge.
+        let first_y = 470. - 10. * chat.lines.len() as f32;
+        for (row, line) in chat.lines.iter().enumerate() {
             let color = line.color(&self.colors);
-            ui::text_fit(
+            ui::text(
                 &mut fonts,
                 &self.tab,
                 &self.chat_glyphs(&line.text)?,
-                [194., bottom - 14., 636., bottom],
+                [200., first_y + 10. * row as f32, 640., 480.],
                 false,
                 color,
             )?;
-            bottom -= 14.;
         }
         if panel.open {
             let layout = &self.chat_art.layout;
@@ -538,7 +576,7 @@ impl Assets {
             );
             shapes.rect(layout.to, [0xff1f2f75; 4]);
             shapes.rect(layout.input, [0xff1f2f75; 4]);
-            ui::text_fit(
+            ui::text_widget_style4(
                 &mut fonts,
                 &self.tab,
                 self.strings
@@ -546,10 +584,9 @@ impl Assets {
                     .map(Vec::as_slice)
                     .unwrap_or(&glyphs(b"Chat")),
                 layout.title,
-                false,
                 0xffffffff,
             )?;
-            ui::text_fit(
+            ui::text_widget_style3(
                 &mut fonts,
                 &self.tab,
                 self.strings
@@ -557,40 +594,48 @@ impl Assets {
                     .map(Vec::as_slice)
                     .unwrap_or(&glyphs(b"To:")),
                 layout.to,
-                false,
                 0xffffffff,
             )?;
-            for (&bounds, row) in layout.icons.iter().zip(crate::chat_panel::other_rows(chat)) {
+            use crate::chat_panel::Target;
+            for (&bounds, row) in layout.icons.iter().zip(panel.recipient_rows(chat)) {
                 let token = chat.snapshot.rows[row].player.token;
+                let state = panel.image_state(Target::Recipient(row), layout, chat);
                 if let Ok(token) = usize::try_from(token)
-                    && let Some(&texture) = self.icons.get(token)
+                    && let Some(states) = self.chat_portraits.get(token)
+                    && let Some(texture) = self.generic.get(states[state])
                 {
-                    let mut icon = self.generic[texture].clone();
+                    let mut icon = texture.clone();
                     let [l, t, r, b] = bounds;
-                    let color = if panel.recipients.0[row] {
-                        0xffffffff
-                    } else {
-                        0x607f7f7f
-                    };
                     icon.quad(
                         [[l, t], [l, b], [r, b], [r, t]],
                         [[0., 0.], [0., 1.], [1., 1.], [1., 0.]],
-                        [color; 4],
+                        [0xffffffff; 4],
                     );
                     surfaces.push(icon);
                 }
             }
-            for (id, bounds, color) in [
-                (1483, layout.all, 0xffff8800),
-                (1761, layout.close, 0xffb20c0c),
+            for (target, id, bounds, textures) in [
+                (Target::All, 1483, layout.all, [82, 84, 83]),
+                (Target::Cancel, 1761, layout.close, [85, 87, 86]),
             ] {
-                shapes.rect(bounds, [color; 4]);
-                ui::text_fit(
+                let state = panel.image_state(target, layout, chat);
+                let mut button = self
+                    .generic
+                    .get(textures[state])
+                    .ok_or("Missing Chat action texture")?
+                    .clone();
+                let [l, t, r, b] = bounds;
+                button.quad(
+                    [[l, t], [l, b], [r, b], [r, t]],
+                    [[0., 0.], [0., 1.], [1., 1.], [1., 0.]],
+                    [0xffffffff; 4],
+                );
+                surfaces.push(button);
+                ui::text_widget_style4(
                     &mut fonts,
                     &self.tab,
                     self.strings.get(id).map(Vec::as_slice).unwrap_or(&[]),
                     bounds,
-                    false,
                     0xffffffff,
                 )?;
             }
@@ -628,12 +673,22 @@ impl Assets {
         players: &[[u8; 440]],
         rows: &[(usize, f32)],
         up: &[bool; 6],
+        presentation: &Presentation,
         hover: Option<usize>,
         pressed: Option<usize>,
         toggle: bool,
         selector_colour: u32,
     ) -> Result<openmt2001::render::PreparedScene, String> {
-        let mut surfaces = self.surfaces(state, players, rows, up, hover, pressed, toggle)?;
+        let mut surfaces = self.surfaces(
+            state,
+            players,
+            rows,
+            up,
+            presentation,
+            hover,
+            pressed,
+            toggle,
+        )?;
         self.shade_selector(&mut surfaces, state.open, selector_colour);
         let draws: Vec<_> = surfaces.iter().map(crate::ui::Surface::draw).collect();
         renderer.prepare(
@@ -679,6 +734,7 @@ impl Assets {
         players: &[[u8; 440]],
         rows: &[(usize, f32)],
         up: &[bool; 6],
+        presentation: &Presentation,
         hover: Option<usize>,
         pressed: Option<usize>,
         toggle: bool,
@@ -753,10 +809,10 @@ impl Assets {
         }
         let values: Vec<_> = rows.iter().map(|r| r.1).collect();
         let order = order(&values);
-        let greatest = order.first().map_or(0., |&i| values[i]);
         for slot in 0..6 {
             let color = if let Some(&row) = order.get(slot) {
-                let (player, value) = rows[row];
+                let (player, _) = rows[row];
+                let value = presentation.amounts[row].displayed;
                 let p = players.get(player).ok_or("comparison player index")?;
                 let character = u32::from_le_bytes(p[0x14c..0x150].try_into().unwrap()) as usize;
                 let color = *self
@@ -776,14 +832,7 @@ impl Assets {
                     row_icons.push(cash);
                     text_bounds[0] += 13.;
                     let name = &p[0x154..];
-                    let end = name
-                        .iter()
-                        .position(|b| *b == 0)
-                        .ok_or("unterminated comparison name")?;
-                    let name = name[..end]
-                        .iter()
-                        .map(|b| b.checked_sub(32).ok_or("comparison name glyph"))
-                        .collect::<Result<Vec<_>, _>>()?;
+                    let name = self.chat_glyphs(name)?;
                     ui::text_fit(&mut fonts, &self.tab, &name, text_bounds, false, 0xffffffff)?;
                     let integer =
                         openmt2001::x87::Sum::from_f32(value).map_or(0, |v| v.ftol_low_word());
@@ -828,11 +877,7 @@ impl Assets {
                         0xffffffff,
                     )?;
                     let mut bar = bounds[17 + slot * 7];
-                    let fraction = if greatest > 0. {
-                        value.max(0.) / greatest
-                    } else {
-                        0.
-                    };
+                    let fraction = presentation.bars[slot];
                     bar[2] = bar[0] + (bar[2] - bar[0]) * fraction;
                     let border = bounds[12 + slot * 7];
                     let width = f64::from(border[2] - border[0]).trunc();

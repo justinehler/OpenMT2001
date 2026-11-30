@@ -1,8 +1,10 @@
 //! Inputs the strategic Locator (40f550 / 411140 / 411860) reads at one
 //! worker boundary, and the poll and colour writes it hands back. The binary's
 //! `locator::strategic` runs the Locator over them.
+use crate::executable::text_fields::TextEntry;
 use crate::{business_pool::BusinessCatalog, pe::PeImage};
 use std::sync::Arc;
+pub mod activity;
 
 fn word(b: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
@@ -36,7 +38,11 @@ impl Tables {
             commodity_order: words(image, 0x53c218, 4)?,
             business_count: word(image.at(0x525c30, 4)?, 0),
             commodity_count: word(image.at(0x525c54, 4)?, 0),
-            property_labels: words(image, 0x5385a0, 88)?,
+            property_labels: (0..52)
+                .map(|i| image.text_id(TextEntry::CategoryLabel(i)))
+                .collect::<Result<Vec<_>, _>>()?
+                .try_into()
+                .map_err(|_| "property label extent")?,
             default_colors: words(image, 0x535920, 4)?,
             owner_palette: words(image, 0x541af0, 40)?,
         })

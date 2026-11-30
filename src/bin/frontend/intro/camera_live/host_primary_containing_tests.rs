@@ -20,6 +20,8 @@ pub(crate) fn inspection_products(
     let (camera, controls) = crate::intro::fresh_city_camera();
     let now = Instant::now();
     Inspection {
+        navigator_input: None,
+        citizen: Default::default(),
         tutorial_start: Default::default(),
         smoke_draw: None,
         smoke_state: None,
@@ -118,6 +120,7 @@ pub(crate) fn inspection_products(
         navigator: PreparedScene::default(),
         navigator_owners: Vec::new(),
         navigator_bounds: navigator_bounds,
+        navigator_hover: Default::default(),
         navigator_pressed: false,
         tutorial_go_to_block_pressed: false,
         tooltip: None,

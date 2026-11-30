@@ -11,53 +11,16 @@ pub struct Catalogs {
 }
 
 pub(crate) fn business_names<'a>(
-    image: &crate::pe::PeImage<'a>,
+    image: &'a crate::pe::PeImage<'_>,
 ) -> Result<std::collections::BTreeMap<&'a str, usize>, String> {
-    let mut names = std::collections::BTreeMap::new();
-    let mut at = 0x4d90a2;
-    // Read the actual enum registrations, including their float ID operands.
-    for id in 0..45 {
-        let push = image.at(at, 5)?;
-        if push[0] != 0x68 {
-            return Err("unsupported business enum registration".into());
-        }
-        let address = u32::from_le_bytes(push[1..].try_into().unwrap());
-        let bytes = image.at(address, 64)?;
-        let end = bytes
-            .iter()
-            .position(|b| *b == 0)
-            .ok_or("unterminated business name")?;
-        let name = std::str::from_utf8(&bytes[..end]).map_err(|_| "invalid business name")?;
-        at += 5;
-        let value = image.at(at, 5)?;
-        let bits = if value[0] == 0x6a {
-            at += 2;
-            value[1] as u32
-        } else if value[0] == 0x68 {
-            at += 5;
-            u32::from_le_bytes(value[1..].try_into().unwrap())
-        } else {
-            return Err("unsupported business enum value".into());
-        };
-        if f32::from_bits(bits) != id as f32 {
-            return Err("nonsequential business enum".into());
-        }
-        let call = image.at(at, 10)?;
-        if call[..6] != [0xb9, 0xb0, 0xaa, 0x93, 0, 0xe8] {
-            return Err("unsupported business enum binding".into());
-        }
-        let destination = at
-            .wrapping_add(10)
-            .wrapping_add(u32::from_le_bytes(call[6..10].try_into().unwrap()));
-        if destination != 0x4d64a0 {
-            return Err("unexpected business enum binder".into());
-        }
-        at += 10;
-        if names.insert(name, id).is_some() {
-            return Err("duplicate business enum name".into());
-        }
-    }
-    Ok(names)
+    image
+        .registrations(crate::executable::schema::RegistrationFamily::Businesses)?
+        .iter()
+        .map(|entry| {
+            let name = std::str::from_utf8(&entry.name).map_err(|_| "invalid business name")?;
+            Ok((name, entry.ordinal as usize))
+        })
+        .collect()
 }
 
 impl Catalogs {
@@ -1021,7 +984,7 @@ mod tests {
                 auxiliary: &mut auxiliary,
                 animations: &mut crate::resident::ResidentAnimationPool::default(),
                 animation_settings: &crate::resident::ResidentAnimationSettings {
-                    ranges: [[[0; 2]; 14]; 5],
+                    ranges: vec![[[0; 2]; 14]; 5],
                 },
                 bindings: &[ResidentBinding {
                     resident_reference: 0,

@@ -824,7 +824,7 @@ mod campaign_picker_tests {
         for phase in 0..33 {
             let mut shapes = Surface::solid();
             panel.character_slot_backgrounds(&mut shapes);
-            assert_eq!(shapes.vertices.len(), 14 * 6);
+            assert_eq!(shapes.vertices.len(), 23 * 6);
             let quads = shapes.vertices.as_chunks::<6>().0;
             assert_eq!(quads[0][0][..2], [20., 90.]);
             assert_eq!(quads[0][2][..2], [108., 254.]);
@@ -832,14 +832,65 @@ mod campaign_picker_tests {
             assert_eq!(shapes.alpha[0], 255 - ((phase * 8) & 255) as u8);
             assert_eq!(&shapes.alpha[6..12], &[0xbb; 6]);
             // All six name bars and lower rows cover the marker completely.
-            for quad in &quads[2..] {
+            for quad in &quads[7..19] {
                 assert!(quad.iter().all(|v| v[3..6] == [0., 10. / 255., 75. / 255.]));
             }
-            assert!(shapes.alpha[12..].iter().all(|&alpha| alpha == 255));
+            assert!(shapes.alpha[42..].iter().all(|&alpha| alpha == 255));
             assert!(panel.advance_highlight());
         }
         panel.character_screen = false;
         assert!(!panel.advance_highlight());
+    }
+
+    #[test]
+    fn character_selection_backings_match_original_colors_and_layer_order() {
+        let mut panel = panel();
+        for (part, bounds) in panel.character_panel.bounds.iter_mut().enumerate() {
+            let x = part as f32 * 10.;
+            *bounds = [x, 20., x + 8., 40.];
+        }
+        let mut shapes = Surface::solid();
+        panel.character_slot_backgrounds(&mut shapes);
+        let mut expected: Vec<(usize, [u32; 4])> =
+            vec![(8, [0xbb000a28; 4]), (62, [0xbb000a28; 4])];
+        for part in [22, 68, 61] {
+            expected.push((part, [0xff909090, 0xff909090, 0x7f909090, 0x7f909090]));
+        }
+        expected.push((68, [0xff000a4b; 4]));
+        for slot in 0..6 {
+            expected.push((34 - slot, [0xff000a4b; 4]));
+            expected.push((15 + slot, [0xff000a4b; 4]));
+        }
+        for part in [63, 64] {
+            expected.push((part, [0xff01762f; 4]));
+        }
+        for part in [65, 66] {
+            expected.push((part, [0xff1b254b; 4]));
+        }
+        assert_eq!(shapes.vertices.len(), (1 + expected.len()) * 6);
+        for (quad, (part, colors)) in expected.into_iter().enumerate() {
+            let [l, t, r, b] = panel.character_panel.bounds[part];
+            for (vertex, (point, color)) in [
+                ([l, t], colors[0]),
+                ([l, b], colors[1]),
+                ([r, b], colors[2]),
+                ([l, t], colors[0]),
+                ([r, b], colors[2]),
+                ([r, t], colors[3]),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let index = (quad + 1) * 6 + vertex;
+                assert_eq!(shapes.vertices[index][..2], point, "part {part}");
+                assert_eq!(
+                    shapes.vertices[index][3..6],
+                    [16, 8, 0].map(|shift| ((color >> shift) & 255) as f32 / 255.),
+                    "part {part}"
+                );
+                assert_eq!(shapes.alpha[index], (color >> 24) as u8, "part {part}");
+            }
+        }
     }
     #[test]
     fn singleplayer_text_style_campaign_slots_use_small_font_and_lobby_alignment() {
@@ -1189,8 +1240,8 @@ mod tutorial_progress_tests {
     fn none_done_selects_first_without_ticks() {
         let catalog = catalog();
         assert_eq!(tutorial_preselection(&catalog), Some(0));
-        assert_eq!(tutorial_tick_rows(Some(&catalog)).collect::<Vec<_>>(), []);
-        assert_eq!(tutorial_tick_rows(None).collect::<Vec<_>>(), []);
+        assert!(tutorial_tick_rows(Some(&catalog)).next().is_none());
+        assert!(tutorial_tick_rows(None).next().is_none());
     }
 
     #[test]
@@ -1249,7 +1300,7 @@ mod tutorial_progress_tests {
         );
         crate::campaign_store::load_progress(&mut restarted, &bob).unwrap();
         assert_eq!(tutorial_preselection(&restarted), Some(0));
-        assert_eq!(tutorial_tick_rows(Some(&restarted)).collect::<Vec<_>>(), []);
+        assert!(tutorial_tick_rows(Some(&restarted)).next().is_none());
         crate::campaign_store::load_progress(&mut restarted, &alice).unwrap();
         assert_eq!(tutorial_preselection(&restarted), Some(2));
         assert_eq!(
@@ -2981,10 +3032,24 @@ impl SinglePlayer {
     fn character_slot_backgrounds(&self, shapes: &mut Surface) {
         let b = &self.character_panel.bounds;
         self.highlight.paint(shapes, b[23]); // SELECTP1: local campaign slot
-        shapes.rect(b[8], [0xbb000a28; 4]);
+        // 0x4a8730 paints matching Players/Scenario backings, then three
+        // grey gradients. The biography gradient is covered by opaque navy.
+        for part in [8, 62] {
+            shapes.rect(b[part], [0xbb000a28; 4]);
+        }
+        for part in [22, 68, 61] {
+            shapes.rect(b[part], [0xff909090, 0xff909090, 0x7f909090, 0x7f909090]);
+        }
+        shapes.rect(b[68], [0xff000a4b; 4]);
         for slot in 0..6 {
             shapes.rect(b[34 - slot], [0xff000a4b; 4]);
             shapes.rect(b[15 + slot], [0xff000a4b; 4]);
+        }
+        for part in [63, 64] {
+            shapes.rect(b[part], [0xff01762f; 4]);
+        }
+        for part in [65, 66] {
+            shapes.rect(b[part], [0xff1b254b; 4]);
         }
     }
     /// An active opponent slot shows its character's name; any other shows
@@ -3079,11 +3144,7 @@ impl SinglePlayer {
         )?;
         if self.character_screen {
             self.character_slot_backgrounds(&mut shapes);
-            for part in [62, 68] {
-                shapes.rect(b[part], [0xee000530; 4]);
-            }
             for (part, id) in [(22, 0x694), (61, 0x6a7)] {
-                shapes.rect(b[part], [0xff909090, 0xff909090, 0x80909090, 0x80909090]);
                 let mut r = b[part];
                 r[1] += 4.;
                 ui::text(
@@ -3177,7 +3238,6 @@ impl SinglePlayer {
             let first = self.biography_first_for_rows(layout.lines.len());
             layout.paint(&mut scenario_list_fonts, &self.scenario_list_tab, first)?;
             for (part, id) in [(63, 0x64f), (64, 0x757)] {
-                shapes.rect(b[part], [0xff01762f; 4]);
                 ui::section_header(&mut fonts, &self.tab, &self.strings[id], b[part])?;
             }
             ui::text(
@@ -4011,7 +4071,7 @@ mod campaign_description_tests {
         assert_eq!(fractional.origin, [5., 3.]);
         assert!(CampaignDescription::new(&tab, &[1], [0., 0., 22., 24.]).is_err());
         assert!(CampaignDescription::new(&tab, &[1], [0., f32::NAN, 31., 24.]).is_err());
-        let forced = CampaignDescription::new(&tab, &[1, 28, 46, 2], [0., 0., 100., 24.]).unwrap();
+        let forced = CampaignDescription::new(&tab, &[1, 60, 78, 2], [0., 0., 100., 24.]).unwrap();
         assert_eq!(forced.offsets, [0, 3, 5]);
         let empty = CampaignDescription::new(&tab, &[], [0., 0., 31., 24.]).unwrap();
         assert_eq!(empty.offsets, [0]);
@@ -4372,11 +4432,11 @@ mod campaign_description_tests {
 
     #[test]
     #[cfg(feature = "capture")]
-    #[ignore = "requires SHA-pinned supplied assets, offscreen GPU and output directory"]
+    #[ignore = "requires SHA-pinned supplied assets and offscreen GPU"]
     fn capture_starting_out_description_component() {
         let supplied = Supplied::read();
         let mut panel = supplied.panel();
-        let output = PathBuf::from(std::env::var("OPENMT2001_DESCRIPTION_CAPTURE_DIR").unwrap());
+        let output = openmt2001::fixtures::scratch("DESCRIPTION_CAPTURE_DIR");
         assert!(output.is_dir());
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         if cfg!(windows) {

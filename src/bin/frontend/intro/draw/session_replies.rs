@@ -2,10 +2,36 @@
 use super::*;
 use openmt2001::stall::SenderExt;
 
+enum ReplyError {
+    Other(String),
+    End(String),
+}
+impl From<String> for ReplyError {
+    fn from(error: String) -> Self {
+        Self::Other(error)
+    }
+}
+impl From<&str> for ReplyError {
+    fn from(error: &str) -> Self {
+        Self::Other(error.into())
+    }
+}
+
 impl Intro {
     /// Returns whether the fresh city should be refreshed after the result
     /// screen has had its turn.
-    pub(super) fn poll_session_replies(&mut self) -> Result<bool, String> {
+    pub(in crate::intro) fn poll_session_replies(&mut self) -> Result<bool, String> {
+        match self.poll_session_replies_inner() {
+            Ok(refresh) => Ok(refresh),
+            Err(ReplyError::Other(error)) => Err(error),
+            Err(ReplyError::End(error)) => {
+                self.recover_direct_end(error)?;
+                Ok(false)
+            }
+        }
+    }
+
+    fn poll_session_replies_inner(&mut self) -> Result<bool, ReplyError> {
         let mut refresh = false;
         let mut tutorial_completed = false;
         if let Some(view) = &mut self.inspection {
@@ -22,7 +48,8 @@ impl Intro {
                 &mut self.started,
                 &mut self.last_sample,
                 effects,
-            )?;
+            )
+            .map_err(ReplyError::End)?;
             if let Some(status) = &mut view.live_status {
                 status.end_presentation = pending;
             }
@@ -132,6 +159,11 @@ impl Intro {
             if let Some(receiver) = &view.status_pending {
                 match receiver.try_recv() {
                     Ok(mut status) => {
+                        if status.direct_end_pending
+                            && let Some(error) = &status.failure
+                        {
+                            return Err(ReplyError::End(error.clone()));
+                        }
                         if let Some(previous) = &mut view.live_status {
                             status
                                 .end_presentation
@@ -145,7 +177,8 @@ impl Intro {
                             &mut self.started,
                             &mut self.last_sample,
                             effects,
-                        )?;
+                        )
+                        .map_err(ReplyError::End)?;
                         view.prompts = status.prompt_state.clone();
                         // Live queues are advanced on the worker inside the
                         // panel walk. Standalone presenters retain their clock
@@ -187,6 +220,9 @@ impl Intro {
                             &status.demolished_buildings,
                         ) {
                             view.focus_category(category, &self.assets.selection);
+                        }
+                        for &building in &status.traded_buildings {
+                            view.operations.trade_completed(building);
                         }
                         view.apply_status_camera_events(
                             &status,
@@ -237,7 +273,9 @@ impl Intro {
                         if let (Some(locator), Some(rows)) =
                             (&mut view.locator, status.city_people_rows.take())
                         {
-                            locator.apply_people_rows(rows);
+                            if !locator.activity_watched() {
+                                locator.apply_people_rows(rows);
+                            }
                         }
                         if let (Some(comparison), Some(snapshot)) =
                             (&mut view.comparison, &status.comparison)
@@ -269,9 +307,14 @@ impl Intro {
                                 view.save_dialog.fail(format!("Save failed: {error}"));
                             }
                         }
+                        if status.result_notice {
+                            view.game_options.close();
+                            view.options_ack.cancel();
+                        }
                         view.game_options.set_save_disabled(
                             !view.options_ack.ready()
                                 || status.tutorial_session
+                                || status.result_notice
                                 || status.network_enabled
                                 || status.failure.is_some()
                                 || view
@@ -288,6 +331,15 @@ impl Intro {
                     Err(mpsc::TryRecvError::Empty) => {}
                     Err(mpsc::TryRecvError::Disconnected) => {
                         view.status_pending = None;
+                        if view
+                            .live_status
+                            .as_ref()
+                            .is_some_and(|s| s.direct_end_pending)
+                        {
+                            return Err(ReplyError::End(
+                                "Direct End: session disconnected before completion".into(),
+                            ));
+                        }
                     }
                 }
             }
@@ -446,7 +498,7 @@ impl Intro {
 
 /// Apply on the event thread; acknowledge only completed work. In particular a
 /// spawned music decoder is pending until its output is decoded and attached.
-fn apply_end_effects(
+pub(in crate::intro) fn apply_end_effects(
     view: &mut Inspection,
     assets: &mut Assets,
     menu_camera: &mut Option<MenuCamera>,
@@ -457,30 +509,34 @@ fn apply_end_effects(
     let mut pending = Vec::new();
     for effect in effects {
         // The receipt records an error before it leaves this draw boundary.
-        if !effect.apply(|step, first| {
-            let frontend = step == crate::live_host::camera_bridge::EndPresentation::Frontend;
-            let ready = camera_live::direct_end::legacy(view, assets, step, first)?;
-            if frontend && first {
-                // Complete4952f0/4836e0 here, inside the receipt. A queued
-                // end_menu_camera must not hide a later setup failure.
-                let camera = assets
-                    .end_menu_camera
-                    .take()
-                    .ok_or("End menu camera absent")?;
-                let mut orbit = MenuCamera::new(camera);
-                if assets
-                    .process_runtime
-                    .performance_nonzero()
-                    .map_err(|e| e.to_string())?
-                {
-                    orbit.target_height = 15.;
+        let step = effect.step().clone();
+        if !effect
+            .apply(|step, first| {
+                let frontend = step == crate::live_host::camera_bridge::EndPresentation::Frontend;
+                let ready = camera_live::direct_end::legacy(view, assets, step, first)?;
+                if frontend && first {
+                    // Complete4952f0/4836e0 here, inside the receipt. A queued
+                    // end_menu_camera must not hide a later setup failure.
+                    let camera = assets
+                        .end_menu_camera
+                        .take()
+                        .ok_or("End menu camera absent")?;
+                    let mut orbit = MenuCamera::new(camera);
+                    if assets
+                        .process_runtime
+                        .performance_nonzero()
+                        .map_err(|e| e.to_string())?
+                    {
+                        orbit.target_height = 15.;
+                    }
+                    *menu_camera = Some(orbit);
+                    *started = Instant::now();
+                    *last_sample = None;
                 }
-                *menu_camera = Some(orbit);
-                *started = Instant::now();
-                *last_sample = None;
-            }
-            Ok(ready)
-        })? {
+                Ok(ready)
+            })
+            .map_err(|error| format!("Direct End {step:?}: {error}"))?
+        {
             pending.push(effect);
         }
     }

@@ -12,6 +12,8 @@ fn capture_saved_preview_manager_stats() {
         let parameter=openmt2001::fixtures::path("PARAMETERS");
         let language=exe_path.parent().unwrap().parent().unwrap().join("US/language/usa");
         let inputs=SceneInputs {
+        game_data: test_game_data(&executable),
+        capabilities: openmt2001::executable::notice::Report::current(),
             process_runtime: None, //legacy fixture, not a process-owner assertion
             compatibility: crate::compatibility::Mode::StrictV14,style:test_board_style(&executable),time_runtime:Default::default(),
             profile_root:openmt2001::fixtures::scratch("FRONTEND").join("stats-capture-profile"),
@@ -67,6 +69,8 @@ fn capture_saved_preview_strategic_composition() {
         let parameter = openmt2001::fixtures::path("PARAMETERS");
         let language = exe_path.parent().unwrap().parent().unwrap().join("US/language/usa");
         let inputs = SceneInputs {
+        game_data: test_game_data(&executable),
+        capabilities: openmt2001::executable::notice::Report::current(),
             process_runtime: None, //legacy fixture, not a process-owner assertion
             compatibility: crate::compatibility::Mode::StrictV14,
             style: test_board_style(&executable),

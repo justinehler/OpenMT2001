@@ -13,13 +13,12 @@ fn card_body(request: &Request, strings: &[Vec<u8>]) -> Result<Vec<Vec<u8>>, Str
         .actor
         .iter()
         .position(|b| *b == 0)
-        .ok_or("unterminated card actor name")?;
+        .unwrap_or(card.actor.len());
     // 41bdf0 passes the code-page name to 441150 -> 4e7fe0 -> 4e7690.
-    let name = openmt2001::prompt_format::map_text(
+    let name = openmt2001::prompt_format::map_text_lossy(
         &card.actor[..end],
         strings.first().ok_or("card language map missing")?,
-    )
-    .ok_or("card language map truncated")?;
+    );
     // 41c906/41c947 use 441150 -> 4e8410 -> 4e7fe0, just as 41b800 does.
     // This also expands block references inside the card name in the notice.
     let mut body = vec![
@@ -72,6 +71,7 @@ fn card_body(request: &Request, strings: &[Vec<u8>]) -> Result<Vec<Vec<u8>>, Str
 #[allow(clippy::too_many_arguments)]
 fn text_quads(
     tab: &[u8],
+    language: &[u8],
     paragraphs: &[Vec<u8>],
     bounds: [f32; 4],
     center: bool,
@@ -88,7 +88,7 @@ fn text_quads(
             .try_into()
             .unwrap(),
     );
-    let rows = text_rows(tab, paragraphs, bounds, x_margin)?;
+    let rows = text_rows(tab, language, paragraphs, bounds, x_margin)?;
     let count = rows.len().max(1) as f64;
     let pitch = height + line_gap;
     let top = (f64::from(bounds[1]) + f64::from(y_margin)).trunc() as f32
@@ -132,17 +132,19 @@ const BODY_LINE_GAP: i32 = 2;
 
 fn text_rows(
     tab: &[u8],
+    language: &[u8],
     paragraphs: &[Vec<u8>],
     bounds: [f32; 4],
     x_margin: i32,
 ) -> Result<Vec<Vec<u8>>, String> {
     let mut rows = Vec::new();
     for text in paragraphs {
-        let (offsets, copy) = wrap_with_gap(
+        let (offsets, copy) = wrap_with_language(
             tab,
             text,
             (f64::from(bounds[2]) - f64::from(bounds[0]) - f64::from(x_margin) * 2.).trunc() as i32,
             -1,
+            language,
         )?;
         for pair in offsets.windows(2) {
             let end = pair[1].saturating_sub(1).min(copy.len());
@@ -203,6 +205,25 @@ pub struct Assets {
     pub button: [f32; 4],
 }
 impl Assets {
+    /// Synthetic prompt geometry and fonts for frontend integration tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn synthetic_frontend(strings: Vec<Vec<u8>>) -> Self {
+        Self {
+            main: [180., 120., 500., 320.],
+            input_bounds: [170., 100., 510., 330.],
+            base: vec![],
+            portrait: Surface::solid(),
+            card_portraits: vec![],
+            buttons: vec![],
+            fonts: vec![vec![Surface::solid()]; 2],
+            tabs: vec![ui::synthetic_text_font(8, 12); 2],
+            strings,
+            warning_strings: Default::default(),
+            title: [180., 100., 500., 120.],
+            body: [180., 120., 500., 260.],
+            button: [290., 280., 390., 310.],
+        }
+    }
     pub fn apply_board(
         &mut self,
         board: &openmt2001::packed_language::PackedLanguage,
@@ -726,7 +747,7 @@ impl Assets {
             } else if scripted.is_some() {
                 scripted
             } else if font == 0 && state.literal_body.is_some() {
-                Some(vec![state.literal_body.clone().unwrap()])
+                state.literal_body.clone().map(|text| vec![text])
             } else if field_index == 0
                 && let Some(dialog) = request.dialog
             {
@@ -751,10 +772,15 @@ impl Assets {
                 Vec::new()
             };
             let paragraphs = formatted.as_ref().unwrap_or(&ordinary);
+            let paragraphs = paragraphs
+                .iter()
+                .map(|text| ui::supported_text(&self.tabs[font], text))
+                .collect::<Result<Vec<_>, _>>()?;
             let mut pages = self.fonts[font].clone();
             for quad in text_quads(
                 &self.tabs[font],
-                paragraphs,
+                &self.strings[0],
+                &paragraphs,
                 bounds,
                 center,
                 margin,
@@ -802,9 +828,9 @@ fn load_warning_strings(
     Field::ALL
         .into_iter()
         .map(Field::message_id)
-        .chain([WARNING_TITLE])
+        .chain([WARNING_TITLE, openmt2001::network::commands::LATE_MESSAGE])
         .map(|id| {
-            let raw = crate::ui_text::resources::ntbs(image, id, 64)?;
+            let raw = crate::ui_text::resources::ntbs(image, id, 256)?;
             Ok((id, literal_glyphs(&raw, alphabet)?))
         })
         .collect()
@@ -817,8 +843,8 @@ mod synchronization_warning_tests {
 
     #[test]
     fn warning_text_is_loaded_by_executable_id_and_mapped_through_language_row_zero() {
-        const START: u32 = 0x541900;
-        const SIZE: usize = 0x18800;
+        const START: u32 = 0x539e00;
+        const SIZE: usize = 0x20400;
         let mut bytes = vec![0; 0x200 + SIZE];
         bytes[..2].copy_from_slice(b"MZ");
         bytes[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
@@ -834,7 +860,7 @@ mod synchronization_warning_tests {
         let ids: Vec<_> = Field::ALL
             .into_iter()
             .map(Field::message_id)
-            .chain([WARNING_TITLE])
+            .chain([WARNING_TITLE, openmt2001::network::commands::LATE_MESSAGE])
             .collect();
         let alphabet: Vec<_> = (0..224u8).map(|c| c.wrapping_add(7)).collect();
         for (index, id) in ids.iter().enumerate() {
@@ -844,7 +870,7 @@ mod synchronization_warning_tests {
         }
         let image = openmt2001::pe::PeImage::parse(&bytes).unwrap();
         let strings = load_warning_strings(&image, &[&alphabet]).unwrap();
-        assert_eq!(strings.len(), 8);
+        assert_eq!(strings.len(), 9);
         for (index, id) in ids.iter().enumerate() {
             assert_eq!(
                 strings[id],
@@ -1105,6 +1131,7 @@ mod tests {
             }
             let quads = super::text_quads(
                 fonts[&font],
+                &super::test_probe_language_map(),
                 &paragraphs,
                 bounds,
                 style == 4,
@@ -1437,7 +1464,14 @@ mod tests {
                 .collect::<Vec<_>>();
             let copy = &bytes[at..at + len];
             at += len;
-            let actual = super::wrap_with_gap(fonts[font], text, width as i32, gap).unwrap();
+            let actual = super::wrap_with_language(
+                fonts[font],
+                text,
+                width as i32,
+                gap,
+                &super::test_probe_language_map(),
+            )
+            .unwrap();
             assert_eq!(actual.0, expected, "case{case} id{id} width{width}");
             assert_eq!(actual.1, copy);
         }
@@ -1808,6 +1842,7 @@ mod resource_format_tests {
         // Real field resolution -> wrap -> Font::layout, body first, then centered title.
         let body = text_quads(
             &tab,
+            &test_language_map(),
             &script_field(&r, 1, &[row.clone()]).unwrap().unwrap(),
             [0., 0., 100., 24.],
             false,
@@ -1819,6 +1854,7 @@ mod resource_format_tests {
         .unwrap();
         let title = text_quads(
             &tab,
+            &test_language_map(),
             &script_field(&r, 0, &[row]).unwrap().unwrap(),
             [0., 0., 100., 24.],
             true,
@@ -1951,6 +1987,7 @@ mod desktop_quit_assets_tests {
         ];
         let body = text_quads(
             &assets.tabs[0],
+            &assets.strings[0],
             &[assets.strings[1766].clone()],
             body_bounds,
             true,
@@ -2283,6 +2320,57 @@ mod card_text_tests {
         }
     }
     #[test]
+    fn peer_names_all_bytes_lengths_and_tokens_draw_in_card_and_human_dialogs() {
+        use crate::ui::peer_text_test as peer;
+        use openmt2001::human_dialog::{Argument, Dialog};
+        let tab = ui::synthetic_text_font(5, 8);
+        let mut rows = vec![vec![]; 2449];
+        rows[1] = encoded(b"%s played a card.");
+        for map in [peer::alphabet(), (0..95).collect()] {
+            rows[0] = map;
+            for name in peer::cases() {
+                let _ = peer::received_snapshot(&name, 2);
+                let mut request = request();
+                request.card.as_mut().unwrap().amount = None;
+                let actor = &mut request.card.as_mut().unwrap().actor;
+                actor.fill(0);
+                let count = name.len().min(actor.len());
+                actor[..count].copy_from_slice(&name[..count]);
+                let card = card_body(&request, &rows).unwrap();
+                let dialog = Dialog {
+                    body: 1,
+                    arguments: [
+                        Argument::name(&name),
+                        Argument::Integer(0),
+                        Argument::Integer(0),
+                    ],
+                    argument_count: 1,
+                    ..Default::default()
+                };
+                let human = dialog.paragraphs(&rows).unwrap();
+                for paragraphs in [card, human] {
+                    let paragraphs = paragraphs
+                        .iter()
+                        .map(|p| ui::supported_text(&tab, p).unwrap())
+                        .collect::<Vec<_>>();
+                    text_quads(
+                        &tab,
+                        &rows[0],
+                        &paragraphs,
+                        [0., 0., 300., 120.],
+                        false,
+                        4,
+                        0,
+                        2,
+                        [0.; 2],
+                    )
+                    .unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
     fn notice_resolves_card_name_and_affected_body_with_literal_actor() {
         let mut rows = vec![vec![]; 2449];
         rows[0] = (0..224).map(|n| n as u8).collect();
@@ -2382,4 +2470,20 @@ mod card_text_tests {
             }
         }
     }
+}
+
+#[cfg(test)]
+fn test_language_map() -> Vec<u8> {
+    (0..224).map(|glyph| glyph as u8).collect()
+}
+
+#[cfg(test)]
+fn test_probe_language_map() -> Vec<u8> {
+    // The original wrap probes injected these row0 entries. The geometry
+    // probe prefixed row0 with 32 zero bytes; it has the same three controls.
+    // They differ from the shipped alphabet used by the running game.
+    let mut row = vec![0; 256];
+    row[0x3c] = 28;
+    row[0x4e] = 46;
+    row
 }

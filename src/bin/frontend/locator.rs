@@ -1,5 +1,10 @@
 //! Original40f260 Locator business list and live report navigation.
 use crate::ui::{self, Surface};
+use openmt2001::executable::text_fields::TextEntry;
+#[path = "locator/activity.rs"]
+pub mod activity;
+#[path = "locator/citizen_panel.rs"]
+mod citizen_panel;
 #[path = "locator/navigator_report.rs"]
 mod navigator_report;
 #[path = "locator/report_text.rs"]
@@ -72,7 +77,8 @@ pub struct Assets {
     pub property_side_bounds: [[f32; 4]; 3],
     toolbar_closed_base: Vec<Surface>,
     toolbar_disabled: Surface,
-    offer_buttons: [Surface; 3],
+    offer_buttons: [[Surface; 3]; 3],
+    display: [u32; 2],
     offer_arrows: [[Surface; 3]; 2],
     pub period_bounds: [[f32; 4]; 2],
     amount_bounds: [f32; 4],
@@ -90,6 +96,7 @@ pub struct Assets {
     pub city_layout: ui::MppModes,
     city_header: [f32; 4],
     city_tab_heights: [u32; 3],
+    city_slider_widths: [u32; 3],
     people_selector: [f32; 4],
     /// Generic images 13..=17, the tab-row backings of `ui::TabState`.
     tab_backings: [Surface; 5],
@@ -120,6 +127,7 @@ pub struct Assets {
     tab: Vec<u8>,
     strings: Vec<Vec<u8>>,
     order: [u32; 45],
+    citizen_business_labels: [u32; 45],
     owner_palette: [u32; 10],
     commodity_order: [u32; 32],
     memberships: [u32; 5],
@@ -131,6 +139,24 @@ pub struct Assets {
     scrollbar: [f32; 4],
     scrollbar_textures: [[Surface; 4]; 2],
 }
+// Native 0x42ad50 expresses projected markers in a 640x480 screen canvas.
+// Aspect expands that canvas with the world, preserving marker dimensions;
+// the legacy layouts retain the exact original coordinates and projection.
+pub(crate) fn world_overlay_canvas(renderer: &Renderer, world_size: [f32; 2]) -> [f32; 2] {
+    if renderer.aspect_ui_enabled() {
+        world_size.map(|side| side * 0.5)
+    } else {
+        [640., 480.]
+    }
+}
+
+fn world_overlay_point(clip: glam::Vec4, canvas: [f32; 2]) -> [f32; 2] {
+    [
+        (clip.x / clip.w + 1.) * (canvas[0] * 0.5),
+        (1. - clip.y / clip.w) * (canvas[1] * 0.5),
+    ]
+}
+
 impl Assets {
     pub fn apply_board(
         &mut self,
@@ -402,6 +428,9 @@ impl Assets {
         }
         let city_layout = ui::mpp_modes(regions[9], [button.width, button.height])?;
         let mut city_tab_heights = [generic.textures[195].height, 0, 0];
+        let mut city_slider_widths = [generic.textures[105].width, 0, 0];
+        let mut offer_buttons =
+            vec![[76, 78, 77].map(|i| Surface::from_cached_texture(&generic.textures[i]))];
         for (bank, path) in [
             "gamedata2/GenericTextures800/textures.gtd",
             "gamedata2/GenericTextures1024/textures.gtd",
@@ -410,6 +439,13 @@ impl Assets {
         .enumerate()
         {
             let textures = TextureSet::parse(payload(path)?).map_err(|e| e.to_string())?;
+            offer_buttons
+                .push([76, 78, 77].map(|i| Surface::from_cached_texture(&textures.textures[i])));
+            city_slider_widths[bank + 1] = textures
+                .textures
+                .get(105)
+                .ok_or("missing city scrollbar image")?
+                .width;
             city_tab_heights[bank + 1] = textures
                 .textures
                 .get(195)
@@ -478,9 +514,11 @@ impl Assets {
                 amount_bounds[3],
             ],
         ];
-        let bw = generic.textures[76].width as f32;
-        let bx = (((r - l) * 0.5) - (bw as i32 / 2) as f32).trunc() + l;
-        let offer_button_bounds = [bx, 117., bx + bw, 117. + generic.textures[76].height as f32];
+        let offer_button_bounds = report_text::offer_button_bounds(
+            regions[9],
+            117.,
+            [generic.textures[76].width, generic.textures[76].height],
+        );
         let utility_tabs = [291, 301].map(|i| Surface::from_cached_texture(&generic.textures[i]));
         let font_textures = TextureSet::parse(payload("gamedata2/font640/textures.gtd")?)
             .map_err(|e| e.to_string())?;
@@ -646,7 +684,10 @@ impl Assets {
             toolbar_closed_base,
             // Original mode images[2]=68ae6c => generic17 for blocked(+333).
             toolbar_disabled: Surface::from_cached_texture(&generic.textures[17]),
-            offer_buttons: [76, 78, 77].map(|i| Surface::from_cached_texture(&generic.textures[i])),
+            offer_buttons: offer_buttons
+                .try_into()
+                .map_err(|_| "offer button bank count")?,
+            display: [640, 480],
             offer_arrows: [118usize, 122].map(|first| {
                 [first, first + 2, first + 1]
                     .map(|i| Surface::from_cached_texture(&generic.textures[i]))
@@ -655,12 +696,11 @@ impl Assets {
             amount_bounds,
             amount_arrow_bounds,
             offer_button_bounds,
-            rights_button_bounds: [
-                bx,
+            rights_button_bounds: report_text::offer_button_bounds(
+                regions[9],
                 t + 20.,
-                bx + bw,
-                t + 20. + generic.textures[76].height as f32,
-            ],
+                [generic.textures[76].width, generic.textures[76].height],
+            ),
             rights_fonts: TextureSet::parse(payload("gamedata2/font640/textures.gtd")?)
                 .map_err(|e| e.to_string())?
                 .textures[..2]
@@ -682,6 +722,7 @@ impl Assets {
             currency_suffix: names.get(3).and_then(|s| s.first()).copied() != Some(0x4c),
             city_header: city_layout.header,
             city_tab_heights,
+            city_slider_widths,
             city_layout,
             people_selector,
             prestige_star: Surface::from_cached_texture(&generic.textures[109]),
@@ -732,6 +773,11 @@ impl Assets {
             fonts,
             tab,
             strings: strings.iter().map(|s| s.to_vec()).collect(),
+            citizen_business_labels: (0..45)
+                .map(|i| image.text_id(TextEntry::BusinessName(i)))
+                .collect::<Result<Vec<_>, String>>()?
+                .try_into()
+                .unwrap(),
             order,
             owner_palette,
             commodity_order,
@@ -751,8 +797,20 @@ impl Assets {
             return false;
         }
         let header = ui::city_header(self.main_window, self.city_tab_heights, display);
-        let changed = self.city_header != header;
+        let changed = self.city_header != header || self.display != display;
         self.city_header = header;
+        self.display = display;
+        let (bank, divisor) = ui::resolution_bank(display);
+        let image = &self.offer_buttons[bank][0];
+        // 405d72..405e4a and 406030..406105 use the active image bank,
+        // integer 432ff0/433010 dimensions, then integer half-width centring.
+        let size = [
+            image.width * 640 / divisor[0],
+            image.height * 480 / divisor[1],
+        ];
+        self.offer_button_bounds = report_text::offer_button_bounds(self.bounds, 117., size);
+        self.rights_button_bounds =
+            report_text::offer_button_bounds(self.bounds, self.bounds[1] + 20., size);
         changed
     }
     fn city_bar_title(&self, fonts: &mut [Surface], encoded: &[u8]) -> Result<(), String> {
@@ -1085,8 +1143,11 @@ impl Assets {
         version_text.extend(b"1.4".iter().map(|b| b - 32));
         version_text.extend_from_slice(&version[at + 2..]);
         let [l, mut y, r, b] = self.welcome_body_bounds;
+        // 0x41f895..0x41f8ee gives the font3 list style0 a three-unit Y
+        // inset and a two-unit line gap. 0x4406a0 adds its nine-unit W height:
+        // 11 UI units per row (17.6 pixels at 1024x768).
+        y += 3.;
         //40a850 appends game name, version, a blank row, then instructions.
-        //The original font3 list keeps its ten-pixel row pitch when wrapping.
         for text in [
             &self.strings[1418][..],
             &version_text,
@@ -1108,7 +1169,7 @@ impl Assets {
                     [l, y, r, b],
                     self.text_palette[0],
                 )?;
-                y += 10.;
+                y += report_text::ROW_PITCH;
             }
         }
         surfaces.extend(title);
@@ -1761,7 +1822,7 @@ impl Assets {
             }
             self.control_surface(
                 surfaces,
-                &self.offer_buttons,
+                &self.offer_buttons[ui::resolution_bank(self.display).0],
                 state,
                 35,
                 self.offer_button_bounds,
@@ -1804,7 +1865,7 @@ impl Assets {
         if inspection.activate_visible {
             self.control_surface(
                 surfaces,
-                &self.offer_buttons,
+                &self.offer_buttons[ui::resolution_bank(self.display).0],
                 state,
                 102,
                 self.rights_button_bounds,
@@ -2290,6 +2351,7 @@ impl Assets {
         player.set_visible_rows(self.finance_layout().list.visible_rows());
         Ok(Locator {
             strategic_state: None,
+            activity: Default::default(),
             city_info: false,
             city_people: None,
             people_mode: 0,
@@ -2365,7 +2427,9 @@ impl Assets {
         report_mode: u32,
         message_counter: &mut u32,
     ) -> Result<PreparedScene, String> {
+        let canvas = world_overlay_canvas(renderer, scene.world_size);
         let mut surfaces = Vec::new();
+        let colors = colors.or_else(|| state.activity_colors());
         let layers = state.map_layers();
         // 0x42a752 submits residents on every City View page. Other pages
         // retain the marker mode selected by City Information (global5336bc).
@@ -2384,7 +2448,7 @@ impl Assets {
                     if clip.w <= 0. || clip.z < 0. || clip.z > clip.w {
                         continue;
                     }
-                    let point = [(clip.x / clip.w + 1.) * 320., (1. - clip.y / clip.w) * 240.];
+                    let point = world_overlay_point(clip, canvas);
                     dots.quad(
                         crate::people_markers::quad(point),
                         [[0., 1.], [0., 0.], [1., 0.], [1., 1.]],
@@ -2408,7 +2472,7 @@ impl Assets {
                     if clip.w <= 0. || clip.z < 0. || clip.z > clip.w {
                         continue;
                     }
-                    let point = [(clip.x / clip.w + 1.) * 320., (1. - clip.y / clip.w) * 240.];
+                    let point = world_overlay_point(clip, canvas);
                     for [l, t] in crate::prestige_stars::positions(
                         report.values[id],
                         point,
@@ -2437,7 +2501,7 @@ impl Assets {
                     if clip.w <= 0. || clip.z < 0. || clip.z > clip.w {
                         continue;
                     }
-                    let point = [(clip.x / clip.w + 1.) * 320., (1. - clip.y / clip.w) * 240.];
+                    let point = world_overlay_point(clip, canvas);
                     let badge = report.badges[id];
                     let mut background = Surface::solid();
                     for (radius, color) in [
@@ -2507,7 +2571,7 @@ impl Assets {
                     if clip.w <= 0. || clip.z < 0. || clip.z > clip.w {
                         continue;
                     }
-                    let point = [(clip.x / clip.w + 1.) * 320., (1. - clip.y / clip.w) * 240.];
+                    let point = world_overlay_point(clip, canvas);
                     let c = rights.categories[id];
                     // 0x42b773 skips mode 2 in the map producer, although
                     // the shared 0x42b3a0 marker painter supports that mode.
@@ -2566,7 +2630,7 @@ impl Assets {
                     if clip.w <= 0. || clip.z < 0. || clip.z > clip.w {
                         continue;
                     }
-                    let point = [(clip.x / clip.w + 1.) * 320., (1. - clip.y / clip.w) * 240.];
+                    let point = world_overlay_point(clip, canvas);
                     let label = crate::strategic_labels::label_point(
                         point,
                         self.ownership_label_widths[id],
@@ -2624,7 +2688,7 @@ impl Assets {
             let [x, z] = self.category_centers[id];
             let clip = glam::Mat4::from_cols_array(&scene.camera) * glam::Vec4::new(x, 0., z, 1.);
             if clip.w > 0. && clip.z >= 0. && clip.z <= clip.w {
-                let point = [(clip.x / clip.w + 1.) * 320., (1. - clip.y / clip.w) * 240.];
+                let point = world_overlay_point(clip, canvas);
                 //Actual42bff0 counter is owned by D, advanced at UI dispatch.
                 let bracket = crate::strategic_selection::brackets(point, *message_counter as i32);
                 *message_counter = bracket.counter as u32;
@@ -2820,6 +2884,10 @@ impl Assets {
             surfaces.push(solid);
             surfaces.extend(fonts);
         } //C body and child owners
+        // 0x42ad50 projects civic icons/labels from category world centres;
+        // footprints and the other D markers share the map viewport. Only the
+        // following C panel surfaces belong to the centred 4:3 HUD under aspect.
+        let world_overlay_count = 1 + world_surfaces.len();
         world_surfaces.extend(surfaces);
         surfaces = world_surfaces;
         let footprint = if d_body {
@@ -2829,30 +2897,38 @@ impl Assets {
         };
         let mut ground = footprint.draw();
         ground.view_projection = Some(scene.camera);
+        let camera = [
+            2. / 640.,
+            0.,
+            0.,
+            0.,
+            0.,
+            -2. / 480.,
+            0.,
+            0.,
+            0.,
+            0.,
+            1.,
+            0.,
+            -1.,
+            1.,
+            0.,
+            1.,
+        ];
+        let mut world_camera = camera;
+        world_camera[0] = 2. / canvas[0];
+        world_camera[5] = -2. / canvas[1];
         let mut draws = vec![ground];
-        draws.extend(surfaces.iter().map(Surface::draw));
-        renderer.prepare(
-            &draws,
-            [
-                2. / 640.,
-                0.,
-                0.,
-                0.,
-                0.,
-                -2. / 480.,
-                0.,
-                0.,
-                0.,
-                0.,
-                1.,
-                0.,
-                -1.,
-                1.,
-                0.,
-                1.,
-            ],
-            None,
-        )
+        draws.extend(surfaces.iter().enumerate().map(|(index, surface)| {
+            let mut draw = surface.draw();
+            if index < world_overlay_count - 1 {
+                draw.view_projection = Some(world_camera);
+            }
+            draw
+        }));
+        let mut prepared = renderer.prepare(&draws, camera, None)?;
+        prepared.set_world_overlay_prefix(world_overlay_count)?;
+        Ok(prepared)
     }
     // 40d080 creates the common font1/style4 page title; 40fe50 selects
     // LOCATOR (1451) or COMMISSION POLL (11) in that same widget.
@@ -3197,7 +3273,11 @@ impl Assets {
             );
             surfaces.push(icon);
         }
-        let name = state.player.name()?;
+        let name = finance_player_name(
+            &state.player,
+            &self.tab,
+            self.strings.first().ok_or("finance language map missing")?,
+        )?;
         let token = [b'%' - 32, b's' - 32];
         let format = &self.strings[1446];
         let at = format
@@ -3256,7 +3336,11 @@ impl Assets {
         }
     }
     fn city_report_layout(&self) -> navigator_report::Layout {
-        navigator_report::Layout::city(self.bounds, self.scrollbar[2] - self.scrollbar[0])
+        // 40d080 stores 432ff0(image105.width) at +b50; 40e690/40e9d0
+        // reserve that integer width, which is 15 rather than 16 at 1024.
+        let (bank, divisor) = ui::resolution_bank(self.display);
+        let width = self.city_slider_widths[bank] * 640 / divisor[0];
+        navigator_report::Layout::city(self.bounds, width as f32)
     }
     fn finance_layout(&self) -> navigator_report::Layout {
         navigator_report::Layout::new(self.bounds, self.scrollbar[2] - self.scrollbar[0])
@@ -3305,7 +3389,15 @@ impl Assets {
         let owned = state
             .strategic_state
             .as_ref()
-            .and_then(|s| (s.owned_index != u32::MAX).then_some(s.owned_index));
+            .and_then(|s| (s.owned_index != u32::MAX).then_some(s.owned_index))
+            .or_else(|| match state.hover {
+                Some(Action::OwnedBusiness(index)) => scene
+                    .inspection_buildings
+                    .get(index)
+                    .and_then(|b| b.runtime_slot.or(b.saved_slot))
+                    .and_then(|slot| state.activity_owned_reference(slot)),
+                _ => None,
+            });
         for building in &scene.inspection_buildings {
             let base = if let Some(colors) = colors {
                 let slot = building
@@ -3496,6 +3588,7 @@ fn tutorial_event(action: Action) -> Option<u32> {
     }
 }
 pub struct Locator {
+    activity: activity::View,
     strategic_state: Option<strategic::State>,
     saved_panels: bool,
     catalog: Option<BusinessCatalog>,
@@ -3693,6 +3786,7 @@ impl Locator {
         visible: usize,
         owned_visible: usize,
     ) -> Result<(), String> {
+        self.activity = old.activity.clone();
         self.flash_tick = old.flash_tick;
         // Resolve the financial roster slot, never the old roster position.
         let selected = old
@@ -3872,6 +3966,9 @@ impl Locator {
         if self.strategic_state.is_some() {
             return;
         } //owned rows update in the synchronous native callback
+        if self.refresh_activity_owned(&scene.inspection_buildings) {
+            return;
+        }
         let mut rows = Vec::new();
         if let Some(current) = self.player.current {
             for category in 0..52 {
@@ -6402,6 +6499,7 @@ pub mod refresh_ui_tests {
     pub fn fresh() -> Locator {
         Locator {
             strategic_state: None,
+            activity: Default::default(),
             city_info: false,
             city_people: None,
             people_mode: 0,
@@ -6933,6 +7031,12 @@ mod main_title_tests {
         let property_header = assets.city_layout.header;
         assert!(assets.update_city_header([1024, 768]));
         assert_eq!(assets.city_header[1], 55.6);
+        let [l, t, r, b] = assets.offer_button_bounds;
+        assert_eq!([r - l, b - t], [93., 24.]);
+        assert_eq!(assets.offer_buttons[2][0].width, 150);
+        let city = assets.city_report_layout();
+        assert_eq!(city.list.bounds[2], assets.bounds[2] - 15.);
+        assert_eq!(city.list.bounds[0], assets.bounds[0]);
         assert_eq!((assets.city_header[1] * 1.6).floor(), 88.);
         assert_eq!(assets.city_header[3] - assets.city_header[1], 14.);
         assert_eq!(
@@ -7066,3 +7170,38 @@ mod fidelity_tests;
 #[cfg(test)]
 #[path = "locator/people_entry_tests.rs"]
 mod people_entry_tests;
+
+fn finance_player_name(
+    state: &crate::player_info::State,
+    tab: &[u8],
+    alphabet: &[u8],
+) -> Result<Vec<u8>, String> {
+    ui::supported_text(tab, &state.name(alphabet)?)
+}
+
+#[test]
+fn peer_names_all_bytes_lengths_and_tokens_draw_in_finance_titles() {
+    use crate::ui::peer_text_test as peer;
+    let tab = ui::synthetic_text_font(5, 8);
+    let mut record = [0; 440];
+    record[0xc] = 1;
+    let mut state = crate::player_info::State::new(&[record]).unwrap();
+    for alphabet in [peer::alphabet(), (0..95).collect()] {
+        for name in peer::cases() {
+            let _ = peer::received_snapshot(&name, 2);
+            let field = &mut state.records[0][0x154..];
+            field.fill(0);
+            let count = name.len().min(field.len());
+            field[..count].copy_from_slice(&name[..count]);
+            let name = finance_player_name(&state, &tab, &alphabet).unwrap();
+            ui::text_widget_style4(
+                &mut [Surface::solid(), Surface::solid()],
+                &tab,
+                &name,
+                [0., 0., 200., 40.],
+                u32::MAX,
+            )
+            .unwrap();
+        }
+    }
+}

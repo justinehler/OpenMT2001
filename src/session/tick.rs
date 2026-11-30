@@ -574,7 +574,19 @@ impl Session<'_> {
         //481718..481736 keeps the level script countdown active in auction
         //mode when the retained selected level object's+85c byte is nonzero.
         policy.scheduler.alternate_script_active = self.tutorial_state != 0;
-        if self.world.pause.has_reason() {
+        if self
+            .connected
+            .as_ref()
+            .is_some_and(|c| c.commands.late_notice.is_waiting())
+        {
+            return Ok(());
+        }
+        let mut late = self
+            .connected
+            .as_mut()
+            .and_then(|c| c.commands.take_late_ready());
+        let resume_late = late.is_some();
+        if self.world.pause.has_reason() && late.is_none() {
             return Ok(());
         }
         let image = assets.image;
@@ -642,8 +654,9 @@ impl Session<'_> {
             // a connected game never writes an autosave, for host or client,
             // whatever calendar controls the caller left behind.
             let mut calendar = policy.calendar;
-            calendar.autosave_disabled |=
-                policy.scheduler.network_enabled || self.connected.is_some();
+            calendar.autosave_disabled |= policy.scheduler.network_enabled
+                || self.connected.is_some()
+                || self.world.city.result_notice;
             let mut context = HourlyContext {
                 board,
                 calendar,
@@ -662,11 +675,10 @@ impl Session<'_> {
                 camera: policy.camera,
                 distance_disabled: policy.distance_disabled,
             };
-            let result = dispatch.advance_with_animations(
-                &mut self.world,
-                &mut policy.scheduler,
-                animations,
-                |event, clock, city, scheduler, dispatch| {
+            #[rustfmt::skip]
+            let mut dispatch_command = |event, clock: &mut crate::clock::Clock, city: &mut level_startup::City,
+                scheduler: &mut scheduler::Controls,
+                dispatch: &mut crate::level_runtime::Dispatch<'_, crate::traffic::road::models::Models<'_>>| {
                     if self.scripts.runtime.session_ended() {
                         return Err("Game.End retired the current simulation batch".into());
                     }
@@ -722,7 +734,8 @@ impl Session<'_> {
                                                         let index=year.wrapping_sub(1930)/10;
                                                         // All eight original era files contain only TexturePrestigeRanking
                                                         // and begin with RESET; these are their native-verified parsed banks.
-                                                        self.building_styles=self.era_styles.get(index as usize).ok_or("era parameter year leaves original assets")?.clone();
+                                                        // 4bc860 returns without changing the lists for absent later files.
+                                                        self.building_styles=self.era_styles[crate::building_styles::bank(index as u32)].clone();
                                                     },
                                                     crate::era::Call::Music{era,repeat}=>{boundary(Event::EraMusic{era,repeat},clock)?;},
                                                     crate::era::Call::Script{name,delay,argument}=>{
@@ -741,6 +754,7 @@ impl Session<'_> {
                                             })?;
                                         }
                                         CalendarEvent::Clock(crate::clock::Event::Autosave) => {
+                                            if city.result_notice { return Ok(false); }
                                             let projection=crate::session_save::SaveProjection {
                                                 live_commands: &self.live_commands,
                                                 city,
@@ -787,13 +801,9 @@ impl Session<'_> {
                                             name,
                                             argument,
                                         }) => {
-                                            let bytes = image.at(name, 32)?;
-                                            let end = bytes
-                                                .iter()
-                                                .position(|&b| b == 0)
-                                                .ok_or("hourly event name unterminated")?;
-                                            let name = std::str::from_utf8(&bytes[..end])
-                                                .map_err(|e| e.to_string())?;
+                                            let data = image.game_data()?;
+                                            let Ok(callbacks) = data.get(crate::game_data::ai::SCRIPT_CALLBACKS) else { return Ok(false); };
+                                            let name = callbacks.name(name);
                                             script_context.update_clock(clock);
                                             let players: Vec<_> = self
                                                 .roster
@@ -1185,7 +1195,7 @@ impl Session<'_> {
                             };
                             let mut outgoing_auctions=Vec::new();
                             let mut prepared_room=false;
-                            self.live_commands.drain_scheduling(&mut clocks, |command,enqueue| {
+                            let mut apply = |command: &live_commands::Command, enqueue: &mut dyn FnMut(live_commands::Command, crate::local_commands::Schedule) -> Result<(), String>| {
                                 if self.connected.is_some() && !matches!(command,live_commands::Command::Auction{..}|live_commands::Command::CategoryReady{..}|live_commands::Command::PropertyTransfer {..}|live_commands::Command::Build(_)|live_commands::Command::Demolish(_)|live_commands::Command::Open(_)|live_commands::Command::Convert(_)|live_commands::Command::SellBusiness(_)|live_commands::Command::Takeover(_)|live_commands::Command::Terms(_)|live_commands::Command::EventCard(_)
                                     // Kind 9 status and kind 10 removal of a departed player (0x450670).
                                     |live_commands::Command::OutcomeNotice{..}|live_commands::Command::Eliminate{..}) {
@@ -1247,7 +1257,12 @@ impl Session<'_> {
                                 });
                                 announcement.context.update_clock(command_context.clock);
                                 result
-                            })?;
+                            };
+                            if let Some(command) = late.take() {
+                                self.live_commands.apply_immediate(&command, &clocks, &mut apply)?;
+                            } else {
+                                self.live_commands.drain_scheduling(&mut clocks, &mut apply)?;
+                            }
                             if let Some(connection)=&mut self.connected {
                                 if prepared_room {
                                     connection.synchronization.auction_prepared(&mut runtime.city.pause,&mut self.hooks.timers)?;
@@ -1284,7 +1299,7 @@ impl Session<'_> {
                                 |event, mut record| {
                                     match event {
                                         live_commands::PendingCall::World(crate::pending_world::Event::CreateEffect { arguments }) => {
-                                            return self.demolition_effects.create(arguments);
+                                            return self.demolition_effects.create_with_data(arguments,image);
                                         }
                                         live_commands::PendingCall::ReleaseEffect { index, .. } => {
                                             self.demolition_effects.release(index)?;
@@ -1348,7 +1363,7 @@ impl Session<'_> {
                             let result=crate::player_tick::advance(
                                 &mut self.roster.manager,&mut controls,image,
                                 |event,manager,controls|match event {
-                                    crate::player_tick::Event::Controller{player,target:0x48c140}=>{
+                                    crate::player_tick::Event::Controller{player,controller:crate::executable::identity::Controller::Human}=>{
                                         let actors:Vec<_>=manager.players.iter().map(|p|crate::human_messages::Actor{reference:p.reference,character:u32::from_le_bytes(p.bytes[0x150..0x154].try_into().unwrap())}).collect();
                                         let names:Vec<(u32,[u8;96])>=manager.players.iter().map(|p|(p.reference+0x158,p.bytes[0x158..0x1b8].try_into().unwrap())).collect();
                                         let player=manager.players.iter_mut().find(|p|p.reference==player).ok_or("human player unresolved")?;
@@ -1365,7 +1380,7 @@ impl Session<'_> {
                                             })
                                         })
                                     }
-                                    crate::player_tick::Event::Controller{player,target:0x466ca0}=>{
+                                    crate::player_tick::Event::Controller{player,controller:crate::executable::identity::Controller::Ai}=>{
                                         let slot=manager.players.iter().position(|p|p.reference==player).ok_or("normalAI player unresolved")?;
                                         // Auction actions below change controller/UI state only;
                                         // money transactions enter the ordered command queue.
@@ -1521,7 +1536,7 @@ impl Session<'_> {
                                                         crate::ai_business::adjust_owned(&ownership.lists[0],world.businesses,&inputs)?;
                                                         true
                                                     }else{
-                                                        let profile=profiles.get(u32::from_le_bytes(player.bytes[0x150..0x154].try_into().unwrap()) as usize).ok_or("AI rent profile missing")?;
+                                                        let profile=crate::ai_profiles::from_character(profiles,u32::from_le_bytes(player.bytes[0x150..0x154].try_into().unwrap()) as usize).ok_or("AI rent profile missing")?;
                                                         let rent=crate::ai_rent::Inputs::from_profile(&inputs,context.utilities.enabled,profile,u32::from_le_bytes(player.bytes[0x13f4..0x13f8].try_into().unwrap()) as i32)?;
                                                         crate::ai_rent::adjust_owned(&ownership.lists[0],world.businesses,&rent)?
                                                     };
@@ -1581,8 +1596,29 @@ impl Session<'_> {
                         other => return boundary(Event::Tick(other), clock),
                     }
                     Ok(0)
-                },
-            );
+                };
+            // Resume 450a30 at the receive tick before any scheduler step,
+            // including while reason-1 or script pauses disable timed work.
+            let result = (|| {
+                if resume_late {
+                    dispatch_command(
+                        crate::level_runtime::Event::Scheduled(scheduler::Event::Helper(0x480ec0)),
+                        &mut self.world.clock,
+                        &mut self.world.city,
+                        &mut policy.scheduler,
+                        &mut dispatch,
+                    )?;
+                }
+                if self.world.pause.has_reason() {
+                    return Ok(());
+                }
+                dispatch.advance_with_animations(
+                    &mut self.world,
+                    &mut policy.scheduler,
+                    animations,
+                    &mut dispatch_command,
+                )
+            })();
             context.hourly.before_six_sound = policy.scheduler.before_six_sound;
             policy.hourly = context.hourly;
             result

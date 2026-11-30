@@ -27,6 +27,9 @@ use winit::keyboard::{Key, NamedKey};
 #[cfg(test)]
 #[path = "menu_attract_tests.rs"]
 mod attract_tests;
+#[cfg(test)]
+#[path = "menu_profile_original_tests.rs"]
+mod profile_original_tests;
 
 pub struct Assets {
     skirmish: Option<skirmish_route::Route>,
@@ -576,6 +579,7 @@ impl Menu {
     pub fn desktop_right_button(&mut self, down: bool) {
         self.desktop_quit.right(down);
         self.profile.prompt_right(down);
+        self.multiplayer.join_right_button(down);
     }
     /// Before a city, App delivers each owed50Hz central timer update,
     /// independently of redraws. Current/previous samples persist across ticks.
@@ -588,6 +592,9 @@ impl Menu {
         self.service_picker_controls(true);
         self.skirmish.advance_highlight();
         self.multiplayer.advance_highlight();
+        if !self.desktop_quit.active() && self.multiplayer.visible {
+            self.multiplayer.join_ui_event1(sample);
+        }
         if self.single.advance_highlight() {
             self.dirty = true;
         }
@@ -609,7 +616,9 @@ impl Menu {
         self.desktop_quit.active()
             || self.profile.visible && self.profile.modal_open()
             || self.load.visible && self.load.prompt_pending()
-            || self.multiplayer.visible && self.multiplayer.notice.is_some()
+            || self.multiplayer.visible
+                && (self.multiplayer.notice.is_some()
+                    || self.multiplayer.join_presentation().is_some())
     }
     fn desktop_reply(&mut self, button: usize) {
         let exit = &mut self.desktop_exit_requested;
@@ -794,6 +803,11 @@ impl Menu {
         Ok(())
     }
     pub fn new(mut assets: Assets) -> Self {
+        if let Some(route) = &mut assets.multiplayer
+            && let Some(bounds) = assets.prompts.frontend_dialog_buttons(1).first()
+        {
+            route.configure_join_button(*bounds);
+        }
         Self {
             ui_tick: 0,
             front_main: Default::default(),
@@ -1045,7 +1059,12 @@ impl Menu {
         if self.skirmish.visible() {
             return self.skirmish.hit(p).is_some();
         }
-        if self.profile.visible || self.single_mode {
+        if self.profile.visible {
+            return self
+                .profile
+                .name_cursor_hover(p, self.pressed || self.desktop_quit.blocked_by_right());
+        }
+        if self.single_mode {
             return false;
         }
         if self.load.visible {
@@ -1060,6 +1079,9 @@ impl Menu {
                 .is_some_and(|i| i < 3 && self.load.generic_button_enabled(i));
         }
         self.hit(p).is_some()
+    }
+    fn mode_available(&self, index: usize) -> bool {
+        mode_available(&self.assets.catalog, index)
     }
     pub fn hit(&self, p: [f32; 2]) -> Option<usize> {
         if self.desktop_exit_requested {
@@ -1117,6 +1139,7 @@ impl Menu {
         })
         .iter()
         .position(|&[l, t, r, b]| p[0] >= l && p[0] <= r && p[1] >= t && p[1] <= b)
+        .filter(|&i| !self.single_mode || self.mode_available(i))
     }
     pub fn mouse_button(&mut self, pressed: bool) {
         self.mouse_button_with_participant_press(pressed, false);
@@ -1265,6 +1288,10 @@ impl Menu {
             return;
         }
         if self.single_mode {
+            if self.selected.is_some_and(|i| !self.mode_available(i)) {
+                self.selected = None;
+                return;
+            }
             match self.selected {
                 Some(4) => {
                     self.single_mode = false;
@@ -1594,6 +1621,13 @@ impl Menu {
                 self.modal_fade.alpha(),
             )?;
             renderer.draw_overlay(color, depth, &panel);
+            if let Some((dialog, modal)) = self.multiplayer.join_presentation() {
+                let prompt = self
+                    .assets
+                    .prompts
+                    .prepare_frontend_dialog(renderer, dialog, modal)?;
+                renderer.draw_overlay(color, depth, &prompt);
+            }
             if let Some(message) = &self.multiplayer.notice {
                 let modal = self
                     .assets
@@ -1718,6 +1752,9 @@ impl Menu {
                 &self.assets.bounds[..]
             };
             for (i, &bounds) in bounds.iter().enumerate() {
+                if self.single_mode && !self.mode_available(i) {
+                    continue;
+                }
                 // Native4433fd..443444: event2/3 enter/leave sets flag335.
                 // Event4 press sets330/334; event6 release clears them.
                 for p in ui_button::background(
@@ -1755,6 +1792,9 @@ impl Menu {
                 &self.assets.labels
             };
             for (i, original_label) in labels.iter().enumerate() {
+                if self.single_mode && !self.mode_available(i) {
+                    continue;
+                }
                 let label = match self.profile.store.current {
                     Some(current) if !self.single_mode && i == 0 => {
                         name_row_label(&self.assets.language, &self.profile.store.names[current])
@@ -2520,5 +2560,33 @@ mod frontend_key_tests {
         assert!(menu.profile.visible && menu.profile.name.is_none());
         assert_eq!(menu.profile.store.names, ["Key Player", "Bob Z"]);
         assert_eq!(menu.profile.store.current, Some(1));
+    }
+}
+
+fn mode_available(catalog: &openmt2001::level_catalog::Catalog, index: usize) -> bool {
+    match index {
+        0 => catalog
+            .levels
+            .iter()
+            .any(|l| (200001..=200016).contains(&l.id())),
+        1 => catalog
+            .levels
+            .iter()
+            .any(|l| (300000..=300006).contains(&l.id())),
+        2 => catalog.find(400002).is_some(),
+        // Custom has its own empty-state browser; Back is always present.
+        _ => true,
+    }
+}
+
+#[cfg(test)]
+mod older_content_tests {
+    #[test]
+    fn absent_modes_have_no_menu_action() {
+        let catalog = openmt2001::level_catalog::Catalog::default();
+        for mode in 0..3 {
+            assert!(!super::mode_available(&catalog, mode));
+        }
+        assert!(super::mode_available(&catalog, 4));
     }
 }

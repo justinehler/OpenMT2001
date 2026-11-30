@@ -342,9 +342,7 @@ impl Assets {
                 false,
                 0xffffffff,
             )?;
-            let suffixes = crate::save_menu::DaySuffixes::from_strings(&self.strings);
-            if let Some(modified) = crate::save_menu::format_modified_local(slot.modified, suffixes)
-            {
+            if let Some(modified) = crate::save_menu::format_modified_local(slot.modified) {
                 ui::text_fit(
                     &mut font2,
                     &self.tab2,
@@ -1089,7 +1087,7 @@ mod tests {
         let mut bounds = vec![[0.; 4]; 26];
         bounds[21] = [338., 287., 604., 379.];
         let mut strings = vec![Vec::new(); 2002];
-        strings[2001] = [33, 28, 46].repeat(24);
+        strings[2001] = [33, 60, 78].repeat(24);
         let assets = Assets {
             base: Vec::new(),
             bounds,

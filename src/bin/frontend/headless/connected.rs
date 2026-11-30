@@ -139,6 +139,7 @@ pub type Staged = crate::intro::connected_start::Prepared;
 pub fn inputs(
     paths: &super::Paths,
     process: crate::live_host::process_runtime::Handle,
+    game_data: std::sync::Arc<openmt2001::game_data::GameDataStore>,
 ) -> Result<Inputs, String> {
     crate::intro::connected_start::headless_inputs(
         &paths.installer,
@@ -147,6 +148,7 @@ pub fn inputs(
         &paths.scripts,
         &paths.language,
         process,
+        game_data,
     )
 }
 
@@ -171,7 +173,7 @@ pub fn lobby(
     image: &openmt2001::pe::PeImage<'_>,
     paths: &super::Paths,
     names: &[Vec<u8>; 10],
-) -> Result<(crate::intro::connected_start::Request, Peer), String> {
+) -> Result<Option<(crate::intro::connected_start::Request, Peer)>, String> {
     let (worker, ticket) = match start {
         Start::Host {
             port,
@@ -194,7 +196,9 @@ pub fn lobby(
                 },
                 Some(&paths.scripts),
             )?;
-            let ticket = host_lobby(&worker, *players, *ai)?;
+            let Some(ticket) = host_lobby(&worker, *players, *ai)? else {
+                return Ok(None);
+            };
             (worker, ticket)
         }
         Start::Join { address, character } => {
@@ -207,7 +211,9 @@ pub fn lobby(
                 },
                 Some(&paths.scripts),
             )?;
-            let ticket = client_lobby(&worker)?;
+            let Some(ticket) = client_lobby(&worker)? else {
+                return Ok(None);
+            };
             (worker, ticket)
         }
         Start::Scenario { .. } | Start::Save { .. } => {
@@ -227,13 +233,13 @@ pub fn lobby(
             .count(),
         peer.seed
     );
-    Ok((
+    Ok(Some((
         crate::intro::connected_start::Request { ticket, worker },
         peer,
-    ))
+    )))
 }
 
-fn host_lobby(worker: &Handle, players: usize, ai: usize) -> Result<Ticket, String> {
+fn host_lobby(worker: &Handle, players: usize, ai: usize) -> Result<Option<Ticket>, String> {
     let deadline = Instant::now() + LOBBY_TIMEOUT;
     let (mut computers_added, mut started) = (false, false);
     let mut shown = None;
@@ -270,7 +276,8 @@ fn host_lobby(worker: &Handle, players: usize, ai: usize) -> Result<Ticket, Stri
                         started = true;
                     }
                 }
-                Update::Prepare(ticket) => return Ok(ticket),
+                Update::Prepare(ticket) => return Ok(Some(ticket)),
+                Update::Removed => return Ok(None),
                 Update::Notice(notice) => eprintln!("lobby: {notice}"),
                 Update::Map(status) => eprintln!("lobby: map {status:?}"),
                 Update::Failed(error) => return Err(error),
@@ -309,20 +316,21 @@ fn probe(address: SocketAddr) -> Result<openmt2001::network::lobby::worker::Sele
     }
 }
 
-fn client_lobby(worker: &Handle) -> Result<Ticket, String> {
+fn client_lobby(worker: &Handle) -> Result<Option<Ticket>, String> {
     let deadline = Instant::now() + LOBBY_TIMEOUT;
     let mut readied = false;
+    let mut needs_ready = false;
     loop {
         while let Some(update) = worker.poll() {
             match update {
                 Update::Lobby(view) => {
                     let row = view.snapshot.local_row(view.local_peer);
                     if !readied && row.is_some_and(|row| !view.snapshot.rows[row].player.ready) {
-                        worker.action(Action::Ready)?;
-                        readied = true;
+                        needs_ready = true;
                     }
                 }
-                Update::Prepare(ticket) => return Ok(ticket),
+                Update::Prepare(ticket) => return Ok(Some(ticket)),
+                Update::Removed => return Ok(None),
                 Update::Notice(notice) => eprintln!("lobby: {notice}"),
                 // With no one to ask, a headless player accepts the overwrite.
                 Update::Map(MapStatus::Overwrite) => {
@@ -336,6 +344,13 @@ fn client_lobby(worker: &Handle) -> Result<Ticket, String> {
                 Update::Failed(error) => return Err(error),
                 Update::Probed(_) | Update::Validated => (),
             }
+        }
+        // Drain terminal updates before acting on a queued older lobby view.
+        // If removal races this send, its update still determines a clean exit;
+        // a temporarily full action queue can also be retried on the next pass.
+        if needs_ready && worker.action(Action::Ready).is_ok() {
+            readied = true;
+            needs_ready = false;
         }
         if Instant::now() > deadline {
             return Err("timed out waiting for the host to start".into());
@@ -571,6 +586,18 @@ pub fn advance(
     peer: &Peer,
     out: &mut dyn Write,
 ) -> Result<End, String> {
+    for &(slot, cash) in &options.starting_cash {
+        session
+            .world
+            .ledgers
+            .players
+            .get_mut(slot)
+            .ok_or("starting cash slot absent from roster")?
+            .cash = cash;
+    }
+    if !options.starting_cash.is_empty() {
+        session.roster.publish_accounts(&session.world.city)?;
+    }
     let start = session.world.clock.timing[0];
     let target = start.saturating_add(options.ticks);
     line(
@@ -626,7 +653,7 @@ pub fn advance(
         }
         match respond(host, session, assets, options, &mut responder, out)? {
             Some(End::Result { context }) => {
-                break play_result(host, session, assets, peer, context, &mut samples, out)?;
+                break play_result(host, session, assets, context, &mut samples, out)?;
             }
             Some(end) => break end,
             None => (),
@@ -690,6 +717,13 @@ pub fn advance(
     }
     line(out, &samples.summary(&end, session.world.clock.timing[0]))?;
     super::end_line(out, &end, session.world.clock.timing[0] - start)?;
+    if matches!(end, End::Result { .. })
+        && let Some(path) = &options.hold_result
+    {
+        while !path.exists() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
     Ok(end)
 }
 
@@ -730,21 +764,25 @@ fn play_result(
     host: &mut crate::live_host::Host,
     session: &mut crate::fresh_city::Session<'_>,
     assets: &crate::fresh_city::CommandAssets<'_, '_>,
-    peer: &Peer,
     context: u32,
     samples: &mut Samples,
     out: &mut dyn Write,
 ) -> Result<End, String> {
     let tick = session.world.clock.timing[0];
     let deadline = Instant::now() + STALL;
-    while is_host(session)
-        && session.connected.as_ref().is_some_and(|link| {
-            !peer
-                .remote
-                .iter()
-                .all(|slot| link.commands.connection_ended(usize::from(*slot)))
-        })
+    while let Some(link) = session
+        .connected
+        .as_ref()
+        .filter(|link| link.commands.is_host())
     {
+        if link
+            .worker
+            .gameplay_owner()
+            .connections_ended(link.binding)
+            .map_err(|error| error.to_string())?
+        {
+            break;
+        }
         if let Err(error) = session.pump_connected_synchronization(assets.image, &mut host.policy) {
             return Ok(End::Failure(error));
         }
@@ -1056,17 +1094,30 @@ pub fn compare_logs_with(host: &str, clients: &[&str], lost: &[usize]) -> Result
         }
     }
     if host_cut {
-        let survivors: Vec<_> = clients
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| !lost.contains(&(i + 1)))
-            .map(|(_, log)| *log)
-            .collect();
-        if let Some((reference, others)) = survivors.split_first()
+        let mut remaining: Vec<_> = clients.iter().enumerate().collect();
+        remaining.sort_by_key(|(i, log)| {
+            if lost.contains(&(i + 1)) {
+                hours(log).last().map_or(0, |h| h.tick)
+            } else {
+                u32::MAX
+            }
+        });
+        if let Some(((reference_index, reference), others)) = remaining.split_first()
             && !others.is_empty()
         {
-            compare_logs(reference, others)
-                .map_err(|error| format!("survivors after host loss: {error}"))?;
+            let other_logs: Vec<_> = others.iter().map(|(_, log)| **log).collect();
+            let remaining_lost: Vec<_> = remaining
+                .iter()
+                .enumerate()
+                .filter(|(_, (i, _))| lost.contains(&(i + 1)))
+                .map(|(i, _)| i)
+                .collect();
+            compare_logs_with(reference, &other_logs, &remaining_lost).map_err(|error| {
+                format!(
+                    "survivors after host loss (reference client {}): {error}",
+                    reference_index + 1
+                )
+            })?;
         }
     }
     let samples: Vec<_> = host
@@ -1148,6 +1199,87 @@ pub fn compare_main(arguments: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removed_headless_guest_leaves_the_lobby_successfully() {
+        for ready in [false, true] {
+            let host = Handle::open_isolated(
+                Open::Host {
+                    address: "127.0.0.1:0".parse().unwrap(),
+                    snapshot: Snapshot::host(
+                        Settings {
+                            name: b"Synthetic".to_vec(),
+                            level: 300001,
+                            parameter_bits: 2000f32.to_bits(),
+                            difficulty: 0,
+                            map: b"default".to_vec(),
+                            map_checksum: 0,
+                        },
+                        b"Host".to_vec(),
+                        0,
+                    )
+                    .unwrap(),
+                    token_names: std::array::from_fn(|i| vec![b'A' + i as u8]),
+                },
+                None,
+            )
+            .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(30);
+            let address = loop {
+                if let Some(Update::Lobby(view)) = host.poll() {
+                    break view.address;
+                }
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            let (session, snapshot) =
+                openmt2001::network::transport::probe(address, Duration::from_secs(30)).unwrap();
+            let client = Handle::open_isolated(
+                Open::Join {
+                    selection: openmt2001::network::lobby::worker::Selection {
+                        address,
+                        session,
+                        snapshot,
+                    },
+                    name: b"Guest".to_vec(),
+                    token: 1,
+                },
+                None,
+            )
+            .unwrap();
+            if !ready {
+                // Leave the admitted view queued before the host removes this
+                // unready guest, so Ready must not fail ahead of Removed.
+                while client.chat_view().is_none() {
+                    assert!(Instant::now() < deadline);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            let remove = std::thread::spawn(move || {
+                loop {
+                    if let Some(Update::Lobby(view)) = host.poll()
+                        && view.snapshot.rows[1].peer.is_some()
+                        && (!ready || view.snapshot.rows[1].player.ready)
+                    {
+                        host.action(Action::Kind(1)).unwrap();
+                        // Keep the host alive until the client completes cleanup.
+                        return host;
+                    }
+                    assert!(Instant::now() < deadline);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            });
+            if !ready {
+                while client.gameplay_owner().phase() != Ok(openmt2001::network::Phase::Stopped) {
+                    assert!(Instant::now() < deadline);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            assert!(client_lobby(&client).unwrap().is_none());
+            let _host = remove.join().unwrap();
+            assert!(client.validate().is_err());
+        }
+    }
     use openmt2001::network::synchronization::{Field, Mismatch};
 
     #[test]
@@ -1465,11 +1597,33 @@ mod tests {
         let different = log(&day(Some((8750, 3))), "ticks");
         let error = compare_logs_with(&host, &[&left, &different], &[0]).unwrap_err();
         assert!(
-            error.starts_with("survivors after host loss: first divergent hour"),
+            error.starts_with(
+                "survivors after host loss (reference client 1): first divergent hour"
+            ),
             "{error}"
         );
-        // A deliberately lost client isn't a comparison survivor.
-        assert!(compare_logs_with(&host, &[&left, &different], &[0, 2]).is_ok());
+        // A lost successor still must agree through its own final hour.
+        assert!(compare_logs_with(&host, &[&left, &different], &[0, 2]).is_err());
+    }
+
+    #[test]
+    fn successive_authority_losses_compare_the_interval_between_losses() {
+        let host = day(None)[..8].join("\n") + "\n";
+        let successor = day(None)[..17].join("\n") + "\n";
+        let survivor = log(&day(None), "ticks");
+        assert!(compare_logs_with(&host, &[&successor, &survivor], &[0, 1]).is_ok());
+        let divergent = day(Some((7500, 3)))[..17].join("\n") + "\n";
+        assert!(
+            compare_logs_with(&host, &[&divergent, &survivor], &[0, 1])
+                .unwrap_err()
+                .contains("shared tag 3")
+        );
+        let other = log(&day(Some((12500, 3))), "ticks");
+        assert!(
+            compare_logs_with(&host, &[&successor, &survivor, &other], &[0, 1])
+                .unwrap_err()
+                .contains("shared tag 3")
+        );
     }
 
     #[test]
@@ -1512,6 +1666,8 @@ mod tests {
             shared_dir: None,
             pace_ms: 0,
             quit_at: None,
+            starting_cash: Vec::new(),
+            hold_result: None,
             actions: None,
         };
         let host = options(Start::Host {

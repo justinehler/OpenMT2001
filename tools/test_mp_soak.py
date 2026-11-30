@@ -59,7 +59,7 @@ class HostLossTests(unittest.TestCase):
                 shared.mkdir()
                 (shared / "8750-3.bin").write_bytes(contents)
             output = io.StringIO()
-            summary = "survivors after host loss: first divergent hour: day 1 10:00 (host tick 8750, client 1 tick 8750): shared tag 3"
+            summary = "survivors after host loss (reference client 1): first divergent hour: day 1 10:00 (host tick 8750, client 1 tick 8750): shared tag 3"
             with contextlib.redirect_stdout(output):
                 soak.first_byte(summary, out, ["host", "client1", "client2"], [0])
             self.assertIn("first difference at byte 1", output.getvalue())
@@ -69,6 +69,166 @@ class HostLossTests(unittest.TestCase):
 
     def test_a_survivor_comparison_failure_fails_the_soak(self):
         self.assertEqual(self.run_soak(1), 1)
+
+
+class DelayedRunTests(unittest.TestCase):
+    def run_delayed(self, sample=None):
+        relay = SimpleNamespace(port=2345, stalls=0, errors=[], close=lambda: None)
+
+        class Peer:
+            pid = 1
+
+            def __init__(self, command, stdout, stderr):
+                if "--host" in command and sample:
+                    stdout.write(json.dumps(sample) + "\n")
+                    stdout.flush()
+
+            def poll(self):
+                return 0
+
+        with tempfile.TemporaryDirectory() as out, patch.object(soak.sys, "argv", [
+            "mp-soak", "game", "--delay-ms", "50", "--out", out,
+        ]), patch.object(soak, "DelayRelay", return_value=relay), patch.object(
+            soak.subprocess, "Popen", Peer
+        ), patch.object(soak.subprocess, "run", return_value=SimpleNamespace(
+            stdout="in sync\n", stderr="", returncode=0
+        )), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return soak.main()
+
+    def test_zero_compared_samples_cannot_pass_a_delayed_run(self):
+        self.assertEqual(self.run_delayed(), 1)
+        self.assertEqual(self.run_delayed(dict(sample=200, result="no local sample")), 1)
+        self.assertEqual(self.run_delayed(dict(sample=200, result="match")), 0)
+
+    def test_start_failure_closes_relay_and_logs(self):
+        with tempfile.TemporaryDirectory() as out, patch.object(soak.sys, "argv", [
+            "mp-soak", "game", "--delay-ms", "50", "--out", out,
+        ]), patch.object(soak, "DelayRelay") as relay, patch.object(
+            soak.subprocess, "Popen", side_effect=FileNotFoundError
+        ) as popen, contextlib.redirect_stderr(io.StringIO()):
+            relay.return_value.errors = []
+            with self.assertRaises(FileNotFoundError):
+                soak.main()
+            relay.return_value.close.assert_called_once()
+            self.assertTrue(popen.call_args.kwargs["stdout"].closed)
+            self.assertTrue(popen.call_args.kwargs["stderr"].closed)
+
+
+class AuthorityLossTests(unittest.TestCase):
+    def run_losses(self, humans, second_promotion=True):
+        peers = []
+
+        class Peer:
+            def __init__(self, command, stdout, stderr):
+                self.index = len(peers)
+                self.pid = self.index + 1
+                self.stdout = stdout
+                self.killed = self.promoted = self.finished = False
+                peers.append(self)
+                self.write(dict(tick=5000))
+
+            def write(self, event):
+                self.stdout.write(json.dumps(event, separators=(",", ":")) + "\n")
+                self.stdout.flush()
+
+            def poll(self):
+                if self.killed:
+                    return -9
+                if self.index == 1 and peers[0].killed and not self.promoted:
+                    self.write(dict(tick=5500, event="promoted"))
+                    self.write(dict(tick=10000))
+                    self.promoted = True
+                if self.index >= 2 and peers[1].killed and not self.finished:
+                    if self.index == 2 and second_promotion:
+                        self.write(dict(tick=10500, event="promoted"))
+                    if humans == 3:
+                        self.write(dict(tick=10525, sequence="Win"))
+                    self.write(dict(tick=15000))
+                    self.finished = True
+                return 0 if self.finished else None
+
+            def kill(self):
+                self.killed = True
+
+        with tempfile.TemporaryDirectory() as out, patch.object(soak.sys, "argv", [
+            "mp-soak", "game", "--out", out, "--players", str(humans),
+            "--drop-authority", "5000", "--drop-authority", "10000",
+        ]), patch.object(soak.subprocess, "Popen", Peer), patch.object(
+            soak.subprocess, "run", return_value=SimpleNamespace(stdout="in sync\n", stderr="", returncode=0)
+        ) as compare, patch.object(soak.time, "sleep"), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            result = soak.main()
+        self.assertEqual([p.killed for p in peers], [True, True] + [False] * (humans - 2))
+        self.assertEqual(compare.call_args.args[0][3:7], ["--lost", "0", "--lost", "1"])
+        return result
+
+    def test_second_loss_kills_the_observed_promoted_peer(self):
+        for humans in (3, 4):
+            with self.subTest(humans=humans):
+                self.assertEqual(self.run_losses(humans), 0)
+
+    def test_each_authority_loss_requires_another_promotion(self):
+        self.assertEqual(self.run_losses(4, second_promotion=False), 1)
+
+
+class RemovedHumanTests(unittest.TestCase):
+    def test_removed_process_waits_through_host_loss_and_ignores_sample_results(self):
+        peers, frame = [], [0]
+        with tempfile.TemporaryDirectory() as out:
+            release = Path(out, "release-result")
+
+            class Peer:
+                def __init__(self, command, stdout, stderr):
+                    self.index = len(peers)
+                    self.pid = self.index + 1
+                    self.stdout, self.command = stdout, command
+                    self.killed = self.removed = self.finished = False
+                    peers.append(self)
+                    self.write(dict(connected="host" if self.index == 0 else "client", slot=self.index))
+                    self.write(dict(tick=0))
+
+                def write(self, event):
+                    self.stdout.write(json.dumps(event, separators=(",", ":")) + "\n")
+                    self.stdout.flush()
+
+                def poll(self):
+                    if self.killed:
+                        return -9
+                    if self.index == 0 and frame[0] >= 2:
+                        self.write(dict(tick=27000))
+                        self.write(dict(sample=27000, result="match"))
+                    if self.index == 1 and frame[0] >= 1 and not self.removed:
+                        self.write(dict(tick=24375, result=1, sequence="Lose"))
+                        self.write(dict(end="result 1", ticks=24375))
+                        self.removed = True
+                    if self.index == 2 and frame[0] >= 4 and not self.finished:
+                        self.write(dict(tick=30000, result=2, sequence="Win"))
+                        self.finished = True
+                    if self.index == 1:
+                        return 0 if release.exists() else None
+                    return 0 if self.finished else None
+
+                def kill(self):
+                    self.killed = True
+
+            def advance(_):
+                if frame[0] < 4:
+                    self.assertFalse(release.exists(), "a sample is not a completed result")
+                frame[0] += 1
+                self.assertLess(frame[0], 10, "orchestration never released the removed process")
+
+            with patch.object(soak.sys, "argv", [
+                "mp-soak", "game", "--out", out, "--players", "3",
+                "--bankrupt-slot", "1", "--drop-host", "27000", "--starting-cash", "0:20000",
+            ]), patch.object(soak.subprocess, "Popen", Peer), patch.object(
+                soak.subprocess, "run", return_value=SimpleNamespace(stdout="in sync\n", stderr="", returncode=0)
+            ), patch.object(soak.time, "sleep", advance), contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(soak.main(), 0)
+            self.assertTrue(release.exists())
+            self.assertIn("--hold-result", peers[1].command)
+            self.assertTrue(all("0:20000" in peer.command and "1:-1000000" in peer.command for peer in peers))
+            self.assertEqual([p.killed for p in peers], [True, False, False])
 
 
 class AuctionDropTests(unittest.TestCase):
@@ -142,7 +302,7 @@ class AuctionDropTests(unittest.TestCase):
                 if self.pid == 2 and peers[0].killed:
                     if not self.finished:
                         for event in (promoted, resolved, summary):
-                            self.stdout.write(json.dumps(event) + "\n")
+                            self.stdout.write(json.dumps(event, separators=(",", ":")) + "\n")
                         self.stdout.flush()
                         self.finished = True
                     return 0
@@ -154,7 +314,7 @@ class AuctionDropTests(unittest.TestCase):
         ]), patch.object(soak, "free_port", return_value=2300), patch.object(
             soak.subprocess, "Popen", side_effect=Peer
         ), patch.object(soak.subprocess, "run", return_value=SimpleNamespace(
-            stdout="survivor summary\n", returncode=0
+            stdout="survivor summary\n", stderr="", returncode=0
         )) as compare, patch.object(soak.time, "sleep"):
             self.assertEqual(soak.main(), 0)
         self.assertEqual([peer.killed for peer in peers], [True, False])

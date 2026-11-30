@@ -1413,6 +1413,16 @@ pub fn advance(
     if slot >= manager.players.len() {
         return Err("normal AI player leaves roster".into());
     }
+    let data = image.game_data()?;
+    if data.get(crate::game_data::ai::OFFER_VALUATION).is_err()
+        || data.get(crate::game_data::ai::NEIGHBOR_PARAMETERS).is_err()
+        || data.get(crate::game_data::world::CATEGORY_CATALOG).is_err()
+        || data.get(crate::game_data::world::GROUP_MEMBERSHIP).is_err()
+    {
+        // Decision making needs all four source products. Keep the city and
+        // human controls available; extraction reports the missing feature once.
+        return Ok(());
+    }
     let broadcast_enabled = word(&manager.bytes, 12);
     let (before, rest) = manager.players.split_at_mut(slot);
     let (player, after) = rest.split_first_mut().unwrap();
@@ -1550,6 +1560,7 @@ pub fn advance(
                 // Borrow the actual retained allocation; restore the loan even
                 // when a synchronous callback fails after preceding stores.
                 let mut retained=world.auction_state.take();
+                let mut auction_command=None;
                 let result={
                 let mut state=execution::World{category_owners:world.categories.iter().map(|c|c[5] as i8).collect(),buildings:world.buildings,
                     auction:retained.as_deref_mut().filter(|a|a.reference!=0).map(|a|(&mut a.record[..128]).try_into().unwrap()),colors:world.colors,event_gate:controls.event_gate};
@@ -1559,9 +1570,17 @@ pub fn advance(
                             let routing=world.message_routing.ok_or("auction action network policy unresolved")?;
                             if routing.network[0] && !routing.network[1]{return Err("auction action requires unresolved network command transport".into());}
                             let descriptor=ai_messages::offers::auction::action_descriptor(address,arguments[0],arguments[1],[0;32])?;
-                            ai_messages::offers::auction::apply(ai_messages::offers::auction::Command{action:word(&descriptor,20),participant:word(&descriptor,24),amount:word(&descriptor,28)},
-                                state.auction.as_deref_mut().ok_or("auction action has no retained controller")?,(before.len()+1+after.len()) as i32,true,
-                                |call,_|callback(Call::AuctionAction(call),player,profiles,world).map(|_|()))?;0
+                            if routing.network[0] {
+                                // The connected consumer runs from the ordinary queue on
+                                // every peer, after the retained controller loan is restored.
+                                let mut queued=[0;52];
+                                queued[..descriptor.len()].copy_from_slice(&descriptor);
+                                auction_command=Some(queued);
+                            }else{
+                                ai_messages::offers::auction::apply(ai_messages::offers::auction::Command{action:word(&descriptor,20),participant:word(&descriptor,24),amount:word(&descriptor,28)},
+                                    state.auction.as_deref_mut().ok_or("auction action has no retained controller")?,(before.len()+1+after.len()) as i32,true,
+                                    |call,_|callback(Call::AuctionAction(call),player,profiles,world).map(|_|()))?;
+                            }0
                         },
                         execution::Call::Producer{address:0x48ac20,arguments,count:11}=>{
                             let references:Vec<_>=before.iter().map(|p|p.reference).chain(std::iter::once(player.reference)).chain(after.iter().map(|p|p.reference)).collect();
@@ -1658,6 +1677,9 @@ pub fn advance(
                     world.auction=Some(ai_messages::Auction{participant:word(&a.record,0x54),winner:word(&a.record,0x60) as i32,price:word(&a.record,0x6c) as i32});
                     world.offer_auction=Some(ai_messages::offers::Auction{category:word(&a.record,4),active:a.record[0x7d]});
                     world.auction_blocked=Some(a.record[0x7d]!=0);
+                }
+                if let Some(descriptor)=auction_command {
+                    callback(Call::AuctionCommand{descriptor,additional_delay:0},player,profiles,world)?;
                 }
                 result?;
                 Ok(Default::default())

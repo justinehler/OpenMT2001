@@ -23,8 +23,7 @@ equivalence.
 # 2. Playing the game
 
 OpenMT2001 requires player-supplied Monopoly Tycoon files, preferably v1.4.
-No original executable, assets, scenarios, saves, compiler or decoder is
-distributed here. The engine reads the supplied executable as data; it does
+No original executable, assets, scenarios or saves are distributed here. The engine reads the supplied executable as data; it does
 not launch it.
 
 ## Nightly alpha builds
@@ -32,23 +31,93 @@ not launch it.
 Untested alpha builds of `main` for macOS (Apple Silicon), Windows and Linux
 are published every night as the
 [`nightly` pre-release](https://github.com/justinehler/OpenMT2001/releases/tag/nightly).
-They contain only the engine; you still need your own game files.
+They contain the engine and a minimal LGPL FFmpeg decoder; you still need your own game files.
 
-1. Download and extract the archive for your platform.
-2. The builds are unsigned. On macOS, clear the download quarantine first:
-   `xattr -dr com.apple.quarantine openmt2001-macos-arm64`. On Windows,
-   choose "More info", then "Run anyway" if SmartScreen warns. On Linux,
-   install the ALSA and xkbcommon runtime libraries (`libasound2`,
-   `libxkbcommon0`) if they are missing.
-3. Run `openmt2001` (or `openmt2001.exe`) from a terminal with the same
-   arguments as `game` below, pointing at your extracted v1.4 files, for
-   example `./openmt2001 --menu --assets /path/to/installer --scene-root /path/to/max
-   --executable /path/to/v1.4/mc.exe --intro-map /path/to/v1.4/scripts/MAPS/intromap.lua
-   --language /path/to/v1.4/language/usa` (on one line).
-   Install FFmpeg on PATH, or pass `--ffmpeg /path/to/ffmpeg`; it is required
-   for movies and compressed audio, including when using `--menu`.
-   Without flags, paths are relative to the current directory: `assets/`,
-   `max/`, `mc.exe`, `scripts/MAPS/intromap.lua` and `language/usa/`.
+1. Download and extract the archive for your platform from the nightly link above.
+   Builds are unsigned: macOS may need
+   `xattr -dr com.apple.quarantine "/path/to/OpenMT2001.app"` for a build you trust;
+   Windows may show SmartScreen. Linux needs ALSA, xkbcommon and an XDG Desktop
+   Portal backend, plus `zenity` for setup messages.
+2. Open `OpenMT2001.app`, `openmt2001.exe` or `openmt2001`. Choose **Folder or disc**
+   for an installed game folder, mounted physical disc or copied disc folder;
+   choose **ISO file** for a `.iso` image. Disc files are read directly without
+   running an installer. Setup checks space, shows extraction progress and verifies
+   the private copy. Escape or closing the progress window cancels.
+3. Choose your own patch file if your copy is older than 1.4 or is missing files,
+   or choose **Skip patch**. Setup reads the patch payload itself, checks space
+   and copies the selected game inputs into a separate overlay. Your source and
+   patch are never modified or executed. Patch results and version notices appear
+   in one final setup report. Only a verified result is saved.
+   Rules target 1.4 for every copy; older and unknown copies are not yet fully
+   supported. The known unpatched 1.0 disc executable still cannot initialize:
+   setup saves the extracted files and explains how to supply a patch instead of
+   launching into that failure. Other unrecognized inputs receive a one-time
+   advisory notice; individual features may still fail.
+4. Setup saves paths and patch metadata in `OpenMT2001/config.json` under
+   `$XDG_CONFIG_HOME` or `~/.config` (Linux), `~/Library/Application Support`
+   (macOS), or `%APPDATA%` (Windows). Imported data and patch overlays live under
+   `OpenMT2001/game-data/` in `$XDG_DATA_HOME` or `~/.local/share` (Linux),
+   `~/Library/Application Support` (macOS), or `%LOCALAPPDATA%` (Windows).
+   Installed assets use small aliases under the config directory. Run with
+   `--setup` to choose the source and optional patch again (macOS:
+   `open "/path/to/OpenMT2001.app" --args --setup`). Existing completed copies
+   are kept. Missing saved files reopen setup on the next desktop launch.
+
+Path flags override saved paths for that run without dialogs or config writes;
+all five bypass config entirely. Terminal/script launches use stderr for errors.
+`CI` and test harnesses disable setup windows, even with `--setup`.
+
+FFmpeg is included beside the game (inside `Contents/MacOS` on macOS). To
+override it, pass `--ffmpeg /path/to/ffmpeg` or set `OPENMT2001_FFMPEG`. Movies
+and compressed audio require a decoder, including when using `--menu`.
+
+### macOS application
+
+Extract `OpenMT2001.app`, move it to a location of your choice (such
+as `~/Applications`), and double-click it in Finder. No Terminal window is
+needed. The app runs natively on Apple Silicon; its metadata records the
+minimum macOS version required by the packaged engine and decoder.
+
+Finder starts the app without a shell and with a minimal PATH. Startup errors,
+native messages and panic output are saved to
+`~/Library/Logs/OpenMT2001/openmt2001.log`. In Finder, choose **Go → Go to
+Folder** and paste `~/Library/Logs/OpenMT2001` to find it. Logs append across
+launches; on a launch after 8 MiB, the old log becomes `openmt2001.previous.log`.
+Fatal startup errors from Finder also show a dialog; the same error is written
+to the log first. Terminal and explicit-path launches use their output stream
+without dialogs. Profiles, saves and engine settings use `~/Library/Application Support/OpenMT2001`; Alt+F5 screenshots
+are saved in its `screenshots` folder. The app never needs to write inside
+its bundle. Allow local-network access when using multiplayer; it is used
+to discover and connect to other players.
+
+## Engine preferences
+
+Open Settings from the main menu or Options during play, then press **F10**.
+Use Up/Down and Left/Right, or click a row. F10 or Esc saves changed preferences;
+restart the game to apply them. Original remains the default. Window size and
+windowed/borderless mode are separate from the render preset; borderless uses
+the desktop size. The original game's options screens remain unchanged.
+
+For normal launches, engine precedence is **command line > engine fields in
+per-user config.json > profile-root engine.ini > Original defaults**. A preset
+chooses a render baseline before that layer's individual fields apply. A changed
+F10 visit saves a complete engine snapshot in the shared JSON file, preserving
+legacy engine.ini, game paths and unknown JSON fields. An explicit Original reset
+saves defaults so legacy Enhanced preferences do not return. Unchanged visits
+write nothing; command-line overrides are temporary and never copied by F10.
+
+An explicit `--profile-dir`, or a complete set of all five game-path flags
+(`--assets`, `--scene-root`, `--executable`, `--intro-map`, `--language`), isolates
+engine settings: **command line > that profile's engine.ini > Original defaults**.
+These runs never locate, read or write per-user JSON for engine preferences;
+F10 saves only the selected profile's engine.ini, as before. A complete set of
+path flags also bypasses saved game paths, following the setup rules above.
+
+Bad, future-version or unreadable engine JSON, or an unavailable config directory,
+produces a warning on stderr and falls back to engine.ini/Original without
+blocking engine startup. F10 refuses to overwrite an invalid shared file and
+keeps edits available for retry. `--window-size WIDTHxHEIGHT` and
+`--window-mode windowed|borderless` override the saved window choices for one run.
 
 ## Running a source build
 
@@ -74,7 +143,8 @@ Preserve original files and use a separate writable profile directory.
 Modern saves include engine-specific runtime extensions; compatibility with
 loading those saves in the original executable is not established.
 
-Install FFmpeg on PATH, or specify --ffmpeg /path/to/ffmpeg, for original
+For source builds, place FFmpeg beside the game, install it on PATH, or
+specify --ffmpeg /path/to/ffmpeg for original
 movie and compressed audio decoding. --menu skips the opening presentation.
 The intro backdrop follows the original script and live process performance by
 default. `--intro-quality low|medium|high` optionally caps that performance at

@@ -223,6 +223,7 @@ impl State {
             | Message::Lobby(_)
             | Message::LobbyRequest(_)
             | Message::LobbyDenied
+            | Message::LobbyRemoved
             | Message::MapRequest(_)
             | Message::MapChunk(_) => self.phase(Phase::Lobby)?,
             Message::Directory { .. }
@@ -288,6 +289,8 @@ impl State {
 /// escapes this API: adapters and simulation callbacks run after methods return.
 /// Returned data is admission, not an applied simulation or transport effect.
 pub struct Owner {
+    #[cfg(test)]
+    small_socket_buffers: std::sync::atomic::AtomicBool,
     state: Mutex<State>,
 }
 static OWNER_IDS: AtomicU64 = AtomicU64::new(1);
@@ -303,6 +306,8 @@ impl Owner {
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .map_err(|_| Error::Exhausted)?;
         Ok(Self {
+            #[cfg(test)]
+            small_socket_buffers: std::sync::atomic::AtomicBool::new(false),
             state: Mutex::new(State {
                 phase: Phase::Offline,
                 attempt: Attempt { owner, number: 0 },
@@ -405,6 +410,13 @@ impl Owner {
     pub fn validate_binding(&self, binding: SessionBinding) -> Result<()> {
         self.lock()?.binding(binding)
     }
+    /// Observe transport EOF without waiting for the simulation command gate.
+    /// A paused result can keep that gate closed after every remote has left.
+    pub fn connections_ended(&self, binding: SessionBinding) -> Result<bool> {
+        let state = self.lock()?;
+        state.binding(binding)?;
+        Ok(state.peers.iter().all(Option::is_none))
+    }
     /// Retire only the captured attempt. The adapter must close resources for
     /// that same attempt after return, never whichever connection is current.
     pub fn retire(&self, attempt: Attempt) -> Result<()> {
@@ -481,7 +493,9 @@ impl Row {
         }
         match self.kind {
             RowKind::Human | RowKind::Ai => {
-                if !(0..10).contains(&self.token) || self.name.is_empty() {
+                // Lobby edits may erase a name; Start checks populated names
+                // separately after re-reading the displayed fields.
+                if !(0..10).contains(&self.token) {
                     return Err(Error::Row);
                 }
             }
@@ -527,6 +541,9 @@ pub enum Message {
     /// Host metadata and six-row revision; distinct from verified startup content.
     Lobby(lobby::Snapshot),
     LobbyDenied,
+    /// Authority-directed lobby removal; the recipient leaves silently after
+    /// its current receive pass, as with original immediate command kind 11.
+    LobbyRemoved,
     /// Only the adopted client connection identifies the requester.
     LobbyRequest(lobby::Request),
     Start(Start),
@@ -600,3 +617,9 @@ pub struct Frame {
     pub sequence: u64,
     pub message: Message,
 }
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod peer_text_test;
+
+#[cfg(test)]
+mod wire_robustness_tests;

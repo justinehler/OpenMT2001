@@ -350,6 +350,7 @@ fn worker_terminal_disconnect_is_not_clean_completion_and_is_consumed_once() {
     let mut worker = WorkerExit {
         receiver: Some(answer),
         custody: None,
+        end_failure: None,
     };
     assert!(worker.poll().is_none());
     drop(sender);
@@ -384,6 +385,74 @@ fn off_ui_join_reports_callback_failure_and_panic_without_releasing_startup() {
         let failure = outcome.err();
         slot = None;
         assert!(!startup_ready(&slot, &failure));
+    }
+}
+
+#[test]
+fn end_presentation_diagnostic_returns_menu_custody_without_weakening_fatal_gates() {
+    for (fatal, missing_custody) in [(false, false), (true, false), (false, true)] {
+        let (process, receipt) = crate::live_host::process_runtime::test_frontend_startup();
+        let owner = super::super::process_frontend::ProcessFrontend::new(
+            receipt,
+            process,
+            winit::window::WindowId::from(7),
+            crate::settings_menu::Levels {
+                music: 63,
+                effects: 83,
+            },
+        )
+        .unwrap();
+        let mut custody = owner.borrow_mut().take_custody(true).unwrap();
+        owner.borrow_mut().draining();
+        owner.borrow_mut().observe(false).unwrap(); // loss while worker is retiring
+        let failures = ExitFailures::default();
+        let errors = std::sync::Arc::clone(&failures);
+        let worker = std::thread::spawn(move || {
+            custody.retire_session().unwrap();
+            errors.lock().unwrap().push(ExitFailure::EndPresentation(
+                "Direct End Frontend: presenter failed".into(),
+            ));
+            if fatal {
+                // Wording alone must never turn an unrelated failure into
+                // recoverable presentation retirement.
+                let mut host = crate::live_host::Host::new([0.; 3]);
+                host.fail("Direct End: unrelated teardown failure".into());
+                record_host_exit(&errors, &host);
+            }
+            (!missing_custody).then_some(custody)
+        });
+        let mut worker = supervise_worker(worker, failures, "end-recovery-fixture", joined_custody);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let result = loop {
+            if let Some(result) = worker.poll() {
+                break result;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        };
+        if fatal || missing_custody {
+            let error = result.unwrap_err();
+            assert!(worker.take_custody().is_none());
+            assert!(worker.take_end_failure().is_none());
+            owner.borrow_mut().fail(error);
+            assert!(owner.borrow_mut().menu_event1_steps().is_err());
+        } else {
+            result.unwrap();
+            assert_eq!(
+                worker.take_end_failure().as_deref(),
+                Some("Direct End Frontend: presenter failed")
+            );
+            owner
+                .borrow_mut()
+                .return_custody(worker.take_custody().unwrap())
+                .unwrap();
+            // Exercise the same process services that App calls on the next
+            // event: the notice must not be followed by a fatal process error.
+            owner.borrow_mut().observe(false).unwrap();
+            owner.borrow_mut().observe(true).unwrap();
+            owner.borrow_mut().menu_event1_steps().unwrap();
+            assert!(owner.borrow_mut().take_custody(true).is_ok());
+        }
     }
 }
 
@@ -887,6 +956,155 @@ fn city_view_notice_click_leaves_city_view_for_the_hidden_rows_block() {
             "the main panel shows Block Information"
         );
     }
+}
+
+#[test]
+fn citizen_save_during_follow_loads_both_raw_camera_kinds_without_normalization() {
+    use openmt2001::save::{SaveFile, writer};
+    let (_pool, snapshot) = super::super::citizen::snapshot_fixture();
+    for first_person in [false, true] {
+        let mut owner = new_process_owner().unwrap();
+        owner.world_reset_final_fields();
+        let mut core = Core::new(owner);
+        core.project(fresh().camera).unwrap();
+        core.select_citizen(&snapshot, first_person).unwrap();
+        let capture = core.capture();
+        let mut state = writer::State {
+            compatibility: &[0; 40],
+            level: 0,
+            difficulty: 0,
+            current_cash: 0.,
+            players: &[],
+            businesses: &[],
+            buildings: &[],
+            building_base: 0,
+            building_sentinel_next: 0,
+            categories: &mut [[0; 380]; 52],
+            residents: &[],
+            cameras: capture.records(),
+            calendar: [0; 5],
+            timing: [0; 6],
+            pending: &[0; 3588],
+            resident_accounts: &[],
+            scheduled: &[],
+            auction: None,
+            objective: &[0; 60],
+            business_info: &[[0; 116]; 45],
+            commodities: &[[0; 28]; 32],
+            history: &[0; 0x10f44],
+            session_option_word: 0,
+        };
+        // 0x483da0 emits both complete camera rows; 0x483dd0 restores
+        // the primary literally. Follow kinds remain 9/10 in the save.
+        let bytes = writer::encode(&mut state, 0x100, [0; 4]).unwrap();
+        let save = SaveFile::parse(&bytes).unwrap();
+        let restored = Capture::from_records(save.cameras().unwrap().map(|row| *row));
+        assert_eq!(restored, capture);
+        for metadata in [None, Some(0)] {
+            let initial = Initial::prepare(Some(restored), metadata, fresh()).unwrap();
+            assert_eq!(initial.imported, Some(capture));
+            assert!(!initial.strategic());
+            assert!(initial.active.same_pose(&capture.records()[0]));
+        }
+    }
+}
+
+#[test]
+fn citizen_shift_click_publishes_picked_binding_and_exit_restores_business_and_raw_pair() {
+    use camera_live::ui_selection::{RelatedKey, Selected, SelectionKey, SelectionState};
+    let (mut pool, snapshot) = super::super::citizen::snapshot_fixture();
+    let binding = snapshot.binding.clone();
+    let mut owner = new_process_owner().unwrap();
+    owner.world_reset_final_fields();
+    let selected = Selected {
+        key: SelectionKey::NativeObject(0x1234),
+        kind: 4,
+        category: 7,
+        hit: Some(crate::selection::Hit {
+            category: 3,
+            building: Some(2),
+        }),
+    };
+    owner
+        .install_ui_selection(SelectionState::installed(
+            Some(selected),
+            Some(selected),
+            Some(selected),
+            RelatedKey::from_native_cell(0x4321),
+            Some(12),
+            None,
+            3,
+            4,
+        ))
+        .unwrap();
+    let mut core = Core::new(owner);
+    let before = core.capture();
+    for first_person in [false, true] {
+        let previous = core.select_citizen(&snapshot, first_person).unwrap();
+        assert_eq!(core.kind(), if first_person { 10 } else { 9 });
+        let selection = core.owner.ui_selection().unwrap();
+        let current = core.owner.current_ui_selected().unwrap().unwrap();
+        assert_eq!((current.kind, current.category), (2, 29));
+        assert_eq!(selection.published, Some(current));
+        assert_eq!(selection.transient, Some(current));
+        assert!(selection.related.is_none() && selection.selected_building.is_none());
+        let SelectionKey::ResidentDescriptor(handle) = current.key else {
+            panic!("expected resident binding")
+        };
+        assert_eq!(
+            core.owner
+                .resident_descriptors()
+                .unwrap()
+                .binding(handle)
+                .unwrap(),
+            &binding
+        );
+        core.restore_citizen(before, previous);
+        assert_eq!(core.capture(), before);
+        let restored = core.owner.ui_selection().unwrap();
+        assert_eq!(restored.current, Some(selected));
+        assert_eq!(restored.published, Some(selected));
+        assert_eq!(restored.related.unwrap().native_key(), 0x4321);
+        assert_eq!(restored.selected_building, Some(12));
+        assert_eq!((restored.list_business, restored.list_commodity), (3, 4));
+    }
+    pool.reset_for_residents();
+    assert!(core.select_citizen(&snapshot, false).is_err());
+    assert_eq!(
+        core.capture(),
+        before,
+        "revoked allocation cannot mutate the camera"
+    );
+}
+
+#[test]
+fn picked3d_building_action_preserves_camera_before_panel_commit() {
+    let assets = crate::selection::Assets::descriptor_test_assets(vec![], [0; 116]);
+    let mut core = Core::new(new_process_owner().unwrap());
+    let mut view = View {
+        active: fresh(),
+        strategic: false,
+        normal_return: None,
+    };
+    core.project(view.active.camera).unwrap();
+    let before = core.capture();
+    let selected = crate::selection::Hit {
+        category: 8,
+        building: Some(7),
+    };
+    core.event(
+        &mut view,
+        Event::Actor {
+            selected,
+            auto_rotate: true,
+            origin: ActorOrigin::Action,
+        },
+        Resolved::Local,
+        &assets,
+    )
+    .unwrap();
+    assert_eq!(core.capture(), before);
+    assert_eq!(view.active.selected, Some(selected));
 }
 
 #[test]

@@ -48,6 +48,30 @@ mod tests {
     }
 
     #[test]
+    fn older_content_result_callbacks_accept_no_arguments_and_literal_titles() {
+        let mut vm = runtime();
+        vm.execute("synthetic old result hub", b"function CATCHEVENT_FlybyEnded() Game.SetCutSceneString('Synthetic outcome') end; function CATCHEVENT_CutSceneEnded() Game.End(1,1) end", &mut |_, _| unreachable!()).unwrap();
+        let mut result = ResultPresentation::new(Sequence::Win, (0, 1));
+        let mut apply = |id, args: &[Value]| {
+            let command = match id {
+                754 => super::super::Command::ResultCutSceneString,
+                707 => super::super::Command::ResultEnd,
+                _ => return Err("unexpected synthetic result callback".into()),
+            };
+            result.apply(&command, args)?;
+            Ok(None)
+        };
+        vm.call("CATCHEVENT_FlybyEnded", &[0.], &mut apply).unwrap();
+        vm.call("CATCHEVENT_CutSceneEnded", &[0.], &mut apply)
+            .unwrap();
+        assert_eq!(
+            result.cut_scene_string.as_deref(),
+            Some(b"Synthetic outcome".as_slice())
+        );
+        assert_eq!(result.end_requested, Some(1));
+    }
+
+    #[test]
     fn cutscene_controls_use_native_last_argument_conversions() {
         let mut vm = runtime();
         let mut result = ResultPresentation::new(Sequence::Win, (0, 1));

@@ -18,7 +18,7 @@ mod planning;
 #[path = "draw/selection.rs"]
 mod selection;
 #[path = "draw/session_replies.rs"]
-mod session_replies;
+pub(super) mod session_replies;
 #[path = "draw/start_routes.rs"]
 mod start_routes;
 #[path = "draw/world_sessions.rs"]
@@ -139,9 +139,8 @@ impl Intro {
                         .join(name);
                     let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
                     let track = Flyby::parse(&bytes)?;
-                    let samples = (1..track.frame_count())
-                        .map(|frame| track.sample(frame))
-                        .collect::<Result<Vec<_>, _>>()?;
+                    let mut flyby = Playback::new(&track)?;
+                    flyby.restart(view.camera)?;
                     // 4b3230 submits each owned block's four token quads during
                     // the same city draw as the result flyby. Keep their scene
                     // depth and camera, ahead of the actor/title passes.
@@ -249,7 +248,8 @@ impl Intro {
                         fireworks_draw,
                         fireworks_ticks: 0,
                         music,
-                        samples,
+                        flyby,
+                        flyby_step: None,
                         started: Instant::now(),
                         phase: ResultPhase::Flyby,
                         controller,
@@ -347,8 +347,57 @@ impl Intro {
             }
         }
         if matches!(result.phase, ResultPhase::Flyby) {
-            let tick = (result.started.elapsed().as_secs_f64() * 50.) as usize;
-            let sample = result.samples[tick.min(result.samples.len() - 1)];
+            let time = result.started.elapsed().as_secs_f64() * 50.;
+            let tick = time as usize;
+            if let Some(receiver) = &result.pending {
+                match receiver.try_recv() {
+                    Ok(state) => {
+                        result.state = state?;
+                        let step = result.flyby_step.take().ok_or("Result flyby wrap lost")?;
+                        result
+                            .flyby
+                            .finish_step(step, result.state.flyby_ended_handled)?;
+                        result.state.update_controller(&mut result.controller);
+                        result.pending = None;
+                        // A catch can exist without changing camera mode. Only
+                        // the script's actual fixed-camera command leaves kind17.
+                        if result.state.fixed_camera {
+                            result.phase = ResultPhase::CutScene;
+                        }
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {}
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        return Err("Result event worker disconnected".into());
+                    }
+                }
+            }
+            while matches!(result.phase, ResultPhase::Flyby)
+                && result.pending.is_none()
+                && result.flyby.callbacks() < tick.saturating_add(1)
+            {
+                let step = result.flyby.next_step();
+                if step.wrapped {
+                    let sender = view
+                        ._fresh_session
+                        .as_ref()
+                        .ok_or("Result worker missing at flyby end")?;
+                    let (reply, answer) = mpsc::channel();
+                    sender
+                        .stall_send(
+                            FreshRequest::ResultEvent {
+                                name: "FlybyEnded",
+                                reply,
+                            },
+                            openmt2001::stall_site!("channel send"),
+                        )
+                        .map_err(|e| e.to_string())?;
+                    result.flyby_step = Some(step);
+                    result.pending = Some(answer);
+                } else {
+                    result.flyby.finish_step(step, false)?;
+                }
+            }
+            let sample = result.flyby.sample((time - tick as f64) as f32)?;
             if view.camera != sample {
                 view.camera = sample;
                 if let Some(producer) = &mut view.camera_producer {
@@ -415,37 +464,6 @@ impl Intro {
                         view.scene.camera,
                         view.scene.fog,
                     )?;
-                }
-            }
-            if tick >= result.samples.len() && result.pending.is_none() {
-                let sender = view
-                    ._fresh_session
-                    .as_ref()
-                    .ok_or("Result worker missing at flyby end")?;
-                let (reply, answer) = mpsc::channel();
-                sender
-                    .stall_send(
-                        FreshRequest::ResultEvent {
-                            name: "FlybyEnded",
-                            reply,
-                        },
-                        openmt2001::stall_site!("channel send"),
-                    )
-                    .map_err(|e| e.to_string())?;
-                result.pending = Some(answer);
-            }
-            if let Some(receiver) = &result.pending {
-                match receiver.try_recv() {
-                    Ok(state) => {
-                        result.state = state?;
-                        result.state.update_controller(&mut result.controller);
-                        result.pending = None;
-                        result.phase = ResultPhase::CutScene;
-                    }
-                    Err(mpsc::TryRecvError::Empty) => {}
-                    Err(mpsc::TryRecvError::Disconnected) => {
-                        return Err("Result event worker disconnected".into());
-                    }
                 }
             }
         }
@@ -549,7 +567,7 @@ impl Intro {
             result.letterbox = Some((height, opening::prepare_overlay(&self.renderer, &[bars])?));
         }
         if let Some((_, bars)) = &result.letterbox {
-            self.renderer.draw_overlay(
+            self.renderer.draw_full_window_overlay(
                 &self.frame_target.color_view,
                 &self.frame_target.depth_view,
                 bars,
@@ -614,7 +632,36 @@ impl Intro {
     }
 
     pub fn draw(&mut self, presenter: &Presenter) -> Result<(), String> {
+        let _scope = self.assets.inputs.capabilities.enter();
+        let saved_city = self.presenting_saved_city();
+        let result = {
+            let _scope = self.assets.inputs.capabilities.enter();
+            self.draw_inner(presenter)
+        };
+        if saved_city || self.presenting_saved_city() {
+            result.map_err(|error| format!("Load Game: present saved city: {error}"))
+        } else {
+            result
+        }
+    }
+
+    fn presenting_saved_city(&self) -> bool {
+        (self.loading.is_some() && !self.loading_from_setup && !self.loading_connected)
+            || self
+                .inspection
+                .as_ref()
+                .is_some_and(|view| view.saved_camera)
+    }
+
+    fn draw_inner(&mut self, presenter: &Presenter) -> Result<(), String> {
         let _stage = openmt2001::stall_stage!("Intro draw");
+        let now = Instant::now();
+        self.city_ui_clock.advance_process_counter(
+            now.saturating_duration_since(self.city_ui_updated),
+            self.inspection.is_some(),
+            &self.assets.process_runtime,
+        )?;
+        self.city_ui_updated = now;
         // Failed/cancelled loads return to the frontend without a retained city.
         // An accepted start below arms monitoring again in this same draw pass.
         if self.loading.is_none()
@@ -647,6 +694,7 @@ impl Intro {
                 &self.renderer,
                 &mut view.prepared,
                 view.settings_menu.graphics,
+                self.fog_enabled,
             )?;
             // Options updates are live even while the city camera and clock
             // are stationary. Tree retention makes unchanged frames cheap.
@@ -676,6 +724,7 @@ impl Intro {
             &self.renderer,
             &mut self.prepared,
             graphics,
+            self.fog_enabled,
         )?;
         // App serviced focus and fed admitted physical samples at redraw entry.
         self.service_camera_turns();
@@ -765,7 +814,8 @@ impl Intro {
                     .as_ref()
                     .is_some_and(|s| s.result_request.is_some() || s.result_review.is_some())
         }) {
-            self.inspection_update()?;
+            self.inspection_update()
+                .map_err(|error| format!("Update city camera: {error}"))?;
         }
         self.poll_world_sessions()?;
         self.poll_adjustment()?;
@@ -783,6 +833,7 @@ impl Intro {
             menu.observe_ui_tick(counter);
         }
         if let Some(view) = &mut self.inspection {
+            view.operations.ui_tick = counter;
             view.save_dialog.ui_tick = counter;
             view.settings_menu.observe_ui_tick(counter);
         }
