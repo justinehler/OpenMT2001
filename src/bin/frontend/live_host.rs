@@ -1477,11 +1477,13 @@ impl Host {
         }
         Ok(())
     }
-    fn refresh_reports(
+    /// Tick the retained subscription independently of how its city sample is read.
+    fn tick_report_activity(
         &mut self,
-        session: &mut Session<'_>,
-        assets: &CommandAssets<'_, '_>,
-    ) -> Result<(), String> {
+        sample: impl FnOnce(
+            &openmt2001::business_report::activity::Subscription,
+        ) -> openmt2001::business_report::activity::Update,
+    ) -> Result<bool, String> {
         // This host never runs the media probe, so 8fca98 stays awaiting for
         // the whole process (see intro/pause_keys.rs). No result means the
         // media branch is not taken; it must not end the session.
@@ -1494,48 +1496,55 @@ impl Host {
             Some(Ok(byte)) => byte != 0,
             Some(Err(error)) => return Err(error.to_string()),
         };
+        let mut closed = false;
         if let Some(report) = &self.report_activity {
-            let mut closed = false;
             let retained = report.tick(blocked, || {
-                let sample = report.sample(session);
+                let sample = sample(report);
                 closed = matches!(sample, Ok(None));
                 sample
             });
             if !retained {
                 self.report_activity = None;
             }
-            if closed {
-                // 43bed0 clears open345, then B418f70/H40c500 hide callbacks
-                // submit the current player's pending terms and restore A.
-                // Automatic invalidation emits no click sound or tutorial event.
-                let player = session
-                    .roster
-                    .manager
-                    .players
-                    .iter()
-                    .find(|p| p.reference == session.roster.status.current_player)
-                    .ok_or("Report close current player missing")?;
-                let player = i32::from(player.bytes[0x1bc]);
-                let mut commands = Vec::new();
-                openmt2001::economy::submit_business_terms(
-                    &mut session.world.ledgers.businesses,
-                    player,
-                    |command, _| {
-                        commands.push(command);
-                        Ok(())
+        }
+        Ok(closed)
+    }
+    fn refresh_reports(
+        &mut self,
+        session: &mut Session<'_>,
+        assets: &CommandAssets<'_, '_>,
+    ) -> Result<(), String> {
+        if self.tick_report_activity(|report| report.sample(session))? {
+            // 43bed0 clears open345, then B418f70/H40c500 hide callbacks
+            // submit the current player's pending terms and restore A.
+            // Automatic invalidation emits no click sound or tutorial event.
+            let player = session
+                .roster
+                .manager
+                .players
+                .iter()
+                .find(|p| p.reference == session.roster.status.current_player)
+                .ok_or("Report close current player missing")?;
+            let player = i32::from(player.bytes[0x1bc]);
+            let mut commands = Vec::new();
+            openmt2001::economy::submit_business_terms(
+                &mut session.world.ledgers.businesses,
+                player,
+                |command, _| {
+                    commands.push(command);
+                    Ok(())
+                },
+            )?;
+            for command in commands {
+                session.submit_command(
+                    openmt2001::live_commands::Command::Terms(command),
+                    assets,
+                    |event| {
+                        Err(format!(
+                            "Immediate report-close callback requires {event:?}"
+                        ))
                     },
                 )?;
-                for command in commands {
-                    session.submit_command(
-                        openmt2001::live_commands::Command::Terms(command),
-                        assets,
-                        |event| {
-                            Err(format!(
-                                "Immediate report-close callback requires {event:?}"
-                            ))
-                        },
-                    )?;
-                }
             }
         }
         Ok(())
