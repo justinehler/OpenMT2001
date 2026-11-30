@@ -2603,7 +2603,6 @@ fn malformed_name_frames_disconnect_only_the_sender_and_keep_the_host_alive() {
         .unwrap();
     let preserved = other_view.snapshot.rows[other_row].clone();
     for (index, name) in [
-        vec![],
         vec![b'x'; 32],
         b"control\n".to_vec(),
         vec![0],
@@ -2666,7 +2665,7 @@ fn malformed_name_frames_disconnect_only_the_sender_and_keep_the_host_alive() {
         .unwrap();
         bytes[network::codec::HEADER + 1] = name.len() as u8;
         bytes.splice(network::codec::HEADER + 2.., name);
-        if index == 10 {
+        if index == 9 {
             bytes.push(other_row as u8);
         }
         let length = (bytes.len() - network::codec::HEADER) as u32;

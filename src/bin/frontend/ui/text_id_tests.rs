@@ -11,7 +11,10 @@ use openmt2001::{
 #[test]
 fn named_catalog_label_draws_the_intended_native_glyph() {
     let put = |b: &mut [u8], at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
-    let mut bytes = vec![0; 0x274];
+    // A complete invented catalogue, moved away from the reference layout.
+    // Discovery validates the whole family before publishing any label.
+    let table_len = 45 * 116;
+    let mut bytes = vec![0; 0x200 + table_len];
     bytes[..2].copy_from_slice(b"MZ");
     put(&mut bytes, 0x3c, 0x80);
     bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
@@ -20,13 +23,18 @@ fn named_catalog_label_draws_the_intended_native_glyph() {
     }
     for (at, value) in [
         (0xb4, 0x400000),
-        (0x180, 116),
-        (0x184, 0x13a960),
-        (0x188, 116),
+        (0x180, table_len as u32),
+        (0x184, 0x250000),
+        (0x188, table_len as u32),
         (0x18c, 0x200),
-        (0x204, 3),
     ] {
         put(&mut bytes, at, value);
+    }
+    for index in 0..45 {
+        let row = 0x200 + index * 116;
+        put(&mut bytes, row, index as u32);
+        put(&mut bytes, row + 4, 3);
+        put(&mut bytes, row + 8, 3);
     }
     let rows: &[&[u8]] = &[b"ABC", &[0], &[1], &[2]];
     let off: Vec<_> = rows

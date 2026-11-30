@@ -117,8 +117,7 @@ impl Board {
         enabled
     }
 
-    /// These addresses are specific to the verified 1.4 replacement executable.
-    /// The caller must select that version; this is not a version detector.
+    /// Build the city from the supplied executable's named topology.
     pub fn from_v14(image: &PeImage<'_>) -> Result<Self, String> {
         crate::executable::notice::required("city topology", Self::load_board(image))
     }
@@ -126,7 +125,7 @@ impl Board {
         let mut board = Self::topology_prefix(image)?;
         // 00449c67..00449cd9 runs after topology construction. Its shift
         // aligns the procedural board with the original static scenery.
-        let shift = [image.f32_at(0x525b30)?, image.f32_at(0x525b2c)?];
+        let shift = image.world_topology()?.shift;
         for center in board
             .roads
             .iter_mut()
@@ -221,14 +220,14 @@ impl Board {
     }
 
     fn topology_prefix(image: &PeImage<'_>) -> Result<Self, String> {
-        let map = image.at(0x5366b8, STRIDE * ROWS)?;
+        let topology = image.world_topology()?;
         let categories = image.world_category_catalog()?;
         let districts = image.world_district_catalog()?;
         let mut board = Self::decode(
-            map,
+            &topology.cells,
             &categories,
             &districts.rows.each_ref().map(|row| row.pavement),
-            [image.f32_at(0x525b38)?, image.f32_at(0x525b34)?],
+            topology.origin,
         )?;
         for block in &mut board.blocks {
             block.text_id = image.canonical_text_id(categories.rows[block.id].label.0);

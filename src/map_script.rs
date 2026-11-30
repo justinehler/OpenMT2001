@@ -29,26 +29,11 @@ fn number(args: &[Value], at: usize) -> Result<i32, String> {
         _ => Err("map callback requires Lua-coerced numeric arguments".into()),
     }
 }
-fn lookup(
-    image: &PeImage<'_>,
-    name: &[u8],
-    base: u32,
-    stride: u32,
-    count: u32,
-    length: usize,
-) -> Result<Option<u32>, String> {
-    let mut found = None;
-    for i in 0..count {
-        let row = image.at(base + i * stride, length)?;
-        let end = row
-            .iter()
-            .position(|&b| b == 0)
-            .ok_or("unterminated original map name")?;
-        if row[..end].eq_ignore_ascii_case(name) {
-            found = Some(i);
-        }
-    }
-    Ok(found)
+fn lookup(name: &[u8], rows: &[String]) -> Option<u32> {
+    // Native lookup retains the last match, including duplicate category names.
+    rows.iter()
+        .rposition(|row| row.as_bytes().eq_ignore_ascii_case(name))
+        .map(|i| i as u32)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -63,7 +48,8 @@ pub struct Building {
 }
 impl Building {
     pub fn from_arguments(args: &[Value], image: &PeImage<'_>) -> Result<Option<Self>, String> {
-        let Some(category) = lookup(image, &name(args.first())?, 0x5385a5, 0x58, 52, 64)? else {
+        let names = image.world_map_names()?;
+        let Some(category) = lookup(&name(args.first())?, &names.categories) else {
             return Ok(None);
         };
         let [x, y, width, depth, height] = [
@@ -73,11 +59,11 @@ impl Building {
             number(args, 4)?,
             number(args, 5)?,
         ];
-        let Some(kind) = lookup(image, &name(args.get(6))?, 0x5365d0, 0x2e, 3, 32)? else {
+        let Some(kind) = lookup(&name(args.get(6))?, &names.building_kinds) else {
             return Ok(None);
         };
         let variation = number(args, 7)? as u32;
-        let Some(quality) = lookup(image, &name(args.get(8))?, 0x53a6b8, 0x54, 3, 32)? else {
+        let Some(quality) = lookup(&name(args.get(8))?, &names.resident_classes) else {
             return Ok(None);
         };
         Ok(Some(Self {
