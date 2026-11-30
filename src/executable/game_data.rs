@@ -37,7 +37,7 @@ pub fn extract(
             builder.unavailable(OFFER_RETRY, reason)?;
         }
     }
-    use crate::game_data::cards::{AMOUNTS, RECORDS};
+    use crate::game_data::cards::{AMOUNTS, CardLabels, CardTextBindings, RECORDS, TEXT};
     builder.declare(
         RECORDS,
         SourceId(0),
@@ -52,8 +52,34 @@ pub fn extract(
         vec![Requirement::Optional("Event cards")],
         vec![RECORDS.id()],
     )?;
+    builder.declare(
+        TEXT,
+        SourceId(0),
+        0,
+        vec![Requirement::Optional("Event cards")],
+        vec![RECORDS.id()],
+    )?;
     match super::cards::records(image.raw(), true) {
         Ok((records, position)) => {
+            let text = CardTextBindings {
+                rows: records.rows.each_ref().map(|row| {
+                    let label = |variant| {
+                        row.native_body()
+                            .0
+                            .checked_add(variant)
+                            .filter(|native| *native <= i32::MAX as u32)
+                            .map(|native| image.canonical_text_id(native))
+                            .filter(|key| *key < i32::MAX as u32)
+                            .map(crate::executable::text::TextKey)
+                    };
+                    CardLabels {
+                        body: label(0),
+                        notice: label(1),
+                        affected: label(2),
+                    }
+                }),
+            };
+            builder.insert(TEXT, text, false)?;
             builder.insert(RECORDS, records, false)?;
             match super::cards::amounts(image.raw(), position) {
                 Ok(amounts) => builder.insert(AMOUNTS, amounts, false)?,
@@ -63,6 +89,7 @@ pub fn extract(
         Err(reason) => {
             builder.unavailable(RECORDS, reason)?;
             builder.unavailable(AMOUNTS, Absence::DependencyMissing)?;
+            builder.unavailable(TEXT, Absence::DependencyMissing)?;
         }
     }
     use crate::game_data::audio::AUCTION_VOICES;

@@ -56,7 +56,7 @@ fn moved_table_preserves_every_row_field_and_binds_its_own_scale() {
                 image
                     .text_id(super::super::text_fields::TextEntry::EventBody(i as u32))
                     .unwrap(),
-                record.body().0
+                record.native_body().0
             );
         }
         assert_eq!(
@@ -143,6 +143,24 @@ fn notice_variants_translate_native_rows_before_canonical_lookup() {
             .operand(),
         -49
     );
+}
+#[test]
+fn retained_card_labels_win_over_a_later_views_text_namespace() {
+    use crate::executable::{
+        text::{NativeTextRow, TextKey, TextNamespace},
+        text_fields::TextEntry,
+    };
+    let bytes = fixture(0x400);
+    let mut first = TextNamespace::unresolved(4000, &vec![0; 8000], &[]);
+    first.bind(TextKey(5), NativeTextRow(3000)).unwrap();
+    let source = PeImage::parse(&bytes).unwrap().with_text_namespace(first);
+    let data = source.game_data().unwrap();
+    let mut changed = TextNamespace::unresolved(4000, &vec![0; 8000], &[]);
+    changed.bind(TextKey(9), NativeTextRow(3000)).unwrap();
+    let view = PeImage::with_game_data(&bytes, data)
+        .unwrap()
+        .with_text_namespace(changed);
+    assert_eq!(view.text_id(TextEntry::EventBody(0)).unwrap(), 5);
 }
 #[test]
 fn duplicates_and_malformed_flags_never_choose_a_plausible_wrong_card() {
