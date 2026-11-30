@@ -242,6 +242,9 @@ fn verify_original(key: &str) {
     assert!(data.get(TREES).unwrap() == &decode_trees(at(offsets[0], 100)).unwrap());
     assert!(data.get(PULSE_LIGHTS).unwrap() == &decode_lights(at(offsets[0] - 104, 96)).unwrap());
     assert!(data.get(LIGHT_HALOS).unwrap().thresholds.as_slice() == at(offsets[0] - 136, 16));
+    // The landing-light draw is found by instruction shape in every build.
+    let landing = data.get(LANDING_LIGHTS).unwrap();
+    assert!(landing.size > 0. && landing.color >> 24 != 0);
     assert!(data.get(STARS).unwrap() == &decode_stars(at(offsets[2], 584 * 16)).unwrap());
     assert!(
         data.get(APPEARANCE_MATERIALS).unwrap() == &decode_appearance(at(offsets[3], 176)).unwrap()

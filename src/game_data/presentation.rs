@@ -42,6 +42,19 @@ pub struct LightHalos {
 impl GameItem for LightHalos {}
 pub const LIGHT_HALOS: ItemKey<LightHalos> = ItemKey::new("render", "light_halos", 1);
 
+/// How the airport's landing-light points are drawn.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LandingLights {
+    pub color: u32,
+    /// Half the width of each camera-facing square, in world units.
+    pub size: f32,
+    /// Added to each light point's height.
+    pub y_offset: f32,
+    pub depth_offset: f32,
+}
+impl GameItem for LandingLights {}
+pub const LANDING_LIGHTS: ItemKey<LandingLights> = ItemKey::new("render", "landing_lights", 1);
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Materials {
     pub available: [bool; 45],
