@@ -160,10 +160,15 @@ impl Intro {
             });
             let world_occupied =
                 view.world_caption_panel_occupied(&self.assets.time_panel, self.menu.as_ref());
+            let world_visible = view.strategic
+                && view.city_layers().hud_visible()
+                && !view.auction_visible()
+                && view.adjustment.is_none()
+                && view.planning.is_none();
             if let (Some(locator), Some(menu)) = (&mut view.locator, &self.menu) {
                 if let Some(session) = &view._fresh_session
                     && let Some(activity) = locator.activity_frame(
-                        view.strategic && view.adjustment.is_none() && view.ui_graph.is_none(),
+                        world_visible && view.ui_graph.is_none(),
                         &view.scene.inspection_buildings,
                     )?
                 {
@@ -189,7 +194,7 @@ impl Intro {
                     let inside_report =
                         menu.locator_assets().report_contains(locator, view.pointer);
                     locator.world_frame(
-                        view.strategic && view.adjustment.is_none() && view.planning.is_none(),
+                        world_visible,
                         openmt2001::strategic_inputs::activity::WorldPointer {
                             strategic: view.strategic,
                             occupied: world_occupied,

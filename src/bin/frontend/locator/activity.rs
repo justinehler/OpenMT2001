@@ -282,6 +282,14 @@ mod tests {
         locator.dirty = false;
         locator.world_frame(true, pointer).unwrap();
         assert!(!locator.dirty, "preparing a frame does not advance D");
+        locator.world_frame(false, pointer).unwrap();
+        locator.activity.shared.lock().unwrap().world.message(100);
+        locator.world_frame(true, pointer).unwrap();
+        assert_eq!(
+            locator.activity.shared.lock().unwrap().world.messages,
+            21,
+            "hidden primary HUD suppresses delivery and showing preserves the phase"
+        );
         let mut replacement = super::super::refresh_ui_tests::fresh();
         replacement
             .retain_refresh_ui_from(&locator, [19; 2], &[], &[])
