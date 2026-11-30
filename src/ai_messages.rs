@@ -124,8 +124,7 @@ pub fn consume(
         0x2d => {
             player.bytes[0x1400] = 1;
             let character = word(&player.bytes, 0x150) as usize;
-            let profile = context
-                .profiles
+            let profile = crate::ai_profiles::characters_mut(context.profiles)
                 .get_mut(character)
                 .ok_or("AI message character leaves profiles")?;
             crate::ai_parameters::reset_profile(profile, &mut player.bytes[0x1400]);

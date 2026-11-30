@@ -617,6 +617,7 @@ impl Roster {
             offer_auction: None,
             auction_state: None,
             cash_statuses: &city.objective.cash_statuses,
+            computer_players: self.status.ai_count,
         };
         let result = crate::ai_runtime::advance(
             slot,

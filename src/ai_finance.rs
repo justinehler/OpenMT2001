@@ -360,7 +360,7 @@ mod tests {
     }
 
     #[test]
-    fn budget_after_unbid_auction_reads_adjacent_character() {
+    fn budget_after_partnerless_offer_history_reads_adjacent_character() {
         let mut player = Player {
             reference: 0x10010000,
             bytes: vec![0; 0x1e50],
@@ -373,7 +373,7 @@ mod tests {
         let mut profiles = [[0; 0x650]; 10];
         profiles[4][0x5bb] = 10;
 
-        // 469850 permits bidder -1. Category 43's history age then aliases
+        // 469850 permits partner -1. Category 43's history age then aliases
         // player+13f4, the row used by 47d790. Both stores occur natively.
         crate::ai_messages::offers::negotiation::remember(
             &mut player,

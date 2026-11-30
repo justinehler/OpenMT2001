@@ -177,7 +177,7 @@ pub fn choose_from_catalog(
         .row(kind as usize)
         .ok_or("AI planning catalog type missing")?;
     let group = record[0x5e] as usize;
-    let profile = profiles
+    let profile = crate::ai_profiles::characters(profiles)
         .get(word(&player.bytes, 0x150) as usize)
         .ok_or("AI planning profile missing")?;
     let mut minimum = *profile
