@@ -210,3 +210,82 @@ fn matches_native_profiles() {
         assert_eq!(actual, word(c, 8), "routine {a:08x}, character {character}");
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn word(bytes: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+    }
+
+    #[test]
+    fn last_slot_view_continues_into_the_following_data() {
+        let profiles = [[0; PROFILE]; PROFILES];
+        let mut footprints = [[0; 2]; 52];
+        footprints[0] = [99, 0];
+        footprints[51] = [4, 36];
+        let mut counts = [0; 52 * 45];
+        counts[0] = 3;
+        counts[52 * 45 - 1] = u32::MAX;
+        let mut table = extend(
+            &profiles,
+            &Following {
+                max_block_potential: -2,
+                block_profit_threshold: 7,
+                computer_players: 4,
+                footprints: &footprints,
+                counts: &counts,
+            },
+        )
+        .unwrap();
+
+        // The data starts where the tenth profile ends, 0x7fd218.
+        let after = |table: &[[u8; PROFILE]], address: usize| {
+            let view = from_character(table, 9).unwrap();
+            word(view, PROFILE + address - 0x7fd218)
+        };
+        assert_eq!(after(&table, 0x7fd218), -2i32 as u32);
+        assert_eq!(after(&table, 0x7fd21c), 7);
+        assert_eq!(after(&table, 0x7fd220), 1);
+        assert_eq!(after(&table, 0x7fd224), 4);
+        assert_eq!(after(&table, 0x7fd228), 99);
+        assert_eq!(after(&table, 0x7fd3c4), 36);
+        assert_eq!(after(&table, 0x7fd3c8), 3);
+        assert_eq!(after(&table, 0x7ff854), u32::MAX);
+        // Nothing past the last count is made up, and no further character
+        // appears.
+        assert_eq!(from_character(&table, 9).unwrap().len(), PROFILE + 0x2640);
+        assert_eq!(
+            from_character(&table, 0).unwrap().len(),
+            PROFILES * PROFILE + 0x2640
+        );
+        assert!(from_character(&table, 10).is_none());
+
+        // Writes repeated during a turn are visible to the next read.
+        counts[0] = 4;
+        footprints[0] = [1, 6];
+        set_counts(&mut table, &counts);
+        set_footprints(&mut table, &footprints);
+        set_script_thresholds(&mut table, 5, 6);
+        assert_eq!(after(&table, 0x7fd3c8), 4);
+        assert_eq!(after(&table, 0x7fd22c), 6);
+        assert_eq!(after(&table, 0x7fd218), 5);
+        counts[0] = 9;
+        assert_eq!(after(&with_counts(&table, &counts), 0x7fd3c8), 9);
+        assert_eq!(after(&table, 0x7fd3c8), 4);
+    }
+
+    #[test]
+    fn a_table_without_the_following_data_is_left_alone() {
+        let mut profiles = [[0; PROFILE]; PROFILES];
+        set_counts(&mut profiles, &[1; 52 * 45]);
+        assert_eq!(profiles, [[0; PROFILE]; PROFILES]);
+        assert_eq!(from_character(&profiles, 9).unwrap().len(), PROFILE);
+        assert!(from_character(&profiles, 10).is_none());
+        assert!(matches!(
+            with_counts(&profiles, &[1; 52 * 45]),
+            std::borrow::Cow::Borrowed(_)
+        ));
+    }
+}
