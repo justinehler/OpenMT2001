@@ -42,19 +42,31 @@ They contain the engine and a minimal LGPL FFmpeg decoder; you still need your o
    install the ALSA and xkbcommon runtime libraries (`libasound2`,
    `libxkbcommon0`) if they are missing.
 3. Double-click `OpenMT2001.app` on macOS, or open `openmt2001`
-   (`openmt2001.exe` on Windows), and choose your installed Monopoly
-   Tycoon folder once. The folder should contain `mc.exe`, `gamedata/`, `max/`,
-   `scripts/` and `language/`. The v1.4 patch is recommended. Older,
-   modified or unrecognized files show a notice and are attempted best effort;
-   older executable layouts may fail to load. Disc/ISO and extracted installer
-   sources are detected with next steps; automatic extraction and patching are
-   planned separately. On Linux, the picker uses XDG Desktop Portal (GTK/GNOME/KDE
-   backend), with `zenity` required for message dialogs and fallback picking.
+   (`openmt2001.exe` on Windows), and select one source: an installed Monopoly
+   Tycoon folder, a mounted/physical disc root, a copied disc folder, or an ISO
+   file. Choose **Folder or disc** or **ISO file** in setup, then pick the source.
+   Installed folders contain `mc.exe`, `gamedata/`, `max/`, `scripts/` and
+   `language/`. Disc sources are read directly without running the installer.
+   Setup previews the exact expanded byte count and destination, checks free
+   space, copies/extracts with a progress bar, verifies files, and saves the paths.
+   Escape or closing the progress window cancels; config is saved only after
+   successful verification. Interrupted extractions are detected and redone in
+   a fresh directory. The source is never modified.
+
+   The known base disc supplies version 1.0. Setup extracts and saves it, then
+   explains that this engine cannot yet load its executable tables. Playing that
+   copy needs the separate version-support update. Reading your own patch file
+   inside setup is a later task. Installed older or unrecognized copies retain
+   the existing advisory notice and best-effort behavior. On Linux, the picker
+   uses XDG Desktop Portal (GTK/GNOME/KDE backend), with `zenity` required for
+   message dialogs and fallback picking.
 4. Setup stores the five paths in `OpenMT2001/config.json` under the user config
    directory: `$XDG_CONFIG_HOME` or `~/.config` on Linux,
    `~/Library/Application Support` on macOS, `%APPDATA%` on Windows. It creates
-   small directory aliases there for the installed asset layout; original files
-   stay untouched. Run with `--setup` to choose again. Moving/removing the saved
+   small directory aliases there for the installed asset layout. Disc extraction
+   instead uses the per-user data location: `$XDG_DATA_HOME` or `~/.local/share`
+   on Linux, `~/Library/Application Support` on macOS, `%LOCALAPPDATA%` on Windows,
+   under `OpenMT2001/game-data/`. Original files stay untouched. Run with `--setup` to choose again. Moving/removing the saved
    game files brings setup back automatically on the next double-click launch.
    Existing path flags override saved paths for that run and use stderr for
    notices/errors, without dialogs or config writes. Supplying all five path
@@ -65,7 +77,7 @@ They contain the engine and a minimal LGPL FFmpeg decoder; you still need your o
    opens setup; terminal/script launches report the missing paths on stderr and
    explain how to run `--setup`. On Windows, a no-argument launch with its own
    console (or no console) opens setup; a shared terminal does not. `CI` and test
-   harnesses disable automatic interactive startup.
+   harnesses disable interactive setup, including an explicit `--setup`.
 
 FFmpeg is included beside the game (inside `Contents/MacOS` on macOS). To
 override it, pass `--ffmpeg /path/to/ffmpeg` or set `OPENMT2001_FFMPEG`. Movies
@@ -78,8 +90,8 @@ as `~/Applications`), and double-click it in Finder. No Terminal window is
 needed. The app runs natively on Apple Silicon; its metadata records the
 minimum macOS version required by the packaged engine and decoder.
 
-On first launch, choose your installed Monopoly Tycoon folder in the native
-picker. Setup saves the paths for later launches; moving or removing those
+On first launch, select your installed game folder, disc root, copied disc
+folder or ISO in the native picker. Setup saves the paths for later launches; moving or removing those
 files brings setup back automatically. To choose another folder manually, run
 `open "/path/to/OpenMT2001.app" --args --setup`. The same setup and path-override
 rules above apply on every platform.

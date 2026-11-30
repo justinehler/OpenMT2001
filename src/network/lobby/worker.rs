@@ -325,9 +325,15 @@ impl Handle {
             .map_err(|_| "Startup worker is busy".into())
     }
     pub fn bind_world(&self, world: u64) -> Result<network::SessionBinding, String> {
-        self.owner
+        let mut chat = self.chat.lock().map_err(|_| "Chat lock poisoned")?;
+        let binding = self
+            .owner
             .bind_world(self.attempt, world)
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        // The new-city reset (0x4b9d40 -> 0x452060) empties the retained
+        // lobby display on every peer. Repaints and authority handoffs keep it.
+        chat.ring.reset452060();
+        Ok(binding)
     }
     pub fn validate(&self) -> Result<(), String> {
         self.owner

@@ -211,6 +211,9 @@ impl Intro {
             return Ok(());
         }
         if pressed && let Some(view) = &mut self.inspection {
+            if key == NamedKey::Escape {
+                view.citizen.cancel_pending();
+            }
             if view.game_options.quit_prompt.request().is_some() {
                 // Physical Return/Backspace edges are sampled by dialog_keys.
                 return Ok(());
@@ -280,6 +283,9 @@ impl Intro {
                     }
                     _ => (),
                 }
+                return Ok(());
+            }
+            if key == NamedKey::Escape && view.close_citizen()? {
                 return Ok(());
             }
             if key == NamedKey::Escape && view._fresh_session.is_some() {
@@ -354,9 +360,25 @@ impl Intro {
         }
         Ok(())
     }
+    pub(crate) fn chat_text_focused(&self) -> bool {
+        self.inspection.as_ref().is_some_and(|view| {
+            view.chat_panel.open
+                && !view.options_visible()
+                && !view.settings_visible()
+                && !view.save_visible()
+                && !view.prompts.blocks_controls()
+                && !view.stats_requested
+                && view.result.is_none()
+                && view.result_pending.is_none()
+                && !view
+                    .live_status
+                    .as_ref()
+                    .is_some_and(|status| status.stats.is_some() || status.result_request.is_some())
+        })
+    }
     pub fn inspection_text(&mut self, text: &str) {
-        if let Some(view) = &mut self.inspection
-            && view.chat_panel.open
+        if self.chat_text_focused()
+            && let Some(view) = &mut self.inspection
         {
             if let Some(menu) = &self.menu {
                 view.chat_panel.text(text, |candidate| {
@@ -528,6 +550,7 @@ impl Intro {
             }
             view.cursor = Some(position);
             view.pointer = internal_pointer(position, size, self.frame_layout);
+            view.chat_panel.pointer(view.pointer);
             view.world_pointer = if self.frame_layout == crate::render_settings::FrameLayout::Aspect
             {
                 world_pointer(position, size, self.frame_layout)
@@ -722,6 +745,18 @@ impl Intro {
         }) {
             return;
         }
+        if let Some(view) = &mut self.inspection
+            && let Some(active) = &view.citizen.active
+        {
+            let max = active.snapshot.report.desires.len() + 8;
+            view.citizen.scroll = view
+                .citizen
+                .scroll
+                .saturating_add_signed(-(delta as isize))
+                .min(max.saturating_sub(1));
+            return;
+        }
+
         if let Some(view) = &mut self.inspection
             && view.main_panel_visible()
             && view.details_visible
@@ -2119,6 +2154,41 @@ impl Intro {
                     }
                     if pressed
                         && !view.mouse_buttons[1]
+                        && self.camera_physical.left_shift()
+                        && !view.strategic
+                        && !view
+                            .live_status
+                            .as_ref()
+                            .is_some_and(|s| s.tutorial_controls.picking_disabled)
+                        && let Some(point) = view.scene_pointer()
+                    {
+                        let picked = crate::selection::person_pick(
+                            view.people.as_ref(),
+                            view.camera,
+                            &view.scene,
+                            u32::from(view.settings_menu.graphics.distance),
+                            point,
+                            true,
+                        );
+                        match picked {
+                            Ok(Some(crate::tooltip::world::Target::Descriptor {
+                                kind: kind @ (1 | 2),
+                                id,
+                            })) => {
+                                if let Err(error) =
+                                    view.pick_citizen(id, kind, self.camera_physical.left_ctrl())
+                                {
+                                    view.save_dialog.fail(error);
+                                }
+                            }
+                            Err(error) => view.save_dialog.fail(error),
+                            _ => (),
+                        }
+                        view.double_click.clear();
+                        return;
+                    }
+                    if pressed
+                        && !view.mouse_buttons[1]
                         && (!self.camera_physical.left_shift() || view.strategic)
                         && !view
                             .live_status
@@ -2137,6 +2207,10 @@ impl Intro {
                                 }),
                             )
                         });
+                        if let Err(error) = view.close_citizen() {
+                            view.save_dialog.fail(error);
+                            return;
+                        }
                         let tutorial_pick = picked.and_then(|hit| {
                             let category_id = self.assets.selection.blocks[hit.category].id as u32;
                             let slot = hit.building.map(|index| {
@@ -2408,6 +2482,7 @@ impl Intro {
             if let Some(result) = &mut view.result {
                 result.bypass.clear();
             }
+            view.chat_panel.cancel_press();
             view.keys = [false; 4];
             view.navigation_pressed = false;
             view.details_pressed = false;
