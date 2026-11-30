@@ -25,7 +25,6 @@ pub struct Assets {
     title_bounds: [f32; 4],
     special_residential_groups: [[i32; 4]; 52],
     text_colors: [u32; 17],
-    business_list_color: u32,
     pub entry_bounds: [f32; 4],
     input_bounds: [f32; 4],
 }
@@ -361,8 +360,6 @@ impl Assets {
                 let colors = image.at(0x536288, 17 * 4)?;
                 std::array::from_fn(|i| word(colors, i * 4))
             },
-            // 423156/423160 set color index9 on both native list widgets.
-            business_list_color: word(image.at(0x536288 + 9 * 4, 4)?, 0),
             entry_bounds: regions[16],
             input_bounds: openmt2001::ui_mesh::parent_bounds(&mesh, 9)?,
         })
@@ -450,6 +447,7 @@ impl Assets {
             slider_capture: None,
             drag: None,
             plate_cells: PlateCells::default(),
+            held_plate: None,
             plate_alpha: 0x80,
             plate_delta: 0x20,
             grid: None,
@@ -696,17 +694,14 @@ impl Assets {
                                 .ok_or("Planning business label")?,
                             bounds,
                             false,
-                            self.business_list_color,
+                            self.text_colors[row.text_color_index()],
                         )?;
                     }
                     ui::Slider {
                         bounds: BUSINESS_SCROLL,
                         vertical: true,
                         value: state.scroll as f32,
-                        range: [
-                            0.,
-                            state.display_rows.len().saturating_sub(BUSINESS_ROWS) as f32,
-                        ],
+                        range: [0., state.business_scroll_maximum() as f32],
                         pointer: state.pointer,
                         pressed: state.pressed,
                     }
@@ -1048,6 +1043,15 @@ enum BusinessRow {
 }
 
 impl BusinessRow {
+    fn text_color_index(self) -> usize {
+        // 4317f0 -> 431ba0 assigns heading style16. Business rows receive
+        // cyan style9 from 4229f0 -> 431b70 after their append.
+        match self {
+            Self::Heading(_) => 16,
+            Self::Business(_) | Self::Separator => 9,
+        }
+    }
+
     fn business(self) -> Option<u32> {
         match self {
             Self::Business(id) => Some(id),
@@ -1123,6 +1127,7 @@ pub struct State {
     slider_capture: Option<usize>,
     drag: Option<u8>,
     plate_cells: PlateCells,
+    held_plate: Option<([i32; 4], u32)>,
     plate_alpha: i32,
     plate_delta: i32,
     pub grid: Option<[[f32; 2]; 64]>,
@@ -1535,19 +1540,20 @@ impl State {
             && w.max(h) <= word(row, 0x40) as i32
             && openmt2001::building_pool::can_place(occupancy, [x0, y0, x1, y1])
     }
-    pub fn grid_overlay(&mut self, renderer: &Renderer) -> Result<Option<PreparedScene>, String> {
-        let Some(grid) = &self.grid else {
-            return Ok(None);
-        };
-        // Stage 2 shows the dragged base plate. The later adjustment screen
-        // shows the chosen building instead.
-        if self.step != 2 {
+    /// UI occupancy skips the update at 0x4c2bed, but 0x4b48ee still draws
+    /// the last active rectangle and colour. Keep draw state separate from input.
+    fn plate_rectangle_color(&mut self) -> Result<Option<([i32; 4], u32)>, String> {
+        if self.step != 2 || self.drag.is_none() || !self.button_down {
+            self.held_plate = None;
             return Ok(None);
         }
-        let Some(first) = self.drag else {
-            return Ok(None);
+        let Some(pointer) = self.pointer else {
+            return Ok(self.held_plate);
         };
-        let Some(pointer) = self.pointer.filter(|p| !self.parent_hit(*p)) else {
+        if self.parent_hit(pointer) {
+            return Ok(self.held_plate);
+        }
+        let Some(grid) = &self.grid else {
             return Ok(None);
         };
         let Some(last) = build_panel::nearest_cell(
@@ -1557,33 +1563,19 @@ impl State {
         else {
             return Ok(None);
         };
+        let Some(first) = self.drag else {
+            return Ok(None);
+        };
         let rectangle = build_panel::rectangle_from_cells(first, last)?;
-        let [x0, y0, x1, y1] = rectangle;
-        let ids = [
-            x0 * 8 + y0,
-            (x1 + 1) * 8 + y0,
-            (x1 + 1) * 8 + y1 + 1,
-            x0 * 8 + y1 + 1,
-        ];
-        // Original 4b48ee..4b4940 submits just the selected two-triangle
-        // base plate, not 8x8 grid lines. 4c369a resets alpha on every held
-        // update before 4c3761 selects white (eligible) or red (invalid).
-        // Keep the subsequent pulse advance; the button-up path skips the reset.
-        if self.button_down {
-            self.plate_alpha = 0x80;
-        }
+        // 0x4c369a resets alpha on each held update, before white/red selection.
+        self.plate_alpha = 0x80;
         let rgb = if self.footprint_allowed(rectangle) {
             0x00ff_ffff
         } else {
             0x00ff_0000
         };
         let color = ((self.plate_alpha as u32) << 24) | rgb;
-        let mut surface = Surface::solid();
-        surface.quad(
-            ids.map(|i| grid[i as usize].map(|v| v * 0.5)),
-            [[0.; 2]; 4],
-            [color; 4],
-        );
+        self.held_plate = Some((rectangle, color));
         let next = self.plate_alpha + self.plate_delta;
         if !(0..=255).contains(&next) {
             self.plate_alpha = next.clamp(0, 255);
@@ -1591,6 +1583,28 @@ impl State {
         } else {
             self.plate_alpha = next;
         }
+        Ok(self.held_plate)
+    }
+
+    pub fn grid_overlay(&mut self, renderer: &Renderer) -> Result<Option<PreparedScene>, String> {
+        let Some(([x0, y0, x1, y1], color)) = self.plate_rectangle_color()? else {
+            return Ok(None);
+        };
+        let Some(grid) = &self.grid else {
+            return Ok(None);
+        };
+        let ids = [
+            x0 * 8 + y0,
+            (x1 + 1) * 8 + y0,
+            (x1 + 1) * 8 + y1 + 1,
+            x0 * 8 + y1 + 1,
+        ];
+        let mut surface = Surface::solid();
+        surface.quad(
+            ids.map(|i| grid[i as usize].map(|v| v * 0.5)),
+            [[0.; 2]; 4],
+            [color; 4],
+        );
         Ok(Some(renderer.prepare(
             &[surface.draw()],
             PROJECTION,
@@ -1702,7 +1716,7 @@ impl State {
             return;
         };
         if slider == 2 && self.step == 1 {
-            let maximum = self.display_rows.len().saturating_sub(BUSINESS_ROWS) as i32;
+            let maximum = self.business_scroll_maximum() as i32;
             let value =
                 ui::slider_selection(ui::slider_track(BUSINESS_SCROLL, true), p[1], maximum, true)
                     as usize;
@@ -1740,6 +1754,12 @@ impl State {
             }
         }
     }
+    fn business_scroll_maximum(&self) -> usize {
+        // 431ba0 -> 4326d0 sets max(column rows) - visible rows + 1.
+        // The inclusive maximum leaves one empty slot after the final row;
+        // 432360 permits it for both the arrows and the wheel.
+        ui::list_slider_extent(self.display_rows.len(), BUSINESS_ROWS) as usize
+    }
     fn scroll_arrow_held(&self) -> bool {
         self.step == 1
             && self.message.is_none()
@@ -1770,10 +1790,8 @@ impl State {
     }
     pub fn scroll(&mut self, delta: i32) {
         if self.step == 1 {
-            self.scroll = (self.scroll as i64 - i64::from(delta)).clamp(
-                0,
-                self.display_rows.len().saturating_sub(BUSINESS_ROWS) as i64,
-            ) as usize;
+            self.scroll = (self.scroll as i64 - i64::from(delta))
+                .clamp(0, self.business_scroll_maximum() as i64) as usize;
             self.dirty = true;
         }
     }
@@ -1886,6 +1904,7 @@ impl State {
                 if let Some(cell) = self.drag {
                     self.plate_cells.press(cell);
                 }
+                self.held_plate = None;
                 self.plate_alpha = 0x80;
                 self.plate_delta = 0x20;
             }
@@ -2211,8 +2230,8 @@ fn verify_native_list_color(assets: &Assets, data: &[u8]) {
     assert_eq!(&data[..8], b"MTPLCOL1");
     let word_at = |at: usize| u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
     assert_eq!(word_at(40), 9);
-    assert_eq!(word_at(44), assets.business_list_color);
-    assert_eq!(assets.business_list_color, 0xff6ed1e1);
+    assert_eq!(word_at(44), assets.text_colors[9]);
+    assert_eq!(assets.text_colors[9], 0xff6ed1e1);
     let mut at = 48;
     for offset in [0x13c, 0x2f0] {
         assert_eq!(word_at(at), offset);
@@ -2703,8 +2722,10 @@ pub fn verify_live_context(
     assert!(click(&mut state, [356, 160]));
     assert_eq!(state.scroll, 0, "up arrow reverses the business list");
     state.scroll(-100);
-    assert_eq!(state.scroll, business_count - BUSINESS_ROWS);
+    assert_eq!(state.scroll, business_count - BUSINESS_ROWS + 1);
     state.pointer(Some(business_row_points().last().unwrap()));
+    assert_eq!(state.hovered_business(), None, "final slot is empty");
+    state.pointer(Some(business_row_points().nth(BUSINESS_ROWS - 2).unwrap()));
     assert_eq!(
         state.hovered_business(),
         state.display_rows.last().and_then(|row| row.business())
@@ -2728,12 +2749,12 @@ pub fn verify_live_context(
     state.pointer(Some([360, 200]));
     assert!(!state.mouse(true));
     state.pointer(Some([360, 600]));
-    assert_eq!(state.scroll, business_count - BUSINESS_ROWS);
+    assert_eq!(state.scroll, business_count - BUSINESS_ROWS + 1);
     state.pointer = Some([180., 100.]);
     assert!(!state.mouse(false));
     assert_eq!(
         state.scroll,
-        business_count - BUSINESS_ROWS,
+        business_count - BUSINESS_ROWS + 1,
         "scrollbar release preserves last held sample"
     );
     state.scroll(100);
@@ -3881,6 +3902,7 @@ mod plate_readout_tests {
             slider_capture: None,
             drag: None,
             plate_cells: PlateCells::default(),
+            held_plate: None,
             plate_alpha: 0x80,
             plate_delta: 0x20,
             grid: Some(std::array::from_fn(|i| {
@@ -4405,6 +4427,34 @@ mod plate_readout_tests {
     }
 
     #[test]
+    fn held_plate_retains_rectangle_colour_and_pulse_over_construction_panel() {
+        for allowed in [true, false] {
+            let mut state = planner();
+            let last = (0..6)
+                .flat_map(|x| (0..6).map(move |y| [x, y]))
+                .find(|&[x, y]| state.footprint_allowed([0, 0, x, y]) == allowed)
+                .unwrap();
+            over(&mut state, 0, 0);
+            state.mouse(true);
+            over(&mut state, last[0], last[1]);
+            let plate = state.plate_rectangle_color().unwrap().unwrap();
+            assert_eq!(plate.0, [0, 0, last[0], last[1]]);
+            assert_eq!(plate.1, if allowed { 0x80ff_ffff } else { 0x80ff_0000 });
+            let pulse = (state.plate_alpha, state.plate_delta);
+            // This synthetic planner has its panel away from the synthetic lot.
+            state.input_bounds = [400., 300., 600., 450.];
+            state.pointer(Some([900, 700]));
+            assert!(state.parent_hit(state.pointer.unwrap()));
+            for _ in 0..4 {
+                assert_eq!(state.plate_rectangle_color().unwrap(), Some(plate));
+                assert_eq!((state.plate_alpha, state.plate_delta), pulse);
+            }
+            state.mouse(false);
+            assert_eq!(state.plate_rectangle_color().unwrap(), None);
+        }
+    }
+
+    #[test]
     fn illegal_release_keeps_the_last_size_and_stays_at_step_three() {
         let mut state = planner();
         over(&mut state, 0, 0);
@@ -4578,7 +4628,6 @@ mod type_list_tests {
             title_bounds: [30., 5., 190., 28.],
             special_residential_groups: [[-1; 4]; 52],
             text_colors: [0; 17],
-            business_list_color: 0,
             entry_bounds: [0.; 4],
             input_bounds: [0., 0., 200., 300.],
         }
@@ -4793,6 +4842,82 @@ mod type_list_tests {
     }
 
     #[test]
+    fn retail_group_captions_use_mint_and_business_names_stay_cyan() {
+        let mut assets = assets();
+        assets.text_colors[16] = 0xff3afd87;
+        assets.text_colors[9] = 0xff6ed1e1;
+        for heading in [1526, 1527] {
+            assert_eq!(
+                assets.text_colors[BusinessRow::Heading(heading).text_color_index()],
+                0xff3afd87
+            );
+        }
+        for id in 0..45 {
+            assert_eq!(
+                assets.text_colors[BusinessRow::Business(id).text_color_index()],
+                0xff6ed1e1
+            );
+        }
+    }
+
+    #[test]
+    fn retail_scroll_arrows_wheel_and_drag_reach_the_final_empty_slot() {
+        let mut state = planner(1);
+        state.step = 1;
+        state.display_rows = vec![BusinessRow::Heading(1526)];
+        state.display_rows.extend((0..7).map(BusinessRow::Business));
+        state.display_rows.push(BusinessRow::Separator);
+        state.display_rows.push(BusinessRow::Heading(1527));
+        state
+            .display_rows
+            .extend((7..12).map(BusinessRow::Business));
+        // Fifteen real rows: the old last viewport was offset 7. Native
+        // 4326d0 permits offset 8, with business11 in the penultimate slot.
+        assert_eq!(state.business_scroll_maximum(), 8);
+        state.scroll(-7);
+        assert_eq!(state.scroll, 7);
+        assert!(click(&mut state, [360, 312]));
+        assert_eq!(state.scroll, 8);
+        assert!(click(&mut state, [360, 312]));
+        assert_eq!(state.scroll, 8, "down arrow clamps at the final slot");
+        state.pointer(Some(business_row_points().last().unwrap()));
+        assert_eq!(state.hovered_business(), None);
+        assert!(!click(&mut state, business_row_points().last().unwrap()));
+        assert_eq!(state.step, 1);
+        state.pointer(Some(business_row_points().nth(6).unwrap()));
+        assert_eq!(state.hovered_business(), Some(11));
+        state.scroll(100);
+        assert_eq!(state.scroll, 0);
+        state.pointer(Some([360, 200]));
+        state.mouse(true);
+        state.pointer(Some([360, 298]));
+        assert_eq!(state.scroll, 8, "held scrollbar reaches the same maximum");
+        state.mouse(false);
+        state.scroll(-100);
+        assert_eq!(state.scroll, 8, "wheel clamps at the same maximum");
+        let track = ui::slider_track(BUSINESS_SCROLL, true);
+        let handle = ui::slider_handle(
+            track,
+            state.scroll as i32,
+            state.business_scroll_maximum() as i32,
+            true,
+        );
+        assert_eq!(track[3] - track[1], 59.);
+        assert!(
+            (handle[3] - handle[1] - 59. / 9.).abs() < 0.00001,
+            "thumb uses nine offset bins"
+        );
+        assert_eq!(handle[3], track[3]);
+        state.scroll = 8 - 5;
+        assert!(!click(&mut state, business_row_points().nth(5).unwrap()));
+        assert_eq!(state.step, 1, "separator stays disabled after scrolling");
+        state.display_rows.truncate(7);
+        assert_eq!(state.business_scroll_maximum(), 0);
+        state.display_rows.push(BusinessRow::Business(7));
+        assert_eq!(state.business_scroll_maximum(), 1, "exactly full list");
+    }
+
+    #[test]
     fn business_group_rows_keep_full_width_green_bands_after_scrolling() {
         for id in [1526, 1527] {
             for visible in 0..BUSINESS_ROWS {
@@ -4827,10 +4952,13 @@ mod type_list_tests {
         state.pointer(Some([200, 326]));
         assert_eq!(state.hovered_business(), None);
         state.scroll(-100);
-        assert_eq!(state.scroll, 7);
+        assert_eq!(state.scroll, 8);
         state.pointer(Some([200, 310]));
+        assert_eq!(state.hovered_business(), None, "final slot is empty");
+        assert!(!click(&mut state, [200, 310]));
+        state.pointer(Some([200, 288]));
         assert_eq!(state.hovered_business(), Some(13));
-        assert!(click(&mut state, [200, 310]));
+        assert!(click(&mut state, [200, 288]));
         assert_eq!((state.business, state.step), (Some(13), 2));
         state.step = 1;
         state.scroll(100);
