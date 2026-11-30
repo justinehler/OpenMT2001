@@ -16,6 +16,7 @@ use std::{
     marker::PhantomData,
 };
 
+pub mod pack;
 pub mod residents;
 
 pub const CATALOGUE_REVISION: u16 = 2;
@@ -464,6 +465,9 @@ pub const COMMODITY_LABELS: ItemKey<CatalogLabels> =
 mod tests;
 
 pub mod ai;
+pub mod cards;
+
+pub mod audio;
 pub mod world;
 
 pub mod presentation;
