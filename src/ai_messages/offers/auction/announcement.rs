@@ -90,6 +90,13 @@ pub fn advance(
     if state.countdown == 0 || paused {
         return Ok(());
     }
+    if let Some(tick) = crate::ai_trace::tick() {
+        eprintln!(
+            "UI t={tick} before={} after={}",
+            state.countdown,
+            state.countdown.wrapping_sub(1)
+        );
+    }
     state.countdown = state.countdown.wrapping_sub(1);
     let count = state.countdown as i32;
     if count % 50 != 0 || !controller_exists {
