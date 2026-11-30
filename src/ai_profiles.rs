@@ -52,8 +52,8 @@ fn following_mut(profiles: &mut [[u8; PROFILE]]) -> Option<&mut [u8]> {
 }
 
 fn put_words(bytes: &mut [u8], words: impl IntoIterator<Item = u32>) {
-    for (target, word) in bytes.chunks_exact_mut(4).zip(words) {
-        target.copy_from_slice(&word.to_le_bytes());
+    for (target, word) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(words) {
+        *target = word.to_le_bytes();
     }
 }
 
