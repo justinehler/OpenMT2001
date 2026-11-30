@@ -12,9 +12,6 @@ use openmt2001::{
     texture::TextureSet,
 };
 
-const MAP_PATH: &str = "gamedata2/temp_map/temp_map.tm";
-const PAVEMENT_PATH: &str = "gamedata2/NEW_building stuff/pavement.tm";
-
 pub struct Assets {
     pages: Vec<OwnedDraw>,
     map: object_scene::Model,
@@ -51,12 +48,38 @@ impl View {
 }
 
 impl Assets {
+    pub fn load_optional(
+        image: &PeImage<'_>,
+        index: &ArchiveIndex,
+        archive: &[u8],
+        blocks: &[Block],
+    ) -> Result<Option<Self>, String> {
+        if image
+            .game_data()?
+            .get(openmt2001::game_data::presentation::STRATEGIC_GEOMETRY)
+            .is_err()
+            || image
+                .game_data()?
+                .get(openmt2001::game_data::presentation::STRATEGIC_MODELS)
+                .is_err()
+        {
+            return Ok(None);
+        }
+        Self::load(image, index, archive, blocks).map(Some)
+    }
     pub fn load(
         image: &PeImage<'_>,
         index: &ArchiveIndex,
         archive: &[u8],
         blocks: &[Block],
     ) -> Result<Self, String> {
+        let data = image.game_data()?;
+        let geometry = data
+            .get(openmt2001::game_data::presentation::STRATEGIC_GEOMETRY)
+            .map_err(|e| e.to_string())?;
+        let models = data
+            .get(openmt2001::game_data::presentation::STRATEGIC_MODELS)
+            .map_err(|e| e.to_string())?;
         // Temp_map is in the original group6 registration and cache order.
         let textures = scene_assets::scenery_textures(image, index, archive, 1280)?;
         let (pages, regions) = scene_assets::scenery_pages(&textures)?;
@@ -85,9 +108,9 @@ impl Assets {
                     .ok_or("strategic model range")?,
             )
         };
-        let map = object_scene::Model::from_mesh(&mesh(MAP_PATH)?, &textures, &regions, None)?;
+        let map = object_scene::Model::from_mesh(&mesh(&models.map)?, &textures, &regions, None)?;
         let pavement =
-            object_scene::Model::from_mesh(&mesh(PAVEMENT_PATH)?, &textures, &regions, None)?;
+            object_scene::Model::from_mesh(&mesh(&models.pavement)?, &textures, &regions, None)?;
         let entry = index
             .find("gamedata2/BuildingTextures/textures.gtd")
             .ok_or("strategic ground textures missing")?;
@@ -109,11 +132,8 @@ impl Assets {
         );
         for block in blocks.iter().filter(|block| block.flags & 3 == 0) {
             for index in [0, 1, 2, 0, 2, 3] {
-                let x = image.f32_at(0x539a58 + index * 12)?;
-                let y = image.f32_at(0x539a5c + index * 12)?;
-                let z = image.f32_at(0x539a60 + index * 12)?;
-                let u = image.f32_at(0x539a88 + index * 8)?;
-                let v = image.f32_at(0x539a8c + index * 8)?;
+                let [x, y, z] = geometry.positions[index];
+                let [u, v] = geometry.uvs[index];
                 ground.vertices.push([
                     block.center[0] + x,
                     y,
@@ -133,8 +153,8 @@ impl Assets {
             pavement,
             ground,
             blocks: blocks.to_vec(),
-            scale: image.f32_at(0x526600)?,
-            translation: [-image.f32_at(0x5265fc)?, 0., -image.f32_at(0x525094)?],
+            scale: geometry.scale,
+            translation: [-geometry.translation[0], 0., -geometry.translation[1]],
         })
     }
 
@@ -266,7 +286,16 @@ mod tests {
             [assets.scale; 3],
             std::array::from_fn(|i| float(aux_at + 0x1c + i * 4))
         );
-        let entry = index.find(MAP_PATH).unwrap();
+        let entry = index
+            .find(
+                &image
+                    .game_data()
+                    .unwrap()
+                    .get(openmt2001::game_data::presentation::STRATEGIC_MODELS)
+                    .unwrap()
+                    .map,
+            )
+            .unwrap();
         let mesh = CachedMesh::parse(
             &archive[entry.offset as usize..(entry.offset + entry.length) as usize],
         )
