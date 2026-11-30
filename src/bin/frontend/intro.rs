@@ -975,6 +975,7 @@ impl DetailVisibility {
 
 struct LoadedInspection {
     tutorial_session: bool,
+    navigator_input: Option<crate::live_host::navigator_input::Ui>,
     camera_epoch: Option<openmt2001::level_startup::SourceEpoch>,
     camera_publisher: Option<crate::save_menu::camera_source::Publisher>,
     camera_inbox: Option<crate::live_host::camera_bridge::Inbox>,
@@ -1304,6 +1305,7 @@ enum FreshRequest {
 #[path = "intro/scene_inputs.rs"]
 mod scene_inputs;
 struct Inspection {
+    navigator_input: Option<crate::live_host::navigator_input::Ui>,
     citizen: citizen::State,
     tutorial_start: camera_producer::TutorialStart,
     music_admission: Option<focus::MusicAdmission>,
@@ -1704,6 +1706,7 @@ impl Intro {
         self.dialog_keys.physical(sample);
     }
     pub(crate) fn dialog_ui_event1(&mut self) -> Result<(), String> {
+        self.navigator_pointer_pass()?;
         let active = !self.focus_pending() && self.loading.is_none();
         let Some(view) = self.inspection.as_mut().filter(|view| {
             active
@@ -1744,6 +1747,9 @@ impl Intro {
                 &self.assets.selection,
                 self.menu.as_ref().map(|menu| menu.adjustment_assets()),
             );
+            if let Err(error) = view.service_navigator_input(&self.assets.selection) {
+                view.save_dialog.fail(error);
+            }
         }
     }
     /// Full default activation waits for the real audio prefix provider.
@@ -3028,6 +3034,8 @@ impl Intro {
 mod draw;
 #[path = "intro/input.rs"]
 mod input;
+#[path = "intro/navigator_input.rs"]
+mod navigator_input;
 
 #[cfg(test)]
 #[path = "intro/static_detail_tests.rs"]
