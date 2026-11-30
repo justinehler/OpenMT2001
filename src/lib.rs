@@ -22,6 +22,7 @@ pub mod compatibility;
 pub mod decimal_text;
 pub mod economy;
 pub mod era;
+pub mod executable;
 pub mod ffmpeg_path;
 /// Test support: locates private original files for original-backed tests.
 #[doc(hidden)]
