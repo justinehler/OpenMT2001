@@ -21,7 +21,7 @@ impl CardRecord {
     pub fn kind(&self) -> u32 {
         self.word(0)
     }
-    pub fn body(&self) -> NativeTextRow {
+    pub(crate) fn native_body(&self) -> NativeTextRow {
         NativeTextRow(self.word(4))
     }
     /// Signed amount for financial cards; target-role selector for type 2.
@@ -110,3 +110,16 @@ fn seed_scale_reference(bytes: &mut [u8], table_offset: usize) {
     bytes[code + 8] = 0x0d;
     bytes[code + 9..code + 13].copy_from_slice(&(native - 8).to_le_bytes());
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CardLabels {
+    pub body: Option<crate::executable::text::TextKey>,
+    pub notice: Option<crate::executable::text::TextKey>,
+    pub affected: Option<crate::executable::text::TextKey>,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CardTextBindings {
+    pub rows: [CardLabels; 83],
+}
+impl GameItem for CardTextBindings {}
+pub const TEXT: ItemKey<CardTextBindings> = ItemKey::new("cards", "text", 1);

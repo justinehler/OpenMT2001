@@ -38,7 +38,7 @@ fn decode(bytes: &[u8]) -> Option<CardRecords> {
         let row = CardRecord::decode(bytes.try_into().ok()?);
         let kind = row.kind() as usize;
         if kind >= kinds.len()
-            || (row.body().0 >= 65536 && row.body().0 != u32::MAX)
+            || (row.native_body().0 >= 65536 && row.native_body().0 != u32::MAX)
             || row.encoded_flags_invalid()
             || (kind == 2 && (!(0..=8).contains(&row.operand()) || row.effect() != 6))
             || (kind != 3 && row.effect() > 23)

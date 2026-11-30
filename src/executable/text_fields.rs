@@ -34,17 +34,21 @@ pub(crate) fn read(image: &PeImage<'_>, entry: TextEntry<'_>) -> Result<u32, Str
         TextEntry::CommodityShortName(i) => field(i, 32, 0x53bea0, 28)?,
         // Original 41b800/41bdf0: body and the following notice variants.
         TextEntry::EventBody(i) | TextEntry::EventNotice(i) | TextEntry::EventAffected(i) => {
-            let row = crate::event_cards::lifecycle::card(image, i)?.body().0;
-            if row > i32::MAX as u32 {
-                return Ok(i32::MAX as u32);
+            let labels = image
+                .game_data()?
+                .get(crate::game_data::cards::TEXT)
+                .map_err(|e| e.to_string())?
+                .rows
+                .get(i as usize)
+                .ok_or("named card text index outside table")?;
+            // These keys were normalized once at extraction. A later source
+            // view must neither remap them again nor add to a canonical key.
+            return Ok(match entry {
+                TextEntry::EventNotice(_) => labels.notice,
+                TextEntry::EventAffected(_) => labels.affected,
+                _ => labels.body,
             }
-            row.checked_add(match entry {
-                TextEntry::EventNotice(_) => 1,
-                TextEntry::EventAffected(_) => 2,
-                _ => 0,
-            })
-            .filter(|id| *id <= i32::MAX as u32)
-            .ok_or("card text row overflow")?
+            .map_or(i32::MAX as u32, |key| key.0));
         }
         TextEntry::LanguageConstant(name) => {
             image
