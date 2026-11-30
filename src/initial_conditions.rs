@@ -326,7 +326,7 @@ mod tests {
                 )
                 .unwrap();
             let mut categories = [[0xa5; 0x17c]; 52];
-            let mut cash = crate::player_manager::Manager::initial_cash(&image).unwrap();
+            let mut cash = image.initial_player_cash().unwrap();
             let expected_cash = [15000., 12000., 10000.][difficulty];
             let mut definitions = Definitions::from_v14(&image).unwrap();
             let mut state = State {

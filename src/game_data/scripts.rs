@@ -8,6 +8,15 @@ pub struct NumericBindings {
 }
 impl GameItem for NumericBindings {}
 
+/// Script event of each decade's introduction, 1940 first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EraIntroductions {
+    pub names: [String; 5],
+}
+impl GameItem for EraIntroductions {}
+pub const ERA_INTRODUCTIONS: ItemKey<EraIntroductions> =
+    ItemKey::new("scripts", "era_introductions", 1);
+
 pub const CAMERA: ItemKey<NumericBindings> = ItemKey::new("scripts", "camera", 1);
 pub const TUTORIAL: ItemKey<NumericBindings> = ItemKey::new("scripts", "tutorial", 1);
 pub const OBJECTIVES: ItemKey<NumericBindings> = ItemKey::new("scripts", "objectives", 1);

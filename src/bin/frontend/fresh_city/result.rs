@@ -96,20 +96,37 @@ mod tests {
         let image_bytes = std::fs::read(openmt2001::fixtures::path("EXE")).unwrap();
         let image = openmt2001::pe::PeImage::parse(&image_bytes).unwrap();
         let mut state = 0x1234_5678;
-        let descriptors = credit_descriptors(&image, &mut state).unwrap();
-        assert_eq!(descriptors.len(), 32);
-        assert_eq!(bytes.len(), 16 + descriptors.len() * 24);
-        for (index, row) in descriptors.iter().enumerate() {
+        let resolved = credit_lines(&image, &mut state).unwrap();
+        assert_eq!(resolved.len(), 32);
+        assert_eq!(bytes.len(), 16 + resolved.len() * 24);
+        // The observation records each constructor's heading and 1.4 name
+        // positions; every row must carry the text found there.
+        for (index, row) in resolved.iter().enumerate() {
             let expected: [u32; 6] = std::array::from_fn(|column| {
                 let offset = 16 + index * 24 + column * 4;
                 u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
             });
-            assert_eq!(*row, expected, "credit row {index}");
+            assert_eq!(
+                row.heading_id.unwrap_or(0),
+                expected[0],
+                "credit row {index}"
+            );
+            let names: Vec<Vec<u8>> = expected[1..]
+                .iter()
+                .filter(|&&address| address != 0)
+                .map(|&address| {
+                    image
+                        .at(address, 96)
+                        .unwrap()
+                        .iter()
+                        .take_while(|&&value| value != 0)
+                        .map(|&value| value - 32)
+                        .collect()
+                })
+                .collect();
+            assert_eq!(row.names, names, "credit row {index}");
         }
         assert_eq!(state, 3_701_378_197);
-        let mut state = 0x1234_5678;
-        let resolved = credit_lines(&image, &mut state).unwrap();
-        assert_eq!(resolved.len(), 32);
         assert_eq!(resolved[0].heading_id, Some(1771));
         assert_eq!(
             resolved[1].names[0],

@@ -58,18 +58,15 @@ pub fn quote(
     let c = categories
         .get(word(physical, 0) as usize)
         .ok_or("conversion category identity outside pool")?;
+    let parameters = image.item(crate::game_data::economy::CONSTRUCTION_PARAMETERS)?;
     let width = i32::from(b[6]) - i32::from(b[4]) + 1;
     let depth = i32::from(b[7]) - i32::from(b[5]) + 1;
     let mut value = Sum::from_i32(width.wrapping_mul(depth).wrapping_mul(i32::from(b[8])));
-    value.mul(Sum::from_f64(f64::from_le_bytes(
-        image.at(0x525b08, 8)?.try_into().unwrap(),
-    ))?);
-    value.add(Sum::from_f64(f64::from_le_bytes(
-        image.at(0x525b00, 8)?.try_into().unwrap(),
-    ))?);
+    value.mul(Sum::from_f64(parameters.volume_scale)?);
+    value.add(Sum::from_f64(parameters.volume_bias)?);
     let mut location = Sum::from_f32(f32::from_bits(word(c, 0x84)))?;
-    location.mul_f32(image.f32_at(0x52502c)?)?;
-    location.add_f32(image.f32_at(0x525034)?)?;
+    location.mul_f32(parameters.category_scale)?;
+    location.add_f32(parameters.category_bias)?;
     value.mul(location);
     value.mul(Sum::from_i32(word(
         catalog
@@ -77,11 +74,13 @@ pub fn quote(
             .ok_or("conversion catalog missing")?,
         0x54,
     ) as i32));
-    value.mul_f32(image.f32_at(match b[0x2c] as i8 {
-        0 => 0x525034,
-        1 => 0x525b10,
-        _ => 0x5251e8,
-    })?)?;
+    value.mul_f32(
+        parameters.quality[match b[0x2c] as i8 {
+            0 => 0,
+            1 => 1,
+            _ => 2,
+        }],
+    )?;
     Ok(value)
 }
 ///451197 negates the extended quote and stores single precision before posting.

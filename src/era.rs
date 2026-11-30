@@ -7,8 +7,9 @@ pub enum Call {
         era: u32,
         repeat: bool,
     },
+    /// Schedule the introduction event of decade `introduction`, 1940 as 0.
     Script {
-        name: u32,
+        introduction: usize,
         delay: u32,
         argument: i32,
     },
@@ -33,10 +34,9 @@ pub fn advance(
     if era <= 6 {
         callback(Call::Music { era, repeat: true }, clock)?;
         if announce && (1..=5).contains(&era) {
-            let name = [0x5418dc, 0x5418c8, 0x5418b4, 0x5418a0, 0x54188c][era as usize - 1];
             callback(
                 Call::Script {
-                    name,
+                    introduction: era as usize - 1,
                     delay: 1250,
                     argument: 0,
                 },
@@ -51,7 +51,7 @@ pub fn advance(
 mod tests {
     use super::*;
 
-    fn introductions(hour: u32, era: u32) -> Vec<(u32, u32, i32)> {
+    fn introductions(hour: u32, era: u32) -> Vec<(usize, u32, i32)> {
         let mut clock = Clock {
             calendar: [hour, 0, era, 0, 0],
             timing: [0; 6],
@@ -59,12 +59,12 @@ mod tests {
         let mut scheduled = vec![];
         advance(era as i32, &mut clock, |call, _| {
             if let Call::Script {
-                name,
+                introduction,
                 delay,
                 argument,
             } = call
             {
-                scheduled.push((name, delay, argument));
+                scheduled.push((introduction, delay, argument));
             }
             Ok(())
         })
@@ -74,9 +74,9 @@ mod tests {
 
     #[test]
     fn loaded_decade_reschedules_its_introduction_only_before_two() {
-        // A midnight 1980 save loaded through 4bbd20 re-arms BusinessIntro1980.
-        assert_eq!(introductions(0, 5), [(0x54188c, 1250, 0)]);
-        assert_eq!(introductions(1, 1), [(0x5418dc, 1250, 0)]);
+        // A midnight 1980 save loaded through 4bbd20 re-arms its introduction.
+        assert_eq!(introductions(0, 5), [(4, 1250, 0)]);
+        assert_eq!(introductions(1, 1), [(0, 1250, 0)]);
         assert!(introductions(2, 5).is_empty());
         assert!(introductions(0, 0).is_empty());
         assert!(introductions(0, 6).is_empty());
@@ -117,11 +117,15 @@ mod tests {
                         [0, year as u32, 0, 0]
                     }
                     Call::Music { era, repeat } => [1, era, u32::from(repeat), 0],
+                    // The observations record the 1.4 name positions.
                     Call::Script {
-                        name,
+                        introduction,
                         delay,
                         argument,
-                    } => [2, name, delay, argument as u32],
+                    } => {
+                        let name = [0x5418dc, 0x5418c8, 0x5418b4, 0x5418a0, 0x54188c][introduction];
+                        [2, name, delay, argument as u32]
+                    }
                 });
                 Ok(())
             })
@@ -179,14 +183,13 @@ mod tests {
             };
             advance(era as i32, &mut clock, |call, _| {
                 if let Call::Script {
-                    name,
+                    introduction,
                     delay,
                     argument,
                 } = call
                 {
-                    let raw = image.at(name, 32)?;
-                    let n = raw.iter().position(|b| *b == 0).unwrap();
-                    let name = std::str::from_utf8(&raw[..n]).unwrap();
+                    let introductions = image.item(crate::game_data::scripts::ERA_INTRODUCTIONS)?;
+                    let name = introductions.names[introduction].as_str();
                     vm.execute(
                         "native era admission",
                         format!("C_TriggerEvent('{name}',{delay},{argument})").as_bytes(),

@@ -68,11 +68,10 @@ fn conversion_options(
         .get(building)
         .ok_or("Conversion building outside pool")?;
     let mut conversions = Vec::new();
-    for kind in image
-        .at(0x53bdc4, 45 * 4)?
-        .chunks_exact(4)
-        .map(|b| word(b, 0))
-    {
+    let order = image
+        .item(crate::game_data::presentation::STRATEGIC_SELECTORS)?
+        .business_order;
+    for kind in order {
         let info = catalog
             .row(kind as usize)
             .ok_or("Conversion display order outside catalog")?;
@@ -407,7 +406,9 @@ impl Session<'_> {
             current_player: current,
             player_references: &references,
             cash: self.world.city.ledgers.players[player].cash,
-            allowance: i32::from_le_bytes(image.at(0x541c7c, 4)?.try_into().unwrap()),
+            allowance: image
+                .item(crate::game_data::economy::CONSTRUCTION_ALLOWANCE)?
+                .amount,
             affordability_override: false,
             hour: self.world.clock.hour() as i32,
             ownership_tick: self.world.clock.timing[1],
@@ -521,10 +522,6 @@ mod tests {
             let at = address - 0x520000 + 0x100;
             bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
         }
-        // Deliberately nonnumeric order, with inadmissible candidates between.
-        for (i, kind) in [0, 3, 42, 2, 43, 4].into_iter().enumerate() {
-            put(&mut bytes, 0x53bdc4 - 0x520000 + 0x100 + i * 4, kind);
-        }
         bytes[0x5365f4 - 0x520000 + 0x100..0x5365f6 - 0x520000 + 0x100]
             .copy_from_slice(&4u16.to_le_bytes());
         synthetic_economy::complete_defaults(&mut bytes);
@@ -611,7 +608,15 @@ mod tests {
     #[test]
     fn production_conversion_list_keeps_display_order_fit_and_daytime_prices() {
         let bytes = image_bytes();
-        let image = PeImage::parse(&bytes).unwrap();
+        // Deliberately nonnumeric order, with inadmissible candidates between.
+        let mut order = [0; 45];
+        order[..6].copy_from_slice(&[0, 3, 42, 2, 43, 4]);
+        let data = crate::game_data::testing::authored_business_order(
+            &PeImage::parse(&bytes).unwrap(),
+            order,
+        )
+        .unwrap();
+        let image = PeImage::with_test_game_data(&bytes, data).unwrap();
         let mut buildings = [[0; 916]; 1];
         buildings[0][6] = 2; // 3 x 2 x 2 = 12 units
         buildings[0][7] = 1;

@@ -144,6 +144,7 @@ pub fn extract(
     super::ai::register(image, &mut builder)?;
     super::ai_behaviour::register(image.raw(), &mut builder)?;
     script_numbers(image.raw(), &mut builder)?;
+    super::session_text::extract(image, &mut builder)?;
     players::extract(image.raw(), &mut builder)?;
     super::presentation::extract(image.raw(), &mut builder)?;
     super::model_references::extract_roofs(image.raw(), &mut builder)?;

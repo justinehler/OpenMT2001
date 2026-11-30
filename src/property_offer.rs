@@ -184,7 +184,11 @@ pub fn display(
         panel.action_visible = 0;
     } else if i32::from(category[5] as i8) - 1 == i32::from(current_owner_index) {
         let mut sale = value;
-        sale.mul_f32(image.f32_at(0x52502c)?)?;
+        sale.mul_f32(
+            image
+                .item(crate::game_data::economy::PROPERTY_RELEASE)?
+                .sale_scale,
+        )?;
         panel.amount = crate::x87::Sum::from_f32(sale.to_f32())?.ftol_low_word() as f32;
         panel.action_visible = 1;
     } else {
