@@ -293,6 +293,14 @@ fn refuses_output_symlinks_and_source_overlap() {
     assert!(!outside.0.join("file").exists());
     let source = DirectorySource::new(&scratch.0).unwrap();
     assert!(source.check_destination(&scratch.0.join("output")).is_err());
+    let source_path = scratch.0.join("source");
+    std::fs::create_dir(&source_path).unwrap();
+    let source = DirectorySource::new(source_path).unwrap();
+    assert!(
+        source
+            .check_destination(&scratch.0.join("new-sibling/child"))
+            .is_ok()
+    );
 }
 
 fn compare_fixture(source_name: &str, expected_name: &str, groups: &[&str]) {

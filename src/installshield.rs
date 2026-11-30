@@ -78,13 +78,23 @@ impl Source for DirectorySource {
     }
     fn check_destination(&self, destination: &Path) -> io::Result<()> {
         let mut ancestor = std::path::absolute(destination)?;
+        let mut missing = Vec::new();
         while !ancestor.try_exists()? {
+            missing.push(
+                ancestor
+                    .file_name()
+                    .ok_or_else(|| invalid("invalid destination"))?
+                    .to_owned(),
+            );
             if !ancestor.pop() {
                 return Err(invalid("destination has no existing ancestor"));
             }
         }
-        let ancestor = ancestor.canonicalize()?;
-        if ancestor.starts_with(&self.root) || self.root.starts_with(&ancestor) {
+        let mut resolved = ancestor.canonicalize()?;
+        for name in missing.into_iter().rev() {
+            resolved.push(name);
+        }
+        if resolved.starts_with(&self.root) || self.root.starts_with(&resolved) {
             return Err(invalid("source and destination overlap"));
         }
         Ok(())
