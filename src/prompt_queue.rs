@@ -1,6 +1,6 @@
 //! Original prompt text wrapping (4e7a90), retained separately from host input.
 mod shared;
-pub use shared::SharedState;
+pub use shared::{SharedState, Snapshot};
 pub fn wrap(tab: &[u8], text: &[u8], width: i32) -> Result<(Vec<usize>, Vec<u8>), String> {
     wrap_with_gap(tab, text, width, 0)
 }
@@ -284,11 +284,23 @@ pub struct State {
     /// exposed; applied on the next UI event1.
     carried_backspace: bool,
     promotion_pending: bool,
+    head_generation: u64,
 }
 impl State {
+    fn invalidate_head_input(&mut self) {
+        self.head_generation = self.head_generation.wrapping_add(1);
+        self.cancel_press();
+        if let Some(at) = self.head {
+            self.slots[at].keys_armed = false;
+        }
+    }
     /// Admission requests promotion even when another queued head is visible.
     pub fn take_promotion(&mut self) -> bool {
-        std::mem::take(&mut self.promotion_pending)
+        let promoted = std::mem::take(&mut self.promotion_pending);
+        if promoted {
+            self.invalidate_head_input();
+        }
+        promoted
     }
     pub fn promotion_pending(&self) -> bool {
         self.promotion_pending
@@ -377,6 +389,9 @@ impl State {
         }
         self.slots[at].request = Some(request);
         self.slots[at].keys_armed = false;
+        if self.head == Some(at) {
+            self.invalidate_head_input();
+        }
         replaced
     }
     pub fn cursor(&mut self, point: [f32; 2]) {
@@ -409,6 +424,7 @@ impl State {
                 if self.slots[at].remaining <= 0 {
                     self.dialog_reply(0);
                     self.timeout_pending = true;
+                    self.invalidate_head_input();
                 } else {
                     self.slots[at].remaining -= 1;
                 }
@@ -427,6 +443,9 @@ impl State {
         if self.slots[at].remaining <= 0 {
             let callback = self.begin_dismiss();
             self.timeout_pending = self.deferred;
+            if self.timeout_pending {
+                self.invalidate_head_input();
+            }
             callback
         } else {
             self.slots[at].remaining -= 1;
@@ -618,6 +637,7 @@ impl State {
                 .next
                 .take()
                 .filter(|&next| self.slots[next].active);
+            self.invalidate_head_input();
         }
         self.pressed = false;
         self.timeout_pending = false;

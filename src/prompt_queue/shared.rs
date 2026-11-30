@@ -11,6 +11,22 @@ pub struct SharedState {
     worker_owned: bool,
 }
 
+/// Owned presentation of one visible head. Its state has no shared queue or
+/// guard, so text layout and GPU preparation cannot block the worker.
+pub struct Snapshot {
+    state: State,
+    generation: u64,
+}
+
+impl Snapshot {
+    pub fn state(&self) -> &State {
+        &self.state
+    }
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+}
+
 impl std::fmt::Debug for SharedState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SharedState")
@@ -33,7 +49,40 @@ impl SharedState {
         }
     }
     pub fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().expect("modal queue poisoned")
+        match self.state.lock() {
+            Ok(state) => state,
+            Err(error) => error.into_inner(),
+        }
+    }
+    /// Sample visibility, input and the head together, updating its cursor in
+    /// the same critical section. Hidden or empty heads have nothing to draw.
+    pub fn snapshot(&self, point: [f32; 2]) -> Option<Snapshot> {
+        let mut state = self.lock();
+        state.cursor(point);
+        if !state.visible() {
+            return None;
+        }
+        let mut head = state.slots[state.head?].clone();
+        head.request.as_ref()?;
+        head.next = None;
+        Some(Snapshot {
+            generation: state.head_generation,
+            state: State {
+                literal_body: state.literal_body.clone(),
+                pressed_dialog: state.pressed_dialog,
+                slots: [
+                    head,
+                    Default::default(),
+                    Default::default(),
+                    Default::default(),
+                ],
+                head: Some(0),
+                last: Some(0),
+                cursor: state.cursor,
+                pressed: state.pressed,
+                ..Default::default()
+            },
+        })
     }
     pub fn worker_owned(&self) -> bool {
         self.worker_owned
@@ -59,11 +108,26 @@ impl SharedState {
     pub fn take_dialog_replies(&mut self) -> Vec<Reply> {
         self.lock().take_dialog_replies()
     }
-    pub fn dialog_mouse(&mut self, down: bool, buttons: &[[f32; 4]]) {
-        self.lock().dialog_mouse(down, buttons);
+    pub fn dialog_mouse(&mut self, generation: u64, down: bool, buttons: &[[f32; 4]]) {
+        let mut state = self.lock();
+        if state.head_generation != generation {
+            state.invalidate_head_input();
+            return;
+        }
+        state.dialog_mouse(down, buttons);
     }
-    pub fn request_left_button(&mut self, down: bool, bounds: [f32; 4]) -> Option<u32> {
-        self.lock().request_left_button(down, bounds)
+    pub fn request_left_button(
+        &mut self,
+        generation: u64,
+        down: bool,
+        bounds: [f32; 4],
+    ) -> Option<u32> {
+        let mut state = self.lock();
+        if state.head_generation != generation {
+            state.invalidate_head_input();
+            return None;
+        }
+        state.request_left_button(down, bounds)
     }
     pub fn submit(&mut self, request: Request) -> Option<Request> {
         if self.worker_owned {
@@ -139,5 +203,96 @@ mod tests {
         renderer.lock().dialog_event1([true, false]);
         assert_eq!(worker.lock().timeout_event(), None);
         assert_eq!(renderer.take_dialog_replies().len(), 1);
+    }
+
+    #[test]
+    fn stale_mouse_down_cannot_arm_the_successor_head() {
+        for dialog in [false, true] {
+            let worker = SharedState::for_worker();
+            let mut ui = worker.clone();
+            let request = |context| {
+                let mut request = timed(context);
+                if dialog {
+                    request.dialog.as_mut().unwrap().button_count = 1;
+                } else {
+                    request.dialog = None;
+                    request.dismissal_id = context;
+                }
+                request
+            };
+            worker.lock().submit(request(17));
+            worker.lock().submit(request(29));
+            let old = ui.snapshot([5.; 2]).unwrap();
+            worker.lock().finish_dismiss(vec![]);
+            let bounds = [0., 0., 10., 10.];
+            if dialog {
+                ui.dialog_mouse(old.generation(), true, &[bounds]);
+            } else {
+                assert_eq!(ui.request_left_button(old.generation(), true, bounds), None);
+            }
+            let current = ui.snapshot([5.; 2]).unwrap();
+            assert_ne!(old.generation(), current.generation());
+            assert!(!current.state().input_captured());
+            assert!(!current.state().slots[0].keys_armed);
+            if dialog {
+                ui.dialog_mouse(current.generation(), false, &[bounds]);
+            } else {
+                assert_eq!(
+                    ui.request_left_button(current.generation(), false, bounds),
+                    None
+                );
+            }
+            assert!(ui.take_dialog_replies().is_empty());
+            assert_eq!(ui.request(), Some(request(29)));
+        }
+    }
+
+    #[test]
+    fn expiry_close_and_promotion_invalidate_input_generations() {
+        let worker = SharedState::for_worker();
+        worker.lock().submit(timed(17));
+        let admitted = worker.snapshot([0.; 2]).unwrap().generation();
+        assert!(worker.lock().take_promotion());
+        let promoted = worker.snapshot([0.; 2]).unwrap().generation();
+        assert_ne!(admitted, promoted);
+        assert!(worker.lock().timeout_event().is_some());
+        assert_ne!(worker.lock().head_generation, promoted);
+        assert!(worker.snapshot([0.; 2]).is_none());
+        worker.lock().finish_dismiss(vec![]);
+        let closed = worker.lock().head_generation;
+        worker.lock().submit(timed(29)); // Reuses the same allocation.
+        assert_ne!(worker.snapshot([0.; 2]).unwrap().generation(), closed);
+    }
+
+    #[test]
+    fn snapshots_release_the_queue_and_keep_owned_presentation_state() {
+        let worker = SharedState::for_worker();
+        worker.lock().submit(timed(17));
+        let snapshot = worker.snapshot([5.; 2]).unwrap();
+        let mut state = worker.state.try_lock().unwrap();
+        state.timeout_event();
+        state.finish_dismiss(vec![]);
+        drop(state);
+        assert!(worker.snapshot([0.; 2]).is_none());
+        assert_eq!(snapshot.state().cursor, [5.; 2]);
+        assert_eq!(
+            snapshot.state().request().unwrap().dialog.unwrap().context,
+            17
+        );
+    }
+
+    #[test]
+    fn poisoned_queue_recovers_its_inner_state() {
+        let worker = SharedState::for_worker();
+        let result = std::panic::catch_unwind(|| {
+            let mut state = worker.lock();
+            state.submit(timed(17));
+            panic!("synthetic interrupted queue update");
+        });
+        assert!(result.is_err());
+        assert!(worker.state.is_poisoned());
+        assert_eq!(worker.request().unwrap().dialog.unwrap().context, 17);
+        worker.lock().finish_dismiss(vec![]);
+        assert!(worker.request().is_none());
     }
 }
