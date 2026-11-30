@@ -194,7 +194,7 @@ fn live_city_panel_tooltips_wait_for_26_interface_updates() {
                         view.panel_tooltip(&menu, &assets.selection.blocks)
                             .is_none()
                     );
-                    view.prompts.clear();
+                    view.prompts = Default::default();
                 }
             }
             // The main panel's collapsed toggle already advertises its reopen
