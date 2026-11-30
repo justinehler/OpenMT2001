@@ -512,6 +512,7 @@ impl Inspection {
         // Status carries drained, exactly-once prompt events. Retain its
         // receiver across menu transitions, then request current state again.
         self.last_status_query = Instant::now() - std::time::Duration::from_secs(1);
+        self.chat_panel.cancel_press();
         self.keys = [false; 4];
         self.taps = [false; 4];
         self.drag = [0; 2];
@@ -551,6 +552,7 @@ impl Inspection {
         open_adjustment: bool,
         picks: Vec<crate::tutorial_two_interaction::Pick>,
     ) -> Result<&mut camera_producer::Pending, String> {
+        self.close_citizen()?;
         let turn = camera_producer::Turn {
             epoch: self
                 .camera_epoch
@@ -1281,6 +1283,12 @@ impl Inspection {
                     && self.main_panel_visible()
                     && self.details_visible
                     && !self.strategic
+                    && *x >= 0
+                    && *x <= 392
+                    && *y >= 0
+                    && *y <= 640)
+                || (self.citizen.active.is_some()
+                    && self.details_visible
                     && *x >= 0
                     && *x <= 392
                     && *y >= 0

@@ -353,6 +353,7 @@ pub struct Assets {
     chat_art: crate::chat_panel::Art,
     colors: [u32; 10],
     icons: [usize; 10],
+    chat_portraits: [[usize; 3]; 10],
     suncolors: openmt2001::lighting::SunColors,
 }
 impl Assets {
@@ -438,12 +439,25 @@ impl Assets {
         add_background(&mut open, &open_regions, 9, body)?;
         let mut colors = [0; 10];
         let mut icons = [0; 10];
+        let mut chat_portraits = [[0; 3]; 10];
         for i in 0..10 {
             colors[i] =
                 u32::from_le_bytes(image.at(0x541af0 + i as u32 * 40, 4)?.try_into().unwrap());
             icons[i] =
                 u32::from_le_bytes(image.at(0x541b00 + i as u32 * 40, 4)?.try_into().unwrap())
                     as usize;
+        }
+        // 419fa0 installs the 541b00 portrait table in normal/held/hover
+        // image slots; the table itself stores normal/hover/held.
+        for (token, states) in chat_portraits.iter_mut().enumerate() {
+            for (state, texture) in states.iter_mut().enumerate() {
+                *texture = u32::from_le_bytes(
+                    image
+                        .at(0x541b00 + token as u32 * 40 + [0, 8, 4][state], 4)?
+                        .try_into()
+                        .unwrap(),
+                ) as usize;
+            }
         }
         Ok(Self {
             base: [closed, open],
@@ -456,6 +470,7 @@ impl Assets {
             chat_art: crate::chat_panel::Art::load(index, archive, body)?,
             colors,
             icons,
+            chat_portraits,
             suncolors: openmt2001::lighting::SunColors::parse(
                 &std::fs::read(installer.join("Standard/SUNCOLS.tga"))
                     .map_err(|e| e.to_string())?,
@@ -534,18 +549,19 @@ impl Assets {
         let mut shapes = Surface::solid();
         let mut surfaces = Vec::new();
         use crate::chat_panel::glyphs;
-        let mut bottom = 478.;
-        for line in chat.lines.iter().rev() {
+        // 452250/452370 draws oldest first, at the normal font size. The
+        // newest origin is always (200, 460); long lines reach the screen edge.
+        let first_y = 470. - 10. * chat.lines.len() as f32;
+        for (row, line) in chat.lines.iter().enumerate() {
             let color = line.color(&self.colors);
-            ui::text_fit(
+            ui::text(
                 &mut fonts,
                 &self.tab,
                 &self.chat_glyphs(&line.text)?,
-                [194., bottom - 14., 636., bottom],
+                [200., first_y + 10. * row as f32, 640., 480.],
                 false,
                 color,
             )?;
-            bottom -= 14.;
         }
         if panel.open {
             let layout = &self.chat_art.layout;
@@ -557,7 +573,7 @@ impl Assets {
             );
             shapes.rect(layout.to, [0xff1f2f75; 4]);
             shapes.rect(layout.input, [0xff1f2f75; 4]);
-            ui::text_fit(
+            ui::text_widget_style4(
                 &mut fonts,
                 &self.tab,
                 self.strings
@@ -565,10 +581,9 @@ impl Assets {
                     .map(Vec::as_slice)
                     .unwrap_or(&glyphs(b"Chat")),
                 layout.title,
-                false,
                 0xffffffff,
             )?;
-            ui::text_fit(
+            ui::text_widget_style3(
                 &mut fonts,
                 &self.tab,
                 self.strings
@@ -576,40 +591,48 @@ impl Assets {
                     .map(Vec::as_slice)
                     .unwrap_or(&glyphs(b"To:")),
                 layout.to,
-                false,
                 0xffffffff,
             )?;
-            for (&bounds, row) in layout.icons.iter().zip(crate::chat_panel::other_rows(chat)) {
+            use crate::chat_panel::Target;
+            for (&bounds, row) in layout.icons.iter().zip(panel.recipient_rows(chat)) {
                 let token = chat.snapshot.rows[row].player.token;
+                let state = panel.image_state(Target::Recipient(row), layout, chat);
                 if let Ok(token) = usize::try_from(token)
-                    && let Some(&texture) = self.icons.get(token)
+                    && let Some(states) = self.chat_portraits.get(token)
+                    && let Some(texture) = self.generic.get(states[state])
                 {
-                    let mut icon = self.generic[texture].clone();
+                    let mut icon = texture.clone();
                     let [l, t, r, b] = bounds;
-                    let color = if panel.recipients.0[row] {
-                        0xffffffff
-                    } else {
-                        0x607f7f7f
-                    };
                     icon.quad(
                         [[l, t], [l, b], [r, b], [r, t]],
                         [[0., 0.], [0., 1.], [1., 1.], [1., 0.]],
-                        [color; 4],
+                        [0xffffffff; 4],
                     );
                     surfaces.push(icon);
                 }
             }
-            for (id, bounds, color) in [
-                (1483, layout.all, 0xffff8800),
-                (1761, layout.close, 0xffb20c0c),
+            for (target, id, bounds, textures) in [
+                (Target::All, 1483, layout.all, [82, 84, 83]),
+                (Target::Cancel, 1761, layout.close, [85, 87, 86]),
             ] {
-                shapes.rect(bounds, [color; 4]);
-                ui::text_fit(
+                let state = panel.image_state(target, layout, chat);
+                let mut button = self
+                    .generic
+                    .get(textures[state])
+                    .ok_or("Missing Chat action texture")?
+                    .clone();
+                let [l, t, r, b] = bounds;
+                button.quad(
+                    [[l, t], [l, b], [r, b], [r, t]],
+                    [[0., 0.], [0., 1.], [1., 1.], [1., 0.]],
+                    [0xffffffff; 4],
+                );
+                surfaces.push(button);
+                ui::text_widget_style4(
                     &mut fonts,
                     &self.tab,
                     self.strings.get(id).map(Vec::as_slice).unwrap_or(&[]),
                     bounds,
-                    false,
                     0xffffffff,
                 )?;
             }

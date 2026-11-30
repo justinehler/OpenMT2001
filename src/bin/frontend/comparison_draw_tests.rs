@@ -166,6 +166,7 @@ fn synthetic_assets() -> Assets {
         },
         colors: [0xff009900; 10],
         icons: [0; 10],
+        chat_portraits: [[0, 1, 2]; 10],
         suncolors: {
             let mut tga = vec![0u8; 18 + 384 * 177 * 4];
             tga[2] = 2;
@@ -408,15 +409,15 @@ fn chat_lines_use_sender_colour_and_stack_up_from_city_bottom() {
         .filter(|v| v[3] == 0. && (v[4] - 153. / 255.).abs() < 0.001 && v[5] == 0.)
         .collect();
     assert!(!blue.is_empty() && !green.is_empty());
-    // Glyph quads sit on half-pixel centres, so each 14-pixel line band starts 0.5 early.
+    // Glyph quads sit on half-pixel centres, 10 pixels apart.
     assert!(
         blue.iter()
-            .all(|v| v[0] >= 193.5 && v[1] >= 463.5 && v[1] <= 478.)
+            .all(|v| v[0] >= 199.5 && v[1] >= 459.5 && v[1] <= 465.5)
     );
     assert!(
         green
             .iter()
-            .all(|v| v[0] >= 193.5 && v[1] >= 449.5 && v[1] < 463.5)
+            .all(|v| v[0] >= 199.5 && v[1] >= 449.5 && v[1] <= 455.5)
     );
 }
 
@@ -607,6 +608,10 @@ fn accented_chat_assets() -> Assets {
 }
 
 fn received_city_chat(sender: &[u8], text: &[u8]) -> openmt2001::network::chat::View {
+    received_city_chats(sender, &[text.to_vec()])
+}
+
+fn received_city_chats(sender: &[u8], messages: &[Vec<u8>]) -> openmt2001::network::chat::View {
     use openmt2001::network::{
         self,
         lobby::{
@@ -684,21 +689,104 @@ fn received_city_chat(sender: &[u8], text: &[u8]) -> openmt2001::network::chat::
         wait(handle, |u| matches!(u, Update::Validated));
         handle.bind_world(42).unwrap();
     }
-    assert!(host.submit_chat(text.to_vec(), None).unwrap());
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        if let Some(view) = client.chat_view()
-            && view.lines.len() == 1
-        {
-            let mut expected = sender.to_vec();
-            expected.extend_from_slice(b": ");
-            expected.extend_from_slice(text);
-            assert_eq!(view.lines[0].text, expected);
-            return view;
+    let expected: Vec<Vec<u8>> = messages[messages.len().saturating_sub(10)..]
+        .iter()
+        .map(|text| [sender, b": ", text.as_slice()].concat())
+        .collect();
+    for text in messages {
+        assert!(host.submit_chat(text.clone(), None).unwrap());
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let last = [sender, b": ", text.as_slice()].concat();
+        loop {
+            if client
+                .chat_view()
+                .is_some_and(|view| view.lines.last().is_some_and(|line| line.text == last))
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "received city chat timeout");
+            std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(Instant::now() < deadline, "received city chat timeout");
-        std::thread::sleep(Duration::from_millis(5));
     }
+    let view = client.chat_view().unwrap();
+    assert!(view.lines.iter().map(|line| &line.text).eq(&expected));
+    view
+}
+
+#[test]
+fn city_chat_history_draws_oldest_first_at_native_origins_and_size() {
+    let mut assets = synthetic_assets();
+    assets.tab = crate::ui::synthetic_text_font(9, 12);
+    assets.colors = std::array::from_fn(|i| 0x010101 * (i as u32 + 1));
+    for count in [0, 1, 2, 10] {
+        let mut chat = recipient_chat(2);
+        chat.lines = (0..count)
+            .map(|row| openmt2001::network::chat::Line {
+                row: 0,
+                token: row as i8,
+                text: b"Host: hi".to_vec(),
+            })
+            .collect();
+        let surfaces = assets
+            .chat_surfaces(&chat, &crate::chat_panel::Panel::default(), 0)
+            .unwrap();
+        let vertices = &surfaces[1].vertices;
+        assert_eq!(vertices.len(), count * b"Host: hi".len() * 6);
+        for (row, line) in vertices
+            .as_chunks::<{ b"Host: hi".len() * 6 }>()
+            .0
+            .iter()
+            .enumerate()
+        {
+            assert_eq!(line[0][0], 199.5);
+            assert_eq!(line[2][1], 469.5 - 10. * (count - row) as f32);
+            for glyph in line.as_chunks::<6>().0 {
+                assert_eq!(glyph[1][0] - glyph[0][0], 9.);
+                assert_eq!(glyph[0][1] - glyph[2][1], 12.);
+                let color = chat.lines[row].color(&assets.colors);
+                assert_eq!(
+                    &glyph[0][3..6],
+                    &[16, 8, 0].map(|shift| ((color >> shift) & 255) as f32 / 255.)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn city_chat_received_hostile_and_maximum_lines_keep_native_size_and_bounded_history() {
+    let mut assets = synthetic_assets();
+    assets.tab = crate::ui::synthetic_text_font(9, 12);
+    let sender = b"%s%i%n\xff\x81Host";
+    let mut messages = vec![
+        b"good message".to_vec(),
+        vec![b'W'; openmt2001::network::chat::Packet::MAX_TEXT],
+        vec![0xff, 0x81, 0xfe],
+        vec![b'W'; 80],
+    ];
+    for message in &messages {
+        let chat = received_city_chat(sender, message);
+        let surfaces = assets
+            .chat_surfaces(&chat, &crate::chat_panel::Panel::default(), 0)
+            .unwrap();
+        let vertices = &surfaces[1].vertices;
+        assert!(!vertices.is_empty());
+        assert_eq!(vertices[0][0], 199.5);
+        assert_eq!(vertices[2][1], 459.5);
+        assert_eq!(vertices[1][0] - vertices[0][0], 9.);
+        assert!(vertices.iter().flatten().all(|v| v.is_finite()));
+        assert!(vertices.iter().all(|v| v[0] <= 639.5));
+        if message.len() >= 80 {
+            assert!(vertices.iter().any(|v| v[0] == 639.5));
+            assert!(vertices.len() < chat.lines[0].text.len() * 6);
+        }
+    }
+    messages.extend((0..30).map(|i| format!("message {i}").into_bytes()));
+    let chat = received_city_chats(sender, &messages);
+    assert_eq!(chat.lines.len(), 10);
+    assets
+        .chat_surfaces(&chat, &crate::chat_panel::Panel::default(), 0)
+        .unwrap();
 }
 
 #[test]
@@ -774,6 +862,7 @@ fn peer_text_bytes_and_protocol_boundaries_do_not_fail_city_chat_or_comparison()
                         &[player],
                         &[(0, 100.)],
                         &[true; 6],
+                        &settled_presentation(&[(0, 100.)]),
                         None,
                         None,
                         true,
@@ -792,6 +881,7 @@ fn peer_text_bytes_and_protocol_boundaries_do_not_fail_city_chat_or_comparison()
                     &[player],
                     &[(0, 100.)],
                     &[true; 6],
+                    &settled_presentation(&[(0, 100.)]),
                     None,
                     None,
                     true,
@@ -799,4 +889,275 @@ fn peer_text_bytes_and_protocol_boundaries_do_not_fail_city_chat_or_comparison()
                 .unwrap();
         }
     }
+}
+
+#[test]
+fn city_chat_window_named_space_dispatch_edits_and_submits_without_a_city_hotkey() {
+    use crate::chat_panel::{InspectionKey, inspection_key_route};
+    use winit::{
+        event::ElementState,
+        keyboard::{Key, ModifiersState, NamedKey},
+    };
+    let mut assets = accented_chat_assets();
+    let chat = recipient_chat(2);
+    let mut panel = crate::chat_panel::Panel::default();
+    panel.select_player(1, &chat);
+    let mut hotkeys = Vec::new();
+    // These are the logical key/state fields dispatched by App's real
+    // WindowEvent::KeyboardInput branch, including winit's named Space.
+    for (key, state) in [
+        (Key::Character("a".into()), ElementState::Pressed),
+        (Key::Named(NamedKey::Space), ElementState::Pressed),
+        (Key::Named(NamedKey::Space), ElementState::Released),
+        (Key::Character("b".into()), ElementState::Pressed),
+    ] {
+        match inspection_key_route(&key, state, ModifiersState::empty(), panel.open, false) {
+            Some(InspectionKey::Text(text)) => panel.text(text, |s| assets.chat_text_width(s)),
+            Some(InspectionKey::Named(key)) if state == ElementState::Pressed => hotkeys.push(key),
+            _ => (),
+        }
+    }
+    assert!(hotkeys.is_empty(), "Space must not reach a city hotkey");
+    assert_eq!(panel.input, b"a b");
+    assert_eq!(panel.take_submission(&chat).unwrap().0, b"a b");
+    assert!(panel.open);
+    let space = Key::Named(NamedKey::Space);
+    // Give the byte cap room independently of the pixel cap.
+    assets.tab = crate::ui::synthetic_text_font(2, 6);
+    panel.input = vec![b'i'; 128];
+    let type_space = |panel: &mut crate::chat_panel::Panel, assets: &Assets| {
+        if let Some(InspectionKey::Text(text)) = inspection_key_route(
+            &space,
+            ElementState::Pressed,
+            ModifiersState::empty(),
+            true,
+            false,
+        ) {
+            panel.text(text, |s| assets.chat_text_width(s));
+        }
+    };
+    type_space(&mut panel, &assets);
+    assert_eq!(panel.input.len(), 128);
+    assets.tab = crate::ui::synthetic_text_font(4, 6);
+    // A two-pixel space reaches exactly 230 after 76 three-pixel glyphs.
+    assets.tab[36..40].copy_from_slice(&3i32.to_le_bytes());
+    panel.input = vec![b'i'; 76];
+    type_space(&mut panel, &assets);
+    assert_eq!(assets.chat_text_width(&panel.input).unwrap(), 230);
+    assert_eq!(panel.input.len(), 77);
+    type_space(&mut panel, &assets);
+    assert_eq!(panel.input.len(), 77);
+    assert_eq!(
+        inspection_key_route(
+            &space,
+            ElementState::Pressed,
+            ModifiersState::empty(),
+            false,
+            false
+        ),
+        Some(InspectionKey::Named(NamedKey::Space))
+    );
+    assert_eq!(
+        inspection_key_route(
+            &space,
+            ElementState::Pressed,
+            ModifiersState::empty(),
+            true,
+            true
+        ),
+        Some(InspectionKey::Named(NamedKey::Space)),
+        "focus reconciliation cannot invent a typed space"
+    );
+    for modifiers in [ModifiersState::CONTROL, ModifiersState::SUPER] {
+        assert_eq!(
+            inspection_key_route(&space, ElementState::Pressed, modifiers, true, false),
+            Some(InspectionKey::Named(NamedKey::Space))
+        );
+    }
+}
+
+fn recipient_chat(count: usize) -> openmt2001::network::chat::View {
+    let mut snapshot = crate::ui::peer_text_test::snapshot();
+    for (i, row) in snapshot.rows.iter_mut().enumerate() {
+        row.player.kind = if i < count {
+            openmt2001::network::RowKind::Human
+        } else {
+            openmt2001::network::RowKind::Closed
+        };
+        row.player.token = i as i8;
+        row.peer = (i < count).then_some(i as u8);
+    }
+    openmt2001::network::chat::View {
+        snapshot,
+        local_peer: 0,
+        lines: vec![],
+    }
+}
+
+#[test]
+fn city_chat_selected_portraits_and_clicks_use_the_same_compact_descending_order() {
+    let mut assets = synthetic_assets();
+    for (token, states) in assets.chat_portraits.iter_mut().enumerate() {
+        *states = [100 + token * 3, 101 + token * 3, 102 + token * 3];
+    }
+    // Distinct texture pixels let us identify the real drawing's image choice.
+    for (index, surface) in assets.generic.iter_mut().enumerate() {
+        surface.pixels = vec![index as u8, 0, 0, 255];
+    }
+    let layout = &assets.chat_art.layout;
+    let point = |bounds: [f32; 4]| {
+        Some([
+            (bounds[0] + bounds[2]) as i32,
+            (bounds[1] + bounds[3]) as i32,
+        ])
+    };
+    for count in [3, 4] {
+        let chat = recipient_chat(count);
+        let mut panel = crate::chat_panel::Panel::default();
+        panel.select_player(0, &chat);
+        for highest in (1..count).rev() {
+            let expected: Vec<_> = (1..=highest).rev().collect();
+            assert_eq!(panel.recipient_rows(&chat), expected);
+            panel.pointer(None);
+            let surfaces = assets.chat_surfaces(&chat, &panel, 0).unwrap();
+            assert_eq!(surfaces.len(), expected.len() + 5);
+            // Surface zero is the solid backing, followed by visible portraits.
+            for (slot, row) in expected.iter().enumerate() {
+                let portrait = &surfaces[slot + 1];
+                assert_eq!(portrait.pixels[0], (100 + row * 3) as u8);
+                assert_eq!(&portrait.vertices[0][..2], &layout.icons[slot][..2]);
+            }
+            let click = point(layout.icons[0]);
+            panel.pointer(click);
+            let hover = assets.chat_surfaces(&chat, &panel, 0).unwrap();
+            assert_eq!(hover[1].pixels[0], (102 + highest * 3) as u8);
+            panel.mouse(click, true, layout, &chat);
+            let held = assets.chat_surfaces(&chat, &panel, 0).unwrap();
+            assert_eq!(held[1].pixels[0], (101 + highest * 3) as u8);
+            panel.mouse(click, false, layout, &chat);
+            assert!(!panel.recipients.0[highest]);
+        }
+        assert!(panel.recipient_rows(&chat).is_empty());
+        // Clicking the now-empty portrait slot cannot add a recipient.
+        panel.mouse(point(layout.icons[0]), true, layout, &chat);
+        panel.mouse(point(layout.icons[0]), false, layout, &chat);
+        assert!(panel.recipient_rows(&chat).is_empty());
+        panel.mouse(point(layout.all), true, layout, &chat);
+        panel.mouse(point(layout.all), false, layout, &chat);
+        assert_eq!(
+            panel.recipient_rows(&chat),
+            (1..count).rev().collect::<Vec<_>>()
+        );
+        if count == 4 {
+            // Remove a middle recipient too: the remaining lower one moves
+            // into exactly that slot, and clicking it removes that player.
+            panel.mouse(point(layout.icons[1]), true, layout, &chat);
+            panel.mouse(point(layout.icons[1]), false, layout, &chat);
+            assert_eq!(panel.recipient_rows(&chat), [3, 1]);
+            panel.pointer(None);
+            let surfaces = assets.chat_surfaces(&chat, &panel, 0).unwrap();
+            assert_eq!(surfaces.len(), 7);
+            assert_eq!(surfaces[2].pixels[0], 103);
+            assert_eq!(&surfaces[2].vertices[0][..2], &layout.icons[1][..2]);
+            panel.mouse(point(layout.icons[1]), true, layout, &chat);
+            panel.mouse(point(layout.icons[1]), false, layout, &chat);
+            assert_eq!(panel.recipient_rows(&chat), [3]);
+        }
+    }
+}
+
+#[test]
+fn city_chat_action_images_and_caption_alignment_match_the_original_widgets() {
+    let mut assets = synthetic_assets();
+    for (index, surface) in assets.generic.iter_mut().enumerate() {
+        surface.pixels = vec![index as u8, 0, 0, 255];
+    }
+    for id in [1481, 1482, 1483, 1761] {
+        assets.strings[id] = vec![b'A' - 32];
+    }
+    let chat = recipient_chat(1);
+    let mut panel = crate::chat_panel::Panel::default();
+    panel.select_player(0, &chat);
+    let layout = &assets.chat_art.layout;
+    for (button, bounds, normal, hover, held) in
+        [(1, layout.all, 82, 83, 84), (2, layout.close, 85, 86, 87)]
+    {
+        panel.pointer(None);
+        assert_eq!(
+            assets.chat_surfaces(&chat, &panel, 0).unwrap()[button].pixels[0],
+            normal
+        );
+        let p = Some([
+            (bounds[0] + bounds[2]) as i32,
+            (bounds[1] + bounds[3]) as i32,
+        ]);
+        panel.pointer(p);
+        assert_eq!(
+            assets.chat_surfaces(&chat, &panel, 0).unwrap()[button].pixels[0],
+            hover
+        );
+        panel.mouse(p, true, layout, &chat);
+        assert_eq!(
+            assets.chat_surfaces(&chat, &panel, 0).unwrap()[button].pixels[0],
+            held
+        );
+        // Release elsewhere so Cancel doesn't close while checking captions.
+        panel.mouse(None, false, layout, &chat);
+    }
+    let surfaces = assets.chat_surfaces(&chat, &panel, 0).unwrap();
+    let font = &surfaces[surfaces.len() - 2];
+    for (caption, bounds) in [layout.title, layout.to, layout.all, layout.close]
+        .into_iter()
+        .enumerate()
+    {
+        let vertices = &font.vertices[caption * 6..caption * 6 + 6];
+        let origin: [f32; 2] = std::array::from_fn(|axis| {
+            vertices
+                .iter()
+                .map(|v| v[axis])
+                .fold(f32::INFINITY, f32::min)
+        });
+        let x = if caption == 1 {
+            bounds[0] + 2.
+        } else {
+            bounds[0] + ((bounds[2] - bounds[0] - 3.) * 0.5 + 0.5).trunc()
+        };
+        let y = bounds[1] + ((bounds[3] - bounds[1] - 6.) * 0.5).trunc();
+        assert_eq!(origin, [x - 0.5, y - 0.5], "caption {caption}");
+    }
+}
+
+#[test]
+fn city_chat_bad_recipient_roster_and_hostile_peer_line_remain_drawable() {
+    use openmt2001::network::chat::Line;
+    let assets = accented_chat_assets();
+    let mut chat = recipient_chat(4);
+    let mut panel = crate::chat_panel::Panel::default();
+    panel.select_player(0, &chat);
+    chat.lines = vec![Line {
+        row: 1,
+        token: 1,
+        text: b"Peer: hello world".to_vec(),
+    }];
+    assert_eq!(panel.recipient_rows(&chat), [3, 2, 1]);
+    assets.chat_surfaces(&chat, &panel, 0).unwrap();
+    // A stale/all-selected set can include local, empty, closed or invalid
+    // character rows. The displayed projection and clicks omit them together.
+    chat.snapshot.rows[1].player.token = -1;
+    chat.snapshot.rows[2].player.token = i8::MAX;
+    chat.snapshot.rows[3].player.kind = openmt2001::network::RowKind::Closed;
+    assert!(panel.recipient_rows(&chat).is_empty());
+    for text in crate::ui::peer_text_test::cases() {
+        chat.lines[0] = Line {
+            row: usize::MAX,
+            token: i8::MIN,
+            text,
+        };
+        assets.chat_surfaces(&chat, &panel, 0).unwrap();
+    }
+    let p = Some([60, 670]);
+    panel.mouse(p, true, &assets.chat_art.layout, &chat);
+    panel.mouse(p, false, &assets.chat_art.layout, &chat);
+    assert!(panel.open);
+    assert!(panel.recipient_rows(&chat).is_empty());
 }
