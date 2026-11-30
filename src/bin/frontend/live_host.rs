@@ -3835,6 +3835,23 @@ impl Host {
         {
             return;
         }
+        // Receive-time commands run at the retained Total even when the
+        // ceiling or a script pause disabled the normal logic timer.
+        if session.world.pause.has_reason()
+            && session
+                .connected
+                .as_ref()
+                .is_some_and(|c| c.commands.late_ready())
+        {
+            self.tick(session, assets);
+            if self.stop_retired_camera() || self.failure.is_some() || self.result_completed {
+                return;
+            }
+            self.collect_synchronization_dialog(session);
+            if synchronization_dialog_active(session) {
+                return;
+            }
+        }
         if session.tutorial_state == 1 {
             self.collect_script_prompts(session);
             if let Some(completed) = self.tutorial_end_requested {
