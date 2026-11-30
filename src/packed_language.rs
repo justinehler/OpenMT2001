@@ -73,7 +73,8 @@ impl PackedLanguage {
         Self::parse(&read("off")?, read("bin")?).map_err(|e| format!("{}: {e}", path.display()))
     }
     /// Install a role relationship decoded from this installation's source
-    /// data. Conflicting producers make the key unavailable, never first-wins.
+    /// data, before installing a board. Conflicting producers make the key
+    /// unavailable, never first-wins. Board projection retires source row IDs.
     pub fn bind(&mut self, key: TextKey, row: NativeTextRow) -> Result<(), String> {
         self.namespace.bind(key, row)
     }
@@ -305,6 +306,7 @@ mod namespace_tests {
         assert_eq!(base.row_count(), 3);
         assert_eq!(base.row(1).unwrap(), b"keep");
         assert_eq!(base.row(2).unwrap(), base.row(999).unwrap());
+        assert!(base.bind(TextKey(1), NativeTextRow(1)).is_err());
         let mut copy = vec![b"map".to_vec(), b"keep".to_vec(), b"old".to_vec()];
         overlay_rows(&mut copy, 2, &board).unwrap();
         assert_eq!(

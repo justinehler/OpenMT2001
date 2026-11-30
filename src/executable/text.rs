@@ -36,6 +36,12 @@ impl TextNamespace {
     }
 
     pub fn bind(&mut self, key: TextKey, row: NativeTextRow) -> Result<(), String> {
+        if self.bank.is_none() {
+            return Err("source row bindings must precede canonical board projection".into());
+        }
+        if key.0 == 0 && row.0 != 0 {
+            return Err("character-map key must refer to native row zero".into());
+        }
         if row.0 as usize >= self.native_rows || row.0 > i32::MAX as u32 {
             return Err("text binding native row outside bank".into());
         }
