@@ -7,6 +7,10 @@ use openmt2001::{
 };
 use std::{fs, path::Path};
 
+#[cfg(test)]
+#[path = "time_panel/timestamp_tests.rs"]
+mod timestamp_tests;
+
 // The Time panel state is library code (#99).
 pub use openmt2001::time_panel::{DisplayState, Runtime, Widget, instance_passes};
 

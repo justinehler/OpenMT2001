@@ -735,8 +735,7 @@ impl Load {
                 false,
                 0xffffffff,
             )?;
-            let suffixes = crate::save_menu::DaySuffixes::from_strings(&self.strings);
-            if let Some(modified) = crate::save_menu::format_modified_local(e.modified, suffixes) {
+            if let Some(modified) = crate::save_menu::format_modified_local(e.modified) {
                 ui::text_fit(
                     &mut list_fonts,
                     &self.list_tab,
@@ -1207,11 +1206,8 @@ mod tests {
         );
         for row in [original_row, writable_row] {
             assert!(
-                crate::save_menu::format_modified_local(
-                    load.entries[row].modified,
-                    crate::save_menu::DaySuffixes::from_strings(&load.strings)
-                )
-                .is_some_and(|text| text.contains(&(b':' - 32)) && text.contains(&0))
+                crate::save_menu::format_modified_local(load.entries[row].modified)
+                    .is_some_and(|text| text.contains(&(b':' - 32)) && text.contains(&0))
             );
         }
         let (name, time) = row_columns([20., 40., 300., 54.]);
