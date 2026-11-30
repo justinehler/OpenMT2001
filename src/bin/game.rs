@@ -185,6 +185,9 @@ mod session_save_host_tests {
     mod tests;
 }
 #[cfg(test)]
+#[path = "frontend/tutorial_completion_tests.rs"]
+mod tutorial_completion_tests;
+#[cfg(test)]
 #[path = "frontend"]
 mod fresh_city_scenarios_host_tests {
     #[allow(unused_imports)]
