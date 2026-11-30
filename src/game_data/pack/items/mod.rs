@@ -236,6 +236,12 @@ impl Pack {
         let mut builder = StoreBuilder::new(Report::default());
         for entry in self.entries() {
             let Some(codec) = codecs.iter().find(|c| Key::from(c.id) == entry.key) else {
+                if codecs
+                    .iter()
+                    .any(|c| c.id.namespace == entry.key.namespace && c.id.name == entry.key.name)
+                {
+                    return Err(Error::Rebuild("known item major changed"));
+                }
                 continue;
             };
             if entry.minor != 0 || entry.kind != 1 {

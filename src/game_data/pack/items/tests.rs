@@ -620,6 +620,12 @@ fn typed_reader_checks_schema_and_catalogue_references() {
     pack.entries[0].minor = 1;
     assert!(pack.to_store(Report::default()).is_err());
     pack.entries[0].minor = 0;
+    pack.entries[0].key.major = 2;
+    assert!(matches!(
+        pack.to_store(Report::default()),
+        Err(Error::Rebuild("known item major changed"))
+    ));
+    pack.entries[0].key.major = 1;
     pack.manifest.dependencies.push(Dependency {
         item: OFFER_RETRY.id().into(),
         requires: vec![Schema {
