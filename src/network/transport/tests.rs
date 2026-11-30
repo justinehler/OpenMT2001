@@ -727,3 +727,110 @@ fn standby_resume_refuses_unknown_connected_and_wrong_session_slots() {
     assert!(client.lock().unwrap().peers[2].is_none());
     assert!(client.lock().unwrap().peers[4].is_some());
 }
+
+#[test]
+fn wire_robustness_reliable_backlog_failure_is_bounded_and_isolates_one_link() {
+    let (host, ha, hp, _client, _ca, _cp) = pair();
+    let healthy = Owner::new().unwrap();
+    let healthy_attempt = healthy.begin().unwrap();
+    let address = host
+        .lock()
+        .unwrap()
+        .transport
+        .as_ref()
+        .unwrap()
+        .listener
+        .as_ref()
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    healthy.connect(healthy_attempt, address, WAIT).unwrap();
+    let mut healthy_peer = None;
+    let mut healthy_host = None;
+    until(|| {
+        for event in host.pump(ha, None).unwrap() {
+            if let Event::Connected { connection, .. } = event {
+                healthy_peer = Some(connection);
+            }
+        }
+        for event in healthy.pump(healthy_attempt, None).unwrap() {
+            if let Event::Connected { connection, .. } = event {
+                healthy_host = Some(connection);
+            }
+        }
+        healthy_peer.is_some() && healthy_host.is_some()
+    });
+    for _ in 0..MAX_PENDING_FRAMES * 8 {
+        host.send_reliable(hp, start(1)).unwrap();
+    }
+    {
+        let state = host.lock().unwrap();
+        let link = state.transport.as_ref().unwrap().links[hp.slot() as usize]
+            .as_ref()
+            .unwrap();
+        assert_eq!(link.pending.len(), MAX_PENDING_FRAMES);
+        assert_eq!(link.write_failure, Some(Error::QueueFull));
+        assert_eq!(
+            link.next_out,
+            (MAX_PENDING_FRAMES + MAX_OUTPUT_FRAMES) as u64
+        );
+    }
+    let events = host.pump(ha, None).unwrap();
+    assert_eq!(
+        events,
+        [Event::Failed {
+            connection: Some(hp),
+            error: Error::QueueFull
+        }]
+    );
+    healthy
+        .send(
+            healthy_host.unwrap(),
+            Message::LobbyRequest(super::super::lobby::Request::ToggleReady),
+        )
+        .unwrap();
+    until(|| {
+        healthy.pump(healthy_attempt, None).unwrap();
+        host.pump(ha, None).unwrap().iter().any(|event| {
+            matches!(event,
+                Event::Message { connection, message } if Some(*connection) == healthy_peer
+                && **message == Message::LobbyRequest(super::super::lobby::Request::ToggleReady)
+            )
+        })
+    });
+    assert_eq!(host.phase(), Ok(Phase::Lobby));
+}
+
+#[test]
+fn wire_robustness_partial_hello_expires_without_extending_on_progress() {
+    let (host, attempt, address) = host();
+    let mut socket = TcpStream::connect_timeout(&address, WAIT).unwrap();
+    write(&mut socket, b"O");
+    until(|| {
+        host.pump(attempt, None).unwrap();
+        host.lock()
+            .unwrap()
+            .transport
+            .as_ref()
+            .unwrap()
+            .links
+            .iter()
+            .any(Option::is_some)
+    });
+    {
+        let mut state = host.lock().unwrap();
+        for link in state.transport.as_mut().unwrap().links.iter_mut().flatten() {
+            link.deadline = Instant::now();
+        }
+    }
+    write(&mut socket, b"MT1");
+    assert_eq!(
+        host.pump(attempt, None).unwrap(),
+        [Event::Failed {
+            connection: None,
+            error: Error::Timeout
+        }]
+    );
+    assert!(host.lock().unwrap().peers.iter().all(Option::is_none));
+    assert_eq!(host.phase(), Ok(Phase::Lobby));
+}

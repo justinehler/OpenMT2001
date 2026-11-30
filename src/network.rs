@@ -614,3 +614,6 @@ pub struct Frame {
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod peer_text_test;
+
+#[cfg(test)]
+mod wire_robustness_tests;

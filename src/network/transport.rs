@@ -21,6 +21,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Additional reliable frames behind the 16-frame write window. A receiver
+/// that exhausts this allowance loses only its own link on the next pump.
+pub const MAX_PENDING_FRAMES: usize = 1024;
+
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,13 +104,25 @@ impl Link {
         })
     }
     fn flush(&mut self) -> Result<(), Error> {
-        while let Some(bytes) = self.pending.front() {
-            if !self.stream.can_enqueue(bytes.len()) {
-                break;
+        let mut calls = 0;
+        loop {
+            while let Some(bytes) = self.pending.front() {
+                if !self.stream.can_enqueue(bytes.len()) {
+                    break;
+                }
+                self.stream.enqueue(self.pending.pop_front().unwrap())?;
             }
-            self.stream.enqueue(self.pending.pop_front().unwrap())?;
+            self.stream.flush_with_budget(&mut calls)?;
+            // Refill a drained window within the same write-call budget. The
+            // worker produces up to 32 frames per pass; draining only the first
+            // 16 would accumulate a backlog even on a healthy writable socket.
+            if !self.stream.drained()
+                || self.pending.is_empty()
+                || calls == super::stream::MAX_IO_CALLS
+            {
+                return Ok(());
+            }
         }
-        self.stream.flush()
     }
     fn connection(&self) -> Option<Connection> {
         match self.admission {
@@ -320,6 +336,11 @@ impl Transport {
         if link.connection() != Some(connection) {
             return Err(super::Error::Peer.into());
         }
+        // Once a terminal write failure is captured, further broadcasts must
+        // not grow this link while the worker waits for the next receive pass.
+        if link.write_failure.is_some() {
+            return Ok(());
+        }
         let next = link
             .next_out
             .checked_add(1)
@@ -332,6 +353,10 @@ impl Transport {
         if !link.pending.is_empty() || !link.stream.can_enqueue(bytes.len()) {
             if !reliable {
                 return Err(Error::QueueFull);
+            }
+            if link.pending.len() == MAX_PENDING_FRAMES {
+                link.write_failure = Some(Error::QueueFull);
+                return Ok(());
             }
             link.pending.push_back(bytes);
         } else {
@@ -568,6 +593,23 @@ impl Owner {
         }
         Ok(())
     }
+    /// Reject an application-level protocol violation on this captured link.
+    /// Pump reports its loss after already received frames, as for write errors.
+    pub(crate) fn reject(&self, connection: Connection) -> Result<(), Error> {
+        let mut state = self.lock()?;
+        state.attempt(connection.attempt)?;
+        if let Some(link) = state
+            .transport
+            .as_mut()
+            .and_then(|transport| transport.links.get_mut(usize::from(connection.slot)))
+            .and_then(Option::as_mut)
+            .filter(|link| link.connection() == Some(connection))
+        {
+            link.write_failure
+                .get_or_insert(Error::Protocol(super::Error::Content));
+        }
+        Ok(())
+    }
     /// Read-only probe metadata, updated only by the host coordinator.
     pub fn advertise(
         &self,
@@ -593,6 +635,8 @@ impl Owner {
     /// Retain a reliable frame until the write window drains. Accepted frames
     /// consume their sequence immediately and cannot be overtaken by later sends.
     /// This is pending TCP output, not retransmission; link retirement drops it.
+    /// Exhausting MAX_PENDING_FRAMES captures a link failure for the next pump,
+    /// as a failed socket write does; subsequent sends cannot grow that link.
     pub(crate) fn send_reliable(
         &self,
         connection: Connection,

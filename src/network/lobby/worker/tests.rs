@@ -2584,3 +2584,64 @@ fn malformed_name_frames_disconnect_only_the_sender_and_keep_the_host_alive() {
         lobby_view(&host, |v| v.snapshot.rows[other_row] == preserved);
     }
 }
+
+#[test]
+fn wire_robustness_unexpected_client_lobby_messages_cannot_end_other_peers_session() {
+    for hostile in [
+        Message::MapRequest(b"test.lua".to_vec()),
+        Message::StartFailure,
+        Message::StartReady {
+            content: network::Content {
+                level: 300001,
+                parameter_bits: 10000f32.to_bits(),
+                difficulty: 0,
+                map_checksum: 0,
+                fingerprint: [7; 32],
+            },
+            standby_port: 1234,
+        },
+    ] {
+        let host = spawn_worker(owner(), host_open(settings())).unwrap();
+        let initial = match wait(&host, |u| matches!(u, Update::Lobby(_))) {
+            Update::Lobby(view) => view,
+            _ => unreachable!(),
+        };
+        let selection = Selection {
+            address: initial.address,
+            session: session(host.owner, host.attempt).unwrap(),
+            snapshot: initial.snapshot,
+        };
+        let mut clients = Vec::new();
+        for token in [1, 2] {
+            let client = spawn_worker(
+                owner(),
+                Open::Join {
+                    selection: selection.clone(),
+                    name: vec![b'A' + token as u8],
+                    token,
+                },
+            )
+            .unwrap();
+            wait(&client, |u| matches!(u, Update::Lobby(_)));
+            clients.push(client);
+        }
+        let connection = {
+            let state = clients[0].owner.lock().unwrap();
+            Connection {
+                attempt: clients[0].attempt,
+                slot: 0,
+                identity: state.peers[0].as_ref().unwrap().identity,
+            }
+        };
+        clients[0].owner.send(connection, hostile).unwrap();
+        // The bad client loses its link; the healthy one can still chat.
+        wait(&clients[0], |u| matches!(u, Update::Failed(_)));
+        clients[1]
+            .submit_chat(b"healthy after rejection".to_vec(), None)
+            .unwrap();
+        let view = chat_lines(&host, 1);
+        assert!(view.lines[0].text.ends_with(b"healthy after rejection"));
+        assert_eq!(host.owner.phase(), Ok(network::Phase::Lobby));
+        assert!(host.failure.lock().unwrap().is_none());
+    }
+}

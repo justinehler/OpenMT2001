@@ -3,7 +3,15 @@
 //! Synchronization queues directly on the same reliable transport output.
 //! Drop retires the captured attempt immediately,
 //! so a slow connect completion cannot install into or retire its replacement.
+mod ingress;
 mod migration;
+
+// Leave space for an entire read pass and the bounded migration history even
+// when the simulation pauses. Stop reading TCP until consumers release space.
+const GAMEPLAY_CAPACITY: usize = 4096;
+const GAMEPLAY_RESERVE: usize = GAMEPLAY_CAPACITY - 256;
+const SYNCHRONIZATION_CAPACITY: usize = 256;
+const READ_RESERVE: usize = SLOTS * (network::stream::MAX_INPUT_FRAMES + 2);
 use super::{Action, Request, Snapshot};
 use crate::network::{self, Attempt, Connection, Message, Owner, SLOTS, transport::Event};
 use std::{
@@ -110,10 +118,10 @@ pub struct Handle {
     attempt: Attempt,
     cancel: std::sync::Arc<AtomicBool>,
     commands: SyncSender<Command>,
-    gameplay_commands: mpsc::Sender<Command>,
+    gameplay_commands: ingress::Sender<Command>,
     updates: Receiver<Update>,
-    gameplay: Receiver<network::commands::Gameplay>,
-    synchronization: Receiver<network::synchronization::Ingress>,
+    gameplay: ingress::Receiver<network::commands::Gameplay>,
+    synchronization: ingress::Receiver<network::synchronization::Ingress>,
     host_lost: std::sync::Arc<AtomicBool>,
     failure: std::sync::Arc<std::sync::Mutex<Option<String>>>,
 }
@@ -177,9 +185,9 @@ impl Handle {
         let worker_failure = failure.clone();
         let (commands, actions) = mpsc::sync_channel(32);
         let (publish, updates) = mpsc::sync_channel(16);
-        let (gameplay_commands, outgoing) = mpsc::channel();
-        let (gameplay_tx, gameplay) = mpsc::channel();
-        let (synchronization_tx, synchronization) = mpsc::sync_channel(64);
+        let (gameplay_commands, outgoing) = ingress::channel(GAMEPLAY_CAPACITY);
+        let (gameplay_tx, gameplay) = ingress::channel(GAMEPLAY_CAPACITY);
+        let (synchronization_tx, synchronization) = ingress::channel(SYNCHRONIZATION_CAPACITY);
         if let Err(error) = thread::Builder::new()
             .name("multiplayer lobby".into())
             .spawn(move || {
@@ -371,7 +379,7 @@ impl Handle {
         }
         self.gameplay_commands
             .send(Command::Authority(binding, peer))
-            .map_err(|_| "Gameplay worker stopped".into())
+            .map_err(|_| "Gameplay worker queue is full or closed".into())
     }
     pub fn poll_gameplay(&self) -> Option<network::commands::Gameplay> {
         self.gameplay.try_recv().ok()
@@ -398,7 +406,7 @@ impl Handle {
         }
         self.gameplay_commands
             .send(Command::Gameplay(binding, target, Box::new(message)))
-            .map_err(|_| "Gameplay worker stopped".into())
+            .map_err(|_| "Gameplay worker queue is full or closed".into())
     }
     /// Authority only: send a player message to one admitted peer slot, on the
     /// same ordered channel as the commits (0x4e2590 directed forward).
@@ -415,7 +423,7 @@ impl Handle {
                 peer,
                 Box::new(Message::PlayerMessage(packet)),
             ))
-            .map_err(|_| "Gameplay worker stopped".into())
+            .map_err(|_| "Gameplay worker queue is full or closed".into())
     }
     pub fn poll_synchronization(&self) -> Option<network::synchronization::Ingress> {
         self.synchronization.try_recv().ok()
@@ -511,8 +519,8 @@ fn session(owner: &Owner, attempt: Attempt) -> Result<[u8; 16], String> {
 }
 struct Publications<'a> {
     lobby: &'a SyncSender<Update>,
-    gameplay: &'a mpsc::Sender<network::commands::Gameplay>,
-    synchronization: &'a SyncSender<network::synchronization::Ingress>,
+    gameplay: &'a ingress::Sender<network::commands::Gameplay>,
+    synchronization: &'a ingress::Sender<network::synchronization::Ingress>,
     chat: &'a std::sync::Mutex<network::chat::Display>,
     host_lost: &'a AtomicBool,
 }
@@ -525,7 +533,7 @@ struct Local<'a> {
 }
 struct Commands {
     actions: Receiver<Command>,
-    outgoing: Receiver<Command>,
+    outgoing: ingress::Receiver<Command>,
 }
 /// Shared by Open::Probe and LAN enumeration; UDP never supplies session data.
 pub(crate) fn probe_selection(address: SocketAddr, timeout: Duration) -> Result<Selection, String> {
@@ -683,7 +691,12 @@ fn run(
         };
         // Preserve unread TCP ingress while this process constructs its world.
         // No committed gameplay message may be consumed with an absent binding.
-        let events = if constructing || promoting {
+        let events = if constructing
+            || promoting
+            || gameplay.remaining() < GAMEPLAY_RESERVE
+            || synchronization.remaining() < READ_RESERVE
+            || outgoing.len() >= GAMEPLAY_CAPACITY / 4
+        {
             owner.flush(attempt).map_err(|e| e.to_string())?;
             Vec::new()
         } else {
@@ -778,7 +791,7 @@ fn run(
                     }
                     message @ (Message::Barrier { .. } | Message::StateSample(_)) => {
                         synchronization
-                            .try_send(network::synchronization::Ingress {
+                            .send(network::synchronization::Ingress {
                                 binding: binding.ok_or("Synchronization without a world")?,
                                 connection,
                                 message,
@@ -980,7 +993,8 @@ fn run(
                             || name != ticket.view.snapshot.settings.map
                             || uploads.iter().any(|(c, _)| *c == connection)
                         {
-                            return Err("Unexpected map request.".into());
+                            owner.reject(connection).map_err(|e| e.to_string())?;
+                            continue;
                         }
                         let scripts = scripts.ok_or("Map request without a map folder")?;
                         let text = std::str::from_utf8(&name)
@@ -1004,7 +1018,8 @@ fn run(
                         if ticket.view.snapshot.local_row(connection.slot()).is_none()
                             || ticket.expected != Some(content)
                         {
-                            return Err("Connected startup content mismatch.".into());
+                            owner.reject(connection).map_err(|e| e.to_string())?;
+                            continue;
                         }
                         standby_addresses[connection.slot() as usize] = Some(
                             owner
@@ -1045,6 +1060,16 @@ fn run(
                         committed = true;
                         pending = Some(Update::Validated);
                     }
+                    Message::StartFailure
+                        if host
+                            && (starting.is_none()
+                                || snapshot
+                                    .as_ref()
+                                    .and_then(|s| s.local_row(connection.slot()))
+                                    .is_none()) =>
+                    {
+                        owner.reject(connection).map_err(|e| e.to_string())?;
+                    }
                     Message::StartFailure => {
                         return Err("A peer could not validate connected startup content.".into());
                     }
@@ -1059,6 +1084,9 @@ fn run(
                                 "Host refused the change; the roster may have changed.".into(),
                             ));
                         }
+                    }
+                    _ if host => {
+                        owner.reject(connection).map_err(|e| e.to_string())?;
                     }
                     _ => return Err("Unexpected message in lobby.".into()),
                 },
@@ -1707,3 +1735,6 @@ fn send_chat(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod wire_robustness_tests;
