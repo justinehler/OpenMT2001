@@ -53,11 +53,11 @@ fn decode(raw: &RawPe<'_>, source: SourceSpan) -> Option<AuctionVoices> {
     let mut suffixes: Option<[String; 3]> = None;
     let mut stems = std::collections::BTreeSet::new();
     let mut names = std::collections::BTreeSet::new();
-    for row in bytes.chunks_exact(12) {
+    for row in bytes.as_chunks::<12>().0 {
         let mut decoded = Vec::with_capacity(3);
         let mut row_stem = None;
         let mut row_suffixes = Vec::new();
-        for pointer in row.chunks_exact(4) {
+        for pointer in row.as_chunks::<4>().0 {
             let name = name(raw, word(pointer))?;
             let (stem, suffix) = name.rsplit_once('_')?;
             if stem.is_empty() || row_stem.as_deref().is_some_and(|s| s != stem) {
