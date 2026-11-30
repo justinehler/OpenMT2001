@@ -189,7 +189,7 @@ pub struct World<'a> {
     pub refresh_counter: u8,
     pub accounting_enabled: bool,
     pub current_player: Option<usize>,
-    pub notification_threshold: f32,
+    pub notification_threshold: Option<f32>,
 }
 
 impl World<'_> {
@@ -613,7 +613,7 @@ mod tests {
                 refresh_counter: config[4] as u8,
                 accounting_enabled: config[6] != 0,
                 current_player: Some(config[1] as usize),
-                notification_threshold: 0.,
+                notification_threshold: Some(0.),
             };
             let mut trace = vec![];
             let mut callback = |world: &mut World<'_>, seam| {
@@ -621,7 +621,7 @@ mod tests {
                     for (address, args) in crate::account_posting_test_support::cash_calls(
                         posting.amount,
                         world.current_player == Some(posting.player),
-                        world.notification_threshold,
+                        world.notification_threshold.unwrap(),
                     ) {
                         trace.push(if address == 0x4ad760 {
                             if config[3] != 0 {
@@ -845,7 +845,7 @@ mod tests {
                 refresh_counter: 0x10,
                 accounting_enabled: accounting,
                 current_player,
-                notification_threshold: 0.,
+                notification_threshold: Some(0.),
             };
             let mut observed = Vec::new();
             let mut seam = |_: &mut World<'_>, event: Seam| {
@@ -895,7 +895,7 @@ mod tests {
                         crate::account_posting_test_support::cash_calls(
                             posting.amount,
                             world.current_player == Some(posting.player),
-                            world.notification_threshold,
+                            world.notification_threshold.unwrap(),
                         )
                         .into_iter()
                         .map(|(address, values)| {

@@ -8,11 +8,19 @@ fn put(bytes: &mut [u8], at: usize, value: u32) {
 // Invented code contexts, table layout and payload. The two layouts move each
 // field independently, change BSS size, move code and change the preferred base.
 fn fixture(moved: bool, duplicate: bool) -> (Vec<u8>, Vec<Anchor>, Vec<ProcessBinding>) {
+    fixture_fields(moved, duplicate, ROOTS)
+}
+
+pub(super) fn fixture_fields(
+    moved: bool,
+    duplicate: bool,
+    fields: &[(u32, u32)],
+) -> (Vec<u8>, Vec<Anchor>, Vec<ProcessBinding>) {
     let base = if moved { 0x1800_0000 } else { 0x3100_0000 };
     let code_rva = if moved { 0x7000 } else { 0x2000 };
     let data_rva = if moved { 0x20000 } else { 0x10000 };
     let copies = if duplicate { 2 } else { 1 };
-    let code_len = ROOTS.len() * 512 * copies;
+    let code_len = fields.len() * 512 * copies;
     let reloc_offset = 0x400 + code_len;
     let data_offset = reloc_offset + 0x1000;
     let mut bytes = vec![0; data_offset + 64];
@@ -64,9 +72,9 @@ fn fixture(moved: bool, duplicate: bool) -> (Vec<u8>, Vec<Anchor>, Vec<ProcessBi
     let mut anchors = Vec::new();
     let mut bindings = Vec::new();
     let mut references = Vec::new();
-    for (index, &(canonical, len)) in ROOTS.iter().enumerate() {
+    for (index, &(canonical, len)) in fields.iter().enumerate() {
         let slot = if moved {
-            ROOTS.len() - index
+            fields.len() - index
         } else {
             index + 1
         };
@@ -78,7 +86,7 @@ fn fixture(moved: bool, duplicate: bool) -> (Vec<u8>, Vec<Anchor>, Vec<ProcessBi
         });
         for copy in 0..copies {
             for site in 0..2 {
-                let offset = (copy * ROOTS.len() + index) * 512 + site * 256;
+                let offset = (copy * fields.len() + index) * 512 + site * 256;
                 // Distinct invented contexts made entirely of safe non-branch
                 // byte values. The operand itself is declared by PE relocations.
                 for i in 0..WINDOW {
@@ -435,7 +443,7 @@ fn original_contexts_have_unique_references() {
             }
         }
         let known = known_layout(&raw, contexts::KNOWN_CODE).unwrap();
-        let fields = reference_candidates(&raw, contexts::ANCHORS).unwrap();
+        let fields = reference_candidates(&raw, ROOTS, contexts::ANCHORS).unwrap();
         assert!(fields.iter().all(|candidates| candidates.len() <= 1));
         if let Some(schema) = &known {
             for (candidates, binding) in fields.iter().zip(schema.bindings()) {

@@ -78,7 +78,7 @@ fn kind(packet: &Packet) -> u32 {
 #[test]
 fn client_card_request_reaches_the_authority_deck_and_only_the_client_inbox_takes_the_reply() {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let (host, client, peer) = crate::network::lobby::worker::tests::playing_pair(false);
     let owners = vec![Some(0), Some(peer)];
     let hb = host.bind_world(1).unwrap();
@@ -289,7 +289,7 @@ fn player_message_wire_form_is_the_descriptor_and_rejects_world_kinds() {
 #[test]
 fn malformed_inbox_arguments_cross_both_directions_without_reaching_consumers() {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let (host, client, peer) = crate::network::lobby::worker::tests::playing_pair(false);
     let hb = host.bind_world(1).unwrap();
     let cb = client.bind_world(1).unwrap();
@@ -410,7 +410,7 @@ fn malformed_inbox_arguments_cross_both_directions_without_reaching_consumers() 
 #[test]
 fn retained_inbox_slots_cards_and_flattened_aliases_reach_native_consumers() {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let (_, binding, _) = owner();
     let mut buildings = vec![[0; 0x394]; 600];
     // A demolished target still occupies its slot; its missing business is a
