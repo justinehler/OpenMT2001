@@ -5,6 +5,7 @@ use openmt2001::stall::SenderExt;
 impl Intro {
     pub(super) fn poll_world_sessions(&mut self) -> Result<(), String> {
         if let Some(view) = &mut self.inspection {
+            view.poll_citizen()?;
             let draw_distance = u32::from(view.settings_menu.graphics.distance);
             if let Some(receiver) = &view.people_pending {
                 match receiver.try_recv() {
