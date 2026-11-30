@@ -8,6 +8,7 @@ use crate::game_data::{
 };
 use std::any::TypeId;
 use std::collections::BTreeSet;
+mod economy;
 mod presentation;
 mod scalars;
 #[cfg(test)]
@@ -22,13 +23,15 @@ trait Value: GameItem + Sized {
         Ok(())
     }
 }
+type LoadItem = fn(&mut StoreBuilder, &Entry, Option<&[u8]>, &SchemaCodec) -> Result<()>;
+
 struct SchemaCodec {
     id: ItemId,
     type_id: TypeId,
     feature: &'static str,
     dependencies: &'static [ItemId],
     encode: fn(&data::Entry, ItemId) -> Result<Vec<u8>>,
-    load: fn(&mut StoreBuilder, &Entry, Option<&[u8]>, &SchemaCodec) -> Result<()>,
+    load: LoadItem,
 }
 fn schema<T: Value>(key: ItemKey<T>, feature: &'static str) -> SchemaCodec {
     SchemaCodec {
@@ -80,7 +83,7 @@ fn schema<T: Value>(key: ItemKey<T>, feature: &'static str) -> SchemaCodec {
     }
 }
 fn catalogue() -> Vec<SchemaCodec> {
-    use data::{presentation::*, transport::*};
+    use data::{economy::*, presentation::*, transport::*};
     vec![
         schema(data::OFFER_RETRY, "AI offer retry"),
         schema(data::BUSINESS_LABELS, "Business labels"),
@@ -98,6 +101,14 @@ fn catalogue() -> Vec<SchemaCodec> {
         schema(MATERIALS, "Building materials"),
         schema(STARS, "Stars"),
         schema(APPEARANCE_MATERIALS, "Appearance materials"),
+        schema(CONSTRUCTION_PARAMETERS, "building construction and rent"),
+        schema(BUILDING_DEFAULTS, "building defaults"),
+        schema(PLACEMENT_PARAMETERS, "building placement"),
+        schema(BUSINESS_INITIALIZATION, "business initialization"),
+        schema(BUSINESS_CONVERSION, "business script conversion"),
+        schema(BUSINESS_DEFINITIONS, "business definitions"),
+        schema(CONSTRUCTION_ALLOWANCE, "construction allowance"),
+        schema(DEMOLITION_PARAMETERS, "demolition dust"),
     ]
 }
 impl From<ItemId> for Key {
@@ -337,6 +348,14 @@ fn feature_id(feature: &str) -> Result<&'static str> {
         "Building materials" => Ok("building_materials"),
         "Stars" => Ok("stars"),
         "Appearance materials" => Ok("appearance_materials"),
+        "building construction and rent" => Ok("building_construction_and_rent"),
+        "building defaults" => Ok("building_defaults"),
+        "building placement" => Ok("building_placement"),
+        "business initialization" => Ok("business_initialization"),
+        "business script conversion" => Ok("business_script_conversion"),
+        "business definitions" => Ok("business_definitions"),
+        "construction allowance" => Ok("construction_allowance"),
+        "demolition dust" => Ok("demolition_dust"),
         _ => Err(Error::Invalid("uncatalogued affected feature")),
     }
 }
@@ -349,6 +368,24 @@ impl<'a> Input<'a> {
         let bytes = self.0.get(..n).ok_or(Error::Invalid("truncated item"))?;
         self.0 = &self.0[n..];
         Ok(bytes)
+    }
+    fn u16(&mut self) -> Result<u16> {
+        Ok(u16::from_le_bytes(
+            self.take(2)?
+                .try_into()
+                .map_err(|_| Error::Invalid("u16"))?,
+        ))
+    }
+    fn f64(&mut self) -> Result<f64> {
+        let value = f64::from_bits(u64::from_le_bytes(
+            self.take(8)?
+                .try_into()
+                .map_err(|_| Error::Invalid("u64"))?,
+        ));
+        if !value.is_finite() {
+            return Err(Error::Invalid("nonfinite f64"));
+        }
+        Ok(value)
     }
     fn boolean(&mut self) -> Result<bool> {
         match self.take(1)?[0] {

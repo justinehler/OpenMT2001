@@ -1,5 +1,6 @@
 use super::*;
 use crate::executable::notice::Report;
+use data::economy::*;
 use data::presentation::*;
 use data::{OFFER_RETRY, OfferRetry, transport::*};
 use syn::visit::Visit;
@@ -210,6 +211,85 @@ fn synthetic() -> GameDataStore {
             banner_back: std::array::from_fn(|i| i as u32 + 500),
         },
     );
+    add(
+        &mut b,
+        CONSTRUCTION_PARAMETERS,
+        ConstructionParameters {
+            volume_scale: 1.25,
+            volume_bias: -0.0,
+            category_scale: 17.0,
+            category_bias: 18.0,
+            quality: [1.5, 2.5, 3.5],
+            rent_unit: 127.25,
+        },
+    );
+    add(
+        &mut b,
+        PLACEMENT_PARAMETERS,
+        PlacementParameters {
+            origin_shift: 41.0,
+            grid_scale: 42.0,
+            midpoint_scale: 43.0,
+        },
+    );
+    add(
+        &mut b,
+        BUSINESS_INITIALIZATION,
+        BusinessInitialization {
+            rent_multiplier: 12.0,
+            special_rent_multiplier: 13.0,
+            price_bias: 14.25,
+            price_scale: 15.0,
+            price_inverse_scale: 16.0,
+        },
+    );
+    add(
+        &mut b,
+        BUSINESS_CONVERSION,
+        BusinessConversion {
+            percentage_scale: 17.25,
+        },
+    );
+    add(
+        &mut b,
+        CONSTRUCTION_ALLOWANCE,
+        ConstructionAllowance {
+            amount: -12345,
+            discount: 0.625,
+        },
+    );
+    add(
+        &mut b,
+        DEMOLITION_PARAMETERS,
+        DemolitionParameters {
+            random_scale: 23.0,
+            velocity_center: 24.0,
+            drift: 25.0,
+            rise: 26.0,
+            point_size: 27.0,
+        },
+    );
+    add(
+        &mut b,
+        BUILDING_DEFAULTS,
+        BuildingDefaults {
+            names: [
+                b"invented-alpha".to_vec(),
+                b"invented-beta".to_vec(),
+                b"invented-gamma".to_vec(),
+            ],
+            rows: [[123, 456, 789]; 3],
+        },
+    );
+    let mut rows = [[0; 116]; 45];
+    for (i, row) in rows.iter_mut().enumerate() {
+        row[..4].copy_from_slice(&(i as u32).to_le_bytes());
+        for at in (12..116).step_by(4) {
+            row[at..at + 4].copy_from_slice(&(i as u32 * 7 + at as u32).to_le_bytes());
+        }
+        row[0x4c] = (i % 7) as u8;
+    }
+    add(&mut b, BUSINESS_DEFINITIONS, BusinessDefinitions { rows });
     b.finish().unwrap()
 }
 fn equal(a: &GameDataStore, b: &GameDataStore) {
@@ -241,7 +321,15 @@ fn equal(a: &GameDataStore, b: &GameDataStore) {
         LIGHT_HALOS,
         MATERIALS,
         STARS,
-        APPEARANCE_MATERIALS
+        APPEARANCE_MATERIALS,
+        CONSTRUCTION_PARAMETERS,
+        BUILDING_DEFAULTS,
+        PLACEMENT_PARAMETERS,
+        BUSINESS_INITIALIZATION,
+        BUSINESS_CONVERSION,
+        BUSINESS_DEFINITIONS,
+        CONSTRUCTION_ALLOWANCE,
+        DEMOLITION_PARAMETERS
     );
     // Numeric equality alone does not distinguish signed zero.
     for codec in catalogue() {
@@ -458,6 +546,40 @@ fn presentation_wire_fields_booleans_and_external_references_are_checked() {
 }
 
 #[test]
+fn economy_strings_double_bits_and_business_ids_are_bounded() {
+    let data = synthetic();
+    let mut out = vec![];
+    data.get(CONSTRUCTION_ALLOWANCE)
+        .unwrap()
+        .encode(&mut out)
+        .unwrap();
+    assert_eq!(&out[..4], &(-12345i32).to_le_bytes());
+    out.clear();
+    data.get(CONSTRUCTION_PARAMETERS)
+        .unwrap()
+        .encode(&mut out)
+        .unwrap();
+    assert_eq!(&out[..8], &1.25f64.to_bits().to_le_bytes());
+    assert_eq!(&out[8..16], &(-0.0f64).to_bits().to_le_bytes());
+    assert!(Input(&f64::INFINITY.to_bits().to_le_bytes()).f64().is_err());
+    out.clear();
+    data.get(BUILDING_DEFAULTS)
+        .unwrap()
+        .encode(&mut out)
+        .unwrap();
+    assert_eq!(&out[..9], &[3, 0, 0, 0, 1, 14, 0, 0, 0]);
+    out[4] = 255;
+    assert!(BuildingDefaults::decode(&mut Input(&out)).is_err());
+    out[4] = 1;
+    out[5..9].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(BuildingDefaults::decode(&mut Input(&out)).is_err());
+
+    let mut defs = data.get(BUSINESS_DEFINITIONS).unwrap().clone();
+    defs.rows[2][0] = 44;
+    assert!(defs.validate(BUSINESS_DEFINITIONS.id()).is_err());
+}
+
+#[test]
 fn missing_reasons_and_affected_features_survive_without_payload() {
     for reason in [
         Absence::Missing,
@@ -565,6 +687,19 @@ fn every_production_item_key_has_an_explicit_encoding() {
             if !item.attrs.iter().any(|a| a.path().is_ident("cfg") && matches!(&a.meta, syn::Meta::List(list) if list.tokens.to_string().contains("test"))) {
                 syn::visit::visit_item_mod(self, item);
             }
+        }
+        fn visit_item_macro(&mut self, item: &'ast syn::ItemMacro) {
+            if item.mac.path.is_ident("item") {
+                // economy::item!(Type, KEY, "name", { fields }) declares a key.
+                let tokens = item.mac.tokens.to_string();
+                let name = tokens.split('"').nth(1).expect("literal economy key name");
+                self.0.insert(Key {
+                    namespace: "economy".into(),
+                    name: name.into(),
+                    major: 1,
+                });
+            }
+            syn::visit::visit_item_macro(self, item);
         }
         fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
             if let syn::Expr::Path(path) = &*call.func {
