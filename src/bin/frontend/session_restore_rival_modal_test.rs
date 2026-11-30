@@ -38,6 +38,12 @@ pub(super) fn rival_native_load<'data>(
             let character = (word(&rival, 0x14c) + 1) % 10;
             rival[0x14c..0x150].copy_from_slice(&character.to_le_bytes());
             rival[0x150..0x154].copy_from_slice(&1u32.to_le_bytes());
+            // Player+0x0c (payload+8) is the identity of the offer a computer
+            // player is waiting on, -1 for none (466870, 469bf0). A human
+            // record carries an unrelated leftover there. The due cards run
+            // while the file is read, with the saved word, and their messages
+            // record it; only afterwards does 4bbd20 reset the AI.
+            rival[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
             rival[0x154..0x1b4].fill(0);
             rival[0x154..0x159].copy_from_slice(b"Rival");
             // Exercise the normal held-card reply/deck rebuild before the due
