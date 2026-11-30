@@ -9,6 +9,8 @@ use crate::executable::{
 
 pub struct PeImage<'a> {
     view: View<'a>,
+    auction_retry_cutoff: std::sync::OnceLock<Result<f32, String>>,
+    names: crate::executable::registrations::names::Names,
     registrations:
         std::sync::OnceLock<Result<crate::executable::registrations::Registrations, String>>,
 }
@@ -27,7 +29,9 @@ impl<'a> PeImage<'a> {
     /// This assumes the current 1.4 layout; it does not detect or adapt a build.
     pub fn parse(bytes: &'a [u8]) -> Result<Self, String> {
         Ok(Self {
+            auction_retry_cutoff: std::sync::OnceLock::new(),
             registrations: std::sync::OnceLock::new(),
+            names: Default::default(),
             view: View::Identity {
                 raw: RawPe::parse(bytes)?,
                 bytes,
@@ -38,8 +42,10 @@ impl<'a> PeImage<'a> {
     /// Borrow validated raw/normalized/derived data from its shared owner.
     pub fn resolved(data: &'a ExecutableData) -> Self {
         Self {
+            auction_retry_cutoff: std::sync::OnceLock::new(),
             view: View::Resolved(data),
             registrations: std::sync::OnceLock::new(),
+            names: Default::default(),
         }
     }
 
@@ -95,8 +101,46 @@ impl<'a> PeImage<'a> {
         self.registration_data()?.family(family)
     }
 
+    /// Semantic script symbols paired with native language-bank rows.
+    pub fn language_bindings(
+        &self,
+    ) -> Result<&[crate::executable::registrations::names::LanguageBinding], String> {
+        match &self.view {
+            View::Identity { raw, .. } => self.names.languages(raw),
+            View::Resolved(data) => data.names.languages(data.raw()),
+        }
+    }
+
+    pub fn demand_names(&self) -> Result<&[Vec<u8>], String> {
+        match &self.view {
+            View::Identity { raw, .. } => self.names.demand(raw),
+            View::Resolved(data) => data.names.demand(data.raw()),
+        }
+    }
+
     pub fn f32_at(&self, address: u32) -> Result<f32, String> {
         let bytes = self.at(address, 4)?;
         Ok(f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+    }
+
+    /// Typed parameter read, including the disc's checked integer conversion.
+    /// Resolved owners already carry this scalar under its canonical schema.
+    pub fn auction_retry_cutoff(&self) -> Result<f32, String> {
+        self.auction_retry_cutoff
+            .get_or_init(|| {
+                if let View::Identity { raw, bytes } = &self.view
+                    && let Some(binding) = crate::executable::known::auction_retry(raw, bytes)
+                        .map_err(|error| error.to_string())?
+                    && let crate::executable::resolver::BindingSource::Derived { bytes, .. } =
+                        binding.source
+                {
+                    let scalar: [u8; 4] = bytes
+                        .try_into()
+                        .map_err(|_| "invalid auction scalar length")?;
+                    return Ok(f32::from_le_bytes(scalar));
+                }
+                self.f32_at(crate::executable::schema::AUCTION_RETRY_CUTOFF.span.start.0)
+            })
+            .clone()
     }
 }
