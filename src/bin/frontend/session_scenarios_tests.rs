@@ -2231,8 +2231,13 @@ fn tutorial_three_to_five(fifth_mode: Option<crate::compatibility::Mode>) {
         assert!(property.mouse(true));
         locator_assets.property_pointer(property, Some(point), &report, pacific);
         assert!(property.mouse(false));
-        assert_eq!(property.take_tutorial_control(), (id != 35).then_some(id));
-        id
+        let event = property.take_tutorial_control();
+        if id == 35 {
+            assert_eq!(event, None);
+            id
+        } else {
+            event.unwrap()
+        }
     };
     for dismissal in [2, 3] {
         fourth
@@ -4923,6 +4928,16 @@ fn original_tutorial_ten_eleven_utility_railroad_flow() {
 #[test]
 #[ignore = "requires actual v1.4 scripts, original model/road assets"]
 fn original_tutorial_nine_auction_flow() {
+    tutorial_nine_auction_flow(false);
+}
+
+#[test]
+#[ignore = "requires original Tutorial9 script and property assets"]
+fn original_tutorial_nine_lease_waits_for_announcement() {
+    tutorial_nine_auction_flow(true);
+}
+
+fn tutorial_nine_auction_flow(lease_only: bool) {
     let _warnings = openmt2001::lua4::deny_warnings();
     let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
     let executable = read("OPENMT2001_EXE");
@@ -5141,8 +5156,13 @@ fn original_tutorial_nine_auction_flow() {
         assert!(property.mouse(true));
         locator_assets.property_pointer(property, Some(point), &report, pacific);
         assert!(property.mouse(false));
-        assert_eq!(property.take_tutorial_control(), (id != 35).then_some(id));
-        id
+        let event = property.take_tutorial_control();
+        if id == 35 {
+            assert_eq!(event, None);
+            id
+        } else {
+            event.unwrap()
+        }
     };
     let status = host.status(&session);
     assert_eq!(status.tutorial_message.unwrap().dismissal_id, 4);
@@ -5203,7 +5223,22 @@ fn original_tutorial_nine_auction_flow() {
         "admitted announcement61 pauses Tutorial9"
     );
     modal_continue(&mut session, &mut host, &mut modal, 6);
+    assert_eq!(modal.request().unwrap().dismissal_id, 7);
+    assert!(session.world.pause.has_reason());
+    assert!(session.world.city.auction.presentation.visible);
+    assert!(session.world.city.auction.presentation.countdown > 0);
+    if lease_only {
+        drop(host.auction_renderer.take());
+        assert_eq!(presenter.join().unwrap(), [0; 3]);
+        fs::remove_file(profile).unwrap();
+        return;
+    }
     modal_continue(&mut session, &mut host, &mut modal, 7);
+    assert!(
+        !session.world.pause.has_reason(),
+        "Continue releases announcement pause: {:?}",
+        session.world.pause.bytes
+    );
     assert_eq!(session.hooks.forced_auction_handlers.len(), 3);
     // The native announcement/interface clock queues Start; the normal
     // auction progress consumer delivers63 inline. No tutorial injection.
@@ -5224,9 +5259,14 @@ fn original_tutorial_nine_auction_flow() {
         }
     }
     assert_eq!(
-        modal.request().unwrap().dismissal_id,
-        8,
-        "native63 must create original room introduction"
+        modal.request().map(|request| request.dismissal_id),
+        Some(8),
+        "native63 must create original room introduction: paused={:?}, running={}, countdown={}, ticks={}, prompt={:?}",
+        session.world.pause.bytes,
+        host.running,
+        session.world.city.auction.presentation.countdown,
+        session.world.clock.timing[0],
+        session.scripts.runtime.number("g_currentprompt").unwrap()
     );
     for id in 8..=16 {
         modal_continue(&mut session, &mut host, &mut modal, id);
