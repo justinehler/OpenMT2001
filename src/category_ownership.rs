@@ -517,16 +517,14 @@ pub fn update_monopoly(
     categories: &[[u8; 380]; 52],
     image: &crate::pe::PeImage<'_>,
 ) -> Result<(), String> {
-    for group in 0..12 {
+    let membership = image
+        .game_data()?
+        .get(crate::game_data::world::GROUP_MEMBERSHIP)
+        .map_err(|e| e.to_string())?;
+    for group in &membership.categories {
         let mut count = 0;
         let mut owned = 0;
-        for entry in 0..4 {
-            let id = i32::from_le_bytes(
-                image
-                    .at(0x5397ac + group * 60 + entry * 4, 4)?
-                    .try_into()
-                    .unwrap(),
-            );
+        for &id in group {
             if id == -1 {
                 continue;
             }
@@ -557,6 +555,36 @@ pub fn update_monopoly(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn monopoly_flag_follows_named_district_membership() {
+        // The image holds nothing where 1.4 keeps its district table.
+        let mut bytes = vec![0; 0x200];
+        bytes[..2].copy_from_slice(b"MZ");
+        put_u32(&mut bytes, 0x3c, 0x80);
+        bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
+        bytes[0x84..0x86].copy_from_slice(&0x14cu16.to_le_bytes());
+        bytes[0x94..0x96].copy_from_slice(&32u16.to_le_bytes());
+        bytes[0x98..0x9a].copy_from_slice(&0x10bu16.to_le_bytes());
+        put_u32(&mut bytes, 0xb4, 0x400000);
+        let mut membership = [[-1; 4]; 12];
+        membership[5] = [7, -1, 9, -1];
+        let data = crate::game_data::testing::authored_membership([0; 52], membership).unwrap();
+        let image = crate::pe::PeImage::with_test_game_data(&bytes, data).unwrap();
+        let mut categories = [[0; 380]; 52];
+        categories[7][5] = 1;
+        let mut player = crate::player_manager::Player {
+            reference: 0x10010000,
+            bytes: vec![0; 0x1400],
+            auxiliaries: vec![],
+        };
+        for (second_owner, monopoly) in [(0, 0), (1, 1)] {
+            categories[9][5] = second_owner;
+            let identities = [player.reference];
+            update_monopoly(&mut player, &identities, &categories, &image).unwrap();
+            assert_eq!(player.bytes[0x145], monopoly);
+        }
+    }
 
     #[test]
     fn account_addition_stores_real_indefinite_and_preserves_operand_nan() {

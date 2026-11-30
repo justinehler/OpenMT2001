@@ -262,7 +262,11 @@ impl Assets {
             camera_live::process_images::Images::load(&executable, &index, &archive, [640, 480])?;
         let navigation =
             crate::navigation::Navigation::load_shared(&index, &archive, &executable, &ui_images)?;
-        let mut selection = crate::selection::Assets::load(&executable, &index, &archive)?;
+        let mut selection = crate::selection::Assets::load(
+            &openmt2001::pe::PeImage::with_game_data(&executable, &game_data)?,
+            &index,
+            &archive,
+        )?;
         style.apply_blocks(&mut selection.blocks)?;
         let mut navigator =
             crate::navigator::Navigator::load(&index, &archive, &selection.blocks, &executable)?;

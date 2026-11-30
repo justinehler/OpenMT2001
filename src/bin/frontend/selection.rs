@@ -8,10 +8,20 @@ use openmt2001::{
 
 pub use openmt2001::pavement_resource;
 
+/// 483030 aims at the first three category identities of a district record.
+/// Only district camera targets need them, so absence is reported at that use.
+fn district_camera_categories(image: &PeImage<'_>) -> Result<[[i32; 3]; 12], String> {
+    let membership = image
+        .game_data()?
+        .get(openmt2001::game_data::world::GROUP_MEMBERSHIP)
+        .map_err(|e| e.to_string())?;
+    Ok(membership.categories.map(|[a, b, c, _]| [a, b, c]))
+}
+
 pub struct Assets {
     pub blocks: Vec<Block>,
     center: [f32; 3],
-    camera_districts: [[i32; 3]; 12],
+    camera_districts: Result<[[i32; 3]; 12], String>,
     camera_category_centers: [[f32; 2]; 52],
     pavement: pavement_resource::Directory,
     marker: crate::ui::Surface,
@@ -154,25 +164,14 @@ pub fn pick_objects(
 
 impl Assets {
     pub fn load(
-        executable: &[u8],
+        image: &PeImage<'_>,
         directory: &ArchiveIndex,
         archive: &[u8],
     ) -> Result<Self, String> {
-        let image = PeImage::parse(executable)?;
-        let board = Board::from_v14(&image)?;
+        let board = Board::from_v14(image)?;
         let camera_category_centers = board.category_geometry().centers;
         let blocks = board.blocks;
-        let mut camera_districts = [[-1; 3]; 12];
-        for (district, row) in camera_districts.iter_mut().enumerate() {
-            for (slot, value) in row.iter_mut().enumerate() {
-                *value = i32::from_le_bytes(
-                    image
-                        .at(0x5397ac + district as u32 * 60 + slot as u32 * 4, 4)?
-                        .try_into()
-                        .map_err(|_| "district field width")?,
-                );
-            }
-        }
+        let camera_districts = district_camera_categories(image);
         let entry = directory
             .find("gamedata2/New_building stuff/pavement.tm")
             .ok_or("missing pavement selection bounds")?;
@@ -257,7 +256,7 @@ impl Assets {
         Self {
             blocks,
             center,
-            camera_districts: [[0, -1, -1]; 12],
+            camera_districts: Ok([[0, -1, -1]; 12]),
             camera_category_centers,
             marker: crate::ui::Surface::solid(),
             pavement: pavement_resource::Directory::synthetic(definition),
@@ -429,6 +428,8 @@ impl Assets {
         use openmt2001::x87::Sum;
         let row = self
             .camera_districts
+            .as_ref()
+            .map_err(Clone::clone)?
             .get(district as usize)
             .ok_or("district index outside original table")?;
         let mut x = Sum::from_i32(0);
@@ -585,6 +586,80 @@ impl Assets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// See `VERSION_SETS` in the executable text-field tests.
+    #[test]
+    #[ignore = "requires VERSION_SETS, ARCHIVE_DIR and ARCHIVE_BIN"]
+    fn supplied_releases_aim_district_cameras_like_1_4() {
+        use openmt2001::{fixtures, packed_language::PackedLanguage};
+        let Some(root) = fixtures::optional("VERSION_SETS") else {
+            eprintln!("skipped: private release sets not configured");
+            return;
+        };
+        let directory = std::fs::read(fixtures::path("ARCHIVE_DIR")).unwrap();
+        let archive = std::fs::read(fixtures::path("ARCHIVE_BIN")).unwrap();
+        let index = ArchiveIndex::parse(&directory, archive.len() as u64).unwrap();
+        let mut reference = None;
+        for version in ["v14", "v10", "v12", "v13"] {
+            let release = root.join(version);
+            let bytes = std::fs::read(release.join("mc.exe")).unwrap();
+            let bank = PackedLanguage::load(&release.join("language/tycoon")).unwrap();
+            let source = PeImage::parse(&bytes).unwrap().with_source_language(&bank);
+            // As the city loads it: a retained store behind the same file.
+            let image = PeImage::with_game_data(&bytes, source.game_data().unwrap()).unwrap();
+            let assets = Assets::load(&image, &index, &archive).unwrap();
+            let rows = district_camera_categories(&image).unwrap();
+            // A district without members has no centre on any release.
+            let centers: Vec<_> = (0..12)
+                .map(|district| assets.camera_district_center(district).ok())
+                .collect();
+            for (district, row) in rows.iter().enumerate() {
+                let populated = row.iter().any(|&id| id != -1);
+                assert_eq!(
+                    centers[district].is_some(),
+                    populated,
+                    "{version}: district {district}"
+                );
+            }
+            let aimed = centers.iter().flatten().count();
+            match &reference {
+                None => {
+                    // On 1.4 these are the very cells read before.
+                    for (district, row) in rows.iter().enumerate() {
+                        for (slot, &id) in row.iter().enumerate() {
+                            let at = 0x5397ac + district as u32 * 60 + slot as u32 * 4;
+                            assert_eq!(id.to_le_bytes(), image.at(at, 4).unwrap());
+                        }
+                    }
+                    reference = Some(centers);
+                }
+                Some(expected) => assert!(&centers == expected, "{version}: district centres"),
+            }
+            println!("{version}: 12 district results agree ({aimed} centres)");
+        }
+    }
+
+    #[test]
+    fn district_camera_categories_come_from_named_membership() {
+        // The image holds nothing where 1.4 keeps its district table.
+        let mut bytes = vec![0; 0x200];
+        bytes[..2].copy_from_slice(b"MZ");
+        bytes[0x3c] = 0x80;
+        bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
+        bytes[0x84..0x86].copy_from_slice(&0x14cu16.to_le_bytes());
+        bytes[0x94] = 32;
+        bytes[0x98..0x9a].copy_from_slice(&0x10bu16.to_le_bytes());
+        bytes[0xb4..0xb8].copy_from_slice(&0x400000u32.to_le_bytes());
+        let membership =
+            std::array::from_fn(|i| std::array::from_fn(|j| ((i + j * 12) % 52) as i32));
+        let data =
+            openmt2001::game_data::testing::authored_membership([0; 52], membership).unwrap();
+        let image = PeImage::with_test_game_data(&bytes, data).unwrap();
+        let rows = district_camera_categories(&image).unwrap();
+        for (district, row) in rows.iter().enumerate() {
+            assert_eq!(row[..], membership[district][..3]);
+        }
+    }
 
     #[test]
     fn frame_layout_wide_projection_picks_the_right_edge() {
