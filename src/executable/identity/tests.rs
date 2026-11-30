@@ -293,11 +293,25 @@ fn native_roles_reject_conflicts_and_wrong_method_bindings() {
         [0x901100, 0x901100],
         [[0x901220, 0x901260], [0x9012a0, 0x9012e0]],
     );
-    let resolver = Resolution::new(vec![], bindings.clone()).unwrap();
+    let data = synthetic();
+    let bytes = data
+        .raw()
+        .file_at(SourceSpan {
+            offset: FileOffset(0),
+            len: 0x2400,
+        })
+        .unwrap()
+        .to_vec();
+    let resolver = ExecutableData::resolve(
+        bytes.clone(),
+        Resolution::new(vec![], bindings.clone()).unwrap(),
+    )
+    .unwrap();
     // Different typed roles must not turn one native object into two controllers.
     assert!(Controller::from_native(&resolver, UserVa(0x901100)).is_err());
     bindings[1].canonical = CanonicalVa(0x12345);
-    let resolver = Resolution::new(vec![], bindings).unwrap();
+    let resolver =
+        ExecutableData::resolve(bytes, Resolution::new(vec![], bindings).unwrap()).unwrap();
     assert!(ControllerHandler::from_native(&resolver, UserVa(0x901220)).is_err());
 }
 
