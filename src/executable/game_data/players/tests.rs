@@ -108,6 +108,8 @@ fn duplicate_player_contexts_reject_equal_and_different_target_data() {
     let (mut bytes, anchors, offsets) = fixture(0x700000, 0);
     let context = bytes[0x500..0x500 + CONTEXT_SIZE].to_vec();
     bytes[0xc00..0xc00 + CONTEXT_SIZE].copy_from_slice(&context);
+    // Retarget the authored call after moving its instruction context.
+    put(&mut bytes, 0xc00 + 17, 0x701f00u32.wrapping_sub(0x701815));
     put(
         &mut bytes,
         0xc00 + PREFIX,

@@ -28,8 +28,7 @@ fn image_bytes() -> Vec<u8> {
 
 fn cash_recovery(links: &[i32]) -> Result<Vec<[u32; 3]>, String> {
     let bytes = image_bytes();
-    let data = crate::game_data::testing::authored_ai(&bytes)?;
-    let image = PeImage::with_game_data(&bytes, &data)?;
+    let image = crate::game_data::test_support::session_image(&bytes)?;
     let parameters = crate::building_parameters::BuildingKinds::from_image(&image)?;
     let mut buildings = vec![[0; 916]; links.len()];
     let mut businesses = [[0; 544]; 3];
