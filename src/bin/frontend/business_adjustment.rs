@@ -2458,6 +2458,7 @@ mod tests {
     fn numeric_repeat_cancels_on_pointer_exit_focus_loss_and_loss_of_ownership() {
         use crate::business_edit::Action;
         let mut assets = refresh_assets_fixture();
+        assets.regions = vec![[0.; 4]; 30];
         assets.retail_numeric = vec![(
             Action::Stock {
                 slot: 0,
