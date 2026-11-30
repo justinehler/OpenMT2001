@@ -647,6 +647,7 @@ impl Intro {
                 &self.renderer,
                 &mut view.prepared,
                 view.settings_menu.graphics,
+                self.engine_page.settings.fog,
             )?;
             // Options updates are live even while the city camera and clock
             // are stationary. Tree retention makes unchanged frames cheap.
@@ -676,6 +677,7 @@ impl Intro {
             &self.renderer,
             &mut self.prepared,
             graphics,
+            self.engine_page.settings.fog,
         )?;
         // App serviced focus and fed admitted physical samples at redraw entry.
         self.service_camera_turns();

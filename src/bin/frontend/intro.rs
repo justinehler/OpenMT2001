@@ -109,7 +109,17 @@ fn sync_graphics_options(
     renderer: &Renderer,
     prepared: &mut PreparedScene,
     graphics: crate::settings_menu::GraphicsLevels,
+    fog_enabled: bool,
 ) -> Result<(), String> {
+    if scene.fog_enabled() != fog_enabled {
+        scene.set_fog_enabled(fog_enabled)?;
+        let cameras = scene
+            .draws
+            .iter()
+            .map(|draw| draw.view_projection.unwrap_or(scene.camera))
+            .collect::<Vec<_>>();
+        renderer.update_cameras(prepared, &cameras, scene.fog)?;
+    }
     let mut changed = scene.apply_water_options(graphics.water_effects, graphics.detail)?;
     changed.extend(scene.apply_halo_options(graphics.halos, graphics.detail)?);
     changed.extend(scene.set_signal_distance(graphics.distance)?);
@@ -1941,6 +1951,9 @@ impl Intro {
                 .scene
                 .set_draw_distance_scale(settings.draw_distance_scale)?;
             assets.scene.reframe(sidewalk_camera)?;
+        }
+        if !settings.fog {
+            assets.scene.set_fog_enabled(false)?;
         }
         let mut renderer = Renderer::from_device_with_scaled_stars(
             presenter.device.clone(),
