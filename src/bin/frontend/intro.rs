@@ -3122,6 +3122,10 @@ mod static_detail_tests;
 mod tests;
 
 #[cfg(test)]
+#[path = "intro/skirmish_reload_tests.rs"]
+mod skirmish_reload_tests;
+
+#[cfg(test)]
 #[path = "intro/focus_worker_tests.rs"]
 mod focus_worker_tests;
 
