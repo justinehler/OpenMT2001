@@ -119,6 +119,10 @@ def source_notices(crate):
                 sections.append(f"--- {path.relative_to(root).as_posix()} (source notice) ---\n{block}")
     failures = []
     for section in sections:
+        # Vendored sources can carry an entire copyleft grant without an SPDX
+        # identifier, even when the enclosing crate's manifest says MIT.
+        if re.search(r"GNU\s+(?:(?:LESSER|AFFERO)\s+)?GENERAL\s+PUBLIC\s+LICENSE|Mozilla\s+Public\s+License", section, re.I):
+            failures.append(f"{section.splitlines()[0]}: copyleft licence text requires review")
         for expression in re.findall(r"SPDX-License-Identifier:[ \t]*([^\n]+)", section):
             expression = expression.strip().removesuffix("*/").strip()
             try:

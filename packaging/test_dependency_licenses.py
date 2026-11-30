@@ -102,6 +102,16 @@ class DependencyLicenseTests(unittest.TestCase):
             self.assertIn("Source Author", contents)
             self.assertIn("SPDX MIT", contents)
 
+    def test_vendored_copyleft_text_without_spdx_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            metadata = self.fixture(root)
+            vendor = root / "runtime/vendor"
+            vendor.mkdir()
+            (vendor / "COPYING.LIB").write_text("GNU LESSER GENERAL PUBLIC LICENSE\nVersion 2.1")
+            with self.assertRaisesRegex(ValueError, "COPYING.LIB.*copyleft"):
+                notices.render(metadata, root, "linux-x86_64", "d" * 64)
+
     def test_spdx_accepts_composites_legacy_slashes_and_reviewed_exception(self):
         for expression in ("MIT/Apache-2.0", "(MIT OR Apache-2.0) AND Unicode-3.0",
                            "Apache-2.0 WITH LLVM-exception OR MIT"):
