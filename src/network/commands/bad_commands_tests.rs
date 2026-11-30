@@ -955,7 +955,7 @@ fn authority_drops_amounts_no_quote_gives_and_keeps_honest_ones() {
     assert!(honest[1] > 0. && honest[3] > 0., "{honest:?}");
     // A second lot, quoted before 06:00, so both honest commands are admitted.
     let mut early = crate::construction::Command {
-        rectangle: [3, 3, 4, 4],
+        rectangle: [5, 5, 6, 6],
         ..command.clone()
     };
     crate::live_commands::quote(
