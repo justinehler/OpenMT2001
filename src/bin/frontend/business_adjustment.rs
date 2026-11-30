@@ -2540,7 +2540,7 @@ mod tests {
         let draw = |state: &State| {
             let mut surfaces = Vec::new();
             assets
-                .prepare_edits(state, &mut surfaces, &mut [Surface::solid(); 2])
+                .prepare_edits(state, &mut surfaces, &mut [Surface::solid(), Surface::solid()])
                 .unwrap();
             // Empty product rows submit no arrows; occupied rows have all four.
             assert_eq!(surfaces.len(), 9);
