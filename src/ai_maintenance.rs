@@ -370,6 +370,13 @@ pub fn maintain(
         } else {
             let mode = replacement_mode(id, w)?;
             let replacement = rank(player, mode, w)?;
+            eprintln!(
+                "[AI refurbishment choice] player={} business={id} old_kind={} mode={mode} day_flag={} category={} replacement={replacement}",
+                u32::from(player.bytes[0x1bc]) + 1,
+                word(business(id, w)?, 4),
+                player.bytes[0xb58],
+                word(&player.bytes, 0xb68)
+            );
             let mut b = u32::MAX;
             if replacement >= 0 && replacement as u32 != word(business(id, w)?, 4) {
                 b = business_building(id, w)?;

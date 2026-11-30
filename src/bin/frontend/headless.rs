@@ -46,6 +46,8 @@ mod construction_actions;
 mod full_day_tests;
 #[path = "headless/property_actions.rs"]
 mod property_actions;
+#[path = "headless/refurbishment.rs"]
+mod refurbishment;
 
 const USAGE: &str = "\
 usage: game headless (--scenario TOKEN | --save FILE) [options]
@@ -117,7 +119,7 @@ run:
   --trace-ai T0,T1      trace AI draws, controller gates, stage choices, auction
                         guards/countdowns, commands, budgets and floor planning
                         to stderr at Total ticks T0 through T1 (inclusive; local)
-  --difficulty 0|1|2    fresh city only (default 1)
+  --failing-ai-business S:T  from tick T, mark the first live retail business\n                        owned by AI slot S grade 5 at its maintenance age;\n                        retire its kind from new development; pass the same setup\n                        to every connected peer\n  --difficulty 0|1|2    fresh city only (default 1)
   --character N         fresh city only (default 4)
   --seed N              host RNG seed, decimal or 0x hex (default 0). A save
                         start uses it for the startup reseed the load runs on.
@@ -217,6 +219,7 @@ pub struct Options {
     pub quit_at: Option<u32>,
     /// Identical per-slot starting balances on every connected peer.
     pub starting_cash: Vec<(usize, f32)>,
+    failing_ai_business: Option<refurbishment::Setup>,
     /// Keep a completed result process alive until this file exists.
     pub hold_result: Option<PathBuf>,
     /// Timed actions for the local human (`--actions`).
@@ -384,6 +387,7 @@ impl Options {
             pace_ms: 0,
             quit_at: None,
             starting_cash: Vec::new(),
+            failing_ai_business: None,
             hold_result: None,
             actions: None,
         };
@@ -449,6 +453,9 @@ impl Options {
                 "--pace-ms" => options.pace_ms = number(&value()?)?,
                 "--quit-at" => options.quit_at = Some(number(&value()?)?),
                 "--hold-result" => options.hold_result = Some(PathBuf::from(value()?)),
+                "--failing-ai-business" => {
+                    options.failing_ai_business = Some(refurbishment::Setup::parse(&value()?)?)
+                }
                 "--starting-cash" => {
                     let text = value()?;
                     let (slot, cash) = text
@@ -1217,6 +1224,7 @@ fn advance(
             line(out, &rng_report(session, start))?;
         }
     }
+    let mut failure = refurbishment::Failure::new(options.failing_ai_business);
     let mut last_tick = start;
     let mut last_reported_tick = start;
     let mut last_hour = session.world.clock.hour();
@@ -1232,6 +1240,9 @@ fn advance(
         let tick = session.world.clock.timing[0];
         if tick >= target {
             break End::Ticks;
+        }
+        if let Err(error) = failure.before_frame(session, assets.image) {
+            break End::Failure(error);
         }
         host.frame_with_input_boundary(
             session,
@@ -1261,6 +1272,7 @@ fn advance(
                 Ok(())
             },
         );
+        failure.after_frame(session);
         if let Some(error) = &host.failure {
             break End::Failure(error.clone());
         }
@@ -1294,6 +1306,9 @@ fn advance(
             last_reported_tick = tick;
         }
     };
+    if matches!(end, End::Ticks) {
+        failure.finish()?;
+    }
     let tick = session.world.clock.timing[0];
     if options
         .fine_window
@@ -2179,6 +2194,7 @@ mod tests {
             pace_ms: 0,
             quit_at: None,
             starting_cash: Vec::new(),
+            failing_ai_business: None,
             hold_result: None,
             actions: None,
         }

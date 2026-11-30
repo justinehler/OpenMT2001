@@ -621,6 +621,7 @@ pub fn advance(
         ..Samples::default()
     };
     let mut script = options.actions.clone().map(super::actions::Runner::new);
+    let mut failure = super::refurbishment::Failure::new(options.failing_ai_business);
     let mut last_tick = start;
     let mut last_hour = session.world.clock.hour();
     let mut moved = Instant::now();
@@ -637,8 +638,12 @@ pub fn advance(
         {
             break quit(host, session, assets);
         }
+        if let Err(error) = failure.before_frame(session, assets.image) {
+            break End::Failure(error);
+        }
         let frame_started = Instant::now();
         host.frame(session, assets, options.frame_ms);
+        failure.after_frame(session);
         // A closed barrier asks the session worker to resynchronize its
         // process clock (0x4ebaa0); virtual frame time has nothing to rebase.
         host.synchronize_time = false;
@@ -706,6 +711,9 @@ pub fn advance(
             )?;
         }
     };
+    if matches!(end, End::Ticks) {
+        failure.finish()?;
+    }
     let end = match end {
         End::Ticks | End::Result { .. } | End::Menu if samples.differences > 0 => End::Desync {
             count: samples.differences,
@@ -1667,6 +1675,7 @@ mod tests {
             pace_ms: 0,
             quit_at: None,
             starting_cash: Vec::new(),
+            failing_ai_business: None,
             hold_result: None,
             actions: None,
         };
