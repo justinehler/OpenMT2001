@@ -152,7 +152,7 @@ impl Intro {
             }
 
             if let Some(status) = &view.live_status {
-                presenter.window.set_title(&format!(
+                presenter.set_title(&format!(
                     "OpenMT2001 - auction{}",
                     status
                         .failure
