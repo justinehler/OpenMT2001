@@ -10,7 +10,7 @@ fn until(mut accept: impl FnMut() -> bool) {
 }
 
 #[test]
-fn wire_robustness_paused_gameplay_consumer_keeps_bounded_ordered_ingress() {
+fn wire_robustness_long_stalled_gameplay_consumer_resumes_without_loss() {
     let (host, clients) = super::tests::playing_peers(1);
     let client = &clients[0].0;
     let binding = host.bind_world(1).unwrap();
@@ -20,9 +20,24 @@ fn wire_robustness_paused_gameplay_consumer_keeps_bounded_ordered_ingress() {
         host.send_gameplay(binding, None, Message::CommandDeadline { after: 0, tick })
             .unwrap();
     }
+    host.send_synchronization(
+        binding,
+        None,
+        Message::Barrier {
+            sender: 0,
+            complete: 1,
+        },
+    )
+    .unwrap();
     until(|| client.gameplay.len() >= GAMEPLAY_CAPACITY - GAMEPLAY_RESERVE);
     assert!(client.gameplay.len() <= GAMEPLAY_CAPACITY);
     assert_eq!(client.owner.phase(), Ok(network::Phase::Playing));
+    // A modal or stalled window can stop command consumption for much longer
+    // than the worker's 10 ms pass. Keep the real worker and TCP connection
+    // alive throughout the pause, then require every accepted frame in order.
+    thread::sleep(Duration::from_secs(30));
+    assert!(client.gameplay.len() <= GAMEPLAY_CAPACITY);
+    assert!(client.failure.lock().unwrap().is_none());
     let mut received = Vec::new();
     until(|| {
         while let Some(message) = client.poll_gameplay() {
@@ -38,6 +53,21 @@ fn wire_robustness_paused_gameplay_consumer_keeps_bounded_ordered_ingress() {
         received.len() == COUNT as usize
     });
     assert_eq!(received, (26..26 + COUNT).collect::<Vec<_>>());
+    // The completion marker follows the stalled gameplay prefix on TCP.
+    // Draining gameplay must allow that very marker through the read guard.
+    until(|| match client.poll_synchronization() {
+        Some(ingress) => {
+            assert_eq!(
+                ingress.message,
+                Message::Barrier {
+                    sender: 0,
+                    complete: 1
+                }
+            );
+            true
+        }
+        None => false,
+    });
 }
 
 #[test]

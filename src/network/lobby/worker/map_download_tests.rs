@@ -175,8 +175,13 @@ fn finish_start(peers: &Peers, client_scripts: &Scripts, host_scripts: &Scripts)
 #[test]
 fn missing_map_downloads_in_pieces_and_both_peers_validate_the_same_bytes() {
     // Small, exactly one piece (which ends with a zero-byte final piece),
-    // and two pieces plus one byte.
-    for length in [37, CHUNK, 2 * CHUNK + 1] {
+    // two pieces plus one byte, and the maximum accepted map (513 pieces).
+    for length in [
+        37,
+        CHUNK,
+        2 * CHUNK + 1,
+        crate::skirmish_maps::MAX_SOURCE_LEN as usize,
+    ] {
         let map = bytes(length);
         let host_scripts = Scripts::new().with(MAP, &map);
         let client_scripts = Scripts::new();
