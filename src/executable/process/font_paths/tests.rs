@@ -4,7 +4,7 @@ fn fixture(
     moved: bool,
     duplicate: bool,
 ) -> (Vec<u8>, Vec<Anchor>, Vec<super::super::ProcessBinding>) {
-    let (mut bytes, anchors, fields) = process::tests::fixture_fields(moved, duplicate, FIELDS);
+    let (mut bytes, mut anchors, fields) = process::tests::fixture_fields(moved, duplicate, FIELDS);
     let data_offset = bytes.len() - 64;
     bytes.resize(data_offset + 0x30000, 0);
     bytes[0x178 + 40 + 16..0x178 + 40 + 20].copy_from_slice(&0x30000u32.to_le_bytes());
@@ -19,6 +19,24 @@ fn fixture(
             let string = format!("demo/field-{index}.resource\0");
             bytes[offset..offset + string.len()].copy_from_slice(string.as_bytes());
         }
+    }
+    // The shared startup fixture uses two intersecting references per role.
+    // Alternatives need each authored context to identify its role on its own.
+    for anchor in &anchors {
+        let offset = RawPe::parse(&bytes)
+            .unwrap()
+            .file_offset(UserVa(anchor.operand - process::PREFIX), process::WINDOW)
+            .unwrap()
+            .0;
+        for copy in 0..if duplicate { 2 } else { 1 } {
+            bytes[offset + copy * FIELDS.len() * 512 + 4] = 0x10 + anchor.root as u8;
+        }
+    }
+    let raw = RawPe::parse(&bytes).unwrap();
+    let mut references: Vec<_> = raw.relocations().iter().map(|r| r.address.0).collect();
+    references.sort_unstable();
+    for anchor in &mut anchors {
+        anchor.digest = process::context(&raw, &references, anchor.operand).unwrap();
     }
     (bytes, anchors, fields)
 }
