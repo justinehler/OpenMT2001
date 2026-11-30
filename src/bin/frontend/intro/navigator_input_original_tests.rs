@@ -282,7 +282,20 @@ fn original_tutorial_ten_navigator_held_pointer_passes() {
                     view.navigator_pressed,
                     "script reply must not release physical input"
                 );
+                if prompt == 10 {
+                    // The ordinary city renderer asks the same retained worker
+                    // for snapshots while a button remains physically held.
+                    intro.refresh_fresh_city().unwrap();
+                    assert!(intro.loading.is_some() && intro.refreshing_fresh);
+                    intro.publish_navigator_pointer().unwrap();
+                    assert!(
+                        intro.inspection.as_ref().unwrap().navigator_pressed,
+                        "a city snapshot must not release physical input"
+                    );
+                }
             }
+            intro.loading = None;
+            intro.refreshing_fresh = false;
             let selected = intro.inspection.as_ref().unwrap().selected;
             intro.inspection_mouse(MouseButton::Left, false);
             intro.dialog_ui_event1().unwrap();

@@ -13,8 +13,11 @@ pub(super) fn button(armed: &mut bool, down: bool, over: bool) -> bool {
     }
 }
 impl Intro {
-    pub(super) fn navigator_pointer_pass(&mut self) -> Result<(), String> {
-        let active = !self.focus_pending() && self.loading.is_none() && !self.engine_page.visible();
+    fn publish_navigator_pointer(&mut self) -> Result<(), String> {
+        // A retained render snapshot does not end the original pointer hold.
+        let active = !self.focus_pending()
+            && (self.loading.is_none() || self.refreshing_fresh)
+            && !self.engine_page.visible();
         let Some(view) = &mut self.inspection else {
             return Ok(());
         };
@@ -43,6 +46,10 @@ impl Intro {
                     || view.result_pending.is_some(),
             })?;
         }
+        Ok(())
+    }
+    pub(super) fn navigator_pointer_pass(&mut self) -> Result<(), String> {
+        self.publish_navigator_pointer()?;
         self.service_camera_turns();
         Ok(())
     }
