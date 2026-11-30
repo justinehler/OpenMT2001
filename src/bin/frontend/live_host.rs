@@ -794,8 +794,22 @@ impl Host {
         let result = worker.request_with_handler(operation, |call| {
             camera_session_service::handle(session, call)
         });
+        let script_result = if result.is_ok() {
+            session.hooks.install_script_camera(worker.script_handler())
+        } else {
+            Ok(())
+        };
         self.camera_bridge = Some(worker);
         match result.and_then(|mut observation| {
+            if let Err(error) = script_result {
+                if self.camera_retired() {
+                    // Install committed; retirement during the subsequent Adopt
+                    // is the same benign stop as retirement after any request.
+                    self.stop_retired_camera();
+                    return Ok(());
+                }
+                return Err(camera_bridge::RequestError::Failed(error));
+            }
             Self::check_camera_finalization(&observation)?;
             if let Some(writeback) = observation.strategic_writeback.take() {
                 writeback.commit(session)?;
@@ -2223,6 +2237,27 @@ impl Host {
                         Err(error) => self.fail(error),
                     }
                 }
+                level_script::Command::ResultCameraMode
+                    if session.result_presentation().is_none() =>
+                {
+                    if let [Value::Number(mode)] = arguments.as_slice() {
+                        let mode = openmt2001::lua4::openmt_lua4_ftol(*mode) as u32;
+                        if matches!(mode, 3 | 6) {
+                            if self.camera_bridge.is_some() {
+                                let result = self.request_camera(camera_bridge::Operation::Apply {
+                                    operation: camera_bridge::NativeOperation::SetKind(mode),
+                                    admission: self.camera_admission(session),
+                                });
+                                if let Err(error) = result {
+                                    self.camera_error(error);
+                                }
+                            } else {
+                                self.tutorial_camera_events
+                                    .push(TutorialCameraAction::Mode { mode, target: 0 });
+                            }
+                        }
+                    }
+                }
                 level_script::Command::TutorialCameraMode => {
                     if let [Value::Number(mode), Value::Number(target)] = arguments.as_slice() {
                         self.tutorial_camera_action(
@@ -2329,7 +2364,12 @@ impl Host {
             self.fail(error);
             return;
         }
-        if self.end_lost_connected_city(session) {
+        if self.end_lost_connected_city(session)
+            || session
+                .connected
+                .as_ref()
+                .is_some_and(|c| c.commands.publication_blocked())
+        {
             return;
         }
         if self.stop_retired_camera() {
@@ -3822,8 +3862,30 @@ impl Host {
         if synchronization_dialog_active(session) {
             return;
         }
-        if self.end_lost_connected_city(session) {
+        if self.end_lost_connected_city(session)
+            || session
+                .connected
+                .as_ref()
+                .is_some_and(|c| c.commands.publication_blocked())
+        {
             return;
+        }
+        // Receive-time commands run at the retained Total even when the
+        // ceiling or a script pause disabled the normal logic timer.
+        if session.world.pause.has_reason()
+            && session
+                .connected
+                .as_ref()
+                .is_some_and(|c| c.commands.late_ready())
+        {
+            self.tick(session, assets);
+            if self.stop_retired_camera() || self.failure.is_some() || self.result_completed {
+                return;
+            }
+            self.collect_synchronization_dialog(session);
+            if synchronization_dialog_active(session) {
+                return;
+            }
         }
         if session.tutorial_state == 1 {
             self.collect_script_prompts(session);
@@ -3865,34 +3927,13 @@ impl Host {
             self.fail(error);
             return;
         }
-        let indices: Vec<_> = session
-            .hooks
-            .timers
-            .iter()
-            .enumerate()
-            .filter_map(|(index, task)| {
-                matches!(
-                    u32::from_le_bytes(task[16..20].try_into().unwrap()),
-                    0x4baa10 | 0x4ba580 | 0x481680 | 0x450410
-                )
-                .then_some(index)
-            })
-            .collect();
-        if indices.len() != 3 + usize::from(session.connected.is_some())
-            || [0x4baa10, 0x4ba580, 0x481680].into_iter().any(|address| {
-                indices
-                    .iter()
-                    .filter(|i| {
-                        u32::from_le_bytes(session.hooks.timers[**i][16..20].try_into().unwrap())
-                            == address
-                    })
-                    .count()
-                    != 1
-            })
-        {
-            self.fail("Missing unique original activity/interface/logic timer registration".into());
-            return;
-        }
+        let indices = match city_task_indices(&session.hooks.timers, session.connected.is_some()) {
+            Ok(indices) => indices,
+            Err(error) => {
+                self.fail(error);
+                return;
+            }
+        };
         // The omitted presentation row does not accumulate or dispatch here.
         // Keep original indices/order and stop on unsupported structural
         // edits rather than silently dropping/reidentifying task registrations.
@@ -4328,9 +4369,63 @@ mod outcome_tests;
 #[path = "live_host/report_activity_tests.rs"]
 mod report_activity_tests;
 
+fn city_task_indices(
+    timers: &[openmt2001::timers::Task],
+    connected: bool,
+) -> Result<Vec<usize>, String> {
+    let indices: Vec<_> = timers
+        .iter()
+        .enumerate()
+        .filter_map(|(index, task)| {
+            matches!(
+                u32::from_le_bytes(task[16..20].try_into().unwrap()),
+                0x4baa10 | 0x4ba580 | 0x481680 | 0x450410
+            )
+            .then_some(index)
+        })
+        .collect();
+    // 450470 disables the process registration; it remains in later local
+    // cities. Keep its index and disabled state rather than counting it as a
+    // fourth required local task or removing it from the retained table.
+    let network_count = indices
+        .iter()
+        .filter(|&&i| timers[i][16..20] == 0x450410_u32.to_le_bytes())
+        .count();
+    if network_count > 1
+        || (connected && network_count != 1)
+        || indices.len() != 3 + network_count
+        || [0x4baa10, 0x4ba580, 0x481680].into_iter().any(|address| {
+            indices
+                .iter()
+                .filter(|i| u32::from_le_bytes(timers[**i][16..20].try_into().unwrap()) == address)
+                .count()
+                != 1
+        })
+    {
+        return Err("Missing unique original activity/interface/logic timer registration".into());
+    }
+    Ok(indices)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retained_network_timer_does_not_block_a_later_local_city() {
+        let mut tasks = openmt2001::timers::startup_tasks([0; 20]);
+        let mut network = [0; 20];
+        openmt2001::timers::configure(&mut network, 5., 0x450410);
+        network[0] = 0; // Native 450470 keeps the registration after Quit.
+        tasks.push(network);
+        assert_eq!(city_task_indices(&tasks, false).unwrap(), vec![0, 2, 3, 4]);
+        assert_eq!(city_task_indices(&tasks, true).unwrap(), vec![0, 2, 3, 4]);
+        tasks.push(tasks[0]);
+        assert!(city_task_indices(&tasks, false).is_err());
+        tasks.pop();
+        tasks.push(network);
+        assert!(city_task_indices(&tasks, true).is_err());
+    }
+
     #[test]
     fn auction_save_collects_unobserved_message_promotions_without_advancing() {
         let mut host = Host::new([0.; 3]);

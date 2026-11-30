@@ -119,7 +119,8 @@ fn strategic_pixels(
 
 #[test]
 fn strategic_overlay_original_stretch_and_pillarbox_bytes_unchanged() {
-    let renderer = renderer();
+    let _gpu = crate::gpu_test::guard();
+    let renderer = renderer(&_gpu);
     assert_eq!(
         crate::render_settings::RenderSettings::default().frame_layout,
         Stretch
@@ -139,7 +140,8 @@ fn strategic_overlay_original_stretch_and_pillarbox_bytes_unchanged() {
 
 #[test]
 fn strategic_overlay_aspect_icons_footprints_labels_align_with_property_squares() {
-    let mut renderer = renderer();
+    let _gpu = crate::gpu_test::guard();
+    let mut renderer = renderer(&_gpu);
     renderer.set_aspect_ui(true);
     for window @ [width, height] in [[1920, 1080], [3440, 1440]] {
         let pixels = strategic_pixels(&renderer, Aspect, window, RenderScale::Fixed, true);

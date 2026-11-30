@@ -26,6 +26,18 @@ impl Deck {
         image: &PeImage<'_>,
         reply: impl FnMut(u32, &mut Self) -> Result<(), String>,
     ) -> Result<bool, String> {
+        if matches!(word(packet, 4), 0x31 | 0x32)
+            && (image
+                .game_data()?
+                .get(crate::game_data::cards::RECORDS)
+                .is_err()
+                || image
+                    .game_data()?
+                    .get(crate::game_data::cards::AMOUNTS)
+                    .is_err())
+        {
+            return Ok(true);
+        }
         match word(packet, 4) {
             0x31 => self.draw(day, image, reply)?,
             0x32 => self.draw_specific(word(packet, 0x18), reply)?,
@@ -71,6 +83,17 @@ impl Deck {
         image: &PeImage<'_>,
         mut reply: impl FnMut(u32, &mut Self) -> Result<(), String>,
     ) -> Result<(), String> {
+        if image
+            .game_data()?
+            .get(crate::game_data::cards::RECORDS)
+            .is_err()
+            || image
+                .game_data()?
+                .get(crate::game_data::cards::AMOUNTS)
+                .is_err()
+        {
+            return Ok(());
+        }
         // The native loop has no termination when no eligible card remains.
         // Bound malformed/exhausted state instead of hanging the host forever.
         for _ in 0..10000 {
@@ -82,12 +105,8 @@ impl Deck {
                 .cards
                 .get(at)
                 .ok_or("event deck remaining exceeds capacity")?;
-            let entry = card
-                .checked_mul(20)
-                .and_then(|n| n.checked_add(0x534208))
-                .ok_or("event card address overflow")?;
-            let row = image.at(entry, 20)?;
-            if word(row, 0) == 3 || (day == 0 && row[0x11] == 0) {
+            let row = lifecycle::card(image, card)?;
+            if row.kind() == 3 || (day == 0 && !row.first_day()) {
                 self.rebuild();
                 continue;
             }

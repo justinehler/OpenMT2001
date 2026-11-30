@@ -77,6 +77,10 @@ pub(super) fn channel<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
     )
 }
 impl<T: Retained> Sender<T> {
+    #[cfg(test)]
+    pub fn set_capacity(&mut self, capacity: usize) -> usize {
+        std::mem::replace(&mut self.capacity, capacity)
+    }
     pub fn send(&self, value: T) -> Result<(), TrySendError<T>> {
         // Include channel bookkeeping and allocation overhead per item. Reserve
         // before publication, since the consumer can receive immediately.
