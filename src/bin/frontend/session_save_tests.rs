@@ -382,8 +382,8 @@ fn retained_save_host_roundtrip_and_delayed_terms() {
             assert_ne!(session.world.ledgers.businesses[opened][0x21c],0);
             for (left,right) in session.roster.manager.players.iter().zip(&resumed.roster.manager.players){assert_eq!(left.bytes,right.bytes);}
             for (left,right) in session.world.ledgers.residents.nodes.iter().zip(&resumed.world.ledgers.residents.nodes){assert!(left.as_bytes()==right.as_bytes(),"resident state diverged after active-construction save");}
-            // Controlled queue boundary, using its public restoration API:
-            // preserve the legally built bakery and clocks without mutation.
+            // Reuse the legally built bakery for due-now structural actions.
+            // Queue restoration controls deadlines without editing clocks.
             // The ordinary UI producer delays25 ticks; this represents a
             // pending due-now record that the modern serializer can retain.
             let seller=session.roster.manager.players.iter().position(|p|
@@ -392,16 +392,78 @@ fn retained_save_host_roundtrip_and_delayed_terms() {
             assert!(openmt2001::ai_actions::liquidation_score::business_value(
                 &session.world.ledgers.businesses[opened],&session.world.buildings,&image,
             ).unwrap().to_f32()>0.,"legal bakery must exercise actual cash presentation");
-            // A real ordinary completed model still needs synchronous485520.
-            // Reject its due-now takeover before returning publishable bytes.
+            // Keep the land purchase local to this continuation case; later
+            // construction checks still need the original city's legal lots.
+            {
+            let before_takeover=session.save_v2(&image,cameras,1).unwrap();
+            let before_takeover_save=SaveFile::parse(&before_takeover).unwrap();
+            let mut session=Session::load_original(inputs(),policy(),&before_takeover).unwrap();
+            session.restore_v2_extension(&before_takeover_save).unwrap();
+            let mut host=crate::live_host::Host::new(camera.eye);host.running=true;
+            let mut resumed;
+            let mut resumed_host;
+            // Acquire the bakery's lot through the ordinary delayed command
+            // so its due takeover exercises a real buyer and appearance path.
+            let category=((word(&session.world.buildings[slot],0x40)-0x617628)/380) as usize;
+            let buyer=session.roster.manager.players[seller].bytes[0x1bc]+1;
+            let (takeover_sound,_takeover_requests)=std::sync::mpsc::channel();
+            host.gameplay_sound=Some(takeover_sound);
+            if session.world.categories[category][5]!=buyer {
+                session.live_commands.submit(Command::PropertyTransfer {
+                    category:category as i16,owner:buyer,amount:50000,
+                },session.world.clock.timing[0],true,|_|Err("land acquisition dispatched early".into())).unwrap();
+                for _ in 0..30 {
+                    host.tick(&mut session,&assets);
+                    assert!(host.failure.is_none(),"{:?}",host.failure);
+                }
+            }
+            assert_eq!(session.world.categories[category][5],buyer);
+            assert_eq!(word(&session.world.buildings[slot],0x4c),1);
+            // Modern saves defer even ordinary-model takeovers until the
+            // runtime can deliver 0x485520 through its presentation owner.
             let retained_queue=std::mem::take(&mut session.live_commands);
             let due=session.world.clock.timing[0];
             session.live_commands.restore_queued(Command::Takeover(openmt2001::business_takeover::Command {
                 building:slot as u32,
             }),openmt2001::scheduler::ClockDomain::Total,due,due,false);
-            assert!(session.save_v2(&image,cameras,1).unwrap_err()
-                .contains("unverified synchronous appearance"));
+            let takeover_bytes=session.save_v2(&image,cameras,1).unwrap();
+            let takeover_save=SaveFile::parse(&takeover_bytes).unwrap();
+            assert_eq!(verified_modern_presentation_queue(&takeover_save).unwrap(),[true]);
+            resumed=Session::load_original(inputs(),policy(),&takeover_bytes).unwrap();
+            assert_eq!(resumed.world.ledgers.businesses,session.world.ledgers.businesses,
+                "native preparation must not consume the modern takeover");
+            assert_eq!(queue_image(&resumed),queue_image(&session));
+            for (loaded,original) in resumed.world.ledgers.players.iter().zip(&session.world.ledgers.players) {
+                assert_eq!(loaded.cash,original.cash,"native preparation must not post takeover cash");
+            }
+            let native_allocation_next=resumed.allocation_next;
+            resumed.restore_v2_extension(&takeover_save).unwrap();
+            continuation_test::load_boundary(&mut session,&resumed,&assets,&takeover_save,native_allocation_next);
+            assert_eq!(resumed.world.ledgers.businesses,session.world.ledgers.businesses,
+                "native preparation must not consume the modern takeover");
+            assert_eq!(queue_image(&resumed),queue_image(&session));
+            assert_eq!(accounts(&resumed),accounts(&session));
+            let expected_age=session.population.business_counts.age.wrapping_add(100);
+            resumed_host=crate::live_host::Host::new(camera.eye);resumed_host.running=true;
+            for turn in 0..2 {
+                host.tick(&mut session,&assets);resumed_host.tick(&mut resumed,&assets);
+                assert!(host.failure.is_none(),"{:?}",host.failure);
+                assert!(resumed_host.failure.is_none(),"{:?}",resumed_host.failure);
+                assert_eq!(resumed.world.clock,session.world.clock);
+                assert_eq!(resumed.world.ledgers.businesses,session.world.ledgers.businesses);
+                assert_eq!(&resumed.world.buildings[slot][..64],&session.world.buildings[slot][..64]);
+                assert_eq!(accounts(&resumed),accounts(&session));
+                assert_eq!(session.population.business_counts.age,expected_age,"takeover ran more than once at turn{turn}");
+                assert_eq!(resumed.population.business_counts.age,expected_age);
+                assert!(session.live_commands.snapshot().unwrap().is_empty());
+                assert!(resumed.live_commands.snapshot().unwrap().is_empty());
+            }
+            assert_eq!(session.world.ledgers.businesses[opened][10],buyer);
+            assert_eq!(session.world.buildings[slot][0x2d],buyer);
+            assert!(resumed_host.status(&resumed).pending_presentation.contains(&0x485520),
+                "the resumed ordinary-model takeover must request its appearance callback");
             session.live_commands=retained_queue;
+            }
             let sale=Command::SellBusiness(openmt2001::business_sale::Command {
                 business:opened as u32,player:seller as u8,
             });

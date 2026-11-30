@@ -188,6 +188,9 @@ impl Intro {
                         ) {
                             view.focus_category(category, &self.assets.selection);
                         }
+                        for &building in &status.traded_buildings {
+                            view.operations.trade_completed(building);
+                        }
                         view.apply_status_camera_events(
                             &status,
                             &self.assets.selection,
@@ -237,7 +240,9 @@ impl Intro {
                         if let (Some(locator), Some(rows)) =
                             (&mut view.locator, status.city_people_rows.take())
                         {
-                            locator.apply_people_rows(rows);
+                            if !locator.activity_watched() {
+                                locator.apply_people_rows(rows);
+                            }
                         }
                         if let (Some(comparison), Some(snapshot)) =
                             (&mut view.comparison, &status.comparison)
