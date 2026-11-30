@@ -9,6 +9,7 @@ use crate::executable::{
 
 pub struct PeImage<'a> {
     view: View<'a>,
+    text_namespace: std::sync::OnceLock<Option<crate::executable::text::TextNamespace>>,
     auction_retry_cutoff: std::sync::OnceLock<Result<f32, String>>,
     names: crate::executable::registrations::names::Names,
     registrations:
@@ -31,6 +32,7 @@ impl<'a> PeImage<'a> {
         Ok(Self {
             auction_retry_cutoff: std::sync::OnceLock::new(),
             registrations: std::sync::OnceLock::new(),
+            text_namespace: std::sync::OnceLock::new(),
             names: Default::default(),
             view: View::Identity {
                 raw: RawPe::parse(bytes)?,
@@ -45,6 +47,7 @@ impl<'a> PeImage<'a> {
             auction_retry_cutoff: std::sync::OnceLock::new(),
             view: View::Resolved(data),
             registrations: std::sync::OnceLock::new(),
+            text_namespace: std::sync::OnceLock::new(),
             names: Default::default(),
         }
     }
@@ -99,6 +102,40 @@ impl<'a> PeImage<'a> {
         family: crate::executable::schema::RegistrationFamily,
     ) -> Result<&[crate::executable::schema::Registration], String> {
         self.registration_data()?.family(family)
+    }
+
+    /// Translate only a declared source text field. Engine constants and Lua
+    /// callback numbers already inhabit their caller's namespace and bypass this.
+    pub(crate) fn canonical_text_id(&self, native: u32) -> u32 {
+        use crate::executable::text::{NativeTextRow, TextNamespace};
+        let namespace = self.text_namespace.get_or_init(|| match &self.view {
+            View::Identity { bytes, .. } => TextNamespace::for_executable(bytes),
+            View::Resolved(data) => data.source_text_namespace().cloned(),
+        });
+        match namespace {
+            None => native, // Existing 1.4/1.3 and unknown input behaviour.
+            Some(namespace) => namespace
+                .canonical_key(NativeTextRow(native))
+                .map_or(i32::MAX as u32, |key| key.0),
+        }
+    }
+
+    /// Request a named text entry through the executable data-source seam.
+    pub fn text_id(
+        &self,
+        entry: crate::executable::text_fields::TextEntry<'_>,
+    ) -> Result<u32, String> {
+        crate::executable::text_fields::read(self, entry)
+    }
+
+    /// Attach source relationships supplied by a structural decoder. This is
+    /// independent of the language bank selected for rendering.
+    pub fn with_text_namespace(
+        mut self,
+        namespace: crate::executable::text::TextNamespace,
+    ) -> Self {
+        self.text_namespace = std::sync::OnceLock::from(Some(namespace));
+        self
     }
 
     /// Semantic script symbols paired with native language-bank rows.

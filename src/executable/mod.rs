@@ -11,6 +11,7 @@ pub mod resolver;
 pub mod schema;
 pub mod text;
 mod text_banks;
+pub mod text_fields;
 
 use raw_pe::RawPe;
 use resolver::{Resolution, ResolveError, ResolvedSpan, Resolver};
@@ -22,20 +23,27 @@ use schema::*;
 pub struct ExecutableData {
     raw: RawPe<'static>,
     resolution: Resolution,
+    text_namespace: Option<text::TextNamespace>,
     pub(crate) names: registrations::names::Names,
     registrations: std::sync::OnceLock<Result<registrations::Registrations, String>>,
 }
 
 impl ExecutableData {
     pub fn resolve(bytes: Vec<u8>, resolution: Resolution) -> Result<Self, ResolveError> {
+        let text_namespace = text::TextNamespace::for_executable(&bytes);
         let raw = RawPe::parse_owned(bytes).map_err(ResolveError::Malformed)?;
         resolution.validate_sources(&raw)?;
         Ok(Self {
             raw,
             resolution,
+            text_namespace,
             names: Default::default(),
             registrations: std::sync::OnceLock::new(),
         })
+    }
+
+    pub(crate) fn source_text_namespace(&self) -> Option<&text::TextNamespace> {
+        self.text_namespace.as_ref()
     }
 
     pub fn raw(&self) -> &RawPe<'_> {

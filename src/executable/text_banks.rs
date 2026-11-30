@@ -3,7 +3,7 @@
 use sha2::{Digest, Sha256};
 
 #[derive(Clone, Copy, Debug)]
-pub(super) struct OffsetRun {
+pub(crate) struct OffsetRun {
     pub canonical: u32,
     pub native: u32,
     pub count: u32,
@@ -74,3 +74,14 @@ const BANKS: &[(&str, &str, &[OffsetRun])] = &[
         ],
     ),
 ];
+
+/// The executable's declared IDs and the bank's rows have separate identities.
+/// Select source IDs only by a complete executable, never by the installed bank.
+pub(super) fn executable_runs(bytes: &[u8]) -> Option<&'static [OffsetRun]> {
+    let hash = format!("{:x}", Sha256::digest(bytes));
+    match hash.as_str() {
+        "3547d55e1cd6fe608b7d155b9a3283534204a134668c73013215abf2e35b1a95" => Some(BANKS[0].2),
+        "c92fb2c76bd5318540a58b748b574f97db99e1361b9889be326b1c7dd8f7d55d" => Some(BANKS[1].2),
+        _ => None,
+    }
+}
