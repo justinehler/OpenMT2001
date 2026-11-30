@@ -3118,15 +3118,13 @@ mod synthetic_economy {
     ));
 }
 
-
 #[test]
 fn removal_refreshes_all_category_footprints_after_occupancy_is_cleared() {
-    let mut bytes = image_bytes();
-    for (category, district) in [(7, 1), (8, 1), (9, 10), (10, 11)] {
-        bytes[0x1385a4 + 0x200 + category * 88] = district;
-    }
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let bytes = image_bytes();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
+    // The unlinked case names a building its category does not hold: nothing is
+    // removed, so nothing is refreshed.
     for linked in [true, false] {
         let mut session = TestSession::new(&image, &board);
         ready_building(&mut session, 0, 1);
@@ -3138,53 +3136,60 @@ fn removal_refreshes_all_category_footprints_after_occupancy_is_cleared() {
                 &mut session.world.city.buildings,
                 0,
                 0x591318,
-            ).unwrap();
+            )
+            .unwrap();
         }
         session.world.categories[7][0x9c..0xcd].fill(1);
         crate::ai_space::refresh_all(
             &mut session.world.city.category_footprints,
             &session.world.city.categories,
             &image,
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(session.world.category_footprints[7], [99, 0]);
-        // A successful removal must refresh other categories and clear excluded
-        // slots too, rather than merely updating the removed building's pair.
+        // A stale pair elsewhere shows that every category is recomputed, not
+        // only the removed building's.
         session.world.category_footprints[8] = [99, 0];
-        session.world.category_footprints[9] = [1, 36];
-        session.world.category_footprints[10] = [1, 36];
         let before = session.world.category_footprints;
-        session.world.city.pending_world.demolish(
-            7, &mut session.world.city.buildings[0],
-        ).unwrap();
+        session
+            .world
+            .city
+            .pending_world
+            .demolish(7, &mut session.world.city.buildings[0])
+            .unwrap();
         session.world.pending_world.records[0][3] = 1;
         session.world.pending_world.records[0][4] = u32::MAX;
-        let mut refreshes = 0;
         live_commands::PendingRuntime {
             image: &image,
             city: &mut session.world.city,
             roster: &session.roster,
             commands: &mut session.queue,
             selected: &mut [0; 2],
-        }.advance(
+        }
+        .advance(
             100,
             &mut crate::pending_world::Controls {
-                network_enabled: false, network_override: false, effect_model_reference: 0,
+                network_enabled: false,
+                network_override: false,
+                effect_model_reference: 0,
             },
             &mut TestGeometry,
-            |event, _| {
-                refreshes += usize::from(event == live_commands::PendingCall::Refresh);
-                Ok(0)
-            },
-        ).unwrap();
-        assert_eq!(refreshes, usize::from(linked));
+            |_, _| Ok(0),
+        )
+        .unwrap();
         if linked {
-            assert!(session.world.categories[7][0x9c..0xcd].iter().all(|v| *v == 0));
+            assert!(
+                session.world.categories[7][0x9c..0xcd]
+                    .iter()
+                    .all(|v| *v == 0)
+            );
             let mut expected = [[0; 2]; 52];
             crate::ai_space::refresh_all(&mut expected, &session.world.categories, &image).unwrap();
             assert_eq!(expected[7], [1, 36]);
+            assert_ne!(expected[8], before[8]);
             assert_eq!(session.world.category_footprints, expected);
         } else {
-            assert_eq!(session.world.category_footprints, before, "missing identity must not refresh");
+            assert_eq!(session.world.category_footprints, before);
         }
     }
 }

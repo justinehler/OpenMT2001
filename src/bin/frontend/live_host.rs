@@ -2997,12 +2997,6 @@ impl Host {
                     Ok(0)
                 }
                 Event::Pending(
-                    openmt2001::live_commands::PendingCall::Refresh, None,
-                ) => {
-                    omitted.insert(0x41f410);
-                    Ok(0)
-                }
-                Event::Pending(
                     openmt2001::live_commands::PendingCall::World(
                         openmt2001::pending_world::Event::Progress { group, .. },
                     ),

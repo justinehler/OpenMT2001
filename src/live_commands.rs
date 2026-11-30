@@ -2330,7 +2330,6 @@ pub enum PendingCall {
     World(crate::pending_world::Event),
     ReleaseBuilding { building: usize, reference: u32 },
     ReleaseEffect { building: usize, index: u32 },
-    Refresh,
 }
 pub struct PendingRuntime<'a> {
     pub image: &'a crate::pe::PeImage<'a>,
@@ -2439,14 +2438,13 @@ impl PendingRuntime<'_> {
                         },
                     )?;
                     if removed.is_some() {
-                        // 445d10 -> 471d00: publish all vacancy pairs after the
-                        // linked building and its occupancy have been removed.
+                        // 445d10 ends by calling 471d00: every category's vacancy
+                        // pair is recomputed once the occupancy has been cleared.
                         crate::ai_space::refresh_all(
                             &mut self.city.category_footprints,
                             &self.city.categories,
                             self.image,
                         )?;
-                        effects.borrow_mut()(PendingCall::Refresh, None)?;
                     }
                     Ok(0)
                 }
