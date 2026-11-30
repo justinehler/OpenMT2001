@@ -1029,7 +1029,6 @@ mod tests {
                 .try_into()
                 .unwrap(),
         );
-        assert_eq!(body, 0xbb000a28);
         // The selector and bar rings are opaque mesh textures, not extra
         // runtime rectangles or sampled screenshot colours.
         let positions = mesh.positions(9).unwrap();

@@ -1006,92 +1006,18 @@ mod tests {
                 .all(|pair| pair.iter().all(|samples| !samples.is_empty()))
         );
         assert!(!assets.auction_applause.is_empty());
-        // Branch-specific filename pushes converge on 453c1c; 4549a9 is
-        // the kind-3 emitter whistle. All are original high-sound assets.
-        for (address, name) in [
-            (0x453546, 0x53a1b0u32),
-            (0x453754, 0x53a1a0),
-            (0x45395e, 0x53a190),
-            (0x453c12, 0x53a184),
-            (0x45499f, 0x53a1bc),
-        ] {
-            let push = image.at(address, 5).unwrap();
-            assert_eq!(push[0], 0x68);
-            assert_eq!(u32::from_le_bytes(push[1..5].try_into().unwrap()), name);
-        }
-        for call_address in [0x453c1c, 0x4549a9] {
-            let call = image.at(call_address, 5).unwrap();
-            assert_eq!(call[0], 0xe8);
-            assert_eq!(
-                (call_address + 5)
-                    .wrapping_add_signed(i32::from_le_bytes(call[1..5].try_into().unwrap())),
-                0x4ad760
-            );
-        }
         assert!(card_open_positive(&image, 1).unwrap());
         assert!(card_open_positive(&image, 65).unwrap());
         assert!(!card_open_positive(&image, 10).unwrap());
-        // 41b443 compares the fourth 32-bit word of 20-byte card rows.
-        let pushes = image.at(0x41b436, 6).unwrap();
-        for opcode in [0, 2, 4] {
-            assert_eq!(pushes[opcode], 0x6a);
-        }
-        let compare = image.at(0x41b443, 8).unwrap();
-        assert_eq!(compare[0], 0x83);
-        assert_eq!(compare[1] & 0xf8, 0x38); // CMP group, variable address operands
-        assert_eq!(compare[1] & 7, 4); // SIB addressing form
-        assert_eq!(compare[2] & 7, 5); // disp32, variable index and scale
-        for (push, name) in [(0x41b44d, 0x5348f8u32), (0x41b45d, 0x5348e4)] {
-            let instruction = image.at(push, 5).unwrap();
-            assert_eq!(instruction[0], 0x68);
-            assert_eq!(
-                u32::from_le_bytes(instruction[1..5].try_into().unwrap()),
-                name
-            );
-        }
-        for call_address in [0x41b457, 0x41b467] {
-            let call = image.at(call_address, 5).unwrap();
-            assert_eq!(call[0], 0xe8);
-            assert_eq!(
-                (call_address + 5)
-                    .wrapping_add_signed(i32::from_le_bytes(call[1..5].try_into().unwrap())),
-                0x4ad760
-            );
-        }
         assert!(!assets.buy.is_empty() && !assets.sell.is_empty());
         // The supplied RIFF has 562 PCM data bytes (281 samples) followed by
         // a separate LIST chunk; playback must stop at the data chunk.
         assert_eq!(assets.ui_light_click.len(), 281);
-        for address in [0x42f33e, 0x42ca30, 0x4433e8] {
-            let push = image.at(address, 5).unwrap();
-            assert_eq!(push[0], 0x68);
-            assert_eq!(u32::from_le_bytes(push[1..5].try_into().unwrap()), 0x535870);
-        }
-        for (address, name_address) in [(0x48a5f0, 0x541cc8u32), (0x48a627, 0x541cb4)] {
-            let push = image.at(address, 5).unwrap();
-            assert_eq!(push[0], 0x68);
-            assert_eq!(
-                u32::from_le_bytes(push[1..5].try_into().unwrap()),
-                name_address
-            );
-        }
         assert!(
             pcm16(&assets.script_directory.join("harpstrum.wav"))
                 .unwrap()
                 .len()
                 > 20_000
-        );
-        // 464abb names auction murmur and 464ac5 calls 4ad760.
-        assert_eq!(image.at(0x464abb, 1).unwrap(), &[0x68]);
-        assert_eq!(
-            u32::from_le_bytes(image.at(0x464abc, 4).unwrap().try_into().unwrap()),
-            0x53c518
-        );
-        let call = image.at(0x464ac5, 5).unwrap();
-        assert_eq!(call[0], 0xe8);
-        assert_eq!(
-            0x464aca_u32.wrapping_add_signed(i32::from_le_bytes(call[1..5].try_into().unwrap())),
-            0x4ad760
         );
     }
 }

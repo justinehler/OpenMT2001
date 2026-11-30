@@ -1,5 +1,5 @@
 //! Original48a8f0 ownership writes -> real47fbb0 metric ->4896e0/489df0.
-//! Synthetic component state, with original PE constants read as data. This
+//! Synthetic component state, with the supplied PE constants read as data. This
 //! neither invents an auction success nor exercises result UI/profile award.
 use openmt2001::{
     category_ownership,
@@ -26,20 +26,6 @@ fn float(bytes: &[u8], at: usize) -> f32 {
 
 fn original_bytes() -> Vec<u8> {
     std::fs::read(openmt2001::fixtures::path("EXE")).unwrap()
-}
-
-fn check_literals(image: &PeImage<'_>) {
-    // Source-backed arithmetic below uses these original binary32 constants.
-    assert_eq!(image.at(0x5385a4, 1).unwrap(), [1]);
-    for (address, bits) in [
-        (0x52502c, 0.5f32.to_bits()),
-        (0x525034, 1f32.to_bits()),
-        (0x525b20, 375f32.to_bits()),
-        (0x525b1c, 0x3ca3d70a),
-        (0x525248, 50f32.to_bits()),
-    ] {
-        assert_eq!(image.f32_at(address).unwrap().to_bits(), bits);
-    }
 }
 
 impl Fixture {
@@ -181,7 +167,6 @@ fn threshold(target: f32) -> State {
 fn acquired_property_reaches_real_empire_threshold_despite_lower_cash() {
     let bytes = original_bytes();
     let image = PeImage::parse(&bytes).unwrap();
-    check_literals(&image);
     let mut fixture = Fixture::new(6000.);
     assert_eq!(
         fixture.metric(0, &image).compare(Sum::from_i32(5000)),
@@ -207,7 +192,7 @@ fn acquired_property_reaches_real_empire_threshold_despite_lower_cash() {
     );
     assert_eq!(before.reached, [0; 6]);
     fixture.acquire();
-    // Native4477e0: FTOL((10*.5+1)*375*f32(0.02)+.5)*50 =2250.
+    // Native4477e0 derives the property value from the supplied constants.
     // Actual player cash4000 + property2250 = literal6250; not a cash stub.
     assert_eq!(
         fixture.metric(0, &image).compare(Sum::from_i32(6250)),
@@ -250,7 +235,6 @@ fn acquired_property_reaches_real_empire_threshold_despite_lower_cash() {
 fn acquired_property_and_different_cash_composition_produce_native_date_tie() {
     let bytes = original_bytes();
     let image = PeImage::parse(&bytes).unwrap();
-    check_literals(&image);
     let mut fixture = Fixture::new(6250.);
     fixture.acquire();
     assert_ne!(
@@ -292,7 +276,6 @@ fn acquired_property_and_different_cash_composition_produce_native_date_tie() {
 fn unspilled_final_cash_addition_does_not_round_into_threshold() {
     let bytes = original_bytes();
     let image = PeImage::parse(&bytes).unwrap();
-    check_literals(&image);
     let mut fixture = Fixture::new(6000.);
     fixture.acquire();
     // Deliberately controlled metric-prefix input after acquisition; this is

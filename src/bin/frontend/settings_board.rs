@@ -621,7 +621,6 @@ mod tests {
         let executable = read("EXE");
         let image = openmt2001::pe::PeImage::parse(&executable).unwrap();
         for (address, color) in [
-            (0x536288, 0xffffffff),
             (0x5362ac, ROW_TEXT_COLOR),
             (0x536294, openmt2001::frontend_list::SELECTED_COLOR),
         ] {

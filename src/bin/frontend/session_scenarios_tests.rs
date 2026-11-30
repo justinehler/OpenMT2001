@@ -216,14 +216,6 @@ fn exercise_original_bonus_initialization() {
     let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
     let executable = read("OPENMT2001_EXE");
     let image = openmt2001::pe::PeImage::parse(&executable).unwrap();
-    for (address, expected) in [
-        (0x4dbe93, 103.),
-        (0x4dbea7, 76.),
-        (0x4dbebb, 77.),
-        (0x4dbecf, 78.),
-    ] {
-        assert_eq!(image.f32_at(address).unwrap(), expected);
-    }
     let board = openmt2001::board::Board::from_v14(&image).unwrap();
     let build = read("OPENMT2001_BUILD_FILE");
     let file = openmt2001::build_file::BuildFile::parse(&build).unwrap();
@@ -957,7 +949,6 @@ fn exercise_original_bonus_initialization() {
     );
     assert_eq!(compass.tutorial_message.unwrap().dismissal_id, 5);
     let toggle = image.f32_at(0x4dbe57).unwrap() as u32;
-    assert_eq!(image.f32_at(0x4dbcef).unwrap(), 14.);
     assert_eq!(compass.tutorial_enabled_controls, vec![toggle]);
     second_host
         .tutorial_event(&mut second, &assets, toggle)

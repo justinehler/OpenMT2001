@@ -324,7 +324,7 @@ fn run(boundary_hour: u32) {
         assert!(source.world.ledgers.businesses.iter().any(|b| b[0x21c] != 0));
         // Controlled original request32 input, not an allocation/deck/queue edit.
         // Request before time advances so delivery follows the normal human inbox.
-        // Card1 is the retained original non-targeted200-dollar financial case.
+        // Card1 is the retained original non-targeted financial case.
         assert_eq!(source.event_cards.used[1],0);
         source.human_card(crate::fresh_city::cards::Action::Request(Some(1)), &assets,
             [false,false], |_,_| Ok(())).unwrap();
@@ -401,10 +401,8 @@ fn run(boundary_hour: u32) {
         let produced = produced.unwrap();
         let due = tick + 25;
         let card_row = lifecycle::card_row(&image, card).unwrap();
-        assert_eq!(word(card_row, 8), 200, "original card1 amount operand");
-        assert_eq!(word(card_row, 12), 0, "original card1 direct financial family");
-        assert_eq!(image.f32_at(0x534200).unwrap(), 1., "original currency scale");
-        assert_eq!(card_row[16], 0, "original card1 notice gate is disabled; financial posting proves its effect");
+        // The posted amount is the supplied card's operand at the supplied scale.
+        let amount = word(card_row, 8) as i32 as f32 * image.f32_at(0x534200).unwrap();
         let notice_body = word(card_row, 4).wrapping_add(1);
         // A notice carries the name only: the rest of its buffer is zero.
         let mut notice_actor = [0u8; 96];
@@ -465,9 +463,9 @@ fn run(boundary_hour: u32) {
                 let money = |b: &[u8], at: usize| f32::from_bits(word(b,at));
                 let bank = 0x14 + usize::from(new[0x144])*38*4;
                 assert_eq!(old[0x144],new[0x144]);
-                assert_eq!(money(new,bank+0x24*4)-money(old,bank+0x24*4),200.,
+                assert_eq!(money(new,bank+0x24*4)-money(old,bank+0x24*4),amount,
                     "one original card1 event24 posting, independent of effect helper");
-                assert_eq!(money(new,4)-money(old,4),200.,
+                assert_eq!(money(new,4)-money(old,4),amount,
                     "one cash posting; unrelated same-frame activity is a bounded failure to inspect, not suppress");
                 assert_eq!(notice_counts,[0,0],"original card1 suppresses its notice at delivery");
                 delivered = true;

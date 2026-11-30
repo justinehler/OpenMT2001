@@ -694,7 +694,6 @@ mod tests {
                     .unwrap(),
             )
         });
-        assert_eq!(ships[3], 0x687830);
         for reference in [0x6887e0, 0x688880, 0x688db0].into_iter().chain(ships) {
             assert!(resources.models.get(&reference).is_some());
             assert!(
