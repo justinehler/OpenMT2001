@@ -586,7 +586,7 @@ fn refurbish_short_lists_disable_scrollbar_and_full_lists_admit_blank_slot() {
         let point = Some([(track[0] + track[2]) * 0.5, track[1]]);
         assert_eq!(view.enabled_cursor_hover(&assets, point), enabled);
         view.mouse(&assets, point, true);
-        let bottom = Some([point.unwrap()[0], track[3] + 30.]);
+        let bottom = Some([(track[0] + track[2]) * 0.5, track[3] + 30.]);
         view.pointer(&assets, bottom);
         view.mouse(&assets, bottom, false);
         assert_eq!(view.scroll, maximum);
