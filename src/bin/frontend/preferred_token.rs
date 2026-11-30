@@ -56,14 +56,8 @@ mod tests {
     use super::*;
     #[test]
     fn persistence_isolation_cleanup_and_default() {
-        let root = std::env::temp_dir().join(format!(
-            "token-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let scratch_root = openmt2001::fixtures::ScratchDirectory::new("PREFERRED_TOKEN");
+        let root = scratch_root.0.clone();
         let a = path(&root, b"A");
         let b = path(&root, b"B");
         assert_eq!(Token::load(&a).unwrap().index(), 0);

@@ -8,6 +8,8 @@ pub mod camera_bridge;
 pub mod camera_session_service;
 #[path = "live_host/direct_end.rs"]
 mod direct_end;
+#[path = "live_host/planner_activity.rs"]
+mod planner_activity;
 use auction_camera::AuctionCamera;
 #[path = "live_host/process_runtime.rs"]
 pub mod process_runtime;
@@ -329,6 +331,7 @@ pub struct Host {
     game_active: bool,
     stats: Option<openmt2001::stats_panel::State>,
     comparison: Option<openmt2001::comparison::Runtime>,
+    planner_activity: Option<std::sync::Weak<std::sync::Mutex<openmt2001::build_panel::Activity>>>,
     pub report_activity: Option<openmt2001::business_report::activity::Subscription>,
     market_share: openmt2001::market_share_panel::State,
     pub cash_arrow: openmt2001::cash_arrow::State,
@@ -600,6 +603,7 @@ impl Host {
             game_active: false,
             stats: None,
             comparison: None,
+            planner_activity: None,
             report_activity: None,
             market_share: Default::default(),
             cash_arrow: openmt2001::cash_arrow::State::default(),
@@ -1051,6 +1055,7 @@ impl Host {
             visible: self.auction.as_ref().is_some_and(|auction| auction.visible),
             interface_ticks: self.interface_ticks,
             announcement_seconds: self.auction_seconds,
+            announcement_dispatch: self.saved_announcement_dispatch(),
         })
     }
     pub fn restore_auction_widgets(
@@ -1059,6 +1064,8 @@ impl Host {
         session: &Session<'_>,
     ) -> Result<(), String> {
         if let Some(state) = state {
+            self.announcement_dispatch = state.announcement_dispatch;
+            self.prompt_promotions_seen = self.pending_prompts.len();
             self.interface_ticks = state.interface_ticks;
             self.auction_seconds = state.announcement_seconds;
             if session.saved_logic_mode == Some(2) {
@@ -2199,8 +2206,10 @@ impl Host {
                 level_script::Command::ResultEnd => {
                     // All Game.End routes reach4ba1d0 and clear8b22dc at4ba291.
                     // Player pause and result-sequence entry leave this byte set.
-                    self.game_active = false;
-                    self.running = false;
+                    if session.connected.is_none() {
+                        self.game_active = false;
+                        self.running = false;
+                    }
                     //4ba1df/43c690 hides visible widgets in normal manager57e710.
                     let hidden = self
                         .time_runtime
@@ -2309,6 +2318,7 @@ impl Host {
         let market_share = &mut self.market_share;
         let objective_kind = session.world.objective.kind;
         let prompts = &mut self.pending_prompts;
+        let prompt_promotions_seen = self.prompt_promotions_seen;
         let announcement_dispatch = &mut self.announcement_dispatch;
         let auction_seconds = &mut self.auction_seconds;
         let auction_renderer = &self.auction_renderer;
@@ -2385,6 +2395,11 @@ impl Host {
                             controls:auction.as_ref().map(|a|a.controls.clone()).unwrap_or_default(),
                             visible:auction.as_ref().is_some_and(|a|a.visible),
                             interface_ticks,announcement_seconds:*auction_seconds,
+                            announcement_dispatch: {
+                                let mut dispatch = *announcement_dispatch;
+                                if prompts.len() > prompt_promotions_seen { dispatch.show_message(); }
+                                dispatch
+                            },
                         });
                         let bytes=request.encode_once(cameras.into_records(),clock.timing[5],host,mode)
                             .map_err(Failure::Encoding)?;
@@ -2947,6 +2962,7 @@ impl Host {
                 session.network_command_timer,
                 &mut session.hooks.timers,
             );
+            let players = &session.roster.manager.players;
             return self.reply_options_quit(
                 &mut session.catalog,
                 session.campaign_profile.as_deref(),
@@ -2955,6 +2971,7 @@ impl Host {
                 |policy| {
                     openmt2001::session::tick::end_connected(
                         connected,
+                        players,
                         timer,
                         timers,
                         &mut policy.scheduler,
@@ -3089,10 +3106,8 @@ impl Host {
     }
     /// Original 49e940 releases the modal for either answer. Only Yes calls
     /// 4ba1d0 with completed=0, won=0; it skips results and final statistics.
-    /// That finish first settles the network (0x4e10c0, then 0x450470):
-    /// `end_network` closes a connected peer's transport before anything is
-    /// written, so the authority removes a quitting client like a lost one
-    /// and a host that quits leaves its clients without a host.
+    /// Its shared End path settles the network before disabling the command
+    /// task, with session-wide termination only for the sole live human host.
     pub fn reply_options_quit(
         &mut self,
         catalog: &mut openmt2001::level_catalog::Catalog,
@@ -3136,7 +3151,20 @@ impl Host {
         name: &str,
     ) -> Result<(), String> {
         session.dispatch_result_event(name, assets)?;
+        self.collect_result_end(session)
+    }
+    fn collect_result_end(&mut self, session: &mut Session<'_>) -> Result<(), String> {
+        // Consume the UI prefix before network End; clear city-active only
+        // after network finalization and the retained command-task disable.
         self.collect_script_prompts(session);
+        if session
+            .result_presentation()
+            .is_some_and(|result| result.end_requested.is_some())
+        {
+            session.end_connected(&mut self.policy)?;
+            self.game_active = false;
+            self.running = false;
+        }
         Ok(())
     }
     fn result_review(&self, catalog: &openmt2001::level_catalog::Catalog) -> Option<ResultReview> {
@@ -3173,12 +3201,7 @@ impl Host {
         let end_requested = session
             .result_presentation()
             .and_then(|result| result.end_requested);
-        // Game.End's finish (0x4ba1d0) settles the network before it presents
-        // results: a peer still connected closes its transport now.
-        if end_requested.is_some() {
-            session.end_connected(&mut self.policy)?;
-        }
-        self.collect_script_prompts(session);
+        self.collect_result_end(session)?;
         let stats = openmt2001::stats_panel::State::show(
             session.world.objective.kind,
             false,
@@ -3230,6 +3253,15 @@ impl Host {
     fn admit_script_prompt(&mut self, request: prompt_queue::Request) {
         self.policy.scheduler.modal_activated();
         self.pending_prompts.push(request);
+    }
+    fn saved_announcement_dispatch(
+        &self,
+    ) -> openmt2001::ai_messages::offers::auction::announcement::Dispatch {
+        let mut dispatch = self.announcement_dispatch;
+        if self.pending_prompts.len() > self.prompt_promotions_seen {
+            dispatch.show_message();
+        }
+        dispatch
     }
     fn collect_prompt_promotions(&mut self) {
         if self.pending_prompts.len() > self.prompt_promotions_seen {
@@ -3602,10 +3634,8 @@ impl Host {
         }
         if session.tutorial_state == 1 && !self.tutorial_started {
             self.tutorial_started = true;
-            if let Err(error) = session.enter_tutorial_level(assets) {
-                self.fail(error);
-                return;
-            }
+            // Level already ran at 4ba07d / 4bcd2f. The presenter only
+            // consumes its retained commands; it must not restart the script.
             self.collect_script_prompts(session);
             if self.settle_direct_end(session) {
                 return;
@@ -3700,6 +3730,7 @@ impl Host {
                     0x4baa10 => self
                         .refresh_reports(session, assets)
                         .and_then(|()| self.refresh_comparison(session, assets))
+                        .and_then(|()| self.refresh_planner(session, assets))
                         .map_err(camera_bridge::RequestError::Failed),
                     // All successful UI early returns converge here. One tail
                     // per actual central callback, never scheduler.iterations.
@@ -4044,6 +4075,23 @@ mod report_activity_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn auction_save_collects_unobserved_message_promotions_without_advancing() {
+        let mut host = Host::new([0.; 3]);
+        host.announcement_dispatch.show_announcement();
+        assert_eq!(host.announcement_dispatch.advance(1), 1);
+        host.refuse_insufficient_cash().unwrap();
+        assert_eq!(host.prompt_promotions_seen, 0);
+        let mut saved = host.auction_save_state().unwrap().announcement_dispatch;
+        // Saving must preserve the pending promotion, without consuming it.
+        assert_eq!(saved.advance(1), 2);
+        host.collect_prompt_promotions();
+        let mut saved = host.auction_save_state().unwrap().announcement_dispatch;
+        assert_eq!(saved.advance(1), 2);
+        assert_eq!(host.announcement_dispatch.advance(1), 2);
+        let mut saved = host.auction_save_state().unwrap().announcement_dispatch;
+        assert_eq!(saved.advance(1), 1);
+    }
     #[test]
     fn insufficient_cash_refusal_queues_the_not_enough_money_modal() {
         // 48a6d0: Blake's portrait 0x12e, title 0x6b6 "Not enough money",

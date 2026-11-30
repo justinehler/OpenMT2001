@@ -95,9 +95,19 @@ pub fn scenario_reminder(
             dialog.title = title;
             dialog.body = description;
             if (network || !level.single_player()) && (1..=6).contains(&objective) {
-                dialog.title = 1820 + objective as u32;
+                // 428bba's switch orders objective kinds independently of the
+                // language IDs; only daily profit and empire value use money.
+                dialog.title = match objective {
+                    1 => 1825,
+                    2 => 1826,
+                    3 => 1821,
+                    4 => 1823,
+                    5 => 1824,
+                    6 => 1822,
+                    _ => unreachable!(),
+                };
                 let target = level.objective_target() as i32;
-                dialog.title_argument = Some(if matches!(objective, 1 | 4) {
+                dialog.title_argument = Some(if matches!(objective, 3 | 5) {
                     Argument::Currency(target)
                 } else {
                     Argument::Integer(target)

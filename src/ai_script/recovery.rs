@@ -10,6 +10,7 @@ impl AiScript {
         event: &str,
         argument: i32,
         current_hour: i32,
+        mut world: Option<&mut dyn selection::Context>,
     ) -> Result<Option<crate::script_events::Event>, String> {
         self.runtime
             .trigger_named(event, argument, &mut |id, args| {
@@ -19,9 +20,12 @@ impl AiScript {
                     players,
                     &mut self.scores,
                     &mut self.twiddle_thumbs,
+                    &mut self.globals,
+                    &mut |event| self.bootstrap_events.push(event),
                     id,
                     args,
                     current_hour,
+                    &mut world,
                 )
             })
     }
@@ -37,6 +41,7 @@ impl AiScript {
         event: &str,
         argument: i32,
         current_hour: i32,
+        world: Option<&mut dyn selection::Context>,
     ) -> Result<(), String> {
         if let Some(event) = self.trigger_with_precision(
             precision,
@@ -45,6 +50,7 @@ impl AiScript {
             event,
             argument,
             current_hour,
+            world,
         )? {
             self.bootstrap_events.push(event);
         }
@@ -90,7 +96,11 @@ mod tests {
                     category_counts: &mut [0; 52 * 45],
                     chains: &std::array::from_fn(|_| vec![]),
                     buildings: &[],
-                    businesses: &[],
+                    businesses: &mut [],
+                    catalog: &crate::business_pool::BusinessCatalog::from_rows([[0; 116]; 45]),
+                    ownership: &crate::ai_ownership::Storage::default(),
+                    products: &[[[0; 2]; 6]; 45],
+                    planner: None,
                     difficulty: 0,
                     current_hour: 0,
                     count_tick: None,

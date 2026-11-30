@@ -170,6 +170,7 @@ fn check_sales(session: &Session<'_>, image: &openmt2001::pe::PeImage<'_>) -> i3
 #[ignore = "requires original assets; natural100-sales Scenario3 Win and profile reload"]
 fn legal_scenario_three_sales_win_and_profile_reload() {
     std::thread::Builder::new().stack_size(32*1024*1024).spawn(||{
+        let _warnings = openmt2001::lua4::deny_warnings();
             let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
             let executable = read("OPENMT2001_EXE");
             let archive = read("OPENMT2001_ARCHIVE_BIN");
@@ -184,8 +185,8 @@ fn legal_scenario_three_sales_win_and_profile_reload() {
             let exe = openmt2001::fixtures::path("EXE");
             let scripts = exe.parent().unwrap().join("scripts");
             let names = character_names(&image, &exe.parent().unwrap().parent().unwrap().join("US/language/usa")).unwrap();
-            let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-            let root=openmt2001::fixtures::scratch("VALIDATION").join(format!("scenario3-human-play-{}-{nonce}",std::process::id()));
+            let scratch_root = openmt2001::fixtures::ScratchDirectory::new("VALIDATION");
+            let root = scratch_root.0.clone();
             let profile=crate::campaign_store::profile_path(&root,b"Scenario3 Legal Sales");
             assert!(!profile.exists());
             let mut catalog=crate::campaign_store::load_catalog(&image,&scripts).unwrap();
@@ -433,6 +434,7 @@ fn campaign_continuation(
     roster: usize,
 ) {
     std::thread::Builder::new().stack_size(32 * 1024 * 1024).spawn(move || {
+        let _warnings = openmt2001::lua4::deny_warnings();
         let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
         let executable = read("OPENMT2001_EXE");
         let archive = read("OPENMT2001_ARCHIVE_BIN");

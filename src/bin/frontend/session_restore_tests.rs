@@ -2176,27 +2176,8 @@ fn supplied_save_advance_export_reload_continuation_inner() {
         let bytes = session
             .save_v2(&image, cameras, 1)
             .expect("supplied-save modern export");
-        let parent = openmt2001::fixtures::scratch("TEST_SCRATCH");
-        fs::create_dir_all(&parent).unwrap();
-        let root = parent.join(format!(
-            "supplied-save-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        // Exclusive creation establishes ownership before installing cleanup.
-        fs::create_dir(&root).unwrap();
-        struct Scratch(std::path::PathBuf);
-        impl Drop for Scratch {
-            fn drop(&mut self) {
-                if let Err(error) = fs::remove_dir_all(&self.0) {
-                    eprintln!("scratch cleanup {}: {error}", self.0.display());
-                }
-            }
-        }
-        let _scratch = Scratch(root.clone());
+        let scratch_root = openmt2001::fixtures::ScratchDirectory::new("TEST_SCRATCH");
+        let root = scratch_root.0.clone();
         let path = crate::save_menu::write_new(&root, &bytes).unwrap();
         let loaded = fs::read(&path).unwrap();
         let save = SaveFile::parse(&loaded).unwrap();

@@ -1187,12 +1187,16 @@ mod tests {
                     crate::level_startup::RosterCity {
                         categories: &categories,
                         buildings: &buildings,
-                        businesses: businesses.as_slice(),
+                        businesses: businesses.as_mut_slice(),
+                        catalog: &catalog.info,
+                        products: &catalog.products,
+                        ownership: &crate::ai_ownership::Storage::default(),
+                        planner: None,
                         clock: &clock,
                         difficulty: difficulty as i32,
                         building_base: 0x591318,
                     },
-                    &mut |manager, reference| {
+                    &mut |manager, reference, businesses| {
                         let player = manager
                             .players
                             .iter_mut()
@@ -1214,7 +1218,7 @@ mod tests {
                             player.bytes[0x1bc],
                             player.bytes[0x178..0x1ac].try_into().unwrap(),
                             &mapping,
-                            businesses.as_slice(),
+                            businesses,
                             &business_categories,
                             |_| Err("new AI unexpectedly owns an initialized city business".into()),
                         )?;
