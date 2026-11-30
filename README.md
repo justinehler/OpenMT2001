@@ -32,7 +32,7 @@ not launch it.
 Untested alpha builds of `main` for macOS (Apple Silicon), Windows and Linux
 are published every night as the
 [`nightly` pre-release](https://github.com/justinehler/OpenMT2001/releases/tag/nightly).
-They contain only the engine; you still need your own game files.
+They contain the engine and a minimal LGPL FFmpeg decoder; you still need your own game files.
 
 1. Download and extract the archive for your platform.
 2. The builds are unsigned. On macOS, clear the download quarantine on the
@@ -67,8 +67,9 @@ They contain only the engine; you still need your own game files.
    console (or no console) opens setup; a shared terminal does not. `CI` and test
    harnesses disable automatic interactive startup.
 
-Install FFmpeg on PATH, or pass `--ffmpeg /path/to/ffmpeg`; it is required for
-movies and compressed audio, including when using `--menu`.
+FFmpeg is included beside the game (inside `Contents/MacOS` on macOS). To
+override it, pass `--ffmpeg /path/to/ffmpeg` or set `OPENMT2001_FFMPEG`. Movies
+and compressed audio require a decoder, including when using `--menu`.
 
 ### macOS application
 
@@ -119,7 +120,8 @@ Preserve original files and use a separate writable profile directory.
 Modern saves include engine-specific runtime extensions; compatibility with
 loading those saves in the original executable is not established.
 
-Install FFmpeg on PATH, or specify --ffmpeg /path/to/ffmpeg, for original
+For source builds, place FFmpeg beside the game, install it on PATH, or
+specify --ffmpeg /path/to/ffmpeg for original
 movie and compressed audio decoding. --menu skips the opening presentation.
 The intro backdrop follows the original script and live process performance by
 default. `--intro-quality low|medium|high` optionally caps that performance at

@@ -109,7 +109,17 @@ fn sync_graphics_options(
     renderer: &Renderer,
     prepared: &mut PreparedScene,
     graphics: crate::settings_menu::GraphicsLevels,
+    fog_enabled: bool,
 ) -> Result<(), String> {
+    if scene.fog_enabled() != fog_enabled {
+        scene.set_fog_enabled(fog_enabled)?;
+        let cameras = scene
+            .draws
+            .iter()
+            .map(|draw| draw.view_projection.unwrap_or(scene.camera))
+            .collect::<Vec<_>>();
+        renderer.update_cameras(prepared, &cameras, scene.fog)?;
+    }
     let mut changed = scene.apply_water_options(graphics.water_effects, graphics.detail)?;
     changed.extend(scene.apply_halo_options(graphics.halos, graphics.detail)?);
     changed.extend(scene.set_signal_distance(graphics.distance)?);
@@ -1573,6 +1583,7 @@ pub struct Intro {
     frame_target: FrameTarget,
     render_scale: crate::render_settings::RenderScale,
     frame_layout: crate::render_settings::FrameLayout,
+    fog_enabled: bool,
     world_size: [f32; 2],
     engine_page: crate::render_settings::EnginePage,
     engine_page_prepared: Option<(
@@ -1965,6 +1976,9 @@ impl Intro {
                 .set_draw_distance_scale(settings.draw_distance_scale)?;
             assets.scene.reframe(sidewalk_camera)?;
         }
+        if !settings.fog {
+            assets.scene.set_fog_enabled(false)?;
+        }
         let mut renderer = Renderer::from_device_with_scaled_stars(
             presenter.device.clone(),
             presenter.queue.clone(),
@@ -2038,6 +2052,7 @@ impl Intro {
             frame_target,
             render_scale: settings.render_scale,
             frame_layout: settings.frame_layout,
+            fog_enabled: settings.fog,
             world_size: crate::frame_target::world_logical_size(
                 [window.width, window.height],
                 settings.frame_layout,
