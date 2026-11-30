@@ -757,7 +757,7 @@ impl Assets {
             tab,
             strings: strings.iter().map(|s| s.to_vec()).collect(),
             citizen_business_labels: (0..45)
-                .map(|i| Ok(image.text_id(TextEntry::BusinessName(i))?))
+                .map(|i| image.text_id(TextEntry::BusinessName(i)))
                 .collect::<Result<Vec<_>, String>>()?
                 .try_into()
                 .unwrap(),
