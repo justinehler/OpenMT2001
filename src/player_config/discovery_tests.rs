@@ -74,7 +74,7 @@ fn older_and_unrecognized_metadata_is_advisory_and_changes_notice_identity() {
     paths.validate().unwrap();
     let first = version_notice(&paths).unwrap().unwrap();
     assert!(first.message.contains("Executable version: unrecognized"));
-    assert!(first.message.contains("script fixes may be absent"));
+    assert!(first.message.contains("fixes, text or map changes may be absent"));
     fs::write(&paths.executable, b"another synthetic executable").unwrap();
     let second = version_notice(&paths).unwrap().unwrap();
     assert_ne!(first.fingerprint, second.fingerprint);
