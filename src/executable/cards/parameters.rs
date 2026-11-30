@@ -16,7 +16,8 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
 // Independently checked source positions, in SelectionParameters field order.
-const POSITIONS: [[usize; 6]; 3] = [
+const POSITIONS: [[usize; 6]; 4] = [
+    [0x11ab8c, 0x11a178, 0x11ab94, 0x11ac90, 0x11ab64, 0x11a02c],
     [0x11bb8c, 0x11b178, 0x11bb98, 0x11bc90, 0x11bb64, 0x11b02c],
     [0x123b94, 0x123178, 0x123ba0, 0x123c98, 0x123b64, 0x12302c],
     [0x125ba4, 0x125178, 0x125bb0, 0x125ca8, 0x125b64, 0x12502c],
@@ -174,7 +175,7 @@ fn extract(raw: &RawPe<'_>, fast: bool) -> Result<SelectionParameters, Absence> 
     if fast {
         let hash = format!("{:x}", Sha256::digest(raw.file_bytes()));
         if let Some(index) = super::KNOWN.iter().position(|(id, _)| *id == hash)
-            && let Some(positions) = index.checked_sub(1).and_then(|i| POSITIONS.get(i))
+            && let Some(positions) = POSITIONS.get(index)
         {
             let mut values = [0.; 6];
             for (i, offset) in positions.iter().enumerate() {

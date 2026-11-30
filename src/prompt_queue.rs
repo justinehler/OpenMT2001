@@ -258,6 +258,12 @@ pub fn card_request(
     if character >= 10 {
         return Err("card notice character outside original portrait registry".into());
     }
+    let portrait = image
+        .game_data()?
+        .get(crate::game_data::cards::NOTICE_PORTRAITS)
+        .map_or(crate::human_dialog::NO_PORTRAIT, |portraits| {
+            portraits.textures[character as usize]
+        });
     let text = image.text_id(TextEntry::EventNotice(notice.card))?;
     Ok(Request {
         script: None,
@@ -270,9 +276,7 @@ pub fn card_request(
                 .affected
                 .then(|| image.text_id(TextEntry::EventAffected(notice.card)))
                 .transpose()?,
-            portrait: u32::from_le_bytes(
-                image.at(0x541afc + character * 40, 4)?.try_into().unwrap(),
-            ),
+            portrait,
             actor: actor
                 .get(0x158..0x1b8)
                 .ok_or("card notice name truncated")?

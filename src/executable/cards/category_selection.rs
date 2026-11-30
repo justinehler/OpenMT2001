@@ -46,8 +46,8 @@ fn candidate(
     if register >= 4
         || at < 2
         || !matches(code, at - 2, 0x33, 255, Some((0xc0, 0xc0)), 2)
-        || code[at - 1] != 0xc0 | register * 9
-        || code[at + 8] != 0xc0 | register * 9
+        || code[at - 1] != 0xc0 | (register * 9)
+        || code[at + 8] != 0xc0 | (register * 9)
         || code[at + 12] & 7 != register
         || code[at + 17] & 7 != register
     {
@@ -58,7 +58,7 @@ fn candidate(
     if no != at + 21
         || branch(code, at + 19)? != yes
         || !matches(code, no, 0x32, 255, Some((0xc0, 0xc0)), 2)
-        || code[no + 1] != 0xc0 | register * 9
+        || code[no + 1] != 0xc0 | (register * 9)
         || !matches(code, no + 2, 0xc3, 255, None, 1)
         || yes != no + 3
         || !matches(code, yes, 0xb0, 0xf8, None, 2)

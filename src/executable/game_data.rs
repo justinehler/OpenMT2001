@@ -137,6 +137,7 @@ pub fn extract(
     category::register(image, &mut builder)?;
     super::cards::category_selection::register(image, &mut builder)?;
     super::cards::parameters::register(image, &mut builder)?;
+    super::cards::effects::register(image, &mut builder)?;
     super::text_fields::extract(image, &mut builder, &report)?;
     economy::extract(image, &mut builder)?;
     super::transport::extract(image.raw(), &mut builder)?;

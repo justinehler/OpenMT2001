@@ -85,6 +85,30 @@ impl GameItem for SelectionParameters {}
 pub const SELECTION_PARAMETERS: ItemKey<SelectionParameters> =
     ItemKey::new("cards", "selection_parameters", 1);
 
+/// What the money and takeover cards take from the copy, apart from each
+/// card's own record.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EffectParameters {
+    /// Starting values of the lowest-cash and highest-cash searches.
+    pub lowest_cash_start: f32,
+    pub highest_cash_start: f32,
+    pub buyout_factor: f64,
+    /// Categories counted by the two per-property charges.
+    pub transport_categories: [u32; 4],
+    pub utility_categories: [u32; 4],
+}
+impl GameItem for EffectParameters {}
+pub const EFFECT_PARAMETERS: ItemKey<EffectParameters> =
+    ItemKey::new("cards", "effect_parameters", 1);
+
+/// Portrait texture of each character on a card notice.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoticePortraits {
+    pub textures: [u32; 10],
+}
+impl GameItem for NoticePortraits {}
+pub const NOTICE_PORTRAITS: ItemKey<NoticePortraits> = ItemKey::new("cards", "notice_portraits", 1);
+
 /// Complete invented table for tests that exercise one row in a larger PE.
 /// Call before setting the row under test. Production extraction never uses it.
 #[cfg(any(test, feature = "test-support"))]

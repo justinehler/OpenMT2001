@@ -10,6 +10,7 @@ use crate::game_data::{
 use sha2::{Digest, Sha256};
 
 pub(super) mod category_selection;
+pub(super) mod effects;
 pub(super) mod parameters;
 
 // Whole-file identities and independent source positions, never region hashes.

@@ -152,6 +152,25 @@ pub fn authored_membership(
     builder.finish()
 }
 
+/// Card records, their money scale and, when given, the effect values, for
+/// tests of the effects themselves.
+pub fn authored_cards(
+    records: cards::CardRecords,
+    effects: Option<cards::EffectParameters>,
+) -> Result<GameDataStore, String> {
+    let mut builder = StoreBuilder::new(Report::default());
+    builder.declare(cards::RECORDS, SourceId(0), 0, vec![], vec![])?;
+    builder.insert(cards::RECORDS, records, false)?;
+    builder.declare(cards::AMOUNTS, SourceId(0), 0, vec![], vec![])?;
+    builder.insert(cards::AMOUNTS, cards::CardAmounts { scale: 1. }, false)?;
+    builder.declare(cards::EFFECT_PARAMETERS, SourceId(0), 0, vec![], vec![])?;
+    match effects {
+        Some(effects) => builder.insert(cards::EFFECT_PARAMETERS, effects, false)?,
+        None => builder.unavailable(cards::EFFECT_PARAMETERS, Absence::Missing)?,
+    }
+    builder.finish()
+}
+
 /// Constructor/identity tests supply preimages through an explicit resolved
 /// mapping rather than a discoverable executable. Keep that fixture seam here.
 pub fn authored_ai_reset(image: &crate::pe::PeImage<'_>) -> Result<GameDataStore, String> {

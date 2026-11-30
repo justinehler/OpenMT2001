@@ -65,7 +65,10 @@ fn conflicting_scalar_referents_and_nonfinite_values_are_unavailable() {
 #[test]
 #[ignore = "requires supplied executable fixtures"]
 fn supplied_selection_scalars_equal_each_copys_own_positions() {
-    for (fixture, positions) in ["EXE_12", "EXE_13", "EXE"].into_iter().zip(POSITIONS) {
+    for (fixture, positions) in ["EXE_10", "EXE_12", "EXE_13", "EXE"]
+        .into_iter()
+        .zip(POSITIONS)
+    {
         let bytes = std::fs::read(crate::fixtures::path(fixture)).unwrap();
         let image = PeImage::parse(&bytes).unwrap();
         let expected = positions.map(|at| word(&bytes, at).unwrap());

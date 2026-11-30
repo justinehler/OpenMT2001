@@ -208,6 +208,14 @@ pub fn apply(
             }
         }
         8 => {
+            let Ok(half) = context
+                .image
+                .game_data()?
+                .get(crate::game_data::cards::EFFECT_PARAMETERS)
+                .map(|parameters| parameters.buyout_factor)
+            else {
+                return Ok(false);
+            };
             let Some(slot) = business_at(world, target)? else {
                 return Ok(false);
             };
@@ -224,7 +232,6 @@ pub fn apply(
                     .ok_or("event valuation building outside pool")?,
                 0x38,
             )))?;
-            let half = f64::from_le_bytes(context.image.at(0x5250e8, 8)?.try_into().unwrap());
             let mut extra = crate::x87::Sum::from_f32(f32::from_bits(word(business, 0x20)))?;
             extra.mul(crate::x87::Sum::from_f64(half)?);
             value.add(extra);
