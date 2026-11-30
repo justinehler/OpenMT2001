@@ -190,6 +190,107 @@ fn sole_survivor_admits_old_commits_then_promotes_and_commits_departure() {
     assert_eq!(session.queue.snapshot().unwrap()[0].1, 85);
 }
 
+/// The host loses a decided game and leaves while the winner is still behind
+/// the evaluation tick: the successor's own evaluator queues its result behind
+/// the inherited ceiling, and the old host's departure must not overtake it.
+#[test]
+fn queued_result_commits_before_the_departed_hosts_removal() {
+    let bytes = image_bytes();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
+    let board = crate::board::Board::from_v14(&image).unwrap();
+    let mut session = TestSession::new(&image, &board);
+    session.roster.status.current_player = session.roster.manager.players[1].reference;
+    session.world.clock.timing[0] = 10;
+    let (host, client, peer) = worker::tests::playing_pair(false);
+    let hb = host.bind_world(1).unwrap();
+    let mut link = link(client, peer);
+    let mut authority = Adapter::new(hb, true, 0, vec![Some(0), Some(peer)]).unwrap();
+    // The old host decides the game at 25 and grants 50.
+    for command in [
+        live_commands::Command::OutcomeNotice {
+            player: 1,
+            reason: 2,
+        },
+        live_commands::Command::Eliminate { slot: 0 },
+    ] {
+        authority
+            .submit(
+                &host,
+                command,
+                &mut crate::live_commands::Queue::default(),
+                &mut [[0; 0x17c]; 52],
+                Targets::default(),
+                25,
+            )
+            .unwrap();
+    }
+    authority.grant(&host, 25).unwrap();
+    worker::tests::gameplay_fence(&host, hb, &link.worker);
+    drop(host);
+    wait_for_handoff(&mut link, &mut session);
+    assert_eq!(link.commands.deadline(), 50);
+    // The successor reaches the same evaluation and repeats the result.
+    session.world.clock.timing[0] = 25;
+    link.commands
+        .submit(
+            &link.worker,
+            live_commands::Command::OutcomeNotice {
+                player: 1,
+                reason: 2,
+            },
+            &mut session.queue,
+            &mut session.world.city.categories,
+            Targets::default(),
+            25,
+        )
+        .unwrap();
+    assert_eq!(session.queue.snapshot().unwrap().len(), 2);
+    // A frame without network maintenance past the inherited ceiling's window
+    // schedules departures; the next maintenance commits the queued result.
+    session.world.clock.timing[0] = 26;
+    remove_departed(&mut link, &mut session);
+    pump(&mut link, &mut session);
+    remove_departed(&mut link, &mut session);
+    let queued: Vec<_> = session
+        .queue
+        .snapshot()
+        .unwrap()
+        .into_iter()
+        .map(|entry| (entry.1, entry.4))
+        .collect();
+    assert!(
+        matches!(
+            queued.as_slice(),
+            [
+                (
+                    50,
+                    live_commands::Command::OutcomeNotice {
+                        player: 1,
+                        reason: 2
+                    }
+                ),
+                (50, live_commands::Command::Eliminate { slot: 0 }),
+                (
+                    51,
+                    live_commands::Command::OutcomeNotice {
+                        player: 1,
+                        reason: 2
+                    }
+                ),
+                (
+                    51,
+                    live_commands::Command::OutcomeNotice {
+                        player: 0,
+                        reason: 3
+                    }
+                ),
+                (51, live_commands::Command::Eliminate { slot: 0 }),
+            ]
+        ),
+        "queued result or departure out of order"
+    );
+}
+
 #[test]
 fn promotion_with_a_departed_auction_bidder_resolves_once_and_keeps_ticking() {
     let bytes = image_bytes();

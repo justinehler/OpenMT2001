@@ -1112,7 +1112,10 @@ impl Adapter {
                 }
                 continue;
             }
-            if self.commit_deferred(tick) {
+            // Commands queued behind the inherited ceiling already hold lower
+            // serials: they commit first, at the next maintenance (0x450430).
+            // Reserving the pair ahead of them would refuse them as replays.
+            if self.commit_deferred(tick) || !self.pending_local.is_empty() {
                 return Ok(());
             }
             // Owners are unique, so a peer has at most one matching player.
