@@ -335,6 +335,9 @@ fn original_tutorial_ten_navigator_held_pointer_passes() {
                 down: false,
                 repeat: false,
             });
+            // Keyboard sampling queues a dialog reply; the ordinary draw poll
+            // forwards it to the Session before any End effect can be emitted.
+            intro.poll_session_replies().unwrap();
             assert!(
                 intro.inspection.as_ref().unwrap().prompt_reply.is_some(),
                 "physical Return did not dispatch the final prompt dismissal"
