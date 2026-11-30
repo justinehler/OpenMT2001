@@ -26,6 +26,49 @@ struct Panel {
 }
 pub use openmt2001::auction_panel::Info;
 
+fn participant_frame(fill: &mut Surface, [l, t, r, b]: [f32; 4], gradient: [u32; 4]) {
+    fill.rect([l, t, r, b], gradient);
+    // 0x4141a0 outlines both participant frames in opaque RGB (144,144,144).
+    for (a, z) in [
+        ([l, t], [r, t]),
+        ([r, t], [r, b]),
+        ([r, b], [l, b]),
+        ([l, b], [l, t]),
+    ] {
+        fill.line(a, z, 0xff909090);
+    }
+}
+
+#[test]
+fn participant_frame_edges_are_opaque_grey_for_every_status_height() {
+    for height in [15., 23., 45.] {
+        for color in [0x112233, 0x997755] {
+            let gradient = [color | 0xff000000, color | 0xff000000, color, color];
+            let mut fill = Surface::solid();
+            participant_frame(&mut fill, [10., 20., 90., 20. + height], gradient);
+            assert_eq!(fill.vertices.len(), 6 + 4 * 6);
+            for (vertex, alpha) in fill.vertices[6..].iter().zip(&fill.alpha[6..]) {
+                assert_eq!(&vertex[3..6], &[144. / 255.; 3]);
+                assert_eq!(*alpha, 255);
+            }
+            let edges = &fill.vertices[6..];
+            for (edge, [x, y]) in edges.as_chunks::<6>().0.iter().zip([
+                [10., 19.5],
+                [89.5, 20.],
+                [10., 19.5 + height],
+                [9.5, 20.],
+            ]) {
+                assert_eq!(&edge[0][..2], &[x, y]);
+            }
+            assert_eq!(
+                &fill.vertices[0][3..6],
+                &[16, 8, 0].map(|shift| ((color >> shift) & 255) as f32 / 255.)
+            );
+            assert_eq!(fill.alpha[0], 255);
+        }
+    }
+}
+
 #[test]
 #[ignore = "requires original auction panel resources"]
 fn original_auction_panel_resources() {
@@ -655,14 +698,18 @@ impl Assets {
             .get(id)
             .ok_or("Auction language index")?
             .clone();
+        // 0x4e7fe0 does not rescan bytes inserted by an earlier argument.
+        let mut start = 0;
         for value in substitutions {
-            let at = text
+            let at = text[start..]
                 .windows(2)
                 .position(|s| {
                     s[0] == b'%' - 32 && [b'd' - 32, b's' - 32, b'i' - 32].contains(&s[1])
                 })
-                .ok_or("Auction language placeholder")?;
+                .ok_or("Auction language placeholder")?
+                + start;
             text.splice(at..at + 2, value.iter().copied());
+            start = at + value.len();
         }
         self.text_content(surfaces, font, bounds, &text)
     }
@@ -758,15 +805,7 @@ impl Assets {
             let mut fill = Surface::solid();
             fill.rect(rect(bounds.background), [0x7f000000; 4]);
             for [l, t, r, b] in [name_cash, status] {
-                fill.rect([l, t, r, b], gradient);
-                for (a, z) in [
-                    ([l, t], [r, t]),
-                    ([r, t], [r, b]),
-                    ([r, b], [l, b]),
-                    ([l, b], [l, t]),
-                ] {
-                    fill.line(a, z, 0xff000000);
-                }
+                participant_frame(&mut fill, [l, t, r, b], gradient);
             }
             surfaces.push(fill);
             let [l, t, r, b] = name_cash;

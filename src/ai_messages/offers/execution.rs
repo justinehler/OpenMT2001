@@ -80,16 +80,18 @@ fn auction<'a>(world: &'a World<'_>) -> Result<&'a [u8; 128], String> {
 ///4477e0 retains445a20's x87 prestige factor through both multiplications,
 /// rounds through original FTOL, then returns the scaled integer in ST0.
 pub fn category_value(category: &[u8; 380], image: &crate::pe::PeImage<'_>) -> Result<Sum, String> {
+    let parameters = image
+        .game_data()?
+        .get(crate::game_data::ai::OFFER_VALUATION)
+        .map_err(|e| e.to_string())?;
     let mut value = Sum::from_f32(f32::from_bits(word(category, 0x84)))?;
-    value.mul_f32(image.f32_at(0x52502c)?)?;
-    value.add_f32(image.f32_at(0x525034)?)?;
-    value.mul_f32(image.f32_at(0x525b20)?)?;
-    value.mul_f32(image.f32_at(0x525b1c)?)?;
-    value.add(Sum::from_f64(f64::from_le_bytes(
-        image.at(0x5250e8, 8)?.try_into().unwrap(),
-    ))?);
+    value.mul_f32(parameters.prestige_scale)?;
+    value.add_f32(parameters.prestige_offset)?;
+    value.mul_f32(parameters.property_scale)?;
+    value.mul_f32(parameters.value_scale)?;
+    value.add(Sum::from_f64(parameters.rounding_offset)?);
     let mut result = Sum::from_i32(value.ftol_low_word());
-    result.mul_f32(image.f32_at(0x525248)?)?;
+    result.mul_f32(parameters.integer_scale)?;
     Ok(result)
 }
 ///445ef0 accepts x,y,width,depth and converts to445b10's inclusive endpoints.
