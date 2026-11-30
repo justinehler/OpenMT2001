@@ -304,7 +304,7 @@ impl Inspection {
             || self.adjustment.is_some()
             || self.auction.scene.is_some()
             || self.chat_panel.open
-            || self.prompts.request().is_some()
+            || self.prompts.blocks_controls()
             || self
                 .live_status
                 .as_ref()
@@ -1092,10 +1092,10 @@ impl Inspection {
         if self.toolbar_target(menu, blocks).is_some() {
             return true;
         }
-        if self.prompts.request().is_none() && self.comparison_cursor_hover(menu) {
+        if !self.prompts.blocks_controls() && self.comparison_cursor_hover(menu) {
             return true;
         }
-        if self.prompts.request().is_some()
+        if self.prompts.blocks_controls()
             || self
                 .live_status
                 .as_ref()

@@ -148,6 +148,19 @@ fn live_city_panel_tooltips_wait_for_26_interface_updates() {
                 status.tutorial_session = tutorial;
                 status.tutorial_controls.all_disabled = tutorial;
                 status.tutorial_enabled_controls = if tutorial { vec![76] } else { vec![] };
+                if tutorial {
+                    use openmt2001::lua4::Value;
+                    view.prompts.submit(
+                        openmt2001::prompt_queue::script_request(
+                            &[Value::Number(31.), Value::Number(32.), Value::Number(13.)],
+                            true,
+                            false,
+                        )
+                        .unwrap(),
+                    );
+                    assert!(view.prompts.request().is_some());
+                    assert!(!view.prompts.blocks_controls());
+                }
                 for open in [true, false] {
                     view.comparison.as_mut().unwrap().state.open = open;
                     let frame = if open { 9 } else { 0 };
@@ -181,6 +194,7 @@ fn live_city_panel_tooltips_wait_for_26_interface_updates() {
                         view.panel_tooltip(&menu, &assets.selection.blocks)
                             .is_none()
                     );
+                    view.prompts.clear();
                 }
             }
             // The main panel's collapsed toggle already advertises its reopen
