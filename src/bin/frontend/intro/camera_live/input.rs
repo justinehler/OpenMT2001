@@ -60,6 +60,9 @@ impl PhysicalInput {
     pub fn left_shift(&self) -> bool {
         self.left_shift
     }
+    pub fn left_ctrl(&self) -> bool {
+        self.modifiers[0]
+    }
 
     /// Relative device motion (winit `DeviceEvent::MouseMotion`), standing in
     /// for the DirectInput mouse the original polls with `GetDeviceState` in
@@ -149,6 +152,21 @@ mod tests {
         input.key(PhysicalKey::Code(KeyCode::ShiftLeft), true);
         input.unfocus();
         assert!(!input.left_shift());
+    }
+    #[test]
+    fn citizen_first_person_modifier_is_left_ctrl_only_and_clears_on_focus_loss() {
+        use winit::keyboard::{KeyCode, PhysicalKey};
+        let mut input = PhysicalInput::default();
+        input.key(PhysicalKey::Code(KeyCode::ControlRight), true);
+        assert!(!input.left_ctrl());
+        input.key(PhysicalKey::Code(KeyCode::ControlLeft), true);
+        input.consumed();
+        assert!(input.left_ctrl());
+        input.key(PhysicalKey::Code(KeyCode::ControlLeft), false);
+        assert!(!input.left_ctrl());
+        input.key(PhysicalKey::Code(KeyCode::ControlLeft), true);
+        input.unfocus();
+        assert!(!input.left_ctrl());
     }
     use crate::intro::process_frontend::{PhysicalSample, project_camera_sample};
     use openmt2001::camera::BlockCamera;
