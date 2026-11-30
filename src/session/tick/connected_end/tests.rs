@@ -271,3 +271,66 @@ fn offline_end_preserves_flags_and_retained_task() {
     assert!(scheduler.network_enabled && scheduler.network_override);
     assert!(hourly.network_enabled && hourly.network_override);
 }
+
+#[test]
+fn failed_timer_cleanup_retains_connected_end_until_retry() {
+    // Cover both host branches (including explicit session termination) and a
+    // client. The out-of-range timer injects the real finish_local failure.
+    for (host_side, humans) in [(true, 1), (true, 2), (false, 1)] {
+        let (host, client, peer) = workers::playing_pair(false);
+        let (ending, remaining) = if host_side {
+            (host, client)
+        } else {
+            (client, host)
+        };
+        let owner = workers::captured_owner(&ending);
+        let ending = link(ending, host_side, if host_side { 0 } else { peer }, peer);
+        let binding = ending.binding;
+        let mut connected = Some(ending);
+        let players: Vec<_> = (0..humans).map(|_| player(true, 0)).collect();
+        let (mut scheduler, mut hourly) = controls(host_side);
+        let original_task = [1; 20];
+        let mut tasks = vec![original_task];
+        let mut snapshots = Vec::new();
+        assert_eq!(
+            End {
+                connected: &mut connected,
+                task: Some(1),
+                timers: &mut tasks,
+                scheduler: &mut scheduler,
+                hourly: &mut hourly,
+                observe: |effect, _: &[Task], _: &scheduler::Controls, _: &hourly::Controls| {
+                    snapshots.push(effect)
+                },
+            }
+            .runtime(&players),
+            Err("local command timer outside manager".into())
+        );
+        assert!(snapshots.is_empty());
+        assert!(connected.is_some());
+        assert_eq!(owner.validate_binding(binding), Ok(()));
+        assert!(!workers::transport_closed(owner));
+        assert!(scheduler.network_enabled && hourly.network_enabled);
+        assert_eq!(tasks, [original_task]);
+
+        tasks.push(original_task);
+        end_connected(
+            &mut connected,
+            &players,
+            Some(1),
+            &mut tasks,
+            &mut scheduler,
+            &mut hourly,
+        )
+        .unwrap();
+        assert!(connected.is_none());
+        assert!(workers::transport_closed(owner));
+        assert!(owner.validate_binding(binding).is_err());
+        assert!(!scheduler.network_enabled && !scheduler.network_override);
+        assert!(!hourly.network_enabled && !hourly.network_override);
+        assert_eq!(tasks[0], original_task);
+        assert_eq!(tasks[1][0], 0);
+        assert_eq!(&tasks[1][1..], &original_task[1..]);
+        drop(remaining);
+    }
+}

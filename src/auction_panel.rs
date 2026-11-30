@@ -179,6 +179,8 @@ pub struct Auction {
     pub maps: Option<Maps>,
     /// 4661d0 inputs from the controller and its retained 464f60 position.
     pub spotlights: Vec<crate::auction_spotlights::Spotlight>,
+    /// 0x466160 follows the smoothed position only while +0x58 is set.
+    pub floor_marker_x: Option<u32>,
 }
 
 impl Auction {
@@ -201,6 +203,10 @@ impl Auction {
         )?;
         maps.tick = session.world.clock.timing[0] & 31;
         self.maps = Some(maps);
+        self.floor_marker_x =
+            (crate::player_manager::word(&session.world.city.auction.controller.record, 0x58)
+                != u32::MAX)
+                .then_some(session.world.city.auction.presentation.selected[0]);
         self.spotlights = crate::auction_spotlights::from_record(
             &session.world.city.auction.controller.record,
             session.roster.manager.players.len(),

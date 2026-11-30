@@ -75,6 +75,8 @@ impl Intro {
             view.auction.reframe(&self.renderer, self.world_size)?;
             view.auction
                 .update_participants(&self.renderer, &auction.participants)?;
+            view.auction
+                .update_markers(&self.renderer, auction.floor_marker_x)?;
             view.auction_panel
                 .set_projection(crate::auction_panel::projection::Projection::new(
                     self.world_size,
@@ -268,7 +270,7 @@ impl Intro {
             }
 
             if let Some(status) = &view.live_status {
-                presenter.window.set_title(&format!(
+                presenter.set_title(&format!(
                     "OpenMT2001 - auction{}",
                     status
                         .failure

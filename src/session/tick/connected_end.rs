@@ -37,6 +37,12 @@ impl<F: FnMut(Effect, &[Task], &scheduler::Controls, &hourly::Controls)> End<'_,
             self.observed(Effect::ClearFlags);
         }
     }
+    fn validate_task(&self) -> Result<(), String> {
+        if self.task.is_some_and(|index| index >= self.timers.len()) {
+            return Err("local command timer outside manager".into());
+        }
+        Ok(())
+    }
     fn disable_task(&mut self) -> Result<(), String> {
         crate::player_elimination::finish_local(self.task, self.timers)?;
         self.observed(Effect::DisableTask);
@@ -46,6 +52,10 @@ impl<F: FnMut(Effect, &[Task], &scheduler::Controls, &hourly::Controls)> End<'_,
         let Some(connection) = self.connected.as_ref() else {
             return Ok(());
         };
+        // Validate the only fallible local cleanup before retiring or dropping
+        // the link. A failed End retains its owner and can retry with the timer
+        // restored, while a successful End keeps its original effect order.
+        self.validate_task()?;
         if connection.commands.is_host() {
             let mut humans = 0;
             // The original scans six allocated slots, including an active
@@ -88,7 +98,10 @@ impl<F: FnMut(Effect, &[Task], &scheduler::Controls, &hourly::Controls)> End<'_,
     }
     fn elimination(&mut self, call: Call) -> Result<(), String> {
         match call {
-            Call::NetworkFinalize => self.local_network(),
+            Call::NetworkFinalize => {
+                self.validate_task()?;
+                self.local_network();
+            }
             Call::FinishLocal => self.disable_task()?,
             _ => return Err("unrelated elimination effect in network End".into()),
         }

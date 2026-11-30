@@ -12,6 +12,8 @@ pub mod camera_session_service;
 mod direct_end;
 #[path = "live_host/planner_activity.rs"]
 mod planner_activity;
+#[path = "live_host/strategic_activity.rs"]
+mod strategic_activity;
 use auction_camera::AuctionCamera;
 #[path = "live_host/process_runtime.rs"]
 pub mod process_runtime;
@@ -33,10 +35,16 @@ fn property_refresh_broadcast(packet: &openmt2001::player_messages::Packet) -> b
 }
 
 fn synchronization_dialog_active(session: &Session<'_>) -> bool {
-    session
-        .connected
-        .as_ref()
-        .is_some_and(|c| c.synchronization.samples.dialogs.is_active())
+    session.connected.as_ref().is_some_and(|c| {
+        c.synchronization.samples.dialogs.is_active() || c.commands.late_notice.is_waiting()
+    })
+}
+
+/// A native callback boundary at which headless input can be submitted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputPhase {
+    Logic,
+    Interface,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -52,6 +60,8 @@ pub struct Status {
     pub demolition_points: Vec<openmt2001::demolition_effect::Point>,
     /// Applied demolition commands, drained by the next interface status.
     pub demolished_buildings: Vec<u16>,
+    /// Completed sale/takeover callbacks, drained by the next interface status.
+    pub traded_buildings: Vec<usize>,
     pub stats: Option<openmt2001::stats_panel::Snapshot>,
     pub comparison: Option<openmt2001::comparison::Snapshot>,
     pub chat: Option<openmt2001::network::chat::View>,
@@ -336,6 +346,8 @@ pub struct Host {
     game_active: bool,
     stats: Option<openmt2001::stats_panel::State>,
     comparison: Option<openmt2001::comparison::Runtime>,
+    strategic_activity:
+        Option<std::sync::Weak<std::sync::Mutex<openmt2001::strategic_inputs::activity::Activity>>>,
     planner_activity: Option<std::sync::Weak<std::sync::Mutex<openmt2001::build_panel::Activity>>>,
     auction_map_activity:
         Option<std::sync::Weak<std::sync::Mutex<openmt2001::auction_panel::map_hover::Activity>>>,
@@ -370,6 +382,7 @@ pub struct Host {
     pub tutorial_interaction: openmt2001::tutorial_two_interaction::State,
     tutorial_camera_events: Vec<TutorialCameraAction>,
     demolished_buildings: Vec<u16>,
+    traded_buildings: Vec<usize>,
     tutorial_build_type: i32,
     tutorial_build_use: i32,
     direct_end: direct_end::State,
@@ -612,6 +625,7 @@ impl Host {
             game_active: false,
             stats: None,
             comparison: None,
+            strategic_activity: None,
             planner_activity: None,
             auction_map_activity: None,
             report_activity: None,
@@ -643,6 +657,7 @@ impl Host {
             tutorial_interaction: Default::default(),
             tutorial_camera_events: Vec::new(),
             demolished_buildings: Vec::new(),
+            traded_buildings: Vec::new(),
             tutorial_build_type: -1,
             tutorial_build_use: 999,
             direct_end: Default::default(),
@@ -1682,6 +1697,7 @@ impl Host {
             chimney_smoke: session.chimney_smoke.clone(),
             demolition_points: session.demolition_points.clone(),
             demolished_buildings: std::mem::take(&mut self.demolished_buildings),
+            traded_buildings: std::mem::take(&mut self.traded_buildings),
             stats,
             comparison: self.comparison.as_ref().map(|state| state.snapshot.clone()),
             chat: session
@@ -1843,13 +1859,14 @@ impl Host {
     /// A committed 3D navigation pick is admitted by the original tutorial
     /// whitelist before the retained CATCHEVENT_Picked3D callback. Native
     /// 4c3929/4c3979 dispatch 0 for block selection, 4c3beb/4c3cf6 dispatch
-    /// 1 for block entry, and 4c3958 dispatches 2 for building selection.
+    /// 1 for block entry, 4c3958 sends 2 for building selection, and
+    /// 4c3c82 sends 3 before the building-action UI.
     /// The script owns dismissal and the following prompt.
     pub fn tutorial_pick_callback(
         &self,
         pick: openmt2001::tutorial_two_interaction::Pick,
     ) -> Option<i32> {
-        if self.tutorial_controls.picking_disabled {
+        if self.tutorial_controls.picking_disabled || self.direct_end_started() {
             None
         } else {
             self.tutorial_interaction.callback(pick)
@@ -1861,22 +1878,35 @@ impl Host {
         assets: &CommandAssets<'_, '_>,
         pick: openmt2001::tutorial_two_interaction::Pick,
     ) -> Result<bool, String> {
-        if self.failure.is_some() || session.tutorial_state != 1 || !self.tutorial_started {
+        if self.failure.is_some() {
             return Ok(false);
         }
         self.collect_script_prompts(session);
+        // 4c38d0/4c3b80 have no tutorial-byte or active-prompt gate. The
+        // admitted world pick and the live picking flags own this callback.
+        let dispatched =
+            self.dispatch_picked3d(pick, session.world.pause.bytes[3] as i8, |callback| {
+                session.dispatch_session_event("Picked3D", callback, assets, false)
+            })?;
+        self.collect_script_prompts(session);
+        self.settle_direct_end(session, assets);
+        Ok(dispatched)
+    }
+    fn dispatch_picked3d(
+        &self,
+        pick: openmt2001::tutorial_two_interaction::Pick,
+        reason3: i8,
+        mut dispatch: impl FnMut(i32) -> Result<(), String>,
+    ) -> Result<bool, String> {
+        // Central 4ba95a suppresses actions for a positive signed pause byte.
+        // Selection itself does not use this gate.
+        if pick.is_action() && reason3 > 0 {
+            return Ok(false);
+        }
         let Some(callback) = self.tutorial_pick_callback(pick) else {
             return Ok(false);
         };
-        // Tutorials 10/11 attach pick gates to prompts too. The active queue
-        // head supplies the continuation, independently of its button count.
-        session
-            .hooks
-            .script_prompt()
-            .ok_or("Tutorial pick has no active prompt")?;
-        session.dispatch_session_event("Picked3D", callback, assets, false)?;
-        self.collect_script_prompts(session);
-        self.settle_direct_end(session, assets);
+        dispatch(callback)?;
         Ok(true)
     }
     pub fn human_card(
@@ -2300,7 +2330,21 @@ impl Host {
         if self.settle_direct_end(session, assets) || self.stop_retired_camera() {
             return;
         }
-        if !self.running || self.failure.is_some() || session.world.pause.has_reason() {
+        if session
+            .connected
+            .as_ref()
+            .is_some_and(|c| c.commands.late_notice.is_waiting())
+        {
+            self.collect_synchronization_dialog(session);
+            return;
+        }
+        let late_ready = session
+            .connected
+            .as_ref()
+            .is_some_and(|c| c.commands.late_ready());
+        if self.failure.is_some()
+            || ((!self.running || session.world.pause.has_reason()) && !late_ready)
+        {
             return;
         }
         if let Err(error) = self.request_camera(camera_bridge::Operation::CurrentPose) {
@@ -2329,6 +2373,7 @@ impl Host {
         let mut autosave_retired = false;
         let mut autosave_fatal = None;
         let demolished_buildings = &mut self.demolished_buildings;
+        let traded_buildings = &mut self.traded_buildings;
         let omitted = &mut self.pending_presentation;
         let transport_audio = self.transport_audio.clone();
         let auction_audio = self.auction_audio.clone();
@@ -2383,6 +2428,9 @@ impl Host {
             use openmt2001::session::tick::Event;
             if let Event::Tick(tick_event) = &event {
                 construction_sounds.observe_tick(*tick_event);
+            }
+            if let Some(building) = business_trade_panel_building(&event) {
+                traded_buildings.push(building);
             }
             match event {
                 Event::Autosave(request)=>{
@@ -2861,10 +2909,8 @@ impl Host {
                 | Event::Command(openmt2001::live_commands::Event::BusinessTakeover(
                     openmt2001::business_takeover::Call::BuildingPanel(_),
                 )) => {
-                    //407660's unconditional building+3e clear is already applied
-                    //by the transaction. Selected building controls refresh with
-                    //the next authoritative scene snapshot.
-                    omitted.insert(0x407660);
+                    // 407660's building+3e clear is already applied by the
+                    // transaction; the status delivers its selected-panel reset.
                     Ok(0)
                 }
                 Event::AccountPosted(posting)
@@ -2976,6 +3022,18 @@ impl Host {
         assets: &CommandAssets<'_, '_>,
         reply: openmt2001::human_dialog::Reply,
     ) -> Result<(), String> {
+        if let Some(connection) = &mut session.connected
+            && connection.commands.late_notice.dismiss(reply)
+        {
+            self.finish_prompt_callback(session);
+            // Return into the suspended command consumer without advancing
+            // Total or waiting for an enabled logic timer.
+            let iterations = self.policy.scheduler.iterations;
+            self.policy.scheduler.iterations = 0;
+            self.tick(session, assets);
+            self.policy.scheduler.iterations = iterations;
+            return self.failure.clone().map_or(Ok(()), Err);
+        }
         if let Some(connection) = &mut session.connected
             && connection.synchronization.samples.dialogs.dismiss(reply)
         {
@@ -3461,6 +3519,12 @@ impl Host {
             // 0x4207d0 ages the rival activity list, not modal "Card Used" notices.
             self.notices.tick();
             self.market_share.interface_tick();
+            // 43c8e0 delivers event1 to Comparison in the primary UI manager.
+            if mode != 1
+                && let Some(comparison) = &mut self.comparison
+            {
+                comparison.interface_tick();
+            }
         }
         let p = session
             .roster
@@ -3616,6 +3680,13 @@ impl Host {
         }
         Ok(())
     }
+    pub fn auction_button_enabled(&self, button: u32) -> bool {
+        button <= 4
+            && self.auction.as_ref().is_some_and(|auction| {
+                auction.visible && auction.controls.buttons_enabled & (1 << button) != 0
+            })
+    }
+
     pub fn auction_button(
         &mut self,
         session: &mut Session<'_>,
@@ -3646,9 +3717,7 @@ impl Host {
             self.auction.as_mut().unwrap().bid_voice_gate = next;
             return Ok(());
         }
-        if self.auction.as_ref().is_none_or(|auction| {
-            button > 4 || auction.controls.buttons_enabled & (1 << button) == 0
-        }) {
+        if !self.auction_button_enabled(button) {
             return Ok(());
         }
         let player = local_player(session)?;
@@ -3703,6 +3772,24 @@ impl Host {
         elapsed: i32,
         mut boundary: impl FnMut(&mut Self, &mut Session<'_>) -> Result<(), String>,
     ) {
+        self.frame_with_input_boundary(session, assets, elapsed, |host, session, phase| {
+            if phase == InputPhase::Logic {
+                boundary(host, session)
+            } else {
+                Ok(())
+            }
+        });
+    }
+
+    /// Interface input follows the control refresh (414730 message1), before
+    /// the remaining central tail or a later scheduler callback in this frame.
+    pub fn frame_with_input_boundary(
+        &mut self,
+        session: &mut Session<'_>,
+        assets: &CommandAssets<'_, '_>,
+        elapsed: i32,
+        mut boundary: impl FnMut(&mut Self, &mut Session<'_>, InputPhase) -> Result<(), String>,
+    ) {
         if self.stop_retired_camera() || self.failure.is_some() || self.result_completed {
             return;
         }
@@ -3715,9 +3802,14 @@ impl Host {
         if synchronization_dialog_active(session) {
             return;
         }
-        // Network ingress must remain live while group2 logic timers wait.
+        // Client ingress and transport failures remain live while group2
+        // waits; host decisions received from peers use the 5 Hz callback.
         if let Err(error) = session.pump_connected_commands(assets.image, &mut self.policy) {
             self.fail(error);
+            return;
+        }
+        self.collect_synchronization_dialog(session);
+        if synchronization_dialog_active(session) {
             return;
         }
         if self.end_lost_connected_city(session) {
@@ -3845,11 +3937,13 @@ impl Host {
                         .and_then(|()| self.refresh_comparison(session, assets))
                         .and_then(|()| self.refresh_planner(session, assets))
                         .and_then(|()| self.refresh_auction_map(session))
+                        .and_then(|()| self.refresh_strategic(session, assets))
                         .map_err(camera_bridge::RequestError::Failed),
                     // All successful UI early returns converge here. One tail
                     // per actual central callback, never scheduler.iterations.
                     0x4ba580 => self
                         .interface_tick(session, assets)
+                        .and_then(|()| boundary(self, session, InputPhase::Interface))
                         .map_err(camera_bridge::RequestError::Failed)
                         .and_then(|()| self.camera_central_tail(session)),
                     0x450410 => session
@@ -3866,7 +3960,7 @@ impl Host {
                         self.tick(session, assets);
                         if self.failure.is_none()
                             && session.world.clock.timing[0] != before
-                            && let Err(error) = boundary(self, session)
+                            && let Err(error) = boundary(self, session, InputPhase::Logic)
                         {
                             self.fail(error);
                         }
@@ -3952,11 +4046,39 @@ impl Host {
         }
     }
     fn collect_synchronization_dialog(&mut self, session: &mut Session<'_>) {
+        if let Some(connection) = &mut session.connected {
+            if connection.commands.late_ready() {
+                return;
+            }
+            if let Some(request) = connection.commands.late_notice.next_request() {
+                self.pending_prompts.push(request);
+            }
+            if connection.commands.late_notice.is_waiting() {
+                return;
+            }
+        }
         if let Some(connection) = &mut session.connected
             && let Some(request) = connection.synchronization.samples.dialogs.next_request()
         {
             self.pending_prompts.push(request);
         }
+    }
+}
+
+/// Applied sale/takeover callbacks through the shared 0x451448 call.
+/// Selection belongs to the interface, which consumes these pool identities.
+pub fn business_trade_panel_building(
+    event: &openmt2001::session::tick::Event<'_>,
+) -> Option<usize> {
+    use openmt2001::{business_sale, business_takeover, live_commands, session::tick::Event};
+    match event {
+        Event::Command(live_commands::Event::BusinessSale(business_sale::Call::BuildingPanel(
+            building,
+        )))
+        | Event::Command(live_commands::Event::BusinessTakeover(
+            business_takeover::Call::BuildingPanel(building),
+        )) => Some(*building),
+        _ => None,
     }
 }
 
@@ -5211,6 +5333,9 @@ pub(super) mod account_posting_test_support;
 
 #[path = "live_host/interface_controls.rs"]
 mod interface_controls;
+#[cfg(test)]
+#[path = "live_host/picked3d_tests.rs"]
+mod picked3d_tests;
 
 #[cfg(test)]
 #[path = "live_host/restored_card_tests.rs"]

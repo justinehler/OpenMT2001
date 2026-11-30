@@ -1026,3 +1026,79 @@ fn ahead_survivor_is_rejected_when_no_retained_window_can_bridge_the_gap() {
         thread::sleep(Duration::from_millis(5));
     }
 }
+
+#[test]
+fn promoted_departure_retries_the_retained_pair_at_its_original_tick() {
+    for failed_kind in [0x09, 0x0a] {
+        let bytes = image_bytes();
+        let image = crate::pe::PeImage::parse(&bytes).unwrap();
+        let board = crate::board::Board::from_v14(&image).unwrap();
+        let mut session = TestSession::new(&image, &board);
+        let (host, client, peer) = worker::tests::playing_pair(false);
+        host.bind_world(1).unwrap();
+        let mut link = link(client, peer);
+        let mut departed = [false; crate::network::SLOTS];
+        departed[0] = true;
+        link.commands
+            .receive_promotion(link.binding, departed)
+            .unwrap();
+        assert!(link.commands.take_promotion());
+        crate::session::tick::promote_connection(
+            &mut link,
+            &mut session.world.city.pause,
+            &mut session.tasks,
+        )
+        .unwrap();
+        let mut published = Vec::new();
+        assert_eq!(
+            link.commands.remove_departed_with(
+                &session.roster.manager.players,
+                &mut session.queue,
+                &mut session.world.city.categories,
+                25,
+                |message| {
+                    let Message::CommandCommit(commit) = message else {
+                        panic!("unexpected departure message");
+                    };
+                    if commit.request.kind == failed_kind {
+                        return Err("injected promotion publication failure".into());
+                    }
+                    published.push(commit);
+                    Ok(())
+                },
+            ),
+            Err("injected promotion publication failure".into())
+        );
+        assert_eq!(link.commands.departures.front(), Some(&0));
+        assert_eq!(link.commands.advance_deadline(25), Err(Error::Phase));
+        link.commands
+            .remove_departed_with(
+                &session.roster.manager.players,
+                &mut session.queue,
+                &mut session.world.city.categories,
+                26,
+                |message| {
+                    let Message::CommandCommit(commit) = message else {
+                        panic!("unexpected departure message");
+                    };
+                    published.push(commit);
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert!(link.commands.departures.is_empty());
+        assert!(link.commands.pending_departure.is_none());
+        assert_eq!(published.len(), 2);
+        assert_eq!(published[0].request.kind, 0x09);
+        assert_eq!(published[1].request.kind, 0x0a);
+        assert_eq!(published[0].order + 1, published[1].order);
+        assert!(published.iter().all(|commit| commit.due == 50));
+        let queue = session.queue.snapshot().unwrap();
+        assert_eq!(queue.len(), 2);
+        assert!(queue.iter().all(|entry| entry.1 == 50));
+        // A later Lost event uses the same retained table and cannot repeat it.
+        link.commands.lose_peer(0).unwrap();
+        assert!(link.commands.departures.is_empty());
+        assert!(link.commands.advance_deadline(26).is_ok());
+    }
+}

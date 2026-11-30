@@ -735,8 +735,7 @@ impl Load {
                 false,
                 0xffffffff,
             )?;
-            let suffixes = crate::save_menu::DaySuffixes::from_strings(&self.strings);
-            if let Some(modified) = crate::save_menu::format_modified_local(e.modified, suffixes) {
+            if let Some(modified) = crate::save_menu::format_modified_local(e.modified) {
                 ui::text_fit(
                     &mut list_fonts,
                     &self.list_tab,
@@ -752,40 +751,30 @@ impl Load {
         for (part, id) in [(12, 1612), (14, 1615), (16, 1613), (18, 1619), (20, 1703)] {
             shapes.rect(self.bounds[part], [ui::FIELD_HEADER_BAR; 4]);
             shapes.rect(self.bounds[part + 1], [ui::FIELD_VALUE_BAND; 4]);
-            ui::text(
+            information_text(
                 &mut fonts,
                 &self.tab,
                 &self.strings[id],
                 self.bounds[part],
-                true,
                 ui::FIELD_CAPTION_COLOR,
             )?;
         }
         if let Some(entry) = self.chosen.and_then(|i| self.entries.get(i)) {
-            ui::text(
+            information_text(
                 &mut fonts,
                 &self.tab,
                 &self.name_glyphs(&self.tab, &entry.name),
                 self.bounds[13],
-                true,
                 0xffffffff,
             )?;
             if let Ok(words) = entry.metadata {
                 let title = self.level_text.title(words[0], &self.strings);
-                ui::text(
-                    &mut fonts,
-                    &self.tab,
-                    &title,
-                    self.bounds[15],
-                    true,
-                    0xffffffff,
-                )?;
-                ui::text(
+                information_text(&mut fonts, &self.tab, &title, self.bounds[15], 0xffffffff)?;
+                information_text(
                     &mut fonts,
                     &self.tab,
                     &ascii(&words[1].to_string()),
                     self.bounds[17],
-                    true,
                     0xffffffff,
                 )?;
                 let money = f32::from_bits(words[2]);
@@ -795,12 +784,11 @@ impl Load {
                     .ok_or("Load currency symbol missing")?;
                 let suffix = self.strings.get(2244).and_then(|row| row.first()) != Some(&0x4c);
                 let money_text = ui::formatted_float_money(money, symbol, suffix)?;
-                ui::text(
+                information_text(
                     &mut fonts,
                     &self.tab,
                     &money_text,
                     self.bounds[19],
-                    true,
                     0xffffffff,
                 )?;
                 if let Some(description) = self.level_text.description(words[0], &self.strings) {
@@ -917,6 +905,18 @@ fn row_columns([left, top, right, bottom]: [f32; 4]) -> ([f32; 4], [f32; 4]) {
         [left + 3., top, left + 151., bottom],
         [left + 155., top, right, bottom],
     )
+}
+
+/// 4940f0 configures every information caption and value with style 9;
+/// 4406a0 centres using the row's glyph extent measured by 4e79b0.
+fn information_text(
+    pages: &mut [Surface],
+    tab: &[u8],
+    encoded: &[u8],
+    bounds: [f32; 4],
+    color: u32,
+) -> Result<(), String> {
+    ui::text_widget_style9(pages, tab, encoded, bounds, color)
 }
 
 #[cfg(test)]
@@ -1207,11 +1207,8 @@ mod tests {
         );
         for row in [original_row, writable_row] {
             assert!(
-                crate::save_menu::format_modified_local(
-                    load.entries[row].modified,
-                    crate::save_menu::DaySuffixes::from_strings(&load.strings)
-                )
-                .is_some_and(|text| text.contains(&(b':' - 32)) && text.contains(&0))
+                crate::save_menu::format_modified_local(load.entries[row].modified)
+                    .is_some_and(|text| text.contains(&(b':' - 32)) && text.contains(&0))
             );
         }
         let (name, time) = row_columns([20., 40., 300., 54.]);
@@ -1295,7 +1292,6 @@ mod tests {
 
     /// Caption bars and value bands of Name, Scenario, Time, Cash and Scenario
     /// Information in the original load_menu_V2.tm (640x480 panel units).
-    #[cfg(feature = "capture")]
     const ORIGINAL_LOAD_FIELDS: [([f32; 4], [f32; 4]); 5] = [
         (
             [337.91446, 98.10548, 604.47546, 116.04093],
@@ -1318,6 +1314,46 @@ mod tests {
             [337.91446, 287.08127, 604.495, 378.99414],
         ),
     ];
+    #[test]
+    fn information_text_centres_year_and_captions_by_glyph_extent() {
+        // Synthetic digits have the year row's 11-pixel height and 3-pixel
+        // y-offset. A taller W ensures this uses row extent, not line height.
+        let mut tab = vec![0; 4 + 96 * 44];
+        tab[..4].copy_from_slice(&96u32.to_le_bytes());
+        for glyph in 0..96 {
+            let at = 4 + glyph * 44;
+            tab[at + 32..at + 36].copy_from_slice(&8i32.to_le_bytes());
+            tab[at + 36..at + 40].copy_from_slice(&11i32.to_le_bytes());
+            tab[at + 40..at + 44].copy_from_slice(&3i32.to_le_bytes());
+        }
+        let w_height = 4 + usize::from(b'W' - 32) * 44 + 36;
+        tab[w_height..w_height + 4].copy_from_slice(&20i32.to_le_bytes());
+        let mut pages = vec![Surface::solid(); 2];
+        let year_bounds = ORIGINAL_LOAD_FIELDS[2].1;
+        information_text(&mut pages, &tab, &ascii("1930"), year_bounds, 0xffffffff).unwrap();
+        // trunc(203.2561) + trunc((17.9795 - 14) / 2) = 204;
+        // then the glyph's +3 offset and the D3D8 -0.5 pixel correction.
+        assert_eq!(pages[0].vertices.len(), 24);
+        for glyph in pages[0].vertices.as_chunks::<6>().0 {
+            let top = glyph.iter().map(|v| v[1]).fold(f32::INFINITY, f32::min);
+            assert_eq!(top, 206.5);
+        }
+        for (caption, value) in ORIGINAL_LOAD_FIELDS {
+            for (bounds, color) in [(caption, ui::FIELD_CAPTION_COLOR), (value, 0xffffffff)] {
+                let mut pages = vec![Surface::solid(); 2];
+                information_text(&mut pages, &tab, &ascii("1930"), bounds, color).unwrap();
+                let expected =
+                    bounds[1].trunc() + ((bounds[3] - bounds[1] - 14.) * 0.5).trunc() + 2.5;
+                let top = pages[0]
+                    .vertices
+                    .iter()
+                    .map(|v| v[1])
+                    .fold(f32::INFINITY, f32::min);
+                assert_eq!(top, expected);
+            }
+        }
+    }
+
     #[test]
     #[cfg(feature = "capture")]
     #[ignore = "requires original v1.4 inputs and an offscreen graphics device"]
