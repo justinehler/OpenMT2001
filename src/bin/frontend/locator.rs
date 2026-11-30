@@ -1,5 +1,7 @@
 //! Original40f260 Locator business list and live report navigation.
 use crate::ui::{self, Surface};
+#[path = "locator/activity.rs"]
+pub mod activity;
 #[path = "locator/navigator_report.rs"]
 mod navigator_report;
 #[path = "locator/report_text.rs"]
@@ -2290,6 +2292,7 @@ impl Assets {
         player.set_visible_rows(self.finance_layout().list.visible_rows());
         Ok(Locator {
             strategic_state: None,
+            activity: Default::default(),
             city_info: false,
             city_people: None,
             people_mode: 0,
@@ -2366,6 +2369,7 @@ impl Assets {
         message_counter: &mut u32,
     ) -> Result<PreparedScene, String> {
         let mut surfaces = Vec::new();
+        let colors = colors.or_else(|| state.activity_colors());
         let layers = state.map_layers();
         // 0x42a752 submits residents on every City View page. Other pages
         // retain the marker mode selected by City Information (global5336bc).
@@ -3309,7 +3313,15 @@ impl Assets {
         let owned = state
             .strategic_state
             .as_ref()
-            .and_then(|s| (s.owned_index != u32::MAX).then_some(s.owned_index));
+            .and_then(|s| (s.owned_index != u32::MAX).then_some(s.owned_index))
+            .or_else(|| match state.hover {
+                Some(Action::OwnedBusiness(index)) => scene
+                    .inspection_buildings
+                    .get(index)
+                    .and_then(|b| b.runtime_slot.or(b.saved_slot))
+                    .and_then(|slot| state.activity_owned_reference(slot)),
+                _ => None,
+            });
         for building in &scene.inspection_buildings {
             let base = if let Some(colors) = colors {
                 let slot = building
@@ -3500,6 +3512,7 @@ fn tutorial_event(action: Action) -> Option<u32> {
     }
 }
 pub struct Locator {
+    activity: activity::View,
     strategic_state: Option<strategic::State>,
     saved_panels: bool,
     catalog: Option<BusinessCatalog>,
@@ -3697,6 +3710,7 @@ impl Locator {
         visible: usize,
         owned_visible: usize,
     ) -> Result<(), String> {
+        self.activity = old.activity.clone();
         self.flash_tick = old.flash_tick;
         // Resolve the financial roster slot, never the old roster position.
         let selected = old
@@ -3876,6 +3890,9 @@ impl Locator {
         if self.strategic_state.is_some() {
             return;
         } //owned rows update in the synchronous native callback
+        if self.refresh_activity_owned(&scene.inspection_buildings) {
+            return;
+        }
         let mut rows = Vec::new();
         if let Some(current) = self.player.current {
             for category in 0..52 {
@@ -6406,6 +6423,7 @@ pub mod refresh_ui_tests {
     pub fn fresh() -> Locator {
         Locator {
             strategic_state: None,
+            activity: Default::default(),
             city_info: false,
             city_people: None,
             people_mode: 0,

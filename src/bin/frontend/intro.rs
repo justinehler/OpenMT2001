@@ -81,7 +81,9 @@ fn update_locator_financial(
     status: &crate::live_host::Status,
 ) -> Result<(), String> {
     if let (Some(locator), Some(snapshot)) = (locator, status.financial.as_ref()) {
-        locator.apply_financial_snapshot(snapshot.clone())?;
+        if !locator.activity_watched() {
+            locator.apply_financial_snapshot(snapshot.clone())?;
+        }
     }
     Ok(())
 }
@@ -1244,6 +1246,7 @@ enum FreshRequest {
         category: usize,
         reply: mpsc::Sender<Result<crate::build_panel::Context, String>>,
     },
+    WatchStrategic(std::sync::Weak<std::sync::Mutex<crate::locator::activity::Activity>>),
     WatchPlanning(std::sync::Weak<std::sync::Mutex<crate::build_panel::Activity>>),
     BuildDrag {
         category: usize,
