@@ -6,6 +6,8 @@
 //! data.at(0x123456, 4);
 //! # }
 //! ```
+pub mod economy;
+
 use crate::executable::notice::{Report, State};
 pub mod transport;
 use std::{
@@ -15,8 +17,9 @@ use std::{
 };
 
 pub mod process;
+pub mod residents;
 
-pub const CATALOGUE_REVISION: u16 = 1;
+pub const CATALOGUE_REVISION: u16 = 3;
 
 /// Engine-authored catalogue identity. A major change defines a new schema.
 /// Names are static catalogue declarations; a future pack reader must match
@@ -460,3 +463,10 @@ pub const COMMODITY_LABELS: ItemKey<CatalogLabels> =
 
 #[cfg(test)]
 mod tests;
+
+pub mod ai;
+pub mod world;
+
+pub mod presentation;
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;

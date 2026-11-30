@@ -386,27 +386,82 @@ fn original_modified_v14_context_still_starts() {
 }
 
 #[test]
-fn new_font_signatures_reject_padding_without_requalifying_startup_metadata() {
-    let (mut bytes, mut anchors, bindings) = fixture(false, false);
-    for anchor in anchors.iter().filter(|anchor| anchor.root == 0) {
+fn context_minimum_excludes_padding_and_masked_operands() {
+    let (mut bytes, anchors, _) = fixture(false, false);
+    let operand = anchors[0].operand;
+    let references: Vec<_> = RawPe::parse(&bytes)
+        .unwrap()
+        .relocations()
+        .iter()
+        .map(|relocation| relocation.address.0)
+        .collect();
+    for padding in [0x00, 0x90, 0xcc] {
+        for effective_len in [63, 64] {
+            // Authored context: the relocation's four bytes are deliberately
+            // non-padding too, but must not contribute to the minimum.
+            bytes[0x400..0x400 + WINDOW].fill(padding);
+            bytes[0x400..0x400 + effective_len].fill(0x31);
+            bytes[0x400 + PREFIX as usize..0x404 + PREFIX as usize].fill(0x31);
+            let raw = RawPe::parse(&bytes).unwrap();
+            assert_eq!(
+                context(&raw, &references, operand).is_some(),
+                effective_len == 64,
+                "padding {padding:02x}, effective length {effective_len}"
+            );
+        }
+    }
+    for effective_len in [62, 63] {
+        bytes[0x400..0x400 + WINDOW].fill(0xcc);
+        bytes[0x400..0x400 + effective_len].fill(0x31);
+        // A relative call contributes its opcode, but not its displacement.
+        bytes[0x400 + 100] = 0xe8;
+        bytes[0x400 + 101..0x400 + 105].fill(0x31);
+        assert_eq!(
+            context(&RawPe::parse(&bytes).unwrap(), &references, operand).is_some(),
+            effective_len == 63
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires supplied 1.0, 1.2, 1.3 and 1.4 executables"]
+fn original_contexts_have_unique_references() {
+    for key in ["EXE_10", "EXE_12", "EXE_13", "EXE"] {
+        let bytes = std::fs::read(crate::fixtures::path(key)).unwrap();
         let raw = RawPe::parse(&bytes).unwrap();
-        let offset = raw
-            .file_offset(UserVa(anchor.operand - PREFIX), WINDOW)
-            .unwrap()
-            .0;
-        // Authored padding fixture: no source code or source fingerprint.
-        bytes[offset..offset + WINDOW].fill(0x90);
-        put(&mut bytes, offset + PREFIX as usize, bindings[0].native.0);
+        let references: Vec<_> = raw
+            .relocations()
+            .iter()
+            .map(|relocation| relocation.address.0)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let mut matches: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for &operand in &references {
+            if let Some(digest) = context(&raw, &references, operand) {
+                matches.entry(digest).or_default().push(operand);
+            }
+        }
+        let known = known_layout(&raw, contexts::KNOWN_CODE).unwrap();
+        let fields = reference_candidates(&raw, ROOTS, contexts::ANCHORS).unwrap();
+        assert!(fields.iter().all(|candidates| candidates.len() <= 1));
+        if let Some(schema) = &known {
+            for (candidates, binding) in fields.iter().zip(schema.bindings()) {
+                assert_eq!(candidates, &BTreeSet::from([binding.native.0]), "{key}");
+            }
+        }
+        eprintln!("process roots {key}: {fields:?}");
+        for anchor in contexts::ANCHORS {
+            let operands = matches.get(&anchor.digest).cloned().unwrap_or_default();
+            if anchor.root == 10 {
+                assert_eq!(operands.len(), 1, "{key}: required context must match");
+            }
+            if key == "EXE" {
+                assert!(
+                    operands.contains(&anchor.operand),
+                    "every anchor must pass the minimum"
+                );
+            }
+        }
     }
-    let raw = RawPe::parse(&bytes).unwrap();
-    let mut references: Vec<_> = raw.relocations().iter().map(|r| r.address.0).collect();
-    references.sort_unstable();
-    for anchor in anchors.iter_mut().filter(|anchor| anchor.root == 0) {
-        anchor.digest = context(&raw, &references, anchor.operand).unwrap();
-        assert!(context_checked(&raw, &references, anchor.operand, true).is_none());
-    }
-    // Existing startup metadata keeps its qualification. Applying the new
-    // font-only bound to it must not silently remove an established binding.
-    assert_eq!(discover(&raw, &anchors).unwrap().bindings(), bindings);
-    assert!(reference_candidates(&raw, ROOTS, &anchors, true).unwrap()[0].is_empty());
 }

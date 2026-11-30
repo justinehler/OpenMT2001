@@ -86,8 +86,7 @@ pub(crate) fn extract(raw: &RawPe<'_>) -> Result<FontSelector, Absence> {
 }
 
 fn discover(raw: &RawPe<'_>, anchors: &[Anchor]) -> Result<FontSelector, Absence> {
-    let candidates =
-        reference_candidates(raw, FIELDS, anchors, true).map_err(|_| Absence::Malformed)?;
+    let candidates = reference_candidates(raw, FIELDS, anchors).map_err(|_| Absence::Malformed)?;
     // Ambiguity has precedence over absence, so no competing mapping is hidden.
     if candidates.iter().any(|fields| fields.len() > 1) {
         return Err(Absence::Ambiguous);

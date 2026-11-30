@@ -1,6 +1,7 @@
 //! The boundary between the user's executable and the engine's 1.4 data keys.
 //! All parsing is read-only; native code and addresses are never executed.
 
+pub mod ai;
 pub mod derived;
 pub mod game_data;
 pub mod identity;
@@ -8,9 +9,13 @@ pub(crate) mod instruction_shape;
 pub mod known;
 pub mod model_references;
 pub mod notice;
+pub mod presentation;
 pub mod process;
 pub mod raw_pe;
 pub mod registrations;
+#[cfg(any(test, feature = "test-support"))]
+pub mod resident_testing;
+mod residents;
 pub mod resolver;
 pub mod schema;
 pub mod text;

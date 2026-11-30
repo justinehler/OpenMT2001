@@ -305,15 +305,9 @@ fn locate(
                 })
                 .collect();
             if fields.iter().any(|field| field.is_empty()) {
-                let discovered = reference_fields(
-                    raw,
-                    FIELDS,
-                    anchors,
-                    true,
-                    Storage::Text,
-                    Evidence::Alternatives,
-                )
-                .map_err(|_| Absence::Malformed)?;
+                let discovered =
+                    reference_fields(raw, FIELDS, anchors, Storage::Text, Evidence::Alternatives)
+                        .map_err(|_| Absence::Malformed)?;
                 for (field, extra) in fields.iter_mut().zip(discovered) {
                     if field.is_empty() {
                         *field = extra;
@@ -323,15 +317,8 @@ fn locate(
             return Ok(fields);
         }
     }
-    reference_fields(
-        raw,
-        FIELDS,
-        anchors,
-        true,
-        Storage::Text,
-        Evidence::Alternatives,
-    )
-    .map_err(|_| Absence::Malformed)
+    reference_fields(raw, FIELDS, anchors, Storage::Text, Evidence::Alternatives)
+        .map_err(|_| Absence::Malformed)
 }
 #[cfg(test)]
 fn extract(raw: &RawPe<'_>) -> Result<FontPaths, Absence> {
