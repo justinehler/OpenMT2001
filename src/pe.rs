@@ -64,23 +64,35 @@ impl<'a> PeImage<'a> {
         }
     }
 
-    /// Typed registration products are discovered in the native image even
-    /// when ordinary reads use a resolved canonical data view.
-    pub fn registrations(
+    /// Native input for typed extractors. Ordinary game payload reads retain
+    /// the canonical at() boundary; native addresses never enter dispatch.
+    pub fn raw(&self) -> &RawPe<'_> {
+        match &self.view {
+            View::Identity { raw, .. } => raw,
+            View::Resolved(data) => data.raw(),
+        }
+    }
+
+    /// Cached typed products, including the native binding graph that other
+    /// registration families must agree with.
+    pub fn registration_data(
         &self,
-        family: crate::executable::schema::RegistrationFamily,
-    ) -> Result<&[crate::executable::schema::Registration], String> {
+    ) -> Result<&crate::executable::registrations::Registrations, String> {
         match &self.view {
             View::Identity { raw, .. } => self
                 .registrations
                 .get_or_init(|| crate::executable::registrations::Registrations::discover(raw))
                 .as_ref()
-                .map_err(Clone::clone)?
-                .family(family),
-            View::Resolved(data) => data
-                .registrations(family)
-                .map_err(|error| error.to_string()),
+                .map_err(Clone::clone),
+            View::Resolved(data) => data.registration_data().map_err(|error| error.to_string()),
         }
+    }
+
+    pub fn registrations(
+        &self,
+        family: crate::executable::schema::RegistrationFamily,
+    ) -> Result<&[crate::executable::schema::Registration], String> {
+        self.registration_data()?.family(family)
     }
 
     pub fn f32_at(&self, address: u32) -> Result<f32, String> {

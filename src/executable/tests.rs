@@ -212,7 +212,7 @@ fn derived_and_normalized_slices_borrow_the_owner() {
     ));
     assert!(matches!(
         data.registrations(RegistrationFamily::Blocks),
-        Err(ResolveError::UnresolvedRegistrations(_))
+        Err(ResolveError::Malformed(_))
     ));
 }
 

@@ -37,6 +37,13 @@ impl ExecutableData {
         &self.resolution
     }
 
+    pub fn registration_data(&self) -> Result<&registrations::Registrations, ResolveError> {
+        self.registrations
+            .get_or_init(|| registrations::Registrations::discover(&self.raw))
+            .as_ref()
+            .map_err(|error| ResolveError::Malformed(error.clone()))
+    }
+
     pub fn view(&self) -> crate::pe::PeImage<'_> {
         crate::pe::PeImage::resolved(self)
     }
@@ -56,10 +63,7 @@ impl Resolver for ExecutableData {
     }
 
     fn registrations(&self, family: RegistrationFamily) -> Result<&[Registration], ResolveError> {
-        self.registrations
-            .get_or_init(|| registrations::Registrations::discover(&self.raw))
-            .as_ref()
-            .map_err(|error| ResolveError::Malformed(error.clone()))?
+        self.registration_data()?
             .family(family)
             .map_err(|_| ResolveError::UnresolvedRegistrations(family))
     }

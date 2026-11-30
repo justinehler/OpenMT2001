@@ -302,6 +302,10 @@ fn validate_numeric_binder(raw: &RawPe<'_>, start: UserVa) -> Result<(), String>
         }
         let (instruction, len) = decode_instruction(&buffer[..length], address)
             .ok_or("unsupported numeric binder instruction")?;
+        raw.at(address, len)?;
+        if !section_has(raw, address, EXECUTE) {
+            return Err("numeric binder left executable section".into());
+        }
         match instruction {
             Instruction::Nop => {}
             Instruction::PushRegister(_) => stack -= 4,
@@ -331,7 +335,7 @@ fn validate_numeric_binder(raw: &RawPe<'_>, start: UserVa) -> Result<(), String>
                 width: 4,
                 base: 4,
                 displacement,
-            } if stack + displacement == 4 => float_loads += 1,
+            } if stack.checked_add(displacement) == Some(4) => float_loads += 1,
             Instruction::FloatStorePop {
                 width: 8,
                 base: 4,
