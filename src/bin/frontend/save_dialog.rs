@@ -590,6 +590,8 @@ pub struct View {
     scroll_capture: Option<(usize, [f32; 2])>,
     pressed: Option<Button>,
     held: bool,
+    /// The current press has had no held service yet.
+    unserviced_press: bool,
     cue_latch: Option<CueTarget>,
     modal: Option<Modal>,
     modal_pressed: Option<bool>,
@@ -822,6 +824,7 @@ impl View {
         if !self.visible || !self.held || self.busy || self.modal.is_some() {
             return false;
         }
+        self.unserviced_press = false;
         let Some((index, origin)) = self.scroll_capture else {
             // 0x431c90 event 5 selects each valid hovered row; 0x4981d0
             // refreshes details/actions. Press and release leave it alone.
@@ -869,6 +872,12 @@ impl View {
         if !self.visible {
             return None;
         }
+        // A click that ends before any held service gets one before its
+        // release. The original drops it; a tap can deliver both edges at once.
+        if !pressed && std::mem::take(&mut self.unserviced_press) {
+            self.drag(assets, pointer);
+        }
+        self.unserviced_press = pressed;
         self.held = pressed;
         if !pressed {
             self.cue_latch = None;
@@ -1227,7 +1236,11 @@ mod tests {
         assert!(view.mouse(&assets, None, false).is_none());
         assert!(!view.drag(&assets, a));
         assert_eq!(view.selected_name(), Some("Save 1"));
-        // Release itself never samples the row beneath it.
+        // A click shorter than a held service still selects its row.
+        view.mouse(&assets, a, true);
+        view.mouse(&assets, a, false);
+        assert_eq!(view.selected_name(), Some("Save 0"));
+        // Release itself never samples the row beneath a serviced press.
         view.mouse(&assets, b, true);
         view.drag(&assets, b);
         view.mouse(&assets, a, false);

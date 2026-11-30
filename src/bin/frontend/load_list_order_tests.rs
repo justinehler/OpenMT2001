@@ -30,6 +30,7 @@ fn synthetic_load(root: &Path, profile: &Path, imports: &Path) -> Load {
         profile_root: profile.to_path_buf(),
         entries: Vec::new(),
         chosen: None,
+        unserviced_press: false,
         first: 0,
         description_first: 0,
         over_description: false,
@@ -277,6 +278,17 @@ fn held_load_rows_refresh_details_and_preserve_import_guards() {
     assert!(load.held_pointer(Some(3), point(0)));
     assert_eq!(load.chosen, Some(0));
     assert!(load.generic_button_enabled(0) && load.generic_button_enabled(2));
+    // A click that ends before any held service still selects, only once.
+    load.chosen = None;
+    load.press();
+    assert!(load.release_unserviced(Some(3), point(0)));
+    assert_eq!(load.chosen, Some(0));
+    assert!(!load.release_unserviced(Some(3), point(1)));
+    // A serviced press is not sampled again at its release.
+    load.press();
+    load.held_pointer(Some(3), point(0));
+    assert!(!load.release_unserviced(Some(3), point(1)));
+    assert_eq!(load.chosen, Some(0));
     load.description_first = 4;
     load.message = Some("previous failure".into());
     assert!(load.held_pointer(Some(3), point(1)));

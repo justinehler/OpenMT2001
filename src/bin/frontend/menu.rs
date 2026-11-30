@@ -1132,6 +1132,15 @@ impl Menu {
             self.dirty = true;
         }
         if pressed {
+            self.load.press();
+        } else if self.load.visible
+            && self.pressed
+            && let Some(point) = self.pointer_position
+            && self.load.release_unserviced(self.pressed_origin, point)
+        {
+            self.dirty = true;
+        }
+        if pressed {
             self.pressed_origin = self.selected;
             if self.load.visible
                 && let Some(point) = self.pointer_position
@@ -1999,8 +2008,8 @@ mod settings_route_tests {
         menu.mouse_button(false);
         assert_eq!(
             selected_path(&mut menu),
-            Some(profile.join("saves/B.sav")),
-            "release does not select A"
+            Some(profile.join("saves/A.sav")),
+            "a click shorter than a service still selects its row"
         );
     }
     #[test]
