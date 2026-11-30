@@ -86,6 +86,7 @@ pub fn extract(
         }
     }
     category::register(image, &mut builder)?;
+    super::presentation::extract(image.raw(), &mut builder)?;
     builder.finish()
 }
 

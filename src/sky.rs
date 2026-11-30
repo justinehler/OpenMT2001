@@ -58,15 +58,12 @@ pub fn celestial_quads(
 /// Original004c3de0 compacts the embedded catalog in input order, retaining
 /// positive Y. Coordinates are already in the original sky coordinate system.
 pub fn stars(image: &crate::pe::PeImage<'_>) -> Result<Vec<Star>, String> {
-    let data = image.at(0x54cda8, 584 * 16)?;
+    let data = image.game_data()?;
+    let Ok(catalogue) = data.get(crate::game_data::presentation::STARS) else {
+        return Ok(Vec::new());
+    };
     let mut stars = Vec::new();
-    for record in data.chunks_exact(16) {
-        let values: [f32; 4] = std::array::from_fn(|i| {
-            f32::from_le_bytes(record[i * 4..i * 4 + 4].try_into().unwrap())
-        });
-        if !values.into_iter().all(f32::is_finite) {
-            return Err("non-finite original star record".into());
-        }
+    for values in &catalogue.records {
         if values[1] > 0. {
             let converted = (f64::from(values[3]) * -32.).trunc() as i32;
             let alpha = 128i32.wrapping_sub(converted).min(255);

@@ -468,5 +468,6 @@ mod tests;
 pub mod ai;
 pub mod world;
 
+pub mod presentation;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
