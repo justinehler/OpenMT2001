@@ -113,15 +113,29 @@ fn resolve_options(
         }
         return resolve(overrides, setup, launch);
     }
-    // Explicit source options, tests and CI never invoke native controls.
-    let file = config_path()?;
-    let mut config = Config::load(&file)?;
+    resolve_source_at(overrides, setup, options, &config_path()?)
+}
+
+// This is also the test boundary: no environment mutation and no native controls.
+fn resolve_source_at(
+    overrides: &[(String, PathBuf)],
+    setup: bool,
+    options: Options,
+    file: &Path,
+) -> Result<Option<GamePaths>, String> {
+    let mut config = Config::load(file)?;
     let reuse_saved = options.source.is_none();
-    let source = options.source.or_else(|| {
-        config.extensions.get("setup_source")
-            .and_then(|value| serde_json::from_value::<SourceSpec>(value.clone()).ok())
-            .map(|spec| spec.path)
-    }).ok_or("No game source supplied. Use --source /path/to/game-or-disc.iso --non-interactive [--setup to save].")?;
+    let saved_source = config
+        .extensions
+        .get("setup_source")
+        .and_then(|value| serde_json::from_value::<SourceSpec>(value.clone()).ok());
+    let source = options.source.or_else(|| saved_source.as_ref().map(|spec| spec.path.clone()))
+        .ok_or("No game source supplied. Use --source /path/to/game-or-disc.iso --non-interactive [--setup to save].")?;
+    let locale = options.locale.or_else(|| {
+        reuse_saved
+            .then(|| saved_source.map(|spec| spec.locale))
+            .flatten()
+    });
     let data = options
         .data_dir
         .map(Ok)
@@ -142,11 +156,11 @@ fn resolve_options(
         }),
         error: None,
         save: setup,
-        locale: options.locale,
+        locale,
     };
     let result = resolve_workflow(
         true,
-        &file,
+        file,
         GamePaths::default(),
         &mut dialogs,
         || Ok(data.clone()),
@@ -172,6 +186,34 @@ fn resolve_options(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn saved_source_keeps_the_selected_locale_on_unattended_setup() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = crate::player_config::discovery::tests::tree(&temp.path().join("source"));
+        let language = source.assets.join("language/ger");
+        std::fs::create_dir_all(&language).unwrap();
+        for name in ["tycoon.off", "tycoon.bin", "Warning.tga", "loading.tga"] {
+            std::fs::write(language.join(name), b"invented language data").unwrap();
+        }
+        let file = temp.path().join("config/config.json");
+        let options = Options {
+            source: Some(source.assets),
+            locale: Some("ger".into()),
+            ..Options::default()
+        };
+        let first = resolve_source_at(&[], true, options, &file)
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.language, language);
+        let again = resolve_source_at(&[], true, Options::default(), &file)
+            .unwrap()
+            .unwrap();
+        assert_eq!(again.language, language);
+        assert_eq!(
+            Config::load(&file).unwrap().extensions["setup_source"]["locale"],
+            "ger"
+        );
+    }
     #[test]
     fn unattended_source_uses_the_same_report_and_only_saves_on_request() {
         let temp = tempfile::tempdir().unwrap();
