@@ -32,12 +32,6 @@ impl<'a> Models<'a> {
                 } else {
                     None
                 };
-                if mesh.is_none() {
-                    crate::content_notice::once(
-                        crate::content_notice::Feature::RoadModels,
-                        "transport.road_model_references: optional vehicle appearance unavailable; check source assets.",
-                    );
-                }
                 if lod == 0 {
                     definitions.push(
                         mesh.as_ref()
@@ -61,9 +55,17 @@ impl<'a> Models<'a> {
             .map(String::as_str)
     }
     pub fn source(&self, slot: usize, lod: bool) -> Option<&CachedMesh<'a>> {
-        self.meshes
+        let mesh = self
+            .meshes
             .get(slot.checked_mul(2)?.checked_add(usize::from(lod))?)?
-            .as_ref()
+            .as_ref();
+        if lod && mesh.is_none() && self.definition(slot).is_some() {
+            crate::content_notice::once(
+                crate::content_notice::Feature::RoadModels,
+                "transport.road_model_references: optional vehicle LOD unavailable; check source assets.",
+            );
+        }
+        mesh
     }
     pub fn definition(&self, slot: usize) -> Option<&[u8; 116]> {
         self.definitions.get(slot)?.as_ref()

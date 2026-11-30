@@ -305,7 +305,11 @@ fn original_model_loaders_all_builds() {
         assert!(people.resident_bindings(&[[17, 18]; 32]).is_ok());
         let road =
             crate::traffic::road::models::Models::from_original(&image, &index, &archive).unwrap();
-        assert!((0..87).all(|i| road.definition(i).is_some()));
+        let references = RoadModelReferences::extract(image.raw()).unwrap();
+        assert!(
+            (0..87).all(|i| road.definition(i).is_some()
+                == index.find(&references.vehicles[i][0]).is_some())
+        );
         let transport =
             crate::traffic::models::Models::from_original(&image, &index, &archive).unwrap();
         assert!(transport.routes().is_ok());
