@@ -2,6 +2,10 @@
 use super::PeImage;
 use crate::game_data::{Absence, GameItem, ItemKey, players};
 impl PeImage<'_> {
+    /// A named product whose consumer cannot run without it.
+    pub fn item<T: GameItem>(&self, key: ItemKey<T>) -> Result<&T, String> {
+        self.game_data()?.get(key).map_err(|e| e.to_string())
+    }
     fn optional_player_item<T: GameItem>(&self, key: ItemKey<T>) -> Result<Option<&T>, String> {
         match self.game_data()?.get(key) {
             Ok(value) => Ok(Some(value)),

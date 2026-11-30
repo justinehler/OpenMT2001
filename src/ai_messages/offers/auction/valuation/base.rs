@@ -1,6 +1,7 @@
 //! Original group-based valuation classification (4790c0 and46d990..46df40).
 use crate::{
     ai_finance, ai_profiles, ai_strategy_queries as q, ai_valuation_queries as v,
+    game_data::ai::VALUATION_CLASSES,
     pe::PeImage,
     player_manager::{Player, put, word},
     player_messages::Players,
@@ -47,34 +48,19 @@ fn set<P: Players>(
     );
     Ok(())
 }
-///479d40. All valid codes are fixed original PE constants; unsupported codes
-///would diagnose in the original and remain an explicit error here.
+///479d40. All valid codes select a value the game data supplies; unsupported
+///codes would diagnose in the original and remain an explicit error here.
 pub fn score(image: &PeImage<'_>, code: u32, size: i32) -> Result<Sum, String> {
-    let at = if code == 10 {
-        0x525ce0
-    } else if code > 10 {
-        return Err("valuation classification code outside original switch".into());
-    } else {
-        match (code, size) {
-            (0, 4) => 0x525248,
-            (1, 2 | 3) => 0x52505c,
-            (1, 4) => 0x525058,
-            (2, 2 | 3) => 0x52506c,
-            (2, 4) => 0x5251dc,
-            (3, 3) => 0x525248,
-            (3, 4) => 0x525078,
-            (4, 2 | 3) => 0x5250a0,
-            (4, 4) => 0x525248,
-            (6, 2 | 3) => 0x5250a4,
-            (6, 4) => 0x5250c0,
-            (7, 4) => 0x525094,
-            (8, 2 | 3) => 0x525ce8,
-            (8, 4) => 0x525ce4,
-            (9, 2..=4) => 0x525ce8,
-            _ => 0x525040,
-        }
+    let classes = image.item(VALUATION_CLASSES)?;
+    let value = match code {
+        10 => classes.last_class,
+        0..10 => match size {
+            2..=4 => classes.by_class[code as usize][size as usize - 2],
+            _ => classes.fallback,
+        },
+        _ => return Err("valuation classification code outside original switch".into()),
     };
-    Sum::from_f32(image.f32_at(at)?).map_err(Into::into)
+    Sum::from_f32(value).map_err(Into::into)
 }
 ///46df40 compares the two players' original truncated cash/income and profile
 ///allowance, retaining the classification store on successful competition.
