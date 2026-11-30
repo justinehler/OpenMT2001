@@ -30,6 +30,8 @@ mod connected;
 mod actions;
 #[path = "headless/business_actions.rs"]
 mod business_actions;
+#[path = "headless/card_actions.rs"]
+mod card_actions;
 #[cfg(feature = "native")]
 #[path = "headless/connected_actions.rs"]
 mod connected_actions;
@@ -62,10 +64,10 @@ connected options (--host only):
   --quit-at TICK        (any connected peer) quit through Options > Quit > Yes
                         once Total reaches TICK; it ends with quit
   --actions FILE        timed actions for the local human (local runs support
-                        price, stock and rent; connected peers support all listed actions).
+                        price, stock, rent, card and card-target; connected peers support all listed actions).
                         One `TICK ACTION ARGS...` per line: buy,
                         offer, build, price, stock, rent, sell, convert,
-                        demolish, card, chat (see headless/actions.rs). Each
+                        demolish, card, card-target, chat (see headless/actions.rs). Each
                         goes through the windowed game's entry point for the
                         same clicks; a refused action prints a refusal line
 `game headless --compare [--lost N]... HOST_LOG CLIENT_LOG...` checks connected outputs

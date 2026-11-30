@@ -97,6 +97,17 @@ pub fn apply(
             )
         }
         Action::Card { button } => card(host, session, assets, *button),
+        Action::CardTarget { category, building } => {
+            host.human_card(
+                session,
+                assets,
+                openmt2001::session::cards::Action::Select {
+                    category: *category as i32,
+                    building: building.map_or(-1, |b| b as i32),
+                },
+            )?;
+            Ok(Outcome::Applied("card target selected".into()))
+        }
         Action::Chat { text } => chat(session, text),
     }
 }

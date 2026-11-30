@@ -93,6 +93,11 @@ pub enum Action {
     Card {
         button: Option<u32>,
     },
+    /// A card's production city-pick target selection.
+    CardTarget {
+        category: u32,
+        building: Option<u32>,
+    },
     Chat {
         text: String,
     },
@@ -110,6 +115,7 @@ impl Action {
             Self::Demolish { .. } => "demolish",
             Self::Convert { .. } => "convert",
             Self::Card { .. } => "card",
+            Self::CardTarget { .. } => "card-target",
             Self::Chat { .. } => "chat",
         }
     }
@@ -265,6 +271,20 @@ fn parse_action(name: &str, args: &[&str], rest: &str) -> Result<Action, String>
                 return Err("card button must be 0 to 3".into());
             }
             Action::Card { button }
+        }
+        "card-target" => {
+            arity(1, 2)?;
+            let building = args
+                .get(1)
+                .map(|b| number(b, "target building"))
+                .transpose()?;
+            if building.is_some_and(|b| b >= 600) {
+                return Err("target building must be 0 to 599".into());
+            }
+            Action::CardTarget {
+                category: category(args[0])?,
+                building,
+            }
         }
         "chat" => {
             if rest.is_empty() {

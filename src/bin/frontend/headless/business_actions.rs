@@ -141,10 +141,14 @@ pub(super) fn validate_local(script: &super::actions::Script) -> Result<(), Stri
     for timed in &script.actions {
         if !matches!(
             timed.action,
-            Action::Price { .. } | Action::Stock { .. } | Action::Rent { .. }
+            Action::Price { .. }
+                | Action::Stock { .. }
+                | Action::Rent { .. }
+                | Action::Card { .. }
+                | Action::CardTarget { .. }
         ) {
             return Err(format!(
-                "--actions line {}: {} is unsupported in a local run; only price, stock and rent are supported",
+                "--actions line {}: {} is unsupported in a local run; only price, stock, rent, card and card-target are supported",
                 timed.line,
                 timed.action.name()
             ));
@@ -184,6 +188,10 @@ pub(super) fn apply_local(
                 edit::Action::Rent { increase }
             })
         }
+        Action::Card { button } => super::card_actions::card(session, assets, *button),
+        Action::CardTarget { category, building } => {
+            super::card_actions::target(session, assets, *category, *building)
+        }
         _ => Err(format!("{} is unsupported in a local run", action.name())),
     }
 }
@@ -198,7 +206,7 @@ mod tests {
             super::super::actions::Script::parse("10000 rent 30 +1\n20000 demolish 30").unwrap();
         assert_eq!(
             validate_local(&script).unwrap_err(),
-            "--actions line 2: demolish is unsupported in a local run; only price, stock and rent are supported"
+            "--actions line 2: demolish is unsupported in a local run; only price, stock, rent, card and card-target are supported"
         );
         assert!(
             validate_local(
