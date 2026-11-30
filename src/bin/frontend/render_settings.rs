@@ -130,8 +130,8 @@ impl RenderSettings {
             }
         }
     }
-    /// Custom uses Original as its base, matching the loader. Presets without
-    /// overrides stay compact; Original needs no engine-owned file at all.
+    /// Legacy INI representation used for compatibility checks. Custom uses
+    /// Original as its base; an unmodified Original has an empty representation.
     pub fn to_ini(&self) -> String {
         if *self == Self::original() {
             return String::new();

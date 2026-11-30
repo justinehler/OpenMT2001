@@ -64,6 +64,24 @@ They contain only the engine; you still need your own game files.
 Install FFmpeg on PATH, or pass `--ffmpeg /path/to/ffmpeg`; it is required for
 movies and compressed audio, including when using `--menu`.
 
+## Engine preferences
+
+Open Settings from the main menu or Options during play, then press **F10**
+for the engine settings page. Use Up/Down and Left/Right, or click a row.
+F10 or Esc saves changed preferences; restart the game to apply them.
+The Original preset remains the default. Window size and windowed/borderless
+mode are separate from the render preset; borderless uses the desktop size.
+
+Engine preferences share the per-user `config.json` described above. Precedence
+is command line, then saved engine fields, then `<profile-dir>/engine.ini`, then
+Original defaults. A preset chooses a render baseline before that layer's
+individual fields apply. Existing `engine.ini` is read without modification;
+a changed F10 visit copies the complete preferences into the JSON engine
+section. Resetting to Original saves explicit defaults, so legacy preferences
+do not return. Unchanged visits write nothing. `--preset`, `--render`,
+`--window-size` and `--window-mode windowed|borderless` override only the current
+run. The original game's settings screens and profile options remain separate.
+
 ## Running a source build
 
 Build the native game and run it with explicit paths:
