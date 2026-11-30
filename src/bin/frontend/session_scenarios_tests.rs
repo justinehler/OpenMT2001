@@ -168,6 +168,47 @@ fn assert_tutorial_message_only(status: &crate::live_host::Status, dismissal_id:
 #[test]
 #[ignore = "requires supplied v1.4 bonus scripts and original assets"]
 fn original_bonus_initializes_at_all_difficulties() {
+    on_session_worker_stack(exercise_original_bonus_initialization);
+}
+
+fn on_session_worker_stack(body: fn()) {
+    // The game runs this initialization on the 16 MiB city worker in
+    // intro/camera_producer.rs::spawn_session (and spawn_session_joined).
+    // This acceptance test also retains multiple cities and their by-value
+    // startup results; its debug frame alone exceeds 1 MiB on Linux.
+    std::thread::Builder::new()
+        .name("bonus-initialization".into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(body)
+        .expect("spawn session test worker")
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+}
+
+#[test]
+fn bonus_initialization_worker_handles_large_frames() {
+    #[inline(never)]
+    fn large_frame() {
+        let mut bytes = [0u8; 3 * 1024 * 1024];
+        std::hint::black_box(&mut bytes).fill(0x5a);
+        assert_eq!(
+            std::hint::black_box(&bytes)
+                .iter()
+                .map(|&byte| usize::from(byte))
+                .sum::<usize>(),
+            bytes.len() * 0x5a
+        );
+    }
+    on_session_worker_stack(large_frame);
+}
+
+#[test]
+#[should_panic(expected = "session assertion reaches the test harness")]
+fn bonus_initialization_worker_propagates_assertion_failures() {
+    on_session_worker_stack(|| panic!("session assertion reaches the test harness"));
+}
+
+fn exercise_original_bonus_initialization() {
     let _warnings = openmt2001::lua4::deny_warnings();
     let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
     let executable = read("OPENMT2001_EXE");
