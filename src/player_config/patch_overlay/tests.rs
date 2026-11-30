@@ -170,7 +170,7 @@ fn rejects_source_symlinks_and_destination_aliases() {
 }
 
 #[test]
-#[ignore = "requires PATCH12, INSTALLER, ARCHIVE_DIR, EXE and LANGUAGE private fixtures"]
+#[ignore = "requires PATCH12, PATCH13, PATCH14, INSTALLER, ARCHIVE_DIR, EXE and LANGUAGE private fixtures"]
 fn original_patch_overlay_preserves_base_and_matches_every_selected_payload() {
     let source = GamePaths {
         assets: crate::fixtures::path("INSTALLER"),
@@ -182,37 +182,39 @@ fn original_patch_overlay_preserves_base_and_matches_every_selected_payload() {
         intro_map: crate::fixtures::path("INSTALLER").join("scripts/MAPS/intromap.lua"),
         language: crate::fixtures::path("LANGUAGE"),
     };
-    let patch = crate::fixtures::path("PATCH12");
-    let before = disc::hash(&patch).unwrap();
-    let scratch = crate::fixtures::ScratchDirectory::new("PATCH_OVERLAY_ORIGINAL");
-    let plan = OverlayPlan::open(&source, &patch).unwrap();
-    let staged = plan
-        .extract(&scratch.0.join("data"), disc::available_space, |_| true)
-        .unwrap();
-    staged.paths.validate().unwrap();
-    let selected = plan.patch.plan(selection(&plan.indices)).unwrap();
-    let payload = scratch.0.join("expected");
-    plan.patch
-        .extract_to(&payload, selection(&plan.indices), |_| true)
-        .unwrap();
-    let mut compared = 0;
-    for f in plan.files.values() {
-        let expected = if f.patch {
-            payload.join(&f.source)
-        } else {
-            f.source.clone()
-        };
-        assert_eq!(
-            disc::hash(&staged.paths.assets.join(&f.target)).unwrap(),
-            disc::hash(&expected).unwrap()
+    for name in ["PATCH12", "PATCH13", "PATCH14"] {
+        let patch = crate::fixtures::path(name);
+        let before = disc::hash(&patch).unwrap();
+        let scratch = crate::fixtures::ScratchDirectory::new("PATCH_OVERLAY_ORIGINAL");
+        let plan = OverlayPlan::open(&source, &patch).unwrap();
+        let staged = plan
+            .extract(&scratch.0.join("data"), disc::available_space, |_| true)
+            .unwrap();
+        staged.paths.validate().unwrap();
+        let selected = plan.patch.plan(selection(&plan.indices)).unwrap();
+        let payload = scratch.0.join("expected");
+        plan.patch
+            .extract_to(&payload, selection(&plan.indices), |_| true)
+            .unwrap();
+        let mut compared = 0;
+        for f in plan.files.values() {
+            let expected = if f.patch {
+                payload.join(&f.source)
+            } else {
+                f.source.clone()
+            };
+            assert_eq!(
+                disc::hash(&staged.paths.assets.join(&f.target)).unwrap(),
+                disc::hash(&expected).unwrap()
+            );
+            compared += 1;
+        }
+        assert_eq!(disc::hash(&patch).unwrap(), before);
+        eprintln!(
+            "{name}: verified {compared} overlay files and {} selected patch payload files",
+            selected.files.len()
         );
-        compared += 1;
     }
-    assert_eq!(disc::hash(&patch).unwrap(), before);
-    eprintln!(
-        "verified {compared} overlay files and {} selected patch payload files",
-        selected.files.len()
-    );
 }
 
 /// A base under its cabinet name (disc setup) or its installed name, with a
