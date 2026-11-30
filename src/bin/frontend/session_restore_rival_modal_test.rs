@@ -31,7 +31,13 @@ pub(super) fn rival_native_load<'data>(
             );
             let mut rival = player.payload.to_vec();
             // The original notice gate is actor != current, for both AI and
-            // human rivals. Keep this city's controller/script setup intact.
+            // human rivals. This one is a computer opponent on this machine,
+            // as in a single-player game: replies reach its own inbox instead
+            // of the network. Give it the AI controller (48c800 then builds the
+            // AI player) and a character the human has not taken.
+            let character = (word(&rival, 0x14c) + 1) % 10;
+            rival[0x14c..0x150].copy_from_slice(&character.to_le_bytes());
+            rival[0x150..0x154].copy_from_slice(&1u32.to_le_bytes());
             rival[0x154..0x1b4].fill(0);
             rival[0x154..0x159].copy_from_slice(b"Rival");
             // Exercise the normal held-card reply/deck rebuild before the due
@@ -53,6 +59,12 @@ pub(super) fn rival_native_load<'data>(
         .position(|p| p.reference == live.roster.status.current_player)
         .unwrap();
     assert_eq!(current, 0);
+    let rival = &live.roster.manager.players[1].bytes;
+    assert_eq!(word(rival, 0x154), 1, "the rival is a local AI player");
+    assert_ne!(
+        word(rival, 0x150),
+        word(&live.roster.manager.players[0].bytes, 0x150)
+    );
     let target = live
         .world
         .buildings
