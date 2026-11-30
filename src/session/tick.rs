@@ -1364,7 +1364,7 @@ impl Session<'_> {
                             let result=crate::player_tick::advance(
                                 &mut self.roster.manager,&mut controls,image,
                                 |event,manager,controls|match event {
-                                    crate::player_tick::Event::Controller{player,target:0x48c140}=>{
+                                    crate::player_tick::Event::Controller{player,controller:crate::executable::identity::Controller::Human}=>{
                                         let actors:Vec<_>=manager.players.iter().map(|p|crate::human_messages::Actor{reference:p.reference,character:u32::from_le_bytes(p.bytes[0x150..0x154].try_into().unwrap())}).collect();
                                         let names:Vec<(u32,[u8;96])>=manager.players.iter().map(|p|(p.reference+0x158,p.bytes[0x158..0x1b8].try_into().unwrap())).collect();
                                         let player=manager.players.iter_mut().find(|p|p.reference==player).ok_or("human player unresolved")?;
@@ -1381,7 +1381,7 @@ impl Session<'_> {
                                             })
                                         })
                                     }
-                                    crate::player_tick::Event::Controller{player,target:0x466ca0}=>{
+                                    crate::player_tick::Event::Controller{player,controller:crate::executable::identity::Controller::Ai}=>{
                                         let slot=manager.players.iter().position(|p|p.reference==player).ok_or("normalAI player unresolved")?;
                                         // Auction actions below change controller/UI state only;
                                         // money transactions enter the ordered command queue.
