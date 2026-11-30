@@ -92,6 +92,7 @@ fn strategic_pixels(
             window[1],
         )
         .unwrap()
+        .rgba
 }
 
 #[test]
