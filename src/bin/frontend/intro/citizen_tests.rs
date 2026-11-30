@@ -22,6 +22,7 @@ fn epoch() -> openmt2001::level_startup::SourceEpoch {
             bytes[0x1368b8 + y * 113 + x] = b'+';
         }
     }
+    openmt2001::executable::world::testing::write_catalogs(&mut bytes, 0x1387a0, 0x139980);
     let image = PeImage::parse(&bytes).unwrap();
     let board = Board::from_v14(&image).unwrap();
     let timetable = [

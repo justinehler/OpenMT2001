@@ -998,24 +998,18 @@ impl<'data> Session<'data> {
             ext.required(6)?,
             has_auction,
         )?;
+        // Player inboxes survive both load modes. Normal loads retain rebuilt
+        // ownership lists; auctions replace them with the saved record6 maps.
+        player_allocations::validate_restored_allocations(
+            &self.roster,
+            if has_auction {
+                saved_allocation_next
+            } else {
+                self.allocation_next
+            },
+        )?;
         if has_auction {
-            // Record2 replaced all native inboxes, and record6 just replaced
-            // the native ownership/target allocations. Those temporary load
-            // allocations no longer survive; continue at the saved cursor.
-            for (&reference, rows) in &self.roster.ai_ownership.lists {
-                player_allocations::validate_runtime_allocation(
-                    reference,
-                    rows.len() * 28,
-                    saved_allocation_next,
-                )?;
-            }
-            for &reference in self.roster.liquidation_targets.keys() {
-                player_allocations::validate_runtime_allocation(
-                    reference,
-                    12,
-                    saved_allocation_next,
-                )?;
-            }
+            // Temporary native lists/inboxes were replaced by records2 and6.
             self.allocation_next = saved_allocation_next;
         }
         let mut a = Input::new(ext.required(7)?);
