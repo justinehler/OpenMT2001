@@ -258,8 +258,12 @@ impl Assets {
         )?;
         let cursors = Some(crate::cursor::Images::load(&index, &archive)?);
         let hardware_cursors = Some(crate::cursor::Images::load_hardware(&paths.installer)?);
-        let mut ui_images =
-            camera_live::process_images::Images::load(&executable, &index, &archive, [640, 480])?;
+        let mut ui_images = camera_live::process_images::Images::load_from_image(
+            &openmt2001::pe::PeImage::with_game_data(&executable, &game_data)?,
+            &index,
+            &archive,
+            [640, 480],
+        )?;
         let navigation =
             crate::navigation::Navigation::load_shared(&index, &archive, &executable, &ui_images)?;
         let mut selection = crate::selection::Assets::load(
@@ -3147,6 +3151,10 @@ mod static_detail_tests;
 #[cfg(test)]
 #[path = "intro/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "intro/skirmish_reload_tests.rs"]
+mod skirmish_reload_tests;
 
 #[cfg(test)]
 #[path = "intro/focus_worker_tests.rs"]

@@ -7,6 +7,7 @@
 //! # }
 //! ```
 pub mod economy;
+pub mod interface;
 pub mod player;
 
 use crate::executable::notice::{Report, State};

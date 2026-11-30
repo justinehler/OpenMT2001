@@ -268,7 +268,7 @@ pub(super) fn extract_named(raw: &RawPe<'_>, builder: &mut StoreBuilder) -> Resu
         vec![Requirement::Optional("Board font resource path")],
         vec![],
     )?;
-    let fields = locate(raw, ANCHORS, true);
+    let fields = locate(raw, FIELDS, ANCHORS, Some(KNOWN));
     match fields
         .as_ref()
         .map_err(|reason| *reason)
@@ -288,14 +288,19 @@ pub(super) fn extract_named(raw: &RawPe<'_>, builder: &mut StoreBuilder) -> Resu
     }
     Ok(())
 }
-fn locate(
+/// Candidate positions for each of `references`: the reviewed positions for a
+/// known file or code layout, otherwise those the code contexts point at.
+/// `known` rows follow the build order of `CODE_LAYOUTS`; zero means the
+/// position is left to the code contexts.
+pub(super) fn locate<const N: usize>(
     raw: &RawPe<'_>,
+    references: &[(u32, u32)],
     anchors: &[Anchor],
-    known: bool,
+    known: Option<&[(&str, [u32; N])]>,
 ) -> Result<Vec<std::collections::BTreeSet<u32>>, Absence> {
-    if known {
+    if let Some(known) = known {
         let hash: [u8; 32] = Sha256::digest(raw.file_bytes()).into();
-        let mut positions = KNOWN
+        let mut positions = known
             .iter()
             .find(|(expected, _)| hash == digest(expected))
             .map(|(_, fields)| *fields);
@@ -312,27 +317,58 @@ fn locate(
                             raw.file_at(section.raw).map_err(|_| Absence::Malformed)?,
                         )) == digest(expected)
                     {
-                        positions = Some(KNOWN[index].1);
+                        positions = Some(known[index].1);
                     }
                 }
             }
         }
         if let Some(positions) = positions {
-            return Ok(positions.map(|address| [address].into()).into());
+            let mut fields: Vec<std::collections::BTreeSet<u32>> = positions
+                .into_iter()
+                .map(|address| {
+                    if address == 0 {
+                        Default::default()
+                    } else {
+                        [address].into()
+                    }
+                })
+                .collect();
+            if fields.iter().any(|field| field.is_empty()) {
+                let discovered = reference_fields(
+                    raw,
+                    references,
+                    anchors,
+                    Storage::Text,
+                    Evidence::Alternatives,
+                )
+                .map_err(|_| Absence::Malformed)?;
+                for (field, extra) in fields.iter_mut().zip(discovered) {
+                    if field.is_empty() {
+                        *field = extra;
+                    }
+                }
+            }
+            return Ok(fields);
         }
     }
-    reference_fields(raw, FIELDS, anchors, Storage::Text, Evidence::Alternatives)
-        .map_err(|_| Absence::Malformed)
+    reference_fields(
+        raw,
+        references,
+        anchors,
+        Storage::Text,
+        Evidence::Alternatives,
+    )
+    .map_err(|_| Absence::Malformed)
 }
 #[cfg(test)]
 fn extract(raw: &RawPe<'_>) -> Result<FontPaths, Absence> {
-    project(raw, &locate(raw, ANCHORS, true)?)
+    project(raw, &locate(raw, FIELDS, ANCHORS, Some(KNOWN))?)
 }
 #[cfg(test)]
 fn discover(raw: &RawPe<'_>, anchors: &[Anchor]) -> Result<FontPaths, Absence> {
-    project(raw, &locate(raw, anchors, false)?)
+    project(raw, &locate::<11>(raw, FIELDS, anchors, None)?)
 }
-fn single(field: &std::collections::BTreeSet<u32>) -> Result<u32, Absence> {
+pub(super) fn single(field: &std::collections::BTreeSet<u32>) -> Result<u32, Absence> {
     if field.len() > 1 {
         return Err(Absence::Ambiguous);
     }
@@ -363,7 +399,7 @@ fn read(raw: &RawPe<'_>, addresses: &[u32]) -> Result<FontPaths, Absence> {
         table_stems: [next()?, next()?, next()?, next()?, next()?, next()?],
     })
 }
-fn ntbs(raw: &RawPe<'_>, address: u32) -> Result<Vec<u8>, Absence> {
+pub(super) fn ntbs(raw: &RawPe<'_>, address: u32) -> Result<Vec<u8>, Absence> {
     // Stop at the real terminator and the containing initialized section. Never
     // retain a fixed read window's trailing strings or pointer neighbors.
     let rva = address
