@@ -1,7 +1,7 @@
 //! Shared GPU drawing. Host window creation and capture live outside.
 //! Prepared lighting and material state are supplied by the scene caller.
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::VecDeque,
     hash::{Hash, Hasher},
     sync::Arc,
@@ -211,6 +211,7 @@ struct WindowTextureGpu {
 struct GpuDraw {
     camera: wgpu::Buffer,
     camera_offset: u64,
+    pixel_center: Cell<[f32; 2]>,
     mode: SurfaceMode,
     vertices: wgpu::Buffer,
     count: u32,
@@ -1033,6 +1034,7 @@ impl Renderer {
             surface.camera_offset,
             bytemuck::cast_slice(&values),
         );
+        surface.pixel_center.set([0.; 2]);
         if !expanded.is_empty() {
             self.probe_write_buffer(&surface.vertices, 0, bytemuck::cast_slice(&expanded));
         }
@@ -1232,6 +1234,7 @@ impl Renderer {
             let values = camera_uniform(camera, fog)?;
             let offset = draw.camera_offset as usize;
             bytes[offset..offset + 96].copy_from_slice(bytemuck::cast_slice(&values));
+            draw.pixel_center.set([0.; 2]);
         }
         self.probe_write_buffer(&first.camera, 0, &bytes);
         Ok(())
@@ -1251,6 +1254,7 @@ impl Renderer {
             surface.camera_offset,
             bytemuck::cast_slice(&values),
         );
+        surface.pixel_center.set([0.; 2]);
         Ok(())
     }
 
@@ -1397,6 +1401,7 @@ impl Renderer {
         Ok(GpuDraw {
             camera,
             camera_offset,
+            pixel_center: Cell::new([0.; 2]),
             mode: draw.mode,
             vertices,
             count: draw.vertices.len() as u32,
@@ -1742,12 +1747,14 @@ impl Renderer {
         for draw in draws.clone() {
             if target.texture().sample_count() == 1
                 && matches!(draw.mode, SurfaceMode::Overlay | SurfaceMode::UiDepth)
+                && (!encode_probe::cache_enabled() || draw.pixel_center.get() != pixel_center)
             {
                 self.probe_write_buffer(
                     &draw.camera,
                     draw.camera_offset + 88,
                     bytemuck::cast_slice(&pixel_center),
                 );
+                draw.pixel_center.set(pixel_center);
             }
         }
         encode_probe::add(4, probe_upload.elapsed().as_secs_f64() * 1000.);
