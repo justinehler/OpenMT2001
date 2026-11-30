@@ -63,6 +63,10 @@ connected options (--host only):
                         drift further apart skip comparisons
   --quit-at TICK        (any connected peer) quit through Options > Quit > Yes
                         once Total reaches TICK; it ends with quit
+  --starting-cash S:C   override slot S's initial balance with C (repeatable;
+                        pass the same values to every peer for soak setup)
+  --hold-result FILE    keep the process alive after its result until FILE
+                        exists (transport still closes at normal elimination)
   --actions FILE        timed actions for the local human (local runs support
                         price, stock and rent, or standalone auction-leave scripts;
                         connected peers support all listed actions).
@@ -174,7 +178,7 @@ pub struct Paths {
     pub scripts: PathBuf,
     pub language: PathBuf,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Options {
     pub start: Start,
     pub paths: Paths,
@@ -198,6 +202,10 @@ pub struct Options {
     /// Connected runs: quit through Options > Quit > Yes once Total reaches
     /// this tick.
     pub quit_at: Option<u32>,
+    /// Identical per-slot starting balances on every connected peer.
+    pub starting_cash: Vec<(usize, f32)>,
+    /// Keep a completed result process alive until this file exists.
+    pub hold_result: Option<PathBuf>,
     /// Timed actions for the local human (`--actions`).
     pub actions: Option<actions::Script>,
 }
@@ -362,6 +370,8 @@ impl Options {
             shared_dir: None,
             pace_ms: 0,
             quit_at: None,
+            starting_cash: Vec::new(),
+            hold_result: None,
             actions: None,
         };
         while let Some(arg) = args.next() {
@@ -425,6 +435,19 @@ impl Options {
                 "--shared-dir" => options.shared_dir = Some(PathBuf::from(value()?)),
                 "--pace-ms" => options.pace_ms = number(&value()?)?,
                 "--quit-at" => options.quit_at = Some(number(&value()?)?),
+                "--hold-result" => options.hold_result = Some(PathBuf::from(value()?)),
+                "--starting-cash" => {
+                    let text = value()?;
+                    let (slot, cash) = text
+                        .split_once(':')
+                        .ok_or("--starting-cash takes SLOT:AMOUNT")?;
+                    let slot: usize = slot.parse().map_err(|_| "invalid starting cash slot")?;
+                    let cash: f32 = cash.parse().map_err(|_| "invalid starting cash amount")?;
+                    if slot >= 6 || !cash.is_finite() {
+                        return Err("starting cash needs slot 0 to 5 and a finite amount".into());
+                    }
+                    options.starting_cash.push((slot, cash));
+                }
                 "--actions" => {
                     let path = PathBuf::from(value()?);
                     let text = std::fs::read_to_string(&path)
@@ -533,10 +556,14 @@ impl Options {
         } else {
             250
         });
-        if (options.shared_dir.is_some() || options.pace_ms != 0 || options.quit_at.is_some())
+        if (options.shared_dir.is_some()
+            || options.pace_ms != 0
+            || options.quit_at.is_some()
+            || !options.starting_cash.is_empty()
+            || options.hold_result.is_some())
             && !connected
         {
-            return Err("--shared-dir, --pace-ms and --quit-at need --host or --join".into());
+            return Err("--shared-dir, --pace-ms, --quit-at, --starting-cash and --hold-result need --host or --join".into());
         }
         if !connected && let Some(script) = &options.actions {
             business_actions::validate_local(script)?;
@@ -1452,6 +1479,31 @@ mod tests {
     }
 
     #[test]
+    fn connected_soak_cash_and_result_hold_require_valid_connected_options() {
+        let options = parse(&[
+            "--join",
+            "127.0.0.1:1234",
+            "--starting-cash",
+            "1:-1000000",
+            "--hold-result",
+            "done",
+            "--assets",
+            "a",
+            "--scene-root",
+            "b",
+            "--executable",
+            "c/d",
+        ])
+        .unwrap();
+        assert_eq!(options.starting_cash, [(1, -1000000.)]);
+        assert_eq!(options.hold_result, Some(PathBuf::from("done")));
+        for cash in ["6:0", "1:NaN", "1:inf", "bad"] {
+            assert!(parse(&["--join", "127.0.0.1:1234", "--starting-cash", cash]).is_err());
+        }
+        assert!(parse(&["--scenario", "sandbox", "--starting-cash", "1:0"]).is_err());
+    }
+
+    #[test]
     fn digest_ignores_the_category_ids_a_save_writes() {
         let mut row = [0u8; 0x17c];
         row[8] = 2; // building count
@@ -2031,6 +2083,8 @@ mod tests {
             shared_dir: None,
             pace_ms: 0,
             quit_at: None,
+            starting_cash: Vec::new(),
+            hold_result: None,
             actions: None,
         }
     }
