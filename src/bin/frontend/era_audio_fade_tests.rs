@@ -2,7 +2,7 @@ use super::*;
 
 fn owner(level: u8) -> (Player, rodio::mixer::MixerSource) {
     let assets = Assets {
-        songs: std::array::from_fn(|i| PathBuf::from(SONGS[i].1)),
+        songs: std::array::from_fn(|i| PathBuf::from(SONGS[i])),
         before_six: Vec::new(),
         ffmpeg: PathBuf::new(),
     };
@@ -25,7 +25,7 @@ fn select(player: &mut Player, era: u32, repeat: bool) -> mpsc::Sender<Result<Ve
     player
         .select_with(era, repeat, |index, _, path| {
             assert_eq!(index, era as usize);
-            assert_eq!(path, PathBuf::from(SONGS[index].1));
+            assert_eq!(path, PathBuf::from(SONGS[index]));
             Ok(receiver)
         })
         .unwrap();

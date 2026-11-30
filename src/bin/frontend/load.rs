@@ -379,8 +379,10 @@ impl Load {
         self.request = None;
         self.refusal_prompt = self.refusal_messages.prompt(&failure);
         self.message = None;
-        if let refusal::Failure::Storage(error) = failure {
-            self.fail(error);
+        // Storage errors have no notice, and neither does a refusal whose
+        // notice this version of the game does not carry.
+        if self.refusal_prompt.is_none() {
+            self.fail(failure.to_string());
         }
     }
     fn fail(&mut self, error: String) {

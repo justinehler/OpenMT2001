@@ -35,15 +35,6 @@ pub struct Assets {
     script_directory: PathBuf,
 }
 
-fn checked_name(image: &PeImage<'_>, address: u32, expected: &str) -> Result<(), String> {
-    if image.at(address, expected.len() + 1)? != [expected.as_bytes(), &[0]].concat() {
-        return Err(format!(
-            "v1.4 gameplay sound string changed at {address:08x}"
-        ));
-    }
-    Ok(())
-}
-
 pub fn pcm16(path: &Path) -> Result<Vec<f32>, String> {
     let path = crate::transport_audio::original_case_path(path)?;
     let bytes = openmt2001::stall::read(&path, openmt2001::stall_site!("scenario/audio file read"))
@@ -125,25 +116,29 @@ impl Assets {
         Ok(assets)
     }
     fn load_effects(image: &PeImage<'_>, installer: &Path) -> Result<Self, String> {
-        checked_name(image, 0x5349ec, "weaponfired.wav")?;
-        checked_name(image, 0x5349fc, "spell.wav")?;
-        checked_name(image, 0x53c518, "auction\\auctionmurmer.wav")?;
-        checked_name(image, 0x53c50c, "auction\\%s")?;
-        checked_name(image, 0x53c6ec, "auction\\ambi_any_applausehigh.wav")?;
-        checked_name(image, 0x5348e4, "Positivepluck.wav")?;
-        checked_name(image, 0x5348f8, "Negativeboing.wav")?;
-        for (address, name) in [
-            (0x53a184, "launch1.wav"),
-            (0x53a190, "echosingle.wav"),
-            (0x53a1a0, "echocrackle.wav"),
-            (0x53a1b0, "launch2.wav"),
-            (0x53a1bc, "launchwhistle.wav"),
+        let names = image
+            .game_data()?
+            .get(openmt2001::game_data::front_end::GAMEPLAY_EFFECT_NAMES)
+            .map_err(|error| error.to_string())?;
+        for name in [
+            "weaponfired.wav",
+            "spell.wav",
+            "auction\\auctionmurmer.wav",
+            "auction\\%s",
+            "auction\\ambi_any_applausehigh.wav",
+            "Positivepluck.wav",
+            "Negativeboing.wav",
+            "launch1.wav",
+            "echosingle.wav",
+            "echocrackle.wav",
+            "launch2.wav",
+            "launchwhistle.wav",
+            "spot_any_buy.wav",
+            "spot_any_sell.wav",
+            "spot_any_ui_lightclick.wav",
         ] {
-            checked_name(image, address, name)?;
+            names.require(name)?;
         }
-        checked_name(image, 0x541cb4, "spot_any_buy.wav")?;
-        checked_name(image, 0x541cc8, "spot_any_sell.wav")?;
-        checked_name(image, 0x535870, "spot_any_ui_lightclick.wav")?;
         let directory = installer.content_join("Standard/sound/high");
         Ok(Self {
             weapon: pcm16(&directory.content_join("weaponfired.wav"))?,

@@ -12,6 +12,7 @@ mod contexts;
 mod font_paths;
 mod font_selector;
 mod front_effects;
+mod front_end;
 mod interface;
 mod property_reset;
 mod warnings;
@@ -316,6 +317,7 @@ pub(crate) fn extract_named(
     crate::executable::model_references::extract_scaffolds(image.raw(), builder)?;
     construction::extract_named(image, builder)?;
     property_reset::extract_named(image.raw(), builder)?;
+    front_end::extract_named(image, builder)?;
     warnings::extract_named(image.raw(), builder)?;
     Ok(())
 }

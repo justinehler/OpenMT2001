@@ -1,25 +1,7 @@
 # Fixed-address reads of the executable outside the named game-data layer,
 # counted per file by tools/check_exe_reads.py (docs/game-data-layers.md).
 # Entries only shrink: do not add or raise one to make a change pass.
-4 src/bin/frontend/auction_audio.rs
-2 src/bin/frontend/auction_notice.rs
-2 src/bin/frontend/business_adjustment.rs
-4 src/bin/frontend/comparison.rs
-4 src/bin/frontend/era_audio.rs
-12 src/bin/frontend/gameplay_sound.rs
 1 src/bin/frontend/live_host.rs
-5 src/bin/frontend/load/refusal.rs
-4 src/bin/frontend/market_share_panel.rs
-2 src/bin/frontend/navigation.rs
-2 src/bin/frontend/notice_panel.rs
-3 src/bin/frontend/result_audio.rs
-1 src/bin/frontend/singleplayer.rs
-1 src/bin/frontend/skirmish_roster.rs
-5 src/bin/frontend/stats_panel.rs
-4 src/bin/frontend/time_panel.rs
-19 src/bin/frontend/transport_audio.rs
-1 src/bin/frontend/ui.rs
 1 src/business_report/text.rs
 1 src/outcome_notice.rs
 1 src/process_image.rs
-1 src/skirmish.rs

@@ -485,21 +485,16 @@ impl Assets {
                 .ok_or("Time localized entry missing".to_owned())
         };
         let image = openmt2001::pe::PeImage::parse(executable)?;
-        let word = |at| {
-            image
-                .at(at, 4)
-                .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
-        };
-        let palettes = (0..18)
-            .map(|i| word(0x536288 + i * 4))
-            .collect::<Result<Vec<_>, _>>()?
-            .try_into()
-            .map_err(|_| "Time palette count")?;
-        let character_colors = (0..10)
-            .map(|i| word(0x541af0 + i * 40))
-            .collect::<Result<Vec<_>, _>>()?
-            .try_into()
-            .map_err(|_| "Time character count")?;
+        let panel_colors = image
+            .game_data()?
+            .get(openmt2001::game_data::front_end::PANEL_COLORS)
+            .map_err(|error| error.to_string())?;
+        let character_colors = image
+            .game_data()?
+            .get(openmt2001::game_data::front_end::CHARACTER_RECORDS)
+            .map_err(|error| error.to_string())?
+            .rows
+            .map(|row| row.color);
         Ok(Self {
             regions,
             manager_bounds,
@@ -518,9 +513,9 @@ impl Assets {
             options: row(1115)?,
             currency: row(2243)?,
             currency_left: localized.get(2244).and_then(|r| r.first()) == Some(&0x4c),
-            palettes,
+            palettes: panel_colors.colors,
             character_colors,
-            backing_color: word(0x5362c0)?,
+            backing_color: panel_colors.body(),
         })
     }
     pub fn button(&self, pointer: [f32; 2]) -> Option<Button> {
