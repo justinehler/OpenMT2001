@@ -718,20 +718,43 @@ fn every_progress_transition_and_timeout_reaches_the_connected_consumer() {
     let image = crate::pe::PeImage::parse(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     // Opening, bidding, winner, no-sale/tied passes, and both result timeouts.
-    for (phase, winner, no_sale, expected) in [
+    for (case, (phase, winner, no_sale, expected)) in [
         (0, u32::MAX, false, 1),
         (1, u32::MAX, false, 2),
         (2, 1, false, 3),
         (2, u32::MAX, true, 4),
+        (2, u32::MAX, true, 4),
         (3, 1, false, 5),
         (4, u32::MAX, true, 5),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let mut session = TestSession::new(&image, &board);
         bidding(&mut session, phase);
         let c = &mut session.world.city.auction.controller;
         put(&mut c.record, 0x60, winner);
         put(&mut c.record, 0x78, 150);
         c.record[0x70] = u8::from(no_sale);
+        if phase == 2 && no_sale {
+            c.record[0x70] = 0;
+            if case == 3 {
+                // No eligible bidders remain.
+                c.record[8] = 0;
+                c.record[20] = 0;
+            } else {
+                // Every remaining participant passed (a tied no-sale).
+                put(&mut c.record, 0x64, 2);
+            }
+            crate::ai_messages::offers::auction::rotate(
+                (&mut c.record[..128]).try_into().unwrap(),
+                2,
+                false,
+                &mut |_, _| Ok(()),
+            )
+            .unwrap();
+            assert_eq!(c.record[0x70], 1);
+        }
         let mut commands = Vec::new();
         progress::update(
             &mut progress::World {

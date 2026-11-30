@@ -46,8 +46,7 @@ impl Runtime<'_> {
             }
             Command::SellBusiness(c) => business(c.business).is_some_and(|b| {
                 owner_or_city(b[0xa])
-                    && building(u32::from(u16::from_le_bytes([b[8], b[9]])))
-                        .is_some_and(|b| category(b).is_some())
+                    && building(u32::from(u16::from_le_bytes([b[8], b[9]]))).is_some()
                     && word(b, 4) < 45
             }),
             Command::Takeover(c) => building(c.building).is_some_and(|b| {
