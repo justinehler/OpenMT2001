@@ -85,7 +85,9 @@ fn validate(message: &Message) -> Result<()> {
         | Message::LobbyDenied
         | Message::LobbyRemoved
         | Message::StartCommit
-        | Message::StartFailure => {}
+        | Message::StartFailure
+        | Message::Ping
+        | Message::Pong => {}
         Message::Welcome { slot } => {
             if !(1..SLOTS as u8).contains(slot) {
                 return Err(Error::Peer);
@@ -286,6 +288,8 @@ pub fn encode(frame: &Frame) -> Result<Vec<u8>> {
             payload.push(u8::from(*ahead));
             27
         }
+        Message::Ping => 31,
+        Message::Pong => 32,
         Message::ResumeVerdict { follow } => {
             payload.push(u8::from(*follow));
             30
@@ -639,6 +643,8 @@ pub fn decode(bytes: &[u8]) -> Result<Frame> {
             content: reader.content()?,
             standby_port: u16::from_le_bytes(reader.take()?),
         },
+        31 => Message::Ping,
+        32 => Message::Pong,
         11 => Message::StartCommit,
         12 => Message::StartFailure,
         6 => {

@@ -1125,6 +1125,89 @@ fn wait_startup_loss(host: &Handle, binding: network::SessionBinding, peer: u8) 
     }
 }
 
+/// A seated, ready player whose process hangs with its connection open is
+/// dropped at startup and the others start without it.
+#[test]
+fn startup_drops_a_silent_connected_peer_and_commits_the_others() {
+    let (host, mut clients, content) = preparing_peers(2);
+    let (silent, peer) = clients.pop().unwrap();
+    host.owner.silence_limit(Duration::from_secs(5));
+    // Holding its owner stops the worker from reading or writing.
+    let frozen = silent.owner.lock().unwrap();
+    host.prepared(Ok(content)).unwrap();
+    for (client, _) in &clients {
+        wait(client, |u| matches!(u, Update::Prepare(_)));
+        client.prepared(Ok(content)).unwrap();
+    }
+    wait(&host, |u| matches!(u, Update::Validated));
+    for (client, _) in &clients {
+        wait(client, |u| matches!(u, Update::Validated));
+        client.bind_world(2).unwrap();
+    }
+    let binding = host.bind_world(1).unwrap();
+    wait_startup_loss(&host, binding, peer);
+    assert!(!host.host_lost());
+    drop(frozen);
+}
+
+#[test]
+fn slow_content_staging_keeps_answering_the_other_players() {
+    let (host, clients, content) = preparing_peers(1);
+    let (client, peer) = &clients[0];
+    host.prepared(Ok(content)).unwrap();
+    wait(client, |u| matches!(u, Update::Prepare(_)));
+    let (release, resume) = mpsc::sync_channel(1);
+    client
+        .stage(move || {
+            resume.recv_timeout(WAIT).unwrap();
+            Ok(content)
+        })
+        .unwrap();
+    let end = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < end {
+        let silence = host.owner.silence(*peer);
+        assert!(silence < Duration::from_millis(2500), "{silence:?}");
+        thread::sleep(Duration::from_millis(20));
+    }
+    release.send(()).unwrap();
+    wait(&host, |u| matches!(u, Update::Validated));
+    wait(client, |u| matches!(u, Update::Validated));
+}
+
+#[test]
+fn a_silent_connected_peer_loses_its_lobby_row() {
+    let host = spawn_worker(owner(), host_open(settings())).unwrap();
+    // The relay now holds everything the host sends, so this player is deaf.
+    let (_replies, _client, view) = delayed_client(&host, 1);
+    assert_eq!(view.snapshot.capacity().0, 2);
+    host.owner.silence_limit(Duration::from_secs(5));
+    wait(
+        &host,
+        |u| matches!(u, Update::Lobby(v) if v.snapshot.capacity().0 == 1),
+    );
+}
+
+/// The transport answers for the game: building the world, and then a game
+/// nobody is polling (paused in a dialog or minimized), keep every place.
+#[test]
+fn loading_and_unpolled_games_are_not_dropped() {
+    let (host, clients) = playing_peers(1);
+    let (client, peer) = &clients[0];
+    for handle in [&host, client] {
+        handle.owner.silence_limit(Duration::from_secs(4));
+    }
+    thread::sleep(Duration::from_secs(6));
+    host.bind_world(1).unwrap();
+    client.bind_world(2).unwrap();
+    thread::sleep(Duration::from_secs(6));
+    assert!(host.owner.silence(*peer) < Duration::from_secs(3));
+    assert!(client.owner.silence(0) < Duration::from_secs(3));
+    while let Some(item) = host.poll_gameplay() {
+        assert!(!matches!(item, network::commands::Gameplay::Lost { .. }));
+    }
+    assert!(!client.host_lost());
+}
+
 #[test]
 fn startup_peer_loss_commits_host_and_remaining_client_and_retains_removal() {
     let (host, clients, peer) = startup_departure(2);

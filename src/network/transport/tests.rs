@@ -852,3 +852,141 @@ fn wire_robustness_partial_hello_expires_without_extending_on_progress() {
     assert!(host.lock().unwrap().peers.iter().all(Option::is_none));
     assert_eq!(host.phase(), Ok(Phase::Lobby));
 }
+
+/// A simulated second per pass: these tests never wait out the real limit.
+const SECOND: Duration = Duration::from_secs(1);
+
+/// Advance the clock one second and let loopback delivery happen.
+fn tick(now: &mut Instant) -> Instant {
+    *now += SECOND;
+    thread::sleep(Duration::from_millis(1));
+    *now
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Peer {
+    /// Reads and answers, as an idle, paused or minimized game does.
+    Reading,
+    /// Only flushes: building its world, validating content or taking over.
+    Busy,
+    /// Not running at all.
+    Stalled,
+}
+
+fn step(owner: &Owner, attempt: Attempt, peer: Peer, now: Instant) {
+    match peer {
+        Peer::Reading => {
+            let events = owner.pump_at(attempt, None, now).unwrap();
+            assert!(events.is_empty(), "{events:?}");
+        }
+        Peer::Busy => owner.flush_at(attempt, now).unwrap(),
+        Peer::Stalled => {}
+    }
+}
+
+/// Pump `observer` alone until it drops its link, returning the seconds taken.
+fn seconds_to_drop(
+    observer: &Owner,
+    attempt: Attempt,
+    connection: Connection,
+    mut other: impl FnMut(),
+) -> u64 {
+    let mut now = Instant::now();
+    for second in 1..=2 * SILENCE_LIMIT.as_secs() {
+        other();
+        let events = observer.pump_at(attempt, None, tick(&mut now)).unwrap();
+        if !events.is_empty() {
+            assert_eq!(
+                events,
+                [Event::Failed {
+                    connection: Some(connection),
+                    error: Error::Timeout,
+                }]
+            );
+            return second;
+        }
+    }
+    panic!("a silent peer was never dropped");
+}
+
+#[test]
+fn a_silent_but_connected_peer_is_dropped_after_the_limit() {
+    // Either end may be the silent one.
+    let (host, ha, hp, _client, _, _) = pair();
+    let seconds = seconds_to_drop(&host, ha, hp, || {});
+    assert!(seconds.abs_diff(SILENCE_LIMIT.as_secs()) <= 1, "{seconds}");
+    let (_host, _, _, client, ca, cp) = pair();
+    let seconds = seconds_to_drop(&client, ca, cp, || {});
+    assert!(seconds.abs_diff(SILENCE_LIMIT.as_secs()) <= 1, "{seconds}");
+}
+
+#[test]
+fn a_deaf_peer_that_only_talks_is_dropped() {
+    let (host, ha, address) = host();
+    let mut raw = TcpStream::connect(address).unwrap();
+    write(
+        &mut raw,
+        &codec::encode(&Frame {
+            session: [0; 16],
+            sequence: 0,
+            message: Message::Hello,
+        })
+        .unwrap(),
+    );
+    let mut connection = None;
+    until(|| {
+        connection = connected(host.pump(ha, None).unwrap());
+        connection.is_some()
+    });
+    // It keeps asking but never reads, so it never answers.
+    let mut sequence = 0;
+    let seconds = seconds_to_drop(&host, ha, connection.unwrap(), || {
+        write(&mut raw, &wire(Message::Ping, sequence));
+        sequence += 1;
+    });
+    assert!(seconds.abs_diff(SILENCE_LIMIT.as_secs()) <= 1, "{seconds}");
+}
+
+#[test]
+fn idle_busy_and_stalled_peers_are_never_dropped() {
+    let (host, ha, hp, client, ca, cp) = pair();
+    let mut now = Instant::now();
+    let long = 5 * SILENCE_LIMIT.as_secs();
+    for (host_does, client_does) in [
+        (Peer::Reading, Peer::Reading),
+        (Peer::Reading, Peer::Busy),
+        (Peer::Busy, Peer::Reading),
+        (Peer::Busy, Peer::Busy),
+    ] {
+        for _ in 0..long {
+            let now = tick(&mut now);
+            step(&host, ha, host_does, now);
+            step(&client, ca, client_does, now);
+        }
+    }
+    // Both computers asleep for a long while, then back.
+    now += 10 * SILENCE_LIMIT;
+    // One end stops for a while, short of the limit, and returns.
+    for (host_does, client_does) in [
+        (Peer::Reading, Peer::Stalled),
+        (Peer::Stalled, Peer::Reading),
+    ] {
+        for _ in 0..SILENCE_LIMIT.as_secs() - 5 {
+            let now = tick(&mut now);
+            step(&host, ha, host_does, now);
+            step(&client, ca, client_does, now);
+        }
+        for _ in 0..10 {
+            let now = tick(&mut now);
+            step(&host, ha, Peer::Reading, now);
+            step(&client, ca, Peer::Reading, now);
+        }
+    }
+    // An observer that runs only rarely does not count the gaps against others.
+    for _ in 0..10 {
+        now += 10 * SILENCE_LIMIT;
+        step(&host, ha, Peer::Reading, now);
+    }
+    assert!(host.silence(hp.slot) < SILENCE_LIMIT);
+    assert!(client.silence(cp.slot) < SILENCE_LIMIT);
+}
