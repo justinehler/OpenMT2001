@@ -73,7 +73,7 @@ connected options (--host only):
   --hold-result FILE    keep the process alive after its result until FILE
                         exists (transport still closes at normal elimination)
   --actions FILE        timed actions for the local human (local runs support
-                        price, stock and rent, or standalone auction-leave scripts;
+                        price, stock, rent, demolish and convert, or standalone auction-leave scripts;
                         connected peers support all listed actions).
                         One `TICK ACTION ARGS...` per line: buy,
                         offer, build, price, stock, rent, sell, convert,
@@ -1986,10 +1986,14 @@ mod tests {
         std::fs::write(&file, "10000 rent 30 +1").unwrap();
         assert!(parse_file().is_ok());
         std::fs::write(&file, "10000 demolish 30").unwrap();
+        assert!(parse_file().is_ok());
+        std::fs::write(&file, "10000 convert 30 12").unwrap();
+        assert!(parse_file().is_ok());
+        std::fs::write(&file, "10000 buy 30").unwrap();
         assert!(
             parse_file()
                 .unwrap_err()
-                .contains("demolish is unsupported in a local run")
+                .contains("buy is unsupported in a local run")
         );
         std::fs::remove_file(file).unwrap();
     }

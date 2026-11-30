@@ -141,6 +141,16 @@ impl Intro {
                     })
                 });
             if let (Some(locator), Some(menu)) = (&mut view.locator, &self.menu) {
+                if let Some(session) = &view._fresh_session
+                    && let Some(activity) = locator.activity_frame(
+                        view.strategic && view.adjustment.is_none() && view.ui_graph.is_none(),
+                        &view.scene.inspection_buildings,
+                    )?
+                {
+                    session
+                        .send(FreshRequest::WatchStrategic(activity))
+                        .map_err(|_| "C activity session disconnected")?;
+                }
                 // 4b7770 samples822d40 published by the session interface
                 // replies. Reapply it after scene refreshes replace this view.
                 locator.observe_flash_tick(view.environment_tick);
@@ -400,36 +410,50 @@ impl Intro {
                             .and_then(|status| status.tutorial_interaction.building_restriction()),
                     )
                 });
-            // 4c2ba0 walks property pool 688740 or the left-Shift person
-            // pool 6899a0, never road vehicles or entrance descriptors.
-            let caption_hit = if let Some(point) =
-                view.world_caption_pointer(&self.assets.time_panel, self.menu.as_ref())
-            {
-                if view.strategic {
-                    hovered.filter(|hit| hit.building.is_some()).map(Into::into)
-                } else if person_pool {
-                    crate::selection::person_pick(
-                        view.people.as_ref(),
-                        view.camera,
-                        &view.scene,
-                        u32::from(view.settings_menu.graphics.distance),
-                        point,
-                        self.camera_physical.left_shift(),
-                    )?
-                } else {
-                    hovered.map(Into::into)
-                }
+            // 4ba6b2 supplies UI occupancy to 4c2bdc. Native groups retain
+            // the actual operand; the existing presentation uses its panel
+            // regions until that graph is installed.
+            let activity = if view.ui_graph.is_some() {
+                self.assets.activity.presentation4c2bdc()
             } else {
-                None
+                u32::from(
+                    view.world_caption_panel_occupied(&self.assets.time_panel, self.menu.as_ref()),
+                )
             };
-            if caption_hit != view.camera_focus.world_target() {
-                let text =
+            let caption_pointer =
+                view.world_caption_pointer(&self.assets.time_panel, self.menu.as_ref());
+            view.camera_focus.update_world(
+                activity,
+                view.strategic,
+                || {
+                    // 4c2ba0 walks property pool 688740 or the left-Shift
+                    // person pool 6899a0, never vehicles or entrances.
+                    if let Some(point) = caption_pointer {
+                        if view.strategic {
+                            Ok(hovered.filter(|hit| hit.building.is_some()).map(Into::into))
+                        } else if person_pool {
+                            crate::selection::person_pick(
+                                view.people.as_ref(),
+                                view.camera,
+                                &view.scene,
+                                u32::from(view.settings_menu.graphics.distance),
+                                point,
+                                self.camera_physical.left_shift(),
+                            )
+                        } else {
+                            Ok(hovered.map(Into::into))
+                        }
+                    } else {
+                        Ok(None)
+                    }
+                },
+                |caption_hit| {
                     if let Some(crate::tooltip::world::Target::Descriptor { kind: 1 | 2, id }) =
                         caption_hit
                     {
                         view.people.as_ref().map_or(Ok(None), |people| {
                             people.caption(id, &self.assets.ui_text.fonts().language)
-                        })?
+                        })
                     } else {
                         crate::tooltip::world::caption(
                             caption_hit,
@@ -440,11 +464,10 @@ impl Intro {
                                 .map(|l| l.financial_records())
                                 .unwrap_or(&view.scene.saved_players),
                             &self.assets.ui_text.fonts().language,
-                        )?
-                    };
-                view.camera_focus
-                    .show_world(caption_hit.zip(text), view.strategic);
-            }
+                        )
+                    }
+                },
+            )?;
             if view.ui_graph.is_some() {
                 camera_live::focus::present(
                     view,
