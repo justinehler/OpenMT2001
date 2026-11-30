@@ -360,16 +360,26 @@ fn startup_textures<'a>(
         })
         .collect();
     for &(group, padding, paths) in SCENERY_STARTUP_MESHES {
-        for &address in paths {
-            let path = image.at(address, 260)?;
-            let end = path
-                .iter()
-                .position(|&b| b == 0)
-                .ok_or("unterminated scenery path")?;
-            let path = std::str::from_utf8(&path[..end]).map_err(|_| "invalid scenery path")?;
-            let entry = index
-                .find(path)
-                .ok_or_else(|| format!("missing startup mesh {path}"))?;
+        let names = paths.names(image)?;
+        for path in names {
+            let Some(entry) = index.find(&path) else {
+                let feature = match paths {
+                    StartupPaths::AmbientAlias(_) => {
+                        crate::content_notice::Feature::TransportModels
+                    }
+                    _ => match group {
+                        3 => crate::content_notice::Feature::PeopleModels,
+                        4 => crate::content_notice::Feature::RoadModels,
+                        9 | 10 => crate::content_notice::Feature::TransportModels,
+                        _ => return Err(format!("missing startup mesh {path}")),
+                    },
+                };
+                crate::content_notice::once(
+                    feature,
+                    "Named model appearance unavailable; check source assets.",
+                );
+                continue;
+            };
             let data = archive
                 .get(entry.offset as usize..(entry.offset + entry.length) as usize)
                 .ok_or("startup mesh outside archive")?;
@@ -430,113 +440,137 @@ fn startup_textures<'a>(
 // model calls are intentional; cache hits are resolved from original names.
 // GTD-only registrations do not add TT cache keys. All TT registrations in
 // groups1/6/12 are retained, including dedicated pages affecting packing order.
-const SCENERY_STARTUP_MESHES: &[(i32, u8, &[u32])] = &[
-    (1, 2, &[0x546724, 0x5466f0, 0x5466c8, 0x5466ac]),
+#[derive(Clone, Copy)]
+enum StartupPaths {
+    Fixed(&'static [u32]),
+    People,
+    Road,
+    Ambient,
+    Transport,
+    AmbientAlias(usize),
+}
+impl StartupPaths {
+    fn names(self, image: &PeImage<'_>) -> Result<Vec<String>, String> {
+        use crate::executable::model_references::{
+            PeopleModelReferences, RoadModelReferences, TransportModelReferences,
+        };
+        let named = match self {
+            StartupPaths::People => {
+                let r = PeopleModelReferences::extract(image.raw())?;
+                Some(
+                    r.bodies
+                        .into_iter()
+                        .flatten()
+                        .chain(r.bags)
+                        .collect::<Vec<_>>(),
+                )
+            }
+            StartupPaths::Road => Some(
+                RoadModelReferences::extract(image.raw())?
+                    .texture_registration
+                    .into(),
+            ),
+            StartupPaths::Ambient => Some(
+                TransportModelReferences::extract(image.raw())?
+                    .ambient
+                    .into(),
+            ),
+            StartupPaths::Transport => Some(
+                TransportModelReferences::extract(image.raw())?
+                    .vehicles
+                    .into(),
+            ),
+            StartupPaths::AmbientAlias(row) => Some(vec![
+                TransportModelReferences::extract(image.raw())?.ambient[row].clone(),
+            ]),
+            StartupPaths::Fixed(_) => None,
+        };
+        if let Some(names) = named {
+            Ok(names)
+        } else {
+            let StartupPaths::Fixed(paths) = self else {
+                return Err("invalid model-reference family".into());
+            };
+            paths
+                .iter()
+                .map(|&address| {
+                    let path = image.at(address, 260)?;
+                    let end = path
+                        .iter()
+                        .position(|&b| b == 0)
+                        .ok_or("unterminated scenery path")?;
+                    std::str::from_utf8(&path[..end])
+                        .map(str::to_owned)
+                        .map_err(|_| "invalid scenery path".to_string())
+                })
+                .collect::<Result<Vec<_>, String>>()
+        }
+    }
+}
+const SCENERY_STARTUP_MESHES: &[(i32, u8, StartupPaths)] = &[
+    (
+        1,
+        2,
+        StartupPaths::Fixed(&[0x546724, 0x5466f0, 0x5466c8, 0x5466ac]),
+    ),
     (
         2,
         2,
-        &[
+        StartupPaths::Fixed(&[
             0x546c8c, 0x546c60, 0x546c38, 0x546c10, 0x546be8, 0x546bc0, 0x546b9c, 0x546b74,
             0x546b48, 0x546b18, 0x546aec, 0x546abc, 0x546a90, 0x546a64, 0x546a38, 0x546a08,
             0x5469d8, 0x5469a8, 0x546978, 0x546948, 0x54691c, 0x5468ec, 0x5468c0, 0x546894,
             0x546868, 0x546838, 0x54680c, 0x5467e0, 0x5467b4, 0x546784,
-        ],
+        ]),
     ),
-    (
-        3,
-        2,
-        &[
-            0x549040, 0x549008, 0x548fd4, 0x548f9c, 0x548f68, 0x548f30, 0x548efc, 0x548ec4,
-            0x548e84, 0x548e3c, 0x548dfc, 0x548db4, 0x548d74, 0x548d2c, 0x548cec, 0x548ca4,
-            0x548c68, 0x548c28, 0x548bec, 0x548bac, 0x548b70, 0x548b30, 0x548af4, 0x548ab4,
-            0x548a80, 0x548a48, 0x548a14, 0x5489dc, 0x5489a8, 0x548970, 0x54893c, 0x548904,
-            0x5488d4, 0x5488a0, 0x548870, 0x54883c, 0x54880c, 0x5487d8, 0x5487a8, 0x548774,
-            0x548730, 0x5486e4, 0x5486a0, 0x548654, 0x548610, 0x5485c4, 0x548580, 0x548534,
-            0x5484f4, 0x5484b0, 0x548470, 0x54842c, 0x5483ec, 0x5483a8, 0x548368, 0x548324,
-            0x5482ec, 0x5482b0, 0x548278, 0x54823c, 0x548204, 0x5481c8, 0x548190, 0x548154,
-            0x548120, 0x5480dc, 0x54809c, 0x548064, 0x548120, 0x54801c, 0x547fd8, 0x547f9c,
-        ],
-    ),
-    (
-        4,
-        2,
-        &[
-            0x54b470, 0x54b3f4, 0x54b3a4, 0x54b378, 0x54b34c, 0x54b320, 0x54b2f4, 0x54b2c8,
-            0x54b29c, 0x54b26c, 0x54b23c, 0x54b20c, 0x54b1e0, 0x54b1b0, 0x54b180, 0x54b154,
-            0x54b128, 0x54b0fc, 0x54b0d0, 0x54b0a4, 0x54b078, 0x54af80, 0x54aef8, 0x54ae9c,
-            0x54ae6c, 0x54ae3c, 0x54ae0c, 0x54addc, 0x54adac, 0x54ad7c, 0x54ad48, 0x54ad14,
-            0x54ace0, 0x54acac, 0x54ac78, 0x54ac44, 0x54ac14, 0x54abe0, 0x54abac, 0x54ab7c,
-            0x54ab48, 0x54ab18, 0x54aa10, 0x54a994, 0x54a944, 0x54a918, 0x54a8ec, 0x54a8c0,
-            0x54a894, 0x54a868, 0x54a83c, 0x54a80c, 0x54a7dc, 0x54a7ac, 0x54a77c, 0x54a74c,
-            0x54a71c, 0x54a6f0, 0x54a6c4, 0x54a698, 0x54a66c, 0x54a640, 0x54a614, 0x54a51c,
-            0x54a494, 0x54a438, 0x54a408, 0x54a3d8, 0x54a3a8, 0x54a378, 0x54a348, 0x54a318,
-            0x54a2e4, 0x54a2b0, 0x54a27c, 0x54a248, 0x54a214, 0x54a1e0, 0x54a1ac, 0x54a17c,
-            0x54a148, 0x54a118, 0x54a0e8, 0x54a0b8, 0x549fb0, 0x549f34, 0x549ee4, 0x549eb8,
-            0x549e8c, 0x549e60, 0x549e34, 0x549e08, 0x549ddc, 0x549dac, 0x549d7c, 0x549d4c,
-            0x549d20, 0x549cf0, 0x549cc0, 0x549c94, 0x549c68, 0x549c3c, 0x549c10, 0x549be4,
-            0x549bb8, 0x549ac0, 0x549a38, 0x5499dc, 0x5499ac, 0x549978, 0x549948, 0x549914,
-            0x5498e4, 0x5498b4, 0x549880, 0x54984c, 0x549818, 0x5497e4, 0x5497b0, 0x54977c,
-            0x54974c, 0x549718, 0x5496e4, 0x5496b4, 0x549684, 0x549654,
-        ],
-    ),
+    (3, 2, StartupPaths::People),
+    (4, 2, StartupPaths::Road),
     (
         6,
         2,
-        &[
+        StartupPaths::Fixed(&[
             0x547f64, 0x547f38, 0x547f0c, 0x547ee0, 0x547eb4, 0x547e88, 0x547e5c, 0x547e30,
             0x547e04, 0x547dd8, 0x547dac, 0x547d80, 0x547d54, 0x547d28, 0x547cfc, 0x547cd0,
             0x547ca4, 0x547c78, 0x547c4c, 0x547c20,
-        ],
+        ]),
     ),
     (
         6,
         1,
-        &[
+        StartupPaths::Fixed(&[
             0x547be8, 0x547ba4, 0x547b60, 0x547b28, 0x547af0, 0x547aac, 0x547be8, 0x547a68,
             0x547a2c, 0x5479f0, 0x547af0, 0x5479b4, 0x54797c, 0x547954, 0x547928, 0x5478f8,
-            0x5478c8, 0x547898, 0x5476dc, 0x547870, 0x547844, 0x547814, 0x5477e0, 0x5477c4,
-        ],
+            0x5478c8, 0x547898,
+        ]),
     ),
-    (6, 2, &[0x546678]),
+    (6, 1, StartupPaths::AmbientAlias(3)),
     (
         6,
         1,
-        &[
+        StartupPaths::Fixed(&[0x547870, 0x547844, 0x547814, 0x5477e0, 0x5477c4]),
+    ),
+    (6, 2, StartupPaths::Fixed(&[0x546678])),
+    (
+        6,
+        1,
+        StartupPaths::Fixed(&[
             0x546640, 0x546608, 0x5465d0, 0x546594, 0x546558, 0x54651c, 0x5464e0, 0x5464ac,
-        ],
+        ]),
     ),
-    (8, 2, &[0x546448, 0x546424, 0x546404]),
-    (
-        9,
-        2,
-        &[
-            0x547778, 0x547740, 0x54770c, 0x5476dc, 0x5476a8, 0x547688, 0x547668, 0x547648,
-            0x547628, 0x547604, 0x5475e4, 0x5475c8, 0x5475a0, 0x547578, 0x547550, 0x547528,
-            0x5474fc, 0x5474cc, 0x5474a8,
-        ],
-    ),
-    (
-        10,
-        2,
-        &[
-            0x54953c, 0x549520, 0x549504, 0x5494dc, 0x5494b8, 0x54949c, 0x54947c, 0x54945c,
-            0x549438, 0x549418, 0x5493f8, 0x5493d8, 0x5493b0, 0x549384, 0x549358, 0x54932c,
-            0x549304, 0x5492d8, 0x5492ac, 0x54927c, 0x54925c, 0x54923c, 0x54921c, 0x5491fc,
-            0x5491d8, 0x5491b4, 0x549190, 0x54916c, 0x549148, 0x549124, 0x549100, 0x5490e0,
-            0x5490b4, 0x549084,
-        ],
-    ),
+    (8, 2, StartupPaths::Fixed(&[0x546448, 0x546424, 0x546404])),
+    (9, 2, StartupPaths::Ambient),
+    (10, 2, StartupPaths::Transport),
     (
         11,
         2,
-        &[
+        StartupPaths::Fixed(&[
             0x546384, 0x54634c, 0x546318, 0x5462e4, 0x5462ac, 0x546274, 0x54623c, 0x546204,
-        ],
+        ]),
     ),
     (
         12,
         2,
-        &[
+        StartupPaths::Fixed(&[
             0x54c834, 0x54c7f8, 0x54c7b8, 0x54c77c, 0x54c748, 0x54c704, 0x54c6c0, 0x54c67c,
             0x54c638, 0x54c5f4, 0x54c5b0, 0x54c570, 0x54c52c, 0x54c4e8, 0x54c4a4, 0x54c45c,
             0x54c414, 0x54c3cc, 0x54c388, 0x54c344, 0x54c300, 0x54c2c0, 0x54c27c, 0x54c234,
@@ -548,9 +582,9 @@ const SCENERY_STARTUP_MESHES: &[(i32, u8, &[u32])] = &[
             0x54b8c4, 0x54b888, 0x54b84c, 0x54b810, 0x54b7e4, 0x54b7a0, 0x54b75c, 0x54b71c,
             0x54b6dc, 0x54b694, 0x54b668, 0x54b640, 0x54b614, 0x54b5e0, 0x54b5b4, 0x54b588,
             0x54b548, 0x54b50c, 0x54b4d4, 0x54b50c, 0x54b4d4,
-        ],
+        ]),
     ),
-    (12, 1, &[0x5461e4]),
+    (12, 1, StartupPaths::Fixed(&[0x5461e4])),
 ];
 
 #[cfg(test)]
@@ -818,12 +852,8 @@ mod tests {
             legacy.iter().map(|key| key.to_ascii_lowercase()).collect();
         let mut queries = 0;
         for &(_, _, paths) in super::SCENERY_STARTUP_MESHES {
-            for &address in paths {
-                let path = image.at(address, 260).unwrap();
-                let end = path.iter().position(|&b| b == 0).unwrap();
-                let entry = index
-                    .find(std::str::from_utf8(&path[..end]).unwrap())
-                    .unwrap();
+            for path in paths.names(&image).unwrap() {
+                let entry = index.find(&path).unwrap();
                 let mesh = crate::mesh::CachedMesh::parse(
                     &archive[entry.offset as usize..(entry.offset + entry.length) as usize],
                 )
