@@ -51,6 +51,9 @@ impl Runtime {
         argument: i32,
         handler: &mut Handler<'_>,
     ) -> Result<Option<crate::script_events::Event>, String> {
+        if self.session_ended() {
+            return Ok(None);
+        }
         let name = CString::new(name).map_err(|_| "Lua event name contains NUL")?;
         let (reference, remaining, present) =
             self.reference_operation(25, Some(&name), 0, f64::from(argument), handler)?;
@@ -69,6 +72,9 @@ impl Runtime {
         argument: i32,
         handler: &mut Handler<'_>,
     ) -> Result<bool, String> {
+        if self.session_ended() {
+            return Ok(false);
+        }
         let name = CString::new(name).map_err(|_| "Lua catch name contains NUL")?;
         let (_, _, present) =
             self.reference_operation(26, Some(&name), 0, f64::from(argument), handler)?;

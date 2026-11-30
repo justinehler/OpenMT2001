@@ -358,6 +358,17 @@ fn direct_end_retires_nested_scheduled_and_catch_events_despite_later_lua_error(
             panic!("retired catch ran")
         })
         .unwrap();
+        assert!(
+            !vm.dispatch_catch("CATCHEVENT_Late", 0, &mut |_, _| panic!(
+                "retired catch ran"
+            ))
+            .unwrap()
+        );
+        assert!(
+            vm.trigger_named("Late", 0, &mut |_, _| panic!("retired event ran"))
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(vm.number("calls").unwrap(), Some(0.));
         host.finish_direct_end(&mut catalog, Some(stats())).unwrap();
         assert!(host.result_completed && host.failure.is_none());
@@ -528,6 +539,14 @@ fn terminal_end_unwinds_nested_initializers_and_script_loader_without_resuming_l
         assert_eq!(vm.number("after").unwrap(), None);
         assert_eq!(vm.number("inner_after").unwrap(), None);
     }
+    // Connected and dedicated result VMs keep End's ordinary return behavior.
+    let mut vm = openmt2001::lua4::Runtime::new().unwrap();
+    vm.register_coerced("End", 707, "E").unwrap();
+    vm.retire_on_end(false);
+    vm.execute("sequence", b"End(1,1); after=1", &mut |_, _| Ok(None))
+        .unwrap();
+    assert!(!vm.session_ended());
+    assert_eq!(vm.number("after").unwrap(), Some(1.));
 }
 
 #[test]
