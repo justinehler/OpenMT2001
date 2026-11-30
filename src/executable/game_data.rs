@@ -7,7 +7,6 @@ use crate::game_data::{
 };
 
 mod category;
-mod commodities;
 mod player_anchors;
 mod players;
 
@@ -71,22 +70,9 @@ pub fn extract(
     super::ai::register(image, &mut builder)?;
     script_numbers(image.raw(), &mut builder)?;
     players::extract(image.raw(), &mut builder)?;
-    {
-        use crate::game_data::scripts::COMMODITY_DEFAULTS;
-        builder.declare(
-            COMMODITY_DEFAULTS,
-            SourceId(0),
-            0,
-            vec![Requirement::Optional("Commodity definitions")],
-            vec![],
-        )?;
-        match commodities::extract(image.raw()) {
-            Ok(value) => builder.insert(COMMODITY_DEFAULTS, value, false)?,
-            Err(reason) => builder.unavailable(COMMODITY_DEFAULTS, reason)?,
-        }
-    }
     category::register(image, &mut builder)?;
     super::presentation::extract(image.raw(), &mut builder)?;
+    super::residents::extract(image.raw(), &mut builder)?;
     builder.finish()
 }
 

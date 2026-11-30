@@ -64,21 +64,6 @@ fn defaults(image: Option<&crate::pe::PeImage<'_>>) -> GameDataStore {
             },
         );
     }
-    insert(
-        &mut builder,
-        COMMODITY_DEFAULTS,
-        CommodityDefaults {
-            rows: std::array::from_fn(|i| CommodityDefinition {
-                ordinal: i as u32,
-                label: crate::executable::text::NativeTextRow(0),
-                short_label: crate::executable::text::NativeTextRow(0),
-                metadata: 0,
-                activity: [0; 4],
-                value: 0.,
-                markup: 0.,
-            }),
-        },
-    );
     builder
         .declare(world::CATEGORY_CATALOG, SourceId(0), 0, vec![], vec![])
         .unwrap();

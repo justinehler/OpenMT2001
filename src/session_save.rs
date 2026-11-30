@@ -3,6 +3,7 @@
 //! runtime allocations/RNG that the native format deliberately omits.
 use crate::session::Session;
 pub mod auction;
+mod buildings;
 mod events;
 mod player_allocations;
 pub(crate) use player_allocations::native_player_allocations;
@@ -984,23 +985,7 @@ impl<'data> Session<'data> {
             self.procedural_random_state = r.word()?;
         }
         r.end()?;
-        let buildings = ext.required(4)?;
-        if buildings.len() != self.world.buildings.len() * 916 {
-            return Err("V2 building pool size differs".into());
-        }
-        // Native load already rebound model geometry and category links. Restore
-        // non-pointer runtime state, retaining the new renderer's model handle.
-        for (dst, src) in self
-            .world
-            .buildings
-            .iter_mut()
-            .zip(buildings.chunks_exact(916))
-        {
-            if dst[..64] != src[..64] {
-                return Err("V2/native building prefixes disagree".into());
-            }
-            dst[0x58..0x80].copy_from_slice(&src[0x58..0x80]);
-        }
+        buildings::restore(save, &mut self.world.buildings, ext.required(4)?)?;
         let city = &mut self.world.city;
         let resident_auxiliaries = restore_resident_runtime(
             &mut city.ledgers.residents,

@@ -17,6 +17,8 @@ use std::{
     marker::PhantomData,
 };
 
+pub mod residents;
+
 pub const CATALOGUE_REVISION: u16 = 2;
 pub mod scripts;
 #[cfg(any(test, feature = "test-support"))]
