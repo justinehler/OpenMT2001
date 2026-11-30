@@ -264,9 +264,6 @@ fn centered_line(
     alpha: u8,
 ) -> Result<(), String> {
     let width = ui::text_width(tab, glyphs, 1.)?;
-    if width > 640 {
-        return Err("result text exceeds native screen width".into());
-    }
     // Native4b21a4/4b2230/4b2342 halves signed width with SAR before
     // subtracting from320; Font::layout applies the D3D8 half-pixel offset.
     let left = (320 - width / 2) as f32;
@@ -284,6 +281,21 @@ fn centered_line(
 mod tests {
     use super::*;
     use openmt2001::outcome_notice::Sequence;
+
+    #[test]
+    fn overwide_result_titles_keep_the_native_center_and_render_without_error() {
+        let tab = ui::synthetic_text_font(5, 8);
+        for length in [160, 161, 255, 256, 4096] {
+            let glyphs = vec![b'A' - 32; length];
+            let mut pages = [Surface::solid(), Surface::solid()];
+            centered_line(&mut pages, &tab, &glyphs, 340., 255).unwrap();
+            let vertices = &pages[0].vertices;
+            assert!(!vertices.is_empty() && vertices.len() <= length * 6);
+            assert_eq!(vertices.len() % 6, 0);
+            assert_eq!(vertices[0][0], (320 - length as i32 * 4 / 2) as f32 - 0.5);
+            assert!(vertices.iter().all(|vertex| vertex[0] <= 639.5));
+        }
+    }
 
     #[test]
     fn literal_result_text_all_bytes_and_lengths_draw_without_font_errors() {
