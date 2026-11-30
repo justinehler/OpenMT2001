@@ -90,12 +90,12 @@ def dependencies(metadata):
 
 
 def source_notices(crate):
-    root = Path(crate["manifest_path"]).parent
+    root = Path(crate["manifest_path"]).parent.resolve()
     files = {p for p in root.rglob("*") if p.is_file() and NOTICE_NAME.match(p.name)}
     has_license = any(re.match(r"^(?:unlicense|licen[cs]e|copying)(?:$|[._-])", p.name, re.I) for p in files)
     if crate.get("license_file"):
         declared = (root / crate["license_file"]).resolve()
-        if not declared.is_relative_to(root.resolve()) or not declared.is_file():
+        if not declared.is_relative_to(root) or not declared.is_file():
             raise ValueError(f"Invalid or missing license_file for {crate['name']}")
         files.add(declared)
         has_license = True

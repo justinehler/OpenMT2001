@@ -66,6 +66,21 @@ class DependencyLicenseTests(unittest.TestCase):
             self.assertIn("Authors: Example Author", contents)
             self.assertIn("Target: aarch64-apple-darwin", contents)
 
+    def test_declared_licence_in_symlinked_source_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            metadata = self.fixture(root)
+            alias = root / "source-alias"
+            try:
+                alias.symlink_to(root / "runtime", target_is_directory=True)
+            except OSError:
+                self.skipTest("This Windows account cannot create symlinks")
+            crate = metadata["packages"][1]
+            crate["manifest_path"] = str(alias / "Cargo.toml")
+            crate["license_file"] = "terms.txt"
+            (alias / "terms.txt").write_text("Declared grant through symlink")
+            self.assertIn("Declared grant through symlink", notices.render(metadata, root, "macos-arm64", "d" * 64))
+
     def test_vendored_xml_licence_is_checked_even_when_crate_declares_mit(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
