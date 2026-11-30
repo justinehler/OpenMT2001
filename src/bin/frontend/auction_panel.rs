@@ -289,8 +289,15 @@ pub struct View {
     key: Option<(openmt2001::auction_panel::Auction, Option<usize>, bool)>,
     pub prepared: Option<PreparedScene>,
     world_size: Option<[f32; 2]>,
+    camera: Option<[f32; 16]>,
 }
 impl View {
+    pub fn set_camera(&mut self, camera: [f32; 16]) {
+        if self.camera != Some(camera) {
+            self.camera = Some(camera);
+            self.key = None;
+        }
+    }
     pub fn set_world_size(&mut self, size: [f32; 2]) {
         if self.world_size != Some(size) {
             self.world_size = Some(size);
@@ -411,6 +418,7 @@ impl View {
                         &a.participants,
                         toggle_indicator(a.hidden_bid_toggle_enabled, a.bid_voice_gate),
                         self.world_size.unwrap_or([1280., 960.]),
+                        self.camera,
                     )
                 })
                 .transpose()?;
@@ -713,6 +721,7 @@ impl Assets {
             &[],
             toggle_indicator(true, false),
             [1280., 960.],
+            None,
         )
     }
     fn participant_surfaces(
@@ -720,15 +729,17 @@ impl Assets {
         surfaces: &mut Vec<Surface>,
         participants: &[crate::auction_labels::Participant],
         world_size: [f32; 2],
+        camera: Option<[f32; 16]>,
     ) -> Result<(), String> {
         if participants.is_empty() {
             return Ok(());
         }
         let characters = participants.iter().map(|p| p.character).collect::<Vec<_>>();
         let poses = crate::auction_scene::initial_layout(&characters)?;
-        let camera = glam::Mat4::from_cols_array(
-            &crate::auction_scene::Assets::camera_matrix_for_size(world_size)?,
-        );
+        let camera = glam::Mat4::from_cols_array(&match camera {
+            Some(camera) => camera,
+            None => crate::auction_scene::Assets::camera_matrix_for_size(world_size)?,
+        });
         let rect = |[x, y, w, h]: [f32; 4]| [x, y, x + w, y + h];
         for (participant, pose) in participants.iter().zip(&poses[7..]) {
             // 414c40 projects the participant anchor one world unit below
@@ -841,6 +852,7 @@ impl Assets {
         participants: &[crate::auction_labels::Participant],
         toggle: Option<usize>,
         world_size: [f32; 2],
+        camera: Option<[f32; 16]>,
     ) -> Result<PreparedScene, String> {
         let surfaces = self.surfaces_with_info(
             state,
@@ -851,6 +863,7 @@ impl Assets {
             participants,
             toggle,
             world_size,
+            camera,
         )?;
         renderer.prepare(
             &surfaces.iter().map(Surface::draw).collect::<Vec<_>>(),
@@ -886,10 +899,11 @@ impl Assets {
         participants: &[crate::auction_labels::Participant],
         toggle: Option<usize>,
         world_size: [f32; 2],
+        camera: Option<[f32; 16]>,
     ) -> Result<Vec<Surface>, String> {
         let mut surfaces = self.bid.base.clone();
         surfaces.push(self.bid.fill.clone());
-        self.participant_surfaces(&mut surfaces, participants, world_size)?;
+        self.participant_surfaces(&mut surfaces, participants, world_size, camera)?;
         self.map_surfaces(&mut surfaces, info, maps)?;
         if let Some(info) = info {
             let bounds = |name| {
@@ -1423,6 +1437,7 @@ mod bid_facing_tests {
                     &[],
                     toggle_indicator(true, false),
                     [1280., 960.],
+                    None,
                 )
                 .unwrap();
             let mut checker = Surface::solid();

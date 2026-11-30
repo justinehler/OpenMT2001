@@ -349,12 +349,13 @@ impl Producer {
             Request::Set(..) | Request::CalculatePosition(_) | Request::CalculateLookat(_) => true,
             _ => false,
         };
-        self.core.script_driven |= writes;
-        if matches!(request, Request::Adopt(_)) {
-            self.core.owner.adopt_script(request)
+        let result = if matches!(request, Request::Adopt(_)) {
+            self.core.owner.adopt_script(request)?
         } else {
-            self.core.owner.script(request)
-        }
+            self.core.owner.script(request)?
+        };
+        self.core.script_driven |= writes;
+        Ok(result)
     }
     pub(super) fn attachment(&self) -> Attachment {
         self.attachment
@@ -379,10 +380,6 @@ impl Producer {
         input: openmt2001::camera::primary::FlightInput,
     ) -> Result<(), String> {
         self.core.owner.flight_central(input)
-    }
-    #[cfg(test)]
-    pub(super) fn flight_sample(&mut self, ratio: f32) -> Result<camera_live::owner::Pose, String> {
-        self.core.owner.sample(ratio)
     }
     pub(super) fn sample_camera(
         &mut self,
