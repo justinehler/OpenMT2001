@@ -223,6 +223,22 @@ impl RosterPanel {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_name_fields(&mut self) {
+        for row in 0..6 {
+            self.regions.push(Region {
+                name: format!("NETWORK_CHAT_NAMESLOT_P{}", row + 1),
+                part: 0,
+                bounds: [100., 100. + row as f32 * 30., 200., 120. + row as f32 * 30.],
+            });
+        }
+        self.regions.push(Region {
+            name: "NETWORK_CHAT_CHAT_TYPEAREA".into(),
+            part: 0,
+            bounds: [300., 300., 500., 320.],
+        });
+    }
+
     pub fn new(
         index: &ArchiveIndex,
         archive: &[u8],
@@ -672,7 +688,10 @@ impl RosterPanel {
                     &mut pages[0],
                     &mut shapes,
                     &self.fonts[0].tab,
-                    &encode(view.chat.map_or(&[], |(_, input)| input))?,
+                    &ui::supported_text(
+                        &self.fonts[0].tab,
+                        &encode(view.chat.map_or(&[], |(_, input)| input))?,
+                    )?,
                     chat_input,
                     false,
                     true,
@@ -694,7 +713,7 @@ impl RosterPanel {
                     ui::text_fit(
                         &mut pages[0],
                         &self.fonts[0].tab,
-                        &encode(&line.text)?,
+                        &ui::supported_text(&self.fonts[0].tab, &encode(&line.text)?)?,
                         [area[0] + 4., top, area[2] - 4., bottom],
                         false,
                         color,
@@ -717,7 +736,7 @@ impl RosterPanel {
                     self.label(1744 + p.token.ok_or("AI token missing")?)?
                         .to_vec()
                 } else {
-                    encode(&p.name)?
+                    ui::supported_text(&self.fonts[1].tab, &encode(&p.name)?)?
                 };
                 ui::text_entry(
                     &mut pages[1],
@@ -883,6 +902,64 @@ mod tests {
         state.text("ü", |_| Ok(80)).unwrap();
         assert_eq!(state.roster.slots()[0].name.last(), Some(&0xfc));
     }
+    #[test]
+    fn peer_text_bytes_and_protocol_boundaries_do_not_fail_lobby_chat_or_names() {
+        use crate::ui::peer_text_test as peer;
+        use openmt2001::network::chat;
+        let mut panel = synthetic_panel();
+        // Make retained chat visible above the input bar.
+        panel
+            .regions
+            .iter_mut()
+            .find(|r| r.name == "NETWORK_CHAT_CHAT_BACKING")
+            .unwrap()
+            .bounds = [10., 260., 300., 360.];
+        for map in [peer::alphabet(), (0..95).collect()] {
+            for text in peer::cases() {
+                let _ = peer::received_chat(&text);
+                let _ = peer::received_snapshot(&text, 2);
+                let mut snapshot = peer::snapshot();
+                snapshot.rows[0].player.name = text.clone();
+                let chat = chat::View {
+                    local_peer: 1,
+                    snapshot,
+                    lines: vec![chat::Line {
+                        row: 0,
+                        token: 0,
+                        text: [text.as_slice(), b": ", text.as_slice()].concat(),
+                    }],
+                };
+                let rows = std::array::from_fn(|i| Participant {
+                    kind: if i == 0 { Kind::Human } else { Kind::Empty },
+                    name: text.clone(),
+                    token: if i == 0 { Some(0) } else { None },
+                    ready: false,
+                    difficulty: 0,
+                });
+                panel
+                    .row_surfaces(
+                        None,
+                        false,
+                        [&[], &[]],
+                        |raw| Ok(openmt2001::prompt_format::map_text_lossy(raw, &map)),
+                        Presentation {
+                            chat: Some((&chat, &[])),
+                            network_host: Some(false),
+                            visible: true,
+                            rows: &rows,
+                            enabled: [false; 26],
+                            start_enabled: false,
+                            local_row: 1,
+                            name_focused: false,
+                            closed: [false; 6],
+                        },
+                        255,
+                    )
+                    .unwrap();
+            }
+        }
+    }
+
     fn synthetic_panel() -> RosterPanel {
         let mut panel = RosterPanel::inert(vec![vec![]; 1900]);
         panel.backing = 0xbb000a28;

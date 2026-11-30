@@ -35,6 +35,8 @@ pub enum Update {
     Validated,
     Probed(Selection),
     Lobby(View),
+    /// Normal lobby exit requested by the host, without an error or notice.
+    Removed,
     Notice(String),
     /// A step of the map download before a connected start (0x49f1e0).
     Map(MapStatus),
@@ -74,6 +76,7 @@ enum Command {
     Authority(network::SessionBinding, u8),
     Stage(Box<dyn FnOnce() -> Result<network::Content, String> + Send>),
     Edit(Action),
+    Name(Vec<u8>),
     Prepared(std::result::Result<network::Content, String>),
     DownloadMap,
 }
@@ -98,7 +101,7 @@ pub struct Cancellation {
 impl Cancellation {
     pub fn cancel(self) {
         self.cancel.store(true, Ordering::Relaxed);
-        let _ = self.owner.retire(self.attempt);
+        retire(self.owner, self.attempt);
     }
 }
 pub struct Handle {
@@ -213,7 +216,7 @@ impl Handle {
                 }
             })
         {
-            let _ = owner.retire(attempt);
+            retire(owner, attempt);
             return Err(error.to_string());
         }
         Ok(Self {
@@ -282,6 +285,15 @@ impl Handle {
             .try_send(Command::DownloadMap)
             .map_err(|_| "Lobby is busy; try again.".into())
     }
+    /// Publish a local name through the same owned-row request as a remote peer.
+    pub fn rename(&self, name: Vec<u8>) -> Result<(), String> {
+        Request::Name { name: name.clone() }
+            .validate()
+            .map_err(|e| e.to_string())?;
+        self.commands
+            .try_send(Command::Name(name))
+            .map_err(|e| e.to_string())
+    }
     pub fn action(&self, action: Action) -> Result<(), String> {
         self.commands
             .try_send(Command::Edit(action))
@@ -325,9 +337,15 @@ impl Handle {
             .map_err(|_| "Startup worker is busy".into())
     }
     pub fn bind_world(&self, world: u64) -> Result<network::SessionBinding, String> {
-        self.owner
+        let mut chat = self.chat.lock().map_err(|_| "Chat lock poisoned")?;
+        let binding = self
+            .owner
             .bind_world(self.attempt, world)
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        // The new-city reset (0x4b9d40 -> 0x452060) empties the retained
+        // lobby display on every peer. Repaints and authority handoffs keep it.
+        chat.ring.reset452060();
+        Ok(binding)
     }
     pub fn validate(&self) -> Result<(), String> {
         self.owner
@@ -465,7 +483,7 @@ impl Handle {
 impl Drop for Handle {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
-        let _ = self.owner.retire(self.attempt);
+        retire(self.owner, self.attempt);
     }
 }
 struct Retirement {
@@ -474,7 +492,16 @@ struct Retirement {
 }
 impl Drop for Retirement {
     fn drop(&mut self) {
-        let _ = self.owner.retire(self.attempt);
+        retire(self.owner, self.attempt);
+    }
+}
+// The handle, cancellation and worker guard can all retire the same attempt.
+// Already stopped/replaced attempts need no action; other failures must remain
+// visible even when Drop has no caller to receive a Result.
+fn retire(owner: &Owner, attempt: Attempt) {
+    match owner.retire(attempt) {
+        Ok(()) | Err(network::Error::Phase | network::Error::StaleAttempt) => (),
+        Err(error) => eprintln!("Cannot retire multiplayer attempt: {error}"),
     }
 }
 fn session(owner: &Owner, attempt: Attempt) -> Result<[u8; 16], String> {
@@ -662,6 +689,7 @@ fn run(
         } else {
             owner.pump(attempt, binding).map_err(|e| e.to_string())?
         };
+        let mut removed = false;
         for event in events {
             match event {
                 Event::Connected {
@@ -669,6 +697,7 @@ fn run(
                     local_slot,
                 } => {
                     peers[connection.slot() as usize] = Some(connection);
+                    departed[connection.slot() as usize] = false;
                     admission_ranks[connection.slot() as usize] = None;
                     if host {
                         sent_revisions[connection.slot() as usize] = None;
@@ -676,10 +705,27 @@ fn run(
                         local_peer = local_slot;
                     }
                 }
+                // A removed peer may still have queued frames or EOF. Neither
+                // can change the replacement computer or a later admission.
+                Event::Message { connection, .. }
+                    if removed || peers[usize::from(connection.slot())] != Some(connection) =>
+                {
+                    continue;
+                }
                 Event::Message {
                     connection,
                     message,
                 } => match *message {
+                    Message::LobbyRemoved
+                        if !host
+                            && admitted
+                            && starting.is_none()
+                            && connection.slot() == authority =>
+                    {
+                        // Service the request after the receive pass (0x4e2740),
+                        // including any following EOF, rather than as a failure.
+                        removed = true;
+                    }
                     Message::Chat(mut packet) => {
                         // Chat before admission, or from a peer without a roster row, is
                         // ignored. The host attributes a line to the connection it arrived
@@ -1006,13 +1052,29 @@ fn run(
                         if !admitted {
                             return Err("Host refused the join request; probe again.".into());
                         }
-                        pending = Some(Update::Notice(
-                            "Host refused the change; the roster may have changed.".into(),
-                        ));
+                        // A late lobby edit cannot replace the Prepare update
+                        // after the authority has frozen the launch roster.
+                        if starting.is_none() {
+                            pending = Some(Update::Notice(
+                                "Host refused the change; the roster may have changed.".into(),
+                            ));
+                        }
                     }
                     _ => return Err("Unexpected message in lobby.".into()),
                 },
-                Event::Failed { connection, .. } if committed || host && starting.is_some() => {
+                Event::Failed { connection, .. }
+                    if removed
+                        || connection.is_some_and(|c| peers[usize::from(c.slot())] != Some(c)) =>
+                {
+                    continue;
+                }
+                Event::Failed { connection, error } if committed || host && starting.is_some() => {
+                    // Migration/removal can recover this loss, but retain the
+                    // transport's reason for diagnosis instead of discarding it.
+                    eprintln!(
+                        "Multiplayer peer {:?} disconnected: {error}",
+                        connection.map(|peer| peer.slot())
+                    );
                     // During play, 0x451ba0 precedes 0x450670: the sole remaining
                     // human becomes authority before handling the old host's loss.
                     // Before commit, only the host can enter this loss path.
@@ -1094,6 +1156,17 @@ fn run(
                     }
                 }
             }
+        }
+        if removed {
+            owner.retire(attempt).map_err(|e| e.to_string())?;
+            *chat.lock().map_err(|_| "Chat lock poisoned")? = network::chat::Display::new();
+            while !cancel.load(Ordering::Relaxed) {
+                match publish.try_send(Update::Removed) {
+                    Err(TrySendError::Full(_)) => thread::sleep(Duration::from_millis(10)),
+                    _ => break,
+                }
+            }
+            return Ok(());
         }
         if let Some(binding) = binding {
             for connection in losses.drain(..) {
@@ -1303,6 +1376,27 @@ fn run(
                     }
                     continue;
                 }
+                Command::Name(name) => {
+                    if starting.is_none()
+                        && let Some(roster) = snapshot.as_mut().filter(|_| admitted)
+                    {
+                        let request = Request::Name { name };
+                        if host {
+                            if roster.request(local_peer, request).is_ok() {
+                                changed = true;
+                            }
+                        } else {
+                            owner
+                                .send(
+                                    peers[usize::from(authority)]
+                                        .ok_or("Host connection missing")?,
+                                    Message::LobbyRequest(request),
+                                )
+                                .map_err(|e| e.to_string())?;
+                        }
+                    }
+                    continue;
+                }
                 Command::Edit(action) => action,
                 Command::Stage(_) => unreachable!(),
             };
@@ -1335,15 +1429,40 @@ fn run(
                         pending = Some(Update::Notice("At least two populated rows must have a character, name and readiness.".into()));
                     }
                 } else if let Open::Host { token_names, .. } = &open {
+                    let removed_peer = match action {
+                        Action::Kind(row) => roster.rows.get(row).and_then(|r| r.peer),
+                        _ => None,
+                    };
                     match roster.action(action, token_names) {
-                        Ok(()) => changed = true,
+                        Ok(()) => {
+                            if let Some(peer) = removed_peer {
+                                let slot = usize::from(peer);
+                                if let Some(connection) = peers[slot].take() {
+                                    match owner.send_reliable(connection, Message::LobbyRemoved) {
+                                        Ok(())
+                                        | Err(network::transport::Error::Protocol(
+                                            network::Error::Peer,
+                                        )) => (),
+                                        Err(error) => return Err(error.to_string()),
+                                    }
+                                }
+                                departed[slot] = true;
+                                admission_ranks[slot] = None;
+                                sent_revisions[slot] = None;
+                            }
+                            changed = true;
+                        }
                         Err(error) => pending = Some(Update::Notice(error.to_string())),
                     }
                 }
             } else {
-                let request = roster
-                    .client_edit(local_peer, action)
-                    .map_err(|e| e.to_string())?;
+                let request = match roster.client_edit(local_peer, action) {
+                    Ok(request) => request,
+                    Err(error) => {
+                        pending = Some(Update::Notice(error.to_string()));
+                        continue;
+                    }
+                };
                 owner
                     .send(
                         peers[usize::from(authority)].ok_or("Host connection missing")?,

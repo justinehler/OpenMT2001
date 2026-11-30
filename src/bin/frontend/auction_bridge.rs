@@ -15,6 +15,7 @@ pub struct View {
     pub spotlights: Option<openmt2001::render::PreparedScene>,
     spotlight_key: Vec<openmt2001::auction_spotlights::Spotlight>,
     world_size: Option<[f32; 2]>,
+    podium_x: Option<u32>,
 }
 struct ActorView {
     assets: crate::auction_scene::Assets,
@@ -36,6 +37,7 @@ impl View {
                 &actors.state.poses,
                 scene,
                 self.world_size.unwrap_or([1280., 960.]),
+                self.podium_x,
             )?;
         }
         Ok(())
@@ -54,7 +56,7 @@ impl View {
             let scene = &mut self.scene.as_mut().ok_or("Auction actor scene missing")?.0;
             actors
                 .assets
-                .refresh(renderer, &actors.state.poses, scene, size)?;
+                .refresh(renderer, &actors.state.poses, scene, size, self.podium_x)?;
         }
         self.world_size = Some(size);
         // Rebuild the spotlight camera too, even if the light list is unchanged.
@@ -62,6 +64,28 @@ impl View {
         self.spotlights = None;
         Ok(())
     }
+    pub fn update_markers(
+        &mut self,
+        renderer: &openmt2001::render::Renderer,
+        podium_x: Option<u32>,
+    ) -> Result<(), String> {
+        if self.podium_x == podium_x {
+            return Ok(());
+        }
+        if let Some(actors) = &self.actors {
+            let scene = &mut self.scene.as_mut().ok_or("Auction marker scene missing")?.0;
+            actors.assets.refresh(
+                renderer,
+                &actors.state.poses,
+                scene,
+                self.world_size.unwrap_or([1280., 960.]),
+                podium_x,
+            )?;
+        }
+        self.podium_x = podium_x;
+        Ok(())
+    }
+
     pub fn update_spotlights(
         &mut self,
         renderer: &openmt2001::render::Renderer,
@@ -124,6 +148,7 @@ impl View {
                 &actors.state.poses,
                 scene,
                 self.world_size.unwrap_or([1280., 960.]),
+                self.podium_x,
             )?;
         }
         Ok(())
@@ -158,6 +183,7 @@ impl View {
                     crate::auction_scene::Actors::from_original(&image, &assets, &characters)?;
                 self.scene = Some((assets.prepare(renderer, &characters)?, false));
                 self.world_size = None;
+                self.podium_x = None;
                 self.actors = Some(ActorView {
                     assets,
                     state,
@@ -188,6 +214,7 @@ impl View {
                     .take()
                     .ok_or("Auction restore has no retained scene")?;
                 self.actors = None;
+                self.podium_x = None;
                 self.spotlights = None;
                 self.spotlight_key.clear();
                 self.cues.clear();
