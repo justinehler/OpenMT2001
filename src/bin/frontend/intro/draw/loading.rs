@@ -256,6 +256,7 @@ impl Intro {
                     let imported_cameras = loaded.imported_cameras;
                     let pending_music_era=loaded.music_era;
                     let mut view = Inspection {
+                        navigator_input: loaded.navigator_input,
         citizen: Default::default(),
                         tutorial_start: camera_producer::TutorialStart::new(loaded.tutorial_session),
                         music_admission:self.focus.enabled().then(||self.focus.music_admission()),
@@ -491,6 +492,7 @@ impl Intro {
                                 // immutable navigation assets and renderer, not city reports.
                                 view.detail_icons = std::mem::take(&mut previous.detail_icons);
                                 view.navigation = std::mem::take(&mut previous.navigation);
+                                view.navigator_input = previous.navigator_input.take();
                                 view.auction_requests = previous.auction_requests.take();
                                 view.auction_audio_requests =
                                     previous.auction_audio_requests.take();

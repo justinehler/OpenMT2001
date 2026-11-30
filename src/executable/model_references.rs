@@ -4,6 +4,9 @@
 use super::{raw_pe::RawPe, schema::UserVa};
 use std::collections::BTreeSet;
 
+mod ambient;
+pub(crate) use ambient::extract as ambient_defaults;
+
 const EXECUTE: u32 = 0x2000_0000;
 const WRITE: u32 = 0x8000_0000;
 
@@ -82,7 +85,7 @@ impl TransportModelReferences {
 }
 
 #[derive(Clone, Copy)]
-enum Family {
+pub(super) enum Family {
     People,
     Road,
     RoadTextures,
@@ -118,9 +121,9 @@ impl Family {
     }
 }
 
-struct Record {
+pub(super) struct Record {
     flag: u32,
-    handle: u32,
+    pub(super) handle: u32,
     path: String,
     target: u32,
 }
@@ -135,7 +138,7 @@ struct Routine {
     transfers: Vec<Transfer>,
 }
 
-fn select(raw: &RawPe<'_>, family: Family) -> Result<Vec<Record>, String> {
+pub(super) fn select(raw: &RawPe<'_>, family: Family) -> Result<Vec<Record>, String> {
     // A reviewed whole-file identity makes the recorded routine an exact
     // fast path. Every other copy must prove a unique structural candidate.
     let hash = source_sha256(raw);
@@ -427,7 +430,7 @@ fn source_sha256(raw: &RawPe<'_>) -> [u8; 32] {
 }
 
 // Whole executable identities only (all inputs exceed one MiB).
-const KNOWN_BUILDS: [[u8; 32]; 4] = [
+pub(super) const KNOWN_BUILDS: [[u8; 32]; 4] = [
     digest("3547d55e1cd6fe608b7d155b9a3283534204a134668c73013215abf2e35b1a95"),
     digest("c92fb2c76bd5318540a58b748b574f97db99e1361b9889be326b1c7dd8f7d55d"),
     digest("91bb79b697c9c8b4a06145c655ffc54a300952f600674886252215128d6c2928"),

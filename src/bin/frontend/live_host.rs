@@ -322,6 +322,7 @@ pub enum CameraSuppliers {
 }
 
 pub struct Host {
+    pub navigator_input: Option<navigator_input::Worker>,
     /// Barrier completion requests 0x4ebaa0 on the retained process clock.
     pub synchronize_time: bool,
     ai_warnings: AiWarnings,
@@ -670,6 +671,7 @@ impl Host {
             prompt_state: prompt_queue::SharedState::for_worker(),
             announcement_dispatch: Default::default(),
             interface_ticks: 0,
+            navigator_input: None,
             prompt_updates: 0,
             auction_seconds: None,
             result_request: None,
@@ -3553,6 +3555,7 @@ impl Host {
         {
             return Ok(());
         }
+        self.navigator_pointer_passes(session, assets)?;
         let mode = self.interface_mode();
         //465490 switches GUI8b1050 to1 before any auction widget is shown.
         //Normal GUI0/2/3 share the other manager. Hidden Time widgets do not
@@ -5374,6 +5377,8 @@ pub(super) mod account_posting_test_support;
 
 #[path = "live_host/interface_controls.rs"]
 mod interface_controls;
+#[path = "live_host/navigator_input.rs"]
+pub mod navigator_input;
 #[cfg(test)]
 #[path = "live_host/picked3d_tests.rs"]
 mod picked3d_tests;

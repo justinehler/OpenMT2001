@@ -45,6 +45,7 @@ fn inspection(assets: &Assets) -> Inspection {
         graph.panel_mut(id).unwrap().requested = 1;
     }
     Inspection {
+        navigator_input: None,
         citizen: Default::default(),
         tutorial_start: Default::default(),
         smoke_draw: None,

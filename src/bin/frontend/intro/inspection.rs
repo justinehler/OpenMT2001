@@ -500,6 +500,7 @@ impl Inspection {
         {
             return Ok(());
         }
+        self.cancel_navigator_input()?;
         self.game_options
             .open(self.live_status.as_ref().is_some_and(|s| s.running));
         // Before the first worker status, keep Save inert; authoritative
