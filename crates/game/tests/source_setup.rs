@@ -1,4 +1,6 @@
-#![cfg(feature = "native")]
+// Process checks isolate configuration with APPDATA/XDG_CONFIG_HOME.
+// The macOS location and common setup service are covered by library tests.
+#![cfg(all(feature = "native", not(target_os = "macos")))]
 use openmt2001::{fixtures::ScratchDirectory, player_config::Config};
 use std::{fs, path::Path, process::Command};
 
@@ -6,7 +8,6 @@ fn command(root: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_game"));
     command
         .env("CI", "1")
-        .env("HOME", root)
         .env("APPDATA", root.join("config"))
         .env("LOCALAPPDATA", root.join("data"))
         .env("XDG_CONFIG_HOME", root.join("config"))
@@ -21,11 +22,7 @@ fn command(root: &Path) -> Command {
     command
 }
 fn config(root: &Path) -> std::path::PathBuf {
-    if cfg!(target_os = "macos") {
-        root.join("Library/Application Support/OpenMT2001/config.json")
-    } else {
-        root.join("config/OpenMT2001/config.json")
-    }
+    root.join("config/OpenMT2001/config.json")
 }
 fn synthetic(root: &Path) {
     for name in [
