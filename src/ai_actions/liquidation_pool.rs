@@ -1,6 +1,44 @@
 //! Original46a6f0/46a890 retained liquidation allocation lifecycle.
 use crate::player_manager::{Player, put, word};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Once};
+/// Deliberate difference from the original, decided by the project owner.
+///
+/// The offer-history store 469850 has no row for "no partner". For category 42
+/// its write at 4698af lands on this list's pointer (+13e8) and count (+13ec):
+/// the offered amount's binary32 bits become the pointer and the history age
+/// becomes the count. The original carries on until the AI next uses the list;
+/// then 474f40 calls 46a6f0, which sorts through that pointer and faults
+/// (observed in an original run). Here the write and its age draw stay, the
+/// game continues, and each later use treats the list as empty: nothing is
+/// built, sold or removed, and the three list words are left as they are. The
+/// AI reset 466870, which also runs on a normal load, clears them.
+///
+/// Returns true, reporting the first occurrence, only for that state: a count
+/// the age draw can produce (20 plus at most a byte), a "pointer" which reads
+/// as a money amount (zero, or at least one in magnitude, unlike an allocation
+/// reference, which starts at 2000_0000 and is a tiny fraction as binary32)
+/// and no list row stored there. Other missing list rows remain errors.
+pub fn lost_to_offer_history(player: &Player, records: &BTreeMap<u32, [u8; 12]>) -> bool {
+    let base = word(&player.bytes, 0x13e8);
+    let age = word(&player.bytes, 0x13ec);
+    let amount = f32::from_bits(base);
+    let lost = (20..=20 + u32::from(u8::MAX)).contains(&age)
+        && amount.is_finite()
+        && (amount == 0.0 || amount.abs() >= 1.0)
+        && !records.contains_key(&base);
+    if lost {
+        static REPORTED: Once = Once::new();
+        REPORTED.call_once(|| {
+            eprintln!(
+                "AI player {}'s sell list was overwritten by an offer-history entry with no \
+                 partner (category 42). The original game crashes at the list's next use; \
+                 continuing with the list treated as empty.",
+                player.bytes[0x1bc]
+            );
+        });
+    }
+    lost
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Call {
     Allocate(usize),
