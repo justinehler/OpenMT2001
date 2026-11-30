@@ -2,6 +2,8 @@
 //! All parsing is read-only; native code and addresses are never executed.
 
 pub mod ai;
+pub mod audio;
+pub mod cards;
 pub mod derived;
 pub mod game_data;
 pub mod identity;
