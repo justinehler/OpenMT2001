@@ -3,9 +3,9 @@ use super::admission::Presentation;
 
 /// Relative order of the persistent announcement and normal message panels.
 /// 43c8e0 follows live next links after 43c600 promotes a panel to the head.
-/// Promoting a message behind the announcement therefore visits the latter
-/// twice in that pass, even though only one 50 Hz callback was dispatched.
-#[derive(Default)]
+/// Promotion revisits the panels previously ahead of the promoted allocation
+/// in that same pass, even though only one 50 Hz callback was dispatched.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Dispatch {
     announcement_first: bool,
     announcement_pending: bool,
@@ -13,6 +13,32 @@ pub struct Dispatch {
 }
 
 impl Dispatch {
+    /// Fresh native loads show the announcement again (465810/43be20),
+    /// requesting promotion without restoring any serialized UI list links.
+    pub fn for_native_load(visible: bool) -> Self {
+        Self {
+            announcement_pending: visible,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn save_word(self) -> u32 {
+        u32::from(self.announcement_first)
+            | (u32::from(self.announcement_pending) << 1)
+            | (u32::from(self.message_pending) << 2)
+    }
+
+    pub(crate) fn from_save_word(word: u32) -> Result<Self, String> {
+        if word & !7 != 0 {
+            return Err("invalid auction announcement dispatch flags".into());
+        }
+        Ok(Self {
+            announcement_first: word & 1 != 0,
+            announcement_pending: word & 2 != 0,
+            message_pending: word & 4 != 0,
+        })
+    }
+
     pub fn show_announcement(&mut self) {
         self.announcement_pending = true;
     }
@@ -21,31 +47,56 @@ impl Dispatch {
         self.message_pending = true;
     }
 
+    /// Start one 43c8e0 pass. Promotions are consumed at each visit, so a
+    /// callback can request another promotion before the walk reaches it.
+    pub fn first(&self) -> Panel {
+        if self.announcement_first {
+            Panel::Announcement
+        } else {
+            Panel::Message
+        }
+    }
+
+    pub fn enter(&mut self, panel: Panel) {
+        let announcement = panel == Panel::Announcement;
+        let pending = if announcement {
+            &mut self.announcement_pending
+        } else {
+            &mut self.message_pending
+        };
+        if std::mem::take(pending) {
+            self.announcement_first = announcement;
+        }
+    }
+
+    /// Read the live next link after the panel callback has completed.
+    pub fn next(&self, panel: Panel) -> Option<Panel> {
+        (panel == self.first()).then_some(match panel {
+            Panel::Announcement => Panel::Message,
+            Panel::Message => Panel::Announcement,
+        })
+    }
+
     pub fn advance(&mut self, iterations: u32) -> u32 {
         let mut updates = 0;
         for _ in 0..iterations {
-            // Project the native live-list walk onto these two allocations;
-            // hidden panels retain their position and pending promotions.
-            let mut announcement = self.announcement_first;
-            loop {
-                let pending = if announcement {
-                    &mut self.announcement_pending
-                } else {
-                    &mut self.message_pending
-                };
-                if std::mem::take(pending) {
-                    self.announcement_first = announcement;
-                }
-                updates += u32::from(announcement);
-                if announcement != self.announcement_first {
-                    break;
-                }
-                announcement = !announcement;
+            let mut next = Some(self.first());
+            while let Some(panel) = next {
+                self.enter(panel);
+                updates += u32::from(panel == Panel::Announcement);
+                next = self.next(panel);
             }
         }
         updates
     }
 }
+/// The two persistent panel allocations projected from the native UI list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Panel {
+    Announcement,
+    Message,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Call {
     ReleaseSound(u32),
@@ -63,6 +114,13 @@ pub fn advance(
 ) -> Result<(), String> {
     if state.countdown == 0 || paused {
         return Ok(());
+    }
+    if let Some(tick) = crate::ai_trace::tick() {
+        eprintln!(
+            "UI t={tick} before={} after={}",
+            state.countdown,
+            state.countdown.wrapping_sub(1)
+        );
     }
     state.countdown = state.countdown.wrapping_sub(1);
     let count = state.countdown as i32;
@@ -142,6 +200,66 @@ mod dispatch_tests {
         );
         assert_eq!(presentation.countdown, 9);
         assert_eq!(word(&player.bytes, 0x240), 7);
+    }
+
+    #[test]
+    fn message_timeout_and_announcement_zero_keep_panel_order_and_visibility() {
+        let mut dispatch = Dispatch::default();
+        dispatch.show_announcement();
+        dispatch.advance(1);
+        dispatch.show_message();
+        let mut messages = crate::prompt_queue::State::default();
+        messages.advance_to(0);
+        messages.submit(crate::prompt_queue::Request {
+            script: None,
+            dialog: Some(crate::human_dialog::Dialog {
+                timeout: true,
+                timeout_ticks: Some(1),
+                ..Default::default()
+            }),
+            title: 0,
+            body: 0,
+            dismissal_id: 0,
+            card: None,
+        });
+        let mut presentation = Presentation {
+            countdown: 3,
+            visible: true,
+            announcement: [1, 0, 550],
+            ..Default::default()
+        };
+        let mut seconds = Vec::new();
+        for tick in 1..=2 {
+            for _ in 0..dispatch.advance(1) {
+                advance(&mut presentation, true, false, |call, _| {
+                    if let Call::WriteSeconds(value) = call {
+                        seconds.push(value);
+                    }
+                    Ok(0)
+                })
+                .unwrap();
+            }
+            messages.advance_to(tick);
+            if tick == 1 {
+                assert!(messages.take_dialog_replies().is_empty());
+            }
+        }
+        // 42a1f0 times out on N+1 and replies before closing the head.
+        assert_eq!(messages.take_dialog_replies()[0].button, 0);
+        messages.finish_dismiss(vec![]);
+        assert!(messages.request().is_none());
+        // 41d900 leaves the announcement visible at zero. Room entry is a
+        // separate scheduled command (465330/451720), never a timeout callback.
+        assert_eq!(presentation.countdown, 0);
+        assert!(presentation.visible);
+        assert_eq!(seconds, [0]);
+        // Hiding the modal does not undo its earlier promotion (43c600).
+        dispatch.show_message();
+        assert_eq!(dispatch.advance(1), 1);
+        advance(&mut presentation, true, false, |_, _| {
+            panic!("zero countdown callback")
+        })
+        .unwrap();
     }
 
     #[test]

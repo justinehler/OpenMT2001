@@ -38,7 +38,7 @@ fn transfer() -> Transfer {
 }
 
 #[test]
-fn deadline_gate_matches_normal_grants_and_protects_an_inherited_ceiling() {
+fn grants_allow_same_tick_decisions_but_protect_an_inherited_ceiling() {
     let (owner, binding, _) = owner();
     let mut adapter = Adapter::new(binding, true, 0, vec![Some(0), Some(4)]).unwrap();
     for grant in (0..=100).step_by(25) {
@@ -52,7 +52,7 @@ fn deadline_gate_matches_normal_grants_and_protects_an_inherited_ceiling() {
             adapter.admit_deadline(after, tick).unwrap();
         }
         for tick in grant..grant + 25 {
-            assert_eq!(adapter.commit_deferred(tick), tick == grant);
+            assert!(!adapter.commit_deferred(tick));
         }
     }
     // A promoted client can be farther behind the inherited ceiling. Both
@@ -177,7 +177,7 @@ fn promoted_client_continues_commit_order_and_grants_at_its_inherited_ceiling() 
         })
     );
     promoted.admit_deadline(4, 150).unwrap();
-    assert!(promoted.commit_deferred(125));
+    assert!(!promoted.commit_deferred(125));
     let mut descriptor = [0; 52];
     descriptor[4..8].copy_from_slice(&0x20u32.to_le_bytes());
     descriptor[16] = 1;
@@ -617,6 +617,10 @@ fn actual_live_queue_retains_authority_order_and_client_never_adds_delay() {
             .unwrap();
     }
 }
+
+#[cfg(feature = "lua4")]
+#[path = "cadence_tests.rs"]
+mod cadence;
 
 #[cfg(feature = "lua4")]
 #[path = "runtime_tests.rs"]

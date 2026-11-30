@@ -681,12 +681,13 @@ fn offline_auction_room_keeps_local_activation_and_closure_unpaused() {
 }
 
 #[test]
-fn auction_closure_deferred_by_a_published_deadline_keeps_its_phase_order() {
+fn auction_closure_deferred_by_an_inherited_deadline_keeps_its_phase_order() {
     let (host, client, peer) = worker::tests::playing_pair(false);
     let binding = host.bind_world(1).unwrap();
     client.bind_world(1).unwrap();
     let mut adapter = Adapter::new(binding, true, 0, vec![Some(0), Some(peer)]).unwrap();
     adapter.deadline = 125;
+    adapter.inherited_deadline = Some(125);
     let mut queue = live_commands::Queue::default();
     let mut categories = [[0; 380]; 52];
     adapter

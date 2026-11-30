@@ -118,7 +118,7 @@ pub struct Request<'a> {
     pub animated: bool,
 }
 
-/// Static descriptor geometry retained before city meshes are material-batched.
+/// Retained descriptor geometry for model visibility and synthetic picking tests.
 #[derive(Clone, Debug)]
 pub struct InspectionObject {
     pub kind: u16,
@@ -161,8 +161,6 @@ pub struct Scene {
     /// Upper model Y per category, before the scene object's Y translation.
     pub category_model_heights: BTreeMap<usize, f32>,
     pub inspection_buildings: Vec<InspectionBuilding>,
-    /// Unbatched descriptor bounds for subway and parking entrance hover.
-    pub inspection_objects: Vec<InspectionObject>,
     /// Original one-based category owner slots; absent for unsaved map previews.
     pub saved_category_owners: Option<[u8; 52]>,
     /// Snapshot catalog, including original availability; absent for map previews.
@@ -292,6 +290,13 @@ pub struct OwnedSecondary {
 }
 
 impl OwnedDraw {
+    pub(crate) fn set_visible(&mut self, visible: bool) -> bool {
+        let count = if visible { self.vertices.len() } else { 0 };
+        let changed = self.active_vertices != Some(count);
+        self.active_vertices = Some(count);
+        changed
+    }
+
     /// Retained standalone material surface; callers fill verified geometry.
     pub fn texture_page(mode: SurfaceMode, width: u32, height: u32, rgba: Arc<[u8]>) -> Self {
         Self {
@@ -311,6 +316,29 @@ impl OwnedDraw {
 
     pub fn borrowed(&self) -> TexturedDraw<'_> {
         let count = self.active_vertices.unwrap_or(self.vertices.len());
+        // Optional channels may be absent, but a present channel must cover
+        // every submitted vertex (as required by render::expand_vertices).
+        // Reject malformed geometry rather than inventing colors or UVs.
+        let invalid = count > self.vertices.len()
+            || self.specular.as_ref().is_some_and(|v| v.len() < count)
+            || self.diffuse_alpha.as_ref().is_some_and(|v| v.len() < count)
+            || self.secondary.as_ref().is_some_and(|s| s.uv.len() < count);
+        let count = if invalid {
+            static LOGGED_INVALID_DRAW: std::sync::Once = std::sync::Once::new();
+            LOGGED_INVALID_DRAW.call_once(|| {
+                eprintln!(
+                    "Discarding malformed {:?} draw: active {count}, vertices {}, specular {:?}, diffuse alpha {:?}, secondary UV {:?}",
+                    self.mode,
+                    self.vertices.len(),
+                    self.specular.as_ref().map(Vec::len),
+                    self.diffuse_alpha.as_ref().map(Vec::len),
+                    self.secondary.as_ref().map(|s| s.uv.len()),
+                );
+            });
+            0
+        } else {
+            count
+        };
         TexturedDraw {
             view_projection: self.view_projection,
             vertices: &self.vertices[..count],
@@ -348,10 +376,8 @@ pub fn assemble_with_style(
 pub fn assemble_with_style_cached(
     request: Request<'_>,
     style: Option<&crate::board_style::Style>,
-    _textures: &mut crate::texture::LoaderCache,
 ) -> Result<Scene, String> {
-    // #712: archived materials need no loose-file conversion cache. Keep this
-    // entry point for retained workers that also own miss-path loader state.
+    // #712: archived materials need no loose-file conversion cache.
     assemble_with_style_internal(request, style)
 }
 
@@ -393,6 +419,8 @@ fn assemble_with_style_internal(
     let mut furniture_families = BTreeMap::new();
     let mut halo_instances = Vec::new();
     let mut signal_posts = (Vec::new(), Vec::new());
+    let mut signal_batches = BTreeMap::new();
+    let mut furniture_batches = BTreeMap::new();
     let mut station_detail_families = std::collections::BTreeSet::new();
     let mut road_families = Vec::new();
     let mut saved_category_owners = None;
@@ -706,7 +734,6 @@ fn assemble_with_style_internal(
     let mut fallback_texture = None;
     let mut category_model_heights = BTreeMap::<usize, f32>::new();
     let mut inspection_buildings = Vec::new();
-    let mut inspection_objects = Vec::new();
     for (ordinal, (profile, variation, building)) in inputs.into_iter().enumerate() {
         let layers = geometry::prepare(&profile);
         let selection = materials.as_ref().map(|m| m.select(variation));
@@ -1169,7 +1196,9 @@ fn assemble_with_style_internal(
                 crate::traffic_lights::LATE_POST => Some(Kind::LateSignal),
                 _ => None,
             };
-            if let Some(kind) = kind {
+            let signal = matches!(kind, Some(Kind::EarlySignal | Kind::LateSignal));
+            let distance_culled = kind.is_some_and(Kind::distance_culled);
+            if let Some(kind) = kind.filter(|_| !signal && !distance_culled) {
                 for family in first_family..first_family + mesh.texture_names.len() {
                     furniture_families.insert((family, 0), kind);
                 }
@@ -1222,17 +1251,10 @@ fn assemble_with_style_internal(
             } else {
                 vec![(Pose::identity([0.; 3]), 0xffffffff)]
             };
-            let caption_kind = match mesh_path {
-                street_furniture::SUBWAY => Some(5),  // 44fd50 descriptor+30
-                street_furniture::PARKING => Some(6), // 44a4a0 descriptor+30
-                _ => None,
-            };
-            let caption_definition = caption_kind.map(|_| mesh.model_definition()).transpose()?;
-            for (pose, tint) in instances {
-                if let (Some(kind), Some(definition)) = (caption_kind, &caption_definition) {
-                    inspection_objects
-                        .push(InspectionObject::from_definition(kind, definition, pose));
-                }
+            let furniture_definition = (signal || distance_culled)
+                .then(|| mesh.model_definition())
+                .transpose()?;
+            for (instance, (pose, tint)) in instances.into_iter().enumerate() {
                 let transform = pose.transform();
                 let colors = if !water_families.contains(&first_family) {
                     if let (Some(light), Some(palette)) = (&light, &palette) {
@@ -1258,10 +1280,50 @@ fn assemble_with_style_internal(
                         return Err("city mesh texture index out of bounds".into());
                     }
                     let family = first_family + usize::from(part.texture);
+                    // Retain each distance-gated object's materials separately
+                    // so its origin gate does not hide neighboring instances.
+                    let key = (
+                        family,
+                        if signal || distance_culled {
+                            instance + 1
+                        } else {
+                            0
+                        },
+                    );
+                    if distance_culled {
+                        let definition = furniture_definition
+                            .as_ref()
+                            .ok_or("furniture model bounds missing")?;
+                        let kind = kind.ok_or("furniture kind missing")?;
+                        furniture_families.insert(key, kind);
+                        furniture_batches.insert(
+                            key,
+                            (
+                                kind,
+                                pose.position,
+                                InspectionObject::from_definition(0, definition, pose),
+                            ),
+                        );
+                    }
+                    if signal {
+                        let definition = furniture_definition
+                            .as_ref()
+                            .ok_or("signal model bounds missing")?;
+                        let signal_kind = kind.ok_or("signal era missing")?;
+                        furniture_families.insert(key, signal_kind);
+                        signal_batches.insert(
+                            key,
+                            (
+                                instance,
+                                signal_kind == Kind::LateSignal,
+                                InspectionObject::from_definition(0, definition, pose),
+                            ),
+                        );
+                    }
                     if detail_pose.is_some() {
                         station_detail_families.insert((family, 0));
                     }
-                    let start = batches.get(&(family, 0)).map_or(0, Vec::len);
+                    let start = batches.get(&key).map_or(0, Vec::len);
                     let mut source_normals = Vec::new();
                     for index in part.vertex_indices() {
                         let position = transform.position(positions[index]);
@@ -1272,10 +1334,7 @@ fn assemble_with_style_internal(
                         let rgb = if tint != 0xffffffff {
                             // 004f2580's constant-object-color branch bypasses normals.
                             if light.is_some() {
-                                specular_batches
-                                    .entry((family, 0))
-                                    .or_default()
-                                    .push([0.; 3]);
+                                specular_batches.entry(key).or_default().push([0.; 3]);
                             }
                             unpack(tint)
                         } else if let Some(colors) = &colors {
@@ -1290,7 +1349,7 @@ fn assemble_with_style_internal(
                                 }));
                             }
                             specular_batches
-                                .entry((family, 0))
+                                .entry(key)
                                 .or_default()
                                 .push(unpack(colors[index][1]));
                             unpack(colors[index][0])
@@ -1298,7 +1357,7 @@ fn assemble_with_style_internal(
                             [1.; 3]
                         };
                         batches
-                            .entry((family, 0))
+                            .entry(key)
                             .or_default()
                             // Shared native object transform: static scenery
                             // uses identity, pavements use block centers, and
@@ -1315,10 +1374,10 @@ fn assemble_with_style_internal(
                             ]);
                     }
                     if request.animated && colors.is_some() {
-                        let count = batches.get(&(family, 0)).map_or(0, Vec::len) - start;
+                        let count = batches.get(&key).map_or(0, Vec::len) - start;
                         if count != 0 {
                             lighting_spans.push(CityLightingSpan {
-                                key: (family, 0),
+                                key,
                                 draw: usize::MAX,
                                 start,
                                 runtime: None,
@@ -1650,6 +1709,13 @@ fn assemble_with_style_internal(
     }
 
     for (&(family, index), vertices) in &batches {
+        let texture_index = if signal_batches.contains_key(&(family, index))
+            || furniture_batches.contains_key(&(family, index))
+        {
+            0
+        } else {
+            index
+        };
         let scenery_page = scenery_families.get(&family).map(|&i| &scenery_pages[i]);
         let (width, height, rgba) = if let Some(page) = scenery_page {
             (page.side, page.side, page.rgba.as_slice())
@@ -1658,7 +1724,7 @@ fn assemble_with_style_internal(
         } else {
             let texture = sets[family - 1]
                 .textures
-                .get(index)
+                .get(texture_index)
                 .ok_or("material exceeds original texture collection")?;
             (texture.width, texture.height, texture.texels)
         };
@@ -1694,7 +1760,7 @@ fn assemble_with_style_internal(
                 || scenery_page.is_some()
                 || (family > 3
                     && !water_families.contains(&family)
-                    && dedicated_scenery_mipmaps(&sets[family - 1].textures[index])),
+                    && dedicated_scenery_mipmaps(&sets[family - 1].textures[texture_index])),
             specular: specular_batches.get(&(family, index)).map(Vec::as_slice),
             mode: if fallback_family == Some(family) {
                 SurfaceMode::WaterFallback
@@ -1709,9 +1775,11 @@ fn assemble_with_style_internal(
                 // (004f22d0/004f2160); other pages retain its alpha blend.
                 if family == 1
                     || family == 0
-                    || scenery_page.map_or(sets[family - 1].textures[index].header[0], |page| {
-                        crate::texture::uploaded_page_flags(page.flags)
-                    }) & 0x8000
+                    || scenery_page
+                        .map_or(sets[family - 1].textures[texture_index].header[0], |page| {
+                            crate::texture::uploaded_page_flags(page.flags)
+                        })
+                        & 0x8000
                         != 0
                 {
                     SurfaceMode::StaticOpaque
@@ -1983,6 +2051,40 @@ fn assemble_with_style_internal(
             Ok((kind, index))
         })
         .collect::<Result<Vec<_>, String>>()?;
+    let signal_meshes = signal_batches
+        .into_iter()
+        .map(|(key, (post, late, bounds))| {
+            let vertices = batches.get(&key).ok_or("signal material batch missing")?;
+            let draw = draws
+                .iter()
+                .position(|draw| draw.vertices.as_ptr() == vertices.as_ptr())
+                .ok_or("signal material draw missing")?;
+            Ok(crate::light_halos::SignalMesh {
+                draw,
+                post,
+                late,
+                bounds,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let furniture_meshes = furniture_batches
+        .into_iter()
+        .map(|(key, (kind, origin, bounds))| {
+            let vertices = batches
+                .get(&key)
+                .ok_or("furniture material batch missing")?;
+            let draw = draws
+                .iter()
+                .position(|draw| draw.vertices.as_ptr() == vertices.as_ptr())
+                .ok_or("furniture material draw missing")?;
+            Ok(crate::light_halos::FurnitureMesh {
+                draw,
+                kind,
+                origin,
+                bounds,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
     let station_details = station_detail_families
         .into_iter()
         .map(|key| {
@@ -2040,7 +2142,6 @@ fn assemble_with_style_internal(
         city_structures,
         category_model_heights,
         inspection_buildings,
-        inspection_objects,
         saved_category_owners,
         saved_business_catalog,
         saved_commodity_rows,
@@ -2060,7 +2161,7 @@ fn assemble_with_style_internal(
         road_era: None,
     };
     if scene_mode && let Some(original) = request.original {
-        let layer = crate::light_halos::Layer::load(
+        let mut layer = crate::light_halos::Layer::load(
             original,
             halo_instances,
             signal_posts,
@@ -2074,6 +2175,8 @@ fn assemble_with_style_internal(
             },
             [width, height_pixels],
         )?;
+        layer.signal_meshes = signal_meshes;
+        layer.furniture_meshes = furniture_meshes;
         layer.fill(&mut scene.draws)?;
         scene.halos = Some(layer);
     }
@@ -2288,6 +2391,38 @@ impl Scene {
         layer.set_signal_lanes(lanes, &mut self.draws)
     }
 
+    /// 0x4525d0/0x452600 read the drawing-distance percentage for lamp
+    /// posts and benches. Geometry detail separately gates benches.
+    pub fn set_street_furniture_distance(&mut self, distance: u8) -> Result<Vec<usize>, String> {
+        if distance > 100 {
+            return Err("unsupported drawing-distance percentage".into());
+        }
+        let Some(layer) = &mut self.halos else {
+            return Ok(Vec::new());
+        };
+        if layer.furniture_distance == distance {
+            return Ok(Vec::new());
+        }
+        layer.furniture_distance = distance;
+        layer.fill(&mut self.draws)
+    }
+
+    /// 0x4525d0 reads the drawing-distance percentage, independently of the
+    /// Low/Medium/High geometry-detail and Halos options.
+    pub fn set_signal_distance(&mut self, distance: u8) -> Result<Vec<usize>, String> {
+        if distance > 100 {
+            return Err("unsupported traffic-light distance percentage".into());
+        }
+        let Some(layer) = &mut self.halos else {
+            return Ok(Vec::new());
+        };
+        if layer.signal_distance == distance {
+            return Ok(Vec::new());
+        }
+        layer.signal_distance = distance;
+        layer.fill(&mut self.draws)
+    }
+
     /// 452570 submits the fixed station-detail list at Medium and High detail.
     pub fn set_station_detail_level(&mut self, detail: u8) -> Result<Vec<usize>, String> {
         station_details::set_detail(&mut self.draws, &self.station_details, detail)
@@ -2301,6 +2436,14 @@ impl Scene {
     ) -> Result<Vec<usize>, String> {
         let mut changed = Vec::new();
         for &(kind, index) in &self.street_furniture {
+            if matches!(
+                kind,
+                crate::street_furniture::Kind::EarlySignal
+                    | crate::street_furniture::Kind::LateSignal
+            ) || kind.distance_culled()
+            {
+                continue;
+            }
             let draw = self
                 .draws
                 .get_mut(index)
@@ -2317,6 +2460,16 @@ impl Scene {
         }
         self.street_furniture_era = era;
         self.street_furniture_detail = detail;
+        if let Some(layer) = &mut self.halos
+            && (layer.signal_era != era
+                || layer.furniture_era != era
+                || layer.furniture_detail != detail)
+        {
+            layer.signal_era = era;
+            layer.furniture_era = era;
+            layer.furniture_detail = detail;
+            changed.extend(layer.fill(&mut self.draws)?);
+        }
         Ok(changed)
     }
     /// 004b8d20, called by the city draw 004b2b60: when the clamped era
@@ -2585,6 +2738,9 @@ impl Scene {
             .as_mut()
             .ok_or("scene was not prepared for animation")?;
         state.draw_distance_scale = scale;
+        if let Some(layer) = &mut self.halos {
+            layer.draw_distance_scale = scale;
+        }
         self.fog = state.original_fog.map(|fog| fog.with_distance_scale(scale));
         Ok(())
     }
@@ -3295,7 +3451,6 @@ mod tests {
                 })
                 .expect("fixture needs both daylight and night")
         };
-        let mut cache = crate::texture::LoaderCache::default();
         for daylight in [true, false] {
             for cached_loader in [false, true, true] {
                 let request = Request {
@@ -3314,7 +3469,7 @@ mod tests {
                     animated: false,
                 };
                 let scene = if cached_loader {
-                    assemble_with_style_cached(request, None, &mut cache)
+                    assemble_with_style_cached(request, None)
                 } else {
                     assemble(request)
                 }
@@ -3558,6 +3713,7 @@ mod tests {
         }
     }
 
+    #[cfg(any(feature = "capture", feature = "native"))]
     #[test]
     #[ignore = "requires original intro assets and a GPU adapter"]
     fn animated_environment_advances_on_normal_logic_ticks() {
@@ -4409,6 +4565,10 @@ mod temporal_city_lighting_regressions {
         assert_native_normal_colors(&scene, &observations, row_for(7, 0), Some(slot));
     }
 }
+
+#[cfg(test)]
+#[path = "render_scene/owned_draw_tests.rs"]
+mod owned_draw_tests;
 
 #[cfg(test)]
 #[path = "render_scene/street_furniture_tests.rs"]

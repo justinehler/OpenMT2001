@@ -180,6 +180,11 @@ impl View {
             self.dirty = true;
         }
     }
+    pub fn enabled_cursor_hover(&self, assets: &Assets, point: Option<[i32; 2]>) -> bool {
+        point
+            .and_then(|p| assets.button_at(&self.state, p))
+            .is_some_and(|button| button != 0 || self.toggle_visible())
+    }
     /// 427210 uses the same open/close caption IDs as Main (41fae0).
     pub fn toggle_tooltip_at(&self, assets: &Assets, point: [i32; 2]) -> Option<u32> {
         (self.toggle_visible() && assets.button_at(&self.state, point) == Some(0))
@@ -454,8 +459,16 @@ impl Assets {
         }
         None
     }
+    fn chat_glyphs(&self, text: &[u8]) -> Result<Vec<u8>, String> {
+        // 41a510's editor and chat history both draw through 4e7690.
+        openmt2001::prompt_format::map_text(
+            text,
+            self.strings.first().ok_or("Missing chat language map")?,
+        )
+        .ok_or("Unmapped chat byte".into())
+    }
     pub fn chat_text_width(&self, text: &[u8]) -> Result<i32, String> {
-        crate::ui::text_width(&self.tab, &crate::chat_panel::glyphs(text), 1.)
+        crate::ui::text_width(&self.tab, &self.chat_glyphs(text)?, 1.)
     }
     pub fn prepare_chat(
         &self,
@@ -508,7 +521,7 @@ impl Assets {
             ui::text_fit(
                 &mut fonts,
                 &self.tab,
-                &glyphs(&line.text),
+                &self.chat_glyphs(&line.text)?,
                 [194., bottom - 14., 636., bottom],
                 false,
                 color,
@@ -585,7 +598,7 @@ impl Assets {
                 &mut fonts,
                 &mut shapes,
                 &self.tab,
-                &glyphs(&panel.input),
+                &self.chat_glyphs(&panel.input)?,
                 layout.input,
                 false,
                 true,

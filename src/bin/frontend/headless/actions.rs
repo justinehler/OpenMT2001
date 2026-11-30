@@ -1,4 +1,5 @@
-//! `--actions FILE`: timed actions for a connected peer's local human.
+//! `--actions FILE`: timed actions for the local human.
+//! Local cities currently support `price` and `stock`; connected peers support every action.
 //!
 //! One action per line, `TICK ACTION ARGS...`, where TICK is the Total tick
 //! (clock timing word 0) at or after which the action runs. Blank lines and

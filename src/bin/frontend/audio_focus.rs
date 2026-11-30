@@ -182,6 +182,21 @@ impl SharedAudio {
             sink.volume(level);
         }
     }
+    /// 49c1e0 dispatches only the edited control. Profile activation passes
+    /// no previous value so it still restores both controls in native order.
+    pub fn commit_levels(
+        &self,
+        previous: Option<crate::settings_menu::Levels>,
+        levels: crate::settings_menu::Levels,
+        music_enabled: bool,
+    ) {
+        if music_enabled && previous.is_none_or(|old| old.music != levels.music) {
+            self.set_music(levels.music);
+        }
+        if previous.is_none_or(|old| old.effects != levels.effects) {
+            self.set_effects(levels.effects);
+        }
+    }
     pub fn source_gain(&self, level: i32) -> f32 {
         crate::music_gain::source_amplitude(self.factor(), level)
     }

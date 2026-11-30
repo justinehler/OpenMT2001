@@ -287,21 +287,12 @@ mod loader {
 #[cfg(all(test, feature = "graphics"))]
 pub(crate) mod test_support {
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     pub(crate) struct TempDirectory(pub PathBuf);
 
     impl TempDirectory {
         pub fn new() -> Self {
-            static NEXT: AtomicU64 = AtomicU64::new(0);
-            let root = crate::fixtures::scratch("TEXTURE_OVERRIDES");
-            let path = root.join(format!(
-                "{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            std::fs::create_dir(&path).unwrap();
-            Self(path)
+            Self(crate::fixtures::unique_scratch("TEXTURE_OVERRIDES"))
         }
 
         pub fn png(

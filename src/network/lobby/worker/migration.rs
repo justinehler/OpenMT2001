@@ -137,54 +137,68 @@ impl Coordinator<'_> {
                     )?;
                     Ok(socket)
                 });
-            match connected {
-                Ok(mut socket) => {
-                    // The standby exchange is outside application sequences.
-                    // Keep the worker here so its History cannot change while
-                    // the successor asks for the reported prefix (possibly more
-                    // than once when another peer bridges an expired window).
-                    let end = Instant::now() + RESUME_WINDOW + self.timeout;
-                    loop {
-                        match read_message(&mut socket, session, end, self.cancel)? {
-                            Message::ResumeTail { from } => match self.history.tail(from) {
-                                Ok(tail) => {
-                                    for commit in tail {
-                                        send_message(
-                                            &mut socket,
-                                            session,
-                                            Message::CommandCommit(commit),
-                                            end,
-                                            self.cancel,
-                                        )?;
-                                    }
-                                }
+            if let Ok(mut socket) = connected {
+                // The standby exchange is outside application sequences.
+                // Keep the worker here so its History cannot change while
+                // the successor asks for the reported prefix (possibly more
+                // than once when another peer bridges an expired window).
+                let end = Instant::now() + RESUME_WINDOW + self.timeout;
+                loop {
+                    let reply = read_message(&mut socket, session, end, self.cancel);
+                    if self.cancel.load(Ordering::Relaxed) {
+                        return Err("Migration cancelled".into());
+                    }
+                    let Ok(reply) = reply else { break };
+                    match reply {
+                        Message::ResumeTail { from } => {
+                            let sent = match self.history.tail(from) {
+                                Ok(tail) => tail.into_iter().try_for_each(|commit| {
+                                    send_message(
+                                        &mut socket,
+                                        session,
+                                        Message::CommandCommit(commit),
+                                        end,
+                                        self.cancel,
+                                    )
+                                }),
                                 Err(ahead) => send_message(
                                     &mut socket,
                                     session,
                                     Message::ResumeRejected { ahead },
                                     end,
                                     self.cancel,
-                                )?,
-                            },
-                            Message::Authority { slot, .. } if slot == candidate => break,
-                            Message::ResumeRejected { ahead } => return Err(rejected(ahead)),
-                            _ => return Err("Unexpected standby resume reply".into()),
+                                ),
+                            };
+                            if sent.is_err() {
+                                break;
+                            }
                         }
+                        Message::Authority { slot, .. } if slot == candidate => {
+                            let Ok(connection) = self.owner.admit_resume(
+                                self.binding,
+                                socket,
+                                session,
+                                candidate,
+                                true,
+                            ) else {
+                                break;
+                            };
+                            self.peers[usize::from(candidate)] = Some(connection);
+                            // Retained old-host frames precede the new authority's tail.
+                            self.publish(Gameplay::Authority {
+                                binding: self.binding,
+                                slot: candidate,
+                            })?;
+                            return Ok(candidate);
+                        }
+                        Message::ResumeRejected { ahead } => return Err(rejected(ahead)),
+                        _ => break,
                     }
-                    let connection = self
-                        .owner
-                        .admit_resume(self.binding, socket, session, candidate, true)
-                        .map_err(|e| e.to_string())?;
-                    self.peers[usize::from(candidate)] = Some(connection);
-                    // Retained old-host frames precede the new authority's tail.
-                    self.publish(Gameplay::Authority {
-                        binding: self.binding,
-                        slot: candidate,
-                    })?;
-                    return Ok(candidate);
                 }
-                Err(_) => self.departed[usize::from(candidate)] = true,
             }
+            // A candidate lost during its standby exchange is no more usable
+            // than one whose connect failed. Keep admission order for the next.
+            self.departed[usize::from(candidate)] = true;
         }
     }
     fn collect(
@@ -305,6 +319,9 @@ impl Coordinator<'_> {
             tails.push(self.catch_up(&mut resumed, session, from, transfer_end));
         }
         for (peer, tail) in resumed.into_iter().zip(tails) {
+            if self.cancel.load(Ordering::Relaxed) {
+                return Err("Migration cancelled".into());
+            }
             let Some(mut socket) = peer.socket else {
                 continue;
             };
@@ -323,7 +340,7 @@ impl Coordinator<'_> {
             };
             // End the standby exchange before adopting either end. Application
             // sequences restart at zero, independently of the tail transfer.
-            send_message(
+            if send_message(
                 &mut socket,
                 session,
                 Message::Authority {
@@ -332,34 +349,53 @@ impl Coordinator<'_> {
                 },
                 transfer_end,
                 self.cancel,
-            )?;
-            let connection = self
-                .owner
-                .admit_resume(self.binding, socket, session, peer.slot, false)
-                .map_err(|e| e.to_string())?;
+            )
+            .is_err()
+            {
+                continue;
+            }
+            // Retain a handle to shut down this socket if queuing its initial
+            // application frames fails after admission. The ordinary transport
+            // pump then reports Failed/Lost, after the caller's Promoted event.
+            let Ok(shutdown) = socket.try_clone() else {
+                continue;
+            };
+            let Ok(connection) =
+                self.owner
+                    .admit_resume(self.binding, socket, session, peer.slot, false)
+            else {
+                continue;
+            };
             self.peers[usize::from(peer.slot)] = Some(connection);
-            for commit in tail {
+            let sent = tail.into_iter().try_for_each(|commit| {
                 self.owner
                     .send_reliable(connection, Message::CommandCommit(commit))
-                    .map_err(|e| e.to_string())?;
+            });
+            if sent
+                .and_then(|()| {
+                    self.owner.send_reliable(
+                        connection,
+                        Message::Authority {
+                            slot: self.local_peer,
+                            deadline: self.history.deadline,
+                        },
+                    )
+                })
+                .is_err()
+            {
+                let _ = shutdown.shutdown(std::net::Shutdown::Both);
             }
-            self.owner
-                .send_reliable(
-                    connection,
-                    Message::Authority {
-                        slot: self.local_peer,
-                        deadline: self.history.deadline,
-                    },
-                )
-                .map_err(|e| e.to_string())?;
             self.departed[usize::from(peer.slot)] = false;
+        }
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err("Migration cancelled".into());
         }
         self.publish(Gameplay::Ceiling {
             binding: self.binding,
             tick: self.history.deadline,
         })?;
-        // Publish absences behind Promoted in the caller, including candidates
-        // skipped because their bounded connect failed.
+        // Include absences in Promoted in the caller, including candidates
+        // skipped because their bounded connect or standby exchange failed.
         for &(slot, _, _) in entries {
             if slot != self.local_peer && self.peers[usize::from(slot)].is_none() {
                 self.departed[usize::from(slot)] = true;
@@ -582,6 +618,145 @@ mod tests {
 #[cfg(test)]
 mod loopback_tests {
     use super::*;
+
+    #[test]
+    fn failed_resume_admission_does_not_abort_collecting_the_other_peer() {
+        let (_host, clients) = super::super::tests::playing_peers(3);
+        let (successor, local_peer) = &clients[0];
+        let binding = successor.bind_world(1).unwrap();
+        let owner = successor.gameplay_owner();
+        let (entries, session) = {
+            let mut state = owner.lock().unwrap();
+            // Occupy only the owner slot, forcing admit_resume to fail after
+            // the standby reply without corrupting either survivor's socket.
+            state
+                .adopt_peer(binding.attempt(), clients[1].1, false)
+                .unwrap();
+            (state.directory.clone(), state.session.unwrap())
+        };
+        let address = entries.iter().find(|e| e.0 == *local_peer).unwrap().2;
+        let mut sockets = Vec::new();
+        for (_, slot) in &clients[1..] {
+            let mut socket = TcpStream::connect(address).unwrap();
+            send_message(
+                &mut socket,
+                session,
+                Message::Resume {
+                    slot: *slot,
+                    next_enqueued: 0,
+                    deadline: 25,
+                },
+                Instant::now() + Duration::from_secs(1),
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+            sockets.push(socket);
+        }
+        let mut peers = [None; SLOTS];
+        let mut departed = [false; SLOTS];
+        let (gameplay, ingress) = mpsc::channel();
+        Coordinator {
+            owner,
+            binding,
+            local_peer: *local_peer,
+            peers: &mut peers,
+            departed: &mut departed,
+            history: &mut History::default(),
+            cancel: &AtomicBool::new(false),
+            timeout: Duration::from_secs(1),
+            gameplay: &gameplay,
+        }
+        .collect(&entries, session)
+        .unwrap();
+        assert!(peers[usize::from(clients[1].1)].is_none());
+        assert!(departed[usize::from(clients[1].1)]);
+        assert!(peers[usize::from(clients[2].1)].is_some());
+        assert!(!departed[usize::from(clients[2].1)]);
+        assert!(matches!(ingress.try_recv(), Ok(Gameplay::Ceiling { .. })));
+    }
+
+    #[test]
+    fn failed_initial_application_send_uses_the_normal_transport_loss_path() {
+        let (_host, clients) = super::super::tests::playing_peers(2);
+        let (successor, local_peer) = &clients[0];
+        let lost_peer = clients[1].1;
+        let binding = successor.bind_world(1).unwrap();
+        // Hold the real worker outside its pump so this test can inspect the
+        // exact loss event before the worker consumes it.
+        let (entered, waiting) = mpsc::channel();
+        let (release, paused) = mpsc::channel();
+        successor
+            .stage(move || {
+                entered.send(()).unwrap();
+                let _ = paused.recv_timeout(Duration::from_secs(60));
+                Err("test finished".into())
+            })
+            .unwrap();
+        waiting.recv_timeout(Duration::from_secs(60)).unwrap();
+        let owner = successor.gameplay_owner();
+        let (entries, session) = {
+            let state = owner.lock().unwrap();
+            (state.directory.clone(), state.session.unwrap())
+        };
+        let address = entries.iter().find(|e| e.0 == *local_peer).unwrap().2;
+        let mut socket = TcpStream::connect(address).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        let cancel = AtomicBool::new(false);
+        send_message(
+            &mut socket,
+            session,
+            Message::Resume {
+                slot: lost_peer,
+                next_enqueued: 0,
+                deadline: 25,
+            },
+            Instant::now() + Duration::from_secs(1),
+            &cancel,
+        )
+        .unwrap();
+        let mut history = History::default();
+        // Inject an unencodable retained commit to force send_reliable to
+        // reject a frame after socket admission, rather than during standby.
+        let mut request = network::commands::Request::player_removal(0, 0);
+        request.payload.clear();
+        history
+            .retain(&Message::CommandCommit(Commit {
+                order: 0,
+                due: 35,
+                request,
+            }))
+            .unwrap();
+        let mut peers = [None; SLOTS];
+        let mut departed = [false; SLOTS];
+        let (gameplay, _ingress) = mpsc::channel();
+        Coordinator {
+            owner,
+            binding,
+            local_peer: *local_peer,
+            peers: &mut peers,
+            departed: &mut departed,
+            history: &mut history,
+            cancel: &cancel,
+            timeout: Duration::from_secs(1),
+            gameplay: &gameplay,
+        }
+        .collect(&entries, session)
+        .unwrap();
+        let connection = peers[usize::from(lost_peer)].unwrap();
+        let events = owner.pump(binding.attempt(), Some(binding)).unwrap();
+        assert!(events.iter().any(|event| matches!(event,
+            Event::Failed { connection: Some(lost), .. } if *lost == connection
+        )));
+        // Already admitted ingress keeps its captured identity after loss.
+        assert_eq!(
+            owner.validate_connection(binding, connection, false),
+            Ok(())
+        );
+        assert!(owner.lock().unwrap().peers[usize::from(lost_peer)].is_none());
+        release.send(()).unwrap();
+    }
 
     #[test]
     fn shorter_survivor_bridges_expired_windows_for_successor_and_trailing_peer() {

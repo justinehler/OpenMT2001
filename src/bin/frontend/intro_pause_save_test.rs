@@ -3,16 +3,7 @@ use super::*;
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
-        let path = openmt2001::fixtures::scratch("PAUSE_SAVE").join(format!(
-            "pause-save-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&path).unwrap();
-        Self(path)
+        Self(openmt2001::fixtures::unique_scratch("PAUSE_SAVE"))
     }
 }
 impl Drop for Scratch {
@@ -292,8 +283,8 @@ fn menu_loaded_active_auction_still_freezes_normal_city_clock() {
             host.begin_presentation(&loaded).unwrap();
             host.set_running(true);
             host.activate_saved_auction(&mut loaded).unwrap();
-            continuation.apply(&mut loaded).unwrap();
-            host.restore_auction_widgets(continuation.host.as_ref(), &loaded)
+            let state = continuation.apply(&mut loaded).unwrap();
+            host.restore_auction_widgets(state, &loaded)
                 .unwrap();
             assert!(!loaded.world.pause.has_reason());
             assert_eq!(loaded.world.clock.timing[5], 2);

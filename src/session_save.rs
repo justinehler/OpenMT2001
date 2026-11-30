@@ -11,7 +11,7 @@ use crate::{
     live_commands::Command,
     save::{SaveFile, extension, writer},
 };
-pub use auction::{AuctionContinuation, AuctionHostState};
+pub use auction::{AuctionContinuation, AuctionHostState, AuctionLoadMode};
 
 pub fn word(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
@@ -777,6 +777,7 @@ impl<'data> Session<'data> {
             tutorial_state: self.tutorial_state,
             result_present: self.result_presentation.is_some(),
             script_random_state: self.script_random_state,
+            procedural_random_state: self.procedural_random_state,
             credit_random_state: self.credit_random_state,
             particle_random_state: self.particle_random_state,
             allocation_next: self.allocation_next,
@@ -959,6 +960,11 @@ impl<'data> Session<'data> {
             .auxiliary_prior_bytes
             .copy_from_slice(r.take(284)?);
         self.pulse_lights = crate::pulse_lights::PulseLights::from_bytes(r.take(96)?)?;
+        // Older extensions and original saves have no procedural stream.
+        // Keep the cold-start seed when no modern continuation is present.
+        if r.at < r.bytes.len() {
+            self.procedural_random_state = r.word()?;
+        }
         r.end()?;
         let buildings = ext.required(4)?;
         if buildings.len() != self.world.buildings.len() * 916 {
@@ -1121,11 +1127,12 @@ impl<'data> Session<'data> {
             *value = economy.word()? as i32;
         }
         economy.end()?;
-        events::restore(
+        events::restore_session(
             ext.required(13)?,
             &mut self.scripts.events,
             &mut self.scripts.runtime,
             self.roster.scripts.runtime(),
+            self.tutorial_state == 1,
         )?;
         // Native import recreates resident placement and increments category
         // counters. Placement is a constructor side effect, independent of the
@@ -1192,6 +1199,7 @@ pub struct SaveProjection<'a> {
     pub tutorial_state: u8,
     pub result_present: bool,
     pub script_random_state: u32,
+    pub procedural_random_state: u32,
     pub credit_random_state: u32,
     pub particle_random_state: u32,
     pub allocation_next: u32,
@@ -1442,6 +1450,7 @@ impl SaveProjection<'_> {
         rng.extend_from_slice(&self.policy.seed.to_le_bytes());
         rng.extend_from_slice(&self.policy.auxiliary_prior_bytes);
         rng.extend_from_slice(&self.pulse_lights.to_bytes());
+        rng.extend_from_slice(&self.procedural_random_state.to_le_bytes());
         let mut resident_runtime = Output(vec![]);
         resident_runtime.word(residents.active_count);
         resident_runtime.word(residents.nodes.len() as u32);

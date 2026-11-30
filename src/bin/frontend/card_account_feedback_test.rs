@@ -374,3 +374,49 @@ fn utility_rebate_cards_keep_zero_amounts_silent() {
         }
     }
 }
+
+#[test]
+fn restored_targeted_presentations_keep_sound_and_cash_order() {
+    use crate::gameplay_sound::Operation;
+    use openmt2001::session::restore::Presentation;
+    let mut host = Host::new([0.; 3]);
+    let (sound, requests) = std::sync::mpsc::channel();
+    host.gameplay_sound = Some(sound);
+    host.apply_restored_presentation(vec![
+        Presentation::TargetedSound {
+            actor_is_current: true,
+        },
+        AccountPosting {
+            player: 0,
+            amount: 250.,
+        }
+        .into(),
+        Presentation::BuildingAppearance { building: 0 },
+        Presentation::RefreshInterface,
+        Presentation::TargetedSound {
+            actor_is_current: false,
+        },
+        AccountPosting {
+            player: 0,
+            amount: -50.,
+        }
+        .into(),
+    ])
+    .unwrap();
+    assert_eq!(
+        requests.try_iter().map(|r| r.operation).collect::<Vec<_>>(),
+        [
+            Operation::Targeted {
+                actor_is_current: true
+            },
+            Operation::Ledger { sale: true },
+            Operation::Targeted {
+                actor_is_current: false
+            },
+            Operation::Ledger { sale: false },
+        ]
+    );
+    assert!(host.pending_presentation.contains(&0x485520));
+    host.apply_restored_presentation(vec![]).unwrap();
+    assert!(requests.try_iter().next().is_none());
+}

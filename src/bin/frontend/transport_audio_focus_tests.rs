@@ -2,6 +2,7 @@ use super::*;
 use crate::audio_bus::focus::{Action, Guards};
 
 include!("transport_audio_construction_crane_tests.rs");
+include!("transport_audio_source_cache_tests.rs");
 include!("transport_audio_spatial_tests.rs");
 
 use super::test_owner as owner;
@@ -430,16 +431,8 @@ fn coast_releases_in_strategic_inspection_and_reset() {
 
 #[test]
 fn coast_missing_sample_is_silent_and_supplied_mixed_case_pcm_loads() {
-    let root = openmt2001::fixtures::scratch("COAST_AUDIO");
-    let directory = root.join(format!(
-        "{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir(&directory).unwrap();
+    let scratch_directory = openmt2001::fixtures::ScratchDirectory::new("COAST_AUDIO");
+    let directory = scratch_directory.0.clone();
     let (mut player, _, mut output) = owner();
     player.assets.coast = load_coast(&directory);
     assert!(player.assets.coast.is_none());
@@ -859,6 +852,7 @@ fn voice_admission_factory_categories_retain_only_one_shared_loop() {
     window(&mut output, 0.017098973, true);
     let mut moved = snapshot;
     moved.centers[2] = Some([1000., 1000.]);
+    moved.tick += 1;
     player.apply(Operation::Blocks(Box::new(moved)));
     assert!(player.block_sinks[2].is_none());
     assert!(

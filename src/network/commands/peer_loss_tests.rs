@@ -504,7 +504,7 @@ fn session_link(
 
 /// End `link` the way every quit path does (Options > Quit, Game.End) and
 /// check that this peer is now a local game: no link, network and host flags
-/// clear, and its network task disabled (0x4e10c0, 0x450470).
+/// clear, and its network task disabled (0x4e1db0, 0x450470).
 fn quit(link: crate::network::SessionLink, timer: usize, session: &mut TestSession) {
     let mut hourly = crate::hourly::Controls {
         suppressed: false,
@@ -516,6 +516,7 @@ fn quit(link: crate::network::SessionLink, timer: usize, session: &mut TestSessi
     let mut connected = Some(link);
     crate::session::tick::end_connected(
         &mut connected,
+        &session.roster.manager.players,
         Some(timer),
         &mut session.tasks,
         &mut session.controls,

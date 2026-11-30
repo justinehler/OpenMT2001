@@ -27,7 +27,9 @@ fn native_name(image: &PeImage<'_>, address: u32) -> Result<&'static str, String
 }
 
 fn pcm16(path: &Path) -> Result<Vec<f32>, String> {
-    let bytes = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let path = crate::transport_audio::original_case_path(path)?;
+    let bytes = openmt2001::stall::read(&path, openmt2001::stall_site!("audio file read"))
+        .map_err(|error| format!("{}: {error}", path.display()))?;
     if bytes.len() < 44
         || &bytes[..4] != b"RIFF"
         || &bytes[8..12] != b"WAVE"

@@ -25,9 +25,11 @@ mod connected;
 #[cfg(not(feature = "native"))]
 #[path = "headless/connected_unavailable.rs"]
 mod connected;
-// `--actions FILE`: the script format; connected_actions.rs plays it.
+// `--actions FILE`: shared script format and production business edits.
 #[path = "headless/actions.rs"]
 mod actions;
+#[path = "headless/business_actions.rs"]
+mod business_actions;
 #[cfg(feature = "native")]
 #[path = "headless/connected_actions.rs"]
 mod connected_actions;
@@ -59,8 +61,9 @@ connected options (--host only):
                         drift further apart skip comparisons
   --quit-at TICK        (any connected peer) quit through Options > Quit > Yes
                         once Total reaches TICK; it ends with quit
-  --actions FILE        (any connected peer) timed actions for this peer's
-                        human, one `TICK ACTION ARGS...` per line: buy,
+  --actions FILE        timed actions for the local human (local runs support
+                        price and stock; connected peers support all listed actions).
+                        One `TICK ACTION ARGS...` per line: buy,
                         offer, build, price, stock, rent, sell, convert,
                         demolish, card, chat (see headless/actions.rs). Each
                         goes through the windowed game's entry point for the
@@ -91,6 +94,9 @@ run:
                         (inclusive), every N ticks (default 1; local runs only).
                         Frames are not split: a skipped window tick reports
                         once at the first tick reached at or after it
+  --trace-ai T0,T1      trace AI draws, controller gates, stage choices, auction
+                        guards/countdowns, commands, budgets and floor planning
+                        to stderr at Total ticks T0 through T1 (inclusive; local)
   --difficulty 0|1|2    fresh city only (default 1)
   --character N         fresh city only (default 4)
   --seed N              host RNG seed, decimal or 0x hex (default 0). A save
@@ -172,6 +178,7 @@ pub struct Options {
     pub ticks: u32,
     pub every: Option<u32>,
     pub fine_window: Option<FineWindow>,
+    pub trace_ai: Option<(u32, u32)>,
     pub frame_ms: i32,
     pub dialogs: DialogPolicy,
     pub auctions: AuctionPolicy,
@@ -188,7 +195,7 @@ pub struct Options {
     /// Connected runs: quit through Options > Quit > Yes once Total reaches
     /// this tick.
     pub quit_at: Option<u32>,
-    /// Connected runs: timed actions for the local human (`--actions`).
+    /// Timed actions for the local human (`--actions`).
     pub actions: Option<actions::Script>,
 }
 
@@ -296,6 +303,21 @@ fn number(text: &str) -> Result<u32, String> {
     .map_err(|_| format!("not a number: {text}"))
 }
 
+fn parse_trace_ai(text: &str) -> Result<(u32, u32), String> {
+    let values = text
+        .split(',')
+        .map(number)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("--trace-ai takes T0,T1: {error}"))?;
+    let [start, end] = *values.as_slice() else {
+        return Err("--trace-ai takes T0,T1".into());
+    };
+    if start > end {
+        return Err("--trace-ai requires T0 <= T1".into());
+    }
+    Ok((start, end))
+}
+
 impl Options {
     pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Self, String> {
         let mut args = args.into_iter();
@@ -325,6 +347,7 @@ impl Options {
             ticks: 250,
             every: None,
             fine_window: None,
+            trace_ai: None,
             frame_ms: 40,
             dialogs: DialogPolicy::Last,
             auctions: AuctionPolicy::Pass,
@@ -358,6 +381,7 @@ impl Options {
                     options.every = Some(every);
                 }
                 "--fine-window" => options.fine_window = Some(FineWindow::parse(&value()?)?),
+                "--trace-ai" => options.trace_ai = Some(parse_trace_ai(&value()?)?),
                 "--difficulty" => {
                     difficulty = match value()?.as_str() {
                         "0" => 0,
@@ -506,17 +530,18 @@ impl Options {
         } else {
             250
         });
-        if (options.shared_dir.is_some()
-            || options.pace_ms != 0
-            || options.quit_at.is_some()
-            || options.actions.is_some())
+        if (options.shared_dir.is_some() || options.pace_ms != 0 || options.quit_at.is_some())
             && !connected
         {
-            return Err(
-                "--shared-dir, --pace-ms, --quit-at and --actions need --host or --join".into(),
-            );
+            return Err("--shared-dir, --pace-ms and --quit-at need --host or --join".into());
+        }
+        if !connected && let Some(script) = &options.actions {
+            business_actions::validate_local(script)?;
         }
         if connected {
+            if options.trace_ai.is_some() {
+                return Err("--trace-ai needs a local start; not --host or --join".into());
+            }
             if options.fine_window.is_some() {
                 return Err("--fine-window needs a local start; not --host or --join".into());
             }
@@ -974,6 +999,13 @@ pub fn run(options: &Options, out: &mut dyn Write) -> Result<End, String> {
             saved_auction = metadata.and_then(|metadata| metadata.auction);
         }
     }
+    // Session construction can seed players before the saved clock is restored.
+    // Start tracing only once its Total tick is authoritative, including restored
+    // auction setup, and disable it on every return from this run.
+    let _trace = options
+        .trace_ai
+        .map(|(start, end)| openmt2001::ai_trace::enable(start, end, session.world.clock.timing[0]))
+        .transpose()?;
     session.chimney_smoke.bind_archive(&index, &files.archive)?;
     let assets = crate::fresh_city::CommandAssets {
         image: &image,
@@ -1005,8 +1037,13 @@ pub fn run(options: &Options, out: &mut dyn Write) -> Result<End, String> {
         host.apply_restored_presentation(restored_presentation)?;
         host.activate_saved_auction(&mut session)?;
         if let Some(continuation) = saved_auction {
-            continuation.apply(&mut session)?;
-            host.restore_auction_widgets(continuation.host.as_ref(), &session)?;
+            // Checkpoint/sim-diff runs compare the saved bidding itself. The
+            // player-facing Load Game uses the ordinary room restart instead.
+            let state = continuation.apply_with_mode(
+                &mut session,
+                crate::session_save::AuctionLoadMode::ExactContinuation,
+            )?;
+            host.restore_auction_widgets(state, &session)?;
         }
         Ok::<_, String>(())
     })();
@@ -1105,12 +1142,22 @@ fn advance(
     let mut still = 0;
     let mut autosaves = 0;
     let mut responder = Responder::default();
+    let mut actions = options.actions.clone().map(actions::Runner::new);
     let end = loop {
         let tick = session.world.clock.timing[0];
         if tick >= target {
             break End::Ticks;
         }
-        host.frame(session, assets, options.frame_ms);
+        host.frame_with_logic_boundary(session, assets, options.frame_ms, |_, session| {
+            if let Some(runner) = &mut actions {
+                runner.run_due(
+                    session.world.clock.timing[0],
+                    |action| business_actions::apply_local(session, assets, action),
+                    |text| line(out, text),
+                )?;
+            }
+            Ok(())
+        });
         if let Some(error) = &host.failure {
             break End::Failure(error.clone());
         }
@@ -1159,6 +1206,9 @@ fn advance(
         if options.rng {
             line(out, &rng_report(session, tick))?;
         }
+    }
+    if let Some(runner) = &actions {
+        line(out, &runner.summary_line())?;
     }
     end_line(out, &end, session.world.clock.timing[0] - start)?;
     Ok(end)
@@ -1533,6 +1583,74 @@ mod tests {
     }
 
     #[test]
+    fn parses_ai_trace_windows_and_rejects_invalid_values() {
+        let with = |window| {
+            parse(&[
+                "--save",
+                "a.sav",
+                "--assets",
+                "a",
+                "--scene-root",
+                "b",
+                "--executable",
+                "c/d",
+                "--trace-ai",
+                window,
+            ])
+        };
+        for (text, expected) in [
+            ("10,20", (10, 20)),
+            ("0,0", (0, 0)),
+            ("0x10,0x20", (16, 32)),
+            ("4294967295,4294967295", (u32::MAX, u32::MAX)),
+        ] {
+            assert_eq!(with(text).unwrap().trace_ai, Some(expected));
+        }
+        for text in [
+            "",
+            "10",
+            "10,20,1",
+            "10,",
+            ",20",
+            "20,10",
+            "-1,20",
+            "x,20",
+            "10,x",
+            "0,4294967296",
+        ] {
+            let error = with(text).unwrap_err();
+            assert!(error.contains("--trace-ai"), "{text:?}: {error}");
+        }
+        assert!(
+            parse(&["--save", "a.sav", "--trace-ai"])
+                .unwrap_err()
+                .contains("--trace-ai requires a value")
+        );
+        assert!(USAGE.contains("--trace-ai T0,T1"));
+    }
+
+    #[test]
+    fn rejects_ai_traces_on_connected_runs() {
+        for mut args in [
+            vec!["--host", "2310", "--scenario", "net0"],
+            vec!["--join", "127.0.0.1:2310"],
+        ] {
+            args.extend([
+                "--assets",
+                "a",
+                "--scene-root",
+                "b",
+                "--executable",
+                "c/d",
+                "--trace-ai",
+                "10,20",
+            ]);
+            let error = parse(&args).unwrap_err();
+            assert!(error.contains("--trace-ai needs a local start"), "{error}");
+        }
+    }
+
+    #[test]
     fn fine_window_reports_crossed_total_ticks_once() {
         let window = FineWindow::parse("100,110,3").unwrap();
         for tick in 95..=115 {
@@ -1754,6 +1872,117 @@ mod tests {
         assert_eq!(bounded.ticks, 9);
     }
 
+    #[test]
+    fn local_action_cli_accepts_save_and_refuses_unsupported_scripts() {
+        let root = openmt2001::fixtures::scratch("HEADLESS_LOCAL_ACTIONS_PARSE");
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join(format!("actions-{}.txt", std::process::id()));
+        let parse_file = || {
+            parse(&[
+                "--save",
+                "a.sav",
+                "--assets",
+                "a",
+                "--scene-root",
+                "b",
+                "--executable",
+                "c/d",
+                "--actions",
+                file.to_str().unwrap(),
+            ])
+        };
+        std::fs::write(&file, "10000 price 30 0 +1").unwrap();
+        assert_eq!(
+            parse_file().unwrap().actions.unwrap().actions[0].tick,
+            10000
+        );
+        std::fs::write(&file, "10000 stock 30 0 +1").unwrap();
+        assert!(parse_file().is_ok());
+        std::fs::write(&file, "10000 rent 30 +1").unwrap();
+        assert!(
+            parse_file()
+                .unwrap_err()
+                .contains("rent is unsupported in a local run")
+        );
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires original assets and the in-progress original save"]
+    fn local_save_price_action_submits_once_and_applies_after_25_ticks() {
+        let path = openmt2001::fixtures::path("SAVE_ONE");
+        let bytes = std::fs::read(&path).unwrap();
+        let save = openmt2001::save::SaveFile::parse(&bytes).unwrap();
+        let word = |bytes: &[u8], at| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        let economy = save.economy().unwrap();
+        let (business, row) = economy
+            .businesses()
+            .enumerate()
+            .find(|(_, b)| {
+                b.owner_index() == Some(0) && b.discriminator() == 0 && b.bytes[0x21c] != 0
+            })
+            .expect("fixture needs a human-owned store");
+        let category = save
+            .buildings()
+            .unwrap()
+            .iter()
+            .find(|b| b.slot == usize::from(row.building_index()))
+            .unwrap()
+            .category;
+        let start = save.clock().unwrap().timing[0];
+        let command_tick = start + 1;
+        let root = openmt2001::fixtures::scratch("HEADLESS_LOCAL_PRICE")
+            .join(format!("price-{}", std::process::id()));
+        let mut options = fixture_options(Start::Save { path, seed: 0 }, 28);
+        options.actions =
+            Some(actions::Script::parse(&format!("{command_tick} price {category} 0 +1")).unwrap());
+        options.every = Some(1);
+        options.checkpoint_saves = Some(root.clone());
+        let (end, report) = run_once(&options);
+        assert_eq!(end, End::Ticks, "{report}");
+        let action = report
+            .lines()
+            .filter(|l| l.starts_with("{\"action\":"))
+            .collect::<Vec<_>>();
+        assert_eq!(action.len(), 1, "{report}");
+        assert!(
+            action[0].contains(&format!(
+                "\"due\":{command_tick},\"at\":{command_tick},\"outcome\":\"applied\""
+            )),
+            "{report}"
+        );
+        assert!(
+            action[0].contains(&format!("queue_due_total={}", command_tick + 25)),
+            "{report}"
+        );
+        let mut old_price = None;
+        for offset in [0, 1, 24, 25, 26] {
+            let tick = command_tick + offset;
+            let bytes = std::fs::read(root.join(format!("checkpoint-{tick}.sav"))).unwrap();
+            let save = openmt2001::save::SaveFile::parse(&bytes).unwrap();
+            let economy = save.economy().unwrap();
+            let row = economy.businesses().nth(business).unwrap();
+            let active = word(row.bytes, 0x1c4);
+            let pending = word(row.bytes, 0x1ec);
+            assert_eq!(row.bytes[0x208], 0);
+            if offset == 0 {
+                old_price = Some(active);
+                assert_ne!(active, pending);
+            }
+            if offset < 25 {
+                assert_eq!(Some(active), old_price);
+            } else {
+                assert_eq!(active, pending);
+            }
+            let queued = save.scheduled().unwrap().iter().any(|s| {
+                s.packet
+                    .is_some_and(|p| word(p, 4) == 0x18 && word(p, 20) == word(row.bytes, 0x210))
+            });
+            assert_eq!(queued, offset < 25, "tick {tick}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     fn fixture_options(start: Start, ticks: u32) -> Options {
         Options {
             start,
@@ -1761,6 +1990,7 @@ mod tests {
             ticks,
             every: Some(25),
             fine_window: None,
+            trace_ai: None,
             frame_ms: 40,
             dialogs: DialogPolicy::Last,
             auctions: AuctionPolicy::Pass,
@@ -1832,6 +2062,39 @@ mod tests {
             report.ends_with("{\"end\":\"ticks\",\"ticks\":500}\n"),
             "{report}"
         );
+    }
+
+    #[test]
+    #[ignore = "requires original assets and the in-progress original save"]
+    fn ai_trace_preserves_digest_lines() {
+        let mut options = fixture_options(
+            Start::Save {
+                path: openmt2001::fixtures::path("SAVE_ONE"),
+                seed: 0,
+            },
+            500,
+        );
+        options.rng = true;
+        let (plain_end, plain) = run_once(&options);
+        assert_eq!(plain_end, End::Ticks, "{plain}");
+        let start: u32 = plain
+            .lines()
+            .next()
+            .unwrap()
+            .strip_prefix("{\"tick\":")
+            .unwrap()
+            .split(',')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        options.trace_ai = Some((start, start.saturating_add(options.ticks)));
+        let (traced_end, traced) = run_once(&options);
+        assert_eq!(traced_end, plain_end);
+        // All digest, RNG and end lines must remain byte-for-byte identical.
+        assert_eq!(traced, plain);
+        options.trace_ai = None;
+        assert_eq!(run_once(&options), (plain_end, plain));
     }
 
     #[test]

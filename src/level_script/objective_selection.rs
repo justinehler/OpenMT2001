@@ -79,20 +79,18 @@ pub fn evaluate_setup(
     let mut selection = Selection::default();
     selection.bind(Some(level));
     let mut objective = crate::scenario_objective::State::default();
-    let mut writes = 0;
     let mut handler = |id, args: &[Value]| match id {
         GET_TARGET_CALLBACK => selection.target(),
         4 => {
             set_objective(&mut objective, args)?;
-            writes += 1;
             Ok(None)
         }
         _ => Err("unsupported setup objective callback".into()),
     };
     vm.execute("selected level hub", hub, &mut handler)?;
-    vm.call("EVENT_SetObjective", &[0.], &mut handler)?;
-    if writes == 0 {
-        return Err("selected hub did not set an objective".into());
+    if let Some(event) = vm.trigger_named("SetObjective", 0, &mut handler)? {
+        // This isolated selection VM has no retained world countdown list.
+        vm.release_reference(event.reference)?;
     }
     Ok(objective)
 }
@@ -103,6 +101,7 @@ mod tests {
     #[test]
     #[ignore = "requires supplied original PE and seven original hub files"]
     fn all_original_setup_objectives_and_retained_selection() {
+        let _warnings = crate::lua4::deny_warnings();
         let exe = std::fs::read(crate::fixtures::path("EXE")).unwrap();
         let image = PeImage::parse(&exe).unwrap();
         let root = crate::fixtures::path("SCRIPTS");
@@ -192,5 +191,73 @@ mod tests {
         assert_eq!(vm.number("observed").unwrap(), Some(9876.5));
         bindings.bind_selected_level(None);
         assert!(bindings.selected_objective.target().is_err());
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+
+    #[test]
+    fn selection_runs_optional_initializer_and_survives_handler_errors_or_missing_body() {
+        // A newly authored minimal PE supplies only the six numeric constants
+        // read by register_constants. No original executable/data is required.
+        let mut bytes = vec![0; 512];
+        bytes[..2].copy_from_slice(b"MZ");
+        bytes[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+        bytes[0x40..0x44].copy_from_slice(b"PE\0\0");
+        bytes[0x44..0x46].copy_from_slice(&0x14cu16.to_le_bytes());
+        bytes[0x46..0x48].copy_from_slice(&1u16.to_le_bytes());
+        bytes[0x54..0x56].copy_from_slice(&32u16.to_le_bytes());
+        bytes[0x58..0x5a].copy_from_slice(&0x10bu16.to_le_bytes());
+        bytes[0x74..0x78].copy_from_slice(&0x4db100u32.to_le_bytes());
+        bytes[0x88..0x8c].copy_from_slice(&256u32.to_le_bytes());
+        bytes[0x8c..0x90].copy_from_slice(&256u32.to_le_bytes());
+        for (offset, value) in [
+            (0x3f, 1f32),
+            (0x53, 2.),
+            (0x67, 3.),
+            (0x7b, 4.),
+            (0x8f, 5.),
+            (0xa3, 6.),
+        ] {
+            bytes[256 + offset..260 + offset].copy_from_slice(&value.to_le_bytes());
+        }
+        let image = PeImage::parse(&bytes).unwrap();
+        let mut catalog = crate::level_catalog::Catalog::default();
+        catalog
+            .register(
+                crate::level_catalog::Registration {
+                    id: 1,
+                    directory: b"synthetic".to_vec(),
+                    labels: crate::level_catalog::Labels::Literal {
+                        title: vec![],
+                        description: vec![],
+                    },
+                    checksum: 0,
+                },
+                false,
+                true,
+            )
+            .unwrap();
+        let level = &catalog.levels[0];
+        let objective = evaluate_setup(
+            &image,
+            level,
+            br#"
+            function EVENTINITIALISE_SetObjective(a) Game.SetObjective(1,17); missing_function() end
+            function EVENT_SetObjective(a) Game.SetObjective(2,29); missing_function() end
+        "#,
+        )
+        .unwrap();
+        assert_eq!((objective.kind, objective.target), (2, 29.));
+        let initializer_only = evaluate_setup(
+            &image,
+            level,
+            b"function EVENTINITIALISE_SetObjective(a) Game.SetObjective(3,41) end",
+        )
+        .unwrap();
+        assert_eq!((initializer_only.kind, initializer_only.target), (3, 41.));
+        assert!(evaluate_setup(&image, level, b"").is_ok());
     }
 }

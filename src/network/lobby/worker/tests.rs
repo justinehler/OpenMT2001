@@ -12,6 +12,12 @@ fn spawn_worker(owner: &'static Owner, open: Open) -> Result<Handle, String> {
 fn owner() -> &'static Owner {
     Box::leak(Box::new(Owner::new().unwrap()))
 }
+pub(crate) fn captured_owner(handle: &Handle) -> &'static Owner {
+    handle.owner
+}
+pub(crate) fn transport_closed(owner: &Owner) -> bool {
+    owner.lock().unwrap().transport.is_none()
+}
 fn wait(handle: &Handle, mut accept: impl FnMut(&Update) -> bool) -> Update {
     let deadline = Instant::now() + WAIT;
     loop {
@@ -477,6 +483,90 @@ pub(crate) fn playing_peers(count: usize) -> (Handle, Vec<(Handle, u8)>) {
     (host, clients)
 }
 
+/// Replace one advertised standby address with a raw peer that reads Resume
+/// and then either closes or sends an explicit rejection. The other peers keep
+/// their real workers and the original admission ranks.
+pub(crate) fn replace_standby_candidate(
+    clients: &[&Handle],
+    candidate: u8,
+    reply: Option<Message>,
+) -> thread::JoinHandle<()> {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+    let session = clients[0].owner.lock().unwrap().session.unwrap();
+    for client in clients {
+        let mut state = client.owner.lock().unwrap();
+        state
+            .directory
+            .iter_mut()
+            .find(|e| e.0 == candidate)
+            .unwrap()
+            .2 = address;
+    }
+    let count = clients.len();
+    thread::spawn(move || {
+        let end = Instant::now() + WAIT;
+        for _ in 0..count {
+            let mut socket = loop {
+                match listener.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(Instant::now() < end, "candidate was not contacted");
+                        thread::sleep(Duration::from_millis(1));
+                    }
+                    Err(error) => panic!("{error}"),
+                }
+            };
+            socket.set_read_timeout(Some(WAIT)).unwrap();
+            socket.set_write_timeout(Some(WAIT)).unwrap();
+            let mut bytes = [0; network::codec::HEADER + 13];
+            socket.read_exact(&mut bytes).unwrap();
+            let frame = network::codec::decode(&bytes).unwrap();
+            assert_eq!(frame.session, session);
+            assert_eq!(frame.sequence, 0);
+            assert!(matches!(frame.message, Message::Resume { .. }));
+            if let Some(message) = &reply {
+                socket
+                    .write_all(
+                        &network::codec::encode(&network::Frame {
+                            session,
+                            sequence: 0,
+                            message: message.clone(),
+                        })
+                        .unwrap(),
+                    )
+                    .unwrap();
+            }
+        }
+    })
+}
+
+#[test]
+fn explicit_standby_rejection_ends_the_survivor_with_the_existing_error() {
+    for ahead in [false, true] {
+        let (host, mut clients) = playing_peers(2);
+        let (survivor, _) = clients.pop().unwrap();
+        let (candidate, candidate_slot) = clients.pop().unwrap();
+        host.bind_world(1).unwrap();
+        let binding = survivor.bind_world(2).unwrap();
+        let responder = replace_standby_candidate(
+            &[&survivor],
+            candidate_slot,
+            Some(Message::ResumeRejected { ahead }),
+        );
+        drop(candidate);
+        drop(host);
+        let Update::Failed(error) = wait(&survivor, |u| matches!(u, Update::Failed(_))) else {
+            panic!("expected explicit resume rejection");
+        };
+        assert_eq!(error, migration::rejected(ahead));
+        assert_eq!(survivor.validate_binding(binding), Err(error));
+        responder.join().unwrap();
+    }
+}
+
 /// Keep the admitted compact player order: the lost row is removed by the
 /// same Gameplay::Lost path as a departure during play, never replaced by AI.
 pub(crate) fn startup_departure(count: usize) -> (Handle, Vec<(Handle, u8)>, u8) {
@@ -704,6 +794,231 @@ fn playing_client_that_loses_the_host_resumes_without_failure() {
         while let Some(update) = handle.poll() {
             assert!(!matches!(update, Update::Failed(_)), "{update:?}");
         }
+    }
+}
+
+/// Flush a granted prefix and a removal before closing the real authority link.
+fn commit_removal_then_close(host: Handle, removed_peer: u8) -> Vec<Message> {
+    let roster = host.chat_view().unwrap().snapshot;
+    let player = roster
+        .rows
+        .iter()
+        .filter(|row| {
+            matches!(
+                row.player.kind,
+                network::RowKind::Human | network::RowKind::Ai
+            )
+        })
+        .position(|row| row.peer == Some(removed_peer))
+        .unwrap();
+    let messages = vec![
+        Message::CommandDeadline {
+            after: 0,
+            tick: 200,
+        },
+        Message::CommandCommit(network::commands::Commit {
+            order: 0,
+            due: 225,
+            request: network::commands::Request::player_removal(0, player as u8),
+        }),
+        Message::CommandDeadline {
+            after: 1,
+            tick: 225,
+        },
+    ];
+    let connections: Vec<_> = {
+        let state = host.owner.lock().unwrap();
+        state
+            .peers
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, peer)| {
+                peer.as_ref().map(|peer| Connection {
+                    attempt: host.attempt,
+                    slot: slot as u8,
+                    identity: peer.identity,
+                })
+            })
+            .collect()
+    };
+    // Queue directly on the same reliable transport so dropping the handle
+    // cannot race an unprocessed outgoing worker command.
+    for connection in connections {
+        for message in &messages {
+            host.owner
+                .send_reliable(connection, message.clone())
+                .unwrap();
+        }
+    }
+    host.owner.flush(host.attempt).unwrap();
+    drop(host);
+    messages
+}
+
+fn wait_for_removed_client_eof(client: &Handle) {
+    let deadline = Instant::now() + WAIT;
+    while client.owner.lock().unwrap().peers[0].is_some() {
+        assert!(Instant::now() < deadline, "host EOF was not observed");
+        thread::sleep(Duration::from_millis(2));
+    }
+    // The worker must retain the binding until simulation-side End. A worker
+    // exit here disconnects this channel after prematurely retiring the owner.
+    loop {
+        match client.updates.recv_timeout(Duration::from_millis(100)) {
+            Ok(update) => assert!(!matches!(update, Update::Failed(_)), "{update:?}"),
+            Err(mpsc::RecvTimeoutError::Timeout) => break,
+            Err(error) => panic!("removed client retired before local End: {error}"),
+        }
+    }
+}
+
+#[test]
+fn removed_playing_client_that_loses_the_host_retains_ingress_until_local_end() {
+    let (host, mut clients) = playing_peers(1);
+    let (client, peer) = clients.pop().unwrap();
+    host.bind_world(1).unwrap();
+    let binding = client.bind_world(2).unwrap();
+    assert_eq!(client.validate_binding(binding), Ok(()));
+    // Keep ingress unread until both the prefix and EOF are on the socket.
+    let unread = client.owner.lock().unwrap();
+    let messages = commit_removal_then_close(host, peer);
+    drop(unread);
+    wait_for_removed_client_eof(&client);
+    assert!(!client.host_lost());
+    assert_eq!(client.validate_binding(binding), Ok(()));
+    assert_eq!(*client.failure.lock().unwrap(), None);
+    let received: Vec<_> = client
+        .gameplay
+        .try_iter()
+        .map(|item| {
+            let network::commands::Gameplay::Frame(ingress) = item else {
+                panic!("removed client attempted migration: {item:?}");
+            };
+            assert_eq!(ingress.binding, binding);
+            ingress.message
+        })
+        .collect();
+    assert_eq!(received, messages);
+}
+
+/// The authority can end at its own removal before a slower client has
+/// consumed the committed removal/grant prefix. The replica must still be in
+/// Playing when that prefix is admitted into the simulation queue.
+#[cfg(feature = "lua4")]
+#[test]
+fn removed_client_admits_queued_removal_after_host_eof_in_playing_phase() {
+    use crate::network::commands::{Adapter, Targets};
+
+    let (host, mut clients) = playing_peers(1);
+    let (client, peer) = clients.pop().unwrap();
+    host.bind_world(1).unwrap();
+    let binding = client.bind_world(2).unwrap();
+    let mut replica = Adapter::new(binding, false, peer, vec![Some(0), Some(peer)]).unwrap();
+    let unread = client.owner.lock().unwrap();
+    commit_removal_then_close(host, peer);
+    drop(unread);
+
+    wait_for_removed_client_eof(&client);
+    // The observed soak failed here: at sample tick 24400, EOF had retired
+    // the binding even though local removal was not due until tick 24425.
+    assert_eq!(
+        client.send_synchronization(
+            binding,
+            None,
+            Message::StateSample(network::synchronization::Sample {
+                sender: 1,
+                tick: 200,
+                sums: [0; 5],
+                round: 0,
+                precision: 0,
+                available: 0,
+            }),
+        ),
+        Ok(true),
+    );
+    assert!(
+        !client.host_lost(),
+        "pending removal must not return to the menu"
+    );
+
+    let mut queue = crate::live_commands::Queue::default();
+    let mut categories = [[0; 0x17c]; 52];
+    let mut pause = crate::pause::State::default();
+    let mut tasks = crate::timers::startup_tasks([0; 20]);
+    let deadline = Instant::now() + WAIT;
+    while replica.deadline() != 225 {
+        replica
+            .pump(
+                &client,
+                200,
+                &mut queue,
+                &mut categories,
+                Targets::default(),
+                &mut pause,
+                &mut tasks,
+            )
+            .unwrap();
+        assert!(Instant::now() < deadline, "removal grant was not admitted");
+        thread::sleep(Duration::from_millis(2));
+    }
+    let queued = queue.snapshot().unwrap();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].1, 225);
+    assert!(matches!(
+        queued[0].4,
+        crate::live_commands::Command::Eliminate { slot: 1 }
+    ));
+    // NetworkFinalize owns final retirement, after this queued command is
+    // admitted, rather than the transport's earlier EOF.
+    let owner = client.owner;
+    drop(client);
+    assert_eq!(owner.phase(), Ok(network::Phase::Stopped));
+}
+
+#[test]
+fn playing_survivor_promotes_past_a_removed_client_when_the_host_leaves() {
+    let (host, mut clients) = playing_peers(2);
+    let (survivor, survivor_peer) = clients.pop().unwrap();
+    let (removed, removed_peer) = clients.pop().unwrap();
+    host.bind_world(1).unwrap();
+    removed.bind_world(2).unwrap();
+    let binding = survivor.bind_world(3).unwrap();
+    let directory = survivor.owner.lock().unwrap().directory.clone();
+    assert_eq!(
+        network::directory::successor(&directory, &[true; SLOTS]),
+        Some(removed_peer)
+    );
+    let removed_unread = removed.owner.lock().unwrap();
+    let survivor_unread = survivor.owner.lock().unwrap();
+    let messages = commit_removal_then_close(host, removed_peer);
+    drop(removed_unread);
+    drop(survivor_unread);
+    let deadline = Instant::now() + WAIT;
+    let mut received = Vec::new();
+    loop {
+        match survivor.poll_gameplay() {
+            Some(network::commands::Gameplay::Frame(ingress)) => received.push(ingress.message),
+            Some(network::commands::Gameplay::Promoted {
+                binding: seen,
+                departed,
+            }) => {
+                assert_eq!(seen, binding);
+                assert!(departed[0]);
+                assert!(departed[usize::from(removed_peer)]);
+                assert!(!departed[usize::from(survivor_peer)]);
+                break;
+            }
+            _ => (),
+        }
+        assert!(Instant::now() < deadline, "survivor did not promote");
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(received, messages);
+    assert!(!survivor.host_lost());
+    assert_eq!(survivor.validate_binding(binding), Ok(()));
+    survivor.set_authority(binding, survivor_peer).unwrap();
+    while let Some(update) = survivor.poll() {
+        assert!(!matches!(update, Update::Failed(_)), "{update:?}");
     }
 }
 
@@ -1255,7 +1570,16 @@ fn startup_directory_uses_reported_ports_and_lobby_admission_order_after_slot_re
         assert_ne!(address.port(), 0);
         let _socket = std::net::TcpStream::connect_timeout(&address, WAIT).unwrap();
         let binding = client.bind_world(u64::from(slot) + 10).unwrap();
-        assert!(client.owner.accept_standby(binding).unwrap().is_some());
+        // A completed connect need not already be visible to nonblocking
+        // accept. Wait for the pending socket, as the migration worker does.
+        let deadline = Instant::now() + WAIT;
+        while client.owner.accept_standby(binding).unwrap().is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "standby connection was not accepted"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
     }
     assert_eq!(
         network::directory::successor(&directory, &[true; SLOTS]),

@@ -540,6 +540,7 @@ mod configured_parameter_tests {
             businesses: &[],
             catalog: &catalog,
             entries: &[],
+            removed_business: Default::default(),
             counts: &mut counts,
             identity: &mut identity,
             prior: [0; 104],

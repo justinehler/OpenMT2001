@@ -5,14 +5,8 @@ mod fixtures;
 
 #[test]
 fn load_panel_entries_read_metadata_independently_of_world_payloads() {
-    let root = openmt2001::fixtures::scratch("LOAD_METADATA_PANEL").join(format!(
-        "{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let scratch_root = openmt2001::fixtures::ScratchDirectory::new("LOAD_METADATA_PANEL");
+    let root = scratch_root.0.clone();
     fs::create_dir_all(root.join("saves")).unwrap();
     let results = fixtures::cases()
         .into_iter()

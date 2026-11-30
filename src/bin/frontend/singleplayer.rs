@@ -39,14 +39,7 @@ mod campaign_picker_tests {
     struct Scratch(PathBuf);
     impl Scratch {
         fn new() -> Self {
-            let nonce = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            Self(
-                std::env::temp_dir()
-                    .join(format!("campaign-picker-{}-{nonce}", std::process::id())),
-            )
+            Self(openmt2001::fixtures::unique_scratch("CAMPAIGN_PICKER"))
         }
         fn profile(&self) -> PathBuf {
             crate::campaign_store::profile_path(&self.0, b"Player")
@@ -140,6 +133,40 @@ mod campaign_picker_tests {
             pointer_position: None,
             ui_tick: 0,
         }
+    }
+
+    #[test]
+    fn campaign_difficulty_cursor_is_hand_for_each_radio_including_selected() {
+        let mut panel = panel();
+        panel.visible = true;
+        panel.scenario.bounds.fill([700., 500., 710., 510.]);
+        for (i, part) in [19, 18, 17].into_iter().enumerate() {
+            panel.scenario.bounds[part] =
+                [100. + i as f32 * 40., 100., 120. + i as f32 * 40., 120.];
+        }
+        for difficulty in 0..3 {
+            panel.difficulty = difficulty;
+            for radio in 0..3 {
+                let point = [110. + radio as f32 * 40., 110.];
+                assert_eq!(panel.hit(point), Some(2 + radio));
+                assert_eq!(
+                    crate::cursor::control_kind(panel.enabled_cursor_hover(point)),
+                    3
+                );
+                panel.busy = true;
+                assert_eq!(
+                    crate::cursor::control_kind(panel.enabled_cursor_hover(point)),
+                    0
+                );
+                panel.busy = false;
+            }
+        }
+        assert_eq!(
+            crate::cursor::control_kind(panel.enabled_cursor_hover([400., 100.])),
+            0
+        );
+        panel.visible = false;
+        assert!(!panel.enabled_cursor_hover([110., 110.]));
     }
 
     fn tutorial_test_font() -> Vec<u8> {
@@ -893,19 +920,7 @@ mod tutorial_progress_tests {
 
     #[test]
     fn restart_and_profile_switch_read_saved_tutorial_progress() {
-        struct Scratch(std::path::PathBuf);
-        impl Drop for Scratch {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let scratch = Scratch(
-            std::env::temp_dir().join(format!("tutorial-progress-{}-{nonce}", std::process::id())),
-        );
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("TUTORIAL_PROGRESS");
         let alice = crate::campaign_store::profile_path(&scratch.0, b"Alice");
         let bob = crate::campaign_store::profile_path(&scratch.0, b"Bob");
         let mut active = catalog();
@@ -1986,6 +2001,16 @@ impl SinglePlayer {
             return false;
         }
         native_generic_click(self.visible, self.busy, self.character_screen, i)
+    }
+    /// Radios use image triggers (0x4992f0 -> 0x43ef70 -> 0x42f1e0),
+    /// which share the hand with the ordinary buttons. List rows and slider
+    /// children also inherit the base widget cursor (0x43e700/43e870).
+    pub fn enabled_cursor_hover(&self, point: [f32; 2]) -> bool {
+        if !self.visible {
+            return false;
+        }
+        self.hit(point)
+            .is_some_and(|i| self.keyboard_enabled(i) && (!self.busy || i == 1))
     }
     /// Identity of the actual active displayed roster slot, never an editable
     /// human selection. Ordinary non-Custom display has only its human slot.
@@ -3117,21 +3142,12 @@ mod preferred_flow_tests {
         );
     }
 
-    fn scratch_root(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "{name}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ))
-    }
     #[test]
     #[ignore = "requires supplied original assets; source-only candidate"]
     fn ordinary_arrows_persist_active_name_and_reopen_isolated() {
         let (mut panel, catalog) = supplied();
-        let root = scratch_root("ordinary-token");
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("ordinary-token");
+        let root = scratch.0.clone();
         let a = crate::campaign_store::profile_path(&root, b"Alice");
         let b = crate::campaign_store::profile_path(&root, b"Bob");
         panel.open(true, "Alice", catalog.clone(), a.clone());
@@ -3169,7 +3185,8 @@ mod preferred_flow_tests {
     #[ignore = "requires supplied original assets and scripts"]
     fn shipped_scenarios_show_their_scripted_opponents() {
         let (mut panel, mut catalog) = supplied();
-        let root = scratch_root("scripted-opponents");
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("scripted-opponents");
+        let root = scratch.0.clone();
         let profile = crate::campaign_store::profile_path(&root, b"ref");
         let id = |catalog: &openmt2001::level_catalog::Catalog, directory: &[u8]| {
             catalog
@@ -3290,24 +3307,8 @@ mod participant_biography_contract_tests {
         let parameter = openmt2001::fixtures::path("PARAMETERS");
         let exe = openmt2001::fixtures::path("EXE");
         let scripts = openmt2001::fixtures::path("SCRIPTS");
-        let parent = openmt2001::fixtures::scratch("BIOGRAPHY_TEST_ROOT");
-        assert!(parent.is_dir());
-        let root = parent.join(format!(
-            "participant-biography-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&root).unwrap();
-        struct Cleanup(PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.0);
-            }
-        }
-        let _cleanup = Cleanup(root.clone());
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("BIOGRAPHY_TEST_ROOT");
+        let root = scratch.0.clone();
         let assets = crate::menu::Assets::load(
             &index,
             &archive,

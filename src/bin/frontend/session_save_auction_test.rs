@@ -16,9 +16,7 @@ fn strategic_auction_countdown_and_bidding_resume() {
 pub(crate) fn auction_continuation_saves(prior_mode: u32) -> Vec<std::path::PathBuf> {
     std::thread::Builder::new().stack_size(32 * 1024 * 1024).spawn(move || {
         use crate::fresh_city::{CommandAssets, Inputs, Policy};
-        let root = openmt2001::fixtures::scratch("AUCTION_SAVES").join(format!(
-            "auction-{}-{}-{prior_mode}", std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let root = openmt2001::fixtures::unique_scratch("AUCTION_SAVES");
         let mut paths = Vec::new();
         let read = |key| std::fs::read(openmt2001::fixtures::path(key)).unwrap();
         let exe = std::sync::Arc::new(read("OPENMT2001_EXE"));
@@ -132,7 +130,7 @@ pub(crate) fn auction_continuation_saves(prior_mode: u32) -> Vec<std::path::Path
         let (reloaded_renderer, reloaded_thread) = bridge(exe.clone(), directory.clone(), archive.clone(), "reloaded", prior_mode);
         resumed_host.auction_renderer = Some(reloaded_renderer); resumed_host.running = true;
         resumed_host.activate_saved_auction(&mut resumed).unwrap();
-        continuation.apply(&mut resumed).unwrap();
+        continuation.apply_with_mode(&mut resumed, AuctionLoadMode::ExactContinuation).unwrap();
         resumed_host.restore_auction_widgets(continuation.host.as_ref(), &resumed).unwrap();
         for _ in 0..3000 {
             frame(&mut session, &mut host, &assets); frame(&mut resumed, &mut resumed_host, &assets);
@@ -161,7 +159,7 @@ pub(crate) fn auction_continuation_saves(prior_mode: u32) -> Vec<std::path::Path
                 let (renderer, thread) = bridge(exe.clone(), directory.clone(), archive.clone(), "active-reloaded", prior_mode);
                 resumed_host.auction_renderer = Some(renderer); resumed_host.running = true;
                 resumed_host.activate_saved_auction(&mut resumed).unwrap();
-                continuation.apply(&mut resumed).unwrap();
+                continuation.apply_with_mode(&mut resumed, AuctionLoadMode::ExactContinuation).unwrap();
                 resumed_host.restore_auction_widgets(continuation.host.as_ref(), &resumed).unwrap();
                 #[cfg(feature = "capture")]
                 if std::env::var_os("OPENMT2001_TIME_AUCTION_CAPTURE").is_some() {

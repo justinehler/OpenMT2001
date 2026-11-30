@@ -12,6 +12,7 @@ fn main() {
     }
     println!("cargo:rerun-if-changed=third_party/lua4");
     println!("cargo:rerun-if-changed=src/lua4_shim.c");
+    println!("cargo:rerun-if-changed=src/lua4/recovery.h");
     let mut build = cc::Build::new();
     build
         .include("third_party/lua4/include")

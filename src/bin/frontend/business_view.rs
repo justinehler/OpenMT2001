@@ -65,6 +65,14 @@ fn quad(s: &mut Surface, [l, t, r, b]: [f32; 4], color: u32) {
 fn information_heading_style(info: usize) -> (usize, usize, usize) {
     (0, 16, [30, 1405][info])
 }
+fn report_number_glyphs(value: f64) -> Result<Vec<u8>, String> {
+    // 407010 supplies Landscape values to 441480's %f token, whose
+    // internal format is %.2f (535894), shared with Voting Results.
+    Ok(ui::decimal2(value as f32)?
+        .bytes()
+        .map(|b| b - 32)
+        .collect())
+}
 impl Assets {
     pub fn apply_board(
         &mut self,
@@ -457,7 +465,7 @@ impl Assets {
                             &self.strings[2243],
                             self.strings[2244].first() != Some(&0x4c),
                         ),
-                        Value::Number(v) => format!("{v:.6}").bytes().map(|b| b - 32).collect(),
+                        Value::Number(v) => report_number_glyphs(*v)?,
                         Value::Integer(v) => {
                             (*v as i32).to_string().bytes().map(|b| b - 32).collect()
                         }
@@ -964,10 +972,14 @@ impl View {
         {
             self.scroll_to_pointer(assets, p);
         }
-        let Some(data) = &self.inspection else {
-            self.hovered = None;
-            return;
-        };
+        self.hovered = self.cursor_target(assets, point);
+    }
+    /// Read the same enabled controls as pointer routing without changing input.
+    pub fn enabled_cursor_hover(&self, assets: &Assets, point: Option<[f32; 2]>) -> bool {
+        self.cursor_target(assets, point).is_some()
+    }
+    fn cursor_target(&self, assets: &Assets, point: Option<[f32; 2]>) -> Option<usize> {
+        let data = self.inspection.as_ref()?;
         let mode = (0..6)
             .find(|&i| data.permissions.modes[i] && point.is_some_and(|p| hit(assets.modes[i], p)));
         let action = self.action_pending.is_none()
@@ -1009,12 +1021,11 @@ impl View {
                 })
             })
             .flatten();
-        self.hovered = mode
-            .or(information.map(|i| 100 + i))
+        mode.or(information.map(|i| 100 + i))
             .or(action.then_some(6))
             .or(detail.map(|i| 7 + i))
             .or(scrollbar)
-            .or(row.map(|i| 9 + i));
+            .or(row.map(|i| 9 + i))
     }
     pub fn mouse(&mut self, assets: &Assets, point: Option<[f32; 2]>, down: bool) {
         self.pointer(assets, point);
@@ -1235,6 +1246,23 @@ pub fn capture_inspection(data: &Inspection) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn landscape_report_numbers_have_two_decimals() {
+        // 407010's size row is volume * 0.1f32; prestige is a promoted f32.
+        for (value, expected) in [
+            (4. * f64::from(0.1f32), "0.40"),
+            (f64::from(3f32), "3.00"),
+            (0., "0.00"),
+            (0.125, "0.13"),
+        ] {
+            let text = report_number_glyphs(value)
+                .unwrap()
+                .into_iter()
+                .map(|b| b + 32)
+                .collect::<Vec<_>>();
+            assert_eq!(text, expected.as_bytes());
+        }
+    }
     #[test]
     fn information_heading_uses_native_font_color_and_language() {
         assert_eq!(information_heading_style(0), (0, 16, 30));

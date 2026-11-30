@@ -1,5 +1,7 @@
 //! Original AddBuilding/AddBusiness callbacks over caller-owned live pools.
 //! Model/notification/accounting dependencies are explicit, never skipped.
+pub mod procedural;
+
 use crate::{
     building_pool, business_binding, business_pool,
     lua4::{Runtime, Value},
@@ -255,6 +257,25 @@ impl State<'_, '_> {
             self.image,
         )?;
         self.construction_components = cost.components;
+        self.create_building(
+            request,
+            slot,
+            cost.building_argument_bits(),
+            geometry,
+            hooks,
+        )
+        .map(Some)
+    }
+
+    fn create_building(
+        &mut self,
+        request: &Building,
+        slot: usize,
+        total_cost: u32,
+        geometry: &mut impl building_pool::GeometryBinding,
+        hooks: &mut impl Hooks,
+    ) -> Result<i32, String> {
+        let category = &self.world.categories[request.category];
         let center = building_pool::center(category, request.rectangle, self.image)?;
         building_pool::initialize_with_parameters(
             &mut self.world.buildings[slot],
@@ -265,7 +286,7 @@ impl State<'_, '_> {
                 variation: request.variation,
                 kind: request.kind,
                 quality: request.quality,
-                total_cost: cost.building_argument_bits(),
+                total_cost,
                 date: self.date,
             },
             &self.building_parameters,
@@ -293,13 +314,21 @@ impl State<'_, '_> {
         if identity > -1 {
             hooks.building_created(identity as usize)?;
         }
-        Ok(Some(identity))
+        Ok(identity)
     }
     pub fn add_business(
         &mut self,
         request: &Business,
         hooks: &mut impl Hooks,
     ) -> Result<(), String> {
+        self.create_business(request, hooks).map(|_| ())
+    }
+
+    fn create_business(
+        &mut self,
+        request: &Business,
+        hooks: &mut impl Hooks,
+    ) -> Result<bool, String> {
         let index = usize::try_from(request.building).map_err(|_| "negative map building index")?;
         if index >= self.world.buildings.len() {
             return Err("map building index leaves pool".into());
@@ -315,12 +344,13 @@ impl State<'_, '_> {
             hooks,
         )?
         else {
-            return Ok(());
+            return Ok(false);
         };
         let hooks = std::cell::RefCell::new(hooks);
         self.runtime.bind(
             &mut self.world,
             &business_binding::Inputs {
+                precision: self.precision,
                 business: slot,
                 building: index,
                 stock_argument: 1,
@@ -331,7 +361,8 @@ impl State<'_, '_> {
             self.image,
             &mut |call, world| hooks.borrow_mut().binding_call(call, world),
             &mut |record, amount| hooks.borrow_mut().stock_charge(record, amount),
-        )
+        )?;
+        Ok(true)
     }
 }
 
@@ -373,6 +404,8 @@ mod tests {
                 crate::level_script::Command::Prompt => self.prompts.push(arguments.to_vec()),
                 crate::level_script::Command::PlaySound => {}
                 crate::level_script::Command::ResultFlyby
+                | crate::level_script::Command::TutorialEnableAllControls
+                | crate::level_script::Command::TutorialEnableCameraControl
                 | crate::level_script::Command::TutorialDisableAllControls
                 | crate::level_script::Command::TutorialDisableAllPicking
                 | crate::level_script::Command::TutorialEnableAllPicking
@@ -398,6 +431,9 @@ mod tests {
                 | crate::level_script::Command::ResultCutSceneIdentifier
                 | crate::level_script::Command::ResultEnableBypass
                 | crate::level_script::Command::ResultDisableBypass
+                | crate::level_script::Command::ResultEndCutScene
+                | crate::level_script::Command::ResultCutSceneString
+                | crate::level_script::Command::ResultLogos
                 | crate::level_script::Command::ResultCredits
                 | crate::level_script::Command::ResultEnd => {
                     return Err("level presentation called during map-script fixture".into());
@@ -1151,12 +1187,16 @@ mod tests {
                     crate::level_startup::RosterCity {
                         categories: &categories,
                         buildings: &buildings,
-                        businesses: businesses.as_slice(),
+                        businesses: businesses.as_mut_slice(),
+                        catalog: &catalog.info,
+                        products: &catalog.products,
+                        ownership: &crate::ai_ownership::Storage::default(),
+                        planner: None,
                         clock: &clock,
                         difficulty: difficulty as i32,
                         building_base: 0x591318,
                     },
-                    &mut |manager, reference| {
+                    &mut |manager, reference, businesses| {
                         let player = manager
                             .players
                             .iter_mut()
@@ -1178,7 +1218,7 @@ mod tests {
                             player.bytes[0x1bc],
                             player.bytes[0x178..0x1ac].try_into().unwrap(),
                             &mapping,
-                            businesses.as_slice(),
+                            businesses,
                             &business_categories,
                             |_| Err("new AI unexpectedly owns an initialized city business".into()),
                         )?;

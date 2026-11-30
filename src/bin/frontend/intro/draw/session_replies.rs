@@ -1,5 +1,6 @@
 //! `Intro::poll_session_replies`, a phase of `Intro::draw` (#99).
 use super::*;
+use openmt2001::stall::SenderExt;
 
 impl Intro {
     /// Returns whether the fresh city should be refreshed after the result
@@ -8,6 +9,23 @@ impl Intro {
         let mut refresh = false;
         let mut tutorial_completed = false;
         if let Some(view) = &mut self.inspection {
+            // Continue asynchronous effects even without a fresh Status reply.
+            let effects = view
+                .live_status
+                .as_mut()
+                .map(|status| std::mem::take(&mut status.end_presentation))
+                .unwrap_or_default();
+            let pending = apply_end_effects(
+                view,
+                &mut self.assets,
+                &mut self.menu_camera,
+                &mut self.started,
+                &mut self.last_sample,
+                effects,
+            )?;
+            if let Some(status) = &mut view.live_status {
+                status.end_presentation = pending;
+            }
             if let Some(receiver) = &view.save_pending {
                 let outcome = match receiver.try_recv() {
                     Ok(result) => Some(result),
@@ -55,12 +73,13 @@ impl Intro {
                     && let Some(sender) = &view._fresh_session
                 {
                     sender
-                        .send(FreshRequest::Card(
-                            crate::fresh_city::cards::Action::Select {
+                        .stall_send(
+                            FreshRequest::Card(crate::fresh_city::cards::Action::Select {
                                 category: selected.0,
                                 building: selected.1,
-                            },
-                        ))
+                            }),
+                            openmt2001::stall_site!("channel send"),
+                        )
                         .map_err(|e| e.to_string())?;
                     view.card_selection = Some(selected);
                 }
@@ -88,7 +107,10 @@ impl Intro {
                     .ok_or("Abandonment has no live session")?;
                 let (reply, answer) = mpsc::channel();
                 sender
-                    .send(FreshRequest::HumanDialog(response, reply))
+                    .stall_send(
+                        FreshRequest::HumanDialog(response, reply),
+                        openmt2001::stall_site!("channel send"),
+                    )
                     .map_err(|e| e.to_string())?;
                 view.game_options.quit_reply = Some(answer);
             }
@@ -110,14 +132,32 @@ impl Intro {
             if let Some(receiver) = &view.status_pending {
                 match receiver.try_recv() {
                     Ok(mut status) => {
-                        // Advance existing slots before admitting requests from
-                        // this snapshot: they did not exist in earlier updates.
-                        apply_prompt_updates(
-                            &mut view.prompts,
-                            view._fresh_session.as_ref(),
-                            &mut view.prompt_reply,
-                            status.prompt_updates,
+                        if let Some(previous) = &mut view.live_status {
+                            status
+                                .end_presentation
+                                .append(&mut previous.end_presentation);
+                        }
+                        let effects = std::mem::take(&mut status.end_presentation);
+                        status.end_presentation = apply_end_effects(
+                            view,
+                            &mut self.assets,
+                            &mut self.menu_camera,
+                            &mut self.started,
+                            &mut self.last_sample,
+                            effects,
                         )?;
+                        view.prompts = status.prompt_state.clone();
+                        // Live queues are advanced on the worker inside the
+                        // panel walk. Standalone presenters retain their clock
+                        // driver and admit snapshot requests afterward.
+                        if !view.prompts.worker_owned() {
+                            apply_prompt_updates(
+                                &mut view.prompts.lock(),
+                                view._fresh_session.as_ref(),
+                                &mut view.prompt_reply,
+                                status.prompt_updates,
+                            )?;
+                        }
                         view.observe_secondary_fade(status.interface_ticks);
                         if let Some(image) = &status.window_texture {
                             self.renderer.publish_window_texture(image.pixels.clone())?;
@@ -130,7 +170,10 @@ impl Intro {
                             }
                             if let Some(sender) = &view._fresh_session {
                                 sender
-                                    .send(FreshRequest::WindowTexturePublished(image.revision))
+                                    .stall_send(
+                                        FreshRequest::WindowTexturePublished(image.revision),
+                                        openmt2001::stall_site!("channel send"),
+                                    )
                                     .map_err(|error| error.to_string())?;
                             }
                         }
@@ -236,6 +279,9 @@ impl Intro {
                                     .as_ref()
                                     .is_some_and(|p| p.error().is_some()),
                         );
+                        if status.financial.is_some() {
+                            openmt2001::stall::hud_delivered();
+                        }
                         view.live_status = Some(status);
                         view.status_pending = None;
                     }
@@ -257,10 +303,13 @@ impl Intro {
             {
                 let (reply, result) = mpsc::channel();
                 sender
-                    .send(FreshRequest::Status {
-                        camera: view.camera.eye,
-                        reply,
-                    })
+                    .stall_send(
+                        FreshRequest::Status {
+                            camera: view.camera.eye,
+                            reply,
+                        },
+                        openmt2001::stall_site!("channel send"),
+                    )
                     .map_err(|e| e.to_string())?;
                 view.status_pending = Some(result);
                 view.last_status_query = Instant::now();
@@ -269,12 +318,14 @@ impl Intro {
                 match reply.try_recv() {
                     Ok(clock) => {
                         view.environment_pending = None;
-                        apply_prompt_updates(
-                            &mut view.prompts,
-                            view._fresh_session.as_ref(),
-                            &mut view.prompt_reply,
-                            clock.prompt_updates,
-                        )?;
+                        if !view.prompts.worker_owned() {
+                            apply_prompt_updates(
+                                &mut view.prompts.lock(),
+                                view._fresh_session.as_ref(),
+                                &mut view.prompt_reply,
+                                clock.prompt_updates,
+                            )?;
+                        }
                         view.observe_secondary_fade(clock.interface_ticks);
                         view.time_panel.update_clock(
                             &self.assets.time_panel,
@@ -293,7 +344,11 @@ impl Intro {
                                 view.camera,
                             )?);
                             if let Some(trees) = &mut view.trees {
-                                changed.extend(trees.reframe(&mut view.scene, view.camera)?);
+                                changed.extend(trees.reframe(
+                                    &mut view.scene,
+                                    view.camera,
+                                    view.settings_menu.graphics.detail,
+                                )?);
                             }
                             if let Some(people) = &view.people {
                                 changed.extend(people.reframe(
@@ -358,7 +413,10 @@ impl Intro {
             {
                 let (reply, result) = mpsc::channel();
                 sender
-                    .send(FreshRequest::LogicTick(reply))
+                    .stall_send(
+                        FreshRequest::LogicTick(reply),
+                        openmt2001::stall_site!("channel send"),
+                    )
                     .map_err(|e| e.to_string())?;
                 view.environment_pending = Some(result);
             }
@@ -386,6 +444,49 @@ impl Intro {
     }
 }
 
+/// Apply on the event thread; acknowledge only completed work. In particular a
+/// spawned music decoder is pending until its output is decoded and attached.
+fn apply_end_effects(
+    view: &mut Inspection,
+    assets: &mut Assets,
+    menu_camera: &mut Option<MenuCamera>,
+    started: &mut Instant,
+    last_sample: &mut Option<usize>,
+    effects: Vec<crate::live_host::camera_bridge::EndEffect>,
+) -> Result<Vec<crate::live_host::camera_bridge::EndEffect>, String> {
+    let mut pending = Vec::new();
+    for effect in effects {
+        // The receipt records an error before it leaves this draw boundary.
+        if !effect.apply(|step, first| {
+            let frontend = step == crate::live_host::camera_bridge::EndPresentation::Frontend;
+            let ready = camera_live::direct_end::legacy(view, assets, step, first)?;
+            if frontend && first {
+                // Complete4952f0/4836e0 here, inside the receipt. A queued
+                // end_menu_camera must not hide a later setup failure.
+                let camera = assets
+                    .end_menu_camera
+                    .take()
+                    .ok_or("End menu camera absent")?;
+                let mut orbit = MenuCamera::new(camera);
+                if assets
+                    .process_runtime
+                    .performance_nonzero()
+                    .map_err(|e| e.to_string())?
+                {
+                    orbit.target_height = 15.;
+                }
+                *menu_camera = Some(orbit);
+                *started = Instant::now();
+                *last_sample = None;
+            }
+            Ok(ready)
+        })? {
+            pending.push(effect);
+        }
+    }
+    Ok(pending)
+}
+
 /// Dispatch expiry in the same draw pass that consumes the delivered updates.
 /// Keep the queue slot until the worker replies, preserving callback admission.
 fn apply_prompt_updates(
@@ -398,7 +499,10 @@ fn apply_prompt_updates(
         let sender = sender.ok_or("Prompt has no live session")?;
         let (reply, answer) = mpsc::channel();
         sender
-            .send(FreshRequest::DismissPrompt(id, Some(reply)))
+            .stall_send(
+                FreshRequest::DismissPrompt(id, Some(reply)),
+                openmt2001::stall_site!("channel send"),
+            )
             .map_err(|error| error.to_string())?;
         *pending = Some(answer);
     }
@@ -406,7 +510,10 @@ fn apply_prompt_updates(
         let sender = sender.ok_or("Human dialog has no live session")?;
         let (reply, answer) = mpsc::channel();
         sender
-            .send(FreshRequest::HumanDialog(response, reply))
+            .stall_send(
+                FreshRequest::HumanDialog(response, reply),
+                openmt2001::stall_site!("channel send"),
+            )
             .map_err(|error| error.to_string())?;
         *pending = Some(answer);
     }
@@ -516,7 +623,9 @@ mod modal_frame_tests {
             // old head is unlinked, without making the old modal visible.
             let mut next = prompts.request().unwrap();
             next.dialog.as_mut().unwrap().context = 29;
-            reply.send(vec![next]).unwrap();
+            reply
+                .stall_send(vec![next], openmt2001::stall_site!("channel send"))
+                .unwrap();
             prompts.finish_dismiss(pending.take().unwrap().try_recv().unwrap());
             assert!(prompts.visible());
             assert_eq!(prompts.request().unwrap().dialog.unwrap().context, 29);

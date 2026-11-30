@@ -1,6 +1,7 @@
 //! UI-owned whole-prefix broker. Workers retain only a revocable per-World
 //! mailbox, never a process Effects provider. The UI never waits for a worker.
 use super::FreshRequest;
+use openmt2001::stall::{ReceiverExt, SenderExt};
 use std::{
     cell::Cell,
     collections::VecDeque,
@@ -86,7 +87,11 @@ impl Mailbox {
     fn request(&self, focused: bool, reason3: i8, player_pause: bool) -> Result<Prefix, String> {
         let (reply, answer) = mpsc::channel();
         {
-            let mut queue = self.queue.lock().map_err(|_| "Focus mailbox poisoned")?;
+            let mut queue = {
+                let _stage = openmt2001::stall_stage!("focus mailbox mutex lock");
+                self.queue.lock()
+            }
+            .map_err(|_| "Focus mailbox poisoned")?;
             if !queue.live {
                 return Err("Focus attachment retired".into());
             }
@@ -102,11 +107,15 @@ impl Mailbox {
         // No mailbox lock crosses this wait. Detach can always invalidate and
         // wake it, even if the UI has not serviced the admitted request yet.
         answer
-            .recv()
+            .stall_recv(openmt2001::stall_site!("focus prefix reply recv"))
             .map_err(|_| "Focus prefix service retired".to_owned())?
     }
     fn take(&self) -> Result<Option<PrefixRequest>, String> {
-        let mut queue = self.queue.lock().map_err(|_| "Focus mailbox poisoned")?;
+        let mut queue = {
+            let _stage = openmt2001::stall_stage!("focus mailbox mutex lock");
+            self.queue.lock()
+        }
+        .map_err(|_| "Focus mailbox poisoned")?;
         if !queue.live {
             return Ok(None);
         }
@@ -116,17 +125,29 @@ impl Mailbox {
         // No user callback executes under this lock. Even poisoned transport
         // storage must be revoked and its waiting replies closed, never reused.
         let pending = {
-            let mut queue = self.queue.lock().unwrap_or_else(|error| error.into_inner());
+            let mut queue = {
+                let _stage = openmt2001::stall_stage!("focus mailbox mutex lock");
+                self.queue.lock()
+            }
+            .unwrap_or_else(|error| error.into_inner());
             queue.live = false;
             std::mem::take(&mut queue.requests)
         };
         for request in pending {
-            let _ = request.reply.send(Err("Focus attachment retired".into()));
+            let _ = request.reply.stall_send(
+                Err("Focus attachment retired".into()),
+                openmt2001::stall_site!("channel send"),
+            );
         }
     }
     #[cfg(test)]
     fn wait_pending(&self) {
-        let queue = self.queue.lock().unwrap();
+        let queue = {
+            let _stage = openmt2001::stall_stage!("focus mailbox mutex lock");
+            self.queue.lock()
+        }
+        .unwrap();
+        let _stage = openmt2001::stall_stage!("focus mailbox condvar wait (test only)");
         let (queue, timeout) = self
             .ready
             .wait_timeout_while(queue, std::time::Duration::from_secs(5), |q| {
@@ -169,7 +190,9 @@ impl Event {
                 self.mailbox.request(self.focused, reason3, false)
             })
         };
-        let _ = self.reply.send(result.clone());
+        let _ = self
+            .reply
+            .stall_send(result.clone(), openmt2001::stall_site!("channel send"));
         result
     }
 }
@@ -244,19 +267,23 @@ impl Route {
         let (reply, result) = mpsc::channel();
         binding
             .target
-            .send(FreshRequest::Focus(Event {
-                player_pause,
-                focused,
-                attachment,
-                mailbox: Arc::clone(&binding.mailbox),
-                reply,
-            }))
+            .stall_send(
+                FreshRequest::Focus(Event {
+                    player_pause,
+                    focused,
+                    attachment,
+                    mailbox: Arc::clone(&binding.mailbox),
+                    reply,
+                }),
+                openmt2001::stall_site!("channel send"),
+            )
             .map_err(|_| "Focus Session retired".to_owned())?;
         self.sent = self
             .sent
             .checked_add(1)
             .ok_or("Focus operation sequence exhausted")?;
         self.pending.push_back(result);
+        openmt2001::stall::focus_pending(self.sent - self.completed);
         self.music.0.set(false);
         Ok(())
     }
@@ -317,6 +344,7 @@ impl Route {
         }
         self.pending.clear();
         self.completed = self.sent;
+        openmt2001::stall::focus_pending(0);
     }
     /// Execute only actual UI prefix work, never send a reciprocal request to
     /// the waiting worker. Mutex protects transport only; it is released before
@@ -332,13 +360,16 @@ impl Route {
             return Ok(false);
         };
         let effects = self.effects.as_mut().ok_or("Focus effects unavailable")?;
+        let _stage = openmt2001::stall_stage!("focus UI prefix effects");
         let result = if request.player_pause {
             effects.player_pause(binding.mailbox.id, request.focused, request.reason3)
         } else {
             effects.before_pause(binding.mailbox.id, request.focused, request.reason3)
         };
         let failed = result.as_ref().err().cloned();
-        let _ = request.reply.send(result);
+        let _ = request
+            .reply
+            .stall_send(result, openmt2001::stall_site!("channel send"));
         if let Some(error) = failed {
             self.music.0.set(false);
             self.failure = Some(error.clone());
@@ -367,6 +398,7 @@ impl Route {
                 }
             }
         }
+        openmt2001::stall::focus_pending(self.sent - self.completed);
         self.music
             .0
             .set(self.failure.is_none() && self.binding.is_some() && self.pending.is_empty());

@@ -32,22 +32,9 @@ fn attract_and_settings_credits_real_menu_retain_profile_and_clear_selection() {
     let index = ArchiveIndex::parse(&directory, archive.len() as u64).unwrap();
     let parameter = openmt2001::fixtures::path("PARAMETERS");
     let exe = openmt2001::fixtures::path("EXE");
-    let root = openmt2001::fixtures::scratch("TEST_SCRATCH").join(format!(
-        "attract-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let scratch_root = openmt2001::fixtures::ScratchDirectory::new("TEST_SCRATCH");
+    let root = scratch_root.0.clone();
     fs::create_dir_all(&root).unwrap();
-    struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-    let _cleanup = Cleanup(root.clone());
     let mut menu = Menu::new(
         Assets::load(
             &index,
