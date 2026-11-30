@@ -167,14 +167,11 @@ pub fn live_entry_value_from_catalog(
 }
 
 pub fn group_mapping(image: &crate::pe::PeImage<'_>) -> Result<[u8; 52], String> {
-    let mut mapping = [0; 52];
-    for (index, value) in mapping.iter_mut().enumerate() {
-        *value = image.at(0x5385a4 + index as u32 * 88, 1)?[0];
-        if *value >= 12 {
-            return Err("ownership group exceeds original player records".into());
-        }
-    }
-    Ok(mapping)
+    let data = image.game_data()?;
+    let catalog = data
+        .get(crate::game_data::world::CATEGORY_CATALOG)
+        .map_err(|e| e.to_string())?;
+    Ok(catalog.rows.each_ref().map(|row| row.district))
 }
 
 impl State {
@@ -196,6 +193,10 @@ impl State {
     /// Original0046b0e0 inside00466870, followed by its ownership-list reset.
     /// Resetting an existing record preserves opaque byte7, as does470900.
     pub fn reset_from_v14(&mut self, image: &crate::pe::PeImage<'_>) -> Result<(), String> {
+        let data = image.game_data()?;
+        let membership = data
+            .get(crate::game_data::world::GROUP_MEMBERSHIP)
+            .map_err(|e| e.to_string())?;
         self.completed_groups = 0;
         for (index, group) in self.groups.iter_mut().enumerate() {
             group[0] = 0;
@@ -204,14 +205,9 @@ impl State {
             group[6] = 0;
             group[8..12].fill(0);
             for slot in 0..4 {
-                let value = i32::from_le_bytes(
-                    image
-                        .at(0x5397ac + index as u32 * 60 + slot * 4, 4)?
-                        .try_into()
-                        .unwrap(),
-                );
+                let value = membership.categories[index][slot];
                 if value > -1 {
-                    group[1 + slot as usize] = value as u8;
+                    group[1 + slot] = value as u8;
                     group[5] += 1;
                 }
             }

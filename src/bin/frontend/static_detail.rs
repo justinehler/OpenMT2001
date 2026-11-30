@@ -32,11 +32,40 @@ pub struct DrawSpan {
 
 struct Source {
     descriptors: &'static [u32],
-    path_address: u32,
-    path: &'static str,
+    path: ModelPath,
     vertices: usize,
     parts: usize,
     triangles: usize,
+}
+
+#[derive(Debug)]
+enum ModelPath {
+    Roof(usize),
+    Legacy { address: u32, name: &'static str },
+}
+impl ModelPath {
+    fn resolve<'a>(&'a self, image: &'a PeImage<'_>) -> Result<Option<&'a str>, String> {
+        match self {
+            Self::Roof(row) => {
+                let data = image.game_data()?;
+                let Ok(models) = data.get(openmt2001::game_data::presentation::ROOF_MODELS) else {
+                    return Ok(None);
+                };
+                models
+                    .paths
+                    .get(*row)
+                    .map(|path| Some(path.as_str()))
+                    .ok_or_else(|| "roof model selector outside catalogue".into())
+            }
+            Self::Legacy { address, name } => {
+                let bytes = image.at(*address, name.len() + 1)?;
+                if bytes != [name.as_bytes(), &[0]].concat().as_slice() {
+                    return Err(format!("static TM path at {address:#x} changed"));
+                }
+                Ok(Some(name))
+            }
+        }
+    }
 }
 
 // Each path and registry pointer is linked by the original 4846f0 dispatch.
@@ -44,296 +73,310 @@ struct Source {
 const SOURCES: &[Source] = &[
     Source {
         descriptors: &[0x0200_0002],
-        path_address: 0x5478f8,
-        path: "gamedata2\\NEW_building stuff\\streetlight2.tm",
+        path: ModelPath::Legacy {
+            address: 0x5478f8,
+            name: "gamedata2\\NEW_building stuff\\streetlight2.tm",
+        },
         vertices: 52,
         parts: 3,
         triangles: 24,
     },
     Source {
         descriptors: &[0x0200_0003],
-        path_address: 0x5478c8,
-        path: "gamedata2\\NEW_building stuff\\streetlight1.tm",
+        path: ModelPath::Legacy {
+            address: 0x5478c8,
+            name: "gamedata2\\NEW_building stuff\\streetlight1.tm",
+        },
         vertices: 162,
         parts: 5,
         triangles: 84,
     },
     Source {
         descriptors: &[0x0200_0005],
-        path_address: 0x547f64,
-        path: "gamedata2\\NEW_building stuff\\rooftop1.tm",
+        path: ModelPath::Roof(0),
         vertices: 48,
         parts: 3,
         triangles: 26,
     },
     Source {
         descriptors: &[0x0200_0006],
-        path_address: 0x547f38,
-        path: "gamedata2\\NEW_building stuff\\rooftop2.tm",
+        path: ModelPath::Roof(1),
         vertices: 77,
         parts: 6,
         triangles: 38,
     },
     Source {
         descriptors: &[0x0200_0007],
-        path_address: 0x547f0c,
-        path: "gamedata2\\NEW_building stuff\\rooftop3.tm",
+        path: ModelPath::Roof(2),
         vertices: 25,
         parts: 2,
         triangles: 12,
     },
     Source {
         descriptors: &[0x0200_0008],
-        path_address: 0x547ee0,
-        path: "gamedata2\\NEW_building stuff\\rooftop4.tm",
+        path: ModelPath::Roof(3),
         vertices: 40,
         parts: 4,
         triangles: 20,
     },
     Source {
         descriptors: &[0x0200_0009],
-        path_address: 0x547eb4,
-        path: "gamedata2\\NEW_building stuff\\rooftop5.tm",
+        path: ModelPath::Roof(4),
         vertices: 40,
         parts: 3,
         triangles: 20,
     },
     Source {
         descriptors: &[0x0200_000a],
-        path_address: 0x547e88,
-        path: "gamedata2\\NEW_building stuff\\rooftop6.tm",
+        path: ModelPath::Roof(5),
         vertices: 50,
         parts: 3,
         triangles: 24,
     },
     Source {
         descriptors: &[0x0200_000b],
-        path_address: 0x547e5c,
-        path: "gamedata2\\NEW_building stuff\\rooftop7.tm",
+        path: ModelPath::Roof(6),
         vertices: 109,
         parts: 2,
         triangles: 54,
     },
     Source {
         descriptors: &[0x0200_000c],
-        path_address: 0x547e30,
-        path: "gamedata2\\NEW_building stuff\\rooftop8.tm",
+        path: ModelPath::Roof(7),
         vertices: 29,
         parts: 4,
         triangles: 13,
     },
     Source {
         descriptors: &[0x0200_000d],
-        path_address: 0x547e04,
-        path: "gamedata2\\NEW_building stuff\\rooftop9.tm",
+        path: ModelPath::Roof(8),
         vertices: 56,
         parts: 3,
         triangles: 22,
     },
     Source {
         descriptors: &[0x0200_000e],
-        path_address: 0x547dd8,
-        path: "gamedata2\\NEW_building stuff\\rooftop10.tm",
+        path: ModelPath::Roof(9),
         vertices: 55,
         parts: 2,
         triangles: 28,
     },
     Source {
         descriptors: &[ROOFTOP11_DESCRIPTOR],
-        path_address: 0x547dac,
-        path: "gamedata2\\NEW_building stuff\\rooftop11.tm",
+        path: ModelPath::Roof(10),
         vertices: 20,
         parts: 2,
         triangles: 10,
     },
     Source {
         descriptors: &[0x0200_0010],
-        path_address: 0x547d80,
-        path: "gamedata2\\NEW_building stuff\\rooftop12.tm",
+        path: ModelPath::Roof(11),
         vertices: 44,
         parts: 2,
         triangles: 28,
     },
     Source {
         descriptors: &[0x0200_0011],
-        path_address: 0x547d54,
-        path: "gamedata2\\NEW_building stuff\\rooftop13.tm",
+        path: ModelPath::Roof(12),
         vertices: 96,
         parts: 4,
         triangles: 68,
     },
     Source {
         descriptors: &[0x0200_0012],
-        path_address: 0x547d28,
-        path: "gamedata2\\NEW_building stuff\\rooftop14.tm",
+        path: ModelPath::Roof(13),
         vertices: 46,
         parts: 2,
         triangles: 34,
     },
     Source {
         descriptors: &[0x0200_0013],
-        path_address: 0x547cfc,
-        path: "gamedata2\\NEW_building stuff\\rooftop15.tm",
+        path: ModelPath::Roof(14),
         vertices: 38,
         parts: 2,
         triangles: 18,
     },
     Source {
         descriptors: &[0x0200_0014],
-        path_address: 0x547cd0,
-        path: "gamedata2\\NEW_building stuff\\rooftop16.tm",
+        path: ModelPath::Roof(15),
         vertices: 25,
         parts: 2,
         triangles: 12,
     },
     Source {
         descriptors: &[0x0200_0015],
-        path_address: 0x547ca4,
-        path: "gamedata2\\NEW_building stuff\\rooftop17.tm",
+        path: ModelPath::Roof(16),
         vertices: 40,
         parts: 2,
         triangles: 20,
     },
     Source {
         descriptors: &[0x0200_0016],
-        path_address: 0x547c78,
-        path: "gamedata2\\NEW_building stuff\\rooftop18.tm",
+        path: ModelPath::Roof(17),
         vertices: 40,
         parts: 2,
         triangles: 20,
     },
     Source {
         descriptors: &[0x0200_0017],
-        path_address: 0x547c4c,
-        path: "gamedata2\\NEW_building stuff\\rooftop19.tm",
+        path: ModelPath::Roof(18),
         vertices: 34,
         parts: 2,
         triangles: 28,
     },
     Source {
         descriptors: &[0x0200_0018],
-        path_address: 0x547c20,
-        path: "gamedata2\\NEW_building stuff\\rooftop20.tm",
+        path: ModelPath::Roof(19),
         vertices: 40,
         parts: 3,
         triangles: 20,
     },
     Source {
         descriptors: &[0x0200_0026],
-        path_address: 0x546384,
-        path: "gamedata2\\NEW_building stuff\\Industrial\\factory13.tm",
+        path: ModelPath::Legacy {
+            address: 0x546384,
+            name: "gamedata2\\NEW_building stuff\\Industrial\\factory13.tm",
+        },
         vertices: 185,
         parts: 5,
         triangles: 132,
     },
     Source {
         descriptors: &[0x0200_0037],
-        path_address: 0x54634c,
-        path: "gamedata2\\NEW_building stuff\\Industrial\\warehouse5.tm",
+        path: ModelPath::Legacy {
+            address: 0x54634c,
+            name: "gamedata2\\NEW_building stuff\\Industrial\\warehouse5.tm",
+        },
         vertices: 104,
         parts: 6,
         triangles: 60,
     },
     Source {
         descriptors: &[0x0200_003b],
-        path_address: 0x5462ac,
-        path: "gamedata2\\NEW_building stuff\\Industrial\\tank_unit2.tm",
+        path: ModelPath::Legacy {
+            address: 0x5462ac,
+            name: "gamedata2\\NEW_building stuff\\Industrial\\tank_unit2.tm",
+        },
         vertices: 173,
         parts: 2,
         triangles: 124,
     },
     Source {
         descriptors: &[0x0200_003e],
-        path_address: 0x546274,
-        path: "gamedata2\\NEW_building stuff\\Industrial\\raised_tank3.tm",
+        path: ModelPath::Legacy {
+            address: 0x546274,
+            name: "gamedata2\\NEW_building stuff\\Industrial\\raised_tank3.tm",
+        },
         vertices: 166,
         parts: 7,
         triangles: 126,
     },
     Source {
         descriptors: &[0x0200_003f],
-        path_address: 0x54623c,
-        path: "gamedata2\\NEW_building stuff\\Industrial\\raised_tank4.tm",
+        path: ModelPath::Legacy {
+            address: 0x54623c,
+            name: "gamedata2\\NEW_building stuff\\Industrial\\raised_tank4.tm",
+        },
         vertices: 175,
         parts: 6,
         triangles: 126,
     },
     Source {
         descriptors: &[0x0200_0041],
-        path_address: 0x546318,
-        path: "gamedata2\\NEW_building stuff\\Industrial\\plant.tm",
+        path: ModelPath::Legacy {
+            address: 0x546318,
+            name: "gamedata2\\NEW_building stuff\\Industrial\\plant.tm",
+        },
         vertices: 391,
         parts: 8,
         triangles: 314,
     },
     Source {
         descriptors: &[0x0200_0042],
-        path_address: 0x5462e4,
-        path: "gamedata2\\NEW_building stuff\\Industrial\\plant2.tm",
+        path: ModelPath::Legacy {
+            address: 0x5462e4,
+            name: "gamedata2\\NEW_building stuff\\Industrial\\plant2.tm",
+        },
         vertices: 353,
         parts: 6,
         triangles: 254,
     },
     Source {
         descriptors: &[0x44, 0x0200_0044],
-        path_address: 0x546640,
-        path: "gamedata2\\NEW_building stuff\\landscape\\brick_corner.tm",
+        path: ModelPath::Legacy {
+            address: 0x546640,
+            name: "gamedata2\\NEW_building stuff\\landscape\\brick_corner.tm",
+        },
         vertices: 20,
         parts: 2,
         triangles: 10,
     },
     Source {
         descriptors: &[0x0200_0049],
-        path_address: 0x546608,
-        path: "gamedata2\\NEW_building stuff\\landscape\\park_bench.tm",
+        path: ModelPath::Legacy {
+            address: 0x546608,
+            name: "gamedata2\\NEW_building stuff\\landscape\\park_bench.tm",
+        },
         vertices: 154,
         parts: 2,
         triangles: 90,
     },
     Source {
         descriptors: &[0x0200_004a],
-        path_address: 0x5465d0,
-        path: "gamedata2\\NEW_building stuff\\landscape\\flower_small.tm",
+        path: ModelPath::Legacy {
+            address: 0x5465d0,
+            name: "gamedata2\\NEW_building stuff\\landscape\\flower_small.tm",
+        },
         vertices: 118,
         parts: 4,
         triangles: 64,
     },
     Source {
         descriptors: &[0x0200_004b],
-        path_address: 0x546594,
-        path: "gamedata2\\NEW_building stuff\\landscape\\flowerbed_1by1.tm",
+        path: ModelPath::Legacy {
+            address: 0x546594,
+            name: "gamedata2\\NEW_building stuff\\landscape\\flowerbed_1by1.tm",
+        },
         vertices: 147,
         parts: 6,
         triangles: 98,
     },
     Source {
         descriptors: &[0x0200_004c],
-        path_address: 0x546558,
-        path: "gamedata2\\NEW_building stuff\\landscape\\flowerbed_1by2.tm",
+        path: ModelPath::Legacy {
+            address: 0x546558,
+            name: "gamedata2\\NEW_building stuff\\landscape\\flowerbed_1by2.tm",
+        },
         vertices: 29,
         parts: 2,
         triangles: 34,
     },
     Source {
         descriptors: &[0x0200_004d],
-        path_address: 0x54651c,
-        path: "gamedata2\\NEW_building stuff\\landscape\\flowerbed_2by2.tm",
+        path: ModelPath::Legacy {
+            address: 0x54651c,
+            name: "gamedata2\\NEW_building stuff\\landscape\\flowerbed_2by2.tm",
+        },
         vertices: 619,
         parts: 6,
         triangles: 354,
     },
     Source {
         descriptors: &[0x0200_004e],
-        path_address: 0x5464e0,
-        path: "gamedata2\\NEW_building stuff\\landscape\\fountain_wflowers.tm",
+        path: ModelPath::Legacy {
+            address: 0x5464e0,
+            name: "gamedata2\\NEW_building stuff\\landscape\\fountain_wflowers.tm",
+        },
         vertices: 696,
         parts: 7,
         triangles: 432,
     },
     Source {
         descriptors: &[0x0200_004f],
-        path_address: 0x5464ac,
-        path: "gamedata2\\NEW_building stuff\\landscape\\fountain.tm",
+        path: ModelPath::Legacy {
+            address: 0x5464ac,
+            name: "gamedata2\\NEW_building stuff\\landscape\\fountain.tm",
+        },
         vertices: 696,
         parts: 7,
         triangles: 432,
@@ -362,19 +405,15 @@ impl Resources {
         let mut models = Vec::with_capacity(SOURCES.len());
         let mut descriptor_models = BTreeMap::new();
         for source in SOURCES {
-            let path = image.at(source.path_address, source.path.len() + 1)?;
-            if path != [source.path.as_bytes(), &[0]].concat().as_slice() {
-                return Err(format!(
-                    "v1.4 static TM path at {:#x} changed",
-                    source.path_address
-                ));
-            }
+            let Some(path) = source.path.resolve(image)? else {
+                continue;
+            };
             let entry = index
-                .find(source.path)
-                .ok_or_else(|| format!("original static TM absent: {}", source.path))?;
+                .find(path)
+                .ok_or_else(|| format!("original static TM absent: {path}"))?;
             let data = archive
                 .get(entry.offset as usize..(entry.offset + entry.length) as usize)
-                .ok_or_else(|| format!("original static TM exceeds archive: {}", source.path))?;
+                .ok_or_else(|| format!("original static TM exceeds archive: {path}"))?;
             let mesh = CachedMesh::parse(data)?;
             if mesh.frames != 1
                 || mesh.vertex_count != source.vertices
@@ -386,7 +425,7 @@ impl Resources {
                     .sum::<usize>()
                     != source.triangles
             {
-                return Err(format!("v1.4 static TM topology changed: {}", source.path));
+                return Err(format!("static TM topology changed: {path}"));
             }
             let model = object_scene::Model::from_mesh(&mesh, &textures, &regions, None)?;
             for &descriptor in source.descriptors {
@@ -543,6 +582,69 @@ mod tests {
         save::appearance,
         scene::{BuildingSpec, SceneBuilding},
     };
+
+    #[test]
+    fn roof_selectors_use_retained_names_and_optional_absence() {
+        use openmt2001::{
+            executable::notice::Report,
+            game_data::{
+                Absence, Requirement, SourceId, StoreBuilder,
+                presentation::{ROOF_MODELS, RoofModels},
+            },
+        };
+        // An empty authored PE has no source name regions to fall back to.
+        let mut bytes = vec![0; 0xc0];
+        bytes[..2].copy_from_slice(b"MZ");
+        bytes[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
+        bytes[0x84..0x86].copy_from_slice(&0x14cu16.to_le_bytes());
+        bytes[0x94..0x96].copy_from_slice(&32u16.to_le_bytes());
+        bytes[0x98..0x9a].copy_from_slice(&0x10bu16.to_le_bytes());
+        for present in [true, false] {
+            let report = Report::default();
+            let mut builder = StoreBuilder::new(report.clone());
+            builder
+                .declare(
+                    ROOF_MODELS,
+                    SourceId(0),
+                    0,
+                    vec![Requirement::Optional("Rooftop details")],
+                    vec![],
+                )
+                .unwrap();
+            if present {
+                builder
+                    .insert(
+                        ROOF_MODELS,
+                        RoofModels {
+                            paths: std::array::from_fn(|i| format!("authored\\roof-{i}.mesh")),
+                        },
+                        false,
+                    )
+                    .unwrap();
+            } else {
+                builder.unavailable(ROOF_MODELS, Absence::Missing).unwrap();
+            }
+            let data = builder.finish().unwrap();
+            let image = PeImage::with_game_data(&bytes, &data).unwrap();
+            let mut rows = Vec::new();
+            for source in SOURCES {
+                if let ModelPath::Roof(row) = source.path {
+                    rows.push(row);
+                    let path = source.path.resolve(&image).unwrap();
+                    assert_eq!(
+                        path.map(str::to_owned),
+                        present.then(|| format!("authored\\roof-{row}.mesh"))
+                    );
+                }
+            }
+            assert_eq!(rows, (0..20).collect::<Vec<_>>());
+            if present {
+                assert!(ModelPath::Roof(20).resolve(&image).is_err());
+            }
+            assert_eq!(report.notices().len(), usize::from(!present));
+        }
+    }
 
     fn word(bytes: &[u8], at: usize) -> u32 {
         u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
@@ -713,7 +815,7 @@ mod tests {
         assert_eq!(resources.models.len(), SOURCES.len());
         for source in SOURCES {
             let model = &resources.models[resources.descriptor_models[&source.descriptors[0]]];
-            assert_eq!(model.parts.len(), source.parts, "{}", source.path);
+            assert_eq!(model.parts.len(), source.parts, "{:?}", source.path);
             assert_eq!(
                 model
                     .parts
@@ -721,7 +823,7 @@ mod tests {
                     .map(|part| part.vertices.len())
                     .sum::<usize>(),
                 source.triangles * 3,
-                "{}",
+                "{:?}",
                 source.path
             );
         }

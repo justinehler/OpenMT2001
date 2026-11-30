@@ -206,10 +206,18 @@ impl View {
             self.dirty = true;
         }
     }
-    pub fn enabled_cursor_hover(&self, assets: &Assets, point: Option<[i32; 2]>) -> bool {
+    pub fn enabled_cursor_hover(
+        &self,
+        assets: &Assets,
+        point: Option<[i32; 2]>,
+        enabled_controls: Option<&[u32]>,
+    ) -> bool {
         point
             .and_then(|p| assets.button_at(&self.state, p))
-            .is_some_and(|button| button != 0 || self.toggle_visible())
+            .is_some_and(|button| {
+                (button != 0 || self.toggle_visible())
+                    && enabled_controls.is_none_or(|ids| ids.contains(&(76 + button as u32)))
+            })
     }
     /// 427210 uses the same open/close caption IDs as Main (41fae0).
     pub fn toggle_tooltip_at(&self, assets: &Assets, point: [i32; 2]) -> Option<u32> {

@@ -446,6 +446,7 @@ fn startup_textures<'a>(
 #[derive(Clone, Copy)]
 enum StartupPaths {
     Fixed(&'static [u32]),
+    Roofs,
     People,
     Road,
     Ambient,
@@ -458,6 +459,13 @@ impl StartupPaths {
             PeopleModelReferences, RoadModelReferences, TransportModelReferences,
         };
         let named = match self {
+            StartupPaths::Roofs => {
+                return Ok(image
+                    .game_data()?
+                    .get(crate::game_data::presentation::ROOF_MODELS)
+                    .map(|models| models.paths.to_vec())
+                    .unwrap_or_default());
+            }
             StartupPaths::People => {
                 let r = PeopleModelReferences::extract(image.raw())?;
                 Some(
@@ -528,15 +536,7 @@ const SCENERY_STARTUP_MESHES: &[(i32, u8, StartupPaths)] = &[
     ),
     (3, 2, StartupPaths::People),
     (4, 2, StartupPaths::Road),
-    (
-        6,
-        2,
-        StartupPaths::Fixed(&[
-            0x547f64, 0x547f38, 0x547f0c, 0x547ee0, 0x547eb4, 0x547e88, 0x547e5c, 0x547e30,
-            0x547e04, 0x547dd8, 0x547dac, 0x547d80, 0x547d54, 0x547d28, 0x547cfc, 0x547cd0,
-            0x547ca4, 0x547c78, 0x547c4c, 0x547c20,
-        ]),
-    ),
+    (6, 2, StartupPaths::Roofs),
     (
         6,
         1,
