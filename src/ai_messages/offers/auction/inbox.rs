@@ -168,11 +168,9 @@ pub fn retry(
     }
     let mut chance = Sum::from_i32(crate::ai_profiles::reserve(word(&player.bytes, 0x150)));
     chance.mul_f32(
-        crate::game_data::ai_behaviour::get(
-            image,
-            crate::game_data::ai_behaviour::OFFER_PARAMETERS,
-        )?
-        .retry_chance_scale,
+        image
+            .item(crate::game_data::ai_behaviour::OFFER_PARAMETERS)?
+            .retry_chance_scale,
     )?;
     if (random(player) % 101) as i32 > chance.ftol_low_word() {
         return Ok(0);
@@ -189,11 +187,9 @@ pub fn retry(
     let mut bonus = value;
     bonus.mul(Sum::from_i32(factor as i32));
     bonus.mul_f32(
-        crate::game_data::ai_behaviour::get(
-            image,
-            crate::game_data::ai_behaviour::OFFER_PARAMETERS,
-        )?
-        .retry_premium_scale,
+        image
+            .item(crate::game_data::ai_behaviour::OFFER_PARAMETERS)?
+            .retry_premium_scale,
     )?;
     let mut total = value;
     total.add_f32(bonus.to_f32())?;

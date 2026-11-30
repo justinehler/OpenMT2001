@@ -244,18 +244,6 @@ impl<'a> Reader<'a, '_> {
         }
         Err(Absence::Malformed)
     }
-    /// Four category identities stored downwards from the named word.
-    fn categories(&mut self, id: Id) -> Result<[u32; 4]> {
-        let top = self.address(id)?;
-        let mut categories = [0; 4];
-        for (index, category) in (0u32..).zip(categories.iter_mut()) {
-            let at = top.checked_sub(index * 4).ok_or(Absence::Malformed)?;
-            *category = word(self.data(at, 4)?, 0)
-                .filter(|&category| category < 52)
-                .ok_or(Absence::Malformed)?;
-        }
-        Ok(categories)
-    }
     /// The records around selector zero of 47b240's strategy table; the action
     /// table follows it directly.
     fn records(&mut self) -> Result<PlanRecords> {
@@ -399,7 +387,6 @@ pub(crate) fn register(
     )?;
     add(builder, FINANCE_PARAMETERS, "AI finance", reader, |r| {
         Ok(FinanceParameters {
-            utility_share: r.float(Id::UtilityShare)?,
             liquidation_income_scale: r.float(Id::LiquidationIncome)?,
             recovery_income_scale: r.float(Id::RecoveryIncome)?,
             liquidation_trim: r.float(Id::LiquidationTrim)?,
@@ -449,7 +436,6 @@ pub(crate) fn register(
             auction_margin: r.float(Id::AuctionMargin)?,
             retry_chance_scale: r.float(Id::RetryChance)?,
             retry_premium_scale: r.float(Id::RetryPremium)?,
-            evaluation_scale: r.float(Id::EvaluationScale)?,
             takeover_cash: r.float(Id::TakeoverCash)?,
         })
     })?;
@@ -477,18 +463,6 @@ pub(crate) fn register(
         "AI strategy selection",
         reader,
         |r| r.records(),
-    )?;
-    add(
-        builder,
-        UTILITY_PROPERTIES,
-        "AI utility income",
-        reader,
-        |r| {
-            Ok(UtilityProperties {
-                railroads: r.categories(Id::Railroads)?,
-                utilities: r.categories(Id::Utilities)?,
-            })
-        },
     )?;
     Ok(())
 }

@@ -35,11 +35,9 @@ pub fn select(
     let cash = f32::from_bits(word(&player.bytes, 4));
     if cash.is_nan()
         || cash
-            < crate::game_data::ai_behaviour::get(
-                w.image,
-                crate::game_data::ai_behaviour::OFFER_PARAMETERS,
-            )?
-            .takeover_cash
+            < w.image
+                .item(crate::game_data::ai_behaviour::OFFER_PARAMETERS)?
+                .takeover_cash
     {
         return Ok(None);
     }

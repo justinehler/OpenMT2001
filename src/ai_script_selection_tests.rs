@@ -309,8 +309,8 @@ fn planning_image(kinds: &[(usize, u8)]) -> Vec<u8> {
     synthetic_economy::complete_defaults(&mut bytes);
     bytes
 }
-/// The fixture's planning constants, supplied as authored named inputs.
-fn planning_inputs(bytes: &[u8]) -> crate::pe::PeImage<'_> {
+/// Authored named inputs for the fields the planning image supplies.
+fn planning_data(bytes: &[u8]) -> crate::pe::PeImage<'_> {
     let data = crate::game_data::testing::authored_ai(bytes).unwrap();
     crate::pe::PeImage::with_test_game_data(bytes, data).unwrap()
 }
@@ -349,7 +349,7 @@ fn random_block_matches_ordered_real_planner_probes_and_final_player_draw() {
         (13, 11),
         (51, 9),
     ]);
-    let image = planning_inputs(&bytes);
+    let image = planning_data(&bytes);
     let parameters = crate::building_parameters::BuildingKinds::from_image(&image).unwrap();
     let mut categories = [[0; 380]; 52];
     for id in [3, 51] {
@@ -540,7 +540,7 @@ fn blocked_map_has_no_draws_and_planning_errors_restore_selection() {
     let mut s = State::new();
     prepare_planning(&mut s);
     let bytes = planning_image(&[]);
-    let image = planning_inputs(&bytes);
+    let image = planning_data(&bytes);
     let parameters = crate::building_parameters::BuildingKinds::from_image(&image).unwrap();
     let residents = crate::economy::ResidentAccounts {
         active_count: 0,
@@ -583,7 +583,7 @@ fn blocked_map_has_no_draws_and_planning_errors_restore_selection() {
     }
     // Unsupported building kind causes a real quote error after sizing/placement.
     let bytes = planning_image(&[(3, 1)]);
-    let image = planning_inputs(&bytes);
+    let image = planning_data(&bytes);
     put(s.catalog.row_mut(44).unwrap(), 0xc, 99);
     let mut planner = planning::World {
         image: &image,
@@ -625,7 +625,7 @@ fn housing_selector_runs_during_bootstrap_sync_and_deferred_callbacks() {
     put(info, 0x44, 1);
     put(info, 0x48, 1);
     let bytes = planning_image(&[(3, 1)]);
-    let image = planning_inputs(&bytes);
+    let image = planning_data(&bytes);
     let parameters = crate::building_parameters::BuildingKinds::from_image(&image).unwrap();
     let mut categories = [[0; 380]; 52];
     put(&mut categories[3], 0x78, 2);

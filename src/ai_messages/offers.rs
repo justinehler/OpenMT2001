@@ -207,11 +207,9 @@ fn request(
     let cash = f32::from_bits(word(&player.bytes, 4));
     if status != 0
         && cash.partial_cmp(
-            &crate::game_data::ai_behaviour::get(
-                image,
-                crate::game_data::ai_behaviour::OFFER_PARAMETERS,
-            )?
-            .auction_cash,
+            &image
+                .item(crate::game_data::ai_behaviour::OFFER_PARAMETERS)?
+                .auction_cash,
         ) != Some(std::cmp::Ordering::Greater)
     {
         return Ok(());
@@ -222,11 +220,9 @@ fn request(
     put(&mut player.bytes, 0xb68, previous);
     let mut value = callback(Call::CategoryValue(auction.category), player)?.extended;
     value.add_f32(
-        crate::game_data::ai_behaviour::get(
-            image,
-            crate::game_data::ai_behaviour::OFFER_PARAMETERS,
-        )?
-        .auction_margin,
+        image
+            .item(crate::game_data::ai_behaviour::OFFER_PARAMETERS)?
+            .auction_margin,
     )?;
     let budget_float = budget as f32;
     if value.compare(crate::x87::Sum::from_f32(budget_float)?) != std::cmp::Ordering::Greater {

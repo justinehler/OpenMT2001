@@ -9,7 +9,6 @@ pub(super) enum Id {
     RecoveredCash,
     ViableCash,
     CardCash,
-    UtilityShare,
     LiquidationIncome,
     RecoveryIncome,
     LiquidationTrim,
@@ -36,14 +35,11 @@ pub(super) enum Id {
     AuctionMargin,
     RetryChance,
     RetryPremium,
-    EvaluationScale,
     TakeoverCash,
     IdleScript,
     ModeThreeScript,
     ModeFourScript,
     PlanRecords,
-    Railroads,
-    Utilities,
 }
 
 /// 1.4 466cf1.
@@ -101,38 +97,6 @@ pub(super) const CARD_CASH: Site = Site {
             "d81d........",
         ],
     }],
-    fallback: &[],
-};
-/// 1.4 4712a5.
-pub(super) const UTILITY_SHARE: Site = Site {
-    id: Id::UtilityShare,
-    operand: 2,
-    primary: &[
-        Pattern {
-            at: 0,
-            steps: &[
-                "d80d........",
-                "d844....",
-                "d95c....",
-                "8bce",
-                "4f",
-                "83ee..",
-                "83f9..",
-            ],
-        },
-        Pattern {
-            at: 0,
-            steps: &[
-                "d80d........",
-                "dec1",
-                "8bc2",
-                "83ea..",
-                "83e9..",
-                "83f8..",
-                "75..",
-            ],
-        },
-    ],
     fallback: &[],
 };
 /// 1.4 47b989.
@@ -666,38 +630,6 @@ pub(super) const RETRY_PREMIUM: Site = Site {
         ],
     }],
 };
-/// 1.4 46d967.
-pub(super) const EVALUATION_SCALE: Site = Site {
-    id: Id::EvaluationScale,
-    operand: 2,
-    primary: &[
-        Pattern {
-            at: 0,
-            steps: &[
-                "d80d........",
-                "d944....",
-                "d80d........",
-                "dec1",
-                "d9c0",
-                "e8........",
-                "8b54....",
-            ],
-        },
-        Pattern {
-            at: 0,
-            steps: &[
-                "d80d........",
-                "d944....",
-                "d80d........",
-                "dec1",
-                "d9c0",
-                "d91a",
-                "83c4..",
-            ],
-        },
-    ],
-    fallback: &[],
-};
 /// 1.4 469029.
 pub(super) const TAKEOVER_CASH: Site = Site {
     id: Id::TakeoverCash,
@@ -789,75 +721,10 @@ pub(super) const PLAN_RECORDS: Site = Site {
     }],
     fallback: &[],
 };
-/// 1.4 471367.
-pub(super) const RAILROADS: Site = Site {
-    id: Id::Railroads,
-    operand: 2,
-    primary: &[
-        Pattern {
-            at: 0,
-            steps: &[
-                "8b88........",
-                "eb..",
-                "8b88........",
-                "8d2c..",
-                "c1e5..",
-                "2be9",
-                "0fbe0c..........",
-            ],
-        },
-        Pattern {
-            at: 0,
-            steps: &[
-                "8b81........",
-                "eb..",
-                "8b81........",
-                "8d2c..",
-                "c1e5..",
-                "2be8",
-                "0fbe2c..........",
-            ],
-        },
-    ],
-    fallback: &[],
-};
-/// 1.4 47136f.
-pub(super) const UTILITIES: Site = Site {
-    id: Id::Utilities,
-    operand: 2,
-    primary: &[
-        Pattern {
-            at: 0,
-            steps: &[
-                "8b88........",
-                "8d2c..",
-                "c1e5..",
-                "2be9",
-                "0fbe0c..........",
-                "3bf1",
-                "75..",
-            ],
-        },
-        Pattern {
-            at: 0,
-            steps: &[
-                "8b81........",
-                "8d2c..",
-                "c1e5..",
-                "2be8",
-                "0fbe2c..........",
-                "3bfd",
-                "75..",
-            ],
-        },
-    ],
-    fallback: &[],
-};
 pub(super) const ALL: &[Site] = &[
     RECOVERED_CASH,
     VIABLE_CASH,
     CARD_CASH,
-    UTILITY_SHARE,
     LIQUIDATION_INCOME,
     RECOVERY_INCOME,
     LIQUIDATION_TRIM,
@@ -884,12 +751,9 @@ pub(super) const ALL: &[Site] = &[
     AUCTION_MARGIN,
     RETRY_CHANCE,
     RETRY_PREMIUM,
-    EVALUATION_SCALE,
     TAKEOVER_CASH,
     IDLE_SCRIPT,
     MODE_THREE_SCRIPT,
     MODE_FOUR_SCRIPT,
     PLAN_RECORDS,
-    RAILROADS,
-    UTILITIES,
 ];

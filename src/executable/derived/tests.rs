@@ -161,7 +161,6 @@ fn real_retry_consumer_keeps_the_inclusive_loan_boundary_and_rng_order() {
             auction_margin: 0.0,
             retry_chance_scale: 0.0,
             retry_premium_scale: 0.0,
-            evaluation_scale: 0.0,
             takeover_cash: 0.0,
         },
     )

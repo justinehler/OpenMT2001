@@ -54,7 +54,7 @@ pub fn factor(image: &PeImage<'_>, address: u32, character: u32) -> Result<f32, 
         0x47d360 => F::F47d360,
         _ => return Err(format!("AI profile factor {address:08x} is unbound")),
     };
-    Ok(crate::game_data::ai_behaviour::get(image, PROFILE_FACTORS)?.factor(routine, character))
+    Ok(image.item(PROFILE_FACTORS)?.factor(routine, character))
 }
 #[test]
 #[ignore = "requires original AI profile capture and executable"]

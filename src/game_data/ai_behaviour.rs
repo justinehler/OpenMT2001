@@ -21,8 +21,6 @@ item!(ControllerParameters, CONTROLLER_PARAMETERS, "controller_parameters", {
 });
 
 item!(FinanceParameters, FINANCE_PARAMETERS, "finance_parameters", {
-    /// 471320's weight for each owned railroad or utility.
-    utility_share: f32,
     /// 47b950's projection of hourly income.
     liquidation_income_scale: f32,
     /// 47bed0's projection of hourly income.
@@ -71,8 +69,6 @@ item!(OfferParameters, OFFER_PARAMETERS, "offer_parameters", {
     retry_chance_scale: f32,
     /// 477db0's speculative premium per drawn point.
     retry_premium_scale: f32,
-    /// The scale 4779b0's auction evaluation receives.
-    evaluation_scale: f32,
     /// 468fc0 buys out tenants only with at least this much cash.
     takeover_cash: f32,
 });
@@ -149,24 +145,6 @@ impl PlanRecords {
     }
 }
 
-item!(UtilityProperties, UTILITY_PROPERTIES, "utility_properties", {
-    /// Categories of the four railroads and four utilities, in 471320's
-    /// traversal order.
-    railroads: [u32; 4],
-    utilities: [u32; 4],
-});
-
-/// The one item `key` from the image's retained store.
-pub fn get<'a, T: GameItem>(
-    image: &'a crate::pe::PeImage<'_>,
-    key: ItemKey<T>,
-) -> Result<&'a T, String> {
-    image
-        .game_data()?
-        .get(key)
-        .map_err(|error| error.to_string())
-}
-
 /// Whether every item here that controller decisions need was extracted.
 pub fn available(data: &super::GameDataStore) -> bool {
     data.get(CONTROLLER_PARAMETERS).is_ok()
@@ -177,6 +155,7 @@ pub fn available(data: &super::GameDataStore) -> bool {
         && data.get(PROFILE_FACTORS).is_ok()
         && data.get(STRATEGY_SCRIPTS).is_ok()
         && data.get(PLAN_RECORDS).is_ok()
-        && data.get(UTILITY_PROPERTIES).is_ok()
+        && data.get(super::ai::TARGET_PARAMETERS).is_ok()
+        && data.get(super::ai::VALUATION_LIMITS).is_ok()
         && data.get(super::player::AI_RESET_TEMPLATES).is_ok()
 }

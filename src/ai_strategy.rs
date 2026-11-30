@@ -74,8 +74,7 @@ pub enum Call {
 
 /// The retained default name, strategy and action of an idle player.
 pub(crate) fn copy_defaults(player: &mut Player, image: &PeImage<'_>) -> Result<(), String> {
-    let defaults =
-        crate::game_data::ai_behaviour::get(image, crate::game_data::player::AI_RESET_TEMPLATES)?;
+    let defaults = image.item(crate::game_data::player::AI_RESET_TEMPLATES)?;
     player.bytes[0xe3c..0xe3c + defaults.name.len()].copy_from_slice(&defaults.name);
     player.bytes[0xf40..0x1048].copy_from_slice(&defaults.strategy);
     player.bytes[0x1048..0x1150].copy_from_slice(&defaults.finance);
@@ -215,7 +214,7 @@ pub fn select(
         6 => Some(9),
         _ => None,
     };
-    let records = crate::game_data::ai_behaviour::get(image, PLAN_RECORDS)?;
+    let records = image.item(PLAN_RECORDS)?;
     if let Some(table) = table {
         let record = records
             .strategy(table)

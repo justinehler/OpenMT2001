@@ -2,6 +2,8 @@
 //! Production extraction must always validate and discover complete families.
 use super::*;
 
+mod scoring;
+
 /// These tests deliberately supply selected fields rather than admissible
 /// executable catalogs/code. Transfer those supplied fields to the named seam;
 /// never turn this into an implicit production fallback.
@@ -108,6 +110,16 @@ pub fn authored_ai(bytes: &[u8]) -> Result<GameDataStore, String> {
         GROUP_MEMBERSHIP,
         Ok(GroupMembership { categories }),
     )?;
+    insert(&mut builder, VALUATION_CLASSES, scoring::classes(&image))?;
+    insert(&mut builder, VALUATION_LIMITS, scoring::limits(&image))?;
+    insert(&mut builder, VALUATION_SCORES, scoring::scores(&image))?;
+    insert(&mut builder, TARGET_PARAMETERS, scoring::targets(&image))?;
+    insert(
+        &mut builder,
+        CANDIDATE_PARAMETERS,
+        scoring::candidates(&image),
+    )?;
+    insert(&mut builder, STRATEGY_TEMPLATES, scoring::templates(&image))?;
     use economy::*;
     insert(
         &mut builder,
@@ -186,14 +198,6 @@ fn behaviour(builder: &mut StoreBuilder, image: &crate::pe::PeImage<'_>) -> Resu
         }
         Ok(name)
     };
-    let word = |address: u32| -> Result<u32, String> {
-        Ok(u32::from_le_bytes(
-            image
-                .at(address, 4)?
-                .try_into()
-                .map_err(|_| "test word width")?,
-        ))
-    };
     insert(
         builder,
         CONTROLLER_PARAMETERS,
@@ -210,7 +214,6 @@ fn behaviour(builder: &mut StoreBuilder, image: &crate::pe::PeImage<'_>) -> Resu
         FINANCE_PARAMETERS,
         (|| {
             Ok(FinanceParameters {
-                utility_share: float(0x525048)?,
                 liquidation_income_scale: float(0x525cec)?,
                 recovery_income_scale: float(0x525cec)?,
                 liquidation_trim: float(0x525b64)?,
@@ -260,7 +263,6 @@ fn behaviour(builder: &mut StoreBuilder, image: &crate::pe::PeImage<'_>) -> Resu
                 auction_margin: float(0x525178)?,
                 retry_chance_scale: float(0x525210)?,
                 retry_premium_scale: float(0x525250)?,
-                evaluation_scale: float(0x5250e0)?,
                 takeover_cash: float(0x525040)?,
             })
         })(),
@@ -338,19 +340,6 @@ fn behaviour(builder: &mut StoreBuilder, image: &crate::pe::PeImage<'_>) -> Resu
     )?;
     insert(
         builder,
-        UTILITY_PROPERTIES,
-        (|| {
-            let table = |top: u32| -> Result<[u32; 4], String> {
-                Ok([word(top)?, word(top - 4)?, word(top - 8)?, word(top - 12)?])
-            };
-            Ok(UtilityProperties {
-                railroads: table(0x541ec8)?,
-                utilities: table(0x541eb8)?,
-            })
-        })(),
-    )?;
-    insert(
-        builder,
         AI_RESET_TEMPLATES,
         (|| {
             let bytes = image.at(0x53edb8, 260)?;
@@ -371,6 +360,33 @@ fn behaviour(builder: &mut StoreBuilder, image: &crate::pe::PeImage<'_>) -> Resu
             })
         })(),
     )
+}
+
+/// Native observations that set their own category kinds. Every other input is
+/// still discovered from the original executable they were made with.
+pub fn original_with_category_kinds(
+    original: &[u8],
+    kinds: [u8; 52],
+) -> Result<GameDataStore, String> {
+    use world::CATEGORY_CATALOG;
+    let image = crate::pe::PeImage::parse(original)?;
+    let mut builder = StoreBuilder {
+        store: crate::executable::game_data::extract(&image, Report::default())?,
+    };
+    let sentinel = builder
+        .store
+        .get(CATEGORY_CATALOG)
+        .map_err(|e| e.to_string())?
+        .sentinel_is_utility
+        .ok_or("original sentinel classification missing")?;
+    builder.store.entries.remove(&CATEGORY_CATALOG.id());
+    builder.declare(CATEGORY_CATALOG, SourceId(0), 0, vec![], vec![])?;
+    builder.insert(
+        CATEGORY_CATALOG,
+        crate::executable::world::testing::category_kinds(kinds, sentinel),
+        false,
+    )?;
+    builder.finish()
 }
 
 /// Only category districts and district membership, for readers of those two

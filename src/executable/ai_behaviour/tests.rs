@@ -155,14 +155,6 @@ fn fixture(filler: u8, shift: usize, uses: impl Fn(Id) -> Use, switches: usize) 
                 }
                 fixture.store(&records) + RECORD as u32
             }
-            Id::Railroads | Id::Utilities => {
-                let first = if site.id == Id::Railroads { 7 } else { 30 };
-                let mut words = [0; 16];
-                for index in 0..4 {
-                    put(&mut words, 12 - index * 4, first + index as u32);
-                }
-                fixture.store(&words) + 12
-            }
             _ => fixture.store(&(scalar(site.id) + offset as f32).to_le_bytes()),
         };
         let address = input(&mut fixture, 0);
@@ -214,7 +206,7 @@ fn extracts_every_behaviour_input_from_moved_layouts() {
         assert_eq!(controller.viable_cash, scalar(Id::ViableCash));
         assert_eq!(controller.card_cash, scalar(Id::CardCash));
         let finance = data.get(FINANCE_PARAMETERS).unwrap();
-        assert_eq!(finance.utility_share, scalar(Id::UtilityShare));
+        assert_eq!(finance.performance_margin, scalar(Id::PerformanceMargin));
         assert_eq!(finance.recovery_income_scale, scalar(Id::RecoveryIncome));
         let maintenance = data.get(MAINTENANCE_PARAMETERS).unwrap();
         assert_eq!(maintenance.removed_value_scale, scalar(Id::RemovedValue));
@@ -252,9 +244,6 @@ fn extracts_every_behaviour_input_from_moved_layouts() {
         assert_eq!(records.strategy(0).unwrap()[0], b'b');
         assert_eq!(records.action(9).unwrap()[0], b'a' + 21);
         assert!(records.action(10).is_none());
-        let utilities = data.get(UTILITY_PROPERTIES).unwrap();
-        assert_eq!(utilities.railroads, [7, 8, 9, 10]);
-        assert_eq!(utilities.utilities, [30, 31, 32, 33]);
         assert_eq!(
             data.info(&OFFER_PARAMETERS.id()).unwrap().availability,
             Availability::Resolved
@@ -272,7 +261,6 @@ fn unavailable(data: &GameDataStore) -> Vec<(&'static str, Availability)> {
         PROFILE_FACTORS.id(),
         STRATEGY_SCRIPTS.id(),
         PLAN_RECORDS.id(),
-        UTILITY_PROPERTIES.id(),
     ]
     .into_iter()
     .map(|id| (id.name, data.info(&id).unwrap().availability))
@@ -340,7 +328,7 @@ fn profile_routines_must_all_be_present() {
 }
 
 /// Every behaviour item as text; floats print their shortest exact form.
-fn items(data: &GameDataStore) -> [String; 9] {
+fn items(data: &GameDataStore) -> [String; 8] {
     fn item<T: GameItem + std::fmt::Debug>(data: &GameDataStore, key: ItemKey<T>) -> String {
         format!("{:?}", data.get(key).unwrap())
     }
@@ -353,7 +341,6 @@ fn items(data: &GameDataStore) -> [String; 9] {
         item(data, PROFILE_FACTORS),
         item(data, STRATEGY_SCRIPTS),
         item(data, PLAN_RECORDS),
-        item(data, UTILITY_PROPERTIES),
     ]
 }
 
@@ -388,6 +375,13 @@ fn genuine_releases_hold_the_same_behaviour_items() {
         for (index, (item, expected)) in items(&data).iter().zip(&retail).enumerate() {
             assert!(item == expected, "{version}: item {index} differs from 1.4");
         }
-        println!("{version}: nine items equal to 1.4's");
+        // Controller decisions also need valuation's items from the same copy.
+        let bytes = read(version);
+        let image = crate::pe::PeImage::parse(&bytes).unwrap();
+        assert!(
+            available(image.game_data().unwrap()),
+            "{version}: AI decisions would stay off"
+        );
+        println!("{version}: eight items equal to 1.4's");
     }
 }

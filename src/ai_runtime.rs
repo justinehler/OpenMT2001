@@ -498,11 +498,9 @@ fn offer_predecision(
                         player,
                         1,
                         world.offer_auction.map(|a| a.category),
-                        crate::game_data::ai_behaviour::get(
-                            image,
-                            crate::game_data::ai_behaviour::OFFER_PARAMETERS,
-                        )?
-                        .evaluation_scale,
+                        image
+                            .item(crate::game_data::ai::VALUATION_LIMITS)?
+                            .final_percent,
                         &mut amount,
                         |call, player| scoring.dispatch(call, player),
                     )?;
@@ -1353,11 +1351,9 @@ fn script_event(
     hour: i32,
     world: &mut World<'_>,
 ) -> Result<u32, String> {
-    let name = crate::game_data::ai_behaviour::get(
-        image,
-        crate::game_data::ai_behaviour::STRATEGY_SCRIPTS,
-    )?
-    .name(crate::ai_strategy::script(address)?);
+    let name = image
+        .item(crate::game_data::ai_behaviour::STRATEGY_SCRIPTS)?
+        .name(crate::ai_strategy::script(address)?);
     let mut planner = crate::ai_script::planning::World {
         image,
         parameters: world.building_parameters,

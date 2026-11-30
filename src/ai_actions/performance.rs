@@ -61,11 +61,9 @@ pub fn score(
     };
     let mut margin = Sum::from_i32(cost);
     margin.mul_f32(
-        crate::game_data::ai_behaviour::get(
-            image,
-            crate::game_data::ai_behaviour::FINANCE_PARAMETERS,
-        )?
-        .performance_margin,
+        image
+            .item(crate::game_data::ai_behaviour::FINANCE_PARAMETERS)?
+            .performance_margin,
     )?;
     let margin = margin.ftol_low_word();
     if gross >= cost.wrapping_add(margin) {

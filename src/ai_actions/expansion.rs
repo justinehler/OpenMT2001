@@ -130,11 +130,9 @@ pub fn clear_space(
                 let bits = quote.to_f32().to_bits();
                 let mut threshold = quote;
                 threshold.add_f32(
-                    crate::game_data::ai_behaviour::get(
-                        w.image,
-                        crate::game_data::ai_behaviour::CONSTRUCTION_CHOICE,
-                    )?
-                    .demolition_margin,
+                    w.image
+                        .item(crate::game_data::ai_behaviour::CONSTRUCTION_CHOICE)?
+                        .demolition_margin,
                 )?;
                 let cash = f32::from_bits(word(&player.bytes, 4));
                 if cash.is_nan() || threshold.compare(crate::x87::Sum::from_f32(cash)?).is_lt() {
@@ -360,21 +358,16 @@ pub fn build(
         || homeless < 30
         || cash.is_nan()
         || cash
-            < crate::game_data::ai_behaviour::get(
-                image,
-                crate::game_data::ai_behaviour::CONSTRUCTION_CHOICE,
-            )?
-            .housing_cash
+            < image
+                .item(crate::game_data::ai_behaviour::CONSTRUCTION_CHOICE)?
+                .housing_cash
     {
         return Ok(());
     }
     if groups(player)? == 0 {
         return Ok(());
     }
-    let choice = crate::game_data::ai_behaviour::get(
-        image,
-        crate::game_data::ai_behaviour::CONSTRUCTION_CHOICE,
-    )?;
+    let choice = image.item(crate::game_data::ai_behaviour::CONSTRUCTION_CHOICE)?;
     let mut budget = Sum::from_f32(cash)?;
     budget.mul_f32(choice.housing_budget_share)?;
     budget.add_f32(cash)?;

@@ -68,11 +68,9 @@ pub fn viable(player: &Player, image: &PeImage<'_>) -> Result<bool, String> {
     let cash = f32::from_bits(word(&player.bytes, 4));
     let reserved = f32::from_bits(word(&player.bytes, 0x1430));
     let bonus = word(&player.bytes, 0xb50) as i32;
-    let threshold = crate::game_data::ai_behaviour::get(
-        image,
-        crate::game_data::ai_behaviour::CONTROLLER_PARAMETERS,
-    )?
-    .viable_cash;
+    let threshold = image
+        .item(crate::game_data::ai_behaviour::CONTROLLER_PARAMETERS)?
+        .viable_cash;
     let below = if cash.is_finite() && reserved.is_finite() && threshold.is_finite() {
         let mut total = Sum::from_f32(cash)?;
         total.add_f32(-reserved)?;

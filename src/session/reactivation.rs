@@ -163,7 +163,6 @@ mod tests {
                 auction_margin: 1.0,
                 retry_chance_scale: 0.0,
                 retry_premium_scale: 0.0,
-                evaluation_scale: 0.0,
                 takeover_cash: 0.0,
             },
         )

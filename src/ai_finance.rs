@@ -1,5 +1,6 @@
 //! Original466fa0 financial snapshots used by the AI controller.
 use crate::{
+    game_data::ai::TARGET_PARAMETERS,
     player_manager::{Player, put, word},
     x87::Sum,
 };
@@ -43,15 +44,8 @@ pub fn projected_income(
         if !matches!(group, 10 | 11) {
             continue;
         }
-        let properties = crate::game_data::ai_behaviour::get(
-            image,
-            crate::game_data::ai_behaviour::UTILITY_PROPERTIES,
-        )?;
-        let table = if group == 10 {
-            properties.railroads
-        } else {
-            properties.utilities
-        };
+        let parameters = image.item(TARGET_PARAMETERS)?;
+        let table = parameters.utility_categories[usize::from(group == 10)];
         let mut owned = [false; 4];
         for (owned, id) in owned.iter_mut().zip(table) {
             let record = categories
@@ -71,13 +65,7 @@ pub fn projected_income(
                 utility_income[3 - index]
             };
             let mut amount = Sum::from_i32(count);
-            amount.mul_f32(
-                crate::game_data::ai_behaviour::get(
-                    image,
-                    crate::game_data::ai_behaviour::FINANCE_PARAMETERS,
-                )?
-                .utility_share,
-            )?;
+            amount.mul_f32(parameters.utility_percent)?;
             amount.mul_f32(value)?;
             amount.add_f32(subtotal)?;
             subtotal = amount.to_f32();

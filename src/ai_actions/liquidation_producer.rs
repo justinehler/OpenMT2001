@@ -16,6 +16,9 @@ pub fn produce(
         &BTreeMap<u32, [u8; 12]>,
     ) -> Result<u32, String>,
 ) -> Result<(), String> {
+    if liquidation_pool::lost_to_offer_history(player, records) {
+        return Ok(());
+    }
     let old = word(&player.bytes, 0xb68);
     put(&mut player.bytes, 0xb68, u32::MAX);
     let mut descriptor = prior;
@@ -86,11 +89,10 @@ pub fn produce(
         let top = records.get(&base).ok_or("liquidation top row missing")?;
         let mut threshold = Sum::from_i32(word(top, 0) as i32);
         threshold.mul_f32(
-            crate::game_data::ai_behaviour::get(
-                w.developed.image,
-                crate::game_data::ai_behaviour::FINANCE_PARAMETERS,
-            )?
-            .liquidation_trim,
+            w.developed
+                .image
+                .item(crate::game_data::ai_behaviour::FINANCE_PARAMETERS)?
+                .liquidation_trim,
         )?;
         let row = records
             .get_mut(&base.wrapping_add(i as u32 * 12))
