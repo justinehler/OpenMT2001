@@ -14,15 +14,27 @@ pub struct ConstructionSettings {
 }
 impl ConstructionSettings {
     pub fn from_v14(image: &crate::pe::PeImage<'_>) -> Result<Self, String> {
-        let addresses = [
-            0x525098, 0x52516c, 0x525034, 0x525044, 0x525b3c, 0x525958, 0x525110, 0x525030,
-            0x5250a4, 0x525094, 0x525064, 0x5250a0, 0x525b40,
-        ];
-        let mut values = [0.; 13];
-        for (value, address) in values.iter_mut().zip(addresses) {
-            *value = image.f32_at(address)?;
-        }
-        Ok(Self { values })
+        let data = image.game_data()?;
+        let v = data
+            .get(crate::game_data::transport::ROAD_CONSTRUCTION)
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            values: [
+                v.lane_offset,
+                v.lane_end,
+                v.unit,
+                v.node_fraction,
+                v.connector_inner,
+                v.connector_outer,
+                v.ramp_end,
+                v.ramp_lateral,
+                v.ramp_longitudinal,
+                v.ramp_control,
+                v.ramp_drop,
+                v.ramp_depth,
+                v.gate_height,
+            ],
+        })
     }
 }
 
@@ -36,6 +48,7 @@ pub struct GatePlacement {
 }
 
 pub struct RoadNetwork {
+    pub available: bool,
     pub roads: Vec<[u8; 44]>,
     pub road_segment_count: usize,
     /// Full native pools retain the preassigned indices in unused rows.
@@ -103,6 +116,28 @@ fn curve_length(row: &[u8; 108], one: f32) -> Result<f32, String> {
     Ok(total)
 }
 impl RoadNetwork {
+    /// No graph is fabricated when its optional source parameters are absent.
+    pub fn unavailable(roads: Vec<[u8; 44]>, road_segment_count: usize) -> Self {
+        // Pedestrian crossing occupancy is engine-owned state sized by board
+        // topology. It remains available even with all road vehicles disabled.
+        let lanes = vec![[0; 32]; roads.len().saturating_sub(road_segment_count)];
+        Self {
+            available: false,
+            roads,
+            road_segment_count,
+            segments: Vec::new(),
+            nodes: Vec::new(),
+            entries: Vec::new(),
+            lanes,
+            primary_count: 0,
+            connector_count: 0,
+            builder_count: 0,
+            node_count: 0,
+            entry_count: 0,
+            gates: Vec::new(),
+        }
+    }
+
     pub fn graph(&mut self) -> Graph<'_> {
         Graph {
             segments: &mut self.segments,
@@ -152,6 +187,7 @@ impl RoadNetwork {
         }
         let c = &settings.values;
         let mut result = Self {
+            available: true,
             roads: roads.to_vec(),
             road_segment_count,
             segments: vec![[0; 108]; 700],

@@ -128,10 +128,11 @@ mod tests {
                     variant: 0,
                     auxiliaries: [[0; 300]; 2],
                     effects: [[0; 20]; 9],
-                    models: [0; 4],
+                    models: Some([0; 4]),
                 },
                 aircraft: before_aircraft,
                 trains: before_trains,
+                train_motion: None,
                 environment: Default::default(),
                 first_frame: false,
             };
