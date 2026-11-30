@@ -343,13 +343,23 @@ impl Runtime {
     /// The admission handler must append to its live script_events::Events.
     pub fn register_event_triggers(&mut self, id: u32) -> Result<(), String> {
         id.checked_add(1).ok_or("event callback ID overflow")?;
-        for (name, absolute) in [("C_TriggerEvent", 0), ("C_TriggerEventAbsolute", 1)] {
-            let name = CString::new(name).unwrap();
-            self.check(unsafe {
-                mt4_event_binding(self.raw.as_ptr(), name.as_ptr(), id, absolute)
-            })?;
-        }
-        Ok(())
+        self.register_relative_event_trigger(id)?;
+        self.register_event_trigger("C_TriggerEventAbsolute", id, 1)
+    }
+    /// Common registrar 0x4d5770, using the same protected trigger adapter as
+    /// the level VM. Relative triggers need only the admission callback id+1.
+    pub fn register_relative_event_trigger(&mut self, id: u32) -> Result<(), String> {
+        self.register_event_trigger("C_TriggerEvent", id, 0)
+    }
+    fn register_event_trigger(
+        &mut self,
+        name: &str,
+        id: u32,
+        absolute: c_int,
+    ) -> Result<(), String> {
+        id.checked_add(1).ok_or("event callback ID overflow")?;
+        let name = CString::new(name).map_err(|_| "NUL in event binding name")?;
+        self.check(unsafe { mt4_event_binding(self.raw.as_ptr(), name.as_ptr(), id, absolute) })
     }
     pub fn new() -> Result<Self, String> {
         let raw = NonNull::new(unsafe { mt4_new() }).ok_or("cannot allocate Lua 4.0 state")?;

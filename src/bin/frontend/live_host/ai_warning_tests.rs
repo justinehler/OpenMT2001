@@ -135,7 +135,10 @@ fn with_world(run: impl FnOnce(&mut World<'_>, &PeImage<'_>)) {
         buildings: &[],
         businesses: &mut vec![[0; 544]; 600],
         ownership: &mut Default::default(),
-        removed_business_kind: u32::MAX,
+        removed_business: openmt2001::business_pool::RemovedBusiness::from_live(
+            &openmt2001::resident::Timetables::from_timetable("").unwrap(),
+            0,
+        ),
         allocation_next: &mut 0,
         message_routing: None,
         global_reset: &mut 0,

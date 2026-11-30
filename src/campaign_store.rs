@@ -816,12 +816,8 @@ mod tests {
         }
         // A previous test process can leave a committed progress file under a
         // reused PID. Each run needs a fresh profile to test launch abandonment.
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = crate::fixtures::scratch("ECONOMY")
-            .join(format!("campaign-abort-{}-{nonce}", std::process::id()));
+        let scratch_root = crate::fixtures::ScratchDirectory::new("ECONOMY");
+        let root = scratch_root.0.clone();
         let path = root.join("progress.lua");
         let mut active = base.clone();
         load_progress(&mut active, &path).unwrap();

@@ -204,8 +204,10 @@ fn world_bindings_work_during_load_bootstrap_and_split_sync_and_deferred_events(
         function EVENT_LoadScoreData(a) AiChars[7]:SetAllStockLevels(.5) end
         function EVENT_Run(a)
           result=AiChars[a]:GetRandomBusiness(); AiChars[a]:SetAllStockLevels(2)
+          C_TriggerEvent('Child',3,a)
           return 2
         end
+        function EVENT_Child(a) AiChars[a]:SetAllStockLevels(1) end
     "#,
             None,
         )
@@ -245,7 +247,18 @@ fn world_bindings_work_during_load_bootstrap_and_split_sync_and_deferred_events(
     assert_eq!(word(&s.manager.players[0].bytes, 0x224), 0xbb6f8e98);
     s.catalog.row_mut(8).unwrap()[0x30] = 0;
     s.catalog.row_mut(44).unwrap()[0x30] = 1;
-    let pending = events.pending()[0];
+    // Nested C_TriggerEvent admissions precede the timetable's own return,
+    // and both retain references in the AI VM alongside the live world.
+    assert_eq!(events.pending().len(), 2);
+    assert!(
+        events
+            .pending_owned()
+            .iter()
+            .all(|(owner, _)| *owner == crate::script_events::Owner::Ai)
+    );
+    assert_eq!(events.pending()[0].remaining, 3);
+    assert_eq!(events.pending()[1].remaining, 2);
+    let pending = events.pending()[1];
     let mut world = selection::World {
         planner: None,
         catalog: &s.catalog,

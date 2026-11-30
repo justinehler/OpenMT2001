@@ -90,6 +90,47 @@ pub fn scratch(name: &str) -> PathBuf {
     std::path::absolute(&directory).unwrap_or(directory)
 }
 
+/// Exclusively creates a fresh child of [`scratch`], independent of clock
+/// resolution. The caller owns the directory and must arrange its cleanup.
+pub fn unique_scratch(name: &str) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    create_unique_scratch(&scratch(name), || {
+        format!(
+            "{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        )
+    })
+}
+
+fn create_unique_scratch(root: &Path, mut next: impl FnMut() -> String) -> PathBuf {
+    loop {
+        let path = root.join(next());
+        match std::fs::create_dir(&path) {
+            Ok(()) => return path,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => panic!("cannot create scratch {}: {error}", path.display()),
+        }
+    }
+}
+
+/// An exclusively owned test directory, removed on drop, including unwinding.
+pub struct ScratchDirectory(pub PathBuf);
+
+impl ScratchDirectory {
+    pub fn new(name: &str) -> Self {
+        Self(unique_scratch(name))
+    }
+}
+
+impl Drop for ScratchDirectory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 fn bare(name: &str) -> &str {
     name.strip_prefix(PREFIX).unwrap_or(name)
 }
@@ -241,6 +282,63 @@ impl<'a> Cursor<'a> {
 #[cfg(test)]
 mod tests {
     use super::parse;
+
+    #[test]
+    fn scratch_retries_existing_files_and_directories_without_touching_them() {
+        let root = super::ScratchDirectory::new("SCRATCH_ALLOCATION_TESTS");
+        std::fs::create_dir(root.0.join("directory")).unwrap();
+        std::fs::write(root.0.join("file"), b"keep").unwrap();
+        let mut names = ["directory", "file", "fresh"].into_iter();
+        let path = super::create_unique_scratch(&root.0, || names.next().unwrap().into());
+        assert_eq!(path, root.0.join("fresh"));
+        assert!(path.is_dir());
+        assert_eq!(std::fs::read(root.0.join("file")).unwrap(), b"keep");
+        assert!(root.0.join("directory").is_dir());
+    }
+
+    #[test]
+    fn scratch_isolates_parallel_owners_and_cleans_up_after_unwinding() {
+        let owners = std::thread::scope(|scope| {
+            let workers = (0..32)
+                .map(|i| {
+                    scope.spawn(move || {
+                        let owner = super::ScratchDirectory::new("SCRATCH_ALLOCATION_TESTS");
+                        std::fs::write(owner.0.join("owner"), i.to_string()).unwrap();
+                        (i, owner)
+                    })
+                })
+                .collect::<Vec<_>>();
+            workers
+                .into_iter()
+                .map(|w| w.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        let paths = owners
+            .iter()
+            .map(|(_, owner)| owner.0.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            paths.iter().collect::<std::collections::HashSet<_>>().len(),
+            32
+        );
+        for (i, owner) in &owners {
+            assert_eq!(
+                std::fs::read_to_string(owner.0.join("owner")).unwrap(),
+                i.to_string()
+            );
+        }
+        drop(owners);
+        assert!(paths.iter().all(|path| !path.exists()));
+
+        let mut path = None;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let owner = super::ScratchDirectory::new("SCRATCH_ALLOCATION_TESTS");
+            path = Some(owner.0.clone());
+            panic!("exercise scratch cleanup");
+        }));
+        assert!(result.is_err());
+        assert!(!path.unwrap().exists());
+    }
 
     #[test]
     fn parses_plain_and_table_entries() {
