@@ -590,8 +590,8 @@ pub struct View {
     scroll_capture: Option<(usize, [f32; 2])>,
     pressed: Option<Button>,
     held: bool,
-    /// The current press has had no held service yet.
-    unserviced_press: bool,
+    /// Where the current press began, until a held service sees it.
+    unserviced_press: Option<[f32; 2]>,
     cue_latch: Option<CueTarget>,
     modal: Option<Modal>,
     modal_pressed: Option<bool>,
@@ -824,7 +824,7 @@ impl View {
         if !self.visible || !self.held || self.busy || self.modal.is_some() {
             return false;
         }
-        self.unserviced_press = false;
+        self.unserviced_press = None;
         let Some((index, origin)) = self.scroll_capture else {
             // 0x431c90 event 5 selects each valid hovered row; 0x4981d0
             // refreshes details/actions. Press and release leave it alone.
@@ -874,10 +874,10 @@ impl View {
         }
         // A click that ends before any held service gets one before its
         // release. The original drops it; a tap can deliver both edges at once.
-        if !pressed && std::mem::take(&mut self.unserviced_press) {
-            self.drag(assets, pointer);
+        if !pressed && let Some(origin) = self.unserviced_press.take() {
+            self.drag(assets, Some(origin));
         }
-        self.unserviced_press = pressed;
+        self.unserviced_press = pointer.filter(|_| pressed);
         self.held = pressed;
         if !pressed {
             self.cue_latch = None;
