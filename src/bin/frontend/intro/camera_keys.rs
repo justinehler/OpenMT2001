@@ -57,13 +57,47 @@ impl Input {
         (edge
             && gates.active
             && !gates.modal
-            && !gates.tutorial
+            && (action == Action::NextResident || !gates.tutorial)
             // 4ba643 has no text-focus gate; Home keeps its current gate.
-            && (action == Action::CityView || !gates.text_entry)
+            && (matches!(action, Action::CityView | Action::NextResident) || !gates.text_entry)
             && (action != Action::CityView || gates.city_view && !self.left_alt)
             && (action != Action::FreeCamera || gates.free_camera && self.left_alt)
             && (action != Action::NextResident || gates.resident_cycle))
             .then_some(action)
+    }
+}
+
+/// The Session reads the selected level before we poll G's edge. Other keys
+/// continue immediately while that query is outstanding; no native graph is installed.
+#[derive(Default)]
+pub(super) struct ResidentInput {
+    pending: std::collections::VecDeque<(PhysicalSample, Option<std::sync::mpsc::Receiver<u8>>)>,
+}
+impl ResidentInput {
+    pub(super) fn push(
+        &mut self,
+        sample: PhysicalSample,
+        query: Option<std::sync::mpsc::Receiver<u8>>,
+    ) {
+        self.pending.push_back((sample, query));
+    }
+    pub(super) fn clear(&mut self) {
+        self.pending.clear();
+    }
+    pub(super) fn poll(&mut self) -> Option<(PhysicalSample, Result<u8, String>)> {
+        let (_, query) = self.pending.front()?;
+        let busy = if let Some(query) = query {
+            match query.try_recv() {
+                Ok(busy) => Ok(busy),
+                Err(std::sync::mpsc::TryRecvError::Empty) => return None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    Err("resident selected-level query disconnected".into())
+                }
+            }
+        } else {
+            Ok(0)
+        };
+        Some((self.pending.pop_front().unwrap().0, busy))
     }
 }
 
@@ -117,7 +151,7 @@ mod tests {
                 ..open()
             },
         ] {
-            for code in [KeyCode::Tab, KeyCode::Home, KeyCode::KeyG] {
+            for code in [KeyCode::Tab, KeyCode::Home] {
                 let mut input = Input::default();
                 assert_eq!(input.sample(key(code, true, false), gate), None);
                 assert_eq!(input.sample(key(code, true, true), open()), None);
@@ -153,10 +187,14 @@ mod tests {
         );
     }
     #[test]
-    fn resident_cycle_retires_text_entry_and_nonordinary_view_presses() {
+    fn resident_cycle_retires_blocked_presses() {
         for gate in [
             Gates {
-                text_entry: true,
+                active: false,
+                ..open()
+            },
+            Gates {
+                modal: true,
                 ..open()
             },
             Gates {
@@ -281,5 +319,73 @@ mod flight_tests {
         }
         i.sample(PhysicalSample::Unfocus, open());
         assert_eq!(i.sample(key(KeyCode::KeyF, true), open()), None);
+    }
+}
+
+#[cfg(test)]
+mod resident_gate_tests {
+    use super::*;
+    fn key(down: bool, repeat: bool) -> PhysicalSample {
+        PhysicalSample::Key {
+            key: PhysicalKey::Code(KeyCode::KeyG),
+            down,
+            repeat,
+        }
+    }
+    #[test]
+    fn resident_query_precedes_edge_poll_and_preserves_releases() {
+        let mut pending = ResidentInput::default();
+        let mut input = Input::default();
+        let (reply, query) = std::sync::mpsc::channel();
+        pending.push(key(true, false), Some(query));
+        pending.push(key(true, true), None);
+        pending.push(key(false, false), None);
+        assert!(pending.poll().is_none());
+        reply.send(1).unwrap();
+        for expected_busy in [1, 0, 0] {
+            let (sample, busy) = pending.poll().unwrap();
+            let busy = busy.unwrap();
+            assert_eq!(busy, expected_busy);
+            assert_eq!(
+                input.sample(
+                    sample,
+                    Gates {
+                        active: true,
+                        resident_cycle: busy == 0,
+                        ..Default::default()
+                    }
+                ),
+                None
+            );
+        }
+        // Once blocked presses and their releases retire, a new press works.
+        assert_eq!(
+            input.sample(
+                key(true, false),
+                Gates {
+                    active: true,
+                    resident_cycle: true,
+                    // These approximate gates must not override the source G gates.
+                    text_entry: true,
+                    tutorial: true,
+                    ..Default::default()
+                }
+            ),
+            Some(Action::NextResident)
+        );
+    }
+    #[test]
+    fn resident_query_disconnect_and_cancel_never_replay_input() {
+        let mut pending = ResidentInput::default();
+        let (reply, query) = std::sync::mpsc::channel();
+        pending.push(key(true, false), Some(query));
+        drop(reply);
+        assert!(pending.poll().unwrap().1.is_err());
+        assert!(pending.poll().is_none());
+        let (_reply, query) = std::sync::mpsc::channel();
+        pending.push(key(true, false), Some(query));
+        pending.push(key(false, false), None);
+        pending.clear();
+        assert!(pending.poll().is_none());
     }
 }

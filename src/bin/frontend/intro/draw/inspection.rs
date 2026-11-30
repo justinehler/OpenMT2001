@@ -123,8 +123,13 @@ impl Intro {
                     })
                     .map(|(_, id)| id)
                     .zip(view.pointer.map(crate::tooltip::pointer_anchor))
-                    .or(navigator_tooltip)
-                    .or_else(|| visible_icon.zip(view.pointer.map(crate::tooltip::pointer_anchor)));
+                    .or_else(|| {
+                        crate::tooltip::ordinary_hover_caption(
+                            navigator_tooltip,
+                            target.is_some(),
+                            visible_icon.zip(view.pointer.map(crate::tooltip::pointer_anchor)),
+                        )
+                    });
                 if tooltip_state != view.tooltip_state {
                     view.tooltip = tooltip_state
                         .map(|(text_id, point)| {
