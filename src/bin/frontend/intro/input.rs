@@ -2116,7 +2116,7 @@ impl Intro {
                             .is_some_and(|status| status.tutorial_controls.picking_disabled)
                         && view.scene_pointer().is_some()
                     {
-                        let picked = view.scene_pointer().and_then(|point| {
+                        let mut picked = view.scene_pointer().and_then(|point| {
                             self.assets.selection.pick(
                                 view.camera,
                                 &view.scene,
@@ -2125,24 +2125,34 @@ impl Intro {
                             )
                         });
                         let tutorial_pick = picked.and_then(|hit| {
-                            let pick = match (view.strategic, hit.building) {
-                                (false, Some(index)) => {
-                                    let building = &view.scene.inspection_buildings[index];
-                                    crate::tutorial_two_interaction::Pick::Building {
-                                        slot: building
-                                            .runtime_slot
-                                            .or(building.saved_slot)
-                                            .unwrap_or(index),
-                                    }
-                                }
-                                _ => crate::tutorial_two_interaction::Pick::Block {
-                                    category_id: self.assets.selection.blocks[hit.category].id
-                                        as u32,
-                                },
-                            };
-                            view.live_status.as_ref().and_then(|status| {
-                                status.tutorial_interaction.callback(pick).map(|_| pick)
-                            })
+                            let category_id = self.assets.selection.blocks[hit.category].id as u32;
+                            let slot = hit.building.map(|index| {
+                                let building = &view.scene.inspection_buildings[index];
+                                building
+                                    .runtime_slot
+                                    .or(building.saved_slot)
+                                    .unwrap_or(index)
+                            });
+                            let selected_category = view.selected.map(|selected| {
+                                self.assets.selection.blocks[selected.category].id as u32
+                            });
+                            let status = view.live_status.as_ref()?;
+                            let pick = status.tutorial_interaction.scene_pick(
+                                category_id,
+                                slot,
+                                view.strategic,
+                                selected_category,
+                            )?;
+                            if !matches!(
+                                pick,
+                                crate::tutorial_two_interaction::Pick::Building { .. }
+                            ) {
+                                picked = Some(crate::selection::Hit {
+                                    building: None,
+                                    ..hit
+                                });
+                            }
+                            Some(pick)
                         });
                         if view
                             .live_status
@@ -2167,45 +2177,64 @@ impl Intro {
                         let changed = view.selected != selected;
                         if !view.strategic && view.camera_producer.is_some() {
                             if let Some(hit) = selected {
-                                let post = if changed {
-                                    tutorial_pick.map(camera_producer::Post::TutorialPick)
-                                } else {
-                                    None
-                                };
-                                let open_adjustment = double
-                                    && !view
-                                        .live_status
-                                        .as_ref()
-                                        .is_some_and(|s| s.tutorial_interaction.has_pick_gate())
-                                    && !view.live_status.as_ref().is_some_and(|s| {
-                                        s.auction_locked_categories.contains(
-                                            &self.assets.selection.blocks[hit.category].id,
+                                for action in [false, true] {
+                                    if (!action && !changed) || (action && !double) {
+                                        continue;
+                                    }
+                                    let picks = tutorial_pick
+                                        .map(|pick| if action { pick.action() } else { pick })
+                                        .into_iter()
+                                        .collect();
+                                    let open_adjustment = action
+                                        && !view.live_status.as_ref().is_some_and(|s| {
+                                            s.auction_locked_categories.contains(
+                                                &self.assets.selection.blocks[hit.category].id,
+                                            )
+                                        });
+                                    let expected = if hit.building.is_some() {
+                                        camera_producer::identity_for_hit(
+                                            &view.scene,
+                                            &self.assets.selection,
+                                            hit,
                                         )
-                                    });
-                                let result = if hit.building.is_some() {
-                                    view.queue_actor_camera(
-                                        hit,
-                                        &self.assets.selection,
-                                        camera_producer::ActorOrigin::Scene,
-                                        None,
-                                        open_adjustment,
-                                    )
-                                } else {
-                                    view.queue_camera_event(
+                                        .map(Some)
+                                    } else {
+                                        Ok(None)
+                                    };
+                                    let event = if hit.building.is_some() {
+                                        camera_producer::Event::Actor {
+                                            selected: hit,
+                                            auto_rotate: view.settings_menu.gameplay.auto_rotate,
+                                            origin: if action {
+                                                camera_producer::ActorOrigin::Action
+                                            } else {
+                                                camera_producer::ActorOrigin::Scene
+                                            },
+                                        }
+                                    } else {
                                         camera_producer::Event::Block {
                                             category: self.assets.selection.blocks[hit.category].id
                                                 as u32,
                                             selected: hit,
-                                            origin: camera_producer::BlockOrigin::Selection,
-                                        },
-                                        None,
-                                        None,
-                                        false,
-                                    )
-                                };
-                                match result {
-                                    Ok(pending) => pending.posts.extend(post),
-                                    Err(error) => view.save_dialog.fail(error),
+                                            origin: if action {
+                                                camera_producer::BlockOrigin::Action
+                                            } else {
+                                                camera_producer::BlockOrigin::Selection
+                                            },
+                                        }
+                                    };
+                                    if let Err(error) = expected.and_then(|expected| {
+                                        view.queue_camera_event_with_picks(
+                                            event,
+                                            expected,
+                                            None,
+                                            open_adjustment,
+                                            picks,
+                                        )
+                                    }) {
+                                        view.save_dialog.fail(error);
+                                        break;
+                                    }
                                 }
                                 return;
                             } else {
@@ -2222,7 +2251,10 @@ impl Intro {
                         }
                         view.selected = selected;
                         if view.strategic {
-                            if changed && let Some(pick) = tutorial_pick {
+                            if changed
+                                && !double
+                                && let Some(pick) = tutorial_pick
+                            {
                                 view.send_tutorial_pick(pick);
                             }
                             if double && let Some(hit) = view.selected {
@@ -2233,21 +2265,19 @@ impl Intro {
                                         selected: hit,
                                         origin: camera_producer::BlockOrigin::StrategicDoubleClick,
                                     };
-                                    let post = match tutorial_pick {
-                                        Some(crate::tutorial_two_interaction::Pick::Block {
-                                            category_id,
-                                        }) => Some(camera_producer::Post::TutorialPick(
-                                            crate::tutorial_two_interaction::Pick::BlockEntry {
-                                                category_id,
-                                            },
-                                        )),
-                                        _ => None,
-                                    };
-                                    match view.queue_camera_event(event, None, None, false) {
-                                        Ok(pending) => pending.posts.extend(post),
-                                        Err(error) => view.save_dialog.fail(error),
+                                    let picks = tutorial_pick
+                                        .map_or_else(Vec::new, |pick| pick.inputs(changed, true));
+                                    if let Err(error) = view.queue_camera_event_with_picks(
+                                        event, None, None, false, picks,
+                                    ) {
+                                        view.save_dialog.fail(error);
                                     }
                                     return;
+                                }
+                                if let Some(pick) = tutorial_pick {
+                                    for pick in pick.inputs(changed, true) {
+                                        view.send_tutorial_pick(pick);
+                                    }
                                 }
                                 view.building_camera = false;
                                 view.controls = crate::navigation::block_entry(
@@ -2265,22 +2295,14 @@ impl Intro {
                                     "Strategic double-click: category {} -> mode12, height120/radius80",
                                     self.assets.selection.blocks[hit.category].id
                                 );
-                                if let Some(crate::tutorial_two_interaction::Pick::Block {
-                                    category_id,
-                                }) = tutorial_pick
-                                {
-                                    view.send_tutorial_pick(
-                                        crate::tutorial_two_interaction::Pick::BlockEntry {
-                                            category_id,
-                                        },
-                                    );
-                                }
                             }
                         } else if let Some(index) = view.selected {
+                            if let Some(pick) = tutorial_pick {
+                                for pick in pick.inputs(changed, double) {
+                                    view.send_tutorial_pick(pick);
+                                }
+                            }
                             if double
-                                && !view.live_status.as_ref().is_some_and(|status| {
-                                    status.tutorial_interaction.has_pick_gate()
-                                })
                                 && !view.live_status.as_ref().is_some_and(|status| {
                                     status
                                         .auction_locked_categories
@@ -2334,9 +2356,6 @@ impl Intro {
                                 view.controls.center = self.assets.selection.center(index.category);
                                 view.controls.height = 120.;
                                 view.controls.radius = 80.;
-                            }
-                            if changed && let Some(pick) = tutorial_pick {
-                                view.send_tutorial_pick(pick);
                             }
                         }
                     }
