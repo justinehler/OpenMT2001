@@ -742,18 +742,14 @@ impl Intro {
                 let base_panel_visible = view.main_panel_visible() && view.planning.is_none();
                 if base_panel_visible
                     && view.details_visible
-                    && let Some(active) = &view.citizen.active
+                    && view.citizen.active.is_some()
                     && let Some(menu) = &self.menu
                 {
-                    let (panel, _) = menu.locator_assets().citizen_panel(
-                        &self.renderer,
-                        &active.snapshot.report,
-                        view.citizen.scroll,
-                    )?;
+                    let panel = view.citizen.panel(menu.locator_assets(), &self.renderer)?;
                     self.renderer.draw_overlay(
                         &self.frame_target.color_view,
                         &self.frame_target.depth_view,
-                        &panel,
+                        panel,
                     );
                 }
                 if view.citizen.active.is_none()

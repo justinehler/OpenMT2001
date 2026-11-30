@@ -78,7 +78,9 @@ impl Controls {
     }
     pub(super) fn from_raw(raw: &RawRecord, strategic: bool) -> Result<Self, String> {
         let kind = u32::from_le_bytes(raw[..4].try_into().unwrap());
-        if (strategic && kind != 4) || (!strategic && !matches!(kind, 0 | 6 | 12 | 13)) {
+        // 0x483da0 saves both raw records unchanged, including follow kinds
+        // 9/10; 0x483dd0 restores the primary without a kind restriction.
+        if (strategic && kind != 4) || (!strategic && !matches!(kind, 0 | 6 | 9 | 10 | 12 | 13)) {
             return Err(format!(
                 "Raw camera kind{kind} has no supported legacy return/control projection"
             ));

@@ -890,41 +890,61 @@ fn city_view_notice_click_leaves_city_view_for_the_hidden_rows_block() {
 }
 
 #[test]
+fn citizen_save_during_follow_loads_both_raw_camera_kinds_without_normalization() {
+    use openmt2001::save::{SaveFile, writer};
+    let (_pool, snapshot) = super::super::citizen::snapshot_fixture();
+    for first_person in [false, true] {
+        let mut owner = new_process_owner().unwrap();
+        owner.world_reset_final_fields();
+        let mut core = Core::new(owner);
+        core.project(fresh().camera).unwrap();
+        core.select_citizen(&snapshot, first_person).unwrap();
+        let capture = core.capture();
+        let mut state = writer::State {
+            compatibility: &[0; 40],
+            level: 0,
+            difficulty: 0,
+            current_cash: 0.,
+            players: &[],
+            businesses: &[],
+            buildings: &[],
+            building_base: 0,
+            building_sentinel_next: 0,
+            categories: &mut [[0; 380]; 52],
+            residents: &[],
+            cameras: capture.records(),
+            calendar: [0; 5],
+            timing: [0; 6],
+            pending: &[0; 3588],
+            resident_accounts: &[],
+            scheduled: &[],
+            auction: None,
+            objective: &[0; 60],
+            business_info: &[[0; 116]; 45],
+            commodities: &[[0; 28]; 32],
+            history: &[0; 0x10f44],
+            session_option_word: 0,
+        };
+        // 0x483da0 emits both complete camera rows; 0x483dd0 restores
+        // the primary literally. Follow kinds remain 9/10 in the save.
+        let bytes = writer::encode(&mut state, 0x100, [0; 4]).unwrap();
+        let save = SaveFile::parse(&bytes).unwrap();
+        let restored = Capture::from_records(save.cameras().unwrap().map(|row| *row));
+        assert_eq!(restored, capture);
+        for metadata in [None, Some(0)] {
+            let initial = Initial::prepare(Some(restored), metadata, fresh()).unwrap();
+            assert_eq!(initial.imported, Some(capture));
+            assert!(!initial.strategic());
+            assert!(initial.active.same_pose(&capture.records()[0]));
+        }
+    }
+}
+
+#[test]
 fn citizen_shift_click_publishes_picked_binding_and_exit_restores_business_and_raw_pair() {
-    use super::super::citizen::{Query, Snapshot};
     use camera_live::ui_selection::{RelatedKey, Selected, SelectionKey, SelectionState};
-    use openmt2001::{camera::primary::ResidentFollow, resident::AuxiliaryPool};
-    let mut pool = AuxiliaryPool::from_slots(vec![[0; 284]; 3], 3).unwrap();
-    let source = crate::live_host::camera_bridge::ResidentSource::synthetic(580, &pool);
-    let binding = pool.bind(2).unwrap();
-    let report = openmt2001::citizen::Report {
-        name: [1, 2],
-        age: Some(0x462),
-        class: Some(0x678),
-        activity: 0x491,
-        home: None,
-        workplace: None,
-        home_amount: None,
-        cash: Some(45.),
-        desires: vec![],
-    };
-    let snapshot = Snapshot {
-        query: Query {
-            id: 29,
-            kind: 2,
-            binding: None,
-        },
-        source,
-        binding: binding.clone(),
-        report,
-        follow: ResidentFollow {
-            position: [10., 0., 20.],
-            heading: 0.,
-            local_xz: [40., 0.],
-            category_xz: [100., 200.],
-        },
-        indoor_category: None,
-    };
+    let (mut pool, snapshot) = super::super::citizen::snapshot_fixture();
+    let binding = snapshot.binding.clone();
     let mut owner = new_process_owner().unwrap();
     owner.world_reset_final_fields();
     let selected = Selected {

@@ -88,12 +88,74 @@ struct Pending {
     select: Option<bool>,
     epoch: openmt2001::level_startup::SourceEpoch,
 }
+struct Panel {
+    report: openmt2001::citizen::Report,
+    scroll: usize,
+    prepared: openmt2001::render::PreparedScene,
+}
 #[derive(Default)]
 pub(super) struct State {
     pub active: Option<Active>,
     pub scroll: usize,
     pending: Option<Pending>,
     last_query: Option<Instant>,
+    panel: Option<Panel>,
+}
+impl State {
+    pub(super) fn cancel_pending(&mut self) {
+        self.pending = None;
+    }
+    fn select(&mut self, snapshot: Snapshot, first_person: bool, prior: Return) {
+        let prior = self.active.take().map_or(prior, |active| active.prior);
+        self.active = Some(Active {
+            snapshot,
+            first_person,
+            prior,
+        });
+        self.scroll = 0;
+    }
+    fn close(&mut self) -> Option<Return> {
+        self.cancel_pending();
+        self.panel = None;
+        self.active.take().map(|active| active.prior)
+    }
+    fn take_reply(
+        &mut self,
+        epoch: Option<openmt2001::level_startup::SourceEpoch>,
+    ) -> Option<(Result<Snapshot, String>, Option<bool>)> {
+        let pending = self.pending.as_ref()?;
+        let result = match pending.result.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(mpsc::TryRecvError::Disconnected) => Err("citizen Session disconnected".into()),
+        };
+        let pending = self.pending.take().unwrap();
+        (epoch == Some(pending.epoch)).then_some((result, pending.select))
+    }
+    pub(super) fn panel(
+        &mut self,
+        assets: &crate::locator::Assets,
+        renderer: &openmt2001::render::Renderer,
+    ) -> Result<&openmt2001::render::PreparedScene, String> {
+        let report = &self
+            .active
+            .as_ref()
+            .ok_or("citizen panel is closed")?
+            .snapshot
+            .report;
+        if self
+            .panel
+            .as_ref()
+            .is_none_or(|panel| panel.report != *report || panel.scroll != self.scroll)
+        {
+            self.panel = Some(Panel {
+                prepared: assets.citizen_panel(renderer, report, self.scroll)?.0,
+                report: report.clone(),
+                scroll: self.scroll,
+            });
+        }
+        Ok(&self.panel.as_ref().unwrap().prepared)
+    }
 }
 impl Inspection {
     pub(super) fn pick_citizen(
@@ -133,63 +195,43 @@ impl Inspection {
         Ok(())
     }
     pub(super) fn poll_citizen(&mut self) -> Result<(), String> {
-        if let Some(pending) = &self.citizen.pending {
-            let result = match pending.result.try_recv() {
-                Ok(result) => Some(result),
-                Err(mpsc::TryRecvError::Empty) => None,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    Some(Err("citizen Session disconnected".into()))
-                }
-            };
-            if let Some(result) = result {
-                let pending = self.citizen.pending.take().unwrap();
-                if self.camera_epoch != Some(pending.epoch) {
-                    return Ok(());
-                }
-                match result {
-                    Ok(snapshot) => {
-                        if let Some(first_person) = pending.select {
-                            let controls = camera_producer::Controls::read(self);
-                            let producer = self
-                                .camera_producer
-                                .as_mut()
-                                .ok_or("citizen camera retired")?;
-                            let raw = producer.capture();
-                            let selection = producer.select_citizen(&snapshot, first_person)?;
-                            let prior =
-                                self.citizen
-                                    .active
-                                    .take()
-                                    .map(|a| a.prior)
-                                    .unwrap_or(Return {
-                                        controls,
-                                        raw,
-                                        selection,
-                                        details: self.details_visible,
-                                    });
-                            self.citizen.active = Some(Active {
-                                snapshot,
-                                first_person,
-                                prior,
-                            });
-                            self.citizen.scroll = 0;
-                            self.selected = None;
-                            self.details_visible = true;
-                            self.hovered = None;
-                            self.information = None;
-                            self.title_state = None;
-                            self.reframe_pending = true;
-                        } else if let Some(active) = &mut self.citizen.active {
-                            if snapshot.binding != active.snapshot.binding {
-                                return Err("citizen refresh changed allocation".into());
-                            }
-                            active.snapshot = snapshot;
+        if let Some((result, select)) = self.citizen.take_reply(self.camera_epoch) {
+            match result {
+                Ok(snapshot) => {
+                    if let Some(first_person) = select {
+                        let controls = camera_producer::Controls::read(self);
+                        let producer = self
+                            .camera_producer
+                            .as_mut()
+                            .ok_or("citizen camera retired")?;
+                        let raw = producer.capture();
+                        let selection = producer.select_citizen(&snapshot, first_person)?;
+                        self.citizen.select(
+                            snapshot,
+                            first_person,
+                            Return {
+                                controls,
+                                raw,
+                                selection,
+                                details: self.details_visible,
+                            },
+                        );
+                        self.selected = None;
+                        self.details_visible = true;
+                        self.hovered = None;
+                        self.information = None;
+                        self.title_state = None;
+                        self.reframe_pending = true;
+                    } else if let Some(active) = &mut self.citizen.active {
+                        if snapshot.binding != active.snapshot.binding {
+                            return Err("citizen refresh changed allocation".into());
                         }
+                        active.snapshot = snapshot;
                     }
-                    Err(error) => {
-                        self.close_citizen()?;
-                        self.save_dialog.message = Some(error);
-                    }
+                }
+                Err(error) => {
+                    self.close_citizen()?;
+                    self.save_dialog.message = Some(error);
                 }
             }
         }
@@ -224,17 +266,18 @@ impl Inspection {
         Ok(())
     }
     pub(super) fn close_citizen(&mut self) -> Result<bool, String> {
-        self.citizen.pending = None;
-        let Some(active) = self.citizen.active.take() else {
+        // Cancel a queued selection even before its worker reply arrives. Escape
+        // may proceed to Options when there was no active inspection to close.
+        let Some(prior) = self.citizen.close() else {
             return Ok(false);
         };
         let producer = self
             .camera_producer
             .as_mut()
             .ok_or("citizen camera retired")?;
-        producer.restore_citizen(active.prior.raw, active.prior.selection)?;
-        active.prior.controls.put(self);
-        self.details_visible = active.prior.details;
+        producer.restore_citizen(prior.raw, prior.selection)?;
+        prior.controls.put(self);
+        self.details_visible = prior.details;
         self.information = None;
         self.title_state = None;
         self.hovered = None;
@@ -242,3 +285,44 @@ impl Inspection {
         Ok(true)
     }
 }
+
+#[cfg(test)]
+pub(super) fn snapshot_fixture() -> (openmt2001::resident::AuxiliaryPool, Snapshot) {
+    use openmt2001::{camera::primary::ResidentFollow, resident::AuxiliaryPool};
+    let pool = AuxiliaryPool::from_slots(vec![[0; 284]; 3], 3).unwrap();
+    let source = crate::live_host::camera_bridge::ResidentSource::synthetic(580, &pool);
+    let binding = pool.bind(2).unwrap();
+    let report = openmt2001::citizen::Report {
+        name: [1, 2],
+        age: Some(0x462),
+        class: Some(0x678),
+        activity: 0x491,
+        home: None,
+        workplace: None,
+        home_amount: None,
+        cash: Some(45.),
+        desires: vec![],
+    };
+    let snapshot = Snapshot {
+        query: Query {
+            id: 29,
+            kind: 2,
+            binding: None,
+        },
+        source,
+        binding: binding.clone(),
+        report,
+        follow: ResidentFollow {
+            position: [10., 0., 20.],
+            heading: 0.,
+            local_xz: [40., 0.],
+            category_xz: [100., 200.],
+        },
+        indoor_category: None,
+    };
+    (pool, snapshot)
+}
+
+#[cfg(test)]
+#[path = "citizen_tests.rs"]
+mod tests;

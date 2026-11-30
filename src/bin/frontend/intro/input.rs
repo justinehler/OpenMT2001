@@ -201,6 +201,9 @@ impl Intro {
             return Ok(());
         }
         if pressed && let Some(view) = &mut self.inspection {
+            if key == NamedKey::Escape {
+                view.citizen.cancel_pending();
+            }
             if view.game_options.quit_prompt.request().is_some() {
                 // Physical Return/Backspace edges are sampled by dialog_keys.
                 return Ok(());
@@ -272,8 +275,7 @@ impl Intro {
                 }
                 return Ok(());
             }
-            if key == NamedKey::Escape && view.citizen.active.is_some() {
-                view.close_citizen()?;
+            if key == NamedKey::Escape && view.close_citizen()? {
                 return Ok(());
             }
             if key == NamedKey::Escape && view._fresh_session.is_some() {
