@@ -4,6 +4,7 @@
 pub mod derived;
 pub mod game_data;
 pub mod identity;
+pub(crate) mod instruction_shape;
 pub mod known;
 pub mod model_references;
 pub mod notice;
