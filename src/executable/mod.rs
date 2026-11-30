@@ -17,6 +17,7 @@ use schema::*;
 pub struct ExecutableData {
     raw: RawPe<'static>,
     resolution: Resolution,
+    pub(crate) names: registrations::names::Names,
     registrations: std::sync::OnceLock<Result<registrations::Registrations, String>>,
 }
 
@@ -27,6 +28,7 @@ impl ExecutableData {
         Ok(Self {
             raw,
             resolution,
+            names: Default::default(),
             registrations: std::sync::OnceLock::new(),
         })
     }
