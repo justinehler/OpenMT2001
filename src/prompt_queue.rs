@@ -268,6 +268,7 @@ pub fn card_request(
     if character >= 10 {
         return Err("card notice character outside original portrait registry".into());
     }
+    let portrait = crate::human_dialog::character_portrait(image, character)?;
     let text = image.text_id(TextEntry::EventNotice(notice.card))?;
     Ok(Request {
         script: None,
@@ -280,9 +281,7 @@ pub fn card_request(
                 .affected
                 .then(|| image.text_id(TextEntry::EventAffected(notice.card)))
                 .transpose()?,
-            portrait: u32::from_le_bytes(
-                image.at(0x541afc + character * 40, 4)?.try_into().unwrap(),
-            ),
+            portrait,
             actor: card_actor_name(
                 actor
                     .get(0x158..0x1b8)

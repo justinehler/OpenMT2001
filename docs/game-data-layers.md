@@ -267,6 +267,16 @@ Native vtables become checked method-role/entity references, never code payload.
 Use the same mutable owner for preimage checks and later mutation. Then remove
 all whole-section imports; do not hide one inside an item called “process data.”
 
+N3 migration status: AI behaviour outside valuation and candidate scoring reads
+named items (`ai.controller_parameters`, `ai.finance_parameters`,
+`ai.maintenance_parameters`, `ai.construction_choice`, `ai.offer_parameters`,
+`ai.profile_factors`, `ai.strategy_scripts` and `ai.plan_records`), each located
+by the instruction shapes around its use. Utility income and the auction
+evaluation scale come from valuation's `ai.target_parameters` and
+`ai.valuation_limits`. Disc 1.0 has no routine for the auction gate's cash
+comparison or the speculative retry's two scales; those take the same constants
+from other uses and are marked derived.
+
 N11 migration status: `interface.text_literals@1` (version label format,
 separator, row colours) and `interface.image_collection@1` (640x480 interface
 image archive name) are located in the supported builds. The rest of the window

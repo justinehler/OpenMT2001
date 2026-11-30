@@ -71,7 +71,9 @@ pub fn advance(
     call(0x466fa0, [1, 0], 1, player, profiles, controls)?;
     if player.bytes[0x1402] != 0 {
         let cash = f32::from_bits(word(&player.bytes, 4));
-        let threshold = image.f32_at(0x525040)?;
+        let threshold = image
+            .item(crate::game_data::ai_behaviour::CONTROLLER_PARAMETERS)?
+            .recovered_cash;
         if cash >= threshold {
             player.bytes[0x1402] = 0;
         }

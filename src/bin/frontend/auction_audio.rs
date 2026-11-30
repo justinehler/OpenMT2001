@@ -10,6 +10,7 @@ const ANNOUNCEMENT: &str = "ambi_any_build_hospitalbeep.wav";
 const TURN_TIMER: &str = "auction\\dynam_auctioncounter.wav";
 
 #[derive(Clone)]
+#[cfg_attr(any(test, feature = "test-support"), derive(Default))]
 pub struct Assets {
     announcement: Vec<f32>,
     turn_timer: Vec<f32>,
