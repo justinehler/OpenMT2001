@@ -1303,7 +1303,7 @@ impl Session<'_> {
                                 |event, mut record| {
                                     match event {
                                         live_commands::PendingCall::World(crate::pending_world::Event::CreateEffect { arguments }) => {
-                                            return self.demolition_effects.create(arguments);
+                                            return self.demolition_effects.create_with_data(arguments,image);
                                         }
                                         live_commands::PendingCall::ReleaseEffect { index, .. } => {
                                             self.demolition_effects.release(index)?;

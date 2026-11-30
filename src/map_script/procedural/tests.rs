@@ -82,6 +82,7 @@ fn image_bytes() -> Vec<u8> {
         put(&mut b, addr - 0x400000 + 0x200, n.to_bits());
     }
     b[0x125e40..0x125e48].copy_from_slice(&1f64.to_le_bytes());
+    synthetic_economy::complete_defaults(&mut b);
     b
 }
 #[derive(Default)]
@@ -641,4 +642,16 @@ fn original_randomlevel_contract() {
     assert_eq!(*owner.borrow().random, 0x1e489a4b);
     assert_eq!(*owner.borrow().selected, [0, 99]);
     assert_eq!(hooks.created.len(), expected(0).len());
+}
+
+#[cfg(test)]
+mod synthetic_economy {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/economy_code.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/economy_defaults.rs"
+    ));
 }
