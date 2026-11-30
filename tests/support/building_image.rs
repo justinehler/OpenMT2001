@@ -46,9 +46,5 @@ pub fn fixture() -> Vec<u8> {
     economy_code::append(&mut bytes, true, false);
     bytes
 }
-mod economy_code {
-    include!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/support/economy_code.rs"
-    ));
-}
+#[path = "economy_code.rs"]
+mod economy_code;
