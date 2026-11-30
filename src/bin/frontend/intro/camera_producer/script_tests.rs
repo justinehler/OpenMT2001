@@ -13,15 +13,17 @@ fn image_bytes() -> Vec<u8> {
     put(&mut bytes, 0x3c, 0x80);
     bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
     bytes[0x84..0x86].copy_from_slice(&0x14cu16.to_le_bytes());
-    bytes[0x86..0x88].copy_from_slice(&2u16.to_le_bytes());
+    bytes[0x86..0x88].copy_from_slice(&4u16.to_le_bytes());
     bytes[0x94..0x96].copy_from_slice(&32u16.to_le_bytes());
     bytes[0x98..0x9a].copy_from_slice(&0x10bu16.to_le_bytes());
     put(&mut bytes, 0xb4, 0x400000);
-    // Typed registration discovery requires distinct executable code and a
-    // writable, non-executable VM receiver. Both sections are invented.
+    // Structural readers distinguish code, numeric tables, callback stubs,
+    // and writable VM/name data. All four sections are invented.
     for (at, rva, size, raw, flags) in [
-        (0xb8, 0, 0x1e0000, 0x200, 0x60000020),
-        (0xe0, 0x1e0000, 0x20000, 0x1e0200, 0xc0000040),
+        (0xb8, 0, 0x120000, 0x200, 0x60000020),
+        (0xe0, 0x120000, 0xa0000, 0x120200, 0xc0000040),
+        (0x108, 0x1c0000, 0x10000, 0x1c0200, 0x60000020),
+        (0x130, 0x1d0000, 0x30000, 0x1d0200, 0xc0000040),
     ] {
         put(&mut bytes, at + 8, size);
         put(&mut bytes, at + 12, rva);
@@ -130,8 +132,21 @@ fn image_bytes() -> Vec<u8> {
             bytes[offset(address)] = 0xc3;
         }
     }
+    synthetic_economy::complete_defaults(&mut bytes);
     openmt2001::executable::world::testing::write_city_inputs(&mut bytes, 0x1368b8);
+    openmt2001::executable::resident_testing::add_inputs(&mut bytes);
     bytes
+}
+
+mod synthetic_economy {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/support/economy_code.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/support/economy_defaults.rs"
+    ));
 }
 struct Geometry;
 impl openmt2001::building_pool::GeometryBinding for Geometry {
