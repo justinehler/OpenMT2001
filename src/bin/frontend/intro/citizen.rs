@@ -113,8 +113,11 @@ pub(super) struct Active {
     pub first_person: bool,
     pub prior: Return,
 }
+type SnapshotResult = Result<Option<Snapshot>, String>;
+type SelectionReply = (SnapshotResult, Option<bool>);
+
 struct Pending {
-    result: mpsc::Receiver<Result<Option<Snapshot>, String>>,
+    result: mpsc::Receiver<SnapshotResult>,
     select: Option<bool>,
     epoch: openmt2001::level_startup::SourceEpoch,
 }
@@ -164,7 +167,7 @@ impl State {
     fn take_reply(
         &mut self,
         epoch: Option<openmt2001::level_startup::SourceEpoch>,
-    ) -> Option<(Result<Option<Snapshot>, String>, Option<bool>)> {
+    ) -> Option<SelectionReply> {
         let pending = self.pending.as_ref()?;
         let result = match pending.result.try_recv() {
             Ok(result) => result,
