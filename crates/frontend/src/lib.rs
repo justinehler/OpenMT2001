@@ -3,6 +3,8 @@
 //! src/bin/frontend for now; the binary names these modules as `crate::<module>`.
 #![cfg(feature = "native")]
 pub mod build_info;
+#[cfg(test)]
+mod gpu_test;
 // Library modules these sources still name as crate::<module> (#99).
 use openmt2001::{
     auction_controls, campaign_store, compatibility, human_dialog, save_menu,

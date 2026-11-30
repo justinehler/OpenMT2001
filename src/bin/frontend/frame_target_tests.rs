@@ -26,7 +26,7 @@ impl FramePresenter for OffscreenPresenter<'_> {
     }
 }
 
-fn renderer() -> Renderer {
+fn renderer(_gpu: &crate::gpu_test::Guard) -> Renderer {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     if cfg!(windows) {
         descriptor.backends = wgpu::Backends::DX12;
@@ -82,7 +82,8 @@ fn readback(renderer: &Renderer, texture: &wgpu::Texture) -> Vec<u8> {
 
 #[test]
 fn original_matches_hand_built_single_sample_target() {
-    let original_renderer = renderer();
+    let _gpu = crate::gpu_test::guard();
+    let original_renderer = renderer(&_gpu);
     let renderer = Renderer::from_device_with_scaled_stars(
         original_renderer.device.clone(),
         original_renderer.queue.clone(),
@@ -218,7 +219,8 @@ fn original_matches_hand_built_single_sample_target() {
 
 #[test]
 fn physical_size_is_independent_of_logical_size() {
-    let renderer = renderer();
+    let _gpu = crate::gpu_test::guard();
+    let renderer = renderer(&_gpu);
     let presenter = OffscreenPresenter {
         renderer: &renderer,
         blit: Blit::new(&renderer.device, COLOR_FORMAT),
@@ -232,6 +234,35 @@ fn physical_size_is_independent_of_logical_size() {
         .unwrap();
     renderer.draw_prepared(&frame.world_color_view, &frame.world_depth_view, &empty);
     assert_eq!(readback(&renderer, &frame.color).len(), 317 * 239 * 4);
+}
+
+#[test]
+fn concurrent_frame_fixtures_create_render_and_drop_independent_devices() {
+    let start = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        for width in 17..21 {
+            let start = &start;
+            scope.spawn(move || {
+                start.wait();
+                let gpu = crate::gpu_test::guard();
+                let renderer = renderer(&gpu);
+                let presenter = OffscreenPresenter {
+                    renderer: &renderer,
+                    blit: Blit::new(&renderer.device, COLOR_FORMAT),
+                    format: COLOR_FORMAT,
+                };
+                let frame = FrameTarget::new(&presenter, &renderer, [width, 13]);
+                let empty = renderer
+                    .prepare(&[], glam::Mat4::IDENTITY.to_cols_array(), None)
+                    .unwrap();
+                renderer.draw_prepared(&frame.world_color_view, &frame.world_depth_view, &empty);
+                let pixels = readback(&renderer, &frame.color);
+                assert_eq!(pixels.len(), width as usize * 13 * 4);
+                assert_eq!(pixels[3], 255);
+                assert!(pixels.chunks_exact(4).all(|pixel| pixel == &pixels[..4]));
+            });
+        }
+    });
 }
 
 #[test]
@@ -305,7 +336,8 @@ fn render_scale_dimensions_and_limits() {
 
 #[test]
 fn fixed_capture_is_original_and_only_native_rebuilds_on_resize() {
-    let renderer = renderer();
+    let _gpu = crate::gpu_test::guard();
+    let renderer = renderer(&_gpu);
     let presenter = OffscreenPresenter {
         renderer: &renderer,
         blit: Blit::new(&renderer.device, COLOR_FORMAT),
@@ -373,7 +405,8 @@ fn fixed_capture_is_original_and_only_native_rebuilds_on_resize() {
 
 #[test]
 fn double_scale_preserves_scene_and_star_size() {
-    let original_renderer = renderer();
+    let _gpu = crate::gpu_test::guard();
+    let original_renderer = renderer(&_gpu);
     let scaled_renderer = Renderer::from_device_with_scaled_stars(
         original_renderer.device.clone(),
         original_renderer.queue.clone(),
@@ -541,7 +574,8 @@ fn assert_square_scaled_star(
 
 #[test]
 fn native_stretch_star_is_square_at_16_by_9() {
-    let original = renderer();
+    let _gpu = crate::gpu_test::guard();
+    let original = renderer(&_gpu);
     let renderer = Renderer::from_device_with_scaled_stars(
         original.device.clone(),
         original.queue.clone(),
@@ -570,7 +604,8 @@ fn native_stretch_star_is_square_at_16_by_9() {
 #[test]
 fn native_stretch_star_stays_square_after_frame_target_resize() {
     use crate::render_settings::FrameLayout::Stretch;
-    let original = renderer();
+    let _gpu = crate::gpu_test::guard();
+    let original = renderer(&_gpu);
     let renderer = Renderer::from_device_with_scaled_stars(
         original.device.clone(),
         original.queue.clone(),
@@ -608,7 +643,8 @@ fn native_stretch_star_stays_square_after_frame_target_resize() {
 #[test]
 fn scaled_star_frame_is_byte_identical_at_4_by_3_and_pillarbox() {
     use crate::render_settings::FrameLayout::{Pillarbox, Stretch};
-    let original = renderer();
+    let _gpu = crate::gpu_test::guard();
+    let original = renderer(&_gpu);
     let renderer = Renderer::from_device_with_scaled_stars(
         original.device.clone(),
         original.queue.clone(),
@@ -655,7 +691,8 @@ fn scaled_star_frame_is_byte_identical_at_4_by_3_and_pillarbox() {
 
 #[test]
 fn msaa_resolves_diagonal_edges_and_retains_world_and_ui_layers() {
-    let original_renderer = renderer();
+    let _gpu = crate::gpu_test::guard();
+    let original_renderer = renderer(&_gpu);
     let identity = glam::Mat4::IDENTITY.to_cols_array();
     let triangle = [
         [-0.8, -0.8, 0.2, 1., 1., 1., 0., 0.],
@@ -817,7 +854,8 @@ fn msaa_resolves_diagonal_edges_and_retains_world_and_ui_layers() {
 /// multisampled: no seam along the screen edges and no softened panel edges.
 #[test]
 fn pixel_aligned_ui_keeps_hard_edges_with_and_without_msaa() {
-    let original = renderer();
+    let _gpu = crate::gpu_test::guard();
+    let original = renderer(&_gpu);
     let identity = glam::Mat4::IDENTITY.to_cols_array();
     let quad = |left: f32, right: f32, bottom: f32, top: f32| {
         [
@@ -938,7 +976,8 @@ fn frame_layout_world_size_preserves_four_by_three_and_widens_horizontally() {
 
 #[test]
 fn fxaa_smooths_world_edges_and_preserves_ui_with_and_without_msaa() {
-    let original_renderer = renderer();
+    let _gpu = crate::gpu_test::guard();
+    let original_renderer = renderer(&_gpu);
     let identity = glam::Mat4::IDENTITY.to_cols_array();
     let triangle = [
         [-0.8, -0.8, 0.2, 1., 1., 1., 0., 0.],
@@ -1057,7 +1096,8 @@ fn fxaa_smooths_world_edges_and_preserves_ui_with_and_without_msaa() {
 
 #[test]
 fn one_texel_glyph_outline_survives_the_msaa_frame_target() {
-    let original = renderer();
+    let _gpu = crate::gpu_test::guard();
+    let original = renderer(&_gpu);
     for count in [1, 4] {
         let renderer = Renderer::from_device_with_scaled_stars(
             original.device.clone(),
@@ -1175,7 +1215,8 @@ fn one_texel_glyph_outline_survives_the_msaa_frame_target() {
 #[test]
 fn frame_layout_aspect_ui_quad_is_square_and_world_remains_visible_after_presentation() {
     use crate::render_settings::FrameLayout::Aspect;
-    let mut renderer = renderer();
+    let _gpu = crate::gpu_test::guard();
+    let mut renderer = renderer(&_gpu);
     renderer.set_aspect_ui(true);
     let presenter = OffscreenPresenter {
         renderer: &renderer,
@@ -1282,7 +1323,8 @@ fn frame_layout_aspect_ui_quad_is_square_and_world_remains_visible_after_present
 #[test]
 fn frame_layout_legacy_targets_match_the_reference_frame_bytes() {
     use crate::render_settings::FrameLayout::{Pillarbox, Stretch};
-    let renderer = renderer();
+    let _gpu = crate::gpu_test::guard();
+    let renderer = renderer(&_gpu);
     let presenter = OffscreenPresenter {
         renderer: &renderer,
         blit: Blit::new(&renderer.device, COLOR_FORMAT),
@@ -1339,7 +1381,8 @@ fn frame_layout_legacy_targets_match_the_reference_frame_bytes() {
 
 #[test]
 fn aspect_ui_pixel_centres_follow_the_ui_viewport() {
-    let mut renderer = renderer();
+    let _gpu = crate::gpu_test::guard();
+    let mut renderer = renderer(&_gpu);
     renderer.set_aspect_ui(true);
     let presenter = OffscreenPresenter {
         renderer: &renderer,
@@ -1416,7 +1459,8 @@ mod strategic_overlay_tests;
 
 #[test]
 fn result_letterbox_covers_window_and_preserves_original_pixels() {
-    let original = renderer();
+    let _gpu = crate::gpu_test::guard();
+    let original = renderer(&_gpu);
     let identity = glam::Mat4::IDENTITY.to_cols_array();
     let quad = |left, right, bottom, top| {
         [
