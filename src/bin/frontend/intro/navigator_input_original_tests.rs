@@ -334,11 +334,16 @@ fn original_tutorial_ten_navigator_held_pointer_passes() {
             });
             let until = Instant::now() + Duration::from_secs(30);
             let mut pending = Vec::new();
-            let mut saw_end = false;
+            let mut end_steps = Vec::new();
             loop {
                 let mut state = status(&mut intro, &sender);
+                end_steps.extend(
+                    state
+                        .end_presentation
+                        .iter()
+                        .map(|effect| effect.step().clone()),
+                );
                 pending.append(&mut state.end_presentation);
-                saw_end |= !pending.is_empty();
                 // Use the actual event-thread End presenter, including the
                 // asynchronous frontend music decode and menu camera setup.
                 // Keep incomplete effects for their next real presenter poll.
@@ -352,7 +357,19 @@ fn original_tutorial_ten_navigator_held_pointer_passes() {
                 )
                 .unwrap();
                 if state.tutorial_completed {
-                    assert!(saw_end, "completion must traverse the End presenter");
+                    use crate::live_host::camera_bridge::EndPresentation::*;
+                    assert_eq!(
+                        end_steps,
+                        [
+                            StopFireworks,
+                            HideScenes,
+                            ResetTransport,
+                            Mode0,
+                            Mode4,
+                            Frontend
+                        ],
+                        "completion must traverse every End presentation step in order"
+                    );
                     assert!(pending.is_empty(), "End presentation remains pending");
                     assert!(
                         intro.menu_camera.is_some(),
