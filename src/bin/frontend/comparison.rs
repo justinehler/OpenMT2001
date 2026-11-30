@@ -461,11 +461,11 @@ impl Assets {
     }
     fn chat_glyphs(&self, text: &[u8]) -> Result<Vec<u8>, String> {
         // 41a510's editor and chat history both draw through 4e7690.
-        openmt2001::prompt_format::map_text(
-            text,
+        crate::ui::literal_text(
+            &self.tab,
             self.strings.first().ok_or("Missing chat language map")?,
+            text,
         )
-        .ok_or("Unmapped chat byte".into())
     }
     pub fn chat_text_width(&self, text: &[u8]) -> Result<i32, String> {
         crate::ui::text_width(&self.tab, &self.chat_glyphs(text)?, 1.)
@@ -776,14 +776,7 @@ impl Assets {
                     row_icons.push(cash);
                     text_bounds[0] += 13.;
                     let name = &p[0x154..];
-                    let end = name
-                        .iter()
-                        .position(|b| *b == 0)
-                        .ok_or("unterminated comparison name")?;
-                    let name = name[..end]
-                        .iter()
-                        .map(|b| b.checked_sub(32).ok_or("comparison name glyph"))
-                        .collect::<Result<Vec<_>, _>>()?;
+                    let name = self.chat_glyphs(name)?;
                     ui::text_fit(&mut fonts, &self.tab, &name, text_bounds, false, 0xffffffff)?;
                     let integer =
                         openmt2001::x87::Sum::from_f32(value).map_or(0, |v| v.ftol_low_word());

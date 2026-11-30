@@ -2021,3 +2021,33 @@ fn removal_followed_by_other_frames_and_host_eof_is_a_successful_deferred_exit()
     authority.retire(attempt).unwrap();
     assert_removed(&client);
 }
+
+#[cfg(feature = "lua4")]
+#[test]
+fn peer_chat_all_admitted_bytes_and_maximum_length_keep_city_workers_bound() {
+    let (host, client, _) = playing_pair(false);
+    let binding = host.bind_world(1).unwrap();
+    let other = client.bind_world(2).unwrap();
+    for text in network::peer_text_test::cases() {
+        let Some(text) = network::peer_text_test::received_chat(&text).filter(|t| !t.is_empty())
+        else {
+            continue;
+        };
+        assert!(host.submit_chat(text.clone(), None).unwrap());
+        let expected = [b"Host: ".as_slice(), &text].concat();
+        let deadline = Instant::now() + WAIT;
+        loop {
+            if client
+                .chat_view()
+                .is_some_and(|view| view.lines.last().is_some_and(|line| line.text == expected))
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "missing peer chat {text:?}");
+            assert!(client.validate_binding(other).is_ok());
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(host.validate_binding(binding).is_ok());
+        assert!(client.validate_binding(other).is_ok());
+    }
+}

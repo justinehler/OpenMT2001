@@ -512,7 +512,12 @@ impl Route {
         self.browser
             .results
             .iter()
-            .map(|r| encode(&self.map, &session_row(&r.snapshot.settings.name)))
+            .map(|r| {
+                Ok(openmt2001::prompt_format::map_text_lossy(
+                    &session_row(&r.snapshot.settings.name),
+                    &self.map,
+                ))
+            })
             .collect()
     }
     fn browser_info(&self) -> Result<[Vec<u8>; 5], String> {
@@ -553,7 +558,7 @@ impl Route {
             .map(|text| text.get(&self.strings).to_vec())
             .unwrap_or_default();
         Ok([
-            encode(&self.map, &settings.map)?,
+            openmt2001::prompt_format::map_text_lossy(&settings.map, &self.map),
             encode(&self.map, format!("{players}/6").as_bytes())?,
             title,
             difficulty,
@@ -986,7 +991,7 @@ impl Route {
                 selected,
                 pressed,
                 [&title, &difficulty],
-                |b| encode(&self.map, b),
+                |b| Ok(openmt2001::prompt_format::map_text_lossy(b, &self.map)),
                 roster::Presentation {
                     chat: chat.as_ref().map(|c| (c, self.chat_input.as_slice())),
                     network_host: Some(view.host),
@@ -1455,6 +1460,30 @@ mod tests {
             crate::ui::text_width(&narrow, &encode(&map, text)?, 1.)
         });
         assert_eq!(input, vec![b'i'; 50], "the byte cap still applies");
+    }
+
+    #[test]
+    fn peer_browser_metadata_is_mapped_without_unwinding_the_route() {
+        use crate::ui::peer_text_test as peer;
+        let mut route = test_route();
+        for map in [peer::alphabet(), (0..95).collect()] {
+            route.map = map;
+            for text in peer::cases() {
+                for field in [0, 1] {
+                    if let Some(snapshot) = peer::received_snapshot(&text, field) {
+                        route.browser.results = vec![Selection {
+                            address: "127.0.0.1:1".parse().unwrap(),
+                            session: [7; 16],
+                            snapshot,
+                        }];
+                        route.browser.selected = Some(0);
+                        assert_eq!(route.browser_rows().unwrap().len(), 1);
+                        route.browser_info().unwrap();
+                        assert!(route.page == Page::Browser);
+                    }
+                }
+            }
+        }
     }
 
     fn test_route() -> Route {

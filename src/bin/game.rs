@@ -61,6 +61,8 @@ mod skirmish_setup;
 #[path = "frontend/time_panel.rs"]
 pub mod time_panel;
 fn main() -> std::process::ExitCode {
+    // Capture launch context before Finder redirects stderr to its log.
+    let mut launch = openmt2001::player_config::native::Launch::from_process();
     #[cfg(target_os = "macos")]
     if std::env::args().nth(1).as_deref() != Some("headless")
         && let Err(error) = macos_log::initialize()
@@ -71,10 +73,13 @@ fn main() -> std::process::ExitCode {
     if std::env::args().nth(1).as_deref() == Some("headless") {
         std::process::exit(headless::main(std::env::args().skip(2)));
     }
-    match app::run() {
+    match app::run(&mut launch) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");
+            if launch.show_fatal_dialog() {
+                openmt2001::player_config::native::show_error(&error.to_string());
+            }
             std::process::ExitCode::FAILURE
         }
     }
@@ -179,6 +184,9 @@ mod session_save_host_tests {
     #[path = "session_save_tests.rs"]
     mod tests;
 }
+#[cfg(test)]
+#[path = "frontend/tutorial_completion_tests.rs"]
+mod tutorial_completion_tests;
 #[cfg(test)]
 #[path = "frontend"]
 mod fresh_city_scenarios_host_tests {
