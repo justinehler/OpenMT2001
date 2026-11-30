@@ -177,6 +177,7 @@ fn observe_after(
 fn legal_scenario_six_mayor_win_and_profile_reload() {
     assert!(std::env::var_os("OPENMT2001_SCENARIO6_SHARE_ORACLE").is_some());
     std::thread::Builder::new().stack_size(32 * 1024 * 1024).spawn(|| {
+            let _warnings = openmt2001::lua4::deny_warnings();
         openmt2001::player_share::observer::set(Some(openmt2001::player_share::observer::Hooks {
             before: observe_before,
             after: observe_after,

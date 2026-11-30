@@ -646,23 +646,7 @@ fn skirmish_map_cold_reload_continuation(map: &'static str) {
                 assert!(host.failure.is_none(), "{:?}", host.failure);
             }
             assert!(session.world.clock.timing[0] > initial);
-            struct Scratch(std::path::PathBuf);
-            impl Drop for Scratch {
-                fn drop(&mut self) {
-                    let _ = fs::remove_dir_all(&self.0);
-                }
-            }
-            let path = openmt2001::fixtures::scratch("SAVE").join(format!(
-                "net1-cold-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::create_dir(&path).unwrap();
-            let scratch = Scratch(path);
+            let scratch = openmt2001::fixtures::ScratchDirectory::new("SAVE");
             let bytes = session.save_v2(&image, cameras, 1).unwrap();
             let saved_path = crate::save_menu::write_new(&scratch.0, &bytes).unwrap();
             let bytes = fs::read(saved_path).unwrap();

@@ -1109,12 +1109,8 @@ mod tests {
         assert_eq!(ui::slider_background(info_track, true, true).1, 0xcc183088);
         let original = openmt2001::fixtures::path("SAVE_ONE");
         let original_bytes = fs::read(&original).unwrap();
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root =
-            std::env::temp_dir().join(format!("omt-v2-load-delete-{}-{stamp}", std::process::id()));
+        let scratch_root = openmt2001::fixtures::ScratchDirectory::new("LOAD_DELETE");
+        let root = scratch_root.0.clone();
         fs::create_dir_all(&root).unwrap();
         let slot = crate::save_menu::write_target(
             &root,
@@ -1369,14 +1365,8 @@ mod tests {
             &openmt2001::pe::PeImage::parse(&fs::read(&executable).unwrap()).unwrap(),
         )
         .unwrap();
-        let stamp = SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = openmt2001::fixtures::scratch("LOAD_CAPTURE").join(format!(
-            "omt-v2-load-capture-{}-{stamp}",
-            std::process::id()
-        ));
+        let scratch_root = openmt2001::fixtures::ScratchDirectory::new("LOAD_CAPTURE");
+        let root = scratch_root.0.clone();
         fs::create_dir_all(&root).unwrap();
         let original = openmt2001::fixtures::path("SAVE_ONE");
         let mut load = Load::new(

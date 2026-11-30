@@ -831,14 +831,8 @@ mod tests {
     const TERMINATOR: [u8; 8] = [255, 255, 255, 255, 0, 0, 0, 0];
     #[test]
     fn selected_profiles_isolate_save_overwrite_delete_and_legacy_rows() {
-        let app = std::env::temp_dir().join(format!(
-            "omt2-profile-saves-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let scratch_app = crate::fixtures::ScratchDirectory::new("PROFILE_SAVES");
+        let app = scratch_app.0.clone();
         fs::create_dir_all(&app).unwrap();
         let alice = selected_profile_root(&app, b"Alice");
         let bob = selected_profile_root(&app, b"Bob");
@@ -966,14 +960,8 @@ mod tests {
 
     #[test]
     fn save_dialog_lists_only_profile_slots_with_metadata() {
-        let root = std::env::temp_dir().join(format!(
-            "omt2-save-list-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let scratch_root = crate::fixtures::ScratchDirectory::new("SAVE_LIST");
+        let root = scratch_root.0.clone();
         let mut bytes = Vec::new();
         bytes.extend_from_slice(&0x2000u32.to_le_bytes());
         bytes.extend_from_slice(&16u32.to_le_bytes());
@@ -1010,14 +998,8 @@ mod tests {
 
     #[test]
     fn named_save_requires_explicit_existing_slot_for_atomic_replace() {
-        let root = std::env::temp_dir().join(format!(
-            "omt2-save-named-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let scratch_root = crate::fixtures::ScratchDirectory::new("SAVE_NAMED");
+        let root = scratch_root.0.clone();
         let with_cash = |cash: u32| {
             let mut bytes = Vec::new();
             bytes.extend_from_slice(&0x2000u32.to_le_bytes());

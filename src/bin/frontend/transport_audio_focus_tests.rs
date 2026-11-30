@@ -431,16 +431,8 @@ fn coast_releases_in_strategic_inspection_and_reset() {
 
 #[test]
 fn coast_missing_sample_is_silent_and_supplied_mixed_case_pcm_loads() {
-    let root = openmt2001::fixtures::scratch("COAST_AUDIO");
-    let directory = root.join(format!(
-        "{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir(&directory).unwrap();
+    let scratch_directory = openmt2001::fixtures::ScratchDirectory::new("COAST_AUDIO");
+    let directory = scratch_directory.0.clone();
     let (mut player, _, mut output) = owner();
     player.assets.coast = load_coast(&directory);
     assert!(player.assets.coast.is_none());

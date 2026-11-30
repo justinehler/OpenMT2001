@@ -22,6 +22,8 @@ typedef struct {
     int scripts;
     int business_tag;
     char error[512];
+    uint64_t warning_count;
+    char warnings[8][1024];
 } mt4_runtime;
 typedef struct {
     mt4_runtime *runtime;
@@ -93,7 +95,7 @@ static int host_call_mode(lua_State *L, int warn) {
                               &result, runtime->error, sizeof(runtime->error));
     if (status < 0) {
         runtime->error[sizeof(runtime->error) - 1] = 0;
-        if (warn) { script_warning(runtime->error); return 0; }
+        if (warn) { script_warning(runtime, runtime->error); return 0; }
         lua_error(L, runtime->error);
     }
     if (status == 1) { lua_pushnumber(L, result); return 1; }
@@ -323,7 +325,7 @@ static int run_script_buffer(lua_State *L) {
         lua_pushstring(L, "Error running script ");
         lua_pushstring(L, path);
         lua_concat(L, 2);
-        script_warning(lua_tostring(L, -1));
+        script_warning(runtime, lua_tostring(L, -1));
         return 0;
     }
     /* This nested parse/call stays entirely in C. The active Rust handler is
@@ -333,7 +335,7 @@ static int run_script_buffer(lua_State *L) {
         lua_pushstring(L, "Error running script ");
         lua_pushstring(L, path);
         lua_concat(L, 2);
-        script_warning(lua_tostring(L, -1));
+        script_warning(runtime, lua_tostring(L, -1));
     }
     return 0;
 }
@@ -395,7 +397,7 @@ static int trigger_event(lua_State *L) {
         delay = (int32_t)((uint32_t)delay - (uint32_t)openmt_lua4_ftol(clock));
         if (delay < 0) return 0;
     }
-    reference = schedule_named_event(L, argument, &delay);
+    reference = schedule_named_event(runtime, L, argument, &delay);
     if (reference < 0) return 0;
     values[0].kind = values[1].kind = values[2].kind = LUA_TNUMBER;
     values[0].number = reference;
@@ -460,7 +462,8 @@ static void protected_operation(lua_State *L, void *data) {
         lua_pushuserdata(L, op->runtime);
         lua_pushcclosure(L, script_error_message, 1);
         lua_setglobal(L, LUA_ERRORMESSAGE);
-        lua_pushcfunction(L, script_alert);
+        lua_pushuserdata(L, op->runtime);
+        lua_pushcclosure(L, script_alert, 1);
         lua_setglobal(L, "_ALERT");
         lua_newtable(L);
         op->runtime->scripts = lua_ref(L, 1);
@@ -509,17 +512,17 @@ static void protected_operation(lua_State *L, void *data) {
         lua_call(L, 1, 1);
         op->number = lua_tonumber(L, -1);
         break;
-    case 25: {
+    case 27: {
         int32_t delay = 0;
         int reference;
         lua_pushstring(L, op->name);
-        reference = schedule_named_event(L, (int32_t)op->number, &delay);
+        reference = schedule_named_event(op->runtime, L, (int32_t)op->number, &delay);
         op->present = reference >= 0;
         op->id = (uint32_t)reference;
         op->number = (double)(uint32_t)delay;
         break;
     }
-    case 26:
+    case 28:
         /* 4d5fb0: presence is true even if the handler fails; no result. */
         lua_getglobal(L, op->name);
         if (lua_type(L, -1) == LUA_TFUNCTION) {
@@ -731,6 +734,10 @@ void mt4_free(mt4_runtime *runtime) {
     lua_close(runtime->state); free(runtime);
 }
 const char *mt4_error(mt4_runtime *runtime) { return runtime->error; }
+uint64_t mt4_warning_count(const mt4_runtime *runtime) { return runtime->warning_count; }
+const char *mt4_warning_message(const mt4_runtime *runtime, size_t index) {
+    return index < 8 && index < runtime->warning_count ? runtime->warnings[index] : NULL;
+}
 int mt4_set_number(mt4_runtime *runtime, const char *name, double value) {
     mt4_operation op;
     memset(&op, 0, sizeof(op)); op.runtime = runtime; op.action = 1;

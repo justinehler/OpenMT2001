@@ -168,6 +168,7 @@ fn assert_tutorial_message_only(status: &crate::live_host::Status, dismissal_id:
 #[test]
 #[ignore = "requires supplied v1.4 bonus scripts and original assets"]
 fn original_bonus_initializes_at_all_difficulties() {
+    let _warnings = openmt2001::lua4::deny_warnings();
     let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
     let executable = read("OPENMT2001_EXE");
     let image = openmt2001::pe::PeImage::parse(&executable).unwrap();
@@ -1145,29 +1146,34 @@ fn original_bonus_initializes_at_all_difficulties() {
 #[test]
 #[ignore = "requires supplied v1.4 Tutorial 3 scripts and original assets"]
 fn original_tutorial_three_strategic_flow() {
+    let _warnings = openmt2001::lua4::deny_warnings();
     tutorial_three_to_five(None);
 }
 
 #[test]
 #[ignore = "requires original inputs; verifies strict v1.4 Tutorial5 rights defect"]
 fn original_tutorial_five_rights_frontier() {
+    let _warnings = openmt2001::lua4::deny_warnings();
     tutorial_three_to_five(Some(crate::compatibility::Mode::StrictV14));
 }
 
 #[test]
 #[ignore = "requires original Tutorial5 scripts and assets; modern documented-blocker repair"]
 fn original_tutorial_five_compatibility_flow() {
+    let _warnings = openmt2001::lua4::deny_warnings();
     tutorial_three_to_five(Some(crate::compatibility::Mode::Modern));
 }
 
 #[test]
 #[ignore = "requires supplied original Tutorial8 inputs"]
 fn original_tutorial_eight_strict_rights_gate() {
+    let _warnings = openmt2001::lua4::deny_warnings();
     tutorial_eight(crate::compatibility::Mode::StrictV14);
 }
 #[test]
 #[ignore = "requires supplied original Tutorial8 inputs"]
 fn original_tutorial_eight_three_business_flow() {
+    let _warnings = openmt2001::lua4::deny_warnings();
     tutorial_eight(crate::compatibility::Mode::Modern);
 }
 fn tutorial_eight(mode: crate::compatibility::Mode) {
@@ -1222,20 +1228,7 @@ fn tutorial_eight(mode: crate::compatibility::Mode) {
         file: &file,
     };
 
-    struct Scratch(std::path::PathBuf);
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-    let scratch = Scratch(openmt2001::fixtures::scratch("TEST_SCRATCH").join(format!(
-                "tutorial8-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            )));
+    let scratch = openmt2001::fixtures::ScratchDirectory::new("TEST_SCRATCH");
     fs::create_dir_all(&scratch.0).unwrap();
     let profile = scratch.0.join("progress.profile");
     let mut session = Session::initialize_campaign_compatible(
@@ -2972,6 +2965,7 @@ fn tutorial_three_to_five(fifth_mode: Option<crate::compatibility::Mode>) {
 #[test]
 #[ignore = "requires original Tutorial6 scripts, models and management assets"]
 fn original_tutorial_six_management_flow() {
+    let _warnings = openmt2001::lua4::deny_warnings();
     let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
     let executable = read("OPENMT2001_EXE");
     let archive = read("OPENMT2001_ARCHIVE_BIN");
@@ -3882,6 +3876,7 @@ fn original_tutorial_six_management_flow() {
 #[test]
 #[ignore = "requires original v1.4 Tutorial 12 script, map, assets and GPU"]
 fn original_tutorial_twelve_lease_auction_flow() {
+    let _warnings = openmt2001::lua4::deny_warnings();
     let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
     let executable = read("OPENMT2001_EXE");
     let image = openmt2001::pe::PeImage::parse(&executable).unwrap();
@@ -4609,6 +4604,7 @@ fn original_tutorial_twelve_lease_auction_flow() {
 #[test]
 #[ignore = "requires original v1.4 Tutorial 10/11 scripts and assets"]
 fn original_tutorial_ten_eleven_utility_railroad_flow() {
+    let _warnings = openmt2001::lua4::deny_warnings();
     let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
     let executable = read("OPENMT2001_EXE");
     let image = openmt2001::pe::PeImage::parse(&executable).unwrap();
@@ -4868,6 +4864,7 @@ fn original_tutorial_ten_eleven_utility_railroad_flow() {
 #[test]
 #[ignore = "requires actual v1.4 scripts, original model/road assets"]
 fn original_tutorial_nine_auction_flow() {
+    let _warnings = openmt2001::lua4::deny_warnings();
     let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
     let executable = read("OPENMT2001_EXE");
     let archive = read("OPENMT2001_ARCHIVE_BIN");
@@ -5293,6 +5290,7 @@ fn original_tutorial_nine_auction_flow() {
 #[test]
 #[ignore = "requires actual v1.4 scripts, original model/road assets"]
 fn all_original_campaign_scenarios_initialize() {
+    let _warnings = openmt2001::lua4::deny_warnings();
     let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
     let executable = read("OPENMT2001_EXE");
     let archive = read("OPENMT2001_ARCHIVE_BIN");

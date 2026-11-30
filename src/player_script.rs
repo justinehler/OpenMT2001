@@ -65,7 +65,11 @@ impl PendingRoster {
         state: &mut crate::ai_script::Initialization<'_, N>,
         scripts: &mut crate::ai_script::AiScript,
         status: &mut RosterStatus,
-        after_reset: &mut impl FnMut(&mut crate::player_manager::Manager, u32) -> Result<(), String>,
+        after_reset: &mut impl FnMut(
+            &mut crate::player_manager::Manager,
+            u32,
+            &mut [[u8; 544]],
+        ) -> Result<(), String>,
     ) -> Result<(), String> {
         use crate::player_manager::{Creation, word};
         if word(&state.manager.bytes, 8) != 0 {
@@ -109,7 +113,7 @@ impl PendingRoster {
             player.reset_ai(construction.image, construction.global_reset, &mut |_| {
                 Err("new player owns unexpected prior list allocation".into())
             })?;
-            after_reset(state.manager, reference)?;
+            after_reset(state.manager, reference, state.businesses)?;
         }
         if status.has_ai {
             state.precision = inputs.precision;
@@ -313,7 +317,7 @@ mod tests {
                 };
                 let mut counts = [u32::MAX; 52 * 45];
                 let chains = std::array::from_fn(|_| vec![]);
-                let businesses = vec![[0; 544]; 600];
+                let mut businesses = vec![[0; 544]; 600];
                 let mut scripts = crate::ai_script::AiScript::new().unwrap();
                 let mut status = RosterStatus::default();
                 let mut started = vec![];
@@ -326,7 +330,11 @@ mod tests {
                         category_counts: &mut counts,
                         chains: &chains,
                         buildings: &[],
-                        businesses: &businesses,
+                        businesses: &mut businesses,
+                        catalog: &crate::business_pool::BusinessCatalog::from_rows([[0; 116]; 45]),
+                        products: &[[[u32::MAX, 0]; 6]; 45],
+                        planner: None,
+                        ownership: &crate::ai_ownership::Storage::default(),
                         difficulty,
                         current_hour: 0,
                         count_tick: Some(0),
@@ -347,7 +355,7 @@ mod tests {
                         &mut state,
                         &mut scripts,
                         &mut status,
-                        &mut |manager, reference| {
+                        &mut |manager, reference, businesses| {
                             let player = manager
                                 .players
                                 .iter_mut()
@@ -371,7 +379,7 @@ mod tests {
                                 player.bytes[0x1bc],
                                 player.bytes[0x178..0x1ac].try_into().unwrap(),
                                 &mapping,
-                                &businesses,
+                                businesses,
                                 &[0; 600],
                                 |_| Err("empty fixture requested business valuation".into()),
                             )?;

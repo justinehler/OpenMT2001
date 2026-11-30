@@ -5,6 +5,8 @@ use crate::{frame_target::FrameTarget, present::Presenter};
 
 #[path = "intro/attract.rs"]
 mod attract;
+#[path = "intro/backdrop_audio.rs"]
+mod backdrop_audio;
 #[path = "intro/camera_keys.rs"]
 mod camera_keys;
 #[path = "intro/camera_live.rs"]
@@ -111,6 +113,7 @@ fn sync_graphics_options(
     let mut changed = scene.apply_water_options(graphics.water_effects, graphics.detail)?;
     changed.extend(scene.apply_halo_options(graphics.halos, graphics.detail)?);
     changed.extend(scene.set_signal_distance(graphics.distance)?);
+    changed.extend(scene.set_street_furniture_distance(graphics.distance)?);
     let updates = changed
         .into_iter()
         .map(|i| (i, scene.draws[i].borrowed()))
@@ -170,6 +173,7 @@ pub struct Assets {
     result_audio: crate::result_presentation::audio::Assets,
     auction_audio: crate::auction_audio::Assets,
     transport_audio: crate::transport_audio::Assets,
+    backdrop_random_state: u32,
     era_audio: crate::era_audio::Assets,
     gameplay_sound: crate::gameplay_sound::Assets,
     time_panel: crate::time_panel::Assets,
@@ -484,6 +488,8 @@ impl Assets {
             result_audio,
             auction_audio,
             transport_audio,
+            backdrop_random_state: openmt2001::startup_rng::Snapshot::from_seed(seed)
+                .state(0x8af3ec),
             era_audio,
             gameplay_sound,
             time_panel,
@@ -1221,6 +1227,7 @@ enum FreshRequest {
         category: usize,
         reply: mpsc::Sender<Result<crate::build_panel::Context, String>>,
     },
+    WatchPlanning(std::sync::Weak<std::sync::Mutex<crate::build_panel::Activity>>),
     BuildDrag {
         category: usize,
         reply: mpsc::Sender<crate::build_panel::PlacementReply>,
@@ -1552,6 +1559,7 @@ pub struct Intro {
     last_sample: Option<usize>,
     ended: bool,
     opening: openmt2001::opening_sequence::Controller,
+    backdrop_audio: backdrop_audio::Backdrop,
     credit_rows: Vec<crate::fresh_city::result::CreditRow>,
     pub(crate) restart_intro_music: bool,
     attract_menu: Option<crate::menu::Menu>,
@@ -2011,6 +2019,7 @@ impl Intro {
             last_sample: None,
             ended: false,
             opening: Default::default(),
+            backdrop_audio: Default::default(),
             credit_rows: Vec::new(),
             restart_intro_music: false,
             attract_menu: None,
@@ -2707,6 +2716,20 @@ impl Intro {
             }
             self.assets.flyby.sample((time - tick as f64) as f32)?
         };
+        if self.inspection.is_none() && self.loading.is_none() {
+            let audio_camera = if let Some(orbit) = &mut self.menu_camera {
+                orbit.sample(tick, 0.)
+            } else {
+                self.assets.flyby.current()
+            };
+            self.backdrop_audio.service(
+                &self.assets,
+                self.process_frontend.as_ref(),
+                audio_camera,
+                tick as u32,
+                self.audio_levels.effects,
+            );
+        }
         self.sidewalk_camera = camera;
         let mut changed = self.assets.scene.reframe(camera)?;
         if let Some(menu) = &self.menu {

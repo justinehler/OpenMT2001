@@ -47,6 +47,26 @@ pub(super) fn encode(
     Ok(output.0)
 }
 
+/// Tutorial extensions intentionally omit progress. Native load has already
+/// restarted Level before restoring world records, so keep its new queue.
+pub(super) fn restore_session(
+    bytes: &[u8],
+    events: &mut Events,
+    level: &mut Runtime,
+    ai: &mut Runtime,
+    tutorial: bool,
+) -> Result<(), String> {
+    if tutorial {
+        let mut input = Input::new(bytes);
+        if input.word()? & !OWNERS != 0 {
+            return Err("Tutorial save contains script callback progress".into());
+        }
+        input.end()
+    } else {
+        restore(bytes, events, level, ai)
+    }
+}
+
 pub(super) fn restore(
     bytes: &[u8],
     events: &mut Events,
@@ -122,6 +142,43 @@ pub(super) fn restore(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tutorial_extension_keeps_restarted_level_queue() {
+        let mut level = Runtime::new().unwrap();
+        let mut ai = Runtime::new().unwrap();
+        level
+            .execute(
+                "synthetic camera",
+                b"function EVENT_Camera(a) seen=a end",
+                &mut |_, _| Ok(None),
+            )
+            .unwrap();
+        let reference = level.reference_function("EVENT_Camera").unwrap().unwrap();
+        let mut events = Events::default();
+        let entry = Event {
+            reference,
+            remaining: 1,
+            argument: 17,
+        };
+        events.append(entry);
+        let bytes = encode(&events, &mut level, &mut ai, true).unwrap();
+        restore_session(&bytes, &mut events, &mut level, &mut ai, true).unwrap();
+        assert_eq!(events.pending(), vec![entry]);
+        level
+            .call_reference(reference, 17, &mut |_, _| Ok(None))
+            .unwrap();
+        assert_eq!(level.number("seen").unwrap(), Some(17.));
+        for invalid in [vec![], vec![0; 3], vec![0; 5], 1u32.to_le_bytes().to_vec()] {
+            assert!(restore_session(&invalid, &mut events, &mut level, &mut ai, true).is_err());
+            assert_eq!(events.pending(), vec![entry]);
+        }
+        restore_session(&bytes, &mut events, &mut level, &mut ai, false).unwrap();
+        assert!(
+            events.pending().is_empty(),
+            "ordinary extensions replace the startup queue"
+        );
+    }
 
     #[test]
     fn mixed_callbacks_round_trip_order_delay_argument_and_owner() {

@@ -5,7 +5,7 @@ use super::admission::Presentation;
 /// 43c8e0 follows live next links after 43c600 promotes a panel to the head.
 /// Promoting a message behind the announcement therefore visits the latter
 /// twice in that pass, even though only one 50 Hz callback was dispatched.
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Dispatch {
     announcement_first: bool,
     announcement_pending: bool,
@@ -13,6 +13,32 @@ pub struct Dispatch {
 }
 
 impl Dispatch {
+    /// Fresh native loads show the announcement again (465810/43be20),
+    /// requesting promotion without restoring any serialized UI list links.
+    pub fn for_native_load(visible: bool) -> Self {
+        Self {
+            announcement_pending: visible,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn save_word(self) -> u32 {
+        u32::from(self.announcement_first)
+            | (u32::from(self.announcement_pending) << 1)
+            | (u32::from(self.message_pending) << 2)
+    }
+
+    pub(crate) fn from_save_word(word: u32) -> Result<Self, String> {
+        if word & !7 != 0 {
+            return Err("invalid auction announcement dispatch flags".into());
+        }
+        Ok(Self {
+            announcement_first: word & 1 != 0,
+            announcement_pending: word & 2 != 0,
+            message_pending: word & 4 != 0,
+        })
+    }
+
     pub fn show_announcement(&mut self) {
         self.announcement_pending = true;
     }
@@ -142,6 +168,66 @@ mod dispatch_tests {
         );
         assert_eq!(presentation.countdown, 9);
         assert_eq!(word(&player.bytes, 0x240), 7);
+    }
+
+    #[test]
+    fn message_timeout_and_announcement_zero_keep_panel_order_and_visibility() {
+        let mut dispatch = Dispatch::default();
+        dispatch.show_announcement();
+        dispatch.advance(1);
+        dispatch.show_message();
+        let mut messages = crate::prompt_queue::State::default();
+        messages.advance_to(0);
+        messages.submit(crate::prompt_queue::Request {
+            script: None,
+            dialog: Some(crate::human_dialog::Dialog {
+                timeout: true,
+                timeout_ticks: Some(1),
+                ..Default::default()
+            }),
+            title: 0,
+            body: 0,
+            dismissal_id: 0,
+            card: None,
+        });
+        let mut presentation = Presentation {
+            countdown: 3,
+            visible: true,
+            announcement: [1, 0, 550],
+            ..Default::default()
+        };
+        let mut seconds = Vec::new();
+        for tick in 1..=2 {
+            for _ in 0..dispatch.advance(1) {
+                advance(&mut presentation, true, false, |call, _| {
+                    if let Call::WriteSeconds(value) = call {
+                        seconds.push(value);
+                    }
+                    Ok(0)
+                })
+                .unwrap();
+            }
+            messages.advance_to(tick);
+            if tick == 1 {
+                assert!(messages.take_dialog_replies().is_empty());
+            }
+        }
+        // 42a1f0 times out on N+1 and replies before closing the head.
+        assert_eq!(messages.take_dialog_replies()[0].button, 0);
+        messages.finish_dismiss(vec![]);
+        assert!(messages.request().is_none());
+        // 41d900 leaves the announcement visible at zero. Room entry is a
+        // separate scheduled command (465330/451720), never a timeout callback.
+        assert_eq!(presentation.countdown, 0);
+        assert!(presentation.visible);
+        assert_eq!(seconds, [0]);
+        // Hiding the modal does not undo its earlier promotion (43c600).
+        dispatch.show_message();
+        assert_eq!(dispatch.advance(1), 1);
+        advance(&mut presentation, true, false, |_, _| {
+            panic!("zero countdown callback")
+        })
+        .unwrap();
     }
 
     #[test]

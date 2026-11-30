@@ -48,6 +48,7 @@ pub struct Assets {
     adjustment: crate::business_adjustment::Assets,
     profile: Option<crate::profile::Profile>,
     scripts_root: std::path::PathBuf,
+    original_profiles: std::path::PathBuf,
     catalog: openmt2001::level_catalog::Catalog,
     profile_root: std::path::PathBuf,
     load: Option<crate::load::Load>,
@@ -301,6 +302,7 @@ impl Assets {
             profile,
             catalog,
             scripts_root: scripts.to_path_buf(),
+            original_profiles: installer.join("profiles"),
             profile_root,
             load,
             base,
@@ -605,6 +607,27 @@ impl Menu {
             &self.assets.profile_root,
             &name,
         ))
+    }
+
+    pub(super) fn load_selected_settings(
+        &self,
+    ) -> Result<crate::profile_settings::Snapshot, String> {
+        let Some(path) = self.current_settings_path() else {
+            return Ok(crate::profile_settings::Snapshot::default());
+        };
+        let Some(name) = self
+            .profile
+            .store
+            .current
+            .and_then(|i| self.profile.store.names.get(i))
+        else {
+            return Ok(crate::profile_settings::Snapshot::default());
+        };
+        crate::profile_settings::Snapshot::load_with_original(
+            &path,
+            &self.assets.original_profiles,
+            name,
+        )
     }
 
     pub fn current_save_root(&self) -> Option<std::path::PathBuf> {
@@ -1849,22 +1872,9 @@ mod settings_route_tests {
             .unwrap()
             .join("US/language/usa");
         let scripts = openmt2001::fixtures::path("SCRIPTS");
-        let root = std::env::current_dir().unwrap().join(format!(
-            "target/settings-route-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let scratch_root = openmt2001::fixtures::ScratchDirectory::new("SETTINGS_ROUTE");
+        let root = scratch_root.0.clone();
         fs::create_dir_all(&root).unwrap();
-        struct Cleanup(std::path::PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.0);
-            }
-        }
-        let _cleanup = Cleanup(root.clone());
         let assets = Assets::load(
             &index,
             &archive,
@@ -2046,23 +2056,8 @@ mod desktop_quit_route_tests {
             .unwrap()
             .join("US/language/usa");
         let scripts = openmt2001::fixtures::path("SCRIPTS");
-        let parent = openmt2001::fixtures::scratch("QUIT_TEST_ROOT");
-        let root = parent.join(format!(
-            "desktop-quit-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&root).unwrap();
-        struct Cleanup(std::path::PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.0);
-            }
-        }
-        let _cleanup = Cleanup(root.clone());
+        let scratch_root = openmt2001::fixtures::ScratchDirectory::new("QUIT_TEST_ROOT");
+        let root = scratch_root.0.clone();
         let mut menu = Menu::new(
             Assets::load(
                 &index,
@@ -2317,22 +2312,9 @@ mod frontend_key_tests {
         let index = ArchiveIndex::parse(&directory, archive.len() as u64).unwrap();
         let parameter = openmt2001::fixtures::path("PARAMETERS");
         let exe = openmt2001::fixtures::path("EXE");
-        let root = openmt2001::fixtures::scratch("TEST_SCRATCH").join(format!(
-            "frontend-keys-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let scratch_root = openmt2001::fixtures::ScratchDirectory::new("TEST_SCRATCH");
+        let root = scratch_root.0.clone();
         fs::create_dir_all(&root).unwrap();
-        struct Cleanup(std::path::PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.0);
-            }
-        }
-        let _cleanup = Cleanup(root.clone());
         let mut menu = Menu::new(
             Assets::load(
                 &index,
