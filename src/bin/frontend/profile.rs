@@ -183,6 +183,7 @@ pub struct Profile {
     pub name: Option<String>,
     first_registration: bool,
     chosen: Option<usize>,
+    list_held: bool,
     first: usize,
     error: Option<String>,
     notice: Option<Notice>,
@@ -333,6 +334,7 @@ impl Profile {
             name: first_registration.then(String::new),
             first_registration,
             chosen,
+            list_held: false,
             first: 0,
             error: None,
             notice: None,
@@ -343,6 +345,7 @@ impl Profile {
     }
     pub fn open_selection(&mut self) {
         self.visible = true;
+        self.list_held = false;
         self.name = None;
         self.first_registration = false;
     }
@@ -543,6 +546,7 @@ impl Profile {
     }
     pub fn cancel_input(&mut self) {
         self.pointer_position = None;
+        self.list_held = false;
         self.notice_keys.cancel_pointer();
     }
     pub fn prompt_controls(&self) -> &crate::desktop_quit::Modal {
@@ -551,6 +555,33 @@ impl Profile {
     pub fn pointer(&mut self, p: [f32; 2]) {
         self.pointer_position = Some(p);
         self.notice_keys.cursor(p);
+    }
+    /// 42eae0 selects on the first held event; release or leaving the list
+    /// clears the latch without reverting the selected row.
+    /// Return true for list rows so Menu never activates them again on release.
+    pub fn list_mouse(&mut self, pressed: bool, target: Option<usize>) -> bool {
+        let held = self.list_held;
+        self.list_held = false;
+        if self.name.is_some() || self.notice.is_some() {
+            return false;
+        }
+        // A held event over an empty part of the list still latches it.
+        self.list_held = pressed
+            && self.pointer_position.is_some_and(|[x, y]| {
+                let [l, t, r, b] = self.assets.bounds[5];
+                x >= l && x <= r && y >= t && y <= b
+            });
+        let Some(row) = target.and_then(|i| i.checked_sub(4)) else {
+            return false;
+        };
+        if row >= self.store.names.len() {
+            return false;
+        }
+        self.list_held = pressed;
+        if pressed && !held {
+            self.chosen = Some(row);
+        }
+        true
     }
     pub fn drag_track(&mut self, origin: Option<usize>, p: [f32; 2]) -> bool {
         if self.name.is_some()
@@ -1240,6 +1271,7 @@ mod tests {
             name: None,
             first_registration: false,
             chosen: Some(1),
+            list_held: false,
             first: 0,
             error: None,
             notice: None,
@@ -1266,6 +1298,75 @@ mod tests {
             strings[id] = text.bytes().map(|b| b - 32).collect();
         }
         strings
+    }
+    #[test]
+    fn profile_list_selects_on_press_and_keeps_selection_after_drag_off() {
+        let mut profile = profile(PathBuf::from("unused"));
+        profile.chosen = Some(0);
+        let alice = profile.hit([210., 205.]);
+        let bob = profile.hit([210., 216.]);
+        assert_eq!((alice, bob), (Some(4), Some(5)));
+
+        assert!(profile.list_mouse(true, bob));
+        assert_eq!(profile.chosen, Some(1), "select before release");
+        profile.pointer([210., 205.]);
+        assert!(profile.list_mouse(true, alice));
+        assert_eq!(profile.chosen, Some(1), "held input stays latched");
+        profile.pointer([100., 100.]);
+        assert!(!profile.list_mouse(false, profile.hit([100., 100.])));
+        assert_eq!(profile.chosen, Some(1), "release off-list keeps Bob");
+        assert_eq!(
+            profile.store.current,
+            Some(0),
+            "OK still commits the profile"
+        );
+
+        assert!(profile.list_mouse(true, alice));
+        assert_eq!(profile.chosen, Some(0), "release permits a new selection");
+        assert!(profile.list_mouse(false, bob));
+        assert_eq!(
+            profile.chosen,
+            Some(0),
+            "release over another row keeps Alice"
+        );
+    }
+    #[test]
+    fn profile_list_mouse_excludes_buttons_scrollbar_and_modals() {
+        let mut profile = profile(PathBuf::from("unused"));
+        for target in [None, Some(0), Some(1), Some(2), Some(3), Some(6), Some(8)] {
+            assert!(!profile.list_mouse(true, target));
+            assert!(!profile.list_mouse(false, target));
+            assert_eq!(profile.chosen, Some(1));
+            assert!(profile.visible && profile.name.is_none());
+        }
+        profile.assets.bounds[5] = [198., 200., 440., 287.];
+        profile.pointer([210., 250.]);
+        profile.list_mouse(true, profile.hit([210., 250.]));
+        profile.pointer([210., 205.]);
+        profile.list_mouse(true, Some(4));
+        assert_eq!(profile.chosen, Some(1), "empty list space also latches");
+        profile.list_mouse(false, None);
+        // 42eae0 handles held entry too; leaving the list clears its latch.
+        profile.pointer([100., 100.]);
+        profile.list_mouse(true, None);
+        profile.list_mouse(true, Some(4));
+        assert_eq!(profile.chosen, Some(0));
+        profile.cancel_input();
+        profile.list_mouse(true, Some(5));
+        assert_eq!(profile.chosen, Some(1));
+        profile.list_mouse(false, None);
+
+        profile.activate(0); // New keeps its existing activation path.
+        assert!(profile.name.is_some());
+        assert!(!profile.list_mouse(true, Some(5)));
+        assert!(!profile.list_mouse(false, Some(5)));
+        assert_eq!(profile.chosen, Some(1));
+        profile.back();
+        profile.activate(1); // Delete opens a modal.
+        assert!(profile.prompt_pending());
+        assert!(!profile.list_mouse(true, Some(5)));
+        assert!(!profile.list_mouse(false, Some(5)));
+        assert_eq!(profile.chosen, Some(1));
     }
     fn text(bytes: &[u8]) -> String {
         bytes
@@ -1519,6 +1620,7 @@ mod tests {
             name: None,
             first_registration: false,
             chosen: None,
+            list_held: false,
             first: 0,
             error: None,
             notice: None,
