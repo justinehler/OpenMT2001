@@ -2655,11 +2655,7 @@ impl Assets {
             labels.append(&mut surfaces);
             surfaces = labels;
         }
-        if let Some(id) = state
-            .strategic_state
-            .as_ref()
-            .map_or(state.world_hover_category, |_| state.poll_category)
-            .filter(|_| d_body)
+        if let Some(id) = state.bracket_category().filter(|_| d_body)
             && state
                 .prestige
                 .as_ref()

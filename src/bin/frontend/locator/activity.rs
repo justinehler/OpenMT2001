@@ -86,6 +86,15 @@ impl Locator {
         self.activity.watched && self.strategic_state.is_none()
     }
 
+    pub(super) fn bracket_category(&self) -> Option<usize> {
+        if self.activity_watched() {
+            self.world_hover_category
+        } else {
+            // Static asset previews have no worker/controller subscription.
+            self.poll_category
+        }
+    }
+
     fn activity_page(&self) -> Page {
         if self.city_info {
             if self.prestige_mode {
@@ -253,6 +262,16 @@ impl Locator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn static_previews_keep_selection_while_live_brackets_use_the_hover_cache() {
+        let mut locator = super::super::refresh_ui_tests::fresh();
+        locator.select_poll_category(Some(2));
+        locator.world_hover_category = Some(7);
+        assert_eq!(locator.bracket_category(), Some(2));
+        assert!(locator.activity_frame(false, &[]).unwrap().is_some());
+        assert_eq!(locator.bracket_category(), Some(7));
+    }
 
     fn sample(page: Page) -> Sample {
         let state = strategic::selector_boundary_tests::state_fixture(
