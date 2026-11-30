@@ -591,6 +591,8 @@ impl Menu {
             self.observe_ui_tick(self.ui_tick.wrapping_add(1));
         }
         self.service_picker_controls(true);
+        self.skirmish.service_held();
+        self.multiplayer.service_held();
         self.skirmish.advance_highlight();
         self.multiplayer.advance_highlight();
         if self.single.advance_highlight() {

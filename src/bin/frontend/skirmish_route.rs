@@ -20,6 +20,7 @@ pub struct Route {
     setup_panel: setup::SetupPanel,
     roster_panel: roster::RosterPanel,
     setup: Option<setup::State>,
+    setup_input: setup::Input,
     roster: Option<roster::State>,
     executable: Vec<u8>,
     scripts: PathBuf,
@@ -101,6 +102,7 @@ impl Route {
             strings: strings.iter().map(|s| s.to_vec()).collect(),
             map: strings.first().ok_or("language mapping missing")?.to_vec(),
             setup: None,
+            setup_input: setup::Input::default(),
             roster: None,
             profile: vec![],
             token: 0,
@@ -130,6 +132,7 @@ impl Route {
                 .collect(),
             maps.default_index(),
         )?;
+        self.setup_input.cancel();
         self.setup = Some(setup);
         self.profile = name.to_vec();
         self.token = token;
@@ -174,39 +177,39 @@ impl Route {
     }
     /// Mode-3 children created by 4a24a0 and 49f5a0/49f730.
     pub(crate) fn click_target(&self, p: [f32; 2]) -> Option<usize> {
-        if self.busy {
+        if self.busy || self.setup_input.captured_track() {
             return None;
         }
         match self.target(p)? {
-            PointerTarget::Setup(a @ (setup::Action::Ok | setup::Action::Back)) => {
-                Some(setup_action_id(a))
-            }
+            PointerTarget::Setup(a) => a.cue_id().map(|i| 100 + i),
             PointerTarget::Roster(i) => Some(32 + i),
             _ => None,
         }
     }
     pub fn cancel_input(&mut self) {
         self.press = None;
+        self.setup_input.cancel();
     }
-    pub fn pointer(&mut self, p: [f32; 2]) {
-        if self.busy {
+    fn sample_setup(&mut self, p: Option<[f32; 2]>, down: bool, service: bool) {
+        if self.busy || self.roster.as_ref().is_some_and(|s| s.visible) {
+            self.setup_input.cancel();
             return;
         }
-        if let Some(PointerTarget::Setup(
-            action @ (setup::Action::Scroll { part: 2, .. } | setup::Action::MapScroll { part: 2 }),
-        )) = self.press
+        if let Some(state) = self.setup.as_mut().filter(|s| s.visible)
+            && let Err(e) =
+                self.setup_input
+                    .sample(&self.setup_panel, state, p, down, service, &mut |l| {
+                        objective(&self.executable, &self.scripts, l)
+                    })
         {
-            if let Some(state) = self.setup.as_mut().filter(|s| s.visible) {
-                let exe = &self.executable;
-                let scripts = &self.scripts;
-                if let Err(e) = self
-                    .setup_panel
-                    .activate(state, action, p, &mut |l| objective(exe, scripts, l))
-                {
-                    fail(e);
-                }
-            }
+            fail(e);
         }
+    }
+    pub fn service_held(&mut self) {
+        self.sample_setup(self.setup_input.point, self.setup_input.down, true);
+    }
+    pub fn pointer(&mut self, p: [f32; 2]) {
+        self.sample_setup(Some(p), self.setup_input.down, false);
     }
     pub fn mouse(&mut self, p: Option<[f32; 2]>, down: bool) {
         if self.busy {
@@ -214,15 +217,15 @@ impl Route {
             return;
         }
         let target = p.and_then(|p| self.target(p));
+        self.sample_setup(p, down, false);
         if down {
             self.keyboard = target;
             self.press = target;
-            if let Some(p) = p {
-                self.pointer(p);
-            }
         } else {
             let origin = self.press.take();
-            if matching_release(origin, target) {
+            if matching_release(origin, target)
+                && !matches!(target, Some(PointerTarget::Setup(a)) if !a.release_button())
+            {
                 self.click(p);
             }
         }
@@ -478,6 +481,7 @@ mod route_contract_tests {
             setup_panel: setup::SetupPanel::inert(options),
             roster_panel: roster::RosterPanel::inert(vec![]),
             setup: None,
+            setup_input: setup::Input::default(),
             roster: None,
             executable: exe,
             scripts: scripts.clone(),
@@ -530,6 +534,26 @@ mod route_contract_tests {
         assert!(route.visible());
         assert!(route.setup.as_ref().unwrap().visible);
         assert!(route.roster.is_none());
+        let (panel, state) = setup::held_fixture();
+        route.setup_panel = panel;
+        route.setup = Some(state);
+        route.mouse(Some([320., 70.]), true);
+        route.text("X");
+        route.mouse(None, false);
+        route.mouse(Some([348., 108.]), true);
+        route.mouse(None, false);
+        route.mouse(Some([350., 150.]), true);
+        for _ in 0..11 {
+            route.service_held();
+        }
+        route.mouse(None, false);
+        let setup::Outcome::Roster(h) = route.setup.as_mut().unwrap().confirm() else {
+            panic!("setup")
+        };
+        assert_eq!(
+            (h.session_name, h.difficulty, h.objective_target),
+            (b"PlayerX".to_vec(), 1, 1200.)
+        );
         fs::remove_dir_all(scripts).unwrap();
     }
 
@@ -652,6 +676,7 @@ mod failure_tests {
             setup_panel: setup::SetupPanel::inert(options),
             roster_panel: roster::RosterPanel::inert(vec![vec![255]; 1754]),
             setup: Some(state),
+            setup_input: setup::Input::default(),
             roster: None,
             executable: exe,
             scripts,

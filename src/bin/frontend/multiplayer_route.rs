@@ -134,6 +134,7 @@ pub struct Route {
     browser: Browser,
     launch: Options,
     setup: Option<setup::State>,
+    setup_input: setup::Input,
     setup_panel: setup::SetupPanel,
     roster_panel: roster::RosterPanel,
     worker: Option<Handle>,
@@ -234,6 +235,7 @@ impl Route {
             browser: Browser::default(),
             launch: Options::default(),
             setup: None,
+            setup_input: setup::Input::default(),
             setup_panel,
             roster_panel,
             worker: None,
@@ -643,19 +645,38 @@ impl Route {
     }
     /// Mode-3 browser, lobby and map-popup buttons (4a4c90/49f5a0/49f1e0).
     pub(crate) fn click_target(&self, p: [f32; 2]) -> Option<usize> {
-        if !self.visible || self.busy || self.notice.is_some() {
+        if !self.visible || self.busy || self.setup_input.captured_track() || self.notice.is_some()
+        {
             return None;
         }
         match self.target(p)? {
             Target::Browser(i) if matches!(i, 0 | 4 | 5 | 7) => Some(i),
-            Target::Setup(setup::Action::Ok) => Some(10),
-            Target::Setup(setup::Action::Back) => Some(11),
+            Target::Setup(action) => action.cue_id().map(|i| 100 + i),
             Target::Lobby(i) => Some(32 + i),
             _ => None,
         }
     }
     pub fn cancel_input(&mut self) {
         self.press = None;
+        self.setup_input.cancel();
+    }
+    fn sample_setup(&mut self, p: Option<[f32; 2]>, down: bool, service: bool) {
+        if !self.visible || self.busy || self.page != Page::Setup || self.notice.is_some() {
+            self.setup_input.cancel();
+            return;
+        }
+        if let Some(state) = self.setup.as_mut()
+            && let Err(e) =
+                self.setup_input
+                    .sample(&self.setup_panel, state, p, down, service, &mut |l| {
+                        objective(&self.executable, &self.scripts, l)
+                    })
+        {
+            fail(e);
+        }
+    }
+    pub fn service_held(&mut self) {
+        self.sample_setup(self.setup_input.point, self.setup_input.down, true);
     }
     pub fn pointer(&mut self, p: [f32; 2]) {
         if let Some(Target::BrowserScroll(action @ browser_panel::ScrollAction { part: 2, .. })) =
@@ -664,22 +685,11 @@ impl Route {
             self.activate(Some(Target::BrowserScroll(action)), Some(p));
             self.press = Some(Target::BrowserScroll(action));
         }
-        if let Some(Target::Setup(
-            action @ (setup::Action::Scroll { part: 2, .. } | setup::Action::MapScroll { part: 2 }),
-        )) = self.press
-        {
-            let result =
-                self.setup_panel
-                    .activate(self.setup.as_mut().unwrap(), action, p, &mut |l| {
-                        objective(&self.executable, &self.scripts, l)
-                    });
-            if let Err(e) = result {
-                fail(e);
-            }
-        }
+        self.sample_setup(Some(p), self.setup_input.down, false);
     }
     pub fn mouse(&mut self, p: Option<[f32; 2]>, down: bool) {
         let target = p.and_then(|p| self.target(p));
+        self.sample_setup(p, down, false);
         if down {
             self.press = target;
             if let Some(p) = p {
@@ -689,6 +699,7 @@ impl Route {
             .press
             .take()
             .is_some_and(|origin| Some(origin) == target)
+            && !matches!(target, Some(Target::Setup(a)) if !a.release_button())
         {
             self.activate(target, p);
         }
@@ -1493,6 +1504,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn network_setup_wrapper_applies_held_edits_before_release() {
+        let mut route = test_route();
+        let (mut panel, state) = setup::held_fixture();
+        panel.network_mode();
+        route.setup_panel = panel;
+        route.setup = Some(state);
+        route.page = Page::Setup;
+        route.mouse(Some([320., 70.]), true);
+        route.text("X");
+        route.mouse(None, false);
+        route.mouse(Some([348., 108.]), true);
+        route.mouse(None, false);
+        route.mouse(Some([350., 150.]), true);
+        for _ in 0..11 {
+            route.service_held();
+        }
+        route.mouse(None, false);
+        let setup::Outcome::Roster(h) = route.setup.as_mut().unwrap().confirm() else {
+            panic!("setup")
+        };
+        assert_eq!(
+            (h.session_name, h.difficulty, h.objective_target),
+            (b"PlayerX".to_vec(), 1, 1200.)
+        );
+    }
+
     fn test_route() -> Route {
         // Only the setup options need a PE here; seven empty synthetic rows
         // keep this chat/worker integration test independent of original files.
@@ -1519,6 +1557,7 @@ mod tests {
             browser: Browser::default(),
             launch: Options::default(),
             setup: None,
+            setup_input: setup::Input::default(),
             setup_panel: setup::SetupPanel::inert(options),
             roster_panel: roster::RosterPanel::inert(vec![vec![255]; 1800]),
             worker: None,

@@ -40,6 +40,92 @@ pub enum Action {
     Name,
     Scroll { description: bool, part: usize },
 }
+impl Action {
+    pub(crate) fn release_button(self) -> bool {
+        matches!(self, Self::Ok | Self::Back)
+    }
+    pub(crate) fn cue_id(self) -> Option<usize> {
+        Some(match self {
+            Self::Ok => 0,
+            Self::Back => 1,
+            Self::Minus => 2,
+            Self::Plus => 3,
+            Self::Difficulty(i) => 4 + i as usize,
+            Self::Scroll {
+                description,
+                part: part @ 0..=1,
+            } => 7 + usize::from(description) * 2 + part,
+            Self::MapScroll { part: part @ 0..=1 } => 11 + part,
+            _ => return None,
+        })
+    }
+}
+/// 4a2980 shares these controls between offline and network setup. The
+/// action counter (443360) is independent of the radio-entry latch (42f2b0).
+#[derive(Default)]
+pub(crate) struct Input {
+    pub(crate) down: bool,
+    pub(crate) point: Option<[f32; 2]>,
+    track: Option<Action>,
+    picker: crate::menu::PickerInput,
+}
+impl Input {
+    pub(crate) fn cancel(&mut self) {
+        *self = Self::default();
+    }
+    pub(crate) fn captured_track(&self) -> bool {
+        self.track.is_some()
+    }
+    pub(crate) fn sample(
+        &mut self,
+        panel: &SetupPanel,
+        state: &mut State,
+        point: Option<[f32; 2]>,
+        down: bool,
+        service: bool,
+        initialize: &mut impl FnMut(&Level) -> Result<i32, String>,
+    ) -> Result<(), String> {
+        let press = down && !self.down;
+        self.point = point;
+        self.down = down;
+        if !down || !state.visible {
+            self.cancel();
+            return Ok(());
+        }
+        let target = point.map(|p| panel.hit(state, p)).transpose()?.flatten();
+        if press {
+            self.track = target.filter(|a| {
+                matches!(
+                    a,
+                    Action::Scroll { part: 2, .. } | Action::MapScroll { part: 2 }
+                )
+            });
+            if target == Some(Action::Name) {
+                state.name_focused = true;
+            } // 443aa0 phase 4
+        }
+        if let Some(track) = self.track {
+            if let Some(p) = point {
+                panel.activate(state, track, p, initialize)?;
+            }
+            return Ok(());
+        }
+        use crate::menu::PickerControl;
+        let held = target.and_then(|action| {
+            let kind = match action {
+                Action::Row(_) | Action::MapRow(_) => PickerControl::Row,
+                Action::Difficulty(_) => PickerControl::Radio,
+                a if !a.release_button() && a.cue_id().is_some() => PickerControl::Repeat,
+                _ => return None,
+            };
+            Some(((0, action.cue_id().unwrap_or(20)), kind))
+        });
+        if self.picker.sample(held, service) {
+            panel.activate(state, target.unwrap(), point.unwrap(), initialize)?;
+        }
+        Ok(())
+    }
+}
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
     None,
@@ -1763,5 +1849,162 @@ mod map_catalog_state_tests {
         assert!(s.maps.is_empty() && s.map.is_none());
         s.set_map(Some(vec![]));
         assert!(s.maps.is_empty() && s.map.is_none());
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn held_fixture() -> (SetupPanel, State) {
+    let mut pe = vec![0u8; 0x200 + 7 * 24];
+    pe[..2].copy_from_slice(b"MZ");
+    pe[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+    pe[0x40..0x44].copy_from_slice(b"PE\0\0");
+    for (at, word) in [(0x44, 0x14cu16), (0x46, 1), (0x54, 32), (0x58, 0x10b)] {
+        pe[at..at + 2].copy_from_slice(&word.to_le_bytes());
+    }
+    for (at, word) in [(0x74, skirmish::OPTION_BASE), (0x88, 7 * 24), (0x8c, 0x200)] {
+        pe[at..at + 4].copy_from_slice(&word.to_le_bytes());
+    }
+    for (i, word) in [3u32, 1884, 100, 10000, 100, 1000].into_iter().enumerate() {
+        pe[0x200 + i * 4..0x204 + i * 4].copy_from_slice(&word.to_le_bytes());
+    }
+    let mut panel = SetupPanel::inert(Options::from_pe(&PeImage::parse(&pe).unwrap()).unwrap());
+    panel.fonts = (0..4)
+        .map(|_| Typeface {
+            pages: vec![],
+            tab: ui::synthetic_text_font(5, 8),
+        })
+        .collect();
+    panel.strings = vec![vec![]; 2300];
+    panel.strings[0] = (0..95).collect();
+    for (name, bounds) in [
+        ("OK_BUTTON", [500., 400., 550., 430.]),
+        ("BACK_BUTTON", [560., 400., 610., 430.]),
+        ("INFO1", [300., 60., 480., 80.]),
+        ("TOGGLE1", [300., 100., 316., 116.]),
+        ("TOGGLE2", [340., 100., 356., 116.]),
+        ("TOGGLE3", [380., 100., 396., 116.]),
+        ("MOD01_MINUS", [300., 140., 320., 160.]),
+        ("MOD01_PLUS", [340., 140., 360., 160.]),
+        ("SESS_LIST", [20., 80., 220., 400.]),
+        ("SESS_TITLE_AREA", [20., 50., 220., 70.]),
+        ("INFO7", [300., 200., 500., 260.]),
+    ] {
+        panel.regions.push(Region {
+            name: format!("NETWORK_HOST_{name}"),
+            part: 0,
+            bounds,
+        });
+    }
+    let mut catalog = Catalog::default();
+    for i in 0..24 {
+        catalog
+            .register(
+                openmt2001::level_catalog::Registration {
+                    id: 300000 + i,
+                    directory: format!("net{i}").into_bytes(),
+                    labels: Labels::Literal {
+                        title: b"Level".to_vec(),
+                        description: b"AA ".repeat(240),
+                    },
+                    checksum: 0,
+                },
+                false,
+                true,
+            )
+            .unwrap();
+    }
+    let mut state = State::open(catalog, b"Player", None, &panel.options, |_| Ok(3)).unwrap();
+    state
+        .set_maps(
+            (0..24)
+                .map(|i| format!("map{i}.lua").into_bytes())
+                .collect(),
+            Some(0),
+        )
+        .unwrap();
+    (panel, state)
+}
+#[cfg(test)]
+mod held_setup_tests {
+    use super::*;
+    #[test]
+    fn held_edits_rows_focus_and_all_arrows_match_original_phases() {
+        for network in [false, true] {
+            let (mut panel, mut state) = held_fixture();
+            if network {
+                panel.network_mode();
+            }
+            let mut input = Input::default();
+            let mut sample = |state: &mut State, p, down, service| {
+                input
+                    .sample(&panel, state, p, down, service, &mut |_| Ok(3))
+                    .unwrap()
+            };
+            sample(&mut state, Some([350., 150.]), true, false);
+            assert_eq!(state.modifier.value(), 1100);
+            for _ in 1..=10 {
+                sample(&mut state, Some([350., 150.]), true, true);
+            }
+            assert_eq!(state.modifier.value(), 1100);
+            sample(&mut state, Some([350., 150.]), true, true);
+            assert_eq!(state.modifier.value(), 1200);
+            sample(&mut state, None, false, false);
+            assert_eq!(state.modifier.value(), 1200);
+            sample(&mut state, Some([348., 108.]), true, false);
+            sample(&mut state, None, false, false);
+            assert_eq!(state.catalog.difficulty, 1);
+            sample(&mut state, Some([320., 70.]), true, false);
+            state.text("X");
+            assert_eq!(state.name, b"PlayerX");
+            sample(&mut state, None, false, false);
+            for (p, row) in [([30., 86.], 0), ([30., 98.], 1)] {
+                sample(&mut state, Some(p), true, true);
+                assert_eq!(state.selected, Some(row));
+            }
+            for (p, row) in [([30., 322.], 0), ([30., 334.], 1)] {
+                sample(&mut state, Some(p), true, true);
+                assert_eq!(state.map_selected, Some(row));
+            }
+            sample(&mut state, None, false, false);
+            // Every enabled condition/description/map arrow uses the same counter.
+            for action in [
+                Action::Scroll {
+                    description: false,
+                    part: 1,
+                },
+                Action::Scroll {
+                    description: true,
+                    part: 1,
+                },
+                Action::MapScroll { part: 1 },
+            ] {
+                let b = match action {
+                    Action::Scroll { description, .. } => panel.slider(description).unwrap(),
+                    _ => panel.map_slider().unwrap(),
+                };
+                let b = ui::slider_arrows(b, true)[1];
+                let p = Some([(b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5]);
+                let first = |s: &State| match action {
+                    Action::Scroll {
+                        description: false, ..
+                    } => s.first,
+                    Action::Scroll {
+                        description: true, ..
+                    } => s.description_first,
+                    _ => s.map_first,
+                };
+                let before = first(&state);
+                sample(&mut state, p, true, false);
+                assert_eq!(first(&state), before + 1);
+                for _ in 1..=10 {
+                    sample(&mut state, p, true, true);
+                }
+                assert_eq!(first(&state), before + 1);
+                sample(&mut state, p, true, true);
+                assert_eq!(first(&state), before + 2);
+                sample(&mut state, None, false, false);
+                assert_eq!(first(&state), before + 2);
+            }
+        }
     }
 }
