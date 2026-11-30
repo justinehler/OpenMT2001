@@ -469,51 +469,6 @@ impl PickerInput {
         }
     }
 }
-#[derive(Clone, Copy, PartialEq)]
-pub(crate) enum PickerControl {
-    Row,
-    Radio,
-    Repeat,
-}
-#[derive(Default)]
-pub(crate) struct PickerInput {
-    radio: Option<(u8, usize)>,
-    // Each original arrow owns its counter; leaving pauses it until re-entry.
-    repeats: Vec<((u8, usize), ui::ButtonRepeat)>,
-}
-impl PickerInput {
-    pub(crate) fn cancel(&mut self) {
-        self.radio = None;
-        self.repeats.clear();
-    }
-    pub(crate) fn sample(
-        &mut self,
-        target: Option<((u8, usize), PickerControl)>,
-        service: bool,
-    ) -> bool {
-        let previous = self.radio;
-        self.radio = target
-            .filter(|(_, kind)| *kind == PickerControl::Radio)
-            .map(|(key, _)| key);
-        let Some((key, kind)) = target else {
-            return false;
-        };
-        match kind {
-            PickerControl::Row => true,
-            PickerControl::Radio => previous != Some(key),
-            PickerControl::Repeat => {
-                if let Some((_, repeat)) = self.repeats.iter_mut().find(|(id, _)| *id == key) {
-                    service && repeat.held()
-                } else {
-                    let mut repeat = ui::ButtonRepeat::default();
-                    repeat.press();
-                    self.repeats.push((key, repeat));
-                    true
-                }
-            }
-        }
-    }
-}
 fn held_entry_click(last: &mut Option<(u8, usize)>, target: Option<(u8, usize)>) -> bool {
     let play = target.is_some() && target != *last;
     *last = target;
