@@ -1244,6 +1244,9 @@ enum FreshRequest {
         query: citizen::Query,
         reply: mpsc::Sender<Result<Option<citizen::Snapshot>, String>>,
     },
+    CitizenShortcutGate {
+        reply: mpsc::Sender<u8>,
+    },
     NextCitizen {
         after: Option<usize>,
         reply: mpsc::Sender<Result<Option<citizen::Snapshot>, String>>,
@@ -2501,7 +2504,7 @@ impl Intro {
             gates.text_entry |= view.chat_panel.open;
             gates.suppressed = pause_keys::suppressed(&self.assets.process_runtime)?;
         }
-        self.dispatch_camera_shortcut(sample);
+        self.dispatch_camera_shortcut(sample)?;
         self.pause_keys.dispatch(sample, gates, &mut self.focus)?;
         // 0x4ba88d: Alt+F5 has only the city and media/sequence gates.
         let capture_active = screenshot::Input::is_f5_press(sample)
@@ -2518,7 +2521,63 @@ impl Intro {
         )?;
         Ok(())
     }
-    fn dispatch_camera_shortcut(&mut self, sample: process_frontend::PhysicalSample) {
+    fn dispatch_camera_shortcut(
+        &mut self,
+        sample: process_frontend::PhysicalSample,
+    ) -> Result<(), process_frontend::PhysicalInputError> {
+        use process_frontend::{PhysicalInputError, PhysicalSample};
+        if matches!(sample, PhysicalSample::Unfocus)
+            && let Some(view) = &mut self.inspection
+        {
+            view.citizen.shortcut_input.clear();
+        }
+        if let PhysicalSample::Key {
+            key: winit::keyboard::PhysicalKey::Code(winit::keyboard::KeyCode::KeyG),
+            down,
+            repeat,
+        } = sample
+            && !self.focus_pending()
+            && let Some(view) = &mut self.inspection
+            && let Some(sender) = &view._fresh_session
+        {
+            let query = if down && !repeat {
+                let (reply, result) = mpsc::channel();
+                sender
+                    .send(FreshRequest::CitizenShortcutGate { reply })
+                    .map_err(|e| PhysicalInputError::GateRead {
+                        gate: "resident selected-level",
+                        cause: e.to_string(),
+                    })?;
+                Some(result)
+            } else {
+                None
+            };
+            view.citizen.shortcut_input.push(sample, query);
+            return self.poll_resident_shortcuts();
+        }
+        self.apply_camera_shortcut(sample, None)
+    }
+    fn poll_resident_shortcuts(&mut self) -> Result<(), process_frontend::PhysicalInputError> {
+        while let Some((sample, busy)) = self
+            .inspection
+            .as_mut()
+            .and_then(|v| v.citizen.shortcut_input.poll())
+        {
+            // This value was captured from the Session's actual selected record
+            // before polling the edge; later UI callbacks cannot replace it.
+            let busy = busy.map_err(|cause| process_frontend::PhysicalInputError::GateRead {
+                gate: "resident selected-level",
+                cause,
+            })?;
+            self.apply_camera_shortcut(sample, Some(busy))?;
+        }
+        Ok(())
+    }
+    fn apply_camera_shortcut(
+        &mut self,
+        sample: process_frontend::PhysicalSample,
+        resident_busy: Option<u8>,
+    ) -> Result<(), process_frontend::PhysicalInputError> {
         let mut gates = camera_keys::Gates::default();
         if matches!(
             sample,
@@ -2558,16 +2617,30 @@ impl Intro {
                 && view.camera_producer.is_some()
                 && !self.engine_page.visible()
                 && !view.strategic
-                && !view
-                    .live_status
-                    .as_ref()
-                    .is_some_and(|s| s.tutorial_session)
+                && resident_busy == Some(0)
                 && view
                     .camera_navigation
                     .as_ref()
                     .is_none_or(|n| n.mode() == 0)
                 && pause_keys::suppressed(&self.assets.process_runtime)
                     .is_ok_and(|blocked| !blocked);
+            if resident_busy.is_some() {
+                // The ordinary presentation owns chat's requested-open state.
+                // A supplied native graph uses its own actual installed +345;
+                // neither route substitutes key focus or the panel's body vote.
+                let chat = view
+                    .ui_graph
+                    .as_ref()
+                    .map_or_else(
+                        || Ok(view.chat_panel.chat_guard57e794_plus345()),
+                        |graph| graph.chat_guard57e794_plus345(),
+                    )
+                    .map_err(|cause| process_frontend::PhysicalInputError::GateRead {
+                        gate: "resident chat",
+                        cause,
+                    })?;
+                gates.resident_cycle &= chat == 0;
+            }
             if let Some(graph) = &view.ui_graph {
                 // The installed UI owns text focus on this route, including
                 // chat. The native continuation is not the live input route.
@@ -2605,6 +2678,7 @@ impl Intro {
                 }
             }
         }
+        Ok(())
     }
     fn refresh_inspection_projection(&mut self) -> Result<(), String> {
         if let Some(view) = &mut self.inspection {
@@ -2663,6 +2737,9 @@ impl Intro {
         Ok(())
     }
     fn inspection_update(&mut self) -> Result<(), String> {
+        if let Err(error) = self.poll_resident_shortcuts() {
+            eprintln!("Resident shortcut gate: {error:?}");
+        }
         if self
             .inspection
             .as_ref()
