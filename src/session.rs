@@ -1862,7 +1862,11 @@ impl<'data> Session<'data> {
             )?;
         }
         if skirmish.is_some() || saved_net {
-            scenarios::register_maps(&mut scripts.runtime, input.scripts)?;
+            if let Some(stage) = connected {
+                scenarios::register_staged_maps(&mut scripts.runtime, &stage.scripts)?;
+            } else {
+                scenarios::register_maps(&mut scripts.runtime, input.scripts)?;
+            }
             let relative = format!("{}/initialpref.lua", input.scenario);
             scripts
                 .runtime

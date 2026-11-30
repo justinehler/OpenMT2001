@@ -109,6 +109,18 @@ and item. Repeated reads do not multiply notices. An unexpected runtime read
 outside the catalogue is a migration defect with a named call-site diagnostic,
 not a request to read arbitrary executable bytes.
 
+### Keeping new reads inside the boundary
+
+`python3 tools/check_exe_reads.py` runs in CI and fails a change that adds a
+read of the executable by address or file offset outside `src/executable/`,
+`src/game_data*` and `src/pe*`. `.github/exe-read-baseline` records the reads
+that have not moved behind the layer yet, as a count per file; it only shrinks.
+After removing reads, run the check with `--update`. An entry left too high is
+reported as a warning rather than a failure, so that two changes which pass
+separately cannot break the main branch together. It reads source text, so it
+is a guard against ordinary new code rather than proof of closure: N12 still
+needs its own audit.
+
 ## Catalogue and count basis
 
 The N0 implementation starts in `game_data`: declare an owned `GameItem` and
