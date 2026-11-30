@@ -7,8 +7,9 @@ use super::{
 use crate::game_data::{
     Absence, GameItem, ItemKey, Requirement, SourceId, StoreBuilder, transport::*,
 };
+use crate::gameplay_values;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 pub(super) mod shapes;
 
 const EXECUTE: u32 = 0x2000_0000;
@@ -368,59 +369,6 @@ impl<'a, 'b> Extractor<'a, 'b> {
             gate_height,
         })
     }
-    fn signals(&self) -> Result<RoadSignals, Absence> {
-        if let (Some(a), Some(b)) = (self.bytes(0x539b80, 32)?, self.bytes(0x539ba4, 32)?) {
-            return Ok(RoadSignals {
-                patterns: [
-                    a.try_into().map_err(|_| Absence::Malformed)?,
-                    b.try_into().map_err(|_| Absence::Malformed)?,
-                ],
-            });
-        }
-        let mut candidates = BTreeSet::new();
-        for code in code_sections(self.raw) {
-            // Indexed byte load of phase A, followed by indexed comparisons
-            // of phase B for the two signal states already understood by Signals.
-            for (offset, b) in code.windows(6).enumerate() {
-                if !shapes::BYTE_INDEXED.matches(b) || b[1] & 7 == 4 {
-                    continue;
-                }
-                let a = word(b, 2);
-                let mut comparisons: BTreeMap<u32, BTreeSet<u8>> = BTreeMap::new();
-                for c in code[offset..code.len().min(offset + 96)].windows(7) {
-                    if shapes::BYTE_COMPARE.matches(c) && c[1] & 7 == b[1] & 7 {
-                        comparisons.entry(word(c, 2)).or_default().insert(c[6]);
-                    }
-                }
-                for (other, states) in comparisons {
-                    // The source uses two distinct comparisons of the second
-                    // phase table. Their immediate values are never signatures.
-                    if states.len() >= 2
-                        && a != other
-                        && data(self.raw, a, 32)
-                        && data(self.raw, other, 32)
-                    {
-                        candidates.insert([a, other]);
-                    }
-                }
-            }
-        }
-        let [a, b] = unique(candidates)?;
-        Ok(RoadSignals {
-            patterns: [
-                self.raw
-                    .at(UserVa(a), 32)
-                    .map_err(|_| Absence::Malformed)?
-                    .try_into()
-                    .map_err(|_| Absence::Malformed)?,
-                self.raw
-                    .at(UserVa(b), 32)
-                    .map_err(|_| Absence::Malformed)?
-                    .try_into()
-                    .map_err(|_| Absence::Malformed)?,
-            ],
-        })
-    }
     fn geometry(&self) -> Result<RoadGeometry, Absence> {
         let table = |canonical, addition| -> Result<[[u32; 4]; 12], Absence> {
             let bytes = if let Some(bytes) = self.bytes(canonical, 192)? {
@@ -540,7 +488,7 @@ pub(super) fn extract(raw: &RawPe<'_>, builder: &mut StoreBuilder) -> Result<(),
         builder,
         ROAD_SIGNALS,
         "Road traffic",
-        source.as_ref().map_err(|e| *e).and_then(|s| s.signals()),
+        Ok(gameplay_values::transport::ROAD_SIGNALS),
     )?;
     install(
         builder,

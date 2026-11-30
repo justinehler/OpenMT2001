@@ -7,6 +7,7 @@ use super::{
 use crate::game_data::{
     Absence, GameItem, ItemKey, Requirement, SourceId, StoreBuilder, presentation::*,
 };
+use crate::gameplay_values;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, sync::OnceLock};
 
@@ -188,18 +189,6 @@ impl<'a> Source<'a> {
         }
         self.raw.file_at(span).map_err(|_| Absence::Malformed)
     }
-    fn lights(&self, trees: &Result<(Trees, usize), Absence>) -> Result<PulseLights, Absence> {
-        let offset = trees
-            .as_ref()
-            .map_err(|e| *e)?
-            .1
-            .checked_sub(104)
-            .ok_or(Absence::Malformed)?;
-        // Drawing/scheduling refer to the first level and color, the later
-        // colors and the last size. Adjacency alone cannot identify these rows.
-        let bytes = self.related(offset, 96, &[8, 16, 2 * 24 + 16, 3 * 24 + 16, 3 * 24 + 20])?;
-        decode_lights(bytes).ok_or(Absence::Malformed)
-    }
     fn halos(&self, trees: &Result<(Trees, usize), Absence>) -> Result<LightHalos, Absence> {
         let offset = trees
             .as_ref()
@@ -247,23 +236,6 @@ fn decode_trees(bytes: &[u8]) -> Option<Trees> {
         angles,
         multipliers,
     })
-}
-fn decode_lights(bytes: &[u8]) -> Option<PulseLights> {
-    let rows = std::array::from_fn(|i| {
-        let r = &bytes[i * 24..];
-        PulseRow {
-            counter: word(r),
-            period: word(&r[4..]),
-            level: word(&r[8..]) as i32,
-            rising: r[12] != 0,
-            color: word(&r[16..]),
-            size: word(&r[20..]),
-        }
-    });
-    (!rows
-        .iter()
-        .any(|r| r.period == 0 || r.level != 0 || r.color >> 24 != 0))
-    .then_some(PulseLights { rows })
 }
 fn decode_materials(bytes: &[u8]) -> Option<Materials> {
     // 488050's 45 groups each register sixteen textures; retained consumer
@@ -337,7 +309,12 @@ fn insert<T: GameItem>(
 pub(super) fn extract(raw: &RawPe<'_>, builder: &mut StoreBuilder) -> Result<(), String> {
     let source = Source::new(raw);
     let trees = source.trees();
-    insert(builder, PULSE_LIGHTS, "Pulse lights", source.lights(&trees))?;
+    insert(
+        builder,
+        PULSE_LIGHTS,
+        "Pulse lights",
+        Ok(gameplay_values::render::PULSE_LIGHTS),
+    )?;
     let halos = source.halos(&trees);
     insert(builder, LIGHT_HALOS, "Road light halos", halos)?;
     insert(builder, TREES, "Trees", trees.map(|(v, _)| v))?;
