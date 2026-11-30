@@ -472,7 +472,7 @@ impl Assets {
         poses: &[Pose],
         podium_x: Option<u32>,
     ) -> Result<Vec<OwnedDraw>, String> {
-        if poses.len() < 9 || (poses.len() - 7) % 2 != 0 {
+        if poses.len() < 9 || !(poses.len() - 7).is_multiple_of(2) {
             return Err("Auction marker layout missing roster seats".into());
         }
         let mut draws = self.draws(&poses[..6])?;
