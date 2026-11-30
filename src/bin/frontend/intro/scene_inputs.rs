@@ -996,6 +996,7 @@ impl SceneInputs {
                                 {
                                     host.fail(error);
                                 }
+                                host.finish_prompt_callback(&session);
                                 last_tick = Instant::now();
                                 if let Some(reply) = reply {
                                     let _ = reply.stall_send(

@@ -232,6 +232,47 @@ fn synthetic_assets() -> Assets {
     }
 }
 
+#[test]
+fn expired_prompt_snapshot_prepares_while_the_worker_holds_the_queue_lock() {
+    let assets = synthetic_assets();
+    let worker = SharedState::for_worker();
+    worker.lock().submit(Request {
+        script: None,
+        dialog: Some(crate::human_dialog::Dialog {
+            title: 0,
+            body: 1,
+            portrait: crate::human_dialog::NO_PORTRAIT,
+            timeout_ticks: Some(0),
+            ..Default::default()
+        }),
+        title: 0,
+        body: 1,
+        dismissal_id: 0,
+        card: None,
+    });
+    let snapshot = worker.snapshot([5.; 2]).unwrap();
+    let (locked, ready) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let shared = worker.clone();
+    let thread = std::thread::spawn(move || {
+        let mut state = shared.lock();
+        assert!(state.timeout_event().is_some());
+        state.finish_dismiss(vec![]);
+        locked.send(()).unwrap();
+        released.recv().unwrap();
+    });
+    ready.recv().unwrap();
+    // The worker has expired the live head and still holds its queue lock.
+    // This is the surface preparation used by prepare_snapshot, whose only
+    // state argument is an owned Snapshot, never a MutexGuard or SharedState.
+    let surfaces = assets.snapshot_surfaces(&snapshot, [0.; 2]);
+    release.send(()).unwrap();
+    thread.join().unwrap();
+    assert!(!surfaces.unwrap().is_empty());
+    // A later frame finds no head and skips preparation altogether.
+    assert!(worker.snapshot([5.; 2]).is_none());
+}
+
 fn abandonment_state(portrait: u32) -> State {
     let dialog = crate::human_dialog::Dialog {
         portrait,

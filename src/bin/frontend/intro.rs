@@ -1310,7 +1310,7 @@ struct Inspection {
     snapshot_tick: u32,
     card_input: crate::card_panel::Input,
     card_selection: Option<(i32, i32)>,
-    prompts: crate::prompt::State,
+    prompts: crate::prompt::SharedState,
     event_list: crate::event_list::View,
     stats_panel: crate::stats_panel::View,
     market_share_panel: crate::market_share_panel::View,
@@ -1647,8 +1647,11 @@ impl Intro {
             // 0x49e860 switches to UI mode 4, which stops the city's interface
             // group: a prompt left under Options gets no Return or Backspace.
             self.dialog_keys.event1(None);
-        } else if let Some(id) = self.dialog_keys.event1(Some(&mut view.prompts)) {
-            view.dismiss_prompt(id)?;
+        } else {
+            let callback = self.dialog_keys.event1(Some(&mut view.prompts.lock()));
+            if let Some(id) = callback {
+                view.dismiss_prompt(id)?;
+            }
         }
         Ok(())
     }

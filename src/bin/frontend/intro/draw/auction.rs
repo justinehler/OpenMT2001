@@ -125,17 +125,16 @@ impl Intro {
                     );
                 }
             }
-            if view.prompts.visible()
-                && let Some(menu) = &self.menu
-            {
-                view.prompts.cursor(
+            if let Some(menu) = &self.menu
+                && let Some(snapshot) = view.prompts.snapshot(
                     view.pointer
                         .map(|p| p.map(|v| v as f32 * 0.5))
                         .unwrap_or([-1.; 2]),
-                );
-                let panel = menu.prompt_assets().prepare_positioned(
+                )
+            {
+                let panel = menu.prompt_assets().prepare_snapshot(
                     &self.renderer,
-                    &view.prompts,
+                    &snapshot,
                     view.live_status.as_ref().map_or([0.; 2], |status| {
                         status.tutorial_interaction.prompt_offset()
                     }),

@@ -105,8 +105,9 @@ pub struct Status {
     pub pause_banner: Option<u32>,
     pub ticks: u32,
     pub interface_ticks: u64,
-    /// Delivered updates of the normal modal UI group, after the central gate.
+    /// Delivered normal-modal panel visits, including promotion revisits.
     pub prompt_updates: u64,
+    pub prompt_state: prompt_queue::SharedState,
     pub year: u32,
     pub hour: u32,
     /// Original822d48 fraction within the625-tick hour.
@@ -376,6 +377,8 @@ pub struct Host {
     pending_presentation: std::collections::BTreeSet<u32>,
     pending_prompts: Vec<prompt_queue::Request>,
     prompt_promotions_seen: usize,
+    prompt_closes_seen: usize,
+    prompt_state: prompt_queue::SharedState,
     announcement_dispatch: openmt2001::ai_messages::offers::auction::announcement::Dispatch,
     interface_ticks: u64,
     prompt_updates: u64,
@@ -646,6 +649,8 @@ impl Host {
             pending_presentation: Default::default(),
             pending_prompts: Vec::new(),
             prompt_promotions_seen: 0,
+            prompt_closes_seen: 0,
+            prompt_state: prompt_queue::SharedState::for_worker(),
             announcement_dispatch: Default::default(),
             interface_ticks: 0,
             prompt_updates: 0,
@@ -1066,6 +1071,7 @@ impl Host {
         session: &Session<'_>,
     ) -> Result<(), String> {
         if let Some(state) = state {
+            self.collect_prompt_promotions();
             self.announcement_dispatch = state.announcement_dispatch;
             self.prompt_promotions_seen = self.pending_prompts.len();
             self.interface_ticks = state.interface_ticks;
@@ -1573,6 +1579,7 @@ impl Host {
         self.collect_prompt_promotions();
         let prompts = std::mem::take(&mut self.pending_prompts);
         self.prompt_promotions_seen = 0;
+        self.prompt_closes_seen = 0;
         let auction_notice =
             match openmt2001::auction_notice::Notice::from_session(session, self.auction_seconds) {
                 Ok(notice) => notice,
@@ -1745,6 +1752,7 @@ impl Host {
             ticks: session.world.clock.timing[0],
             interface_ticks: self.interface_ticks,
             prompt_updates: self.prompt_updates,
+            prompt_state: self.prompt_state.clone(),
             year: 1930 + session.world.clock.calendar[2] * 10 + session.world.clock.calendar[1],
             hour: session.world.clock.hour(),
             hour_fraction: session.world.clock.timing[2],
@@ -2967,6 +2975,7 @@ impl Host {
             && connection.synchronization.samples.dialogs.dismiss(reply)
         {
             self.collect_synchronization_dialog(session);
+            self.finish_prompt_callback(session);
             return Ok(());
         }
         if reply.callback == openmt2001::human_dialog::quit::CITY_CALLBACK {
@@ -3083,6 +3092,7 @@ impl Host {
         if script && reply.context == 0 {
             session.hooks.close_script_prompt(false);
         }
+        self.finish_prompt_callback(session);
         Ok(())
     }
     /// 0x4e2740: a client whose authority connection ended has already lost its
@@ -3271,26 +3281,98 @@ impl Host {
         &self,
     ) -> openmt2001::ai_messages::offers::auction::announcement::Dispatch {
         let mut dispatch = self.announcement_dispatch;
-        if self.pending_prompts.len() > self.prompt_promotions_seen {
+        if self.pending_prompts.len() > self.prompt_promotions_seen
+            || self.prompt_state.lock().promotion_pending()
+        {
             dispatch.show_message();
         }
         dispatch
     }
     fn collect_prompt_promotions(&mut self) {
-        if self.pending_prompts.len() > self.prompt_promotions_seen {
+        let mut state = self.prompt_state.lock();
+        let start = self.prompt_promotions_seen;
+        let closes: Vec<_> = self.pending_prompt_closes[self.prompt_closes_seen..]
+            .iter()
+            .map(|at| at - start)
+            .collect();
+        state.apply_requests(self.pending_prompts[start..].to_vec(), &closes);
+        if state.take_promotion() {
             self.announcement_dispatch.show_message();
         }
         self.prompt_promotions_seen = self.pending_prompts.len();
+        self.prompt_closes_seen = self.pending_prompt_closes.len();
     }
-    fn advance_prompt_updates(&mut self, pause: &openmt2001::pause::State) {
-        if !self.policy.calendar.suppress_rollover_query && pause.bytes[3] as i8 <= 0 {
-            self.prompt_updates = self.prompt_updates.wrapping_add(u64::from(
-                openmt2001::time_panel::instance_passes(
-                    self.interface_mode(),
-                    self.policy.scheduler.iterations,
-                )[0],
-            ));
+
+    /// Finish the callback before freeing its slot, admitting callback-created
+    /// messages while the old allocation is still active (429d50).
+    pub fn finish_prompt_callback(&mut self, session: &Session<'_>) {
+        self.collect_script_prompts(session);
+        self.collect_prompt_promotions();
+        self.prompt_state.lock().finish_dismiss(vec![]);
+        self.collect_prompt_promotions();
+    }
+
+    fn visit_prompt(
+        &mut self,
+        session: &mut Session<'_>,
+        assets: &CommandAssets<'_, '_>,
+    ) -> Result<(), String> {
+        let event = self.prompt_state.lock().timeout_event();
+        match event {
+            Some(prompt_queue::TimeoutEvent::Dismiss(id)) => {
+                session.dispatch_session_event(
+                    "InterfacePromptDismiss",
+                    id as i32,
+                    assets,
+                    true,
+                )?;
+                self.finish_prompt_callback(session);
+            }
+            Some(prompt_queue::TimeoutEvent::Dialog(reply)) => {
+                self.human_dialog_reply(session, assets, reply)?;
+            }
+            None => {}
         }
+        self.collect_prompt_promotions();
+        Ok(())
+    }
+    /// Deliver callbacks before reading each panel's live next link. The
+    /// callback may admit messages or request promotions during this pass.
+    fn walk_interface(
+        &mut self,
+        pause: &openmt2001::pause::State,
+        mut visit: impl FnMut(
+            &mut Self,
+            openmt2001::ai_messages::offers::auction::announcement::Panel,
+        ) -> Result<(), String>,
+    ) -> Result<(), String> {
+        use openmt2001::ai_messages::offers::auction::announcement::Panel;
+        self.collect_prompt_promotions();
+        if self.policy.calendar.suppress_rollover_query || pause.bytes[3] as i8 > 0 {
+            return Ok(());
+        }
+        for _ in 0..self.policy.scheduler.iterations {
+            let mut next = Some(self.announcement_dispatch.first());
+            while let Some(panel) = next {
+                self.announcement_dispatch.enter(panel);
+                if panel != Panel::Message
+                    || openmt2001::time_panel::instance_passes(self.interface_mode(), 1)[0] != 0
+                {
+                    if panel == Panel::Message {
+                        self.prompt_updates = self.prompt_updates.wrapping_add(1);
+                    }
+                    visit(self, panel)?;
+                    self.collect_prompt_promotions();
+                }
+                next = self.announcement_dispatch.next(panel);
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn advance_prompt_updates(&mut self, pause: &openmt2001::pause::State) {
+        self.walk_interface(pause, |_, _| Ok(())).unwrap();
     }
     /// The UI mode 0x4b5370 leaves the interface groups in. Statistics
     /// (0x49dcb0) and Options (0x49e860) both switch to mode 4, whose
@@ -3303,29 +3385,9 @@ impl Host {
             u32::from(self.auction.is_some())
         }
     }
-    fn interface_tick(
-        &mut self,
-        session: &mut Session<'_>,
-        assets: &CommandAssets<'_, '_>,
-    ) -> Result<(), String> {
-        self.begin_presentation(session)?;
-        self.apply_restored_presentation(session.take_restored_presentation())?;
-        self.event_list_opening = false;
-        self.interface_ticks = self.interface_ticks.wrapping_add(1);
-        if let Some(connection) = &session.connected {
-            connection.worker.tick_chat();
-        }
-        self.collect_prompt_promotions();
-        let announcement_updates = if self.policy.calendar.suppress_rollover_query
-            || session.world.city.pause.bytes[3] as i8 > 0
-        {
-            0
-        } else {
-            self.announcement_dispatch
-                .advance(self.policy.scheduler.iterations)
-        };
+    fn visit_announcement(&mut self, session: &mut Session<'_>) -> Result<(), String> {
         session.advance_interface_tick(
-            announcement_updates,
+            1,
             self.policy.calendar.suppress_rollover_query,
             |event| {
                 use openmt2001::ai_messages::offers::auction::announcement::Call;
@@ -3360,7 +3422,27 @@ impl Host {
                 }
             },
         )?;
-        self.advance_prompt_updates(&session.world.city.pause);
+        Ok(())
+    }
+    fn interface_tick(
+        &mut self,
+        session: &mut Session<'_>,
+        assets: &CommandAssets<'_, '_>,
+    ) -> Result<(), String> {
+        self.begin_presentation(session)?;
+        self.apply_restored_presentation(session.take_restored_presentation())?;
+        self.event_list_opening = false;
+        self.interface_ticks = self.interface_ticks.wrapping_add(1);
+        if let Some(connection) = &session.connected {
+            connection.worker.tick_chat();
+        }
+        self.walk_interface(&session.world.city.pause.clone(), |host, panel| {
+            use openmt2001::ai_messages::offers::auction::announcement::Panel;
+            match panel {
+                Panel::Message => host.visit_prompt(session, assets),
+                Panel::Announcement => host.visit_announcement(session),
+            }
+        })?;
         if self.policy.calendar.suppress_rollover_query
             || session.world.city.pause.bytes[3] as i8 > 0
         {
