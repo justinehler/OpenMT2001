@@ -6,6 +6,7 @@ impl Intro {
         if let Some(worker) = &mut self.camera_worker {
             if let Some(result) = worker.poll() {
                 let custody = worker.take_custody();
+                let end_failure = worker.take_end_failure();
                 self.camera_worker = None;
                 let result = result.and_then(|()| {
                     if let Some(process) = &self.process_frontend {
@@ -30,6 +31,8 @@ impl Intro {
                         menu.single.busy = false;
                         menu.invalidate();
                     }
+                } else if let Some(error) = end_failure {
+                    self.recover_direct_end(error)?;
                 }
             }
         }

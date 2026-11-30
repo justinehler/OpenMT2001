@@ -322,13 +322,16 @@ fn all_invalid_frame_classes_and_replay_are_rejected_before_effects() {
     bad[8..12].copy_from_slice(&length.to_le_bytes());
     invalid.push(bad);
     invalid.push(vec![0; codec::MAX_FRAME + 1]);
-    // Empty human name, with lengths adjusted so rejection is semantic.
+    // An occupied lobby row may now have an empty name. Its wire lengths
+    // remain exact, and it is distinct from the NUL-name rejection above.
     let mut bad = valid.clone();
     bad.remove(85);
     bad[84] = 0;
     let length = (bad.len() - codec::HEADER) as u32;
     bad[8..12].copy_from_slice(&length.to_le_bytes());
-    invalid.push(bad);
+    let empty = codec::decode(&bad).unwrap();
+    assert!(matches!(&empty.message, Message::Roster { rows, .. } if rows[0].name.is_empty()));
+    assert_eq!(codec::encode(&empty).unwrap(), bad);
     for (range, replacement) in [
         (36..40, vec![0; 4]),
         (40..44, f32::NAN.to_bits().to_le_bytes().to_vec()),

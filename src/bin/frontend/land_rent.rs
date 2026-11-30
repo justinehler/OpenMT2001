@@ -1,4 +1,5 @@
 //! Original401a80 Land Rent rows. Saved memberships and live links are distinct inputs.
+use openmt2001::executable::text_fields::TextEntry;
 use openmt2001::pe::PeImage;
 #[derive(Clone, Debug)]
 pub struct Business {
@@ -160,9 +161,7 @@ pub fn from_memberships(
                 rows_in_order.push(Business {
                     slot,
                     owner: b[0xa],
-                    label: u32::from_le_bytes(
-                        image.at(0x53a968 + kind * 0x74, 4)?.try_into().unwrap(),
-                    ),
+                    label: image.text_id(TextEntry::BusinessPlural(kind))?,
                     rent: u16::from_le_bytes(b[0x18..0x1a].try_into().unwrap()),
                 });
             }

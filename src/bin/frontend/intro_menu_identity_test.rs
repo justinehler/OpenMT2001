@@ -13,6 +13,8 @@ fn menu_profile_identity_reaches_live_hud_with_and_without_locator() {
         let language = executable_path.parent().unwrap().parent().unwrap()
             .join("US/language/usa");
         let inputs = SceneInputs {
+        game_data: test_game_data(&executable),
+        capabilities: openmt2001::executable::notice::Report::current(),
             process_runtime: None, //legacy fixture, not a process-owner assertion
             compatibility: crate::compatibility::Mode::StrictV14,
             style: test_board_style(&executable), time_runtime: Default::default(),
@@ -113,6 +115,8 @@ fn proven_tutorial_menu_rows_launch_retained_city_worker() {
                 .join("US/language/usa");
             let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("FRONTEND");
             let inputs = Arc::new(SceneInputs {
+        game_data: test_game_data(&executable),
+        capabilities: openmt2001::executable::notice::Report::current(),
             process_runtime: None, //legacy fixture, not a process-owner assertion
             compatibility: crate::compatibility::Mode::default(),
                 style: test_board_style(&executable),

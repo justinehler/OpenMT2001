@@ -1,4 +1,5 @@
 //! Original prompt text wrapping (4e7a90), retained separately from host input.
+use crate::executable::text_fields::TextEntry;
 mod shared;
 pub use shared::{SharedState, Snapshot};
 pub fn wrap(tab: &[u8], text: &[u8], width: i32) -> Result<(Vec<usize>, Vec<u8>), String> {
@@ -256,8 +257,7 @@ pub fn card_request(
     if character >= 10 {
         return Err("card notice character outside original portrait registry".into());
     }
-    let row = crate::event_cards::lifecycle::card_row(image, notice.card)?;
-    let text = u32::from_le_bytes(row[4..8].try_into().unwrap());
+    let text = image.text_id(TextEntry::EventBody(notice.card))?;
     Ok(Request {
         script: None,
         dialog: None,

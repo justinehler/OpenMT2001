@@ -1,5 +1,6 @@
 //! Original40f260 Locator business list and live report navigation.
 use crate::ui::{self, Surface};
+use openmt2001::executable::text_fields::TextEntry;
 #[path = "locator/activity.rs"]
 pub mod activity;
 #[path = "locator/citizen_panel.rs"]
@@ -756,11 +757,7 @@ impl Assets {
             tab,
             strings: strings.iter().map(|s| s.to_vec()).collect(),
             citizen_business_labels: (0..45)
-                .map(|i| {
-                    Ok(u32::from_le_bytes(
-                        image.at(0x53a964 + i * 116, 4)?.try_into().unwrap(),
-                    ))
-                })
+                .map(|i| image.text_id(TextEntry::BusinessName(i)))
                 .collect::<Result<Vec<_>, String>>()?
                 .try_into()
                 .unwrap(),

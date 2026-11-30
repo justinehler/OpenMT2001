@@ -1,4 +1,5 @@
 //! Original48bc70 human inbox presentation and41bb20 card receipt.
+use crate::executable::text_fields::TextEntry;
 use crate::{
     pe::PeImage,
     player_manager::{Player, put, word},
@@ -60,12 +61,7 @@ fn title(player: &Player, world: &World<'_, '_>, city: bool) -> Result<u32, Stri
     ))
 }
 fn category_name(category: u32, world: &World<'_, '_>) -> Result<u32, String> {
-    Ok(word(
-        world
-            .image
-            .at(0x5385a0u32.wrapping_add(category.wrapping_mul(88)), 4)?,
-        0,
-    ))
+    world.image.text_id(TextEntry::CategoryLabel(category))
 }
 fn packet_category_name(player: &Player, world: &World<'_, '_>) -> Result<u32, String> {
     let category = world

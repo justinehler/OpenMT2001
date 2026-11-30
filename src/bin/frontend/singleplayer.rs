@@ -4091,11 +4091,11 @@ mod campaign_description_tests {
 
     #[test]
     #[cfg(feature = "capture")]
-    #[ignore = "requires SHA-pinned supplied assets, offscreen GPU and output directory"]
+    #[ignore = "requires SHA-pinned supplied assets and offscreen GPU"]
     fn capture_starting_out_description_component() {
         let supplied = Supplied::read();
         let mut panel = supplied.panel();
-        let output = PathBuf::from(std::env::var("OPENMT2001_DESCRIPTION_CAPTURE_DIR").unwrap());
+        let output = openmt2001::fixtures::scratch("DESCRIPTION_CAPTURE_DIR");
         assert!(output.is_dir());
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         if cfg!(windows) {

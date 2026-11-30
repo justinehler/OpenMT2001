@@ -30,6 +30,9 @@ fn image_bytes() -> Vec<u8> {
             bytes[0x1366b8 + 0x200 + y * 113 + x] = b'+';
         }
     }
+    synthetic_economy::complete_defaults(&mut bytes);
+    crate::executable::world::testing::write_catalogs(&mut bytes, 0x1387a0, 0x139980);
+    crate::executable::world::testing::write_city_inputs(&mut bytes, 0x1368b8);
     bytes
 }
 /// A fresh road traffic pool with no vehicles, for the sample's traffic sum.
@@ -276,6 +279,33 @@ impl TestSession {
         &mut self,
         image: &crate::pe::PeImage<'_>,
         board: &crate::board::Board,
+        observe: impl FnMut(
+            scheduler::Event,
+            &crate::clock::Clock,
+            &mut level_startup::City,
+            &[player_manager::Player],
+            &mut scheduler::Controls,
+            &mut [[u8; 20]],
+        ) -> std::result::Result<(), String>,
+    ) -> std::result::Result<(), String> {
+        self.tick_or_receive_with(image, board, None, observe)
+    }
+    /// Session resumes receive-time dispatch at the retained Total even while
+    /// paused at a ceiling; it does not advance the scheduler or drain the queue.
+    fn receive_command(
+        &mut self,
+        image: &crate::pe::PeImage<'_>,
+        board: &crate::board::Board,
+        command: live_commands::Command,
+    ) {
+        self.tick_or_receive_with(image, board, Some(command), |_, _, _, _, _, _| Ok(()))
+            .unwrap();
+    }
+    fn tick_or_receive_with(
+        &mut self,
+        image: &crate::pe::PeImage<'_>,
+        board: &crate::board::Board,
+        mut received: Option<live_commands::Command>,
         mut observe: impl FnMut(
             scheduler::Event,
             &crate::clock::Clock,
@@ -285,7 +315,8 @@ impl TestSession {
             &mut [[u8; 20]],
         ) -> std::result::Result<(), String>,
     ) -> std::result::Result<(), String> {
-        if self.world.pause.has_reason() {
+        let receiving = received.is_some();
+        if self.world.pause.has_reason() && !receiving {
             return Ok(());
         }
         let mut messages = crate::player_messages::Context {
@@ -296,10 +327,8 @@ impl TestSession {
         };
         let mut utilities = economy::Utilities::new([0; 4]);
         let city = &mut self.world.city;
-        scheduler::advance(
-            &mut self.world.clock,
-            &mut self.controls,
-            |event, clock, controls| {
+        let mut dispatch =
+            |event, clock: &mut crate::clock::Clock, controls: &mut scheduler::Controls| {
                 observe(
                     event,
                     clock,
@@ -319,7 +348,7 @@ impl TestSession {
                         message_context: &mut messages,
                     };
                     let mut clocks = [clock.timing[0], clock.timing[1]];
-                    self.queue.drain(&mut clocks, |command| {
+                    let mut apply = |command: &live_commands::Command| {
                         if let live_commands::Command::Auction { descriptor } = command
                             && matches!(player_manager::word(descriptor, 4), 0x1e..=0x20)
                         {
@@ -349,8 +378,8 @@ impl TestSession {
                                 accounting_enabled: true,
                                 notifications: false,
                                 tutorial_state: 0,
-                                network_enabled: true,
-                                network_override: false,
+                                network_enabled: controls.network_enabled,
+                                network_override: controls.network_override,
                                 utility_factor: 0.,
                             },
                             &mut TestGeometry,
@@ -368,14 +397,28 @@ impl TestSession {
                                 Ok(())
                             },
                         )
-                    })?;
+                    };
+                    if let Some(command) = received.take() {
+                        self.queue
+                            .apply_immediate(&command, &clocks, |command, _| apply(command))?;
+                    } else {
+                        self.queue.drain(&mut clocks, &mut apply)?;
+                    }
                 }
                 if event == scheduler::Event::Helper(0x4bac90) {
                     crate::network::commands::pause_at_limit(&mut city.pause, &mut self.tasks)?;
                 }
                 Ok(0)
-            },
-        )?;
+            };
+        if receiving {
+            dispatch(
+                scheduler::Event::Helper(0x480ec0),
+                &mut self.world.clock,
+                &mut self.controls,
+            )?;
+        } else {
+            scheduler::advance(&mut self.world.clock, &mut self.controls, &mut dispatch)?;
+        }
         Ok(())
     }
 }
@@ -2650,6 +2693,10 @@ fn saved_due_terms_with_tenants(rent: f32) {
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut restored = TestSession::new(&image, &board);
     let mut live = TestSession::new(&image, &board);
+    // Save restoration is offline; these intentionally partial saved records
+    // do not meet the connected adapter's live-target invariants.
+    restored.controls.network_enabled = false;
+    live.controls.network_enabled = false;
     let mut saved = Vec::new();
     let mut section = |tag: u32, payload: &[u8]| {
         saved.extend_from_slice(&tag.to_le_bytes());
@@ -2834,12 +2881,15 @@ fn saved_due_terms_with_tenants(rent: f32) {
 }
 
 #[test]
-fn late_commit_warns_then_applies_once_before_due_now_commands_at_the_retained_tick() {
+fn due_now_and_late_commits_apply_once_before_queued_commands_at_the_retained_tick() {
     let bytes = image_bytes();
     let image = crate::pe::PeImage::parse(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let (_, binding, _) = owner();
-    for host in [true, false] {
+    for (host, due) in [true, false]
+        .into_iter()
+        .flat_map(|host| [99, 100].map(|due| (host, due)))
+    {
         let mut session = TestSession::new(&image, &board);
         let mut adapter = Adapter::new(
             binding,
@@ -2874,7 +2924,7 @@ fn late_commit_warns_then_applies_once_before_due_now_commands_at_the_retained_t
         assert!(!adapter.late_notice.is_waiting());
         assert!(adapter.take_late_ready().is_none());
         session.world.clock.timing[0] = 100;
-        let late = make(1, 99, 7, 500);
+        let late = make(1, due, 7, 500);
         adapter
             .enqueue(
                 &late,
@@ -2884,34 +2934,49 @@ fn late_commit_warns_then_applies_once_before_due_now_commands_at_the_retained_t
             )
             .unwrap();
         assert_eq!(session.queue.snapshot().unwrap().len(), 1);
-        assert!(adapter.take_late_ready().is_none());
         assert_eq!(session.world.ledgers.players[1].cash, 10000.);
-        let notice = adapter.late_notice.next_request().unwrap();
-        let dialog = notice.dialog.unwrap();
-        assert_eq!(
-            (notice.body, dialog.title, dialog.button_count),
-            (
-                LATE_MESSAGE,
-                crate::network::synchronization::sample::WARNING_TITLE,
-                1
-            )
-        );
-        assert!(adapter.late_notice.next_request().is_none());
-        assert!(adapter.take_late_ready().is_none());
-        assert_eq!(
-            adapter.enqueue(
-                &late,
-                &mut session.queue,
-                &mut session.world.city.categories,
-                100
-            ),
-            Err(Error::Sequence)
-        );
-        assert!(adapter.late_notice.dismiss(crate::human_dialog::Reply {
-            callback: 0,
-            context: LATE_MESSAGE,
-            button: 0
-        }));
+        if due < 100 {
+            assert!(!adapter.late_ready());
+            let notice = adapter.late_notice.next_request().unwrap();
+            let dialog = notice.dialog.unwrap();
+            assert_eq!(
+                (notice.body, dialog.title, dialog.button_count),
+                (
+                    LATE_MESSAGE,
+                    crate::network::synchronization::sample::WARNING_TITLE,
+                    1
+                )
+            );
+            assert!(adapter.late_notice.next_request().is_none());
+            assert!(adapter.take_late_ready().is_none());
+            assert_eq!(
+                adapter.enqueue(
+                    &late,
+                    &mut session.queue,
+                    &mut session.world.city.categories,
+                    100
+                ),
+                Err(Error::Sequence)
+            );
+            assert!(adapter.late_notice.dismiss(crate::human_dialog::Reply {
+                callback: 0,
+                context: LATE_MESSAGE,
+                button: 0
+            }));
+        } else {
+            assert!(!adapter.late_notice.is_waiting());
+            assert!(adapter.late_notice.next_request().is_none());
+            assert!(adapter.late_ready());
+            assert_eq!(
+                adapter.enqueue(
+                    &late,
+                    &mut session.queue,
+                    &mut session.world.city.categories,
+                    100
+                ),
+                Err(Error::Sequence)
+            );
+        }
         let command = adapter.take_late_ready().unwrap();
         let mut messages = crate::player_messages::Context {
             arena: crate::player_messages::Arena { next: 0x10000 },
@@ -3034,4 +3099,18 @@ fn zero_due_keeps_immediate_auction_sentinel_and_rejects_ordinary_payloads() {
             .drain(&mut [101, 0], |_| panic!("zero-due command replayed"))
             .unwrap();
     }
+}
+
+mod bad_commands_tests;
+
+#[cfg(test)]
+mod synthetic_economy {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/economy_code.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/economy_defaults.rs"
+    ));
 }

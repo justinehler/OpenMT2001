@@ -4,6 +4,7 @@ use crate::{
     notifications::Notice,
     ui::{self, Surface},
 };
+use openmt2001::executable::text_fields::TextEntry;
 use openmt2001::{
     archive::ArchiveIndex,
     pe::PeImage,
@@ -61,8 +62,12 @@ impl Assets {
             tab: fs::read(installer.join("Standard/fonts/tahoma10bldnoantip.tab"))
                 .map_err(|e| e.to_string())?,
             strings: crate::tooltip::localized_strings(installer, strings)?,
-            categories: table(0x5385a0, 52, 88)?,
-            businesses: table(0x53a964, 45, 116)?,
+            categories: (0..52)
+                .map(|i| image.text_id(TextEntry::CategoryLabel(i)))
+                .collect::<Result<_, _>>()?,
+            businesses: (0..45)
+                .map(|i| image.text_id(TextEntry::BusinessName(i)))
+                .collect::<Result<_, _>>()?,
             colors: table(0x541af0, 10, 40)?,
         })
     }
