@@ -120,7 +120,7 @@ impl<'a> Quotes<'a> {
                     // A utility the sender owns is the one it is not charged for.
                     utility_owners: std::array::from_fn(|i| u32::from(utilities & (1 << i) != 0)),
                     business: info,
-                    products: if hour >= 6 { &products } else { &[] },
+                    products: if hour >= 6 { &products[..] } else { &[] },
                 },
                 self.parameters,
                 self.image,

@@ -975,7 +975,7 @@ fn authority_drops_amounts_no_quote_gives_and_keeps_honest_ones() {
         }
     }
     let mut serial = 0;
-    let mut send = |request: Request| {
+    let send = |request: Request| {
         client
             .send_gameplay(cb, None, Message::CommandRequest(request))
             .unwrap();
