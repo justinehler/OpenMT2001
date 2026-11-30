@@ -1130,7 +1130,7 @@ impl App {
             return;
         }
         if let Some(intro) = &mut self.intro
-            && let Err(error) = intro.service_script_camera()
+            && let Err(error) = intro.service_worker_requests()
         {
             self.failure = Some(error);
             event_loop.exit();
