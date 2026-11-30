@@ -7,6 +7,7 @@ pub(super) enum Action {
     CityView,
     ParentBlock,
     FreeCamera,
+    NextResident,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -17,11 +18,12 @@ pub(super) struct Gates {
     pub text_entry: bool,
     pub city_view: bool,
     pub free_camera: bool,
+    pub resident_cycle: bool,
 }
 
 #[derive(Default)]
 pub(super) struct Input {
-    held: [bool; 3],
+    held: [bool; 4],
     left_alt: bool,
 }
 impl Input {
@@ -45,6 +47,8 @@ impl Input {
             PhysicalKey::Code(KeyCode::Tab) => (0, Action::CityView),
             PhysicalKey::Code(KeyCode::Home) => (1, Action::ParentBlock),
             PhysicalKey::Code(KeyCode::KeyF) => (2, Action::FreeCamera),
+            // 0x4ba79b reads scan22 (G), current down / previous up.
+            PhysicalKey::Code(KeyCode::KeyG) => (3, Action::NextResident),
             _ => return None,
         };
         let edge = fresh && down && !self.held[index];
@@ -57,7 +61,8 @@ impl Input {
             // 4ba643 has no text-focus gate; Home keeps its current gate.
             && (action == Action::CityView || !gates.text_entry)
             && (action != Action::CityView || gates.city_view && !self.left_alt)
-            && (action != Action::FreeCamera || gates.free_camera && self.left_alt))
+            && (action != Action::FreeCamera || gates.free_camera && self.left_alt)
+            && (action != Action::NextResident || gates.resident_cycle))
             .then_some(action)
     }
 }
@@ -76,6 +81,7 @@ mod tests {
         Gates {
             active: true,
             city_view: true,
+            resident_cycle: true,
             ..Gates::default()
         }
     }
@@ -85,6 +91,7 @@ mod tests {
         for (code, action) in [
             (KeyCode::Tab, Action::CityView),
             (KeyCode::Home, Action::ParentBlock),
+            (KeyCode::KeyG, Action::NextResident),
         ] {
             assert_eq!(input.sample(key(code, true, false), open()), Some(action));
             assert_eq!(input.sample(key(code, true, true), open()), None);
@@ -110,7 +117,7 @@ mod tests {
                 ..open()
             },
         ] {
-            for code in [KeyCode::Tab, KeyCode::Home] {
+            for code in [KeyCode::Tab, KeyCode::Home, KeyCode::KeyG] {
                 let mut input = Input::default();
                 assert_eq!(input.sample(key(code, true, false), gate), None);
                 assert_eq!(input.sample(key(code, true, true), open()), None);
@@ -146,6 +153,29 @@ mod tests {
         );
     }
     #[test]
+    fn resident_cycle_retires_text_entry_and_nonordinary_view_presses() {
+        for gate in [
+            Gates {
+                text_entry: true,
+                ..open()
+            },
+            Gates {
+                resident_cycle: false,
+                ..open()
+            },
+        ] {
+            let mut input = Input::default();
+            assert_eq!(input.sample(key(KeyCode::KeyG, true, false), gate), None);
+            assert_eq!(input.sample(key(KeyCode::KeyG, true, true), open()), None);
+            assert_eq!(input.sample(key(KeyCode::KeyG, true, false), open()), None);
+            input.sample(key(KeyCode::KeyG, false, false), open());
+            assert_eq!(
+                input.sample(key(KeyCode::KeyG, true, false), open()),
+                Some(Action::NextResident)
+            );
+        }
+    }
+    #[test]
     fn alt_tab_and_disabled_city_view_do_not_toggle() {
         {
             let alt = KeyCode::AltLeft;
@@ -173,7 +203,7 @@ mod tests {
     }
     #[test]
     fn focus_reconciliation_never_fabricates_a_view_action() {
-        for code in [KeyCode::Tab, KeyCode::Home] {
+        for code in [KeyCode::Tab, KeyCode::Home, KeyCode::KeyG] {
             let mut input = Input::default();
             input.sample(key(code, true, false), open());
             input.sample(PhysicalSample::Unfocus, open());
