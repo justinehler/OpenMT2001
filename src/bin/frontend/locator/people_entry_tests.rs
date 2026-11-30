@@ -1,6 +1,6 @@
 use super::*;
 
-fn synthetic_assets() -> Assets {
+pub(super) fn synthetic_assets() -> Assets {
     let mut assets = Assets {
         base: Vec::new(),
         property_base: Vec::new(),
@@ -24,7 +24,8 @@ fn synthetic_assets() -> Assets {
         property_side_bounds: std::array::from_fn(|_| std::array::from_fn(|_| 0.)),
         toolbar_closed_base: Vec::new(),
         toolbar_disabled: Surface::solid(),
-        offer_buttons: std::array::from_fn(|_| Surface::solid()),
+        offer_buttons: std::array::from_fn(|_| std::array::from_fn(|_| Surface::solid())),
+        display: [640, 480],
         offer_arrows: std::array::from_fn(|_| std::array::from_fn(|_| Surface::solid())),
         period_bounds: std::array::from_fn(|_| std::array::from_fn(|_| 0.)),
         amount_bounds: std::array::from_fn(|_| 0.),

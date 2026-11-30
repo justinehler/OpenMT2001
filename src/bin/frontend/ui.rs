@@ -310,19 +310,21 @@ pub struct MppModes {
     pub icons: [[f32; 4]; 4],
     pub header: [f32; 4],
 }
-/// 0x40db79..0x40dbab: the city caption starts two units below the tab
-/// image's logical height and is 14 units tall. 0x433010 divides before
-/// converting to float; the 39-pixel 1024 bank therefore contributes 24,
-/// rather than the 640 bank's 25. Bank selection is 0x4c0e70; 0x4c71c0
-/// makes 1280/1600 use the 640/800 divisors respectively.
+/// Bank selection is 0x4c0e70; 0x4c71c0 makes 1280/1600 use the
+/// 640/800 divisors respectively.
+pub fn resolution_bank(display: [u32; 2]) -> (usize, [u32; 2]) {
+    match display[0] {
+        1280 => (0, [640, 480]),
+        1600 => (1, [800, 600]),
+        640 => (0, [640, display[1].max(1)]),
+        800 => (1, [800, display[1].max(1)]),
+        _ => (2, [display[0].max(1), display[1].max(1)]),
+    }
+}
+/// 0x40db79..0x40dbab: two units below the tab, 14 units tall.
+/// 0x433010 divides before conversion to float (39 * 480 / 768 = 24).
 pub fn city_header(bounds: [f32; 4], tab_heights: [u32; 3], display: [u32; 2]) -> [f32; 4] {
-    let (bank, divisor) = match display[0] {
-        1280 => (0, 480),
-        1600 => (1, 600),
-        640 => (0, display[1].max(1)),
-        800 => (1, display[1].max(1)),
-        _ => (2, display[1].max(1)),
-    };
+    let (bank, [_, divisor]) = resolution_bank(display);
     let top = bounds[1] + (tab_heights[bank] * 480 / divisor + 2) as f32;
     [bounds[0], top, bounds[2], top + 14.]
 }

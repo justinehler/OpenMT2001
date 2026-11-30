@@ -8,9 +8,11 @@ impl Intro {
             let size = presenter.window.inner_size();
             if let Some(menu) = &mut self.menu
                 && menu.update_city_header([size.width, size.height])
-                && let Some(locator) = &mut view.locator
             {
-                locator.dirty = true;
+                view.utility_report.dirty = true;
+                if let Some(locator) = &mut view.locator {
+                    locator.dirty = true;
+                }
             }
             if view.tutorial_start.holds_loading(
                 view.tutorial_camera_seen,
