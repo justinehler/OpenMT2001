@@ -193,11 +193,16 @@ fn queue_allowance_retains_ten_minutes_of_six_player_bursts_at_four_times_speed(
     use ingress::Retained;
     let (host, _clients) = super::tests::playing_peers(1);
     let binding = host.bind_world(1).unwrap();
-    let frame = Command::Gameplay(
-        binding,
-        None,
-        Box::new(Message::CommandDeadline { after: 0, tick: 50 }),
-    );
+    let message = Message::CommandDeadline { after: 0, tick: 50 };
+    let encoded_bytes = network::codec::encode(&network::Frame {
+        session: [1; 16],
+        sequence: 0,
+        message: message.clone(),
+    })
+    .unwrap()
+    .len()
+    .max(128);
+    let frame = Command::Gameplay(binding, None, Box::new(message));
     // Conservatively allow twenty frames per second per player (120/s total),
     // plus a 64-byte request allocation, for ten minutes without consumption.
     let per_frame = (frame.retained_bytes() + 64 + 64)
@@ -206,7 +211,7 @@ fn queue_allowance_retains_ten_minutes_of_six_player_bursts_at_four_times_speed(
         600 * 6 * 20 * per_frame <= GAMEPLAY_CAPACITY,
         "{per_frame} bytes/item"
     );
-    assert!(600 * 6 * 20 * 128 <= network::transport::MAX_PENDING_BYTES);
+    assert!(600 * 6 * 20 * encoded_bytes <= network::transport::MAX_PENDING_BYTES);
     eprintln!(
         "stall allowance: {per_frame} bytes/item, 120 items/s, ten minutes within {GAMEPLAY_CAPACITY} bytes"
     );
