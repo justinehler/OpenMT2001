@@ -117,7 +117,8 @@ impl Intro {
         // The page starts from the saved file, while the active renderer may
         // have CLI overrides. Only an actual page edit replaces that choice.
         if self.engine_page.settings.fog != previous_fog
-            || self.engine_page.settings.preset != previous_preset
+            || (self.engine_page.selected == 0
+                && self.engine_page.settings.preset != previous_preset)
         {
             self.fog_enabled = self.engine_page.settings.fog;
         }
