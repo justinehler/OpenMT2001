@@ -686,6 +686,13 @@ impl Player {
 }
 
 #[cfg(test)]
+fn synthetic_voice_names() -> Vec<[String; 3]> {
+    (0..10)
+        .map(|character| std::array::from_fn(|role| format!("invented_{character}_{role}.wav")))
+        .collect()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -840,11 +847,7 @@ mod tests {
             firework_echo_single: samples.clone(),
             firework_whistle: samples.clone(),
             auction_voices: vec![[samples.clone(), samples.clone(), samples.clone()]; 10],
-            auction_voice_names: (0..10)
-                .map(|character| {
-                    std::array::from_fn(|role| format!("invented_{character}_{role}.wav"))
-                })
-                .collect(),
+            auction_voice_names: synthetic_voice_names(),
             auction_applause: samples.clone(),
             buy: samples.clone(),
             sell: samples.clone(),
