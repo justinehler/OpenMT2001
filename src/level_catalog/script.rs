@@ -8,30 +8,10 @@ use crate::{
 };
 
 pub fn register_language(runtime: &mut Runtime, image: &PeImage<'_>) -> Result<(), String> {
-    // These97 constant registrations are contiguous original4dc6f5..4dce89.
-    for i in 0..97 {
-        let address = 0x4dc6f5 + i * 20;
-        let b = image.at(address, 20)?;
-        if b[0] != 0x68
-            || b[5] != 0x68
-            || b[10] != 0xb9
-            || b[15] != 0xe8
-            || address
-                .wrapping_add(20)
-                .wrapping_add(u32::from_le_bytes(b[16..20].try_into().unwrap()))
-                != 0x4d64a0
-        {
-            return Err("original level language registration shape changed".into());
-        }
-        let pointer = u32::from_le_bytes(b[1..5].try_into().unwrap());
-        let name = image.at(pointer, 128)?;
-        let name = &name[..name
-            .iter()
-            .position(|&b| b == 0)
-            .ok_or("unterminated level language constant")?];
+    for binding in image.language_bindings()? {
         runtime.set_number(
-            std::str::from_utf8(name).map_err(|e| e.to_string())?,
-            f64::from(f32::from_le_bytes(b[6..10].try_into().unwrap())),
+            std::str::from_utf8(&binding.name).map_err(|e| e.to_string())?,
+            f64::from(binding.native_id),
         )?;
     }
     Ok(())
