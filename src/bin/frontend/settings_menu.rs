@@ -1178,6 +1178,7 @@ pub struct View {
     pressed: Option<Button>,
     button_down: bool,
     click_latch: Option<Button>,
+    held_choice: Option<Button>,
     shown: Option<MenuState>,
     pub prepared: Option<PreparedScene>,
 }
@@ -1198,6 +1199,7 @@ impl View {
         self.pressed = None;
         self.button_down = false;
         self.click_latch = None;
+        self.held_choice = None;
         self.shown = None;
     }
     pub fn open(&mut self) {
@@ -1208,6 +1210,7 @@ impl View {
         self.pressed = None;
         self.button_down = false;
         self.click_latch = None;
+        self.held_choice = None;
         self.shown = None;
     }
     /// Original 496950 disables Default while a city is active.
@@ -1237,13 +1240,58 @@ impl View {
         self.pressed = None;
         self.button_down = false;
         self.click_latch = None;
+        self.held_choice = None;
         self.shown = None;
         self.prepared = None;
+    }
+    /// 0x42f2b0/0x42c9e0 change radios/checkboxes on phase4 or the
+    /// first phase5 entry. Leaving clears the latch; release never changes them.
+    fn service_held_choice(&mut self, assets: &Assets, pointer: Option<[f32; 2]>) {
+        if matches!(
+            self.pressed,
+            Some(
+                Button::MusicTrack
+                    | Button::EffectsTrack
+                    | Button::DistanceTrack
+                    | Button::SensitivityTrack
+            )
+        ) {
+            return;
+        }
+        let hit = self
+            .button_down
+            .then(|| {
+                self.page
+                    .and_then(|page| pointer.and_then(|p| self.hit(assets, page, p)))
+            })
+            .flatten();
+        if self.held_choice == hit {
+            return;
+        }
+        self.held_choice = hit;
+        match hit {
+            Some(Button::DetailLow) => self.graphics.detail = 0,
+            Some(Button::DetailMedium) => self.graphics.detail = 1,
+            Some(Button::DetailHigh) => self.graphics.detail = 2,
+            Some(Button::Bilinear) => self.graphics.filtering = 0,
+            Some(Button::Trilinear) => self.graphics.filtering = 1,
+            Some(Button::AutoRotate) => self.gameplay.auto_rotate = !self.gameplay.auto_rotate,
+            Some(Button::InvertVertical) => {
+                self.gameplay.invert_vertical = !self.gameplay.invert_vertical
+            }
+            // 0x493320 applies this checkbox in the same activation callback.
+            Some(Button::HardwareCursor) => {
+                self.gameplay.hardware_cursor = !self.gameplay.hardware_cursor
+            }
+            _ => return,
+        }
+        self.shown = None;
     }
     /// Native 443360/42f2b0/42c9e0 sound latch for active Settings buttons,
     /// radios and checkboxes. The 43f510 slide zone itself is silent; its arrow
     /// children use the generic button cue. A held pointer can cue on re-entry.
     pub fn pointer_click_cue(&mut self, assets: &Assets, pointer: Option<[f32; 2]>) -> bool {
+        self.service_held_choice(assets, pointer);
         let hit = self
             .page
             .and_then(|page| pointer.and_then(|p| self.hit(assets, page, p)));
@@ -1267,7 +1315,8 @@ impl View {
         let hit = hit.filter(|button| {
             !matches!(
                 button,
-                Button::BoardTrack
+                Button::BoardRow(_)
+                    | Button::BoardTrack
                     | Button::MusicTrack
                     | Button::EffectsTrack
                     | Button::DistanceTrack
@@ -1296,6 +1345,7 @@ impl View {
         pointer: Option<[f32; 2]>,
         levels: &mut Levels,
     ) -> bool {
+        self.service_held_choice(assets, pointer);
         let Some(pointer) = pointer else {
             return false;
         };
@@ -1353,6 +1403,9 @@ impl View {
             return false;
         };
         self.button_down = pressed;
+        if !pressed {
+            self.held_choice = None;
+        }
         let hit = pointer.and_then(|p| self.hit(assets, page, p));
         if pressed {
             self.pressed = hit;
@@ -1424,24 +1477,11 @@ impl View {
                 self.page = Some(Page::Gameplay);
                 self.shown = None;
             }
-            Some(Button::DetailLow) => self.graphics.detail = 0,
-            Some(Button::DetailMedium) => self.graphics.detail = 1,
-            Some(Button::DetailHigh) => self.graphics.detail = 2,
-            Some(Button::Bilinear) => self.graphics.filtering = 0,
-            Some(Button::Trilinear) => self.graphics.filtering = 1,
             Some(Button::DistanceLeft) => {
                 self.graphics.distance = self.graphics.distance.saturating_sub(1)
             }
             Some(Button::DistanceRight) => {
                 self.graphics.distance = (self.graphics.distance + 1).min(100)
-            }
-            Some(Button::AutoRotate) => self.gameplay.auto_rotate = !self.gameplay.auto_rotate,
-            Some(Button::InvertVertical) => {
-                self.gameplay.invert_vertical = !self.gameplay.invert_vertical
-            }
-            // 0x493320 commits the third checkbox and applies its mode immediately.
-            Some(Button::HardwareCursor) => {
-                self.gameplay.hardware_cursor = !self.gameplay.hardware_cursor
             }
             Some(Button::SensitivityLeft) => {
                 self.gameplay.mouse_sensitivity = self.gameplay.mouse_sensitivity.saturating_sub(1)
@@ -1469,7 +1509,15 @@ impl View {
                 return *value != old;
             }
             Some(
-                Button::MusicTrack
+                Button::DetailLow
+                | Button::DetailMedium
+                | Button::DetailHigh
+                | Button::Bilinear
+                | Button::Trilinear
+                | Button::AutoRotate
+                | Button::InvertVertical
+                | Button::HardwareCursor
+                | Button::MusicTrack
                 | Button::EffectsTrack
                 | Button::DistanceTrack
                 | Button::SensitivityTrack,

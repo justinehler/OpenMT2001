@@ -15,6 +15,9 @@ fn owner() -> &'static Owner {
 pub(crate) fn captured_owner(handle: &Handle) -> &'static Owner {
     handle.owner
 }
+pub(crate) fn gameplay_capacity(handle: &mut Handle, capacity: usize) -> usize {
+    handle.gameplay_commands.set_capacity(capacity)
+}
 pub(crate) fn transport_closed(owner: &Owner) -> bool {
     owner.lock().unwrap().transport.is_none()
 }
@@ -336,6 +339,41 @@ fn rapid_two_client_steps_resolve_competing_tokens_in_order() {
         lobby_revision(&second, expected.revision).snapshot,
         expected
     );
+}
+// A request and the chat line behind it can reach the host in separate worker
+// passes, so the host may publish the new roster while a test still waits for chat.
+#[test]
+fn waiting_for_chat_leaves_lobby_updates_for_the_caller() {
+    let host = spawn_worker(owner(), host_open(settings())).unwrap();
+    let (relay, client, initial) = delayed_client(&host, 1);
+    let revision = initial.snapshot.revision;
+    // Consume the join, leaving only the update caused by the step below.
+    lobby_revision(&host, revision);
+    let row = initial.snapshot.local_row(initial.local_peer).unwrap();
+    client
+        .action(Action::Character { row, direction: 1 })
+        .unwrap();
+    let deadline = Instant::now() + WAIT;
+    while host.chat_view().unwrap().snapshot.revision == revision {
+        assert!(Instant::now() < deadline, "host did not apply the step");
+        thread::sleep(Duration::from_millis(1));
+    }
+    // Hold the line back long enough that the chat wait runs while only the
+    // roster update is ready.
+    relay.requests_held.store(true, Ordering::Relaxed);
+    assert!(client.submit_chat(b"after".to_vec(), None).unwrap());
+    let requests_held = relay.requests_held.clone();
+    let release = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(200));
+        requests_held.store(false, Ordering::Relaxed);
+    });
+    chat_lines(&host, 1);
+    release.join().unwrap();
+    // Check before waiting: a consumed update would otherwise only time out.
+    let Some(Update::Lobby(view)) = host.poll() else {
+        panic!("the chat wait consumed the roster update");
+    };
+    assert_eq!(view.snapshot.revision, revision + 1);
 }
 #[test]
 fn in_flight_client_step_uses_host_changes_and_preserves_row_ownership() {
@@ -1700,7 +1738,10 @@ fn chat_lines(handle: &Handle, count: usize) -> network::chat::View {
         {
             return view;
         }
-        if let Some(Update::Failed(error)) = handle.poll() {
+        // Never poll here: a lobby update published alongside the awaited
+        // line (or before it) is the caller's, and is not published again.
+        let failure = handle.failure.lock().unwrap().clone();
+        if let Some(error) = failure {
             panic!("{error}");
         }
         assert!(

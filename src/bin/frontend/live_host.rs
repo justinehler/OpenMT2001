@@ -8,6 +8,8 @@ pub mod camera_bridge;
 pub mod camera_session_service;
 #[path = "live_host/direct_end.rs"]
 mod direct_end;
+#[path = "live_host/hover_colour_timer.rs"]
+mod hover_colour_timer;
 #[path = "live_host/planner_activity.rs"]
 mod planner_activity;
 #[path = "live_host/strategic_activity.rs"]
@@ -47,6 +49,7 @@ pub enum InputPhase {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Status {
+    pub hover_colour: openmt2001::hover_colour::Handle,
     /// Pending ordinary-UI effects. Cleanup and completion await their receipts.
     pub end_presentation: Vec<camera_bridge::EndEffect>,
     pub direct_end_pending: bool,
@@ -322,6 +325,7 @@ pub enum CameraSuppliers {
 }
 
 pub struct Host {
+    hover_colour: openmt2001::hover_colour::Handle,
     pub navigator_input: Option<navigator_input::Worker>,
     /// Barrier completion requests 0x4ebaa0 on the retained process clock.
     pub synchronize_time: bool,
@@ -612,6 +616,7 @@ impl Host {
         Self {
             synchronize_time: false,
             ai_warnings: AiWarnings::default(),
+            hover_colour: Default::default(),
             process_runtime: None,
             camera_bridge: None,
             ui_camera_source: None,
@@ -794,8 +799,22 @@ impl Host {
         let result = worker.request_with_handler(operation, |call| {
             camera_session_service::handle(session, call)
         });
+        let script_result = if result.is_ok() {
+            session.hooks.install_script_camera(worker.script_handler())
+        } else {
+            Ok(())
+        };
         self.camera_bridge = Some(worker);
         match result.and_then(|mut observation| {
+            if let Err(error) = script_result {
+                if self.camera_retired() {
+                    // Install committed; retirement during the subsequent Adopt
+                    // is the same benign stop as retirement after any request.
+                    self.stop_retired_camera();
+                    return Ok(());
+                }
+                return Err(camera_bridge::RequestError::Failed(error));
+            }
             Self::check_camera_finalization(&observation)?;
             if let Some(writeback) = observation.strategic_writeback.take() {
                 writeback.commit(session)?;
@@ -1701,6 +1720,7 @@ impl Host {
             time_display,
             cash_arrow: self.cash_arrow,
             window_texture: session.window_texture.pending(),
+            hover_colour: self.hover_colour.clone(),
             pulse_lights: session.pulse_lights.clone(),
             chimney_smoke: session.chimney_smoke.clone(),
             demolition_points: session.demolition_points.clone(),
@@ -2223,6 +2243,27 @@ impl Host {
                         Err(error) => self.fail(error),
                     }
                 }
+                level_script::Command::ResultCameraMode
+                    if session.result_presentation().is_none() =>
+                {
+                    if let [Value::Number(mode)] = arguments.as_slice() {
+                        let mode = openmt2001::lua4::openmt_lua4_ftol(*mode) as u32;
+                        if matches!(mode, 3 | 6) {
+                            if self.camera_bridge.is_some() {
+                                let result = self.request_camera(camera_bridge::Operation::Apply {
+                                    operation: camera_bridge::NativeOperation::SetKind(mode),
+                                    admission: self.camera_admission(session),
+                                });
+                                if let Err(error) = result {
+                                    self.camera_error(error);
+                                }
+                            } else {
+                                self.tutorial_camera_events
+                                    .push(TutorialCameraAction::Mode { mode, target: 0 });
+                            }
+                        }
+                    }
+                }
                 level_script::Command::TutorialCameraMode => {
                     if let [Value::Number(mode), Value::Number(target)] = arguments.as_slice() {
                         self.tutorial_camera_action(
@@ -2329,7 +2370,12 @@ impl Host {
             self.fail(error);
             return;
         }
-        if self.end_lost_connected_city(session) {
+        if self.end_lost_connected_city(session)
+            || session
+                .connected
+                .as_ref()
+                .is_some_and(|c| c.commands.publication_blocked())
+        {
             return;
         }
         if self.stop_retired_camera() {
@@ -2957,12 +3003,6 @@ impl Host {
                     Ok(0)
                 }
                 Event::Pending(
-                    openmt2001::live_commands::PendingCall::Refresh, None,
-                ) => {
-                    omitted.insert(0x41f410);
-                    Ok(0)
-                }
-                Event::Pending(
                     openmt2001::live_commands::PendingCall::World(
                         openmt2001::pending_world::Event::Progress { group, .. },
                     ),
@@ -3457,6 +3497,13 @@ impl Host {
             u32::from(self.auction.is_some())
         }
     }
+    /// Whether the auction panel receives interface updates, which run its
+    /// turn countdown (415ca0) and automatic pull-out. Mode 4 (Options,
+    /// statistics) disables its group, and 43c8e0 skips a disabled group.
+    /// The countdown itself has no pause gate.
+    fn auction_panel_updates(&self) -> bool {
+        self.interface_mode() != 4 && self.auction.as_ref().is_some_and(|a| a.visible)
+    }
     fn visit_announcement(&mut self, session: &mut Session<'_>) -> Result<(), String> {
         session.advance_interface_tick(
             1,
@@ -3574,7 +3621,7 @@ impl Host {
             }
         }
         drop(runtime);
-        if !self.auction.as_ref().is_some_and(|a| a.visible) {
+        if !self.auction_panel_updates() {
             return Ok(());
         }
         let player = local_player(session)?;
@@ -3823,8 +3870,30 @@ impl Host {
         if synchronization_dialog_active(session) {
             return;
         }
-        if self.end_lost_connected_city(session) {
+        if self.end_lost_connected_city(session)
+            || session
+                .connected
+                .as_ref()
+                .is_some_and(|c| c.commands.publication_blocked())
+        {
             return;
+        }
+        // Receive-time commands run at the retained Total even when the
+        // ceiling or a script pause disabled the normal logic timer.
+        if session.world.pause.has_reason()
+            && session
+                .connected
+                .as_ref()
+                .is_some_and(|c| c.commands.late_ready())
+        {
+            self.tick(session, assets);
+            if self.stop_retired_camera() || self.failure.is_some() || self.result_completed {
+                return;
+            }
+            self.collect_synchronization_dialog(session);
+            if synchronization_dialog_active(session) {
+                return;
+            }
         }
         if session.tutorial_state == 1 {
             self.collect_script_prompts(session);
@@ -3866,16 +3935,17 @@ impl Host {
             self.fail(error);
             return;
         }
-        let indices = match strategic_activity::timer_indices(
-            &session.hooks.timers,
-            session.connected.is_some(),
-        ) {
-            Ok(indices) => indices,
-            Err(error) => {
-                self.fail(error);
-                return;
-            }
-        };
+        let indices =
+            match hover_colour_timer::indices(&session.hooks.timers, session.connected.is_some()) {
+                Ok(indices) => indices,
+                Err(error) => {
+                    self.fail(error);
+                    return;
+                }
+            };
+        // The controller row drives hover colour and the strategic hover cache.
+        // Keep original indices/order and stop on unsupported structural
+        // edits rather than silently dropping/reidentifying task registrations.
         let identities: Vec<[u8; 4]> = session
             .hooks
             .timers
@@ -3920,9 +3990,15 @@ impl Host {
                 Err(camera_bridge::RequestError::Retired)
             } else {
                 match address {
-                    0x4ba4d0 => self
-                        .strategic_controller()
-                        .map_err(camera_bridge::RequestError::Failed),
+                    // 4ba4d0 updates the retained descriptor colour and the
+                    // strategic hover category; one registration serves both.
+                    0x4ba4d0 => {
+                        if let Some(process) = &self.process_runtime {
+                            hover_colour_timer::tick(&self.hover_colour, |cell| process.byte(cell));
+                        }
+                        self.strategic_controller();
+                        Ok(())
+                    }
                     // 4baa10 delivers event11 every two seconds, independent
                     // of logic speed, rendering, and asynchronous status polls.
                     0x4baa10 => self
@@ -5388,3 +5464,7 @@ mod picked3d_tests;
 #[cfg(test)]
 #[path = "live_host/restored_card_tests.rs"]
 mod restored_card_tests;
+
+#[cfg(test)]
+#[path = "live_host/removal_footprint_tests.rs"]
+mod removal_footprint_tests;

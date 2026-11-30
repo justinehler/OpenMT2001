@@ -683,6 +683,7 @@ impl Intro {
                 }
             }
             if view.auction_visible()
+                && !view.options_visible()
                 && let (Some(menu), Some(auction)) = (
                     &self.menu,
                     view.live_status
@@ -2169,7 +2170,7 @@ impl Intro {
                         // Tutorial restrictions take precedence over the
                         // Shift person pool, and disabled picking admits none.
                         && view
-                            .world_picking()
+                            .pick_policy()
                             .hover_mode()
                             .person_pool(view.strategic, self.camera_physical.left_shift())
                         && let Some(point) = view.scene_pointer()
@@ -2202,7 +2203,7 @@ impl Intro {
                     if pressed
                         && !view.mouse_buttons[1]
                         && !view
-                            .world_picking()
+                            .pick_policy()
                             .hover_mode()
                             .person_pool(view.strategic, self.camera_physical.left_shift())
                         && !view
@@ -2212,12 +2213,12 @@ impl Intro {
                         && view.scene_pointer().is_some()
                     {
                         let mut picked = view.scene_pointer().and_then(|point| {
-                            self.assets.selection.pick_tutorial(
+                            self.assets.selection.pick_with_policy(
                                 view.camera,
                                 &view.scene,
                                 point,
                                 view.selected,
-                                view.world_picking(),
+                                view.pick_policy(),
                                 view.strategic,
                             )
                         });
@@ -2479,6 +2480,9 @@ impl Intro {
         if let Some(view) = &mut self.inspection {
             view.toolbar_input.cancel();
             view.toolbar_right_held = false;
+            if let Some(planning) = &mut view.planning {
+                planning.cancel_press();
+            }
             view.settings_menu.cancel_input();
             view.game_options.quit_prompt.cancel_press();
             view.utility_report.cancel_press();

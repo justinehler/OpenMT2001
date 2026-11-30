@@ -380,6 +380,9 @@ impl<'data> Session<'data> {
                 _ => {}
             }
         }
+        if let Some(state) = &mut self.hooks.script_camera_state {
+            state.restore_values(crate::camera::bank::Capture::from_records(cameras));
+        }
         self.saved_cameras = Some(cameras);
         Ok(())
     }

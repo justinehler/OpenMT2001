@@ -339,6 +339,12 @@ pub struct View {
     projection: Projection,
 }
 impl View {
+    pub fn set_camera(&mut self, camera: [f32; 16]) {
+        if self.projection.camera != Some(camera) {
+            self.projection.camera = Some(camera);
+            self.key = None;
+        }
+    }
     pub fn set_projection(&mut self, projection: Projection) {
         if self.projection != projection {
             self.projection = projection;
@@ -774,9 +780,10 @@ impl Assets {
         }
         let characters = participants.iter().map(|p| p.character).collect::<Vec<_>>();
         let poses = crate::auction_scene::initial_layout(&characters)?;
-        let camera = glam::Mat4::from_cols_array(
-            &crate::auction_scene::Assets::camera_matrix_for_size(projection.world_size)?,
-        );
+        let camera = glam::Mat4::from_cols_array(&match projection.camera {
+            Some(camera) => camera,
+            None => crate::auction_scene::Assets::camera_matrix_for_size(projection.world_size)?,
+        });
         let rect = |[x, y, w, h]: [f32; 4]| [x, y, x + w, y + h];
         for (participant, pose) in participants.iter().zip(&poses[7..]) {
             // 414c40 projects the participant anchor one world unit below

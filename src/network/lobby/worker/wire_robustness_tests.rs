@@ -142,22 +142,24 @@ fn stalled_successor_detects_eof_and_reforms_star_before_consumer_resumes() {
     drop(host);
     let end = Instant::now() + Duration::from_secs(8);
     let mut survivor_frames = 0;
+    // The authority change sits behind the whole old-host prefix. Take queued
+    // items back to back and sleep only on an empty queue: a sleep per item
+    // would time the OS timer (macOS can stretch 1 ms many times over)
+    // instead of the reconnection this deadline is about.
     loop {
-        if let Some(item) = survivor.poll_gameplay() {
-            match item {
-                Gameplay::Frame(_) => survivor_frames += 1,
-                Gameplay::Authority { slot, .. } => {
-                    assert_eq!(slot, *successor_slot);
-                    break;
-                }
-                item => panic!("unexpected survivor event: {item:?}"),
+        match survivor.poll_gameplay() {
+            Some(Gameplay::Frame(_)) => survivor_frames += 1,
+            Some(Gameplay::Authority { slot, .. }) => {
+                assert_eq!(slot, *successor_slot);
+                break;
             }
+            Some(item) => panic!("unexpected survivor event: {item:?}"),
+            None => thread::sleep(Duration::from_millis(1)),
         }
         assert!(
             Instant::now() < end,
             "paused successor missed the rejoin window"
         );
-        thread::sleep(Duration::from_millis(1));
     }
     assert_eq!(survivor_frames, COUNT);
     // The successor has not consumed anything throughout EOF and reconnection.

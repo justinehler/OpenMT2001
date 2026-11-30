@@ -2,52 +2,26 @@ use super::*;
 use openmt2001::strategic_inputs::activity::{Activity, Sample};
 use std::sync::{Mutex, Weak};
 
-// Admit the existing registration once; never create a second timer. #969
-// uses this same row for its separate colour consumer.
-pub(super) fn timer_indices(
-    tasks: &[openmt2001::timers::Task],
-    connected: bool,
-) -> Result<Vec<usize>, String> {
-    let mut indices = super::city_task_indices(tasks, connected)?;
-    let controllers: Vec<_> = tasks
-        .iter()
-        .enumerate()
-        .filter_map(|(index, task)| (task[16..20] == 0x4ba4d0_u32.to_le_bytes()).then_some(index))
-        .collect();
-    if controllers.len() == 1 {
-        indices.push(controllers[0]);
-        indices.sort_unstable();
-    }
-    Ok(indices)
-}
-
 impl Host {
-    pub(super) fn strategic_controller(&mut self) -> Result<(), String> {
+    // The cache is presentation only: an unreadable gate skips this delivery,
+    // as it does for the hover colour sharing the row.
+    pub(super) fn strategic_controller(&mut self) {
         let Some(activity) = self.strategic_activity.as_ref().and_then(Weak::upgrade) else {
-            return Ok(());
+            return;
         };
         let Some(process) = &self.process_runtime else {
-            return Ok(());
+            return;
         };
         use process_runtime::Byte;
-        if process
-            .byte(Byte::Suppressed8b0700)
-            .map_err(|e| e.to_string())?
-            != 0
-            || process
-                .byte(Byte::Controller920888)
-                .map_err(|e| e.to_string())?
-                == 0
+        if !matches!(process.byte(Byte::Suppressed8b0700), Ok(0))
+            || !matches!(process.byte(Byte::Controller920888), Ok(1..))
             || self.interface_mode() == 4
         {
-            return Ok(());
+            return;
         }
-        activity
-            .lock()
-            .map_err(|_| "C activity poisoned")?
-            .world
-            .controller(true);
-        Ok(())
+        if let Ok(mut activity) = activity.lock() {
+            activity.world.controller(true);
+        }
     }
 
     pub(super) fn strategic_interface(&mut self, admitted: bool, count: u32) -> Result<(), String> {
@@ -121,6 +95,7 @@ impl Host {
 
 #[cfg(test)]
 mod tests {
+    use super::super::hover_colour_timer;
     use super::*;
     use openmt2001::strategic_inputs::activity::Page;
     use std::sync::Arc;
@@ -140,7 +115,7 @@ mod tests {
         }
         host.watch_strategic(Arc::downgrade(&activity));
         let tasks = openmt2001::timers::startup_tasks([0; 20]);
-        let mut tasks = timer_indices(&tasks, false)
+        let mut tasks = hover_colour_timer::indices(&tasks, false)
             .unwrap()
             .iter()
             .map(|&i| tasks[i])
@@ -150,7 +125,7 @@ mod tests {
             match address {
                 0x4ba4d0 => {
                     controllers += 1;
-                    host.strategic_controller()?;
+                    host.strategic_controller();
                 }
                 0x4ba580 => host.strategic_interface(true, 4)?,
                 0x4baa10 => host.tick_strategic_activity(|_| panic!("C closed"))?,
@@ -166,7 +141,7 @@ mod tests {
         assert_eq!(activity.lock().unwrap().world.messages, 401);
         host.game_active = false;
         activity.lock().unwrap().world.pointer.property = Some(3);
-        host.strategic_controller().unwrap();
+        host.strategic_controller();
         assert_eq!(
             activity.lock().unwrap().world.category,
             Some(7),
@@ -183,21 +158,11 @@ mod tests {
         tasks.push(network);
         for connected in [false, true] {
             assert_eq!(
-                timer_indices(&tasks, connected).unwrap(),
+                hover_colour_timer::indices(&tasks, connected).unwrap(),
                 vec![0, 1, 2, 3, 4]
             );
         }
         assert_eq!(tasks[4][0], 0);
-    }
-
-    #[test]
-    fn duplicate_or_missing_controller_never_creates_a_second_delivery() {
-        for copies in [0, 2] {
-            let mut tasks = openmt2001::timers::startup_tasks([0; 20]);
-            let controller = tasks.remove(1);
-            tasks.extend(std::iter::repeat_n(controller, copies));
-            assert_eq!(timer_indices(&tasks, false).unwrap().len(), 3);
-        }
     }
 
     #[test]

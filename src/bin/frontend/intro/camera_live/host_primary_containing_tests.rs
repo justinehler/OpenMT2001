@@ -35,6 +35,7 @@ pub(crate) fn inspection_products(
         camera_focus: Default::default(),
         navigation_click_latched: false,
         camera_endpoint: None,
+        camera_script_inbox: None,
         camera_capture_pending: None,
         camera_ui: Some(State::new(
             Globals::after_normal_initialization(OriginalGraphicsPolicy::NormalD3d, false),
@@ -161,6 +162,7 @@ pub(crate) fn inspection_products(
         selected: None,
         title_state: None,
         marker_state: None,
+        hover_colour: Default::default(),
         started: now,
         tick: 0,
     }

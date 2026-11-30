@@ -119,6 +119,14 @@ impl State {
         }
     }
 
+    pub fn restriction(&self) -> crate::picking::Restriction {
+        match self.gate {
+            Gate::Disabled | Gate::Unrestricted => crate::picking::Restriction::None,
+            Gate::Block(id) => crate::picking::Restriction::Block(id),
+            Gate::Building(id) => crate::picking::Restriction::Building(id.map(|id| id as u32)),
+        }
+    }
+
     pub fn positioned_point(&self, point: [f32; 2]) -> [f32; 2] {
         [point[0] + self.offset[0], point[1] + self.offset[1]]
     }

@@ -124,12 +124,18 @@ pub enum ErrorWord {
 }
 #[derive(Clone, Debug)]
 pub struct SelectorState {
+    /// False disables source cache/batch state when its named birth input is
+    /// unavailable. Placeholder words must never be read in that mode.
+    pub source_available: bool,
     pub cached: u32,
     pub pending: [u32; 2],
     pub notify: u32,
 }
 impl Fonts {
     pub fn select(&mut self, id: u32) -> Result<(), String> {
+        if !self.selector.source_available {
+            return self.direct_index(id);
+        }
         //455420 cache hit returns before any manager/index/batch read.
         if self.selector.cached == id {
             return Ok(());
@@ -145,6 +151,9 @@ impl Fonts {
     ///missing page-batch/notify callbacks remain unsupported frontiers.
     ///4e7470 stores current BEFORE calling notify; cache publishes afterward.
     pub(crate) fn select455420_retained(&mut self, id: u32) -> Result<(), String> {
+        if !self.selector.source_available {
+            return self.direct_index(id);
+        }
         if self.selector.cached == id {
             return Ok(());
         }
@@ -1021,21 +1030,14 @@ pub struct Literals {
 }
 impl Literals {
     pub fn from_pe(pe: &PeImage<'_>) -> Result<Self, String> {
-        fn string(pe: &PeImage<'_>, at: u32, max: usize) -> Result<Vec<u8>, String> {
-            let b = pe.at(at, max)?;
-            let end = b
-                .iter()
-                .position(|&b| b == 0)
-                .ok_or("case0 PE string unterminated")?;
-            Ok(b[..end].to_vec())
-        }
-        let b = pe.at(0x534ce8, 16)?;
+        let literals = pe
+            .game_data()?
+            .get(openmt2001::game_data::interface::TEXT_LITERALS)
+            .map_err(|error| error.to_string())?;
         Ok(Self {
-            version: string(pe, 0x5333ac, 64)?,
-            space: string(pe, 0x533278, 8)?,
-            colors: std::array::from_fn(|i| {
-                u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap())
-            }),
+            version: literals.version.clone(),
+            space: literals.space.clone(),
+            colors: literals.colors,
         })
     }
 }
@@ -1115,6 +1117,7 @@ pub mod fixtures {
             },
             error: super::ErrorWord::Unknown,
             selector: super::SelectorState {
+                source_available: true,
                 cached: 0,
                 pending: [0, 0],
                 notify: 0,

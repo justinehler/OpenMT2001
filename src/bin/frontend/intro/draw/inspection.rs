@@ -147,7 +147,7 @@ impl Intro {
                             .is_some_and(|p| menu.locator_assets().contains(locator, p))
                     })
                 });
-            let picking = view.world_picking();
+            let picking = view.pick_policy();
             let mode = picking.hover_mode();
             let picking_disabled = mode == openmt2001::picking::HoverMode::Disabled;
             let person_pool = mode.person_pool(view.strategic, self.camera_physical.left_shift());
@@ -155,7 +155,7 @@ impl Intro {
                 view.scene_pointer()
                     .filter(|_| !person_pool)
                     .and_then(|point| {
-                        self.assets.selection.pick_tutorial(
+                        self.assets.selection.pick_with_policy(
                             view.camera,
                             &view.scene,
                             point,
@@ -488,8 +488,7 @@ impl Intro {
             };
             let caption_pointer =
                 view.world_caption_pointer(&self.assets.time_panel, self.menu.as_ref());
-            // Common picking disabled retains the primary (0x4c2baa).
-            // Strategic fixed-block hits bypass show/clear at 0x4c2df7.
+            let mut caption_hit = None;
             if !picking_disabled
                 && !(view.strategic
                     && matches!(mode, openmt2001::picking::HoverMode::Blocks(_))
@@ -503,18 +502,22 @@ impl Intro {
                         // person pool 6899a0, never vehicles or entrances.
                         if let Some(point) = caption_pointer {
                             if view.strategic {
-                                Ok(hovered.filter(|hit| hit.building.is_some()).map(Into::into))
+                                caption_hit =
+                                    hovered.filter(|hit| hit.building.is_some()).map(Into::into);
+                                Ok(caption_hit)
                             } else if person_pool {
-                                crate::selection::person_pick(
+                                caption_hit = crate::selection::person_pick(
                                     view.people.as_ref(),
                                     view.camera,
                                     &view.scene,
                                     u32::from(view.settings_menu.graphics.distance),
                                     point,
                                     self.camera_physical.left_shift(),
-                                )
+                                )?;
+                                Ok(caption_hit)
                             } else {
-                                Ok(hovered.map(Into::into))
+                                caption_hit = hovered.map(Into::into);
+                                Ok(caption_hit)
                             }
                         } else {
                             Ok(None)
@@ -542,7 +545,39 @@ impl Intro {
                     },
                 )?;
             }
-            // Caption dwell advances independently at the central tail (0x4ba9da).
+            let colour_target =
+                caption_hit
+                    .or(hovered.map(Into::into))
+                    .map(|target| match target {
+                        crate::tooltip::world::Target::City(hit) => {
+                            crate::selection::hover_colour::property(hit.category)
+                        }
+                        crate::tooltip::world::Target::Descriptor { kind, id } => {
+                            openmt2001::render_scene::DescriptorId { kind, id }
+                        }
+                    });
+            if let Some(status) = &view.live_status {
+                view.hover_colour.clock = status.hover_colour.clone();
+            }
+            let ui_occupied = if view.ui_graph.is_some() {
+                self.assets.activity.presentation4c2bdc() != 0
+            } else {
+                view.pointer.is_some()
+                    && view
+                        .world_caption_pointer(&self.assets.time_panel, self.menu.as_ref())
+                        .is_none()
+            };
+            let mode = view
+                .camera_navigation
+                .as_ref()
+                .map_or(if view.strategic { 3 } else { 0 }, |n| n.mode());
+            let _ = view.hover_colour.clock.publish(
+                colour_target,
+                view.selected
+                    .map(|hit| crate::selection::hover_colour::property(hit.category)),
+                mode,
+                ui_occupied,
+            );
             if view.ui_graph.is_some() {
                 camera_live::focus::present(
                     view,
@@ -693,15 +728,19 @@ impl Intro {
                     .update_dynamic_vertices_batch(&mut view.prepared, &updates)?;
             }
             if view.strategic {
-                let colors = view
+                let base = view
                     .block_information
                     .as_ref()
-                    .map(|report| &report.title_colors);
+                    .map(|report| report.title_colors)
+                    .unwrap_or_else(|| {
+                        std::array::from_fn(|i| self.assets.selection.blocks[i].pavement_color)
+                    });
+                let colors = view.hover_colour.property_colours(base).unwrap_or(base);
                 let map = self.strategic_scene.prepare(
                     &self.assets.strategic_scene,
                     &self.renderer,
                     view.scene.camera,
-                    colors,
+                    Some(&colors),
                 )?;
                 self.renderer.draw_prepared(
                     &self.frame_target.world_color_view,
@@ -738,6 +777,11 @@ impl Intro {
                     view.camera,
                     view.settings_menu.graphics.distance,
                 )?;
+                // Apply descriptor colours after the other dynamic scene updates.
+                // An optional colour observation cannot terminate the frame.
+                let _ = view
+                    .hover_colour
+                    .upload(&self.renderer, &mut view.prepared, &view.scene);
                 self.renderer.draw_prepared_with_pavement_labels(
                     &self.frame_target.world_color_view,
                     &self.frame_target.world_depth_view,
@@ -1233,112 +1277,7 @@ impl Intro {
                     );
                 }
             }
-            if view.options_visible() {
-                if view.save_visible() {
-                    let panel = self.assets.save_dialog.prepare(
-                        &self.renderer,
-                        &view.save_dialog,
-                        view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
-                        view.secondary_fade.alpha(),
-                    )?;
-                    self.renderer.draw_overlay(
-                        &self.frame_target.color_view,
-                        &self.frame_target.depth_view,
-                        &panel,
-                    );
-                    if let Some(modal) = self.assets.save_dialog.prepare_name_modal(
-                        &self.renderer,
-                        &view.save_dialog,
-                        view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
-                    )? {
-                        self.renderer.draw_overlay(
-                            &self.frame_target.color_view,
-                            &self.frame_target.depth_view,
-                            &modal,
-                        );
-                    }
-                    if let Some((dialog, pressed_button)) = view.save_dialog.generic_prompt()
-                        && let Some(menu) = &self.menu
-                    {
-                        let panel = menu.frontend_prompt_assets().prepare_screen_confirmation(
-                            &self.renderer,
-                            dialog,
-                            view.pointer
-                                .map(|p| p.map(|v| v as f32 * 0.5))
-                                .unwrap_or([-1.; 2]),
-                            pressed_button,
-                        )?;
-                        self.renderer.draw_overlay(
-                            &self.frame_target.color_view,
-                            &self.frame_target.depth_view,
-                            &panel,
-                        );
-                    }
-                } else if view.settings_visible() {
-                    view.settings_menu.update_levels(
-                        &self.assets.settings_menu,
-                        &self.renderer,
-                        view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
-                        self.audio_levels,
-                    )?;
-                    if let Some(panel) = &view.settings_menu.prepared {
-                        self.renderer.draw_overlay(
-                            &self.frame_target.color_view,
-                            &self.frame_target.depth_view,
-                            panel,
-                        );
-                    }
-                } else {
-                    view.game_options.update(
-                        &self.assets.game_options,
-                        &self.renderer,
-                        view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
-                        view.secondary_fade.alpha(),
-                    )?;
-                    if let Some(panel) = &view.game_options.prepared {
-                        self.renderer.draw_overlay(
-                            &self.frame_target.color_view,
-                            &self.frame_target.depth_view,
-                            panel,
-                        );
-                    }
-                }
-            }
-            if view.game_options.quit_prompt.request().is_some()
-                && let Some(menu) = &self.menu
-            {
-                view.game_options.quit_prompt.cursor(
-                    view.pointer
-                        .map(|p| p.map(|v| v as f32 * 0.5))
-                        .unwrap_or([-1.; 2]),
-                );
-                let panel = menu
-                    .frontend_prompt_assets()
-                    .prepare_frontend_prompt(&self.renderer, &view.game_options.quit_prompt)?;
-                self.renderer.draw_overlay(
-                    &self.frame_target.color_view,
-                    &self.frame_target.depth_view,
-                    &panel,
-                );
-            }
-            // 4b4dae draws the pause banner after every interface group.
-            if let Some(banner) = view.pause_banner.update(
-                &self.assets.pause_banner,
-                &self.renderer,
-                view.live_status.as_ref().and_then(|s| s.pause_banner),
-            )? {
-                self.renderer.draw_overlay(
-                    &self.frame_target.color_view,
-                    &self.frame_target.depth_view,
-                    banner,
-                );
-            }
-            self.draw_engine_page()?;
-            // 0x458af0 captures the fully painted frame, interface included.
-            if self.screenshot.take_pending() {
-                screenshot::capture(presenter, &self.frame_target.binding);
-            }
-            self.present_frame(presenter)?;
+            self.present_city_frame(presenter)?;
             return Ok(true);
         }
         Ok(false)

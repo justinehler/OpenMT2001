@@ -144,8 +144,11 @@ fn capability_city(missing_art: bool) {
             assert_eq!(run(&options, &mut output).unwrap(), End::Ticks);
             let output = String::from_utf8(output).unwrap();
             assert!(output.contains("\"tick\":25,"), "city did not advance");
-            let report = output.lines().last().unwrap();
-            assert!(report.contains("\"capabilities\":"));
+            assert!(
+                output.ends_with("{\"end\":\"ticks\",\"ticks\":25}\n"),
+                "{output}"
+            );
+            let (_, report) = split_capability_report(&output);
             assert_eq!(
                 report.matches("\"state\":\"Missing\"").count(),
                 usize::from(missing_art)

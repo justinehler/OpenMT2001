@@ -168,7 +168,7 @@ fn matches_native_live_leases() {
             refresh_counter: h[3] as u8,
             accounting_enabled: h[2] != 0,
             current_player: None,
-            notification_threshold: image.f32_at(0x525040).unwrap(),
+            notification_threshold: image.player_notification_threshold().unwrap(),
         };
         let mut controls = Controls {
             current_owner_index: h[4] as u8,

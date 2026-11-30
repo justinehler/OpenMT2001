@@ -988,7 +988,12 @@ fn exercise_original_bonus_initialization() {
             .callback(crate::tutorial_two_interaction::Pick::Block { category_id: 7 }),
         None
     );
-    let selection = crate::selection::Assets::load(&executable, &index, &archive).unwrap();
+    let selection = crate::selection::Assets::load(
+        &openmt2001::pe::PeImage::parse(&executable).unwrap(),
+        &index,
+        &archive,
+    )
+    .unwrap();
     let navigator = crate::navigation::Navigation::load(&index, &archive, &executable).unwrap();
     scene.reframe(navigator.camera).unwrap();
     let center = selection.center(8);
@@ -3284,7 +3289,12 @@ fn tutorial_six_management_flow(hover_only: bool) {
         vertical_fov: 45.,
     };
     scene.reframe(camera).unwrap();
-    let selection = crate::selection::Assets::load(&executable, &index, &archive).unwrap();
+    let selection = crate::selection::Assets::load(
+        &openmt2001::pe::PeImage::parse(&executable).unwrap(),
+        &index,
+        &archive,
+    )
+    .unwrap();
     let picked = (0..960)
         .step_by(4)
         .flat_map(|y| (0..1280).step_by(4).map(move |x| [x, y]))

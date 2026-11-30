@@ -133,12 +133,35 @@ pub fn authored_ai(bytes: &[u8]) -> Result<GameDataStore, String> {
     builder.finish()
 }
 
+/// Only category districts and district membership, for readers of those two
+/// whose fixtures must not carry them at any executable address.
+pub fn authored_membership(
+    districts: [u8; 52],
+    categories: [[i32; 4]; 12],
+) -> Result<GameDataStore, String> {
+    use world::*;
+    let mut builder = StoreBuilder::new(Report::default());
+    builder.declare(CATEGORY_CATALOG, SourceId(0), 0, vec![], vec![])?;
+    builder.insert(
+        CATEGORY_CATALOG,
+        crate::executable::world::testing::category_kinds(districts, false),
+        false,
+    )?;
+    builder.declare(GROUP_MEMBERSHIP, SourceId(0), 0, vec![], vec![])?;
+    builder.insert(GROUP_MEMBERSHIP, GroupMembership { categories }, false)?;
+    builder.finish()
+}
+
 /// Constructor/identity tests supply preimages through an explicit resolved
 /// mapping rather than a discoverable executable. Keep that fixture seam here.
 pub fn authored_ai_reset(image: &crate::pe::PeImage<'_>) -> Result<GameDataStore, String> {
     use player::*;
     use world::*;
-    let mut builder = StoreBuilder::new(Report::default());
+    let mut builder = StoreBuilder {
+        store: crate::executable::game_data::extract(image, Report::default())?,
+    };
+    builder.store.capabilities = Report::default();
+    builder.store.entries.remove(&AI_RESET_TEMPLATES.id());
     builder.declare(AI_RESET_TEMPLATES, SourceId(0), 0, vec![], vec![])?;
     let bytes = image.at(0x53edb8, 260)?;
     let end = bytes
@@ -160,6 +183,7 @@ pub fn authored_ai_reset(image: &crate::pe::PeImage<'_>) -> Result<GameDataStore
         },
         false,
     )?;
+    builder.store.entries.remove(&GROUP_MEMBERSHIP.id());
     builder.declare(GROUP_MEMBERSHIP, SourceId(0), 0, vec![], vec![])?;
     let mut categories = [[0; 4]; 12];
     for (group, row) in categories.iter_mut().enumerate() {

@@ -474,7 +474,10 @@ fn hardware_cursor_click_updates_caption_and_survives_profile_reload() {
     };
     let disabled = caption_vertices(view.gameplay);
     view.mouse(&assets, pointer, true, &mut audio);
-    assert!(!view.gameplay.hardware_cursor, "press waits for release");
+    assert!(
+        view.gameplay.hardware_cursor,
+        "press applies the cursor mode"
+    );
     view.mouse(&assets, pointer, false, &mut audio);
     assert!(view.gameplay.hardware_cursor);
     assert_eq!(caption_vertices(view.gameplay) + 6, disabled);
