@@ -1127,6 +1127,13 @@ fn run_city(options: &Options, out: &mut dyn Write) -> Result<End, String> {
         (Err(error), _) => Ok(End::Failure(error)),
     };
     let saved = match (&end, &options.write_save) {
+        (Ok(End::Result { .. }), _)
+            if options.write_save.is_some()
+                || options.autosave_dir.is_some()
+                || options.checkpoint_saves.is_some() =>
+        {
+            line(out, "{\"save\":\"skipped\",\"reason\":\"game ended\"}")
+        }
         (Ok(_), Some(path)) => write_save(&host, &mut session, &image, path),
         _ => Ok(()),
     };
@@ -1173,7 +1180,9 @@ fn report_checkpoint(
     if options.rng {
         line(out, &rng_report(session, tick))?;
     }
-    if let Some(dir) = &options.checkpoint_saves {
+    if let Some(dir) = &options.checkpoint_saves
+        && !session.world.city.result_notice
+    {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         write_save(
             host,
@@ -2035,6 +2044,7 @@ mod tests {
             "10000 buy 30",
             "10000 offer 30 3000",
             "10000 property-sell 30",
+            "10000 takeover 30",
         ] {
             std::fs::write(&file, action).unwrap();
             assert!(parse_file().is_ok());
@@ -2121,6 +2131,33 @@ mod tests {
             });
             assert_eq!(queued, offset < 25, "tick {tick}");
         }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires original assets and the in-progress original save"]
+    fn session_save_result_skips_write_without_failing_run() {
+        let root = openmt2001::fixtures::scratch("HEADLESS_RESULT_SAVE");
+        std::fs::create_dir_all(&root).unwrap();
+        let output = root.join("ended.sav");
+        let mut options = fixture_options(
+            Start::Save {
+                path: openmt2001::fixtures::path("SAVE_ONE"),
+                seed: 0,
+            },
+            5000,
+        );
+        options.auctions = AuctionPolicy::Wait;
+        options.write_save = Some(output.clone());
+        options.autosave_dir = Some(root.join("autosaves"));
+        let (end, report) = run_once(&options);
+        assert!(matches!(end, End::Result { context: 0 }), "{report}");
+        assert!(
+            report.contains("{\"save\":\"skipped\",\"reason\":\"game ended\"}"),
+            "{report}"
+        );
+        assert!(!output.exists());
+        assert!(!root.join("autosaves/autosave-1.sav").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 

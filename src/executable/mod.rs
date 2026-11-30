@@ -5,6 +5,7 @@ pub mod derived;
 pub mod game_data;
 pub mod identity;
 pub mod known;
+pub mod model_references;
 pub mod notice;
 pub mod process;
 pub mod raw_pe;

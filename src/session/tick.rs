@@ -654,8 +654,9 @@ impl Session<'_> {
             // a connected game never writes an autosave, for host or client,
             // whatever calendar controls the caller left behind.
             let mut calendar = policy.calendar;
-            calendar.autosave_disabled |=
-                policy.scheduler.network_enabled || self.connected.is_some();
+            calendar.autosave_disabled |= policy.scheduler.network_enabled
+                || self.connected.is_some()
+                || self.world.city.result_notice;
             let mut context = HourlyContext {
                 board,
                 calendar,
@@ -753,6 +754,7 @@ impl Session<'_> {
                                             })?;
                                         }
                                         CalendarEvent::Clock(crate::clock::Event::Autosave) => {
+                                            if city.result_notice { return Ok(false); }
                                             let projection=crate::session_save::SaveProjection {
                                                 live_commands: &self.live_commands,
                                                 city,
