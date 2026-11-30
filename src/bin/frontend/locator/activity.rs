@@ -54,7 +54,12 @@ impl Locator {
         }
         // 0x42a980 resets only when the brackets are actually rendered. A
         // retained transparent surface still needs that reset after message 40.
-        self.dirty |= category.is_some() && activity.world.messages > 40;
+        self.dirty |= activity.world.messages > 40
+            && self.bracket_category().is_some_and(|id| {
+                self.prestige
+                    .as_ref()
+                    .is_some_and(|report| report.overlay_categories.contains(&id))
+            });
         Ok(())
     }
 
@@ -300,6 +305,7 @@ mod tests {
         };
         locator.select_poll_category(Some(2));
         locator.world_frame(true, pointer).unwrap();
+        assert!(locator.activity_frame(false, &[]).unwrap().is_some());
         {
             let mut activity = locator.activity.shared.lock().unwrap();
             activity.world.controller(true);
@@ -346,6 +352,16 @@ mod tests {
             41
         );
         replacement.dirty = false;
+        replacement.world_frame(true, pointer).unwrap();
+        assert!(
+            !replacement.dirty,
+            "no eligible bracket row needs a render reset"
+        );
+        replacement.prestige = Some(crate::city_prestige::Prestige {
+            rows: vec![],
+            values: [0.; 52],
+            overlay_categories: vec![7],
+        });
         replacement.world_frame(true, pointer).unwrap();
         assert!(replacement.dirty, "message 41 must reach the render reset");
     }
