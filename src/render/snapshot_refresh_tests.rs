@@ -322,8 +322,8 @@ fn material_and_layout_changes_match_fresh_preparation() {
     let mut rejected = retained.clone();
     let old_draws = [draw, draw];
     let mut changed_draw = draw;
-    changed_draw.vertices = &vertices[..6];
-    let changed_uv = [[1., 0.]; 6];
+    changed_draw.vertices = &vertices[..3];
+    let changed_uv = [[1., 0.]; 3];
     changed_draw.secondary.as_mut().unwrap().uv = &changed_uv;
     r.refresh_prepared_from(
         &mut rejected,
