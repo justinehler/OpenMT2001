@@ -13,8 +13,8 @@ source_url="https://ffmpeg.org/releases/ffmpeg-$version.tar.xz"
 source_sha256=6136812ea6d4e68bdba27e33c2a94382711cdf4f8602ffef056ff792bd6f9818
 case "$target" in
   macos-arm64) platform=(--arch=aarch64 --target-os=darwin); binary=ffmpeg ;;
-  windows-x86_64) platform=(--arch=x86_64 --target-os=mingw32 --disable-x86asm --extra-ldflags=-static); binary=ffmpeg.exe ;;
-  linux-x86_64) platform=(--arch=x86_64 --target-os=linux --disable-x86asm); binary=ffmpeg ;;
+  windows-x86_64) platform=(--arch=x86_64 --target-os=mingw32 --enable-x86asm --extra-ldflags=-static); binary=ffmpeg.exe ;;
+  linux-x86_64) platform=(--arch=x86_64 --target-os=linux --enable-x86asm); binary=ffmpeg ;;
   *) echo "Unsupported FFmpeg target: $target" >&2; exit 2 ;;
 esac
 # This allowlist is also included verbatim in every package.
@@ -24,7 +24,7 @@ configure=(
   --disable-doc --disable-debug --disable-programs --enable-ffmpeg
   --disable-avdevice
   --enable-avcodec --enable-avformat --enable-avfilter --enable-swscale --enable-swresample
-  --enable-demuxer=mpegps,asf --enable-decoder=mpeg1video,mp2,wmav2
+  --enable-demuxer=mpegps,mpegvideo,asf --enable-decoder=mpeg1video,mp2,wmav2
   --enable-parser=mpegvideo,mpegaudio
   --enable-muxer=rawvideo,pcm_f32le --enable-encoder=rawvideo,pcm_f32le
   --enable-protocol=file,pipe
