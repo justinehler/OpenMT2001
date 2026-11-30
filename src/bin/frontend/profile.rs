@@ -348,6 +348,12 @@ impl Profile {
         self.list_held = false;
         self.name = None;
         self.first_registration = false;
+        // 498a00 rebuilds the list on every open; 4988ff..498941 selects
+        // the active identity and puts it last on screen beyond the first page.
+        self.chosen = self.store.current;
+        self.first = self.chosen.map_or(0, |index| {
+            (index + 1).saturating_sub(self.assets.list_layout.visible_rows())
+        });
     }
     fn open_notice(&mut self, notice: Notice) {
         self.notice = Some(notice);
@@ -1066,6 +1072,59 @@ mod tests {
     }
 
     #[test]
+    fn opening_selection_reveals_the_saved_active_profile() {
+        let scratch = Scratch::new();
+        for current in 0..12 {
+            Profiles {
+                names: (1..=12).map(|i| format!("Player{i}")).collect(),
+                current: Some(current),
+                path: scratch.0.join("profiles.txt"),
+            }
+            .save()
+            .unwrap();
+            let mut profile = scratch.load();
+            assert_eq!(profile.assets.list_layout.visible_rows(), 7);
+            profile.open_selection();
+            assert_eq!(profile.first, (current + 1).saturating_sub(7));
+            assert_eq!(profile.chosen, Some(current));
+            assert!(profile.visible && profile.name.is_none());
+            assert!(current >= profile.first && current < profile.first + 7);
+            if current >= 7 {
+                assert_eq!(current - profile.first, 6, "active row is last visible");
+            }
+        }
+    }
+
+    #[test]
+    fn reopening_selection_restores_active_highlight_and_viewport_after_scrolling() {
+        let scratch = Scratch::new();
+        for current in [Some(0), Some(6), Some(7), Some(11), None] {
+            let mut profile = Profile::from_store(
+                synthetic_assets(),
+                Profiles {
+                    names: (1..=12).map(|i| format!("Player{i}")).collect(),
+                    current,
+                    path: scratch.0.join("profiles.txt"),
+                },
+            );
+            profile.open_selection();
+            let expected_first = profile.first;
+            profile.scroll(if expected_first == 0 { 5 } else { -5 });
+            assert_ne!(profile.first, expected_first);
+            let target = profile.first + 4;
+            assert!(profile.list_mouse(true, Some(target)));
+            assert_ne!(profile.chosen, current);
+            profile.back();
+            assert!(!profile.visible);
+            profile.open_selection();
+            assert_eq!(profile.first, expected_first);
+            assert_eq!(profile.chosen, current);
+            assert_eq!(profile.store.current, current);
+            assert!(!profile.list_held);
+        }
+    }
+
+    #[test]
     fn selection_back_without_a_highlight_preserves_active_profile_and_panel() {
         let scratch = Scratch::new();
         let mut profile = Profile::from_store(
@@ -1724,7 +1783,7 @@ mod tests {
         let root = scratch.0.clone();
         let mut profile = Profile::load(&index, &archive, &installer, &refs, root.clone()).unwrap();
         profile.store.names = vec!["Justin".into()];
-        profile.chosen = Some(0);
+        profile.store.current = Some(0);
         profile.open_selection();
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         if cfg!(windows) {
