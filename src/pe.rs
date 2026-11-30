@@ -9,6 +9,8 @@ use crate::executable::{
 
 pub struct PeImage<'a> {
     native_text_rows: Option<usize>,
+    pub(crate) map_names:
+        std::sync::OnceLock<Result<crate::executable::world::map_names::MapNames, String>>,
     view: View<'a>,
     retained_data: Option<&'a crate::game_data::GameDataStore>,
     named_data: std::sync::OnceLock<Result<crate::game_data::GameDataStore, String>>,
@@ -35,6 +37,8 @@ impl<'a> PeImage<'a> {
             native_text_rows: None,
             retained_data: None,
             named_data: std::sync::OnceLock::new(),
+            map_names: std::sync::OnceLock::new(),
+
             registrations: std::sync::OnceLock::new(),
             text_namespace: std::sync::OnceLock::new(),
             names: Default::default(),
@@ -51,6 +55,8 @@ impl<'a> PeImage<'a> {
             native_text_rows: None,
             retained_data: None,
             named_data: std::sync::OnceLock::new(),
+            map_names: std::sync::OnceLock::new(),
+
             view: View::Resolved(data),
             registrations: std::sync::OnceLock::new(),
             text_namespace: std::sync::OnceLock::new(),

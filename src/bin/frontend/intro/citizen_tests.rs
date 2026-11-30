@@ -24,6 +24,7 @@ fn epoch() -> openmt2001::level_startup::SourceEpoch {
     }
     synthetic_economy::complete_defaults(&mut bytes);
     openmt2001::executable::world::testing::write_catalogs(&mut bytes, 0x1387a0, 0x139980);
+    openmt2001::executable::world::testing::write_city_inputs(&mut bytes, 0x1368b8);
     let image = PeImage::parse(&bytes).unwrap();
     let board = Board::from_v14(&image).unwrap();
     let timetable = [
