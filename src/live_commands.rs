@@ -92,7 +92,12 @@ pub fn quote(
             quality: command.quality,
             category_value: f32::from_le_bytes(category[0x84..0x88].try_into().unwrap()),
             hour: hour as i32,
-            discount: image.f32_at(0x53be78)?,
+            // Read as the authority's check of this quote reads it.
+            discount: image
+                .game_data()?
+                .get(crate::game_data::economy::CONSTRUCTION_ALLOWANCE)
+                .map_err(|e| e.to_string())?
+                .discount,
             owner,
             utility_owners,
             business: info,

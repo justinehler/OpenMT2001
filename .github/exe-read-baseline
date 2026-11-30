@@ -67,7 +67,7 @@
 5 src/event_cards/selection.rs
 1 src/event_cards/targeted.rs
 1 src/human_messages.rs
-3 src/live_commands.rs
+2 src/live_commands.rs
 1 src/navigator_inputs.rs
 1 src/outcome_notice.rs
 4 src/panels.rs
