@@ -80,9 +80,11 @@ fn session_save_player_allocations_survive_native_import_and_auction() {
                     // Make a native-format input with a held card before another
                     // player. This needs original assets, but no private save fixture.
                     let mut source = Session::initialize(inputs(), policy()).unwrap();
+                    assert!(source.roster.manager.players.len() > 1);
                     put(&mut source.roster.manager.players[0].bytes, 0x1b8, 1);
                     let bytes = source.save_v2(&image, cameras, 1).unwrap();
                     let save = SaveFile::parse(&bytes).unwrap();
+                    assert!(save.auction().unwrap().is_none());
                     let end = save
                         .sections
                         .iter()
@@ -111,7 +113,7 @@ fn session_save_player_allocations_survive_native_import_and_auction() {
             let mut finished = false;
             let mut categories = None;
             // At every cut use the real UI snapshot/Options/Save As writer.
-            for frame in 0..30000 {
+            for frame in 0..40000 {
                 let active_room = host.auction_save_state().is_some_and(|s| s.visible);
                 let cut = frame == 0
                     || (active_room && !in_room)
