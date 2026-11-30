@@ -144,7 +144,11 @@ fn synthetic_assets() -> Assets {
         generic: vec![Surface::solid(); 300],
         fonts: vec![Surface::solid(); 2],
         tab,
-        strings: vec![vec![]; 2245],
+        strings: {
+            let mut strings = vec![vec![]; 2245];
+            strings[0] = (0..224).collect();
+            strings
+        },
         chat_art: crate::chat_panel::Art {
             base: vec![],
             body: 0xff000a4b,
@@ -293,6 +297,27 @@ fn chat_lines_use_sender_colour_and_stack_up_from_city_bottom() {
             },
         ],
     };
+    assets.strings[0][0x80 - 32] = b'i' - 32;
+    assets.strings[0][0x92 - 32] = b'W' - 32;
+    let mut panel = crate::chat_panel::Panel::default();
+    panel.select_player(0, &chat);
+    panel.text("€’", |text| assets.chat_text_width(text));
+    assert_eq!(panel.input, [0x80, 0x92]);
+    assert_eq!(
+        assets.chat_glyphs(&panel.input).unwrap(),
+        [b'i' - 32, b'W' - 32]
+    );
+    assert_eq!(assets.chat_text_width(&panel.input).unwrap(), 6);
+    let mut accented = chat.clone();
+    accented.lines[0].text = vec![0x80, 0x92];
+    let mapped = assets.chat_surfaces(&accented, &panel, 0).unwrap();
+    panel.input = b"iW".to_vec();
+    accented.lines[0].text = b"iW".to_vec();
+    let expected = assets.chat_surfaces(&accented, &panel, 0).unwrap();
+    assert_eq!(
+        mapped.iter().map(|s| &s.vertices).collect::<Vec<_>>(),
+        expected.iter().map(|s| &s.vertices).collect::<Vec<_>>()
+    );
     let out = assets
         .chat_surfaces(&chat, &crate::chat_panel::Panel::default(), 0)
         .unwrap();

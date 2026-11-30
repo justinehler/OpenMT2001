@@ -2304,6 +2304,7 @@ fn original_tutorial_one_and_four_start_in_pacific_block_view() {
     std::thread::Builder::new()
         .stack_size(32 * 1024 * 1024)
         .spawn(|| {
+            let _warnings = openmt2001::lua4::deny_warnings();
             let scratch = Scratch::new();
             let inputs = inputs(scratch.0.join("profiles"));
             let image = openmt2001::pe::PeImage::parse(&inputs.executable).unwrap();
@@ -2402,6 +2403,7 @@ fn original_tutorial_one_holds_pacific_block_view_through_second_prompt() {
     std::thread::Builder::new()
         .stack_size(32 * 1024 * 1024)
         .spawn(|| {
+            let _warnings = openmt2001::lua4::deny_warnings();
             let scratch = Scratch::new();
             let inputs = inputs(scratch.0.join("profiles"));
             let image = openmt2001::pe::PeImage::parse(&inputs.executable).unwrap();

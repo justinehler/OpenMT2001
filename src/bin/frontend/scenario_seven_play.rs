@@ -191,6 +191,7 @@ fn scenario_seven_requires_natural_scenario_eleven_campaign_unlock() {
 
 fn run_scenario_seven_weakest_link(stop_after_first: bool, virginia: bool, third_apartment: bool) {
     std::thread::Builder::new().stack_size(32 * 1024 * 1024).spawn(move || {
+            let _warnings = openmt2001::lua4::deny_warnings();
         let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
         let executable = read("OPENMT2001_EXE");
         let archive = read("OPENMT2001_ARCHIVE_BIN");

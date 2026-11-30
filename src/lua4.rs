@@ -1,5 +1,10 @@
 //! Buffer-only Lua 4.0 embedding. Game callbacks return before C raises errors.
 mod recovery;
+pub use recovery::Warnings;
+#[cfg(any(test, feature = "test-support"))]
+mod warning_checks;
+#[cfg(any(test, feature = "test-support"))]
+pub use warning_checks::deny_warnings;
 
 use std::{
     ffi::{CStr, CString, c_char, c_int, c_void},
@@ -68,6 +73,8 @@ unsafe extern "C" {
     fn mt4_retire_on_end(runtime: *mut c_void, enabled: c_int);
     fn mt4_session_ended(runtime: *mut c_void) -> c_int;
     fn mt4_error(runtime: *mut c_void) -> *const c_char;
+    fn mt4_warning_count(runtime: *mut c_void) -> u64;
+    fn mt4_warning_message(runtime: *mut c_void, index: usize) -> *const c_char;
     fn mt4_set_number(runtime: *mut c_void, name: *const c_char, value: f64) -> c_int;
     fn mt4_function_alias(
         runtime: *mut c_void,
@@ -212,6 +219,8 @@ unsafe extern "C" fn dispatch(
 /// and return an optional number; unsupported value types produce Lua errors.
 pub struct Runtime {
     raw: NonNull<c_void>,
+    #[cfg(any(test, feature = "test-support"))]
+    deny_warnings: bool,
     _single_thread: PhantomData<Rc<()>>,
 }
 impl Runtime {
@@ -371,6 +380,8 @@ impl Runtime {
         let raw = NonNull::new(unsafe { mt4_new() }).ok_or("cannot allocate Lua 4.0 state")?;
         Ok(Self {
             raw,
+            #[cfg(any(test, feature = "test-support"))]
+            deny_warnings: warning_checks::enabled(),
             _single_thread: PhantomData,
         })
     }
@@ -791,8 +802,15 @@ impl Runtime {
 }
 impl Drop for Runtime {
     fn drop(&mut self) {
+        // Read before freeing, assert afterwards so a failed test releases its VM.
+        #[cfg(any(test, feature = "test-support"))]
+        let warnings = (self.deny_warnings && !std::thread::panicking()).then(|| self.warnings());
         unsafe {
             mt4_free(self.raw.as_ptr());
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(warnings) = warnings {
+            warning_checks::assert_empty(&warnings);
         }
     }
 }
@@ -1441,6 +1459,7 @@ mod tests {
     #[test]
     #[ignore = "requires supplied DEFAULT/ai.lua"]
     fn executes_supplied_housekeeping_function_through_native_checked_bindings() {
+        let _warnings = crate::lua4::deny_warnings();
         let source = std::fs::read_to_string(crate::fixtures::path("AI_SCRIPT")).unwrap();
         // Isolate this complete supplied function for the VM/binding boundary
         // check. This is not a production script loader or scenario bootstrap.

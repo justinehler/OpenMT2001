@@ -1477,14 +1477,18 @@ impl Host {
         session: &mut Session<'_>,
         assets: &CommandAssets<'_, '_>,
     ) -> Result<(), String> {
-        let blocked = self
+        // This host never runs the media probe, so 8fca98 stays awaiting for
+        // the whole process (see intro/pause_keys.rs). No result means the
+        // media branch is not taken; it must not end the session.
+        let blocked = match self
             .process_runtime
             .as_ref()
             .map(|process| process.byte(process_runtime::Byte::Media8fca98))
-            .transpose()
-            .map_err(|e| e.to_string())?
-            .unwrap_or(0)
-            != 0;
+        {
+            None | Some(Err(process_runtime::Error::MediaProbeUnavailable)) => false,
+            Some(Ok(byte)) => byte != 0,
+            Some(Err(error)) => return Err(error.to_string()),
+        };
         if let Some(report) = &self.report_activity {
             let mut closed = false;
             let retained = report.tick(blocked, || {
@@ -2192,8 +2196,12 @@ impl Host {
                         // transaction consumes this request at this callback boundary.
                         self.observe_direct_end(arguments);
                     } else {
-                        self.game_active = false;
-                        self.running = false;
+                        // Connected End clears activity only after its network
+                        // termination, preserving the shared connected path.
+                        if session.connected.is_none() {
+                            self.game_active = false;
+                            self.running = false;
+                        }
                         let hidden = self
                             .time_runtime
                             .lock()
@@ -2940,6 +2948,7 @@ impl Host {
                 session.network_command_timer,
                 &mut session.hooks.timers,
             );
+            let players = &session.roster.manager.players;
             return self.reply_options_quit(
                 &mut session.catalog,
                 session.campaign_profile.as_deref(),
@@ -2948,6 +2957,7 @@ impl Host {
                 |policy| {
                     openmt2001::session::tick::end_connected(
                         connected,
+                        players,
                         timer,
                         timers,
                         &mut policy.scheduler,
@@ -3082,10 +3092,8 @@ impl Host {
     }
     /// Original 49e940 releases the modal for either answer. Only Yes calls
     /// 4ba1d0 with completed=0, won=0; it skips results and final statistics.
-    /// That finish first settles the network (0x4e10c0, then 0x450470):
-    /// `end_network` closes a connected peer's transport before anything is
-    /// written, so the authority removes a quitting client like a lost one
-    /// and a host that quits leaves its clients without a host.
+    /// Its shared End path settles the network before disabling the command
+    /// task, with session-wide termination only for the sole live human host.
     pub fn reply_options_quit(
         &mut self,
         catalog: &mut openmt2001::level_catalog::Catalog,
@@ -3129,7 +3137,20 @@ impl Host {
         name: &str,
     ) -> Result<(), String> {
         session.dispatch_result_event(name, assets)?;
+        self.collect_result_end(session)
+    }
+    fn collect_result_end(&mut self, session: &mut Session<'_>) -> Result<(), String> {
+        // Consume the UI prefix before network End; clear city-active only
+        // after network finalization and the retained command-task disable.
         self.collect_script_prompts(session);
+        if session
+            .result_presentation()
+            .is_some_and(|result| result.end_requested.is_some())
+        {
+            session.end_connected(&mut self.policy)?;
+            self.game_active = false;
+            self.running = false;
+        }
         Ok(())
     }
     fn result_review(&self, catalog: &openmt2001::level_catalog::Catalog) -> Option<ResultReview> {
@@ -3166,12 +3187,7 @@ impl Host {
         let end_requested = session
             .result_presentation()
             .and_then(|result| result.end_requested);
-        // Game.End's finish (0x4ba1d0) settles the network before it presents
-        // results: a peer still connected closes its transport now.
-        if end_requested.is_some() {
-            session.end_connected(&mut self.policy)?;
-        }
-        self.collect_script_prompts(session);
+        self.collect_result_end(session)?;
         let stats = openmt2001::stats_panel::State::show(
             session.world.objective.kind,
             false,

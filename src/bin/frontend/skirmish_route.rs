@@ -34,16 +34,7 @@ pub struct Route {
 }
 // Original language row0 maps code-page byte32 onward to glyph indices.
 pub(super) fn encode(map: &[u8], bytes: &[u8]) -> Result<Vec<u8>, String> {
-    bytes
-        .iter()
-        .map(|&b| {
-            map.get(usize::from(
-                b.checked_sub(32).ok_or("control byte in player text")?,
-            ))
-            .copied()
-            .ok_or("unmapped player byte".into())
-        })
-        .collect()
+    openmt2001::prompt_format::map_text(bytes, map).ok_or("unmapped player byte".into())
 }
 pub(super) fn decode(map: &[u8], glyphs: &[u8]) -> Result<Vec<u8>, String> {
     glyphs
@@ -348,12 +339,11 @@ impl Route {
         if self.busy {
             return;
         }
-        if !supported_text(text) {
-            fail(format!("unsupported player text {text:?}"));
-            return;
-        }
         let result = if let Some(r) = self.roster.as_mut().filter(|r| r.visible) {
-            r.text_bytes(text.as_bytes())
+            r.text(text, |candidate| {
+                self.roster_panel
+                    .name_text_width(&encode(&self.map, candidate)?)
+            })
         } else {
             if let Some(s) = self.setup.as_mut() {
                 s.text(text)
@@ -628,20 +618,6 @@ mod pointer_tests {
 /// menu routes' failures.
 pub fn fail(error: impl std::fmt::Display) {
     eprintln!("Skirmish: {error}");
-}
-fn supported_text(text: &str) -> bool {
-    text.is_ascii() && text.bytes().all(|b| (32..127).contains(&b))
-}
-#[cfg(test)]
-mod text_tests {
-    use super::*;
-    #[test]
-    fn utf8_is_rejected_before_roster_mutation() {
-        assert!(supported_text("Justin2"));
-        assert!(!supported_text("José"));
-        assert!(!supported_text("東京"));
-        assert!(!supported_text("a\nb"));
-    }
 }
 
 #[cfg(test)]
