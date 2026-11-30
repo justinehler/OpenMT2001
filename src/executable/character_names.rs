@@ -151,7 +151,7 @@ fn discover<'a>(raw: &'a RawPe<'_>) -> Result<&'a [u8], String> {
     let address = candidates
         .first()
         .ok_or_else(|| format!("{name}: missing or malformed descriptor table"))?;
-    Ok(raw.at(UserVa(*address), 400)?)
+    raw.at(UserVa(*address), 400)
 }
 
 #[cfg(test)]
