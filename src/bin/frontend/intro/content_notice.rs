@@ -51,7 +51,6 @@ impl Overlay {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     #[test]
     #[ignore = "requires supplied complete 1.4 asset set and ffmpeg; no window"]
     fn complete_v14_asset_load_has_no_notices() {
