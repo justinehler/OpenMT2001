@@ -557,3 +557,29 @@ fn missing_reset_template_reports_once_without_inventing_a_record() {
     );
     assert!(data.get(BUSINESS_VALUATION).is_ok());
 }
+
+#[test]
+fn malformed_graph_input_reports_once_without_hiding_other_products() {
+    let mut bytes = fixture(0x38000);
+    put(&mut bytes, 0x200 + 0x48, f32::NAN.to_bits());
+    let report = crate::executable::notice::Report::default();
+    let _scope = report.enter();
+    let image = PeImage::parse(&bytes).unwrap();
+    let data = image.game_data().unwrap();
+    for _ in 0..3 {
+        assert_eq!(
+            data.get(REPORT_GRAPH_PARAMETERS).unwrap_err().reason,
+            Absence::Malformed
+        );
+    }
+    assert_eq!(
+        report
+            .notices()
+            .iter()
+            .filter(|n| n.feature == "business report graph")
+            .count(),
+        1
+    );
+    assert!(data.get(BUSINESS_VALUATION).is_ok());
+    assert!(data.get(PROPERTY_VOLUME).is_ok());
+}
