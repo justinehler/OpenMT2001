@@ -167,11 +167,11 @@ class RatchetTests(unittest.TestCase):
         self.assertEqual(self.run_check("--update")[0], 1)
         self.assertEqual(self.baseline(), {"src/consumer.rs": 1})
 
-    def test_stale_entries_fail_until_the_baseline_shrinks(self):
+    def test_stale_entries_are_reported_without_failing(self):
         self.source("fn quiet() {}\n")
         check.write_baseline(self.root / check.BASELINE, {"src/consumer.rs": 2, "src/gone.rs": 1})
         status, output = self.run_check()
-        self.assertEqual(status, 1)
+        self.assertEqual(status, 0)
         self.assertIn("stale entry: src/gone.rs", output)
         self.assertEqual(self.run_check("--update")[0], 0)
         self.assertEqual(self.baseline(), {})

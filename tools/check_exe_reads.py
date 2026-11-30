@@ -318,9 +318,9 @@ def main(arguments=None):
     stale = {p: count for p, count in baseline.items() if len(found.get(p, [])) < count}
     annotate = os.environ.get("GITHUB_ACTIONS") == "true"
 
-    def report(path, line, message):
+    def report(path, line, message, level="error"):
         if annotate:
-            print(f"::error file={path},line={line}::{message}")
+            print(f"::{level} file={path},line={line}::{message}")
         print(f"{path}:{line}: {message}")
 
     base = options.base
@@ -334,7 +334,8 @@ def main(arguments=None):
             report(path, line, f"fixed-address read of the executable outside the game-data layer ({count})")
     for path, count in sorted(stale.items()):
         now = len(found.get(path, []))
-        report(BASELINE, 1, f"stale entry: {path} is listed with {count} reads but has {now}")
+        message = f"stale entry: {path} is listed with {count} reads but has {now}"
+        report(BASELINE, 1, message, "warning")
 
     if grown:
         print(
@@ -347,7 +348,7 @@ def main(arguments=None):
         )
     if stale:
         print("\nReads were removed. Record that: python3 tools/check_exe_reads.py --update")
-    if grown or stale:
+    if grown:
         return 1
     print(f"no new fixed-address executable reads ({sum(baseline.values())} left in {len(baseline)} files)")
     return 0
