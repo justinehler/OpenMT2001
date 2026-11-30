@@ -576,7 +576,19 @@ impl Route {
             Update::Probed(selection) => {
                 self.probed(selection);
             }
-            Update::Lobby(view) => {
+            Update::Lobby(mut view) => {
+                // Ready belongs to this client and changes at the click
+                // (0x4a1b40), before any roster acknowledgement arrives.
+                // An older publication must not undo a later local toggle.
+                if !view.host
+                    && let Some(old) = &self.view
+                    && !old.host
+                    && old.local_peer == view.local_peer
+                    && let Some(old_row) = old.snapshot.local_row(old.local_peer)
+                    && let Some(row) = view.snapshot.local_row(view.local_peer)
+                {
+                    view.snapshot.rows[row].player.ready = old.snapshot.rows[old_row].player.ready;
+                }
                 self.clear_join_prompt();
                 self.view = Some(view);
                 self.page = Page::Lobby;
@@ -924,6 +936,12 @@ impl Route {
                     _ => return Ok(()),
                 };
                 self.worker.as_ref().ok_or("Lobby closed")?.action(action)?;
+                if action == Action::Ready
+                    && let Some(view) = self.view.as_mut().filter(|view| !view.host)
+                    && let Some(row) = view.snapshot.local_row(view.local_peer)
+                {
+                    view.snapshot.rows[row].player.ready = !view.snapshot.rows[row].player.ready;
+                }
             }
             Some(Target::Difficulty(row)) => self
                 .worker
@@ -1994,13 +2012,93 @@ mod tests {
         client
             .activate_inner(Some(Target::Lobby(id)), None)
             .unwrap();
-        poll_lobby_until(&mut client, |v| v.snapshot.revision > revision);
+        // Ready is local immediately, so its older acknowledgements can still
+        // precede this character result. Wait for the requested field itself.
+        poll_lobby_until(&mut client, |v| {
+            v.snapshot.revision > revision && v.snapshot.rows[row].player.token != original
+        });
         assert_ne!(
             client.view.as_ref().unwrap().snapshot.rows[row]
                 .player
                 .token,
             original
         );
+        client.back();
+        host.back();
+    }
+    #[test]
+    fn rapid_ready_clicks_update_arrow_gating_before_acknowledgement() {
+        let mut host = host_route();
+        let probe =
+            Handle::open_isolated(Open::Probe(host.view.as_ref().unwrap().address), None).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let selection = loop {
+            match probe.poll() {
+                Some(Update::Probed(selection)) => break selection,
+                Some(Update::Failed(error)) => panic!("{error}"),
+                _ => (),
+            }
+            assert!(std::time::Instant::now() < deadline, "probe did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        drop(probe);
+        let mut client = test_route();
+        client.worker = Some(
+            Handle::open_isolated(
+                Open::Join {
+                    selection,
+                    name: b"Guest".to_vec(),
+                    token: 2,
+                },
+                None,
+            )
+            .unwrap(),
+        );
+        poll_lobby_until(&mut client, |_| true);
+        let initial = client.view.as_ref().unwrap();
+        let revision = initial.snapshot.revision;
+        let row = initial.snapshot.local_row(initial.local_peer).unwrap();
+        let token = initial.snapshot.rows[row].player.token;
+        client
+            .activate_inner(Some(Target::Lobby(18 + row)), None)
+            .unwrap();
+        assert!(
+            client.view.as_ref().unwrap().snapshot.rows[row]
+                .player
+                .ready
+        );
+        assert!(!client.enabled(2 * row + 1));
+        // Ready gates both input and drawing immediately, even before poll.
+        client
+            .activate_inner(Some(Target::Lobby(2 * row + 1)), None)
+            .unwrap();
+        poll_lobby_until(&mut host, |v| v.snapshot.revision > revision);
+        assert!(host.view.as_ref().unwrap().snapshot.rows[row].player.ready);
+        client
+            .activate_inner(Some(Target::Lobby(18 + row)), None)
+            .unwrap();
+        assert!(
+            !client.view.as_ref().unwrap().snapshot.rows[row]
+                .player
+                .ready
+        );
+        assert!(client.enabled(2 * row + 1));
+        // The queued first acknowledgement cannot undo the second click.
+        client.poll();
+        assert!(
+            !client.view.as_ref().unwrap().snapshot.rows[row]
+                .player
+                .ready
+        );
+        assert!(client.enabled(2 * row + 1));
+        poll_lobby_until(&mut host, |v| v.snapshot.revision >= revision + 2);
+        poll_lobby_until(&mut client, |v| v.snapshot.revision >= revision + 2);
+        assert!(!host.view.as_ref().unwrap().snapshot.rows[row].player.ready);
+        assert_eq!(
+            host.view.as_ref().unwrap().snapshot.rows[row].player.token,
+            token
+        );
+        assert!(!client.enabled(0));
         client.back();
         host.back();
     }

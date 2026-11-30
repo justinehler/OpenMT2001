@@ -1496,8 +1496,12 @@ fn assemble_with_style_internal(
         // This is a fresh capture at the selected phase boundary. The original
         // within-phase counter and animation timeline are not persisted here.
         let sun = daylight.sun_direction(saved_phase.unwrap(), 0);
-        let upper =
-            crate::sky::upper_view_angle(camera_position.to_array(), center.to_array(), fov)?;
+        let upper = crate::sky::upper_view_angle(
+            camera_position.to_array(),
+            center.to_array(),
+            camera_up,
+            fov,
+        )?;
         let strips = if request.animated {
             16
         } else {
@@ -2621,6 +2625,7 @@ impl Scene {
         let strips = crate::sky::visible_strips(crate::sky::upper_view_angle(
             camera.eye,
             camera.target,
+            camera.up,
             camera.vertical_fov,
         )?)?;
         let visible = detail == 2 && strips != 0 && color & 255 < 127;
@@ -2907,6 +2912,7 @@ impl Scene {
                     let strips = crate::sky::visible_strips(crate::sky::upper_view_angle(
                         camera.eye,
                         camera.target,
+                        camera.up,
                         camera.vertical_fov,
                     )?)?;
                     let visible = strips != 0 && light.diffuse & 255 < 127;
@@ -3058,6 +3064,7 @@ impl Scene {
         let strips = crate::sky::visible_strips(crate::sky::upper_view_angle(
             sample.eye,
             sample.target,
+            sample.up,
             sample.vertical_fov,
         )?)?;
         let quads = state.sky.map(|(sun, angle, color)| {
@@ -3745,6 +3752,54 @@ mod tests {
         }
     }
 
+    #[test]
+    #[ignore = "requires original winner flyby and scene assets"]
+    fn winner_flyby_reframe_retains_all_sky_and_cloud_bands() {
+        let read = |key| std::fs::read(crate::fixtures::path(key)).unwrap();
+        let executable = read("EXE");
+        let directory = read("ARCHIVE_DIR");
+        let archive = read("ARCHIVE_BIN");
+        let build_file = read("BUILD_FILE");
+        let suncols = read("SUNCOLS");
+        let map = read("INTRO_MAP");
+        let bytes = std::fs::read(
+            crate::fixtures::path("INSTALLER").join("Standard/Cut_scenes/win_cam.tm"),
+        )
+        .unwrap();
+        let track = crate::flyby::Flyby::parse(&bytes).unwrap();
+        let mut playback = crate::flyby::Playback::new(&track).unwrap();
+        let mut scene = assemble(Request {
+            build_file: &build_file,
+            source: Source::Map(std::str::from_utf8(&map).unwrap()),
+            original: Some(OriginalAssets {
+                executable: &executable,
+                directory: &directory,
+                archive: &archive,
+            }),
+            suncols: Some(&suncols),
+            phase: Some(21),
+            camera: Some(playback.current()),
+            width: 640,
+            height: 480,
+            animated: true,
+        })
+        .unwrap();
+        let check = |scene: &Scene| {
+            for mode in [SurfaceMode::Sky, SurfaceMode::Clouds] {
+                let draw = scene.draws.iter().find(|draw| draw.mode == mode).unwrap();
+                assert_eq!(draw.borrowed().vertices.len(), 16 * 384, "{mode:?}");
+            }
+        };
+        check(&scene);
+        for frame in [1, 37, 100, 399, track.frame_count() - 1] {
+            playback.advance_to(frame - 1).unwrap();
+            for fraction in [0., 0.5] {
+                scene.reframe(playback.sample(fraction).unwrap()).unwrap();
+                check(&scene);
+            }
+        }
+    }
+
     #[cfg(any(feature = "capture", feature = "native"))]
     #[test]
     #[ignore = "requires original intro assets and a GPU adapter"]
@@ -4159,14 +4214,19 @@ mod tests {
         // the same prepared scene, not a rebuilt replacement.
         let downward = crate::flyby::CameraSample {
             eye: [0., 200., 0.],
-            target: [0., 0., 0.],
-            up: [0., 0., 1.],
+            target: [0., 0., 1.],
+            up: [0., 1., 0.],
             ..sample
         };
         assert_eq!(
             crate::sky::visible_strips(
-                crate::sky::upper_view_angle(downward.eye, downward.target, downward.vertical_fov)
-                    .unwrap()
+                crate::sky::upper_view_angle(
+                    downward.eye,
+                    downward.target,
+                    downward.up,
+                    downward.vertical_fov
+                )
+                .unwrap()
             )
             .unwrap(),
             0
