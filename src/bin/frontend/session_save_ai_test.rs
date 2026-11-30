@@ -112,6 +112,27 @@ fn natural_ai_session_continues_after_host_save() {
                     put(&mut player.bytes, 0x13e0, 1234);
                 }
             }
+            // One opponent's sell list is lost to the offer-history store for
+            // category 42 with no partner; the game must still save and load.
+            let opponent = session
+                .roster
+                .manager
+                .players
+                .iter()
+                .position(|player| word(&player.bytes, 0x154) == 1)
+                .unwrap();
+            openmt2001::ai_messages::offers::negotiation::remember(
+                &mut session.roster.manager.players[opponent],
+                42,
+                777f32.to_bits(),
+                -1,
+                &session.roster.profiles,
+            )
+            .unwrap();
+            assert_eq!(
+                word(&session.roster.manager.players[opponent].bytes, 0x13e8),
+                777f32.to_bits()
+            );
             let buildings = session
                 .world
                 .buildings
@@ -173,6 +194,11 @@ fn natural_ai_session_continues_after_host_save() {
             assert_eq!(resumed.world.ai_neighbors.rows, neighbors);
             assert_eq!(resumed.world.ai_neighbors.owned_properties, owned);
             assert_eq!(resumed.world.ai_neighbors.completed_groups, groups);
+            // A normal load resets the AI, as the original does.
+            assert_eq!(
+                resumed.roster.manager.players[opponent].bytes[0x13e8..0x13f4],
+                [0; 12]
+            );
             assert_eq!(resumed.population.business_counts.values, business_counts);
             assert_eq!(resumed.population.business_counts.age, 100);
             assert_eq!(resumed.world.ownership_refresh_counter, 100);

@@ -21,16 +21,7 @@ pub struct World<'a> {
     pub targets: &'a mut std::collections::BTreeMap<u32, [u8; 12]>,
 }
 fn defaults(player: &mut Player, image: &PeImage<'_>) -> Result<(), String> {
-    let name = image.at(0x53edb8, 0x104)?;
-    let len = name
-        .iter()
-        .position(|&x| x == 0)
-        .ok_or("AI action default name unterminated")?
-        + 1;
-    player.bytes[0xe3c..0xe3c + len].copy_from_slice(&name[..len]);
-    player.bytes[0xf40..0x1048].copy_from_slice(image.at(0x53fa18, 264)?);
-    player.bytes[0x1048..0x1150].copy_from_slice(image.at(0x540570, 264)?);
-    Ok(())
+    crate::ai_strategy::copy_defaults(player, image)
 }
 pub fn advance(
     address: u32,
@@ -114,7 +105,11 @@ pub fn advance(
                 let hours = if status != 0 { 24i32 } else { 48i32 };
                 let hours = hours.wrapping_sub(world.hour);
                 let mut projected = Sum::from_f32(f32::from_bits(word(&player.bytes, 0xca4)))?;
-                projected.mul_f32(image.f32_at(0x525cec)?)?;
+                projected.mul_f32(
+                    image
+                        .item(crate::game_data::ai_behaviour::FINANCE_PARAMETERS)?
+                        .recovery_income_scale,
+                )?;
                 let projected = projected.ftol_low_word().wrapping_mul(hours);
                 let required = call!(0x47d990, [player.reference]).value as i32;
                 let mut funds = Sum::from_i32(projected);
@@ -207,6 +202,7 @@ pub fn advance(
             let cash = f32::from_bits(word(&player.bytes, 4));
             if (f64::from(cash) <= f64::from(required) || cash.is_nan())
                 && word(&player.bytes, 0x13ec) as i32 > 0
+                && !super::liquidation_pool::lost_to_offer_history(player, world.targets)
             {
                 let target = call!(0x4753f0, [player.reference]).value;
                 if target == 0 {

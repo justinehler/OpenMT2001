@@ -505,11 +505,11 @@ fn original_disc_folder_and_iso_match_every_preserved_engine_file() {
                 item.path.display()
             );
         }
-        assert!(
-            version_blocker(&staged.paths)
-                .unwrap()
-                .unwrap()
-                .contains("version 1.0")
+        assert_eq!(
+            super::super::discovery::executable_version(
+                &super::super::discovery::digest(&staged.paths.executable).unwrap()
+            ),
+            "1.0"
         );
         eprintln!(
             "disc source {index}: verified {} planned files, {} bytes, {compared} preserved cabinet files",

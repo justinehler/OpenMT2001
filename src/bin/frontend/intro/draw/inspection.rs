@@ -427,6 +427,8 @@ impl Intro {
                         view.planning_pending = Some(response);
                     }
                 }
+                view.utility_report
+                    .observe_report_tick(view.environment_tick);
                 if view.utility_report.dirty {
                     view.title_state = None;
                     view.utility_report.dirty = false;
@@ -701,7 +703,12 @@ impl Intro {
                 self.renderer
                     .update_dynamic_vertices_batch(&mut view.prepared, &updates)?;
             }
-            if view.strategic {
+            if let Some(map_assets) = self
+                .assets
+                .strategic_scene
+                .as_ref()
+                .filter(|_| view.strategic)
+            {
                 let base = view
                     .block_information
                     .as_ref()
@@ -711,7 +718,7 @@ impl Intro {
                     });
                 let colors = view.hover_colour.property_colours(base).unwrap_or(base);
                 let map = self.strategic_scene.prepare(
-                    &self.assets.strategic_scene,
+                    map_assets,
                     &self.renderer,
                     view.scene.camera,
                     Some(&colors),

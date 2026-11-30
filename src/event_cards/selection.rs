@@ -53,11 +53,19 @@ fn greater(v: Sum, b: f32) -> Result<bool, String> {
 fn prior(b: &[u8]) -> f32 {
     float(b, 0x58 + 4 * ((usize::from(b[0x209]) + 3) % 4))
 }
-fn blocked(category: usize, image: &PeImage<'_>) -> Result<bool, String> {
-    Ok(matches!(
-        image.at(0x5385a4 + category as u32 * 88, 1)?[0],
-        0 | 10 | 11
-    ))
+pub(super) fn blocked(category: usize, image: &PeImage<'_>) -> Result<Option<bool>, String> {
+    let Ok(product) = image
+        .game_data()?
+        .get(crate::game_data::cards::CATEGORY_SELECTION)
+    else {
+        return Ok(None);
+    };
+    product
+        .blocked
+        .get(category)
+        .copied()
+        .map(Some)
+        .ok_or_else(|| "card selection category outside catalog".into())
 }
 impl World<'_> {
     fn chain(&self, category: usize) -> Result<Vec<(usize, usize)>, String> {
@@ -258,6 +266,21 @@ pub fn choose(
     image: &PeImage<'_>,
 ) -> Result<Choice, String> {
     let mut out = Choice::default();
+    if blocked(0, image)?.is_none()
+        || (kind == 8
+            && image
+                .game_data()?
+                .get(crate::game_data::world::GROUP_MEMBERSHIP)
+                .is_err())
+    {
+        return Ok(out);
+    }
+    let Ok(parameters) = image
+        .game_data()?
+        .get(crate::game_data::cards::SELECTION_PARAMETERS)
+    else {
+        return Ok(out);
+    };
     let owner = i32::from(p.bytes[0x1bc]) + 1;
     let mut best = if matches!(kind, 5 | 6) {
         f32::from_bits(0xc7c34f80)
@@ -270,9 +293,9 @@ pub fn choose(
     let mut rows = vec![[u32::MAX; 2]; if kind == 8 { 50 } else { 100 }];
     for category in 0..52 {
         if if kind == 8 {
-            world.monopoly(category, image)? && blocked(category, image)?
+            world.monopoly(category, image)? && blocked(category, image)?.unwrap_or(true)
         } else {
-            blocked(category, image)?
+            blocked(category, image)?.unwrap_or(true)
         } {
             continue;
         }
@@ -366,16 +389,16 @@ pub fn choose(
                 revenue.add(expense.negated());
                 revenue
             };
-            if kind == 8 && score.compare(ext(image.f32_at(0x525ca8)?)?).is_lt() {
+            if kind == 8 && score.compare(ext(parameters.monopoly_floor)?).is_lt() {
                 score = Sum::default();
             }
             let threshold = if matches!(kind, 0 | 4) {
-                0x525ba4
+                parameters.external_threshold
             } else {
-                0x525178
+                parameters.owned_threshold
             };
             if !greater(score, best)?
-                || (kind != 8 && p.bytes[0x13dd] == 0 && !greater(score, image.f32_at(threshold)?)?)
+                || (kind != 8 && p.bytes[0x13dd] == 0 && !greater(score, threshold)?)
             {
                 continue;
             }
@@ -389,7 +412,7 @@ pub fn choose(
         if matches!(kind, 5 | 6) {
             if p.bytes[0x178 + category] != 0 && category_score > 0. {
                 let mut reduction = ext(category_score)?;
-                reduction.mul_f32(image.f32_at(0x52502c)?)?;
+                reduction.mul_f32(parameters.ownership_discount)?;
                 let mut score = ext(category_score)?;
                 score.add(reduction.negated());
                 category_score = score.to_f32();
@@ -420,7 +443,7 @@ pub fn choose(
                     0
                 } else {
                     let mut v = ext(first)?;
-                    v.mul_f32(image.f32_at(0x525b64)?)?;
+                    v.mul_f32(parameters.monopoly_retention)?;
                     v.ftol_low_word()
                 };
                 if (limit as f64) > f64::from(f32::from_bits(rows[i][1])) {
@@ -467,6 +490,18 @@ mod tests {
         put(&mut bytes, 0xc8, 0x14f000);
         put(&mut bytes, 0xcc, 0x1000);
         bytes[0x5385a4 + 3 * 88 - 0x400000 + 0x1000] = 1;
+        let table = 0x5385a0 - 0x400000 + 0x1000;
+        crate::executable::world::testing::write_catalogs(&mut bytes, table, table + 52 * 88);
+        for i in 0..52 {
+            bytes[table + i * 88 + 4] = u8::from(i == 3);
+        }
+        let predicate =
+            crate::game_data::cards::testing::seed_category_predicate(&mut bytes, table, 3, 6, 2);
+        crate::game_data::cards::testing::seed_selection_parameters(
+            &mut bytes,
+            predicate,
+            [21., 34., 55., -3., 0.375, 0.625],
+        );
         bytes
     }
 
@@ -604,6 +639,35 @@ mod tests {
     }
 
     #[test]
+    fn missing_selection_parameters_leave_player_rng_and_target_untouched() {
+        let mut bytes = street_image();
+        let raw = crate::executable::raw_pe::RawPe::parse(&bytes).unwrap();
+        let code = raw.sections().last().unwrap().raw.offset.0;
+        bytes[code + 64] = 0;
+        let image = PeImage::parse(&bytes).unwrap();
+        let street = Street::new(&[100., 200., 300.]);
+        let world = street.world(-1);
+        let mut player = holder(0x1234_5678);
+        let before = player.bytes.clone();
+        for _ in 0..3 {
+            let choice = choose(0, &mut player, &world, &image).unwrap();
+            assert_eq!((choice.target, choice.count), (-1, 0));
+        }
+        assert_eq!(player.bytes, before);
+        assert_eq!(
+            image
+                .game_data()
+                .unwrap()
+                .capabilities()
+                .notices()
+                .iter()
+                .filter(|notice| notice.feature == "Event card targeting")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
     fn external_business_selector_skips_city_and_own_businesses() {
         let bytes = street_image();
         let image = PeImage::parse(&bytes).unwrap();
@@ -651,8 +715,20 @@ mod tests {
     #[test]
     #[ignore = "requires complete original event-selector observations"]
     fn matches_native_selection() {
+        replay_native("EXE");
+    }
+    /// Older copies hold the same card values at other positions, so the 1.4
+    /// observations hold for them too.
+    #[test]
+    #[ignore = "requires complete original event-selector observations and the 1.0, 1.2 and 1.3 executables"]
+    fn older_versions_matches_native_selection() {
+        for executable in ["EXE_10", "EXE_12", "EXE_13"] {
+            replay_native(executable);
+        }
+    }
+    fn replay_native(executable: &str) {
         let data = std::fs::read(crate::fixtures::path("NATIVE_EVENT_SELECTION")).unwrap();
-        let exe = std::fs::read(crate::fixtures::path("EXE")).unwrap();
+        let exe = std::fs::read(crate::fixtures::path(executable)).unwrap();
         let image = PeImage::parse(&exe).unwrap();
         let mut r = Reader(&data);
         assert_eq!(r.take(8), b"MTECSE01");

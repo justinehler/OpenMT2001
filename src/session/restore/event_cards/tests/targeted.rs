@@ -209,8 +209,20 @@ impl State {
 
 fn image() -> Vec<u8> {
     let mut bytes = card_image();
-    put(&mut bytes, 0x5250e8 - 0x400000 + 0x200, 0);
-    put(&mut bytes, 0x5250ec - 0x400000 + 0x200, 0x3fe00000); // 0.5f64
+    crate::game_data::cards::testing::seed_card_effects(
+        &mut bytes,
+        &crate::game_data::cards::EffectParameters {
+            lowest_cash_start: 1e9,
+            highest_cash_start: -1e9,
+            buyout_factor: 0.375,
+            transport_categories: [1, 2, 3, 4],
+            utility_categories: [5, 6, 7, 8],
+        },
+        &crate::game_data::cards::NoticePortraits {
+            textures: std::array::from_fn(|i| 900 + i as u32),
+        },
+        0,
+    );
     // Category promotion, building promotion, stock loss, buyout, ownership age.
     for (card, subtype) in [1, 2, 4, 8, 7].into_iter().enumerate() {
         let at = 0x534208 - 0x400000 + 0x200 + card * 20;

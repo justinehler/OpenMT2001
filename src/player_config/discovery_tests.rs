@@ -73,8 +73,12 @@ fn older_and_unrecognized_metadata_is_advisory_and_changes_notice_identity() {
     let paths = tree(temp.path());
     paths.validate().unwrap();
     let first = version_notice(&paths).unwrap().unwrap();
-    assert!(first.message.contains("Unrecognized executable build"));
-    assert!(first.message.contains("script fixes may be absent"));
+    assert!(first.message.contains("Executable version: unrecognized"));
+    assert!(
+        first
+            .message
+            .contains("fixes, text or map changes may be absent")
+    );
     fs::write(&paths.executable, b"another synthetic executable").unwrap();
     let second = version_notice(&paths).unwrap().unwrap();
     assert_ne!(first.fingerprint, second.fingerprint);
@@ -101,7 +105,7 @@ fn sources_needing_extraction_get_specific_next_steps() {
     fs::write(temp.path().join("Monopoly Tycoon/data1.cab"), b"synthetic").unwrap();
     let error = discover(temp.path(), None).unwrap_err();
     assert!(error.contains("InstallShield"));
-    assert!(error.contains("1.4 patch"));
+    assert!(error.contains("without running an installer"));
     fs::remove_dir_all(temp.path().join("Monopoly Tycoon")).unwrap();
     fs::create_dir(temp.path().join("Standard")).unwrap();
     assert!(

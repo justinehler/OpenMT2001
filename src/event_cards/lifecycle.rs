@@ -229,11 +229,7 @@ impl Targets<'_> {
                 return Ok(-1);
             }
             let category = node.category;
-            let at = category
-                .checked_mul(88)
-                .and_then(|v| v.checked_add(0x5385a4))
-                .ok_or("event category definition address overflow")?;
-            if matches!(image.at(at, 1)?[0], 0 | 10 | 11) {
+            if super::selection::blocked(category as usize, image)?.unwrap_or(true) {
                 return Ok(-1);
             }
             let accepted = if matches!(kind, 6 | 7) {

@@ -252,6 +252,32 @@ fn ai_callback(
     }
 }
 
+/// Presentation of the player messages routed as network input arrives, which
+/// happens whether or not the city is paused.
+fn received_message_callback(
+    event: openmt2001::session::tick::Event<'_>,
+    pending_presentation: &mut std::collections::BTreeSet<u32>,
+    warnings: &mut AiWarnings,
+) -> Result<u32, String> {
+    use openmt2001::{live_commands, player_messages::Route, session::tick::Event};
+    match event {
+        Event::Command(live_commands::Event::PlayerMessageRoute {
+            route: Route::PropertyRefresh { .. },
+            ..
+        }) => {
+            // Core has already performed the405260 category lock mutation.
+            pending_presentation.insert(0x405260);
+            Ok(0)
+        }
+        Event::Command(live_commands::Event::PlayerMessageRoute {
+            route: Route::Broadcast,
+            packet,
+        }) if property_refresh_broadcast(&packet) => Ok(0),
+        Event::Ai(call) => ai_callback(call, warnings),
+        other => Err(format!("Live session requires {other:?}")),
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TutorialCameraAction {
     Mode { mode: u32, target: u32 },
@@ -319,7 +345,7 @@ pub enum CameraSupplierPolicy {
 pub enum CameraSuppliers {
     CameraOnly,
     Graph {
-        tables: std::sync::Arc<openmt2001::strategic_inputs::Tables>,
+        tables: Option<std::sync::Arc<openmt2001::strategic_inputs::Tables>>,
         upper: openmt2001::navigator_inputs::Producer,
     },
 }
@@ -784,7 +810,8 @@ impl Host {
         self.camera_suppliers = Some(match supplier_policy {
             CameraSupplierPolicy::CameraOnly => CameraSuppliers::CameraOnly,
             CameraSupplierPolicy::Graph { upper } => CameraSuppliers::Graph {
-                tables: std::sync::Arc::new(openmt2001::strategic_inputs::Tables::capture(image)?),
+                tables: openmt2001::strategic_inputs::Tables::capture_optional(image)?
+                    .map(std::sync::Arc::new),
                 upper,
             },
         });
@@ -981,7 +1008,7 @@ impl Host {
         {
             CameraSuppliers::CameraOnly => {}
             CameraSuppliers::Graph { tables, upper } => {
-                if protected {
+                if protected && let Some(tables) = tables {
                     admission.strategic = Some(std::sync::Arc::new(
                         openmt2001::strategic_inputs::Inputs::capture(session, tables.clone())?,
                     ));
@@ -2365,8 +2392,29 @@ impl Host {
         self.collect_script_closes(session, session.hooks.commands.len());
         self.commands_seen = session.hooks.commands.len();
     }
+    fn pump_connected_commands(
+        &mut self,
+        session: &mut Session<'_>,
+        assets: &CommandAssets<'_, '_>,
+    ) -> Result<(), String> {
+        session.pump_connected_commands(assets.image, &mut self.policy, |event, _| {
+            received_message_callback(event, &mut self.pending_presentation, &mut self.ai_warnings)
+        })
+    }
+
+    /// The 0x450410 network maintenance pass; true once a barrier has closed.
+    pub fn pump_connected_synchronization(
+        &mut self,
+        session: &mut Session<'_>,
+        assets: &CommandAssets<'_, '_>,
+    ) -> Result<bool, String> {
+        session.pump_connected_synchronization(assets.image, &mut self.policy, |event, _| {
+            received_message_callback(event, &mut self.pending_presentation, &mut self.ai_warnings)
+        })
+    }
+
     pub fn tick(&mut self, session: &mut Session<'_>, assets: &CommandAssets<'_, '_>) {
-        if let Err(error) = session.pump_connected_commands(assets.image, &mut self.policy) {
+        if let Err(error) = self.pump_connected_commands(session, assets) {
             self.fail(error);
             return;
         }
@@ -3861,7 +3909,7 @@ impl Host {
         }
         // Client ingress and transport failures remain live while group2
         // waits; host decisions received from peers use the 5 Hz callback.
-        if let Err(error) = session.pump_connected_commands(assets.image, &mut self.policy) {
+        if let Err(error) = self.pump_connected_commands(session, assets) {
             self.fail(error);
             return;
         }
@@ -4011,8 +4059,8 @@ impl Host {
                         .and_then(|()| boundary(self, session, InputPhase::Interface))
                         .map_err(camera_bridge::RequestError::Failed)
                         .and_then(|()| self.camera_central_tail(session)),
-                    0x450410 => session
-                        .pump_connected_synchronization(assets.image, &mut self.policy)
+                    0x450410 => self
+                        .pump_connected_synchronization(session, assets)
                         .map(|closed| {
                             if closed {
                                 self.synchronize_time = true;

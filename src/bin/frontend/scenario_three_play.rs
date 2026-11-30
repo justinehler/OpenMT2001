@@ -957,7 +957,12 @@ fn validate_natural_owned_shoppers(
             let character = word(&session.roster.manager.players[owner].bytes, 0x150);
             assert_eq!(
                 marker.colors[0],
-                word(image.at(0x541af0 + character * 40, 4).unwrap(), 0)
+                image
+                    .game_data()
+                    .unwrap()
+                    .get(openmt2001::game_data::presentation::OWNER_COLORS)
+                    .unwrap()
+                    .primary[character as usize]
             );
             count += 1;
         }

@@ -2,6 +2,7 @@
 //! All parsing is read-only; native code and addresses are never executed.
 
 pub mod ai;
+mod ai_behaviour;
 pub mod audio;
 pub mod cards;
 pub mod character_names;
@@ -16,6 +17,7 @@ pub mod presentation;
 pub mod process;
 pub mod raw_pe;
 pub mod registrations;
+mod render_scenes;
 #[cfg(any(test, feature = "test-support"))]
 pub mod resident_testing;
 mod residents;

@@ -208,6 +208,14 @@ pub fn apply(
             }
         }
         8 => {
+            let Ok(half) = context
+                .image
+                .game_data()?
+                .get(crate::game_data::cards::EFFECT_PARAMETERS)
+                .map(|parameters| parameters.buyout_factor)
+            else {
+                return Ok(false);
+            };
             let Some(slot) = business_at(world, target)? else {
                 return Ok(false);
             };
@@ -224,7 +232,6 @@ pub fn apply(
                     .ok_or("event valuation building outside pool")?,
                 0x38,
             )))?;
-            let half = f64::from_le_bytes(context.image.at(0x5250e8, 8)?.try_into().unwrap());
             let mut extra = crate::x87::Sum::from_f32(f32::from_bits(word(business, 0x20)))?;
             extra.mul(crate::x87::Sum::from_f64(half)?);
             value.add(extra);
@@ -310,8 +317,20 @@ mod tests {
     #[test]
     #[ignore = "requires original41bdf0 targeted effect observations"]
     fn matches_native_targeted_effects() {
+        replay_native("EXE");
+    }
+    /// Older copies hold the same card values at other positions, so the 1.4
+    /// observations hold for them too.
+    #[test]
+    #[ignore = "requires original41bdf0 targeted effect observations and the 1.0, 1.2 and 1.3 executables"]
+    fn older_versions_matches_native_targeted_effects() {
+        for executable in ["EXE_10", "EXE_12", "EXE_13"] {
+            replay_native(executable);
+        }
+    }
+    fn replay_native(executable: &str) {
         let data = std::fs::read(crate::fixtures::path("NATIVE_EVENT_TARGETED")).unwrap();
-        let exe = std::fs::read(crate::fixtures::path("EXE")).unwrap();
+        let exe = std::fs::read(crate::fixtures::path(executable)).unwrap();
         let image = PeImage::parse(&exe).unwrap();
         let mut r = Reader(&data);
         assert_eq!(r.take(8), b"MTECTG01");
