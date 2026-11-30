@@ -1101,7 +1101,7 @@ mod tests {
                 tab: ui::synthetic_text_font(5, 8),
             })
             .collect();
-        panel.strings[1440] = openmt2001::level_text::ascii("Start");
+        panel.strings[1440] = openmt2001::level_text::ascii("Begin");
         let mut region = |name: &str, bounds| {
             panel.regions.push(Region {
                 name: format!("NETWORK_CHAT_{name}"),
@@ -1219,12 +1219,12 @@ mod tests {
             panel.generic[id + 3].pixels = vec![100, 100, 100, 255];
         }
         for (id, text) in [
-            (1615, "Scenario"),
-            (1879, "Difficulty"),
-            (1616, "Status"),
-            (1757, "Ready!"),
-            (1758, "Waiting for Host"),
-            (1759, "Waiting for Players"),
+            (1615, "Chapter!"),
+            (1879, "Steepness!"),
+            (1616, "Mood:)"),
+            (1757, "Eager!"),
+            (1758, "Pausing for Chef"),
+            (1759, "Pausing for Singers"),
         ] {
             panel.strings[id] = openmt2001::level_text::ascii(text);
         }

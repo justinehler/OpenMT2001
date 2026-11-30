@@ -319,7 +319,7 @@ mod panel_tests {
                     0,
                     strategic,
                     || Ok(Some(target)),
-                    |_| Ok(Some(b"Bakery".to_vec())),
+                    |_| Ok(Some(b"Kiosk".to_vec())),
                 )
                 .unwrap();
             for _ in 0..26 {
@@ -335,7 +335,7 @@ mod panel_tests {
                     )
                     .unwrap();
                 assert_eq!(focus.world_target(), Some(target));
-                assert_eq!(focus.world_caption(), Some(b"Bakery".as_slice()));
+                assert_eq!(focus.world_caption(), Some(b"Kiosk".as_slice()));
                 focus.advance();
             }
             // Returning to the same related building must not restart dwell.
@@ -347,7 +347,7 @@ mod panel_tests {
                     |_| panic!("same identity"),
                 )
                 .unwrap();
-            assert_eq!(focus.world_caption(), Some(b"Bakery".as_slice()));
+            assert_eq!(focus.world_caption(), Some(b"Kiosk".as_slice()));
             // A real city miss still clears the primary.
             focus
                 .update_world(0, strategic, || Ok(None), |_| Ok(None))
@@ -361,7 +361,7 @@ mod panel_tests {
     fn occupied_ui_leaves_child_and_related_building_untouched() {
         let mut focus = Focus::default();
         let target = world_target(Some(0));
-        focus.show_world(Some((target, b"Bakery".to_vec())), true);
+        focus.show_world(Some((target, b"Kiosk".to_vec())), true);
         focus.show_child(ChildKey::MainToggle, 2, true).unwrap();
         focus
             .update_world(1, false, || Ok(None), |_| Ok(None))
@@ -372,14 +372,14 @@ mod panel_tests {
         for _ in 0..26 {
             focus.advance();
         }
-        assert_eq!(focus.world_caption(), Some(b"Bakery".as_slice()));
+        assert_eq!(focus.world_caption(), Some(b"Kiosk".as_slice()));
         // Changing the related building resets normal dwell.
         focus
             .update_world(
                 0,
                 false,
                 || Ok(Some(world_target(Some(1)))),
-                |_| Ok(Some(b"Shop".to_vec())),
+                |_| Ok(Some(b"Stall".to_vec())),
             )
             .unwrap();
         assert_eq!(focus.world_caption(), None);
@@ -401,7 +401,7 @@ mod panel_tests {
                 activity.presentation4c2bdc(),
                 false,
                 || Ok(Some(world_target(None))),
-                |_| Ok(Some(b"Property".to_vec())),
+                |_| Ok(Some(b"Plot".to_vec())),
             )
             .unwrap();
         assert_eq!(focus.world_target(), Some(world_target(None)));
@@ -447,7 +447,7 @@ mod panel_tests {
                     building: None,
                 }
                 .into(),
-                b"PARK PLACE".to_vec(),
+                b"HERON WALK".to_vec(),
             ))
         };
         focus.show_world(target(), false);
@@ -477,7 +477,7 @@ mod panel_tests {
             category: 0,
             building: Some(0),
         };
-        let target = || Some((hit.into(), b"ref: Bakery".to_vec()));
+        let target = || Some((hit.into(), b"ref: Kiosk".to_vec()));
         focus.show_world(target(), false);
         for _ in 0..25 {
             focus.show_world(target(), false);
@@ -485,7 +485,7 @@ mod panel_tests {
             assert_eq!(focus.world_caption(), None);
         }
         focus.advance();
-        assert_eq!(focus.world_caption(), Some(b"ref: Bakery".as_slice()));
+        assert_eq!(focus.world_caption(), Some(b"ref: Kiosk".as_slice()));
         focus.show_child(ChildKey::MainToggle, 1, false).unwrap();
         assert_eq!(focus.world_caption(), None);
         focus.clear_child();
@@ -501,7 +501,7 @@ mod panel_tests {
                     ..hit
                 }
                 .into(),
-                b"PARK PLACE".to_vec(),
+                b"HERON WALK".to_vec(),
             )),
             false,
         );

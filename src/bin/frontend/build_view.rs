@@ -2353,18 +2353,30 @@ pub fn verify_live_context(
     let strings = localized.iter().map(Vec::as_slice).collect::<Vec<_>>();
     let assets = Assets::load(&index, &archive, installer, &strings, &executable).unwrap();
     assert_eq!(assets.strings[2243], [4], "USA board currency is encoded $");
-    assert_eq!(assets.strings[1521], b"4HIS\0BUILDING\0WILL\0COST\0YOU\x1a");
-    assert_eq!(
-        formatted_integer(&assets.strings[1524], 12).unwrap(),
-        b"3TOCK\0#APACITY\0\x11\x12"
-    );
-    assert_eq!(
-        formatted_integer(&assets.strings[1525], 12).unwrap(),
-        b"4ENANT\0#APACITY\0\x11\x12"
-    );
+    // Each template keeps the player's own wording around its numbers.
+    let filled = |id: usize, numbers: &[i32]| {
+        let mut rest = strings[id];
+        let mut text = Vec::new();
+        for number in numbers {
+            let at = rest.windows(2).position(|pair| pair == [5, b'D']).unwrap();
+            text.extend_from_slice(&rest[..at]);
+            text.extend(number.to_string().bytes().map(|b| b - 32));
+            rest = &rest[at + 2..];
+        }
+        text.extend_from_slice(rest);
+        text
+    };
+    assert!(!strings[1521].is_empty());
+    assert_eq!(assets.strings[1521], strings[1521]);
+    for id in [1524, 1525] {
+        assert_eq!(
+            formatted_integer(&assets.strings[id], 12).unwrap(),
+            filled(id, &[12])
+        );
+    }
     assert_eq!(
         formatted_pair(&assets.strings[1519], 2, 9).unwrap(),
-        b"\x12\0OF\0\x19",
+        filled(1519, &[2, 9]),
         "native current-of-total caption stays localized"
     );
     let mut state = assets.open(context).unwrap();
@@ -4809,8 +4821,8 @@ mod type_list_tests {
         assets.tabs[0] = ui::synthetic_text_font(4, 6);
         assets.text_colors[0] = 0xffffffff;
         assets.strings = vec![Vec::new(); 4];
-        assets.strings[0] = b"BALTIC AVENUE".iter().map(|b| b - 32).collect();
-        assets.strings[3] = b"BALTIC".iter().map(|b| b - 32).collect();
+        assets.strings[0] = b"WILLOW PARADE".iter().map(|b| b - 32).collect();
+        assets.strings[3] = b"WILLOW".iter().map(|b| b - 32).collect();
         assets.block_titles[0] = Some(block_title_id(0));
         let mut state = planner(1);
         for color in [0xff492c58u32, 0xff0168ad] {

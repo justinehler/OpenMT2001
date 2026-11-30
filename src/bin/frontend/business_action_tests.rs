@@ -18,21 +18,21 @@ fn assets() -> Assets {
         (9, "%s: %s"),
         (
             82,
-            "As you do not own this business, you cannot demolish it.",
+            "If the sty is not yours, the wizard will never topple it.",
         ),
-        (84, "Cost to Demolish:"),
-        (85, "REFURBISH"),
-        (87, "Cost to Refurbish:"),
-        (88, "DEMOLISH"),
-        (93, "Business Lease"),
-        (128, "Bakery"),
-        (129, "Book Store"),
-        (130, "Clothes Store"),
-        (1118, "Business Value"),
-        (1413, "Selling Price"),
-        (1414, "Buy Out Cost"),
-        (1415, "BUY OUT"),
-        (1416, "SELL"),
+        (84, "Price to Flatten:"),
+        (85, "REPAINTIT"),
+        (87, "Price for repaint:"),
+        (88, "FLATTEN!"),
+        (93, "Lantern Tenure"),
+        (128, "Kiosk"),
+        (129, "Lamp Depot"),
+        (130, "Ribbon Stalls"),
+        (1118, "Lantern Weight"),
+        (1413, "Parting Worth"),
+        (1414, "Own The Sign"),
+        (1415, "ACQUIRE"),
+        (1416, "VEND"),
         (2243, "$"),
     ] {
         strings[id] = ascii(text);
@@ -390,8 +390,8 @@ fn button(surfaces: &[Surface]) -> &Surface {
         .find(|s| s.pixels[0] == 241 && !s.vertices.is_empty())
         .unwrap()
 }
-/// A landlord's takeover page (Deli, video jF7L4owegzM 16:00): 407f60 fills
-/// the same three rows as the owner's sale page with 1414 Buy Out Cost, then
+/// A landlord's takeover page (video jF7L4owegzM 16:00): 407f60 fills the
+/// same three rows as the owner's sale page, the last with row 1414, then
 /// the 1415 button, and never writes the description sentence.
 #[test]
 fn takeover_draws_three_rows_with_buy_out_cost_and_no_sentence_then_submits_trade() {
@@ -414,7 +414,7 @@ fn takeover_draws_three_rows_with_buy_out_cost_and_no_sentence_then_submits_trad
     let font = bold(&surfaces);
     assert_eq!(
         text(font),
-        "Business Value$447.11Business Lease0Buy Out Cost$268.27"
+        "Lantern Weight$447.11Lantern Tenure0Own The Sign$268.27"
     );
     let quads = font.vertices.as_chunks::<6>().0;
     for (offset, y) in [(0, 23.), (21, 33.), (36, 43.)] {
@@ -424,7 +424,7 @@ fn takeover_draws_three_rows_with_buy_out_cost_and_no_sentence_then_submits_trad
             .fold(f32::INFINITY, f32::min);
         assert_eq!(top, y - 0.5);
     }
-    assert_eq!(text(button(&surfaces)), "BUY OUT");
+    assert_eq!(text(button(&surfaces)), "ACQUIRE");
     assert!(
         surfaces
             .iter()
@@ -453,7 +453,7 @@ fn demolish_page_shows_not_owner_sentence_instead_of_owner_caption() {
     // The sentence wraps inside the description box; the break eats a space.
     assert_eq!(
         text(bold(&surfaces)).replace(' ', ""),
-        "As you do not own this business, you cannot demolish it.Cost to Demolish:$252.00"
+        "If the sty is not yours, the wizard will never topple it.Price to Flatten:$252.00"
             .replace(' ', "")
     );
 }
@@ -724,7 +724,7 @@ fn refurbish_short_lists_disable_scrollbar_and_full_lists_admit_blank_slot() {
         if enabled {
             let surfaces = assets.surfaces(&view, 128).unwrap();
             assert_eq!(
-                text(bold(&surfaces)).matches("Book Store").count(),
+                text(bold(&surfaces)).matches("Lamp Depot").count(),
                 visible - 1
             );
             click(&mut view, &assets, list.highlight(visible - 2));

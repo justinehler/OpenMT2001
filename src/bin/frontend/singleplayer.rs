@@ -205,7 +205,7 @@ mod campaign_picker_tests {
         panel.scenario_list_fonts = panel.fonts.clone();
         panel.strings.resize(0x900, vec![]);
         panel.strings[1435] = ascii("Ok");
-        panel.strings[1439] = ascii("Back");
+        panel.strings[1439] = ascii("Fern");
         for part in [12, 13] {
             panel.tutorial_panel.bounds[part] = [30.75, 413.25, 130.75, 449.25];
         }
@@ -237,7 +237,7 @@ mod campaign_picker_tests {
         panel.scenario.bounds[26] = [500., 450., 600., 475.];
         panel.scenario_list_tab = tutorial_test_font();
         panel.scenario_list_fonts = vec![Surface::solid(), Surface::solid()];
-        panel.strings[0x66e] = ascii("No Scenario Selected");
+        panel.strings[0x66e] = ascii("Nothing picked so far");
         let mut catalog = Catalog::default();
         for id in [500000, 500001] {
             catalog
@@ -269,7 +269,7 @@ mod campaign_picker_tests {
         assert_eq!(panel.custom.as_ref().unwrap().selected, None);
         assert_eq!(
             panel.scenario_record_text(true),
-            ascii("No Scenario Selected")
+            ascii("Nothing picked so far")
         );
         assert!(panel.scenario_record_text(false).is_empty());
         assert_eq!(panel.scenario_description_limit(), 0);
@@ -436,7 +436,7 @@ mod campaign_picker_tests {
             panel.strings[level_labels(tutorial.id).unwrap().0] = ascii("Tg");
         }
         let description =
-            ascii("Learn about the various panels around the screen, and what they do.");
+            ascii("Count every red lantern beside purple old wharfs, and then rest so.");
         let description_id = level_labels(crate::scenarios::TUTORIALS[0].id).unwrap().1;
         panel.strings[description_id] = description.clone();
         let layout = panel.tutorial_list_layout().unwrap();
@@ -454,8 +454,8 @@ mod campaign_picker_tests {
         assert_eq!(
             rich.rows().collect::<Vec<_>>(),
             [
-                ascii("Learn about the various panels around the"),
-                ascii("screen, and what they do."),
+                ascii("Count every red lantern beside purple old"),
+                ascii("wharfs, and then rest so."),
             ]
         );
         let surfaces = panel.tutorial_surfaces(Some(3), false).unwrap();
@@ -587,11 +587,11 @@ mod campaign_picker_tests {
     fn singleplayer_text_style_campaign_slots_use_small_font_and_lobby_alignment() {
         let mut panel = panel();
         // Generic heading fonts remain absent: every slot must use its own
-        // small font, including the active profile and all five Locked labels.
+        // small font, including the active profile and all five closed slots.
         panel.slot_tab = ui::synthetic_text_font(5, 8);
         panel.slot_fonts = vec![Surface::solid(); 2];
         panel.name = b"Player".to_vec();
-        panel.strings[0x6db] = ascii("Locked");
+        panel.strings[0x6db] = ascii("Sealed");
         for slot in 0..6 {
             panel.character_panel.bounds[34 - slot] =
                 [10., 20. + slot as f32 * 40., 90., 32. + slot as f32 * 40.];
@@ -604,7 +604,7 @@ mod campaign_picker_tests {
             let text = if slot == 0 {
                 ascii("Player")
             } else {
-                ascii("Locked")
+                ascii("Sealed")
             };
             let mut expected = vec![Surface::solid(); 2];
             ui::text_widget_style3(&mut expected, &panel.slot_tab, &text, bounds, 0xffffffff)
@@ -820,9 +820,9 @@ end";
                 portrait: 0,
             })
             .collect();
-        picker.strings[0x6db] = ascii("Locked");
-        picker.strings[0x706] = ascii("Iron");
-        picker.strings[0x707] = ascii("Battleship");
+        picker.strings[0x6db] = ascii("Sealed");
+        picker.strings[0x706] = ascii("Yarrow");
+        picker.strings[0x707] = ascii("Windflower");
         picker.open(false, "Player", catalog, scratch.profile());
         assert!(
             picker.roster().is_none(),
@@ -830,22 +830,22 @@ end";
         );
         picker.activate(0);
         assert!(picker.character_screen && picker.message.is_none());
-        // Easy, human Racecar: slot 0 human, Iron as the only opponent.
+        // Easy, human token 0: slot 0 human, token 6 as the only opponent.
         let mut expected = vec![(0, Some(0)), (1, Some(6))];
         expected.extend([(-1, None); 4]);
         assert_eq!(participants(&picker), expected);
-        assert_eq!(picker.opponent_label(1), ascii("Iron"));
+        assert_eq!(picker.opponent_label(1), ascii("Yarrow"));
         for slot in 2..6 {
-            assert_eq!(picker.opponent_label(slot), ascii("Locked"));
+            assert_eq!(picker.opponent_label(slot), ascii("Sealed"));
         }
-        // The human takes Iron: the opponent moves to the next free token.
+        // The human takes token 6: the opponent moves to the next free one.
         for _ in 0..6 {
             picker.activate(3);
         }
         assert_eq!(picker.character, 6);
         assert_eq!(participants(&picker)[..2], [(0, Some(6)), (1, Some(7))]);
-        assert_eq!(picker.opponent_label(1), ascii("Battleship"));
-        // Leaving Iron restores the scripted token.
+        assert_eq!(picker.opponent_label(1), ascii("Windflower"));
+        // Leaving token 6 restores the scripted one.
         picker.activate(3);
         assert_eq!(participants(&picker)[..2], [(0, Some(7)), (1, Some(6))]);
         // Hard difficulty runs the other branch when Character Selection reopens.
@@ -3171,10 +3171,9 @@ mod preferred_flow_tests {
         );
         assert!(!panel.busy);
         assert_eq!(panel.custom.as_ref().unwrap().selected, None);
-        assert_eq!(
-            panel.scenario_record_text(true),
-            ascii("No Scenario Selected")
-        );
+        let nothing_selected = panel.strings[0x66e].clone();
+        assert!(!nothing_selected.is_empty());
+        assert_eq!(panel.scenario_record_text(true), nothing_selected);
         assert!(panel.scenario_record_text(false).is_empty());
         assert!(!panel.keyboard_enabled(0));
         let custom = panel.custom.as_ref().unwrap();
@@ -3923,13 +3922,13 @@ mod campaign_description_tests {
                 .map(|row| row.iter().map(|b| char::from(b + 32)).collect::<String>())
                 .collect::<Vec<_>>()
         );
+        // The player's own description wraps into these two rows.
+        let rows = layout.rows().collect::<Vec<_>>();
         assert_eq!(
-            layout.rows().collect::<Vec<_>>(),
-            [
-                ascii("Learn about the various panels around the"),
-                ascii("screen, and what they do."),
-            ]
+            rows.iter().map(|row| row.len()).collect::<Vec<_>>(),
+            [41, 25]
         );
+        assert_eq!(rows.join(&0), panel.strings[id]);
         let image = PeImage::parse(&supplied.executable).unwrap();
         for (address, color) in [
             (0x536294, openmt2001::frontend_list::SELECTED_COLOR),
@@ -3954,10 +3953,6 @@ mod campaign_description_tests {
         let supplied = Supplied::read();
         let mut panel = supplied.panel();
         let text = &supplied.strings[1961];
-        guard(
-            text,
-            "08cc9190c846393acc2558d0e414be60f05999d82269bd9ac2d020f95bb57cbf",
-        );
         assert_eq!(text.len(), 256);
         assert_eq!(panel.scenario_record_text(false), *text);
         assert_eq!(

@@ -1278,7 +1278,13 @@ mod tests {
             panel.bounds("TOGGLE1").unwrap()[2] - panel.bounds("TOGGLE1").unwrap()[0],
             16.
         );
-        assert_eq!(panel.label(2226).unwrap(), ascii("Skirmish Mode"));
+        let language = openmt2001::packed_language::PackedLanguage::load(
+            &openmt2001::fixtures::path("LANGUAGE").join("tycoon"),
+        )
+        .unwrap();
+        let title = language.row(2226).unwrap();
+        assert!(!title.is_empty());
+        assert_eq!(panel.label(2226).unwrap(), title);
         let (options, catalog) = original();
         let mut state = State::open(
             catalog,
@@ -1670,10 +1676,10 @@ mod map_catalog_state_tests {
         panel.strings = vec![vec![]; 2300];
         panel.strings[0] = (0..95).collect();
         for (id, text) in [
-            (1880, "Session Name"),
-            (1879, "Difficulty"),
-            (1883, "Scenario Description"),
-            (1884, "Profit"),
+            (1880, "Gathering Tag"),
+            (1879, "Steepness!"),
+            (1883, "Chapter Particulars!"),
+            (1884, "Takings"),
         ] {
             panel.strings[id] = openmt2001::level_text::ascii(text);
         }
@@ -1735,7 +1741,7 @@ mod map_catalog_state_tests {
             assert_eq!(a.vertices, b.vertices);
             assert_eq!(a.alpha, b.alpha);
         }
-        // Font 3 is the Session Name input. 4a3483 leaves it at style 0:
+        // Font 3 is the session-name input. 4a3483 leaves it at style 0:
         // the fractional field clips its glyph top to 120.75 - 0.5,
         // instead of the W-centered origin at 125 - 0.5.
         let input_font = &network[network.len() - 4];

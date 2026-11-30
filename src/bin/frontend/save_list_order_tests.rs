@@ -166,7 +166,7 @@ fn save_screen_returns_unselected_after_each_write() {
     let path = write_target(&root, &Target::NewName("charlie".into()), &bytes).unwrap();
     view.saved(Ok(path), &root);
     assert_eq!(names(&view), ["beta", "charlie", "delta"]);
-    assert_unselected(&view, "Save As");
+    assert_unselected(&view, "new name");
 
     // Save over the selected game.
     select(&mut view, "charlie");
@@ -176,7 +176,7 @@ fn save_screen_returns_unselected_after_each_write() {
     let path = write_target(&root, &Target::ExistingSlot("charlie.sav".into()), &bytes).unwrap();
     view.saved(Ok(path), &root);
     assert_eq!(names(&view), ["beta", "charlie", "delta"]);
-    assert_unselected(&view, "Save");
+    assert_unselected(&view, "overwrite");
 
     // Delete the selected game.
     select(&mut view, "beta");
@@ -184,7 +184,7 @@ fn save_screen_returns_unselected_after_each_write() {
     view.message = Some("Deleting...".into());
     view.deleted(delete_slot(&root, "beta.sav"), &root);
     assert_eq!(names(&view), ["charlie", "delta"]);
-    assert_unselected(&view, "Delete");
+    assert_unselected(&view, "removal");
 
     // A failure is still reported and keeps the selection for a retry.
     select(&mut view, "delta");

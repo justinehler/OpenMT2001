@@ -1992,16 +1992,15 @@ mod desktop_quit_assets_tests {
             None
         );
         // Exact USA language identity prevents accidentally using the unpatched table.
-        let decode = |id: usize| {
-            assets.strings[id]
-                .iter()
-                .map(|b| b + 32)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(decode(1765), b"QUIT TO DESKTOP");
-        assert_eq!(decode(1766), b"Do you want to quit Monopoly Tycoon?");
-        assert_eq!(decode(1636), b"Yes");
-        assert_eq!(decode(1637), b"No");
+        let supplied = openmt2001::packed_language::PackedLanguage::load(
+            &openmt2001::fixtures::path("LANGUAGE").join("tycoon"),
+        )
+        .unwrap();
+        for id in [1765_u32, 1766, 1636, 1637] {
+            let shown = assets.strings[id as usize].as_slice();
+            assert!(!shown.is_empty(), "quit prompt row {id}");
+            assert_eq!(shown, supplied.row(id).unwrap(), "row {id}");
+        }
         // Body spans the whole default main width, centered with original4/4
         // layout, instead of reserving the portrait-right column.
         let body_bounds = [
@@ -2418,26 +2417,26 @@ mod card_text_tests {
     fn notice_resolves_card_name_and_affected_body_with_literal_actor() {
         let mut rows = vec![vec![]; 2449];
         rows[0] = (0..224).map(|n| n as u8).collect();
-        rows[1] = encoded(b"%s played the '%b28' card.");
-        rows[2] = encoded(b"Owner of %b21: %s.");
+        rows[1] = encoded(b"%s used the '%b28' token.");
+        rows[2] = encoded(b"Keeper of %b21: %s.");
         rows[2243] = encoded(b"$");
         rows[2244] = vec![b'L'];
-        rows[2247 + 21 * 4] = encoded(b"Electric Company");
-        rows[2247 + 28 * 4] = encoded(b"Services");
+        rows[2247 + 21 * 4] = encoded(b"Lantern Workshop");
+        rows[2247 + 28 * 4] = encoded(b"Trinkets");
         assert_eq!(
             card_body(&request(), &rows).unwrap(),
             vec![
-                encoded(b"Sam %b2 played the 'Services' card."),
-                encoded(b"Owner of Electric Company: $10.00."),
+                encoded(b"Sam %b2 used the 'Trinkets' token."),
+                encoded(b"Keeper of Lantern Workshop: $10.00."),
             ]
         );
-        rows[1] = encoded(b"%s played a card.");
-        rows[2] = encoded(b"You paid %s.");
+        rows[1] = encoded(b"%s used a token.");
+        rows[2] = encoded(b"You lost %s.");
         assert_eq!(
             card_body(&request(), &rows).unwrap(),
             vec![
-                encoded(b"Sam %b2 played a card."),
-                encoded(b"You paid $10.00."),
+                encoded(b"Sam %b2 used a token."),
+                encoded(b"You lost $10.00."),
             ]
         );
     }

@@ -7635,10 +7635,10 @@ mod main_title_tests {
             assert!(l >= left && r <= right, "{id}: {l}..{r}");
             assert!(((l + r) - (left + right)).abs() <= 2., "{id}: {l}..{r}");
         }
-        // The original v1.4 at 640x480 draws "PEOPLE" with lit pixels at about
+        // The original v1.4 at 640x480 draws row 1442 with lit pixels at about
         // x 90..125 and y 62..67, in the same rows as the block title.
         assert_eq!(title(1442), [88.5, 60.5, 129.5, 69.5]);
-        // The original v1.4 at 640x480 draws "BLOCK INFORMATION" with lit
+        // The original v1.4 at 640x480 draws row 28 with lit
         // pixels at x 52..167 and y 62..68 (about 82..270 at 1024x768). Its
         // glyph cells, one pixel wider on each side, cover x 51..168, y 61..69.
         assert_eq!(title(28), [50.5, 60.5, 168.5, 69.5]);

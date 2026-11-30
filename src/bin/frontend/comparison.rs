@@ -940,16 +940,16 @@ impl Assets {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn yesterday_costs_header_wraps_after_6am_at_full_font_height() {
+    fn long_header_wraps_before_its_last_word_at_full_font_height() {
         use crate::ui::{self, Surface};
         let tab = ui::synthetic_text_font(6, 9);
         // 4269d9/4269e2: font3, style3, authored P_STATS label width.
         let bounds = [0., 0., 93.42059, 30.];
-        let text = b"Yesterday's 6am costs".map(|b| b - 32);
+        let text = b"Midwinter's 9pm tolls".map(|b| b - 32);
         let mut pages = [Surface::solid(), Surface::solid()];
         ui::text_widget_style3(&mut pages, &tab, &text, bounds, 0xffffffff).unwrap();
         let vertices = &pages[0].vertices;
-        let first = b"Yesterday's 6am".len();
+        let first = b"Midwinter's 9pm".len();
         assert_eq!(vertices.len(), (text.len() - 1) * 6);
         for (index, glyph) in vertices.as_chunks::<6>().0.iter().enumerate() {
             assert_eq!(glyph[0][1] - glyph[2][1], 9.);
@@ -1087,24 +1087,25 @@ mod tests {
             i32::from_le_bytes(assets.tab[w_height..w_height + 4].try_into().unwrap()),
             9
         );
-        let text = b"Yesterday's 6am costs".map(|b| b - 32);
+        let language = openmt2001::packed_language::PackedLanguage::load(
+            &openmt2001::fixtures::path("LANGUAGE").join("tycoon"),
+        )
+        .unwrap();
+        let text = language.row(1535).unwrap();
         let (offsets, copy) = openmt2001::prompt_queue::wrap_with_gap(
             &assets.tab,
-            &text,
+            text,
             (label[2] - label[0]).trunc() as i32,
             -1,
         )
         .unwrap();
         let rows: Vec<_> = offsets
             .windows(2)
-            .map(|r| {
-                copy[r[0]..r[1].saturating_sub(1).min(copy.len())]
-                    .iter()
-                    .map(|b| b + 32)
-                    .collect::<Vec<_>>()
-            })
+            .map(|r| &copy[r[0]..r[1].saturating_sub(1).min(copy.len())])
             .collect();
-        assert_eq!(rows, [b"Yesterday's 6am".to_vec(), b"costs".to_vec()]);
+        // The player's own title breaks before its last word.
+        let last_space = text.iter().rposition(|&glyph| glyph == 0).unwrap();
+        assert_eq!(rows, [&text[..last_space], &text[last_space + 1..]]);
         for vertex in mesh.parts[55].vertex_indices() {
             let normal = std::array::from_fn::<_, 3, _>(|axis| {
                 f32::from_le_bytes(

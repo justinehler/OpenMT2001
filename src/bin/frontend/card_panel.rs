@@ -355,7 +355,7 @@ mod tests {
         rows[1] = encoded(text);
         rows[2243] = encoded(b"$");
         rows[2244] = vec![b'L'];
-        rows[2247 + 21 * 4] = encoded(b"Electric Company");
+        rows[2247 + 21 * 4] = encoded(b"Lantern Workshop");
         rows
     }
     fn panel(amount: Option<f32>) -> Panel {
@@ -368,15 +368,15 @@ mod tests {
     }
     #[test]
     fn body_resolves_block_and_preserves_amount_and_currency_layout() {
-        let mut rows = text_rows(b"Owner of %b21: %s.");
+        let mut rows = text_rows(b"Keeper of %b21: %s.");
         assert_eq!(
             body_text(&rows, panel(Some(10.125))).unwrap(),
-            encoded(b"Owner of Electric Company: $10.13.")
+            encoded(b"Keeper of Lantern Workshop: $10.13.")
         );
         rows[2244] = vec![b'R'];
         assert_eq!(
             body_text(&rows, panel(Some(10.125))).unwrap(),
-            encoded(b"Owner of Electric Company: 10.13$.")
+            encoded(b"Keeper of Lantern Workshop: 10.13$.")
         );
     }
     #[test]
@@ -395,8 +395,8 @@ mod tests {
             );
         }
         assert_eq!(
-            body_text(&text_rows(b"Owner of %b21."), panel(None)).unwrap(),
-            encoded(b"Owner of Electric Company.")
+            body_text(&text_rows(b"Keeper of %b21."), panel(None)).unwrap(),
+            encoded(b"Keeper of Lantern Workshop.")
         );
     }
     #[test]

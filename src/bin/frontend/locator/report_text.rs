@@ -484,14 +484,14 @@ mod tests {
         let layout = Layout {
             bounds: [30.4, 69.6, 172.8, 296.4],
         };
-        let text = b"There are currently no businesses on this block.".map(|b| b - 32);
+        let text = b"Quiet but wonderful as lighthouse at your quays.".map(|b| b - 32);
         let mut pages = [Surface::solid(), Surface::solid()];
         assert_eq!(
             paint_message(&mut pages, &tab, &layout, &text, 0xffffffff).unwrap(),
             2
         );
         let vertices = &pages[0].vertices;
-        let first = b"There are currently no".len();
+        let first = b"Quiet but wonderful as".len();
         assert_eq!(vertices.len(), (text.len() - 1) * 6);
         for (index, glyph) in vertices.as_chunks::<6>().0.iter().enumerate() {
             assert_eq!(glyph[0][1] - glyph[2][1], 9.);
@@ -510,13 +510,13 @@ mod tests {
         let layout = Layout {
             bounds: [30.4, 69.6, 181.6, 296.4],
         };
-        let text = b"You do not currently own any businesses.".map(|b| b - 32);
+        let text = b"The ox saw wonderful red tin lighthouse.".map(|b| b - 32);
         let mut pages = [Surface::solid(), Surface::solid()];
         assert_eq!(
             paint_message(&mut pages, &tab, &layout, &text, 0xffffffff).unwrap(),
             2
         );
-        let first = b"You do not currently own".len();
+        let first = b"The ox saw wonderful red".len();
         let vertices = &pages[0].vertices;
         assert_eq!(vertices.len(), (text.len() - 1) * 6);
         for (index, glyph) in vertices.as_chunks::<6>().0.iter().enumerate() {
@@ -534,13 +534,13 @@ mod tests {
     fn pending_rights_message_wraps_at_full_font_height() {
         let tab = ui::synthetic_text_font(6, 9);
         let bounds = rights_message_bounds([30.4, 29.6, 188.8, 298.4]);
-        let text = b"Waiting for Building Rights to become available.".map(|b| b - 32);
+        let text = b"Pausing for Fiddlers chorus to arrive presently.".map(|b| b - 32);
         let mut pages = [Surface::solid(), Surface::solid()];
         assert_eq!(
             paint_title(&mut pages, &tab, bounds, &text, Align::Left, 0xffffffff).unwrap(),
             2
         );
-        let first = b"Waiting for Building Rights".len();
+        let first = b"Pausing for Fiddlers chorus".len();
         for (index, glyph) in pages[0].vertices.as_chunks::<6>().0.iter().enumerate() {
             assert_eq!(glyph[0][1] - glyph[2][1], 9.);
             assert_eq!(glyph[2][1], 108.5 + if index < first { 0. } else { 9. });
@@ -723,21 +723,22 @@ mod tests {
     #[ignore = "requires original font3 metrics"]
     fn block_report_wrap_matches_original_font() {
         let tab = std::fs::read(openmt2001::fixtures::path("INSTALLER").join(FONT_TABLE)).unwrap();
-        let message = b"There are currently no businesses on this block.".map(|b| b - 32);
+        let language = openmt2001::packed_language::PackedLanguage::load(
+            &openmt2001::fixtures::path("LANGUAGE").join("tycoon"),
+        )
+        .unwrap();
+        let message = language.row(1137).unwrap();
         // 41f5ef reserves the 16-unit indicator in the 158.4-unit panel.
         let (offsets, wrapped) =
-            openmt2001::prompt_queue::wrap_with_gap(&tab, &message, 142, -1).unwrap();
+            openmt2001::prompt_queue::wrap_with_gap(&tab, message, 142, -1).unwrap();
         let rows = offsets
             .windows(2)
             .map(|pair| &wrapped[pair[0]..(pair[1] - 1).min(wrapped.len())])
             .collect::<Vec<_>>();
-        assert_eq!(
-            rows,
-            [
-                b"There are currently no".map(|b| b - 32).as_slice(),
-                b"businesses on this block.".map(|b| b - 32).as_slice(),
-            ]
-        );
+        // The player's own eight-word message breaks after its fourth word.
+        let words = message.split(|&glyph| glyph == 0).collect::<Vec<_>>();
+        assert_eq!(words.len(), 8);
+        assert_eq!(rows, [words[..4].join(&0), words[4..].join(&0)]);
         let sample = 4 + usize::from(b'W' - 32) * 44;
         let height = i32::from_le_bytes(tab[sample + 36..sample + 40].try_into().unwrap());
         assert_eq!(height as f32 + 2., ROW_PITCH);

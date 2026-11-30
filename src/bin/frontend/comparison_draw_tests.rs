@@ -240,7 +240,7 @@ fn live_rows_draw_retained_amounts_and_bar_fractions() {
 fn issue_297_draw_retains_opaque_lit_title_and_six_authored_bar_outlines() {
     let assets = synthetic_assets();
     for mode in [0, 3, 5] {
-        // Cash, Sales, Today's Profit.
+        // The three money columns.
         for count in [1, 3, 6] {
             let mut state = State::new(0);
             state.mode = mode;
@@ -554,7 +554,7 @@ fn issue_297_long_title_wraps_at_label_width_with_normal_font_pitch() {
     let label = state.label() as usize;
     let bounds = [73.55924, 306., 166.97983, 324.4];
     assets.regions[1][67] = bounds;
-    // Six-pixel advance makes Yesterday's 6am fit (90px), while the full
+    // Six-pixel advance makes the first two words fit (90px), while the full
     // title (126px) must wrap. The W height, not the widget height, is pitch.
     for glyph in 0..95 {
         let at = 4 + glyph * 44;
@@ -591,7 +591,7 @@ fn issue_297_long_title_wraps_at_label_width_with_normal_font_pitch() {
             })
             .collect::<Vec<_>>()
     };
-    assets.strings[label] = glyphs(b"Yesterday's 6am costs");
+    assets.strings[label] = glyphs(b"Midwinter's 9pm tolls");
     let long = render(&assets);
     assert_eq!(long.len(), 20); // The separating space is replaced by a row terminator.
     let first_top = long[0][1];
@@ -600,7 +600,7 @@ fn issue_297_long_title_wraps_at_label_width_with_normal_font_pitch() {
     assert_eq!(long[0][0], 74.5); // Truncated label left + style-3 inset - half pixel.
     assert_eq!(long[15][0], long[0][0]);
     assert_eq!(first_top, 305.5);
-    assets.strings[label] = glyphs(b"Empire Value");
+    assets.strings[label] = glyphs(b"Harbor Worth");
     let short = render(&assets);
     assert_eq!(short.len(), 12);
     assert!(short.iter().all(|q| q[1] == 309.5));
