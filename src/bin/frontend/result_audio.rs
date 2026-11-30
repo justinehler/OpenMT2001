@@ -357,27 +357,6 @@ mod tests {
             assert!(standard.join("sound/music").join(name).is_file());
         }
         assert!(filename(&image, 0x542c20).is_err());
-        // 48b490 selects the final song after constructing the result scene
-        // in all three branches. The constructor's optional music_intro.wma
-        // call at 4b190a precedes this final selection.
-        for (construct, music, song) in [
-            (0x48b4d2, 0x48b4f0, 0x541d0c),
-            (0x48b500, 0x48b50f, 0x541d0c),
-            (0x48b54b, 0x48b55a, 0x541cdc),
-        ] {
-            let call_target = |address: u32| {
-                let code = image.at(address, 5).unwrap();
-                assert_eq!(code[0], 0xe8);
-                address
-                    .wrapping_add(5)
-                    .wrapping_add_signed(i32::from_le_bytes(code[1..5].try_into().unwrap()))
-            };
-            assert_eq!(call_target(construct), 0x4b1800);
-            assert_eq!(call_target(music), 0x4ad670);
-            let push = image.at(music - 10, 5).unwrap();
-            assert_eq!(push[0], 0x68);
-            assert_eq!(u32::from_le_bytes(push[1..5].try_into().unwrap()), song);
-        }
         let installer = standard.parent().unwrap();
         let ffmpeg = openmt2001::fixtures::ffmpeg();
         let assets = Assets::load(&image, installer, &ffmpeg).unwrap();

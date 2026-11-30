@@ -151,13 +151,7 @@ impl Locator {
             label: if category.is_some() { u32::MAX } else { 1136 },
             building: None,
         });
-        if self.owned_rows != rows {
-            self.dirty = true;
-            self.owned_rows = rows;
-        }
-        self.owned_scroll = self
-            .owned_scroll
-            .min(self.owned_rows.len().saturating_sub(1));
+        self.update_owned_rows(rows);
         true
     }
 

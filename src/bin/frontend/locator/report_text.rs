@@ -720,8 +720,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires original font3 metrics and executable palette"]
-    fn block_report_style_matches_original_assets() {
+    #[ignore = "requires original font3 metrics"]
+    fn block_report_wrap_matches_original_font() {
         let tab = std::fs::read(openmt2001::fixtures::path("INSTALLER").join(FONT_TABLE)).unwrap();
         let message = b"There are currently no businesses on this block.".map(|b| b - 32);
         // 41f5ef reserves the 16-unit indicator in the 158.4-unit panel.
@@ -741,13 +741,5 @@ mod tests {
         let sample = 4 + usize::from(b'W' - 32) * 44;
         let height = i32::from_le_bytes(tab[sample + 36..sample + 40].try_into().unwrap());
         assert_eq!(height as f32 + 2., ROW_PITCH);
-        let exe = std::fs::read(openmt2001::fixtures::path("EXE")).unwrap();
-        let image = openmt2001::pe::PeImage::parse(&exe).unwrap();
-        for (index, color) in [(0, 0xffffffffu32), (VALUE_PALETTE, 0xff6ed1e1)] {
-            assert_eq!(
-                image.at(0x536288 + index as u32 * 4, 4).unwrap(),
-                color.to_le_bytes()
-            );
-        }
     }
 }

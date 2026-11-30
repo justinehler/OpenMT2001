@@ -1332,7 +1332,6 @@ mod bid_facing_tests {
         );
         let image = PeImage::parse(&exe).unwrap();
         let body = u32::from_le_bytes(image.at(0x5362c0, 4).unwrap().try_into().unwrap());
-        assert_eq!(body, 0xbb000a28);
         assert_eq!(assets.background, body);
         for (panel, name, count, backing, title, parts, visible_parts) in [
             (

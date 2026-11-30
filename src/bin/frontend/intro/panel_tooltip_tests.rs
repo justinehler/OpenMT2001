@@ -160,6 +160,26 @@ fn live_city_panel_tooltips_wait_for_26_interface_updates() {
                     );
                     assert!(view.prompts.request().is_some());
                     assert!(!view.prompts.blocks_controls());
+                    // 4c2ba0: neither the message nor the disabled controls
+                    // stop world captions away from a window.
+                    let covered = |p: [i32; 2]| {
+                        menu.prompt_assets()
+                            .input_occupied(p.map(|v| v as f32 * 0.5), [0.; 2])
+                    };
+                    let grid = || (0..48).flat_map(|y| (0..64).map(move |x| [x * 32, y * 32]));
+                    view.pointer = grid().find(|p| covered(*p));
+                    assert!(view.pointer.is_some());
+                    assert!(
+                        view.world_caption_pointer(&assets.time_panel, Some(&menu))
+                            .is_none()
+                    );
+                    assert!(grid().any(|p| {
+                        view.pointer = Some(p);
+                        !covered(p)
+                            && view
+                                .world_caption_pointer(&assets.time_panel, Some(&menu))
+                                .is_some()
+                    }));
                 }
                 for open in [true, false] {
                     view.comparison.as_mut().unwrap().state.open = open;

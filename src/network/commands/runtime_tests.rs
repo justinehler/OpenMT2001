@@ -1669,6 +1669,7 @@ fn business_family_applies_once_at_125(kind: u8) {
                     buildings: &left.world.city.buildings,
                     businesses: &left.world.city.ledgers.businesses,
                     category_owners: left.world.city.categories.map(|row| row[5]),
+                    quotes: None,
                 },
             )
             .unwrap()
@@ -1719,7 +1720,8 @@ fn business_family_applies_once_at_125(kind: u8) {
             Targets {
                 buildings: &left.world.city.buildings,
                 businesses: &left.world.city.ledgers.businesses,
-                category_owners: left.world.city.categories.map(|row| row[5])
+                category_owners: left.world.city.categories.map(|row| row[5]),
+                quotes: None,
             }
         ),
         Err(Error::Sequence)
@@ -1742,7 +1744,8 @@ fn business_family_applies_once_at_125(kind: u8) {
             Targets {
                 buildings: &left.world.city.buildings,
                 businesses: &left.world.city.ledgers.businesses,
-                category_owners: left.world.city.categories.map(|row| row[5])
+                category_owners: left.world.city.categories.map(|row| row[5]),
+                quotes: None,
             }
         ),
         Err(Error::Peer)
@@ -1866,6 +1869,7 @@ fn business_family_applies_once_at_125(kind: u8) {
             buildings: &left.world.city.buildings,
             businesses: &left.world.city.ledgers.businesses,
             category_owners: left.world.city.categories.map(|row| row[5]),
+            quotes: None,
         },
     );
     // A replayed serial is a protocol error. The same action under a fresh

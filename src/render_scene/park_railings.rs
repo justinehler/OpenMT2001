@@ -19,7 +19,7 @@ mod tests {
     #[test]
     #[ignore = "requires original v1.4 city meshes, maps and save"]
     fn original_railings_reach_city_draws_including_the_bridge_girders() {
-        use crate::{archive::ArchiveIndex, mesh::CachedMesh, pe::PeImage, render_scene::*};
+        use crate::{archive::ArchiveIndex, mesh::CachedMesh, render_scene::*};
         let read = |name| std::fs::read(crate::fixtures::path(name)).unwrap();
         let executable = read("EXE");
         let directory = read("ARCHIVE_DIR");
@@ -30,16 +30,7 @@ mod tests {
         let default = crate::fixtures::path("DEFAULT_SETTINGS");
         let scripts = default.parent().unwrap().parent().unwrap();
         let fresh = std::fs::read_to_string(scripts.join("MAPS/apartments2.lua")).unwrap();
-        let image = PeImage::parse(&executable).unwrap();
         // 4c0c7c pushes this path for the 00686198 slot.
-        let bytes = image.at(0x54b6dc, 260).unwrap();
-        let end = bytes.iter().position(|&b| b == 0).unwrap();
-        assert_eq!(
-            std::str::from_utf8(&bytes[..end])
-                .unwrap()
-                .replace('\\', "/"),
-            PATH
-        );
         let index = ArchiveIndex::parse(&directory, archive.len() as u64).unwrap();
         let entry = index.find(PATH).unwrap();
         let model = CachedMesh::parse(

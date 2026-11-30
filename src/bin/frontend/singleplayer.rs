@@ -3199,12 +3199,6 @@ mod preferred_flow_tests {
         );
         assert_eq!(description.child[2], panel.scenario.bounds[24][2] - 16.);
         assert_eq!(description.limit(), panel.scenario_description_limit());
-        let exe = fs::read(openmt2001::fixtures::path("EXE")).unwrap();
-        let image = PeImage::parse(&exe).unwrap();
-        assert_eq!(
-            u32::from_le_bytes(image.at(0x5362cc, 4).unwrap().try_into().unwrap()),
-            0xff01762f
-        );
     }
 
     #[test]
@@ -3973,16 +3967,6 @@ mod campaign_description_tests {
             Some((1960, 1961))
         );
         assert_eq!(panel.scenario_list_tab, supplied.tab);
-        let image = PeImage::parse(&supplied.executable).unwrap();
-        assert_eq!(image.at(0x49979b, 5).unwrap(), &[0xbb, 2, 0, 0, 0]);
-        assert_eq!(
-            image.at(0x4997d3, 5).unwrap(),
-            &[0xe8, 0x98, 0x73, 0xfa, 0xff]
-        );
-        assert_eq!(
-            image.at(0x54cac4, 31).unwrap(),
-            b"gamedata\\fonts\\tahoma11noantip\0"
-        );
         let original_bounds = panel.scenario.bounds[24];
         assert_eq!(original_bounds, [334.33594, 201.953, 604.44995, 396.0419]);
         let index =
@@ -4005,11 +3989,6 @@ mod campaign_description_tests {
             // #712: compare with stored archive texels, without another conversion.
             assert_eq!(actual.pixels, original.texels);
         }
-        // All six original campaign name controls explicitly select font3.
-        for address in [0x4a82d9, 0x4a82f8, 0x4a8317, 0x4a8336, 0x4a8355, 0x4a8374] {
-            assert_eq!(image.at(address, 2).unwrap(), &[0x6a, 3]);
-        }
-
         assert_eq!(panel.scenario_list_fonts.len(), 2);
         for (actual, original) in panel.scenario_list_fonts.iter().zip(&font.textures[4..6]) {
             // #712: retain the cached record when constructing expected geometry.

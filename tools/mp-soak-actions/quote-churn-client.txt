@@ -1,0 +1,148 @@
+# Honest planner confirmations across the game day: parks move the land
+# value while other quotes are in flight. Pair host and client; see issue 1295.
+#   tools/mp-soak GAME --days 2 --target 20000 --delay-ms 100 --jitter-ms 80 \
+#     --host-actions tools/mp-soak-actions/quote-churn-host.txt \
+#     --client-actions 1:tools/mp-soak-actions/quote-churn-client.txt \
+#     -- --fixtures --dialogs last --auctions pass
+1530 build 11 44
+1830 build 11 0
+2130 build 13 0
+2430 build 13 44
+2730 build 11 0 q2
+3030 build 13 42
+3215 demolish 13
+3330 build 11 44
+3630 build 11 0 q1
+3930 build 13 0 2x2
+4230 build 13 44
+4465 demolish 13
+4530 build 11 44
+4830 build 11 0
+5130 build 13 0
+5430 build 13 44
+5715 demolish 13
+5730 build 11 0 q2
+6030 build 13 42
+6330 build 11 44
+6630 build 11 0 q1
+6930 build 13 0 2x2
+6965 demolish 13
+7230 build 13 44
+7530 build 11 44
+7830 build 11 0
+8130 build 13 0
+8215 demolish 13
+8430 build 13 44
+8730 build 11 0 q2
+9030 build 13 42
+9330 build 11 44
+9465 demolish 13
+9630 build 11 0 q1
+9930 build 13 0 2x2
+10230 build 13 44
+10530 build 11 44
+10715 demolish 13
+10830 build 11 0
+11130 build 13 0
+11430 build 13 44
+11730 build 11 0 q2
+11965 demolish 13
+12030 build 13 42
+12330 build 11 44
+12630 build 11 0 q1
+12930 build 13 0 2x2
+13005 build 11 44
+13030 build 11 0
+13055 build 13 0
+13080 build 13 44
+13105 build 11 0 q2
+13130 build 13 42
+13155 build 11 44
+13180 build 11 0 q1
+13205 build 13 0 2x2
+13215 demolish 13
+13230 build 13 44
+13230 build 13 44
+13255 build 11 44
+13280 build 11 0
+13305 build 13 0
+13530 build 11 44
+13830 build 11 0
+14130 build 13 0
+14430 build 13 44
+14465 demolish 13
+14730 build 11 0 q2
+15030 build 13 42
+15330 build 11 44
+15630 build 11 0 q1
+15715 demolish 13
+15930 build 13 0 2x2
+16230 build 13 44
+16530 build 11 44
+16830 build 11 0
+16965 demolish 13
+17130 build 13 0
+17430 build 13 44
+17730 build 11 0 q2
+18030 build 13 42
+18215 demolish 13
+18330 build 11 44
+18630 build 11 0 q1
+18930 build 13 0 2x2
+19230 build 13 44
+19465 demolish 13
+19530 build 11 44
+19830 build 11 0
+20130 build 13 0
+20430 build 13 44
+20715 demolish 13
+20730 build 11 0 q2
+21030 build 13 42
+21330 build 11 44
+21630 build 11 0 q1
+21930 build 13 0 2x2
+21965 demolish 13
+22230 build 13 44
+22530 build 11 44
+22830 build 11 0
+23130 build 13 0
+23215 demolish 13
+23430 build 13 44
+23730 build 11 0 q2
+24030 build 13 42
+24330 build 11 44
+24465 demolish 13
+24630 build 11 0 q1
+24930 build 13 0 2x2
+25230 build 13 44
+25530 build 11 44
+25715 demolish 13
+25830 build 11 0
+26130 build 13 0
+26430 build 13 44
+26730 build 11 0 q2
+26965 demolish 13
+27030 build 13 42
+27330 build 11 44
+27630 build 11 0 q1
+27930 build 13 0 2x2
+28005 build 11 44
+28030 build 11 0
+28055 build 13 0
+28080 build 13 44
+28105 build 11 0 q2
+28130 build 13 42
+28155 build 11 44
+28180 build 11 0 q1
+28205 build 13 0 2x2
+28215 demolish 13
+28230 build 13 44
+28230 build 13 44
+28255 build 11 44
+28280 build 11 0
+28305 build 13 0
+28530 build 11 44
+28830 build 11 0
+29130 build 13 0
+29430 build 13 44
+29730 build 11 0 q2

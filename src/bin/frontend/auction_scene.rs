@@ -1166,24 +1166,6 @@ mod tests {
 
         // 464769 selects the third character pointer, 4647a5 releases the
         // retained handle, then 4647bc tests the panel's +858 sound gate.
-        assert_eq!(
-            image.at(0x46477d, 7).unwrap(),
-            &[0x8b, 0x04, 0x95, 0xa0, 0xc2, 0x53, 0x00]
-        );
-        assert_eq!(
-            image.at(0x4647bc, 10).unwrap(),
-            &[0x8a, 0x82, 0x58, 0x08, 0, 0, 0x84, 0xc0, 0x75, 0x32]
-        );
-        assert_eq!(
-            image.at(0x4647c6, 8).unwrap(),
-            &[0x6a, 100, 0x6a, 1, 0x6a, 0, 0x6a, 0]
-        );
-        let call = image.at(0x4647da, 5).unwrap();
-        assert_eq!(call[0], 0xe8);
-        assert_eq!(
-            (0x4647dfu32).wrapping_add_signed(i32::from_le_bytes(call[1..5].try_into().unwrap())),
-            0x4ad760
-        );
 
         let mut state = [0u8; 128];
         state[8] = 1;

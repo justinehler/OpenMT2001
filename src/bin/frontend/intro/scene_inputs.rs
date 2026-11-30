@@ -186,6 +186,17 @@ impl SceneInputs {
         // generic tutorial producer ordering remain outside this experiment.
         let review_camera = matches!(&start, WorkerStart::Saved(..))
             && std::env::var_os("OPENMT2001_CAMERA_OWNER_NATIVE_REVIEW").is_some();
+        // The loader consumes the dispatch controllers. A refused save must
+        // still return them, or the menu cannot start another city.
+        let menu_custody = matches!(&start, WorkerStart::Saved(..))
+            .then(|| dispatch.clone())
+            .flatten()
+            .map(|seed| {
+                seed.unused(crate::process_dispatch::Timing {
+                    frame: timing.frame.clone(),
+                    epoch: timing.epoch,
+                })
+            });
         let result = match start {
             WorkerStart::Connected(request) => self
                 .fresh_connected_joined(*request, camera, &mut cache, dispatch.take())
@@ -1238,8 +1249,13 @@ impl SceneInputs {
                 drop(session);
             }
             Err(error) => {
-                camera_producer::record_exit(&exit_failures, error.to_string());
+                // A refused save ends only this attempt. Any other failed
+                // start leaves no controllers to return and is terminal.
+                if menu_custody.is_none() {
+                    camera_producer::record_exit(&exit_failures, error.to_string());
+                }
                 let _ = tx.stall_send(Err(error), openmt2001::stall_site!("channel send"));
+                return menu_custody;
             }
         }
         None
@@ -1650,7 +1666,7 @@ impl SceneInputs {
             && crate::save_menu::camera_records::prepare_engine(cameras, metadata.is_some())?
         {
             eprintln!(
-                "Load Game {}: restored missing flight camera divisors from constructor defaults",
+                "Load Game {}: repaired camera records written by an older engine build",
                 path.display()
             );
         }

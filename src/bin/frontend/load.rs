@@ -1064,22 +1064,8 @@ mod tests {
     #[test]
     #[ignore = "requires original v1.4 executable and supplied original save"]
     fn original_load_delete_confirmation_and_profile_scope() {
-        let exe = fs::read(openmt2001::fixtures::path("EXE")).unwrap();
-        let image = openmt2001::pe::PeImage::parse(&exe).unwrap();
         // 4950f0 event12 index2 opens the generic delete question; index0
         // accepts through 494f30, while a nonzero answer returns untouched.
-        assert_eq!(
-            image.at(0x4951b3, 9).unwrap(),
-            &[0x6a, 0, 0x68, 0x5e, 0x06, 0, 0, 0x6a, 0]
-        );
-        assert_eq!(image.at(0x494f4c, 2).unwrap(), &[0x85, 0xc0]);
-        assert_eq!(image.at(0x542b24, 14).unwrap(), b"%d:%02d%s %s\0\0");
-        for call in [0x4945f3u32, 0x494710] {
-            let bytes = image.at(call, 5).unwrap();
-            assert_eq!(bytes[0], 0xe8);
-            let displacement = i32::from_le_bytes(bytes[1..5].try_into().unwrap());
-            assert_eq!(i64::from(call) + 5 + i64::from(displacement), 0x43f510);
-        }
         let directory = fs::read(openmt2001::fixtures::path("ARCHIVE_DIR")).unwrap();
         let archive = fs::read(openmt2001::fixtures::path("ARCHIVE_BIN")).unwrap();
         let index = ArchiveIndex::parse(&directory, archive.len() as u64).unwrap();

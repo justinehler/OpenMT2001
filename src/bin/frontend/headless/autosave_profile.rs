@@ -32,19 +32,10 @@ impl Profile {
             }
         };
         // There is no camera owner in this harness. Imported saves keep both
-        // raw records; fresh simulations use a deterministic stationary view.
-        // This is save metadata, not a reconstruction of the player's camera.
+        // raw records; a fresh city keeps the overview it starts with.
         let cameras = match saved_cameras {
             Some(records) => records,
-            None => openmt2001::save_menu::cameras(
-                None,
-                openmt2001::flyby::CameraSample {
-                    eye: [0., 20., 0.],
-                    target: [0.; 3],
-                    up: [0., 0., 1.],
-                    vertical_fov: 0.7,
-                },
-            )?,
+            None => openmt2001::save_menu::camera_records::fresh_city()?,
         };
         host.fixed_save_cameras = Some((cameras, 0));
         host.autosave_profile_root = Some(openmt2001::save_menu::selected_profile_root(
@@ -92,6 +83,32 @@ mod tests {
         drop(a);
         assert!(!path.exists());
         assert!(b.0.exists());
+    }
+
+    #[test]
+    fn fresh_runs_save_the_city_start_overview() {
+        let mut host = crate::live_host::Host::new([0.; 3]);
+        let _profile = Profile::bind(&mut host, None).unwrap();
+        let (records, mode) = host.fixed_save_cameras.unwrap();
+        assert_eq!(mode, 0);
+        for row in records {
+            let triple = |at: usize| {
+                std::array::from_fn::<f32, 3, _>(|i| {
+                    f32::from_le_bytes(row[at + 4 * i..at + 4 * i + 4].try_into().unwrap())
+                })
+            };
+            assert_eq!(row[..4], 6u32.to_le_bytes());
+            // Current, wanted and sampled eye and look-at, then up. The view
+            // itself is checked against the windowed start in intro::tests.
+            for at in [0x34, 0x4c] {
+                assert_eq!(triple(at), triple(0x04), "{at:#x}");
+            }
+            for at in [0x40, 0x58] {
+                assert_eq!(triple(at), triple(0x10), "{at:#x}");
+            }
+            assert_ne!(triple(0x04), triple(0x10));
+            assert_eq!(triple(0x64), [0., 1., 0.]);
+        }
     }
 
     #[test]

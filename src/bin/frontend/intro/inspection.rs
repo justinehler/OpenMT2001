@@ -1318,13 +1318,15 @@ impl Inspection {
             || self.options_visible()
             || self.save_visible()
             || self.settings_visible()
-            || self.prompts.request().is_some()
+            // 4c2ba0 tests neither disabled controls (48dca0) nor an open
+            // script message; those messages only cover their own window.
+            || self.prompts.blocks_controls()
             || self.auction_visible()
             || self.chat_panel.open
             || self
                 .live_status
                 .as_ref()
-                .is_some_and(|s| s.market_share.is_some() || s.tutorial_controls.all_disabled)
+                .is_some_and(|s| s.market_share.is_some())
         {
             return None;
         }
@@ -1351,7 +1353,14 @@ impl Inspection {
             self.live_status.as_ref().is_some_and(|s| {
                 s.event_list_visible && menu.event_list_assets().contains(point)
                     || s.card.is_some() && menu.card_assets().contains(Some(point))
-            })
+            }) || message_covers(
+                &self.prompts,
+                menu.prompt_assets(),
+                point,
+                self.live_status
+                    .as_ref()
+                    .map_or([0.; 2], |s| s.tutorial_interaction.prompt_offset()),
+            )
         });
         self.scene_pointer().is_none() || time_covered || panel_covered
     }
@@ -1413,5 +1422,39 @@ impl Inspection {
                 })
         });
         point.map(|point| self.world_pointer.unwrap_or(point))
+    }
+}
+
+/// A script message occupies the pointer only over its own window (43bc70).
+fn message_covers(
+    prompts: &crate::prompt::SharedState,
+    assets: &crate::prompt::Assets,
+    point: [f32; 2],
+    offset: [f32; 2],
+) -> bool {
+    prompts.request().is_some() && assets.input_occupied(point, offset)
+}
+
+#[cfg(test)]
+mod message_cover_tests {
+    use super::*;
+    use openmt2001::lua4::Value;
+
+    #[test]
+    fn tutorial_message_covers_only_its_window_and_leaves_controls_unblocked() {
+        let assets = crate::prompt::Assets::synthetic_frontend(Vec::new());
+        let mut prompts = crate::prompt::SharedState::default();
+        let inside = [200., 150.];
+        assert!(!message_covers(&prompts, &assets, inside, [0.; 2]));
+        let arguments = [Value::Number(1.), Value::Number(2.), Value::Number(3.)];
+        prompts.apply_requests(
+            vec![openmt2001::prompt_queue::script_request(&arguments, true, false).unwrap()],
+            &[],
+        );
+        assert!(!prompts.blocks_controls());
+        assert!(message_covers(&prompts, &assets, inside, [0.; 2]));
+        assert!(!message_covers(&prompts, &assets, [20., 20.], [0.; 2]));
+        // Interface.PositionPrompt moves the occupied window with the message.
+        assert!(!message_covers(&prompts, &assets, inside, [0., 150.]));
     }
 }

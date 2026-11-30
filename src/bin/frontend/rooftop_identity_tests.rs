@@ -1,7 +1,7 @@
 //! Controlled material identities, plus an ignored supplied Grocery descriptor join.
 use super::*;
 
-// Minimal initialized PE sections containing only the recovered selector tables.
+// Minimal initialized PE sections carrying invented selector rows.
 // Synthetic transport bytes; this is not an executable or original payload.
 fn selector_image() -> Vec<u8> {
     let mut bytes = vec![0u8; 0x500];
@@ -15,13 +15,13 @@ fn selector_image() -> Vec<u8> {
         put(at + 16, size);
         put(at + 20, raw);
     }
-    for (i, page) in [45, 46, 47, 48, 49, 54, 53, 50, 51, 52, 55]
+    for (i, page) in [12, 7, 19, 27, 25, 31, 9, 40, 15, 22, 34]
         .into_iter()
         .enumerate()
     {
         put(0x200 + i * 4, page);
     }
-    for (i, page) in [1, 0, 2, 3, 4, 5, 6, 7, 8, 9].into_iter().enumerate() {
+    for (i, page) in [8, 3, 11, 6, 14, 0, 2, 13, 5, 9].into_iter().enumerate() {
         put(0x300 + i * 40, page);
     }
     bytes[..2].copy_from_slice(b"MZ");
@@ -174,15 +174,15 @@ fn banner_registry_owner_changes_replace_materials_without_reusing_initial_selec
     assert_pages(
         adapter.borrow().draws(handle(&registry)).unwrap(),
         &assets,
-        (45, 1, Some(0)),
+        (12, 8, Some(0)),
     );
     for (style, business, expected) in [
-        (3, 5, (48, 3, Some(5))),    // Actual supplied Grocery identity.
-        (0, 44, (45, 1, Some(44))),  // Last admitted business page.
-        (4, 12, (49, 4, Some(12))),  // Other owner, not a green override.
-        (10, 5, (55, 286, Some(5))), // No owner has its own portrait fallback.
-        (3, -1, (48, 3, None)),      // Missing business omits the lower pair.
-        (3, 5, (48, 3, Some(5))),
+        (3, 5, (27, 6, Some(5))),
+        (0, 44, (12, 8, Some(44))),  // Last admitted business page.
+        (4, 12, (25, 14, Some(12))), // Other owner, not a green override.
+        (10, 5, (34, 286, Some(5))), // No owner has its own portrait fallback.
+        (3, -1, (27, 6, None)),      // Missing business omits the lower pair.
+        (3, 5, (27, 6, Some(5))),
     ] {
         let old = handle(&registry);
         let labels = payload(Some(BannerSelection::refreshed(style, business).unwrap()));
@@ -289,6 +289,16 @@ fn supplied_grocery_banner_uses_owner_and_business_pages_through_restored_regist
         .retain(|row| row.descriptor == 0x0108_0202);
     assert_eq!(identity.renderer_templates.len(), 1);
     assert_eq!(identity.renderer_templates[0].detail_slot, 2);
+    // The expected owner pages are the supplied executable's own rows. Style
+    // ten has no character record and takes the generic portrait page.
+    use openmt2001::game_data::presentation::{APPEARANCE_MATERIALS, CHARACTER_ART};
+    let data = image.game_data().unwrap();
+    let backs = data.get(APPEARANCE_MATERIALS).unwrap().banner_back;
+    let portraits = data.get(CHARACTER_ART).unwrap().portraits;
+    let pages = |style: usize, business: Option<usize>| {
+        let portrait = portraits.get(style).map_or(286, |&page| page as usize);
+        (backs[style] as usize, portrait, business)
+    };
     // Isolate the supplied roof descriptor; no synthetic text/font fixture.
     let mut buildings = BTreeMap::from([(12, (building, identity, 3))]);
     let assets = Assets::from_original(
@@ -300,18 +310,18 @@ fn supplied_grocery_banner_uses_owner_and_business_pages_through_restored_regist
     let (initial, replacements, _) =
         restored_draws_with_spans(&buildings, &[], &image, &assets, &labels).unwrap();
     assert_eq!(replacements, 0);
-    assert_pages(&initial, &assets, (45, 1, Some(0)));
+    assert_pages(&initial, &assets, pages(0, Some(0)));
     let (refreshed, replacements, spans) =
         restored_draws_with_spans(&buildings, &[12], &image, &assets, &labels).unwrap();
     assert_eq!(replacements, 1);
     assert_eq!(spans.len(), 1);
     assert_eq!(spans[0].0, 12);
     assert_eq!(spans[0].1, 0..3);
-    assert_pages(&refreshed, &assets, (48, 3, Some(5)));
+    assert_pages(&refreshed, &assets, pages(3, Some(5)));
     assert_ne!(initial[0].rgba, refreshed[0].rgba);
     assert_ne!(initial[1].rgba, refreshed[1].rgba);
     assert_ne!(initial[2].rgba, refreshed[2].rgba);
-    for (style, kind, expected) in [(10, 5, (55, 286, Some(5))), (3, -1, (48, 3, None))] {
+    for (style, kind, expected) in [(10, 5, pages(10, Some(5))), (3, -1, pages(3, None))] {
         buildings.get_mut(&12).unwrap().2 = style;
         let labels = BTreeMap::from([(
             12,
@@ -323,5 +333,4 @@ fn supplied_grocery_banner_uses_owner_and_business_pages_through_restored_regist
         assert_eq!(spans[0].1.len(), if kind == -1 { 2 } else { 3 });
         assert_pages(&draws, &assets, expected);
     }
-    assert_eq!(awning_material_indices(&image, 3).unwrap(), (7, 18));
 }

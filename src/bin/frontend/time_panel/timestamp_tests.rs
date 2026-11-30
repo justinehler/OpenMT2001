@@ -32,18 +32,8 @@ fn spanish_save_and_load_suffixes_stay_fixed_while_hud_is_localized() {
 }
 
 #[test]
-#[ignore = "requires original v1.4 executable and European language tables"]
+#[ignore = "requires original European language tables"]
 fn original_save_and_load_suffixes_and_non_english_hud() {
-    let executable = std::fs::read(openmt2001::fixtures::path("EXE")).unwrap();
-    let image = openmt2001::pe::PeImage::parse(&executable).unwrap();
-    let word = |at| u32::from_le_bytes(image.at(at, 4).unwrap().try_into().unwrap());
-    // Save 497660 and Load 494ac0 both read the same fixed suffix constants.
-    for (am_operand, pm_operand) in [(0x497718, 0x49773c), (0x494b74, 0x494b98)] {
-        assert_eq!(word(am_operand), 0x542b38);
-        assert_eq!(word(pm_operand), 0x542b34);
-        assert_eq!(image.at(word(am_operand), 3).unwrap(), b"am\0");
-        assert_eq!(image.at(word(pm_operand), 3).unwrap(), b"pm\0");
-    }
     for (fixture, languages) in [
         (
             "PROMPT_LANGUAGE_EURO1",

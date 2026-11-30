@@ -160,7 +160,10 @@ impl View {
             self.presentation = Presentation::new(&self.data.values(self.state.mode));
             self.presentation_mode = self.state.mode;
         }
-        self.cancel_press();
+        // Keep the same enabled child armed across a data/scene replacement.
+        self.pressed = old.pressed.filter(|&button| self.button_enabled(button));
+        self.hover = old.hover.filter(|&button| self.button_enabled(button));
+        self.dirty = true;
         // Replacing the scene does not release a held portrait. chat_mouse
         // still requires the release to resolve to the same player.
         self.chat_pressed = old.chat_pressed;
@@ -184,6 +187,13 @@ impl View {
         let [x, y] = point.map(|v| v as f32 * 0.5);
         (4. ..=if self.state.open { 190.4 } else { 30.4 }).contains(&x)
             && (302. ..=472.4).contains(&y)
+    }
+    fn button_enabled(&self, button: usize) -> bool {
+        match button {
+            0 => self.toggle_visible(),
+            1 | 2 => self.state.open,
+            _ => false,
+        }
     }
     pub fn pressed(&self) -> bool {
         self.pressed.is_some()
@@ -1012,7 +1022,6 @@ mod tests {
                 .try_into()
                 .unwrap(),
         );
-        assert_eq!(body, 0xbb000a28);
         // The selector and bar rings are opaque mesh textures, not extra
         // runtime rectangles or sampled screenshot colours.
         let positions = mesh.positions(9).unwrap();
@@ -1301,7 +1310,40 @@ mod tests {
 mod refresh_ui_tests {
     use super::*;
     #[test]
-    fn selected_metric_survives_new_objective_and_values_without_input_capture() {
+    fn press_refresh_release_activates_existing_comparison_buttons() {
+        for button in 0..3 {
+            let mut old = View::new(Data {
+                objective: 0,
+                rows: vec![(0, [1.; 9])],
+            });
+            old.state.open = true;
+            old.hover = Some(button);
+            assert_eq!(old.mouse(true), None);
+            let mut new = View::new(old.data.clone());
+            new.retain_ui_from(&old);
+            assert_eq!(new.mouse(false), Some(button));
+            assert_eq!(new.mouse(false), None);
+        }
+    }
+
+    #[test]
+    fn press_refresh_release_cancels_hidden_comparison_toggle() {
+        let mut old = View::new(Data {
+            objective: 0,
+            rows: vec![(0, [1.; 9])],
+        });
+        old.hover = Some(0);
+        old.mouse(true);
+        old.city_view = true;
+        let mut new = View::new(old.data.clone());
+        new.retain_ui_from(&old);
+        new.city_view = false;
+        new.hover = Some(0);
+        assert_eq!(new.mouse(false), None);
+    }
+
+    #[test]
+    fn selected_metric_survives_new_objective_and_values() {
         let mut old = View::new(Data {
             objective: 0,
             rows: vec![(0, [1.; 9])],
@@ -1321,9 +1363,9 @@ mod refresh_ui_tests {
         assert_eq!(new.data.objective, 1);
         assert_eq!(new.data.values(4), vec![(1, 42.)]);
         assert!(!new.state.enabled[7]);
-        assert!(
-            new.pressed.is_none() && new.hover.is_none() && new.prepared.is_none() && new.dirty
-        );
+        // Closed panels have no cycle buttons to retain.
+        assert!(new.pressed.is_none() && new.hover.is_none());
+        assert!(new.prepared.is_none() && new.dirty);
         old.state.mode = 7;
         old.state.open = true;
         let mut fallback = View::new(new.data.clone());

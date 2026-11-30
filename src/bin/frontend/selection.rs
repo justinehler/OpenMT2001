@@ -4,6 +4,7 @@ pub mod hover_colour;
 use openmt2001::{
     archive::ArchiveIndex,
     board::{Block, Board},
+    game_data::presentation::PickingBoxFaces,
     mesh::CachedMesh,
     pe::PeImage,
 };
@@ -27,6 +28,7 @@ pub struct Assets {
     camera_category_centers: [[f32; 2]; 52],
     pavement: pavement_resource::Directory,
     marker: crate::ui::Surface,
+    box_faces: PickingBoxFaces,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Hit {
@@ -198,6 +200,7 @@ impl CategoryFrustum {
 #[cfg(test)]
 pub fn pick_objects(
     projection: &openmt2001::picking::QueryProjection,
+    faces: &PickingBoxFaces,
     view: [f32; 12],
     objects: &[openmt2001::render_scene::InspectionObject],
     point: [i32; 2],
@@ -210,7 +213,7 @@ pub fn pick_objects(
             .map(|p| openmt2001::camera::transform_scene_point(view, p));
         let center = openmt2001::camera::transform_scene_point(view, object.center);
         if projection.visible(&bounds, center, object.radius)
-            && projection.query(&bounds, center, object.radius, point, nearest)?
+            && projection.query(faces, &bounds, center, object.radius, point, nearest)?
         {
             hit = Some(id);
         }
@@ -276,7 +279,12 @@ impl Assets {
             ]);
             marker.alpha.push(255);
         }
+        let box_faces = *image
+            .game_data()?
+            .get(openmt2001::game_data::presentation::PICKING_BOX_FACES)
+            .map_err(|e| e.to_string())?;
         Ok(Self {
+            box_faces,
             marker,
             blocks,
             center: [f(24), f(25), f(26)],
@@ -315,6 +323,7 @@ impl Assets {
             camera_districts: Ok([[0, -1, -1]; 12]),
             camera_category_centers,
             marker: crate::ui::Surface::solid(),
+            box_faces: PickingBoxFaces::authored(),
             pavement: pavement_resource::Directory::synthetic(definition),
         }
     }
@@ -662,8 +671,16 @@ impl Assets {
             previous.and_then(|hit| category_indices.iter().position(|i| *i == hit.category));
         // Pointer remains in the fixed 1280x960 UI until this world boundary.
         let point = world_pointer(point, scene.world_size);
-        let hit = picking::hover_mode(projection, &categories, previous, point, mode, strategic)
-            .ok()??;
+        let hit = picking::hover_mode(
+            projection,
+            &self.box_faces,
+            &categories,
+            previous,
+            point,
+            mode,
+            strategic,
+        )
+        .ok()??;
         Some(Hit {
             category: category_indices[hit.category],
             building: hit.building.map(|i| building_indices[hit.category][i]),
@@ -847,9 +864,15 @@ mod tests {
                 visible,
                 buildings: vec![],
             }];
-            let hit = openmt2001::picking::hover(&frustum.projection, &categories, None, point)
-                .unwrap()
-                .unwrap();
+            let hit = openmt2001::picking::hover(
+                &frustum.projection,
+                &PickingBoxFaces::authored(),
+                &categories,
+                None,
+                point,
+            )
+            .unwrap()
+            .unwrap();
             assert_eq!(hit.category, 0);
             // Unproject the same edge and depth back to the original world point.
             let restored =
@@ -1093,6 +1116,7 @@ mod tests {
             frustum
                 .projection
                 .query(
+                    &PickingBoxFaces::authored(),
                     &bounds.map(|p| openmt2001::camera::transform_scene_point(frustum.view, p)),
                     openmt2001::camera::transform_scene_point(frustum.view, center),
                     f(112),
@@ -1377,9 +1401,15 @@ mod tests {
                     (pixel[0] * crate::frame_target::LOGICAL_SIZE[0] as f32 / width as f32) as i32,
                     (pixel[1] * crate::frame_target::LOGICAL_SIZE[1] as f32 / height as f32) as i32,
                 ];
-                let hit = picking::hover(&frustum.projection, &categories, None, point)
-                    .unwrap()
-                    .unwrap();
+                let hit = picking::hover(
+                    &frustum.projection,
+                    &PickingBoxFaces::authored(),
+                    &categories,
+                    None,
+                    point,
+                )
+                .unwrap()
+                .unwrap();
                 assert_eq!(hit.category, id, "category {id} at {width}x{height}");
             }
         }

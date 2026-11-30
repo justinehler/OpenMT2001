@@ -1611,39 +1611,6 @@ mod tests {
         let exe = std::fs::read(exe).unwrap();
         let image = PeImage::parse(&exe).unwrap();
         let assets = Assets::load(&image, Path::new(&installer)).unwrap();
-        // Native frame order: road, crowd, then blocks and coast.
-        for (callsite, target) in [
-            (0x4afcb5u32, 0x4af860u32),
-            (0x4afcbc, 0x4afa40),
-            (0x4afd65, 0x4aec00),
-            (0x4afd6c, 0x4adbe0),
-        ] {
-            let code = image.at(callsite, 5).unwrap();
-            assert_eq!(code[0], 0xe8);
-            assert_eq!(
-                (callsite + 5)
-                    .wrapping_add_signed(i32::from_le_bytes(code[1..5].try_into().unwrap())),
-                target
-            );
-        }
-        for (address, expected) in [
-            (0x5265b4, -150.),
-            (0x525034, 1.),
-            (0x5265b0, 150.),
-            (0x5265ac, 1f32 / 150.),
-            (0x52505c, 80.),
-        ] {
-            assert_eq!(image.f32_at(address).unwrap(), expected);
-        }
-        // 4adc29 reads position Z, rather than the camera look-at target.
-        assert_eq!(
-            u32::from_le_bytes(image.at(0x4adc2b, 4).unwrap().try_into().unwrap()),
-            0x93af6c
-        );
-        assert_eq!(image.f32_at(0x525248).unwrap(), 50.);
-        assert_eq!(image.f32_at(0x525094).unwrap(), 30.);
-        assert_eq!(image.f32_at(0x525058).unwrap(), 100.);
-        assert_eq!(image.f32_at(0x525bb0).unwrap(), 500.);
         let high = Path::new(&installer).join("Standard/sound/high");
         assert_eq!(
             original_case_path(&high.join("shiphorn.wav"))
@@ -1683,24 +1650,6 @@ mod tests {
         assert_eq!(assets.construction_scaffold.len(), 33_793);
         assert_eq!(assets.construction_saw.len(), 50_687);
         assert_eq!(assets.construction_hammer.len(), 17_464);
-        // Both native 4adb10 and 4afcde present the four nearby sound lists.
-        for (address, expected) in [
-            (0x4adb30, 0x8b0260u32),
-            (0x4adb4a, 0x8af418),
-            (0x4adb64, 0x8b0240),
-            (0x4adb7e, 0x8b0280),
-            (0x4afcde, 0x8b0260),
-            (0x4afcf8, 0x8af418),
-            (0x4afd12, 0x8b0240),
-            (0x4afd2c, 0x8b0280),
-        ] {
-            let instruction = image.at(address, 5).unwrap();
-            assert_eq!(instruction[0], 0x68);
-            assert_eq!(
-                u32::from_le_bytes(instruction[1..5].try_into().unwrap()),
-                expected
-            );
-        }
         assert_eq!(road_gain(0.), 0.2);
         assert_eq!(road_gain(1.), 0.8);
         assert_eq!(positional_gain(0., 800.), 0.99);

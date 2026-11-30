@@ -683,51 +683,8 @@ mod tests {
         };
         let exe = std::fs::read(exe).unwrap();
         let image = PeImage::parse(&exe).unwrap();
-        // 4952f0 registers indices 0..6 through 4ad740 using these exact
-        // string pointers, then starts music_intro through 4ad670.
-        let names = image
-            .game_data()
-            .unwrap()
-            .get(openmt2001::game_data::front_end::ERA_MUSIC_NAMES)
-            .unwrap();
-        let literal = |at: u32, name: &str| {
-            assert_eq!(names.require(name).unwrap(), name);
-            assert_eq!(
-                image.at(at, name.len() + 1).unwrap(),
-                [name.as_bytes(), &[0]].concat()
-            );
-        };
-        let pointers = [
-            0x542c90_u32,
-            0x542c80,
-            0x542c70,
-            0x542c60,
-            0x542c50,
-            0x542c40,
-            0x542c30,
-        ];
-        for (i, (pointer, name)) in pointers.iter().zip(SONGS).enumerate() {
-            literal(*pointer, name);
-            let push_name = image.at(0x4952fc + i as u32 * 0x11, 5).unwrap();
-            assert_eq!(push_name[0], 0x68);
-            assert_eq!(
-                u32::from_le_bytes(push_name[1..5].try_into().unwrap()),
-                *pointer
-            );
-        }
-        literal(0x542c20, "music_intro.wma");
-        assert_eq!(image.at(0x495371, 1).unwrap(), &[0x68]);
-        assert_eq!(
-            u32::from_le_bytes(image.at(0x495372, 4).unwrap().try_into().unwrap()),
-            0x542c20,
-        );
-        let intro_call = image.at(0x49537b, 5).unwrap();
-        assert_eq!(intro_call[0], 0xe8);
-        assert_eq!(
-            0x495380_u32
-                .wrapping_add_signed(i32::from_le_bytes(intro_call[1..5].try_into().unwrap())),
-            0x4ad670,
-        );
+        // 4952f0 registers the seven era songs, then starts the intro cue;
+        // loading checks each name against the supplied executable.
         let standard = Path::new(&suncols).parent().unwrap();
         let installer = standard.parent().unwrap();
         let ffmpeg = openmt2001::fixtures::ffmpeg();

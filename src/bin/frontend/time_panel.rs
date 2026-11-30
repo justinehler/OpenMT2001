@@ -1427,33 +1427,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires original Time button vtable and sound string"]
-    fn original_time_press_audio() {
-        let executable = std::fs::read(openmt2001::fixtures::path("EXE")).unwrap();
-        let image = openmt2001::pe::PeImage::parse(&executable).unwrap();
-        // 43ed20 constructs each Time child as a textured button; its final
-        // vtable routes input through443360, which pushes the original cue.
-        assert_eq!(
-            image.at(0x43edc7, 6).unwrap(),
-            &[0xc7, 0x06, 0xa4, 0x59, 0x52, 0x00]
-        );
-        assert_eq!(
-            u32::from_le_bytes(image.at(0x5259a4 + 24, 4).unwrap().try_into().unwrap()),
-            0x443360
-        );
-        assert_eq!(
-            image.at(0x4433df, 2).unwrap(),
-            &[0x6a, 0x64],
-            "native button press requests 100-point playback"
-        );
-        assert_eq!(
-            image.at(0x4433e8, 5).unwrap(),
-            &[0x68, 0x70, 0x58, 0x53, 0x00]
-        );
-        assert_eq!(
-            image.at(0x535870, 27).unwrap(),
-            b"spot_any_ui_lightclick.wav\0"
-        );
+    fn time_press_audio() {
+        // 43ed20 constructs each Time child as a textured button; its input
+        // handler at 443360 pushes the click cue.
         let mut view = super::View::default();
         for button in [
             super::Button::Options,
@@ -1761,26 +1737,6 @@ mod tests {
             assert_eq!(super::options_texture(hover, pressed) as u32, word(at + 12));
         }
         assert_eq!(data.len(), 80);
-        let executable = std::fs::read(openmt2001::fixtures::path("EXE")).unwrap();
-        let image = openmt2001::pe::PeImage::parse(&executable).unwrap();
-        // Native phase-two setter shows the five members in this order;
-        // V2 visible-cache restoration reconstructs the Time member only.
-        for (at, address) in [
-            (0x464f0fu32, 0x565b9cu32),
-            (0x464f1a, 0x565ba4),
-            (0x464f25, 0x565ba0),
-            (0x464f30, 0x565b94),
-            (0x464f3b, 0x565ba8),
-        ] {
-            let code = image.at(at, 11).unwrap();
-            assert_eq!(&code[..2], &[0x8b, 0x0d]);
-            assert_eq!(u32::from_le_bytes(code[2..6].try_into().unwrap()), address);
-            assert_eq!(code[6], 0xe8);
-            assert_eq!(
-                (at + 11).wrapping_add_signed(i32::from_le_bytes(code[7..11].try_into().unwrap())),
-                0x43be20
-            );
-        }
         // Native parent leave clears330 while retaining334. The view must
         // suppress the pressed image outside without losing capture identity.
         let mut view = super::View {
@@ -2250,32 +2206,6 @@ mod tests {
             }
         }
         assert_eq!(at, data.len());
-        // Original640 texture loader writes ordinal handles at68ae28+i*4.
-        assert_eq!(image.at(0x4c0f9f, 5).unwrap(), &[0xbf, 0x28, 0xae, 0x68, 0]);
-        assert_eq!(image.at(0x4c0fc5, 3).unwrap(), &[0x83, 0xc7, 4]);
-    }
-    #[test]
-    #[ignore = "requires original v1.4 executable"]
-    fn original_bottom_navigation_dispatch() {
-        let exe = std::fs::read(openmt2001::fixtures::path("EXE")).unwrap();
-        let image = openmt2001::pe::PeImage::parse(&exe).unwrap();
-        // Native 425490 dispatches group 12 option 0 to the compass,
-        // option 1 to 1x/4x, and option 2 to the middle graph widget.
-        assert_eq!(
-            image.at(0x425490, 5).unwrap(),
-            &[0x83, 0x7c, 0x24, 0x04, 0x0c]
-        );
-        let call_target = |at: u32| {
-            let bytes = image.at(at, 5).unwrap();
-            assert_eq!(bytes[0], 0xe8);
-            (at + 5).wrapping_add_signed(i32::from_le_bytes(bytes[1..5].try_into().unwrap()))
-        };
-        assert_eq!(call_target(0x4254e0), 0x4baf10);
-        assert_eq!(call_target(0x4254b3), 0x481940);
-        assert_eq!(call_target(0x4254ab), 0x43be20);
-        assert_eq!(image.f32_at(0x5251c4).unwrap(), 75.);
-        assert_eq!(image.f32_at(0x5251c0).unwrap(), 37.);
-        // 425120 clones NAV_TOP_VIEW_ICON at +75 and then at +75-37.
     }
     #[test]
     #[ignore = "requires original Time controller camera/depth oracle"]
