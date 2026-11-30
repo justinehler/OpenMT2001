@@ -34,6 +34,7 @@ fn image_bytes() -> Vec<u8> {
             bytes[0x1368b8 + y * 113 + x] = b'+';
         }
     }
+    openmt2001::executable::world::testing::write_catalogs(&mut bytes, 0x1e4000, 0x1e6000);
     // Authored names and inert instruction shapes for registration readers.
     // No original executable bytes or strings are fixtures.
     let offset = |address: u32| (address - 0x400000 + 0x200) as usize;
@@ -53,7 +54,7 @@ fn image_bytes() -> Vec<u8> {
         binder.extend_from_slice(tail);
     }
     bytes[offset(0x4d64a0)..offset(0x4d64a0) + binder.len()].copy_from_slice(&binder);
-    for id in 0..32u32 {
+    for id in 0..33u32 {
         let code = 0x5c0000 + id * 8;
         let name = 0x5d0000 + id * 64;
         put(&mut bytes, offset(0x4706e0 + id * 4), code);
@@ -82,6 +83,26 @@ fn image_bytes() -> Vec<u8> {
         address += 20;
     }
     for (count, base, names) in [(52u32, 0x4d8254u32, 0x5d2000u32), (97, 0x4dc6f5, 0x5d3000)] {
+        if count == 97 {
+            // The language family follows a function binding on the same VM
+            // receiver, switches binders, then terminates at RET.
+            let at = base - 20;
+            let name = 0x5d4f00;
+            bytes[offset(at)] = 0x68;
+            put(&mut bytes, offset(at + 1), name);
+            bytes[offset(at + 5)] = 0x68;
+            put(&mut bytes, offset(at + 6), 0x5c1000);
+            bytes[offset(at + 10)..offset(at + 16)].copy_from_slice(&[0xb9, 0, 0, 0x5e, 0, 0xe8]);
+            put(
+                &mut bytes,
+                offset(at + 16),
+                0x5c1100u32.wrapping_sub(at + 20),
+            );
+            bytes[offset(0x5c1000)] = 0xc3;
+            bytes[offset(0x5c1100)] = 0xc3;
+            let text = b"InventedCallback";
+            bytes[offset(name)..offset(name) + text.len()].copy_from_slice(text);
+        }
         let mut address = base;
         for id in 0..count {
             let short = count == 52 && id == 0;
@@ -104,6 +125,9 @@ fn image_bytes() -> Vec<u8> {
             let text = format!("Constant{count}_{id}");
             bytes[offset(name)..offset(name) + text.len()].copy_from_slice(text.as_bytes());
             address += size;
+        }
+        if count == 97 {
+            bytes[offset(address)] = 0xc3;
         }
     }
     bytes

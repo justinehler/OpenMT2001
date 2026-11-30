@@ -1183,7 +1183,6 @@ fn hostile_client_auction_actions_do_not_change_or_end_the_host_game() {
                 &mut session.tasks,
             )
             .unwrap();
-
         for _ in 0..5 {
             session.tick(&image, &board);
         }
