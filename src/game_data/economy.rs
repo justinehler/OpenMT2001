@@ -45,3 +45,7 @@ item!(ReportGraphParameters, REPORT_GRAPH_PARAMETERS, "report_graph_parameters",
     left: f32, top: f32, width_inset: f32, plot_left: f32, plot_inset: f32, padding: f32,
 });
 item!(PropertyVolume, PROPERTY_VOLUME, "property_volume", { scale: f32 });
+// The property report's sale offer, and the price of a City release.
+item!(PropertyRelease, PROPERTY_RELEASE, "property_release", {
+    sale_scale: f32, city_price: f32,
+});

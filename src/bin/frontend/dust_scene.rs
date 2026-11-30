@@ -5,7 +5,7 @@ use openmt2001::{
     archive::ArchiveIndex,
     demolition_effect::Point,
     flyby::CameraSample,
-    render::{PreparedScene, Renderer},
+    render::{EyeFog, PreparedScene, Renderer},
     render_scene::OwnedDraw,
     texture::TextureSet,
 };
@@ -52,6 +52,15 @@ impl Assets {
             pixels: Arc::from(texture.texels),
         })
     }
+    /// A single opaque white texel, for tests without the original bank.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn synthetic() -> Self {
+        Self {
+            width: 1,
+            height: 1,
+            pixels: Arc::from([255; 4]),
+        }
+    }
     pub(crate) fn empty(&self) -> OwnedDraw {
         let mut draw = particles_gpu::empty_draw();
         draw.width = self.width;
@@ -74,6 +83,7 @@ impl View {
         points: &[Point],
         camera: CameraSample,
         projection: [f32; 16],
+        fog: Option<EyeFog>,
     ) -> Result<(), String> {
         self.active = !points.is_empty();
         if !self.active {
@@ -82,6 +92,7 @@ impl View {
         if self.draws.is_empty() {
             self.draws = (0..16).map(|_| assets.empty()).collect();
         }
+        // 004b3bb7 draws the dust before the city pass switches fog off.
         // Original4eb580 clears/submits its512-point renderer separately for
         //each emitter. All sixteen500-capacity streams retain their own cap.
         for (slot, draw) in self.draws.iter_mut().enumerate() {
@@ -99,7 +110,7 @@ impl View {
                     slot,
                     &draw.borrowed(),
                     projection,
-                    None,
+                    fog,
                 )?;
             }
         } else {
@@ -108,7 +119,7 @@ impl View {
                 .iter()
                 .map(OwnedDraw::borrowed)
                 .collect::<Vec<_>>();
-            self.prepared = Some(renderer.prepare(&draws, projection, None)?);
+            self.prepared = Some(renderer.prepare(&draws, projection, fog)?);
         }
         Ok(())
     }
@@ -229,7 +240,7 @@ mod tests {
             manager.advance(&image).unwrap();
             if [0, 99, 139].contains(&tick) {
                 let points = manager.points(&image).unwrap();
-                view.update(&assets, &renderer, &points, camera, vp)
+                view.update(&assets, &renderer, &points, camera, vp, None)
                     .unwrap();
                 assert_eq!(
                     view.draws
@@ -263,6 +274,7 @@ mod tests {
             &manager.points(&image).unwrap(),
             camera,
             vp,
+            None,
         )
         .unwrap();
         assert!(!view.active);

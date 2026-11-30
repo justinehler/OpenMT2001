@@ -970,6 +970,7 @@ fn run_city(
         openmt2001::archive::ArchiveIndex::parse(&files.directory, files.archive.len() as u64)
             .map_err(|e| e.to_string())?;
     let _ = openmt2001::city_light_locators::optional(&index, &files.archive);
+    let _ = openmt2001::city_light_locators::landing(&index, &files.archive);
     let names = crate::fresh_city::character_names(&image, &paths.language)?;
     let compatibility = crate::compatibility::Mode::default();
     let (process, mut activity) =

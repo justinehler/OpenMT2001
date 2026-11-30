@@ -47,6 +47,17 @@ pub(super) fn extract(source: &Source<'_, '_>, builder: &mut StoreBuilder) -> Re
         "property volume",
         finite_f32(source, 0x52508c).map(|scale| PropertyVolume { scale }),
     )?;
+    add(
+        builder,
+        PROPERTY_RELEASE,
+        "property release",
+        (|| {
+            Ok(PropertyRelease {
+                sale_scale: finite_f32(source, 0x52502c)?,
+                city_price: finite_f32(source, 0x525040)?,
+            })
+        })(),
+    )?;
     use crate::game_data::player::*;
     add(
         builder,

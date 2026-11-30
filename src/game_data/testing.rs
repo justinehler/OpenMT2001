@@ -408,6 +408,33 @@ pub fn authored_membership(
     builder.finish()
 }
 
+/// Every source declaration plus an authored business display order, for
+/// fixtures without the code that locates the strategic selectors.
+pub fn authored_business_order(
+    image: &crate::pe::PeImage<'_>,
+    business_order: [u32; 45],
+) -> Result<GameDataStore, String> {
+    use presentation::{STRATEGIC_SELECTORS, StrategicSelectors};
+    let mut builder = StoreBuilder {
+        store: crate::executable::game_data::extract(image, Report::default())?,
+    };
+    builder.store.capabilities = Report::default();
+    builder.store.entries.remove(&STRATEGIC_SELECTORS.id());
+    builder.declare(STRATEGIC_SELECTORS, SourceId(0), 0, vec![], vec![])?;
+    builder.insert(
+        STRATEGIC_SELECTORS,
+        StrategicSelectors {
+            business_order,
+            commodity_order: [0; 32],
+            business_count: 45,
+            commodity_count: 32,
+            default_colors: [0; 4],
+        },
+        false,
+    )?;
+    builder.finish()
+}
+
 /// Card records, their money scale and, when given, the effect values, for
 /// tests of the effects themselves.
 pub fn authored_cards(

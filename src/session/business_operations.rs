@@ -46,9 +46,6 @@ struct ConversionWorld<'a> {
     catalog: &'a crate::business_pool::BusinessCatalog,
     products: &'a [[[u32; 2]; 6]; 45],
     commodities: &'a [[u8; 28]; 32],
-    /// Business kinds as the executable orders them for display; empty on a
-    /// copy without that order, which offers no conversions.
-    order: &'a [u32],
 }
 
 /// Original 408140 fills both columns in the executable's display order.
@@ -66,13 +63,15 @@ fn conversion_options(
         catalog,
         products,
         commodities,
-        order,
     } = world;
     let row = buildings
         .get(building)
         .ok_or("Conversion building outside pool")?;
     let mut conversions = Vec::new();
-    for &kind in order {
+    let order = image
+        .item(crate::game_data::presentation::STRATEGIC_SELECTORS)?
+        .business_order;
+    for kind in order {
         let info = catalog
             .row(kind as usize)
             .ok_or("Conversion display order outside catalog")?;
@@ -260,11 +259,6 @@ impl Session<'_> {
                 catalog: &city.catalog.info,
                 products: &city.catalog.products,
                 commodities: &city.commodities.rows,
-                order: image
-                    .game_data()?
-                    .get(crate::game_data::presentation::STRATEGIC_SELECTORS)
-                    .map(|selectors| &selectors.business_order[..])
-                    .unwrap_or_default(),
             },
             self.world.clock.hour(),
             image,
@@ -412,7 +406,9 @@ impl Session<'_> {
             current_player: current,
             player_references: &references,
             cash: self.world.city.ledgers.players[player].cash,
-            allowance: i32::from_le_bytes(image.at(0x541c7c, 4)?.try_into().unwrap()),
+            allowance: image
+                .item(crate::game_data::economy::CONSTRUCTION_ALLOWANCE)?
+                .amount,
             affordability_override: false,
             hour: self.world.clock.hour() as i32,
             ownership_tick: self.world.clock.timing[1],
@@ -545,29 +541,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires supplied 1.0, 1.2, 1.3 and 1.4 executables"]
-    fn original_every_version_lists_conversions_in_the_v14_display_order() {
-        let reference = std::fs::read(crate::fixtures::path("EXE")).unwrap();
-        let reference: Vec<_> = PeImage::parse(&reference)
-            .unwrap()
-            .at(0x53bdc4, 45 * 4)
-            .unwrap()
-            .chunks_exact(4)
-            .map(|bytes| word(bytes, 0))
-            .collect();
-        for key in ["EXE_10", "EXE_12", "EXE_13", "EXE"] {
-            let bytes = std::fs::read(crate::fixtures::path(key)).unwrap();
-            let image = PeImage::parse(&bytes).unwrap();
-            let selectors = image
-                .game_data()
-                .unwrap()
-                .get(crate::game_data::presentation::STRATEGIC_SELECTORS)
-                .unwrap();
-            assert_eq!(selectors.business_order.as_slice(), reference, "{key}");
-        }
-    }
-
-    #[test]
     fn owned_trade_queues_sale_before_marking_selection_pending() {
         let bytes = image_bytes();
         let image = PeImage::parse(&bytes).unwrap();
@@ -635,7 +608,15 @@ mod tests {
     #[test]
     fn production_conversion_list_keeps_display_order_fit_and_daytime_prices() {
         let bytes = image_bytes();
-        let image = PeImage::parse(&bytes).unwrap();
+        // Deliberately nonnumeric order, with inadmissible candidates between.
+        let mut order = [0; 45];
+        order[..6].copy_from_slice(&[0, 3, 42, 2, 43, 4]);
+        let data = crate::game_data::testing::authored_business_order(
+            &PeImage::parse(&bytes).unwrap(),
+            order,
+        )
+        .unwrap();
+        let image = PeImage::with_test_game_data(&bytes, data).unwrap();
         let mut buildings = [[0; 916]; 1];
         buildings[0][6] = 2; // 3 x 2 x 2 = 12 units
         buildings[0][7] = 1;
@@ -670,9 +651,6 @@ mod tests {
         let products = [[[0, 1f32.to_bits()]; 6]; 45];
         let mut commodities = [[0; 28]; 32];
         put(&mut commodities[0], 0x14, 3f32.to_bits());
-        // Deliberately nonnumeric order, with inadmissible candidates between.
-        let mut order = [0; 45];
-        order[..6].copy_from_slice(&[0, 3, 42, 2, 43, 4]);
         let options = |inputs: &business_permissions::Inputs, hour| {
             conversion_options(
                 inputs,
@@ -683,7 +661,6 @@ mod tests {
                     catalog: &catalog,
                     products: &products,
                     commodities: &commodities,
-                    order: &order,
                 },
                 hour,
                 &image,

@@ -90,8 +90,9 @@ fn raw_demolition_uses_zero_default_and_inclusive_volume() {
     building[0x40..0x44].copy_from_slice(&0x617628u32.to_le_bytes());
     let mut categories = [[0; 380]; 52];
     categories[0][0x84..0x88].copy_from_slice(&2f32.to_le_bytes());
+    let raw = openmt2001::building_parameters::BuildingKinds::from_image(&image).unwrap();
     assert_eq!(
-        demolition::quote(&building, &categories, &image)
+        demolition::quote_with_parameters(&building, &categories, &raw, &image)
             .unwrap()
             .to_f32()
             .to_bits(),

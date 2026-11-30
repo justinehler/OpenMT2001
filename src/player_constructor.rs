@@ -430,7 +430,7 @@ mod tests {
                             kind,
                             character,
                             name,
-                            initial_cash: Manager::initial_cash(&image).unwrap(),
+                            initial_cash: image.initial_player_cash().unwrap(),
                         },
                         &mut |manager, kind| construction.construct(manager, kind),
                     )

@@ -104,7 +104,9 @@ pub fn quote(
             quality: command.quality,
             category_value: f32::from_le_bytes(category[0x84..0x88].try_into().unwrap()),
             hour: hour as i32,
-            discount: image.f32_at(0x53be78)?,
+            discount: image
+                .item(crate::game_data::economy::CONSTRUCTION_ALLOWANCE)?
+                .discount,
             owner,
             utility_owners,
             business: info,
@@ -2027,7 +2029,10 @@ fn bind_open(
             building: command.building as usize,
             stock_argument: u32::from(command.stock_argument),
             hour: context.clock.hour() as i32,
-            discount: context.image.f32_at(0x53be78)?,
+            discount: context
+                .image
+                .item(crate::game_data::economy::CONSTRUCTION_ALLOWANCE)?
+                .discount,
             notifications: context.notifications,
         },
         context.image,
@@ -2156,7 +2161,10 @@ impl DetachRuntime<'_> {
             world,
             residents,
             context.notifications,
-            context.image.f32_at(0x52508c)?,
+            context
+                .image
+                .item(crate::game_data::economy::PROPERTY_VOLUME)?
+                .scale,
             |call, world, residents| {
                 match call {
                     Call::NotifyBusiness { business } => self.demand.business_changed(
