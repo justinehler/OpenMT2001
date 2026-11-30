@@ -870,6 +870,21 @@ impl Inspection {
         }
     }
     pub(super) fn focus_category(&mut self, category: usize, selection: &crate::selection::Assets) {
+        self.focus_category_inner(category, selection, false);
+    }
+    pub(super) fn focus_property_title(
+        &mut self,
+        category: usize,
+        selection: &crate::selection::Assets,
+    ) {
+        self.focus_category_inner(category, selection, true);
+    }
+    fn focus_category_inner(
+        &mut self,
+        category: usize,
+        selection: &crate::selection::Assets,
+        retain_yaw: bool,
+    ) {
         if self.camera_producer.is_some() {
             if let Err(error) = self.queue_camera_event(
                 camera_producer::Event::select_block(category, selection),
@@ -887,7 +902,12 @@ impl Inspection {
         });
         self.inertia =
             openmt2001::camera::BlockCameraInertia::new(self.camera.eye, self.camera.target);
-        self.controls = crate::navigation::block_entry(selection.center(category));
+        let center = selection.center(category);
+        self.controls = if retain_yaw {
+            crate::navigation::block_reselection(self.controls, center)
+        } else {
+            crate::navigation::block_entry(center)
+        };
         self.building_camera = false;
         self.strategic = false;
         self.return_camera = None;

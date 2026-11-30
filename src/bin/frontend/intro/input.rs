@@ -2064,7 +2064,7 @@ impl Intro {
                                 // 404460 clears the old selection before
                                 // 4c3a20 -> 4c38d0 initializes the block camera.
                                 // Do not skip an already-selected block.
-                                view.focus_category(index, &self.assets.selection);
+                                view.focus_property_title(index, &self.assets.selection);
                             }
                             let tutorial_after = view.utility_report.take_tutorial_control();
                             let camera_post = (tutorial_after == Some(6))
