@@ -1132,7 +1132,7 @@ pub struct State {
     button_down: bool,
     list_selected: bool,
     /// Press no frame has serviced yet; still held here after a quick release.
-    unserviced_press: Option<[i32; 2]>,
+    unserviced_press: Option<[f32; 2]>,
     scroll_repeat: ui::ButtonRepeat,
     click_latch: Option<u8>,
     // Original432360 event5 retains the slider until event6, including
