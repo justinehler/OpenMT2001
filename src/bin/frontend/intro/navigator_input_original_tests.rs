@@ -260,14 +260,10 @@ fn original_tutorial_ten_navigator_held_pointer_passes() {
                 old,
                 "press only arms"
             );
-            for (prompt, target) in [(10, water), (11, usize::MAX)] {
-                let category = if target == usize::MAX {
-                    utility(&intro)
-                } else {
-                    target
-                };
-                point_at(&mut intro, category);
-                intro.dialog_ui_event1().unwrap(); // publish input; Host's 50Hz callback acts
+            // With one physical press and no further pointer events, the two
+            // native held passes must advance both shipped utility prompts.
+            for prompt in [10, 11] {
+                let category = water;
                 wait_for_held_pass(&mut intro);
                 let view = intro.inspection.as_ref().unwrap();
                 assert_eq!(
