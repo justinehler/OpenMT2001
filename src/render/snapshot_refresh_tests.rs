@@ -349,14 +349,32 @@ fn material_and_layout_changes_match_fresh_preparation() {
         &r.prepare(&[draw, draw], camera, None).unwrap(),
         &retained,
     );
+    let previous_draws = [draw, draw];
+    let mip_pixels = [0, 255, 0, 255].repeat(4);
+    draw.mode = SurfaceMode::StaticLit;
+    draw.secondary = None;
+    draw.width = 2;
+    draw.height = 2;
+    draw.mipmaps = true;
+    draw.rgba = &mip_pixels;
+    r.refresh_prepared_from(&mut retained, &previous_draws, &[draw, draw], camera, None)
+        .unwrap();
+    r.set_surface_anisotropy(4);
+    r.refresh_prepared_from(&mut retained, &[draw, draw], &[draw, draw], camera, None)
+        .unwrap();
+    assert_same(
+        &r,
+        &r.prepare(&[draw, draw], camera, None).unwrap(),
+        &retained,
+    );
     let directory = crate::texture_override::test_support::TempDirectory::new();
-    let key = crate::texture_override::key(1, 1, draw.rgba);
+    let key = crate::texture_override::key(draw.width, draw.height, draw.rgba);
     directory.png(
         &key,
-        2,
-        2,
+        4,
+        4,
         png::ColorType::Rgba,
-        &[255, 0, 0, 255].repeat(4),
+        &[255, 0, 0, 255].repeat(16),
     );
     r.set_texture_overrides(Some(crate::texture_override::OverrideIndex::new(
         &directory.0,
@@ -365,10 +383,10 @@ fn material_and_layout_changes_match_fresh_preparation() {
         .unwrap();
     directory.png(
         &key,
-        2,
-        2,
+        4,
+        4,
         png::ColorType::Rgba,
-        &[0, 0, 255, 255].repeat(4),
+        &[0, 0, 255, 255].repeat(16),
     );
     // Exercise the existing file-lookup seam after its upload cache is evicted.
     *r.texture_cache.borrow_mut() = TextureCache::default();

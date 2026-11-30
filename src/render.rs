@@ -808,6 +808,7 @@ impl Renderer {
     /// Values above one imply trilinear filtering. UI and unmipped images keep
     /// the original sampler, including when both images share one sampler.
     pub fn set_surface_anisotropy(&mut self, anisotropy: u8) {
+        self.material_revision = self.material_revision.wrapping_add(1);
         let anisotropy = u16::from(anisotropy.clamp(1, 16));
         self.anisotropic_surface_sampler = (anisotropy > 1).then(|| {
             self.device
