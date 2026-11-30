@@ -458,11 +458,22 @@ impl Runner {
     pub fn run_due(
         &mut self,
         tick: u32,
+        apply: impl FnMut(&Action) -> Result<Outcome, String>,
+        print: impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.run_due_where(tick, |_| true, apply, print)
+    }
+
+    /// Keep file order while waiting for the next action's input phase.
+    pub fn run_due_where(
+        &mut self,
+        tick: u32,
+        mut ready: impl FnMut(&Action) -> bool,
         mut apply: impl FnMut(&Action) -> Result<Outcome, String>,
         mut print: impl FnMut(&str) -> Result<(), String>,
     ) -> Result<(), String> {
         while let Some(timed) = self.script.actions.get(self.next) {
-            if timed.tick > tick {
+            if timed.tick > tick || !ready(&timed.action) {
                 break;
             }
             self.next += 1;
@@ -504,6 +515,34 @@ impl Runner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mixed_actions_wait_for_their_own_phase_without_reordering() {
+        let mut runner =
+            Runner::new(Script::parse("10 price 30 0 +1\n20 auction-pass\n20 rent 8 +1").unwrap());
+        let mut applied = Vec::new();
+        for (tick, auction_phase) in [
+            (10, false),
+            (20, false),
+            (20, true),
+            (20, true),
+            (20, false),
+        ] {
+            runner
+                .run_due_where(
+                    tick,
+                    |a| a.is_auction() == auction_phase,
+                    |a| {
+                        applied.push(a.name());
+                        Ok(Outcome::Applied(String::new()))
+                    },
+                    |_| Ok(()),
+                )
+                .unwrap();
+        }
+        assert_eq!(applied, ["price", "auction-pass", "rent"]);
+        assert_eq!(runner.pending(), 0);
+    }
 
     #[test]
     fn auction_leave_runs_once_at_its_total_tick() {
