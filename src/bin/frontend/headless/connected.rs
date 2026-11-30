@@ -638,7 +638,7 @@ pub fn advance(
         }
         match respond(host, session, assets, options, &mut responder, out)? {
             Some(End::Result { context }) => {
-                break play_result(host, session, assets, peer, context, &mut samples, out)?;
+                break play_result(host, session, assets, context, &mut samples, out)?;
             }
             Some(end) => break end,
             None => (),
@@ -749,21 +749,25 @@ fn play_result(
     host: &mut crate::live_host::Host,
     session: &mut crate::fresh_city::Session<'_>,
     assets: &crate::fresh_city::CommandAssets<'_, '_>,
-    peer: &Peer,
     context: u32,
     samples: &mut Samples,
     out: &mut dyn Write,
 ) -> Result<End, String> {
     let tick = session.world.clock.timing[0];
     let deadline = Instant::now() + STALL;
-    while is_host(session)
-        && session.connected.as_ref().is_some_and(|link| {
-            !peer
-                .remote
-                .iter()
-                .all(|slot| link.commands.connection_ended(usize::from(*slot)))
-        })
+    while let Some(link) = session
+        .connected
+        .as_ref()
+        .filter(|link| link.commands.is_host())
     {
+        if link
+            .worker
+            .gameplay_owner()
+            .connections_ended(link.binding)
+            .map_err(|error| error.to_string())?
+        {
+            break;
+        }
         if let Err(error) = session.pump_connected_synchronization(assets.image, &mut host.policy) {
             return Ok(End::Failure(error));
         }

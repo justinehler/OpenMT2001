@@ -40,7 +40,7 @@ hours, including the interval between losses, and all surviving peers afterward.
 The normal midnight warning/bankruptcy path removes it on the second midnight.
 Its process waits after the Lose sequence until the other peers end; as in the
 windowed game, elimination closes its transport. Use --days 3 and drop/quit after
-26000. For a later normal result, use --days 11 --pace-ms 1 --scenario net2 --target 1940 and give the
+26000. For a later normal result, use --days 5 --pace-ms 2 --scenario net2 --target 1950 and give the
 host a unique starting wealth with --starting-cash 0:20000.
 
 --drop-host TICK kills only the host process this script started once its
