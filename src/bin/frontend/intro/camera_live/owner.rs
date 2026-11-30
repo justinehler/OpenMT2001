@@ -93,6 +93,12 @@ impl Owner {
             .as_ref()
             .ok_or_else(|| "Live selection has no actual install producer".into())
     }
+    pub(in crate::intro) fn replace_ui_selection(
+        &mut self,
+        value: Option<super::ui_selection::SelectionState>,
+    ) -> Option<super::ui_selection::SelectionState> {
+        std::mem::replace(&mut self.ui_selection, value)
+    }
     pub fn ui_selection_mut(&mut self) -> Result<&mut super::ui_selection::SelectionState, String> {
         self.ui_selection
             .as_mut()

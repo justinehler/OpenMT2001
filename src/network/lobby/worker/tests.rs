@@ -770,6 +770,13 @@ fn playing_client_that_loses_the_host_resumes_without_failure() {
     host.bind_world(1).unwrap();
     let binding = client.bind_world(2).unwrap();
     let successor_binding = successor.bind_world(3).unwrap();
+    assert!(
+        client
+            .submit_chat(b"keep through migration".to_vec(), None)
+            .unwrap()
+    );
+    let retained = chat_lines(&client, 1).lines;
+    assert_eq!(chat_lines(&successor, 1).lines, retained);
     drop(host);
     let deadline = Instant::now() + WAIT;
     let mut promoted = false;
@@ -790,6 +797,8 @@ fn playing_client_that_loses_the_host_resumes_without_failure() {
     assert!(!client.host_lost());
     assert_eq!(client.validate_binding(binding), Ok(()));
     assert_eq!(successor.validate_binding(successor_binding), Ok(()));
+    assert_eq!(client.chat_view().unwrap().lines, retained);
+    assert_eq!(successor.chat_view().unwrap().lines, retained);
     for handle in [&client, &successor] {
         while let Some(update) = handle.poll() {
             assert!(!matches!(update, Update::Failed(_)), "{update:?}");
@@ -1270,6 +1279,46 @@ fn chat_join(host: &Handle, name: &[u8], token: i8) -> Handle {
     join
 }
 #[test]
+fn new_city_reset_ignores_invalid_received_sender_queued_during_start() {
+    let (host, client, peer) = playing_pair(false);
+    // Start is validated, but neither peer has bound its city yet. A broken
+    // authority sender waits in the transport until world binding, then is
+    // ignored before the next valid line on the same ordered stream.
+    let connection = {
+        let state = host.owner.lock().unwrap();
+        Connection {
+            attempt: host.attempt,
+            slot: peer,
+            identity: state.peers[usize::from(peer)].as_ref().unwrap().identity,
+        }
+    };
+    host.owner
+        .send(
+            connection,
+            Message::Chat(network::chat::Packet {
+                sender: u32::MAX,
+                recipients: 0,
+                text: b"invalid sender".to_vec(),
+            }),
+        )
+        .unwrap();
+    for handle in [&host, &client] {
+        handle.bind_world(42).unwrap();
+        assert!(handle.chat_view().unwrap().lines.is_empty());
+    }
+    assert!(client.submit_chat(b"city".to_vec(), None).unwrap());
+    for handle in [&host, &client] {
+        assert_eq!(chat_lines(handle, 1).lines[0].text, b"Client: city");
+        for _ in 0..999 {
+            handle.tick_chat();
+        }
+        assert_eq!(handle.chat_view().unwrap().lines.len(), 1);
+        handle.tick_chat();
+        assert!(handle.chat_view().unwrap().lines.is_empty());
+        handle.validate().unwrap();
+    }
+}
+#[test]
 fn chat_submit_transport_receive_ring_group_selected_and_admitted_identity() {
     let host = spawn_worker(owner(), host_open(settings())).unwrap();
     // Keep the initial update for chat_join, which also waits for admission.
@@ -1370,7 +1419,7 @@ fn chat_submit_transport_receive_ring_group_selected_and_admitted_identity() {
             thread::sleep(Duration::from_millis(10));
         }
     }
-    // The same worker and ring survive lobby -> validated city binding.
+    // The same worker and identity survive; new-city binding empties the ring.
     first.action(Action::Ready).unwrap();
     second.action(Action::Ready).unwrap();
     wait(
@@ -1393,17 +1442,26 @@ fn chat_submit_transport_receive_ring_group_selected_and_admitted_identity() {
     }
     for peer in [&host, &first, &second] {
         wait(peer, |u| matches!(u, Update::Validated));
+        let retained = peer.chat_view().unwrap();
+        assert!(!retained.lines.is_empty());
+        assert!(peer.bind_world(0).is_err());
+        assert_eq!(peer.chat_view().unwrap(), retained);
         peer.bind_world(42).unwrap();
+        let city = peer.chat_view().unwrap();
+        assert!(city.lines.is_empty());
+        assert_eq!(city.snapshot, retained.snapshot);
+        assert_eq!(city.local_peer, retained.local_peer);
     }
-    assert_eq!(host.chat_view().unwrap().lines[0].text, b"Host: lobby");
     // Selected submission after actual binding uses the same production route.
     assert!(
         first
             .submit_chat(b"city".to_vec(), Some(recipients))
             .unwrap()
     );
-    chat_lines(&first, 4);
-    chat_lines(&second, 4);
+    chat_lines(&first, 1);
+    chat_lines(&second, 1);
+    assert!(first.bind_world(42).is_err());
+    assert_eq!(first.chat_view().unwrap().lines[0].text, b"Blue: city");
     // A client cannot choose who a line is from: the host attributes it to the admitted
     // connection it arrived on, whatever sender the payload names, and never relays it
     // back to that connection.
@@ -1428,17 +1486,17 @@ fn chat_submit_transport_receive_ring_group_selected_and_admitted_identity() {
             )
             .unwrap();
     }
-    for (peer, count) in [(&host, 4), (&second, 6)] {
+    for (peer, count) in [(&host, 2), (&second, 3)] {
         let view = chat_lines(peer, count);
         for line in &view.lines[count - 2..] {
             assert_eq!(line.text, b"Blue: forged");
             assert_eq!((line.row, line.token), (local, token));
         }
     }
-    // No relay returns to first: its four submits each echoed exactly once;
+    // No relay returns to first: its city submit echoed exactly once;
     // no-recipient, self-only and empty submits never occupied the ring.
     thread::sleep(Duration::from_millis(200));
-    assert_eq!(first.chat_view().unwrap().lines.len(), 4);
+    assert_eq!(first.chat_view().unwrap().lines.len(), 1);
 }
 #[path = "map_download_tests.rs"]
 mod map_download;
@@ -1699,6 +1757,327 @@ fn resumed_synchronization_waits_for_the_simulation_promotion_acknowledgment() {
         assert!(Instant::now() < end);
         thread::sleep(Duration::from_millis(5));
     }
+}
+
+fn lobby_view(handle: &Handle, accept: impl Fn(&View) -> bool) -> View {
+    let Update::Lobby(view) = wait(handle, |u| matches!(u, Update::Lobby(v) if accept(v))) else {
+        panic!("expected lobby")
+    };
+    view
+}
+fn join_lobby(owner: &'static Owner, address: SocketAddr, token: i8) -> (Handle, View) {
+    let selection = probe_selection(address, WAIT).unwrap();
+    let handle = spawn_worker(
+        owner,
+        Open::Join {
+            selection,
+            name: format!("Guest {token}").into_bytes(),
+            token,
+        },
+    )
+    .unwrap();
+    let view = lobby_view(&handle, |_| true);
+    (handle, view)
+}
+fn assert_removed(handle: &Handle) {
+    wait(handle, |u| matches!(u, Update::Removed));
+    assert_eq!(handle.owner.phase(), Ok(network::Phase::Stopped));
+    assert!(transport_closed(handle.owner));
+    assert!(handle.failure.lock().unwrap().is_none());
+    assert!(handle.chat_view().is_none());
+    // The successful worker return drops its channels even while the UI still
+    // holds the Handle. It must not publish Failed or wait for UI cancellation.
+    assert!(matches!(
+        handle.updates.recv_timeout(WAIT),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    ));
+    assert!(handle.poll_gameplay().is_none());
+}
+
+#[test]
+fn host_replaces_joined_or_ready_guest_and_starts_without_it() {
+    for ready in [false, true] {
+        let host = spawn_worker(owner(), host_open(settings())).unwrap();
+        let initial = lobby_view(&host, |_| true);
+        let (removed, first) = join_lobby(owner(), initial.address, 1);
+        let row = first.snapshot.local_row(first.local_peer).unwrap();
+        let (other, third) = join_lobby(owner(), initial.address, 2);
+        other.action(Action::Ready).unwrap();
+        if ready {
+            removed.action(Action::Ready).unwrap();
+        }
+        lobby_view(&host, |v| {
+            v.snapshot.capacity().0 == 3
+                && v.snapshot.rows[row].player.ready == ready
+                && v.snapshot.rows[2].player.ready
+        });
+        host.action(Action::Kind(row)).unwrap();
+        assert_removed(&removed);
+        let expected = lobby_view(&host, |v| {
+            v.snapshot.rows[row].player.kind == network::RowKind::Ai
+        });
+        let observed = lobby_view(&other, |v| {
+            v.snapshot.revision == expected.snapshot.revision
+        });
+        assert_eq!(observed.snapshot, expected.snapshot);
+        assert_eq!(expected.snapshot.rows[row].peer, None);
+        assert_eq!(expected.snapshot.rows[row].player.name, names()[1]);
+        assert_eq!(expected.snapshot.rows[row].player.token, 1);
+        assert!(expected.snapshot.rows[row].player.ready);
+        assert!(expected.snapshot.start_enabled());
+        host.action(Action::Start).unwrap();
+        let Update::Prepare(ticket) = wait(&host, |u| matches!(u, Update::Prepare(_))) else {
+            panic!()
+        };
+        assert_eq!(ticket.view.snapshot, expected.snapshot);
+        let content = network::Content {
+            level: settings().level,
+            parameter_bits: settings().parameter_bits,
+            difficulty: settings().difficulty,
+            map_checksum: 0,
+            fingerprint: [8; 32],
+        };
+        host.prepared(Ok(content)).unwrap();
+        let Update::Prepare(other_ticket) = wait(&other, |u| matches!(u, Update::Prepare(_)))
+        else {
+            panic!()
+        };
+        assert_eq!(other_ticket.view.snapshot, ticket.view.snapshot);
+        other.prepared(Ok(content)).unwrap();
+        for peer in [&host, &other] {
+            wait(peer, |u| matches!(u, Update::Validated));
+        }
+        let directory = host.owner.lock().unwrap().directory.clone();
+        assert_eq!(
+            directory.iter().map(|e| e.0).collect::<Vec<_>>(),
+            vec![third.local_peer]
+        );
+        assert!(!directory.iter().any(|e| e.0 == first.local_peer));
+        host.bind_world(10).unwrap();
+        other.bind_world(11).unwrap();
+        assert!(removed.poll().is_none());
+        assert!(host.failure.lock().unwrap().is_none());
+    }
+}
+
+#[test]
+fn removed_guest_can_rejoin_only_an_open_human_row_without_replacing_the_computer() {
+    let mut snapshot = Snapshot::host(settings(), b"Host".to_vec(), 0).unwrap();
+    for row in 2..SLOTS {
+        snapshot.action(Action::Kind(row), &names()).unwrap();
+        snapshot.action(Action::Kind(row), &names()).unwrap();
+    }
+    let host = spawn_worker(
+        owner(),
+        Open::Host {
+            address: "127.0.0.1:0".parse().unwrap(),
+            snapshot,
+            token_names: names(),
+        },
+    )
+    .unwrap();
+    let initial = lobby_view(&host, |_| true);
+    let client_owner = owner();
+    let (removed, _) = join_lobby(client_owner, initial.address, 1);
+    host.action(Action::Kind(1)).unwrap();
+    assert_removed(&removed);
+    let replaced = lobby_view(&host, |v| {
+        v.snapshot.rows[1].player.kind == network::RowKind::Ai
+    });
+    let rejected = spawn_worker(
+        client_owner,
+        Open::Join {
+            selection: probe_selection(initial.address, WAIT).unwrap(),
+            name: b"Guest".to_vec(),
+            token: 1,
+        },
+    )
+    .unwrap();
+    let Update::Failed(error) = wait(&rejected, |u| matches!(u, Update::Failed(_))) else {
+        panic!()
+    };
+    assert!(error.contains("no open human slots"), "{error}");
+    drop(rejected);
+    let deadline = Instant::now() + WAIT;
+    while host.owner.lock().unwrap().peers.iter().any(Option::is_some) {
+        assert!(Instant::now() < deadline, "prior admission did not close");
+        thread::sleep(Duration::from_millis(5));
+    }
+    host.action(Action::Kind(2)).unwrap();
+    lobby_view(&host, |v| {
+        v.snapshot.rows[2].player.kind == network::RowKind::Open
+    });
+    let (rejoined, view) = join_lobby(client_owner, initial.address, 1);
+    assert_eq!(view.snapshot.local_row(view.local_peer), Some(2));
+    assert_eq!(view.snapshot.rows[1], replaced.snapshot.rows[1]);
+    // Dropping the removed attempt cannot retire the new session on that owner.
+    drop(removed);
+    assert_eq!(rejoined.owner.phase(), Ok(network::Phase::Lobby));
+    rejoined.action(Action::Ready).unwrap();
+    lobby_view(&host, |v| v.snapshot.rows[2].player.ready);
+    // Transport slots and roster rows diverge on readmission. Removing that
+    // row must still address the newly admitted peer, not its row number.
+    assert_ne!(usize::from(view.local_peer), 2);
+    host.action(Action::Kind(2)).unwrap();
+    assert_removed(&rejoined);
+    let again = lobby_view(&host, |v| {
+        v.snapshot.rows[2].player.kind == network::RowKind::Ai
+    });
+    assert_eq!(again.snapshot.rows[1], replaced.snapshot.rows[1]);
+    assert!(host.failure.lock().unwrap().is_none());
+}
+
+#[test]
+fn removed_peers_late_edits_rejoins_chat_failure_and_eof_cannot_affect_the_lobby() {
+    let host = spawn_worker(owner(), host_open(settings())).unwrap();
+    let initial = lobby_view(&host, |_| true);
+    // A synthetic peer deliberately keeps its socket open after removal and
+    // sends queued messages instead of running the ordinary client cleanup.
+    let raw = Owner::new().unwrap();
+    let attempt = raw.begin().unwrap();
+    raw.connect(attempt, initial.address, WAIT).unwrap();
+    let deadline = Instant::now() + WAIT;
+    let mut connection = None;
+    let mut local_peer = None;
+    let mut joined = false;
+    while !joined {
+        for event in raw.pump(attempt, None).unwrap() {
+            match event {
+                Event::Connected {
+                    connection: c,
+                    local_slot,
+                } => {
+                    connection = Some(c);
+                    local_peer = Some(local_slot);
+                    raw.send(
+                        c,
+                        Message::LobbyRequest(Request::Join {
+                            name: b"Removed".to_vec(),
+                            token: 1,
+                        }),
+                    )
+                    .unwrap();
+                }
+                Event::Message { message, .. } => {
+                    if let Message::Lobby(v) = *message {
+                        joined = local_peer.is_some_and(|p| v.local_row(p).is_some());
+                    }
+                }
+                Event::Failed { error, .. } => panic!("{error}"),
+            }
+        }
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    }
+    let connection = connection.unwrap();
+    let local_peer = local_peer.unwrap();
+    let (other, _) = join_lobby(owner(), initial.address, 2);
+    host.action(Action::Kind(1)).unwrap();
+    let removed = lobby_view(&host, |v| {
+        v.snapshot.rows[1].player.kind == network::RowKind::Ai
+    });
+    for message in [
+        Message::LobbyRequest(Request::Edit {
+            token: 9,
+            ready: true,
+        }),
+        Message::LobbyRequest(Request::Join {
+            name: b"Late rejoin".to_vec(),
+            token: 9,
+        }),
+        Message::Chat(network::chat::Packet {
+            sender: 0,
+            recipients: 0,
+            text: b"late".to_vec(),
+        }),
+        Message::StartFailure,
+    ] {
+        raw.send_reliable(connection, message).unwrap();
+    }
+    raw.flush(attempt).unwrap();
+    raw.retire(attempt).unwrap();
+    // Transport emits complete frames before EOF. Once it has retired this
+    // link, every one of the late messages above has passed the worker guard.
+    while host.owner.lock().unwrap().peers[usize::from(local_peer)].is_some() {
+        assert!(
+            Instant::now() < deadline,
+            "removed connection did not close"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    other.action(Action::Ready).unwrap();
+    let current = lobby_view(&host, |v| v.snapshot.rows[2].player.ready);
+    assert_eq!(current.snapshot.rows[1], removed.snapshot.rows[1]);
+    assert_eq!(current.snapshot.revision, removed.snapshot.revision + 1);
+    assert_eq!(current.snapshot.capacity().0, 2);
+    assert!(host.chat_view().unwrap().lines.is_empty());
+    assert!(other.chat_view().unwrap().lines.is_empty());
+    assert!(host.failure.lock().unwrap().is_none());
+    assert!(current.snapshot.start_enabled());
+}
+
+#[test]
+fn removal_followed_by_other_frames_and_host_eof_is_a_successful_deferred_exit() {
+    let authority = Owner::new().unwrap();
+    let attempt = authority.begin().unwrap();
+    let session = [6; 16];
+    let address = authority
+        .listen(attempt, "127.0.0.1:0".parse().unwrap(), session)
+        .unwrap();
+    let mut snapshot = Snapshot::host(settings(), b"Host".to_vec(), 0).unwrap();
+    authority.advertise(attempt, snapshot.clone()).unwrap();
+    let client = spawn_worker(
+        owner(),
+        Open::Join {
+            selection: Selection {
+                address,
+                session,
+                snapshot: snapshot.clone(),
+            },
+            name: b"Guest".to_vec(),
+            token: 1,
+        },
+    )
+    .unwrap();
+    let deadline = Instant::now() + WAIT;
+    let connection = loop {
+        let mut joined = None;
+        for event in authority.pump(attempt, None).unwrap() {
+            match event {
+                Event::Connected { connection, .. } => {
+                    authority
+                        .send(connection, Message::Lobby(snapshot.clone()))
+                        .unwrap();
+                }
+                Event::Message {
+                    connection,
+                    message,
+                } => {
+                    if let Message::LobbyRequest(request) = *message {
+                        snapshot.request(connection.slot(), request).unwrap();
+                        authority
+                            .send(connection, Message::Lobby(snapshot.clone()))
+                            .unwrap();
+                        joined = Some(connection);
+                    }
+                }
+                Event::Failed { error, .. } => panic!("{error}"),
+            }
+        }
+        authority.flush(attempt).unwrap();
+        if let Some(connection) = joined {
+            break connection;
+        }
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    };
+    lobby_view(&client, |_| true);
+    for message in [Message::LobbyRemoved, Message::StartFailure] {
+        authority.send_reliable(connection, message).unwrap();
+    }
+    authority.flush(attempt).unwrap();
+    authority.retire(attempt).unwrap();
+    assert_removed(&client);
 }
 
 #[cfg(feature = "lua4")]

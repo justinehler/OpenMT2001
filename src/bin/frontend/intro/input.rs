@@ -211,6 +211,9 @@ impl Intro {
             return Ok(());
         }
         if pressed && let Some(view) = &mut self.inspection {
+            if key == NamedKey::Escape {
+                view.citizen.cancel_pending();
+            }
             if view.game_options.quit_prompt.request().is_some() {
                 // Physical Return/Backspace edges are sampled by dialog_keys.
                 return Ok(());
@@ -280,6 +283,9 @@ impl Intro {
                     }
                     _ => (),
                 }
+                return Ok(());
+            }
+            if key == NamedKey::Escape && view.close_citizen()? {
                 return Ok(());
             }
             if key == NamedKey::Escape && view._fresh_session.is_some() {
@@ -739,6 +745,18 @@ impl Intro {
         }) {
             return;
         }
+        if let Some(view) = &mut self.inspection
+            && let Some(active) = &view.citizen.active
+        {
+            let max = active.snapshot.report.desires.len() + 8;
+            view.citizen.scroll = view
+                .citizen
+                .scroll
+                .saturating_add_signed(-(delta as isize))
+                .min(max.saturating_sub(1));
+            return;
+        }
+
         if let Some(view) = &mut self.inspection
             && view.main_panel_visible()
             && view.details_visible
@@ -2136,6 +2154,41 @@ impl Intro {
                     }
                     if pressed
                         && !view.mouse_buttons[1]
+                        && self.camera_physical.left_shift()
+                        && !view.strategic
+                        && !view
+                            .live_status
+                            .as_ref()
+                            .is_some_and(|s| s.tutorial_controls.picking_disabled)
+                        && let Some(point) = view.scene_pointer()
+                    {
+                        let picked = crate::selection::person_pick(
+                            view.people.as_ref(),
+                            view.camera,
+                            &view.scene,
+                            u32::from(view.settings_menu.graphics.distance),
+                            point,
+                            true,
+                        );
+                        match picked {
+                            Ok(Some(crate::tooltip::world::Target::Descriptor {
+                                kind: kind @ (1 | 2),
+                                id,
+                            })) => {
+                                if let Err(error) =
+                                    view.pick_citizen(id, kind, self.camera_physical.left_ctrl())
+                                {
+                                    view.save_dialog.fail(error);
+                                }
+                            }
+                            Err(error) => view.save_dialog.fail(error),
+                            _ => (),
+                        }
+                        view.double_click.clear();
+                        return;
+                    }
+                    if pressed
+                        && !view.mouse_buttons[1]
                         && (!self.camera_physical.left_shift() || view.strategic)
                         && !view
                             .live_status
@@ -2154,6 +2207,10 @@ impl Intro {
                                 }),
                             )
                         });
+                        if let Err(error) = view.close_citizen() {
+                            view.save_dialog.fail(error);
+                            return;
+                        }
                         let tutorial_pick = picked.and_then(|hit| {
                             let category_id = self.assets.selection.blocks[hit.category].id as u32;
                             let slot = hit.building.map(|index| {
