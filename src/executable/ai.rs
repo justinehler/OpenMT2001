@@ -6,6 +6,8 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
+mod scoring;
+
 type Result<T> = std::result::Result<T, Absence>;
 fn word(bytes: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
@@ -453,6 +455,25 @@ pub(crate) fn register(
         SCRIPT_CALLBACKS,
         "Hourly script callbacks",
         callbacks,
+    )?;
+    let scoring = scoring::discover(raw);
+    let valuation = "AI property valuation";
+    add(builder, VALUATION_CLASSES, valuation, scoring.classes)?;
+    add(builder, VALUATION_LIMITS, valuation, scoring.limits)?;
+    add(builder, VALUATION_SCORES, valuation, scoring.scores)?;
+    let candidates = "AI candidate selection";
+    add(builder, TARGET_PARAMETERS, candidates, scoring.targets)?;
+    add(
+        builder,
+        CANDIDATE_PARAMETERS,
+        candidates,
+        scoring.candidates,
+    )?;
+    add(
+        builder,
+        STRATEGY_TEMPLATES,
+        "AI strategy stages",
+        scoring.templates,
     )?;
     use crate::game_data::world::*;
     let reason = |error: String| {

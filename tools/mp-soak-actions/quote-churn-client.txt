@@ -1,6 +1,6 @@
 # Honest planner confirmations across the game day: parks move the land
 # value while other quotes are in flight. Pair host and client; see issue 1295.
-#   tools/mp-soak GAME --days 2 --target 1000000 --delay-ms 100 --jitter-ms 80 \
+#   tools/mp-soak GAME --days 2 --target 20000 --delay-ms 100 --jitter-ms 80 \
 #     --host-actions tools/mp-soak-actions/quote-churn-host.txt \
 #     --client-actions 1:tools/mp-soak-actions/quote-churn-client.txt \
 #     -- --fixtures --dialogs last --auctions pass

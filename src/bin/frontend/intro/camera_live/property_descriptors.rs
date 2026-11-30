@@ -2,7 +2,10 @@
 //! No renderer/picking/F transaction.
 use super::ui_selection::{Selected, SelectionKey, SelectionState};
 use crate::selection::pavement_resource::{ReferenceRole, ResolvedBinding};
-use openmt2001::{camera::primary::BlockInitialization, level_startup::World, pe::PeImage};
+use openmt2001::{
+    camera::primary::BlockInitialization, game_data::interface::PROPERTY_RESET,
+    level_startup::World, pe::PeImage,
+};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 type Result<T> = std::result::Result<T, String>;
@@ -133,7 +136,7 @@ impl Descriptor {
     }
 }
 
-/// Exact supplied00559730 table, not a newly invented matrix/default.
+/// The supplied reset transform (original 559730), not an invented default.
 pub struct ResetTransform([u32; 12]);
 #[cfg(test)]
 impl ResetTransform {
@@ -143,11 +146,11 @@ impl ResetTransform {
 }
 impl ResetTransform {
     pub fn capture(image: &PeImage<'_>) -> Result<Self> {
-        let mut values = [0; 12];
-        for (i, value) in values.iter_mut().enumerate() {
-            *value = word(image.at(0x559730 + i as u32 * 4, 4)?, 0);
-        }
-        Ok(Self(values))
+        let reset = image
+            .game_data()?
+            .get(PROPERTY_RESET)
+            .map_err(|e| e.to_string())?;
+        Ok(Self(reset.transform))
     }
 }
 

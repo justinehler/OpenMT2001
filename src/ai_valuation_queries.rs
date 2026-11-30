@@ -1,17 +1,14 @@
 //! World queries used by original auction valuation.
 use crate::{
     ai_strategy_queries as q,
+    game_data::ai::TARGET_PARAMETERS,
     pe::PeImage,
     player_manager::{Player, word},
     player_messages::Players,
     x87::Sum,
 };
 pub fn category_group(image: &PeImage<'_>, category: u32) -> Result<[i32; 4], String> {
-    let address = category
-        .checked_mul(88)
-        .and_then(|n| n.checked_add(0x5385a4))
-        .ok_or("valuation category definition overflow")?;
-    q::group(image, u32::from(image.at(address, 1)?[0]))
+    q::group(image, u32::from(q::category_district(image, category)?))
 }
 ///46e320 counts the nonnegative category IDs in this category's group.
 pub fn group_size(image: &PeImage<'_>, category: u32) -> Result<i32, String> {
@@ -282,7 +279,7 @@ pub fn history_sum(
             let business = businesses
                 .get(id as usize)
                 .ok_or("history sum business leaves pool")?;
-            let mut sum = Sum::from_f32(image.f32_at(0x525040)?)?;
+            let mut sum = Sum::from_f32(image.item(TARGET_PARAMETERS)?.history_start)?;
             for at in (0x24..0x58).step_by(4) {
                 sum.add_f32(f32::from_bits(word(business, at)))?;
             }
@@ -302,7 +299,7 @@ pub fn any_development(
     businesses: &[[u8; 544]],
 ) -> Result<bool, String> {
     for (id, c) in categories.iter().enumerate() {
-        let group = image.at(0x5385a4 + id as u32 * 88, 1)?[0];
+        let group = q::category_district(image, id as u32)?;
         if group == 0
             || matches!(group, 10 | 11)
             || c[0x74] == 0
@@ -354,30 +351,31 @@ pub fn utility_investment(
             totals[index] = value.ftol_low_word();
         }
     }
-    let group = image.at(0x5385a4 + category * 88, 1)?[0];
-    let table = if group == 10 { 0x541ec8 } else { 0x541eb8 };
+    let group = q::category_district(image, category)?;
+    let parameters = image.item(TARGET_PARAMETERS)?;
+    let table = parameters.utility_categories[usize::from(group == 10)];
     let mut subtotal = 0.0f32;
     for index in 0..4 {
-        let id = word(image.at(table - index as u32 * 4, 4)?, 0);
+        let id = table[index];
         let c = categories
             .get(id as usize)
             .ok_or("utility investment category table leaves pool")?;
         if i32::from(c[5] as i8) == i32::from(player.bytes[0x1bc]) + 1 {
-            let mut value = if image.at(0x5385a4 + id * 88, 1)?[0] == 10 {
+            let mut value = if q::category_district(image, id)? == 10 {
                 Sum::from_f32(railroad_income[3 - index])?
             } else {
                 Sum::from_i32(totals[3 - index])
             };
-            value.mul_f32(image.f32_at(0x525048)?)?;
+            value.mul_f32(parameters.utility_percent)?;
             value.add_f32(subtotal)?;
             subtotal = value.to_f32();
         }
     }
     for index in 0..4 {
-        if word(image.at(table - index as u32 * 4, 4)?, 0) == category {
+        if table[index] == category {
             let mut value = if group == 10 {
                 let mut value = Sum::from_f32(railroad_income[3 - index])?;
-                value.mul_f32(image.f32_at(0x525048)?)?;
+                value.mul_f32(parameters.utility_percent)?;
                 value
             } else {
                 Sum::from_i32(totals[3 - index])

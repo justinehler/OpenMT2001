@@ -1,7 +1,6 @@
 # Fixed-address reads of the executable outside the named game-data layer,
 # counted per file by tools/check_exe_reads.py (docs/game-data-layers.md).
 # Entries only shrink: do not add or raise one to make a change pass.
-8 src/ai_acquisition.rs
 4 src/ai_actions/continuation.rs
 1 src/ai_actions/demand.rs
 5 src/ai_actions/expansion.rs
@@ -9,11 +8,6 @@
 1 src/ai_actions/performance.rs
 2 src/ai_actions/planning.rs
 1 src/ai_actions/queries.rs
-12 src/ai_business_ranking.rs
-7 src/ai_candidate_fill.rs
-3 src/ai_candidate_queries.rs
-4 src/ai_candidate_scores.rs
-1 src/ai_developed_targets.rs
 3 src/ai_finance.rs
 1 src/ai_guards.rs
 1 src/ai_hourly.rs
@@ -21,18 +15,11 @@
 1 src/ai_messages.rs
 2 src/ai_messages/offers.rs
 2 src/ai_messages/offers/auction/inbox.rs
-1 src/ai_messages/offers/auction/valuation/base.rs
-7 src/ai_messages/offers/auction/valuation/limits.rs
-18 src/ai_messages/offers/auction/valuation/scoring.rs
 1 src/ai_profiles.rs
 6 src/ai_runtime.rs
-4 src/ai_scoring.rs
-1 src/ai_selection.rs
 5 src/ai_strategy.rs
 1 src/ai_takeover.rs
-2 src/ai_targets.rs
 1 src/ai_tick.rs
-9 src/ai_valuation_queries.rs
 4 src/bin/frontend/auction_audio.rs
 2 src/bin/frontend/auction_notice.rs
 5 src/bin/frontend/auction_panel.rs
@@ -47,11 +34,6 @@
 1 src/bin/frontend/fresh_city/ai_resume_probe.rs
 12 src/bin/frontend/gameplay_sound.rs
 1 src/bin/frontend/headless/auction_actions.rs
-3 src/bin/frontend/intro/camera_live/case_zero_factories.rs
-1 src/bin/frontend/intro/camera_live/live_inputs.rs
-1 src/bin/frontend/intro/camera_live/main_model.rs
-1 src/bin/frontend/intro/camera_live/property_descriptors.rs
-11 src/bin/frontend/intro/camera_live/property_inputs.rs
 2 src/bin/frontend/live_host.rs
 1 src/bin/frontend/live_host/planner_activity.rs
 5 src/bin/frontend/load/refusal.rs
