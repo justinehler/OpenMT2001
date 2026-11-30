@@ -2020,7 +2020,7 @@ fn fog_uniform_switch_preserves_enabled_bytes_and_disables_blending() {
     assert_eq!(off[16..], [0.; 8]);
 }
 
-fn expand_vertices(draw: &TexturedDraw<'_>) -> Result<Vec<[f32; 14]>, String> {
+pub(crate) fn expand_vertices(draw: &TexturedDraw<'_>) -> Result<Vec<[f32; 14]>, String> {
     if draw
         .specular
         .is_some_and(|s| s.len() != draw.vertices.len())

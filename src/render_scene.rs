@@ -4678,3 +4678,6 @@ mod road_era_tests;
 #[cfg(test)]
 #[path = "render_scene/draw_distance_tests.rs"]
 mod draw_distance_tests;
+
+#[cfg(test)]
+mod scene_build_bench;
