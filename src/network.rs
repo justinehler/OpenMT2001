@@ -252,6 +252,7 @@ impl State {
             }
             Message::Resume { .. }
             | Message::ResumeTail { .. }
+            | Message::ResumeVerdict { .. }
             | Message::Hello
             | Message::Probe
             | Message::Welcome { .. } => {
@@ -575,6 +576,12 @@ pub enum Message {
     Authority {
         slot: u8,
         deadline: u32,
+    },
+    /// Standby handshake. A survivor says whether it follows this candidate or
+    /// has given up on it; a successor sends `follow: false` when its session
+    /// is lost.
+    ResumeVerdict {
+        follow: bool,
     },
     /// The retained prefix cannot repair this survivor (ahead or too far behind).
     ResumeRejected {
