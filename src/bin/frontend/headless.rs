@@ -1105,7 +1105,7 @@ fn run_city(
                 && crate::save_menu::camera_records::prepare_engine(cameras, metadata.is_some())?
             {
                 eprintln!(
-                    "Load Game {}: restored missing flight camera divisors from constructor defaults",
+                    "Load Game {}: repaired camera records written by an older engine build",
                     path.display()
                 );
             }
