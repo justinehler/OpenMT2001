@@ -21,6 +21,7 @@ pub struct Owner {
     bank: Bank,
     script_paths: openmt2001::camera::script_api::Paths,
     script_paths_loaded: bool,
+    script_orbit_center: Option<[u32; 3]>,
     kind_dirty: u8,
     ui_selection: Option<super::ui_selection::SelectionState>,
     resident_descriptors: Option<super::resident_descriptors::Registry>,
@@ -73,6 +74,7 @@ impl Owner {
             bank,
             script_paths: Default::default(),
             script_paths_loaded: false,
+            script_orbit_center: None,
             kind_dirty,
             ui_selection: None,
             resident_descriptors: None,
@@ -423,6 +425,15 @@ impl Owner {
                         Vec::new()
                     }
                     3 | 4 | 6 => Vec::new(),
+                    11 => state.mode11(input.mode13, &mut trig)?,
+                    15 => {
+                        state.script_orbit(
+                            self.script_orbit_center
+                                .ok_or("script orbit globals absent")?,
+                            &mut trig,
+                        )?;
+                        Vec::new()
+                    }
                     12 => state.mode12(input.mode12, &mut trig)?,
                     13 => state.mode13(input.mode13, &mut trig)?,
                     _ => return Err("unimplemented raw camera callback identity"),
@@ -465,6 +476,9 @@ impl Owner {
         let result = self.script_paths.apply(&mut self.bank, request)?;
         self.script_paths_loaded = true;
         Ok(result)
+    }
+    pub fn set_script_orbit_center(&mut self, center: [u32; 3]) {
+        self.script_orbit_center = Some(center);
     }
     pub fn script_paths_loaded(&self) -> bool {
         self.script_paths_loaded

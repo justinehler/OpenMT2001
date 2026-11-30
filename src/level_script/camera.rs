@@ -47,7 +47,7 @@ pub fn command(arguments: &[Value]) -> Result<(Command, &[Value]), String> {
     let [Value::Number(mode), Value::Number(_)] = arguments else {
         return Err("Camera.SetMode requires its coerced mode and target".into());
     };
-    if matches!(crate::economy::ftol_low_word(*mode), 12 | 13) {
+    if matches!(crate::economy::ftol_low_word(*mode), 11 | 12 | 13 | 15) {
         // The presentation owner already sends this through ordinary block
         // selection, including the selected block and its information panel.
         Ok((Command::TutorialCameraMode, arguments))

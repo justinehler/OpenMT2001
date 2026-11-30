@@ -95,12 +95,18 @@ pub(super) fn apply(
             mode: mode @ (3 | 6),
             ..
         } => Some(Event::ScriptKind(mode)),
-        Request::Mode {
-            mode: 11 | 12 | 13 | 15,
-            ..
-        } => {
+        Request::Mode { mode: 12 | 13, .. } => {
             return Err("script selection camera mode requires an admitted target producer".into());
         }
+        Request::Mode { mode: 11, target } => Some(Event::ScriptDistrict {
+            center: selection.camera_district_center(target)?,
+            district: target,
+        }),
+        Request::Mode { mode: 15, target } => Some(Event::ScriptOrbit {
+            center: selection
+                .camera_block_initialization(target, 0, 0)?
+                .actor_translation,
+        }),
         Request::Mode { .. } => return Ok(None),
         Request::View(mode) => Some(Event::ChooseView { mode, strategic }),
         _ => None,

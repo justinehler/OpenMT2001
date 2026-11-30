@@ -81,7 +81,7 @@ impl Controls {
     }
     pub(super) fn from_raw(raw: &RawRecord, strategic: bool) -> Result<Self, String> {
         let kind = u32::from_le_bytes(raw[..4].try_into().unwrap());
-        if (strategic && kind != 4) || (!strategic && !matches!(kind, 0 | 3 | 6 | 12 | 13)) {
+        if (strategic && kind != 4) || (!strategic && !matches!(kind, 0 | 3 | 6 | 11 | 12 | 13)) {
             return Err(format!(
                 "Raw camera kind{kind} has no supported legacy return/control projection"
             ));
@@ -639,6 +639,13 @@ pub(super) enum ActorOrigin {
 #[derive(Clone, Copy)]
 pub(super) enum Event {
     ScriptKind(u32),
+    ScriptDistrict {
+        center: [u32; 3],
+        district: u32,
+    },
+    ScriptOrbit {
+        center: [u32; 3],
+    },
     FreeCamera,
     Deselect,
     Block {
@@ -927,6 +934,42 @@ impl Core {
                     view.strategic = true;
                 }
             }
+            Event::ScriptDistrict { center, .. } | Event::ScriptOrbit { center } => {
+                let orbit = matches!(event, Event::ScriptOrbit { .. });
+                let district = if let Event::ScriptDistrict { district, .. } = event {
+                    district
+                } else {
+                    0
+                };
+                bank.try_update_primary(|row| {
+                    let mut put = |at: usize, value: u32| {
+                        row[at..at + 4].copy_from_slice(&value.to_le_bytes())
+                    };
+                    if orbit || self.kind() != 11 {
+                        put(0x7c, if orbit { 0x3fc90fdb } else { 0xbfc90fdb });
+                    }
+                    put(
+                        0x38,
+                        if orbit {
+                            100f32.to_bits()
+                        } else {
+                            200f32.to_bits()
+                        },
+                    );
+                    put(0x74, if orbit { 10 } else { 20 });
+                    if orbit {
+                        put(0xb0, 0.005f32.to_bits());
+                    } else {
+                        for (axis, word) in center.into_iter().enumerate() {
+                            put(0xb4 + axis * 4, word);
+                        }
+                        put(0xc0, district);
+                    }
+                    row[0x70..0x73].copy_from_slice(&[1, 1, 0]);
+                    Ok::<_, String>(())
+                })?;
+                kind = Some(if orbit { 15 } else { 11 });
+            }
             Event::ScriptKind(mode @ (3 | 6)) => {
                 raw = RawCommit::None;
                 kind = Some(mode);
@@ -982,8 +1025,14 @@ impl Core {
         assets: &crate::selection::Assets,
     ) -> Result<(), String> {
         let prepared = self.prepare_event(*view, event, input, assets)?;
-        if matches!(event, Event::ScriptKind(_)) {
+        if matches!(
+            event,
+            Event::ScriptKind(_) | Event::ScriptDistrict { .. } | Event::ScriptOrbit { .. }
+        ) {
             self.script_driven = true;
+        }
+        if let Event::ScriptOrbit { center } = event {
+            self.owner.set_script_orbit_center(center);
         }
         match prepared.raw {
             RawCommit::None => {}

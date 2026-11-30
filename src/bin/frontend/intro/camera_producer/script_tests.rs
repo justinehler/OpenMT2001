@@ -113,6 +113,7 @@ fn production_level_camera_dispatch_moves_city_and_auction_samples_and_reloads_f
     let creation = openmt2001::startup_rng::Snapshot::from_seed(17)
         .resident_creation(openmt2001::resident::AuxiliaryPool::for_residents());
     let mut world = level_startup::World::fresh(&image, &board, config, creation)?;
+    let epoch = world.topology.epoch();
     let mut scripts = level_startup::Scripts::new(&image)?;
     let models = std::array::from_fn(|_| openmt2001::economy::ResidentModelBinding {
         reference: 0,
@@ -133,15 +134,27 @@ fn production_level_camera_dispatch_moves_city_and_auction_samples_and_reloads_f
     )?;
     let mut owner = Some(new_process_owner()?);
     let initial = Initial::prepare(None, None, super::tests::fresh())?;
-    let (publisher, _reader) =
-        openmt2001::save_menu::camera_source::channel(world.topology.epoch());
+    let (publisher, _reader) = openmt2001::save_menu::camera_source::channel(epoch);
     let producer = Producer::attach(&mut owner, publisher, &initial)?;
     let view = View {
         active: initial.active,
         strategic: false,
         normal_return: None,
     };
-    let selection = crate::selection::Assets::descriptor_test_assets(vec![], [0; 116]);
+    let selection = crate::selection::Assets::descriptor_test_assets(
+        vec![openmt2001::board::Block {
+            id: 0,
+            name: "Synthetic block".into(),
+            text_id: 0,
+            kind: 1,
+            center: [20., 30.],
+            size: [10., 10.],
+            pavement_color: 0,
+            flags: 0,
+            street_sides: 0,
+        }],
+        [0; 116],
+    );
     let shared = Arc::new(Mutex::new((producer, view)));
     let camera = shared.clone();
     let mut hooks = openmt2001::session::Hooks::new();
@@ -216,13 +229,55 @@ fn production_level_camera_dispatch_moves_city_and_auction_samples_and_reloads_f
         for metadata in [Some(0), None] {
             let reloaded = Initial::prepare(Some(saved), metadata, super::tests::fresh())?;
             let mut next_owner = Some(new_process_owner()?);
-            let (publisher, _) =
-                openmt2001::save_menu::camera_source::channel(world.topology.epoch());
+            let (publisher, _) = openmt2001::save_menu::camera_source::channel(epoch);
             let loaded = Producer::attach(&mut next_owner, publisher, &reloaded)?;
             assert_eq!(loaded.kind(), 3);
             assert_eq!(loaded.capture(), saved);
             assert_eq!(reloaded.active.camera.eye, view.active.camera.eye);
         }
     }
+    execute(b"Camera.SetMode(DISTRICTCAM, 1)")?;
+    {
+        let mut shared = shared.lock().unwrap();
+        let (producer, view) = &mut *shared;
+        assert_eq!(producer.kind(), 11);
+        producer.raw_central(idle())?;
+        producer.sample_camera(&mut view.active.camera, 0.)?;
+        let state = openmt2001::camera::primary::Primary::decode(producer.capture().records()[0])
+            .map_err(str::to_owned)?
+            .view();
+        assert_eq!(state.desired[1], [20., 0., 30.]);
+        assert_eq!(state.desired[0][1], 200.);
+        assert!((state.desired[0][2] + 70.).abs() < 0.0001);
+        producer.commit(view.active.camera, 0)?;
+    }
+    execute(b"Camera.SetMode(ORBITCAM, 0)")?;
+    {
+        let mut shared = shared.lock().unwrap();
+        let (producer, view) = &mut *shared;
+        assert_eq!(producer.kind(), 15);
+        producer.raw_central(idle())?;
+        producer.sample_camera(&mut view.active.camera, 0.)?;
+        let first = producer.capture();
+        let state = openmt2001::camera::primary::Primary::decode(first.records()[0])
+            .map_err(str::to_owned)?
+            .view();
+        assert_eq!(state.desired[1], [20., 0., 30.]);
+        assert_eq!(state.desired[0][1], 100.);
+        assert!((state.desired[0][2] - 80.).abs() < 0.0001);
+        producer.raw_central(idle())?;
+        let next = producer.capture();
+        assert_ne!(
+            first.records()[0][0x34..0x40],
+            next.records()[0][0x34..0x40]
+        );
+        producer.sample_camera(&mut view.active.camera, 0.)?;
+        producer.commit(view.active.camera, 0)?;
+    }
+    execute(b"Camera.SetMode(BUILDINGCAM, 7)")?;
+    drop(execute);
+    assert!(
+        matches!(hooks.commands.last(), Some((openmt2001::level_script::Command::TutorialCameraMode, args)) if args == &[lua4::Value::Number(13.), lua4::Value::Number(7.)])
+    );
     Ok(())
 }

@@ -11,6 +11,7 @@ pub use openmt2001::pavement_resource;
 pub struct Assets {
     pub blocks: Vec<Block>,
     center: [f32; 3],
+    camera_districts: [[i32; 3]; 12],
     pavement: pavement_resource::Directory,
     marker: crate::ui::Surface,
 }
@@ -156,7 +157,19 @@ impl Assets {
         directory: &ArchiveIndex,
         archive: &[u8],
     ) -> Result<Self, String> {
-        let blocks = Board::from_v14(&PeImage::parse(executable)?)?.blocks;
+        let image = PeImage::parse(executable)?;
+        let blocks = Board::from_v14(&image)?.blocks;
+        let mut camera_districts = [[-1; 3]; 12];
+        for (district, row) in camera_districts.iter_mut().enumerate() {
+            for (slot, value) in row.iter_mut().enumerate() {
+                *value = i32::from_le_bytes(
+                    image
+                        .at(0x5397ac + district as u32 * 60 + slot as u32 * 4, 4)?
+                        .try_into()
+                        .map_err(|_| "district field width")?,
+                );
+            }
+        }
         let entry = directory
             .find("gamedata2/New_building stuff/pavement.tm")
             .ok_or("missing pavement selection bounds")?;
@@ -209,6 +222,7 @@ impl Assets {
             marker,
             blocks,
             center: [f(24), f(25), f(26)],
+            camera_districts,
             pavement,
         })
     }
@@ -235,6 +249,7 @@ impl Assets {
         Self {
             blocks,
             center,
+            camera_districts: [[0, -1, -1]; 12],
             marker: crate::ui::Surface::solid(),
             pavement: pavement_resource::Directory::synthetic(definition),
         }
@@ -398,6 +413,38 @@ impl Assets {
             height_word,
             radius_word,
         })
+    }
+    /// 483030 reads the ordered three property indices, not every block
+    /// bearing the district colour. X retains extended precision; Z spills.
+    pub fn camera_district_center(&self, district: u32) -> Result<[u32; 3], String> {
+        use openmt2001::x87::Sum;
+        let row = self
+            .camera_districts
+            .get(district as usize)
+            .ok_or("district index outside original table")?;
+        let mut x = Sum::from_i32(0);
+        let mut z = 0f32;
+        let mut count = 0;
+        for &category in row {
+            if category == -1 {
+                continue;
+            }
+            let block = self
+                .blocks
+                .iter()
+                .find(|b| b.id == category as usize)
+                .ok_or("district property missing")?;
+            x.add_f32(block.center[0]).map_err(str::to_owned)?;
+            let mut sum = Sum::from_f32(z).map_err(str::to_owned)?;
+            sum.add_f32(block.center[1]).map_err(str::to_owned)?;
+            z = sum.to_f32();
+            count += 1;
+        }
+        let divisor = Sum::from_f32(count as f32).map_err(str::to_owned)?;
+        x.div(divisor).map_err(str::to_owned)?;
+        let mut z = Sum::from_f32(z).map_err(str::to_owned)?;
+        z.div(divisor).map_err(str::to_owned)?;
+        Ok([x.to_f32().to_bits(), 0, z.to_f32().to_bits()])
     }
     pub fn center(&self, index: usize) -> [f32; 3] {
         let block = &self.blocks[index];

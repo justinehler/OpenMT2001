@@ -598,6 +598,24 @@ impl Inspection {
                         false,
                     )?;
                 }
+                TutorialCameraAction::Mode {
+                    mode: mode @ (11 | 15),
+                    target,
+                } => {
+                    let event = if mode == 11 {
+                        camera_producer::Event::ScriptDistrict {
+                            center: selection.camera_district_center(target)?,
+                            district: target,
+                        }
+                    } else {
+                        camera_producer::Event::ScriptOrbit {
+                            center: selection
+                                .camera_block_initialization(target, 0, 0)?
+                                .actor_translation,
+                        }
+                    };
+                    self.queue_camera_event(event, None, None, false)?;
+                }
                 TutorialCameraAction::Mode { mode: 12, target } => {
                     self.queue_camera_event(
                         camera_producer::Event::script_block(target, selection)?,

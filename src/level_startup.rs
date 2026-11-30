@@ -497,7 +497,6 @@ impl Scripts {
                 .call("EVENTINITIALISE_Level", &[0.], &mut handler)
         }
     }
-
 }
 
 /// Retained player and AI state after the normal roster stage. Host allocation
