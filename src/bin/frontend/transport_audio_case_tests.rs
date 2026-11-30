@@ -1,14 +1,23 @@
 use super::original_case_path;
-use std::{fs, io::ErrorKind, path::PathBuf};
+use std::{
+    fs,
+    io::ErrorKind,
+    path::PathBuf,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
         let base = openmt2001::fixtures::scratch("TEST_SCRATCH");
         fs::create_dir_all(&base).unwrap();
+        // Tests run in parallel, and some clocks are coarse enough to give two
+        // of them the same time.
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
         let root = base.join(format!(
-            "sound-case-{}-{}",
+            "sound-case-{}-{}-{}",
             std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
