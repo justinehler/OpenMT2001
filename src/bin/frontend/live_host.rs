@@ -3581,6 +3581,19 @@ impl Host {
         assets: &CommandAssets<'_, '_>,
         elapsed: i32,
     ) {
+        self.frame_with_logic_boundary(session, assets, elapsed, |_, _| Ok(()));
+    }
+
+    /// Invoke input after a completed scheduler callback (0x481892), before
+    /// any later central/interface timer callback in this frame. Local headless
+    /// play uses one scheduler iteration per callback, as the original at 1x.
+    pub fn frame_with_logic_boundary(
+        &mut self,
+        session: &mut Session<'_>,
+        assets: &CommandAssets<'_, '_>,
+        elapsed: i32,
+        mut boundary: impl FnMut(&mut Self, &mut Session<'_>) -> Result<(), String>,
+    ) {
         if self.stop_retired_camera() || self.failure.is_some() || self.result_completed {
             return;
         }
@@ -3739,7 +3752,14 @@ impl Host {
                         })
                         .map_err(camera_bridge::RequestError::Failed),
                     0x481680 => {
+                        let before = session.world.clock.timing[0];
                         self.tick(session, assets);
+                        if self.failure.is_none()
+                            && session.world.clock.timing[0] != before
+                            && let Err(error) = boundary(self, session)
+                        {
+                            self.fail(error);
+                        }
                         if let Some(error) = &self.failure {
                             Err(camera_bridge::RequestError::Failed(error.clone()))
                         } else if self.stop_retired_camera() {
