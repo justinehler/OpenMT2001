@@ -376,13 +376,20 @@ impl EnginePage {
         self.pressed = None;
     }
     /// On failure keep the page and edits available for retry.
+    #[cfg(test)]
     pub fn close(&mut self, config_path: &Path) -> Result<(), String> {
+        self.close_with_store(&storage::Store::Shared {
+            profile_root: config_path.parent().unwrap().into(),
+            config_path: Ok(config_path.into()),
+        })
+    }
+    pub fn close_with_store(&mut self, store: &storage::Store) -> Result<(), String> {
         if self
             .opened
             .as_ref()
             .is_some_and(|before| *before != self.settings)
         {
-            storage::save(config_path, &self.settings)?;
+            store.save(&self.settings)?;
         }
         self.opened = None;
         self.pressed = None;
@@ -557,6 +564,119 @@ mod tests {
         assert_eq!(RenderSettings::enhanced().to_ini(), "preset = enhanced\n");
         let settings = RenderSettings::parse("msaa=2\nanisotropy=1\ntexture_overrides=false");
         assert_eq!(settings.to_ini(), "preset = custom\nmsaa = 2\n");
+    }
+    #[test]
+    fn engine_page_saves_only_changed_visits_and_preserves_original_files() {
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("engine-page-save");
+        let root = scratch.0.join("settings");
+        let mut page = EnginePage::new(RenderSettings::original());
+        page.open();
+        page.close_with_store(&storage::Store::Profile(root.clone()))
+            .unwrap();
+        assert!(
+            !root.exists(),
+            "no directory or file created on an unchanged visit"
+        );
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("engine.ini");
+        fs::write(
+            &path,
+            "# keep comments verbatim on no-op\npreset = original\n",
+        )
+        .unwrap();
+        fs::write(root.join("MTOPT001"), b"original options").unwrap();
+        page.open();
+        page.close_with_store(&storage::Store::Profile(root.clone()))
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "# keep comments verbatim on no-op\npreset = original\n"
+        );
+        page.open();
+        page.cycle(1); // Enhanced resets all fields.
+        assert_eq!(page.settings, RenderSettings::enhanced());
+        page.selected = 2;
+        page.cycle(-1);
+        assert_eq!(page.settings.preset, Preset::Custom);
+        assert_eq!(page.settings.msaa, 2);
+        page.close_with_store(&storage::Store::Profile(root.clone()))
+            .unwrap();
+        assert_eq!(RenderSettings::load(&root), page.settings);
+        assert_eq!(
+            fs::read(root.join("MTOPT001")).unwrap(),
+            b"original options"
+        );
+        assert_eq!(
+            fs::read_dir(&root).unwrap().count(),
+            2,
+            "temporary file removed"
+        );
+        page.open();
+        page.selected = 0;
+        page.cycle(1); // Custom -> Original
+        assert_eq!(page.settings, RenderSettings::original());
+        page.close_with_store(&storage::Store::Profile(root.clone()))
+            .unwrap();
+        assert!(!path.exists());
+    }
+    #[test]
+    fn fog_defaults_on_and_page_choice_persists() {
+        assert!(RenderSettings::default().fog);
+        assert!(RenderSettings::enhanced().fog);
+        assert!(RenderSettings::parse("").fog);
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("fog-settings");
+        let mut page = EnginePage::new(RenderSettings::load(&scratch.0));
+        page.open();
+        page.selected = EnginePage::LABELS.iter().position(|s| *s == "Fog").unwrap();
+        page.cycle(1);
+        assert!(!page.settings.fog);
+        page.close(&scratch.0).unwrap();
+        assert_eq!(
+            fs::read_to_string(scratch.0.join("engine.ini")).unwrap(),
+            "preset = custom\nfog = false\n"
+        );
+        assert_eq!(RenderSettings::load(&scratch.0), page.settings);
+        page.open();
+        page.selected = EnginePage::LABELS.len() - 1;
+        page.cycle(-1);
+        page.close(&scratch.0).unwrap();
+        assert!(RenderSettings::load(&scratch.0).fog);
+    }
+    #[test]
+    fn fog_cli_override_does_not_change_the_saved_page() {
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("fog-cli");
+        let saved = RenderSettings::original();
+        let mut effective = saved.clone();
+        effective.apply_cli(None, &["fog=false".into()]);
+        assert!(!effective.fog);
+        let mut page = EnginePage::new(RenderSettings::load(&scratch.0));
+        page.open();
+        page.close(&scratch.0).unwrap();
+        assert!(page.settings.fog);
+        assert!(!scratch.0.join("engine.ini").exists());
+        effective.apply_cli(Some("enhanced"), &[]);
+        assert!(effective.fog);
+    }
+    #[test]
+    fn engine_page_keeps_edits_when_save_fails_and_can_retry() {
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("engine-page-error");
+        let root = scratch.0.join("settings");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir(root.join("engine.ini")).unwrap();
+        let mut page = EnginePage::new(RenderSettings::original());
+        page.open();
+        page.cycle(1);
+        assert!(
+            page.close_with_store(&storage::Store::Profile(root.clone()))
+                .is_err()
+        );
+        assert!(page.visible());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        fs::remove_dir(root.join("engine.ini")).unwrap();
+        page.close_with_store(&storage::Store::Profile(root.clone()))
+            .unwrap();
+        assert!(!page.visible());
+        assert_eq!(RenderSettings::load(&root), RenderSettings::enhanced());
     }
     #[test]
     fn engine_page_frame_layout_cycles_legal_values_and_clicks_on_release() {

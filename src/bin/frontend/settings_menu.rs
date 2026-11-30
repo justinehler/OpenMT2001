@@ -763,7 +763,7 @@ impl Assets {
             0xffffffff,
         )?;
         let message = if page.error.is_some() {
-            b"Could not save config.json. F10 or Esc retries.".as_slice()
+            b"Could not save engine settings. F10/Esc retries.".as_slice()
         } else {
             b"Click or Left/Right: change   Up/Down: select   F10/Esc: close".as_slice()
         };

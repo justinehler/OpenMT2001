@@ -4,7 +4,78 @@
 use super::{Preset, RenderSettings};
 use openmt2001::player_config::Config;
 use serde_json::{Map, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// Selected once at startup and retained by F10. Isolated launches never even
+/// locate the global config, including when it is corrupt or inaccessible.
+#[derive(Clone)]
+pub enum Store {
+    Profile(PathBuf),
+    Shared {
+        profile_root: PathBuf,
+        config_path: Result<PathBuf, String>,
+    },
+}
+
+impl Store {
+    pub fn for_launch(
+        profile_root: &Path,
+        explicit_profile: bool,
+        paths: &[(String, PathBuf)],
+        locate: impl FnOnce() -> Result<PathBuf, String>,
+    ) -> Self {
+        let complete_paths = [
+            "--assets",
+            "--scene-root",
+            "--executable",
+            "--intro-map",
+            "--language",
+        ]
+        .iter()
+        .all(|flag| paths.iter().any(|(key, _)| key == flag));
+        if explicit_profile || complete_paths {
+            Self::Profile(profile_root.into())
+        } else {
+            Self::Shared {
+                profile_root: profile_root.into(),
+                config_path: locate(),
+            }
+        }
+    }
+
+    pub fn load(&self) -> RenderSettings {
+        match self {
+            Self::Profile(root) => RenderSettings::load(root),
+            Self::Shared {
+                profile_root,
+                config_path,
+            } => {
+                let loaded = config_path
+                    .as_ref()
+                    .map_err(Clone::clone)
+                    .and_then(|path| load(profile_root, path));
+                loaded.unwrap_or_else(|error| {
+                    eprintln!(
+                        "Engine settings: {error}; using profile engine.ini / Original defaults"
+                    );
+                    RenderSettings::load(profile_root)
+                })
+            }
+        }
+    }
+
+    pub fn save(&self, settings: &RenderSettings) -> Result<(), String> {
+        match self {
+            Self::Profile(root) => settings
+                .save(root)
+                .map_err(|e| format!("Could not save profile engine.ini: {e}")),
+            Self::Shared { config_path, .. } => {
+                let path = config_path.as_ref().map_err(Clone::clone)?;
+                save(path, settings)
+            }
+        }
+    }
+}
 
 pub fn parse_window_size(value: &str) -> Result<Option<(u32, u32)>, String> {
     if value == "auto" {
@@ -88,6 +159,96 @@ mod tests {
     use super::*;
     use crate::render_settings::{EnginePage, PresentFilter, WindowMode};
     use std::fs;
+
+    #[test]
+    fn isolated_launches_never_locate_or_modify_global_enhanced_preferences() {
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("engine-isolated");
+        let global = scratch.0.join("global/config.json");
+        save(&global, &RenderSettings::enhanced()).unwrap();
+        let before = fs::read(&global).unwrap();
+        let flags = [
+            "--assets",
+            "--scene-root",
+            "--executable",
+            "--intro-map",
+            "--language",
+        ]
+        .map(|key| (key.to_owned(), scratch.0.join("synthetic")));
+        for (index, explicit_profile, paths) in [(0, true, &flags[..0]), (1, false, &flags[..])] {
+            let profile = scratch.0.join(format!("profile{index}"));
+            let store = Store::for_launch(&profile, explicit_profile, paths, || {
+                panic!("isolated launch must not locate or read global config")
+            });
+            assert_eq!(store.load(), RenderSettings::original());
+            let mut page = EnginePage::new(store.load());
+            page.open();
+            page.cycle(1);
+            page.close_with_store(&store).unwrap();
+            assert_eq!(RenderSettings::load(&profile), RenderSettings::enhanced());
+            assert_eq!(fs::read(&global).unwrap(), before);
+            assert!(!profile.join("config.json").exists());
+        }
+        // Partial flags still use shared preferences; five duplicate flags are
+        // not a complete set of the five independent path overrides.
+        for paths in [flags[..1].to_vec(), vec![flags[0].clone(); 5]] {
+            let store = Store::for_launch(&scratch.0, false, &paths, || Ok(global.clone()));
+            assert_eq!(store.load(), RenderSettings::enhanced());
+        }
+    }
+
+    #[test]
+    fn bad_shared_config_falls_back_without_overwriting_and_missing_location_is_nonfatal() {
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("engine-fallback");
+        let profile = scratch.0.join("profile");
+        fs::create_dir(&profile).unwrap();
+        let global = scratch.0.join("config.json");
+        let store = Store::for_launch(&profile, false, &[], || Ok(global.clone()));
+        for text in [
+            "bad json",
+            r#"{"version":99}"#,
+            r#"{"version":1,"engine":{"msaa":"invalid"}}"#,
+        ] {
+            fs::write(&global, text).unwrap();
+            assert_eq!(store.load(), RenderSettings::original());
+            assert!(store.save(&RenderSettings::enhanced()).is_err());
+            assert_eq!(fs::read_to_string(&global).unwrap(), text);
+            let mut effective = store.load();
+            effective.apply_cli(Some("enhanced"), &[]);
+            assert_eq!(effective, RenderSettings::enhanced());
+        }
+        fs::write(profile.join("engine.ini"), "msaa=2").unwrap();
+        assert_eq!(store.load().msaa, 2);
+        fs::remove_file(&global).unwrap();
+        fs::create_dir(&global).unwrap(); // reliably unreadable as a JSON file on all CI hosts
+        assert_eq!(store.load().msaa, 2);
+        assert!(store.save(&RenderSettings::enhanced()).is_err());
+        assert!(global.is_dir());
+        let unavailable =
+            Store::for_launch(&profile, false, &[], || Err("No config directory".into()));
+        assert_eq!(unavailable.load().msaa, 2);
+        assert!(unavailable.save(&RenderSettings::enhanced()).is_err());
+    }
+
+    #[test]
+    fn normal_no_flag_page_saves_shared_config_and_keeps_legacy_unchanged() {
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("engine-normal-launch");
+        let profile = scratch.0.join("profile");
+        fs::create_dir(&profile).unwrap();
+        let legacy = "# synthetic legacy settings\npreset=original\n";
+        fs::write(profile.join("engine.ini"), legacy).unwrap();
+        let path = scratch.0.join("global/config.json");
+        let store = Store::for_launch(&profile, false, &[], || Ok(path.clone()));
+        let mut page = EnginePage::new(store.load());
+        page.open();
+        page.cycle(1);
+        page.close_with_store(&store).unwrap();
+        assert_eq!(store.load(), RenderSettings::enhanced());
+        assert!(path.is_file());
+        assert_eq!(
+            fs::read_to_string(profile.join("engine.ini")).unwrap(),
+            legacy
+        );
+    }
 
     #[test]
     fn precedence_legacy_json_preset_and_temporary_cli() {
@@ -216,10 +377,10 @@ mod tests {
         let path = scratch.0.join("config.json");
         let mut page = EnginePage::new(RenderSettings::original());
         page.open();
-        page.selected = 10;
+        page.selected = 11;
         page.cycle(1);
         assert_eq!(page.settings.window_size, Some((800, 600)));
-        page.selected = 11;
+        page.selected = 12;
         page.cycle(1);
         assert_eq!(page.settings.window_mode, WindowMode::Borderless);
         assert_eq!(page.settings.preset, Preset::Original);
@@ -230,6 +391,6 @@ mod tests {
         page.close(&path).unwrap();
         assert_eq!(load(&scratch.0, &path).unwrap(), page.settings);
         assert_eq!(EnginePage::LABELS.len(), page.values().len());
-        assert!(EnginePage::row_bounds(11)[3] < 374.);
+        assert!(EnginePage::row_bounds(12)[3] < 374.);
     }
 }

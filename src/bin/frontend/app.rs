@@ -240,6 +240,7 @@ struct App {
     assets: Assets,
     presenter: Option<Presenter>,
     render_settings: crate::render_settings::RenderSettings,
+    engine_store: crate::render_settings::storage::Store,
     /// `<profile root>/texture-overrides` when the player enabled overrides.
     texture_override_directory: Option<PathBuf>,
     stage: usize,
@@ -905,11 +906,12 @@ impl App {
                                         crate::render_settings::UiFilter::Original,
                                     )
                                 });
-                                let result = crate::intro::Intro::new(
+                                let result = crate::intro::Intro::new_with_engine_store(
                                     self.presenter.as_ref().unwrap(),
                                     assets,
                                     self.texture_override_directory.clone(),
                                     &self.render_settings,
+                                    &self.engine_store,
                                 );
                                 match result {
                                     Ok(mut intro) => {
@@ -1189,6 +1191,7 @@ pub fn run(launch: &mut openmt2001::player_config::native::Launch) -> Result<(),
     let mut quality = None;
     let mut save_root = None;
     let mut profile_root = crate::profile::default_directory();
+    let mut explicit_profile = false;
     let mut compatibility = crate::compatibility::Mode::default();
     let mut skip_splash = false;
     let mut menu_onload = false;
@@ -1225,6 +1228,7 @@ pub fn run(launch: &mut openmt2001::player_config::native::Launch) -> Result<(),
                 ));
             }
             "--profile-dir" => {
+                explicit_profile = true;
                 profile_root = args
                     .next()
                     .ok_or("--profile-dir requires V2 user data directory")?
@@ -1283,7 +1287,7 @@ pub fn run(launch: &mut openmt2001::player_config::native::Launch) -> Result<(),
             }
             "--help" => {
                 println!(
-                    "OpenMT2001 native frontend milestone\n--preset <original|enhanced> (temporary render preset override)\n--render <key=value> (repeatable; includes frame_layout=stretch|pillarbox|aspect; applied after preset, in order)\n--no-3d (original NO3D fallback sound presentation)\n--strict-v14 (disable documented blocker fixes; default uses modern compatibility)\n--source-options <native options> (DEBUGSTUFF / TESTMODE source parser)\n--setup (choose the installed game folder again)\n--assets <extracted-installer-directory>\n--ffmpeg <decoder-executable> (or OPENMT2001_FFMPEG)\n--exit-after <seconds> (smoke check)\n--window-mode <windowed|borderless> (temporary window mode)\nF10 opens engine settings; changes apply after restarting.\n--window-size <WIDTHxHEIGHT> (initial physical window size; captures under Xvfb should start at their target size instead of resizing the window)\nEscape/Space/Enter skips the publisher movie. Escape closes during loading; Escape/Space/Enter opens the menu during the intro.\n--scene-root <original-max-directory>\n--executable <v1.4-mc.exe>\n--intro-map <intromap.lua>\n--intro-quality <low|medium|high> (default: live process performance, no cap; explicit low=0, medium=1, high=2 cap)\n--skip-splash (intro smoke check)\n-host [-sessionname <name>] (open New Network Session)\n-join <IP> (probe and open Network Game with Host disabled)\n-port <1..65535> (GUI network port; default 2310)\n--menu (direct menu smoke check)\n--language <patched-language-directory>\n--save-dir <directory-containing-original-saves> (default V2-profile-directory/saves)\n--profile-dir <V2-profile-directory> (default per-user application data)\nNAME: creates/selects V2 player profiles; names take Windows-1252 characters up to the width of the name box, except \" * / : < > ? \\ |. Backspace edits; Return commits.\nMenu: mouse only, like the original. Quit: physical main Return confirms Yes; Backspace selects No. LOAD GAME restores original saves into a live retained city and its saved view; arrows pan, PgUp/PgDn change height, Escape returns. Scroll over scenario information to read more. SINGLE PLAYER launches supported unlocked campaign scenarios, Bonus, and Sandbox with difficulty/character setup; campaign results update V2 progression. Win/Lose/Complete result hubs use the retained city and original end callback; credits text uses original records. Winner/loser music uses original source assets. Water and clouds advance with the live logic clock."
+                    "OpenMT2001 native frontend milestone\n--preset <original|enhanced> (temporary render preset override)\n--render <key=value> (repeatable; includes frame_layout=stretch|pillarbox|aspect; applied after preset, in order)\n--no-3d (original NO3D fallback sound presentation)\n--strict-v14 (disable documented blocker fixes; default uses modern compatibility)\n--source-options <native options> (DEBUGSTUFF / TESTMODE source parser)\n--setup (choose the installed game folder again)\n--assets <extracted-installer-directory>\n--ffmpeg <decoder-executable> (or OPENMT2001_FFMPEG)\n--exit-after <seconds> (smoke check)\n--window-mode <windowed|borderless> (temporary window mode)\nSettings/Options: F10 opens engine settings; changes apply after restarting.\n--window-size <WIDTHxHEIGHT> (initial physical window size; captures under Xvfb should start at their target size instead of resizing the window)\nEscape/Space/Enter skips the publisher movie. Escape closes during loading; Escape/Space/Enter opens the menu during the intro.\n--scene-root <original-max-directory>\n--executable <v1.4-mc.exe>\n--intro-map <intromap.lua>\n--intro-quality <low|medium|high> (default: live process performance, no cap; explicit low=0, medium=1, high=2 cap)\n--skip-splash (intro smoke check)\n-host [-sessionname <name>] (open New Network Session)\n-join <IP> (probe and open Network Game with Host disabled)\n-port <1..65535> (GUI network port; default 2310)\n--menu (direct menu smoke check)\n--language <patched-language-directory>\n--save-dir <directory-containing-original-saves> (default V2-profile-directory/saves)\n--profile-dir <V2-profile-directory> (default per-user application data)\nNAME: creates/selects V2 player profiles; names take Windows-1252 characters up to the width of the name box, except \" * / : < > ? \\ |. Backspace edits; Return commits.\nMenu: mouse only, like the original. Quit: physical main Return confirms Yes; Backspace selects No. LOAD GAME restores original saves into a live retained city and its saved view; arrows pan, PgUp/PgDn change height, Escape returns. Scroll over scenario information to read more. SINGLE PLAYER launches supported unlocked campaign scenarios, Bonus, and Sandbox with difficulty/character setup; campaign results update V2 progression. Win/Lose/Complete result hubs use the retained city and original end callback; credits text uses original records. Winner/loser music uses original source assets. Water and clouds advance with the live logic clock."
                 );
                 return Ok(());
             }
@@ -1299,10 +1303,13 @@ pub fn run(launch: &mut openmt2001::player_config::native::Launch) -> Result<(),
     {
         return Err("intro quality must be low, medium or high".into());
     }
-    let mut render_settings = crate::render_settings::storage::load(
+    let engine_store = crate::render_settings::storage::Store::for_launch(
         &profile_root,
-        &openmt2001::player_config::config_path()?,
-    )?;
+        explicit_profile,
+        &path_overrides,
+        openmt2001::player_config::config_path,
+    );
+    let mut render_settings = engine_store.load();
     render_settings.apply_cli(preset.as_deref(), &render_overrides);
     if let Some(mode) = window_mode {
         match mode.as_str() {
@@ -1379,6 +1386,7 @@ pub fn run(launch: &mut openmt2001::player_config::native::Launch) -> Result<(),
         assets,
         presenter: None,
         render_settings,
+        engine_store,
         texture_override_directory,
         stage: if skip_splash { 3 } else { 0 },
         since: now,
