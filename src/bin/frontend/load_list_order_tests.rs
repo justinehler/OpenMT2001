@@ -321,7 +321,12 @@ fn load_held_scroll_track_bevel_survives_pointer_leave_and_resets_on_release() {
             writable_id: None,
         })
         .collect();
-    // Painting also visits the action buttons; give the asset-free fixture valid bounds.
+    // Painting also visits the metadata fields and action buttons.
+    for bounds in &mut load.bounds {
+        if *bounds == [0.; 4] {
+            *bounds = [340., 287., 588., 310.];
+        }
+    }
     for (i, part) in [22, 23, 24].into_iter().enumerate() {
         let left = 340. + i as f32 * 80.;
         load.bounds[part] = [left, 400., left + 70., 425.];
