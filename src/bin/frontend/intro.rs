@@ -113,6 +113,7 @@ fn sync_graphics_options(
     let mut changed = scene.apply_water_options(graphics.water_effects, graphics.detail)?;
     changed.extend(scene.apply_halo_options(graphics.halos, graphics.detail)?);
     changed.extend(scene.set_signal_distance(graphics.distance)?);
+    changed.extend(scene.set_street_furniture_distance(graphics.distance)?);
     let updates = changed
         .into_iter()
         .map(|i| (i, scene.draws[i].borrowed()))
@@ -1227,6 +1228,7 @@ enum FreshRequest {
         category: usize,
         reply: mpsc::Sender<Result<crate::build_panel::Context, String>>,
     },
+    WatchPlanning(std::sync::Weak<std::sync::Mutex<crate::build_panel::Activity>>),
     BuildDrag {
         category: usize,
         reply: mpsc::Sender<crate::build_panel::PlacementReply>,

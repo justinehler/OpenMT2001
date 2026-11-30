@@ -1128,11 +1128,12 @@ impl<'data> Session<'data> {
             *value = economy.word()? as i32;
         }
         economy.end()?;
-        events::restore(
+        events::restore_session(
             ext.required(13)?,
             &mut self.scripts.events,
             &mut self.scripts.runtime,
             self.roster.scripts.runtime(),
+            self.tutorial_state == 1,
         )?;
         // Native import recreates resident placement and increments category
         // counters. Placement is a constructor side effect, independent of the

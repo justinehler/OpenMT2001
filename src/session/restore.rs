@@ -1904,10 +1904,8 @@ impl<'data> Session<'data> {
                 &city.categories,
                 assets.image,
             )?;
-            // Native 470d10 also clears a 45-entry transient AI ranking
-            // memo at 7ff858 and its 801de8 valid count. The retained
-            // ranking query recomputes from this rebuilt city/catalog and
-            // has no persistent counterpart to clear.
+            // 0x470d10 resets the separate script-populated ranking memo.
+            self.roster.scripts.globals.reset_demand_memo();
         }
         // 4bbd20 opens with 4806b0 for the loaded decade, before its
         // category refresh, so a save loaded before 02:00 reschedules that

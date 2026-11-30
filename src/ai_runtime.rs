@@ -39,7 +39,7 @@ pub struct World<'a> {
     pub buildings: &'a [[u8; 0x394]],
     pub businesses: &'a mut [[u8; 0x220]],
     pub ownership: &'a mut crate::ai_ownership::Storage,
-    pub removed_business_kind: u32,
+    pub removed_business: crate::business_pool::RemovedBusiness,
     pub allocation_next: &'a mut u32,
     pub message_routing: Option<crate::player_messages::Routing>,
     pub global_reset: &'a mut u8,
@@ -323,12 +323,10 @@ fn finance(
             .ok_or("AI finance count exceeds ownership list")?
         {
             let slot = word(row, 4);
-            // Native 466fa0 reads the first b44 physical rows even after
-            // 46ae20 leaves a cleared -1 row among them. Index -1 reads
-            // 0x7a3fa8, the zero-initialized word before the business pool
-            // in this v1.4 fresh process (native_ai_finance_list_edges.py).
+            // 466fa0 scans the physical prefix without an active-byte or -1
+            // guard. business[-1]+0x20 aliases timetable row 94, hour 22.
             let balance = if slot == u32::MAX {
-                0.0
+                world.removed_business.balance
             } else {
                 let business = world
                     .businesses
@@ -704,7 +702,7 @@ fn liquidation_finalize(
             businesses: world.businesses,
             catalog: world.catalog,
             ownership: world.ownership,
-            removed_business_kind: world.removed_business_kind,
+            removed_business: world.removed_business,
             residents: world.residents,
             commodity_active: &world.commodity_active,
         },
@@ -938,6 +936,7 @@ fn maintain_businesses(
         businesses: world.businesses,
         catalog: world.catalog,
         entries,
+        removed_business: world.removed_business,
         counts: world.category_counts,
         identity: world.proposal_identity,
         prior: [0; 104],
@@ -1037,6 +1036,7 @@ fn portfolio_value(
             businesses: world.businesses,
             catalog: world.catalog,
             entries,
+            removed_business: world.removed_business,
             counts: world.category_counts,
             identity: world.proposal_identity,
             prior: [0; 104],
@@ -1068,7 +1068,7 @@ fn developed_target(
         businesses: world.businesses,
         catalog: world.catalog,
         ownership: world.ownership,
-        removed_business_kind: world.removed_business_kind,
+        removed_business: world.removed_business,
         residents: world.residents,
         commodity_active: &world.commodity_active,
     };
@@ -1259,6 +1259,7 @@ fn dispatch(
                         businesses: world.businesses,
                         catalog: world.catalog,
                         entries: &[],
+                        removed_business: world.removed_business,
                         counts: world.category_counts,
                         identity: world.proposal_identity,
                         prior: [0; 104],
@@ -1496,7 +1497,7 @@ pub fn advance(
                                         // tables. Finish the read-only traversal before that callback.
                                         let mut needs_fallback=false;
                                         let value=crate::ai_targets::perimeter_preference(player,id,
-                                            world.categories.get(id as usize).ok_or("AI perimeter category missing")?,world.buildings,world.businesses,
+                                            world.categories.get(id as usize).ok_or("AI perimeter category missing")?,world.buildings,world.businesses,world.removed_business.owner,
                                             |_,_|{needs_fallback=true;Ok(0)})?;
                                         if needs_fallback {
                                             crate::ai_targets::vacant_edge(player,&world.categories[id as usize]) as u32

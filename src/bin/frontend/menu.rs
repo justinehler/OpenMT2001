@@ -1872,22 +1872,9 @@ mod settings_route_tests {
             .unwrap()
             .join("US/language/usa");
         let scripts = openmt2001::fixtures::path("SCRIPTS");
-        let root = std::env::current_dir().unwrap().join(format!(
-            "target/settings-route-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let scratch_root = openmt2001::fixtures::ScratchDirectory::new("SETTINGS_ROUTE");
+        let root = scratch_root.0.clone();
         fs::create_dir_all(&root).unwrap();
-        struct Cleanup(std::path::PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.0);
-            }
-        }
-        let _cleanup = Cleanup(root.clone());
         let assets = Assets::load(
             &index,
             &archive,
@@ -2069,23 +2056,8 @@ mod desktop_quit_route_tests {
             .unwrap()
             .join("US/language/usa");
         let scripts = openmt2001::fixtures::path("SCRIPTS");
-        let parent = openmt2001::fixtures::scratch("QUIT_TEST_ROOT");
-        let root = parent.join(format!(
-            "desktop-quit-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&root).unwrap();
-        struct Cleanup(std::path::PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.0);
-            }
-        }
-        let _cleanup = Cleanup(root.clone());
+        let scratch_root = openmt2001::fixtures::ScratchDirectory::new("QUIT_TEST_ROOT");
+        let root = scratch_root.0.clone();
         let mut menu = Menu::new(
             Assets::load(
                 &index,
@@ -2340,22 +2312,9 @@ mod frontend_key_tests {
         let index = ArchiveIndex::parse(&directory, archive.len() as u64).unwrap();
         let parameter = openmt2001::fixtures::path("PARAMETERS");
         let exe = openmt2001::fixtures::path("EXE");
-        let root = openmt2001::fixtures::scratch("TEST_SCRATCH").join(format!(
-            "frontend-keys-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let scratch_root = openmt2001::fixtures::ScratchDirectory::new("TEST_SCRATCH");
+        let root = scratch_root.0.clone();
         fs::create_dir_all(&root).unwrap();
-        struct Cleanup(std::path::PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.0);
-            }
-        }
-        let _cleanup = Cleanup(root.clone());
         let mut menu = Menu::new(
             Assets::load(
                 &index,

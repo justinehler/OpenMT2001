@@ -1,11 +1,6 @@
 use super::*;
 use crate::save_menu::{self, PreparedAutosave, Target};
-use std::{
-    fs,
-    path::PathBuf,
-    sync::mpsc,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{fs, path::PathBuf, sync::mpsc};
 
 fn row(seed: u8, kind: u32) -> [u8; 196] {
     let mut bytes = std::array::from_fn(|i| (i as u8).wrapping_mul(73).wrapping_add(seed));
@@ -236,18 +231,7 @@ fn publication_and_retirement_have_one_ordered_boundary() {
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
-        let parent = crate::fixtures::scratch("TEST_SCRATCH");
-        fs::create_dir_all(&parent).unwrap();
-        let path = parent.join(format!(
-            "ui-save-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(crate::fixtures::unique_scratch("TEST_SCRATCH"))
     }
 }
 impl Drop for Scratch {

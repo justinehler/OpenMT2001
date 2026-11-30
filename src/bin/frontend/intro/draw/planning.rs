@@ -45,6 +45,16 @@ impl Intro {
                                             );
                                         }));
                                     }
+                                    if let Some(sender) = &view._fresh_session {
+                                        sender
+                                            .stall_send(
+                                                FreshRequest::WatchPlanning(
+                                                    std::sync::Arc::downgrade(&planning.activity),
+                                                ),
+                                                openmt2001::stall_site!("channel send"),
+                                            )
+                                            .map_err(|_| "Planner activity session disconnected")?;
+                                    }
                                     view.planning = Some(planning);
                                 }
                             }
@@ -57,7 +67,20 @@ impl Intro {
                     }
                 }
             }
+            // 0x4baa10 samples Primary's nonzero enabled byte. 0x43c090
+            // requires +348, !+34c and +345; moving and +1d do not gate 11.
+            let admitted = view.planning.is_some()
+                && if let Some(graph) = &view.ui_graph {
+                    let panel = graph.panel(camera_live::ui_graph::PanelId::G)?;
+                    graph.group(panel.group).enabled != 0
+                        && panel.draw_enabled != 0
+                        && panel.block34c == 0
+                        && panel.requested != 0
+                } else {
+                    view.city_layers().hud_visible()
+                };
             if let Some(planning) = &mut view.planning {
+                planning.activity(admitted)?;
                 let occupied = view
                     .live_status
                     .as_ref()

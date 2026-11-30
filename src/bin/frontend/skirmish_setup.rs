@@ -169,7 +169,7 @@ impl State {
         if !self.visible || !self.name_focused {
             return;
         }
-        for b in text.bytes().filter(|b| (32..=126).contains(b)) {
+        for b in text.chars().filter_map(openmt2001::code_page::windows_1252) {
             if self.name.len() == 16 {
                 break;
             }
@@ -471,15 +471,7 @@ impl SetupPanel {
             .strings
             .first()
             .ok_or("missing active language mapping")?;
-        bytes
-            .iter()
-            .map(|b| {
-                b.checked_sub(32)
-                    .and_then(|i| map.get(i as usize))
-                    .copied()
-                    .ok_or("unmapped setup text".into())
-            })
-            .collect()
+        openmt2001::prompt_format::map_text(bytes, map).ok_or("unmapped setup text".into())
     }
     fn record_text(&self, level: &Level, title: bool) -> Result<Vec<u8>, String> {
         match level.labels() {
@@ -1574,6 +1566,23 @@ mod map_catalog_state_tests {
         assert_eq!(state.name.len(), 15);
         state.set_session_name(b"Game night");
         assert_eq!(state.name, b"Game night");
+    }
+    #[test]
+    fn session_name_entry_keeps_code_page_bytes_and_sixteen_byte_limit() {
+        let mut state = state();
+        state.name.clear();
+        state.text("ignored");
+        assert!(state.name.is_empty());
+        state.name_focused = true;
+        state.text("Café東京 €’\n");
+        assert_eq!(state.name, b"Caf\xe9 \x80\x92");
+        state.text(&"ü".repeat(20));
+        assert_eq!(state.name.len(), 16);
+        assert_eq!(&state.name[7..], &[0xfc; 9]);
+        state.backspace();
+        assert_eq!(state.name.len(), 15);
+        state.text("é");
+        assert_eq!(state.name[15], 0xe9);
     }
     fn state() -> State {
         State {

@@ -1067,6 +1067,9 @@ impl SceneInputs {
                                     openmt2001::stall_site!("channel send"),
                                 );
                             }
+                            FreshRequest::WatchPlanning(activity) => {
+                                host.watch_planner(activity);
+                            }
                             FreshRequest::BuildDrag { category, reply } => {
                                 let result = (|| {
                                     session.clear_build_preview(assets.image)?;

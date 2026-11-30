@@ -2,7 +2,9 @@
 //!
 //! This implements the recovered profile bindings, not the complete scenario
 //! initializer or original userdata interface. Unrecovered methods fail in Lua.
+mod globals;
 mod recovery;
+pub use globals::Globals;
 
 use crate::lua4::{Runtime, Value};
 use crate::player_messages::Players;
@@ -19,6 +21,8 @@ pub struct AiScript {
     pub scores: crate::ai_parameters::Scores,
     twiddle_thumbs: [bool; 10],
     bootstrap_events: Vec<crate::script_events::Event>,
+    /// Live global records registered by 0x4d72c0, shared by every AI character.
+    pub globals: Globals,
 }
 
 /// State touched by original4d7a80 after the player roster is constructed.
@@ -122,11 +126,13 @@ impl AiScript {
             Err("unexpected binding initialization call".into())
         })?;
         runtime.register_number_properties("AiScores", 100)?;
+        globals::register(&mut runtime)?;
         Ok(Self {
             runtime,
             scores: Default::default(),
             twiddle_thumbs: [false; 10],
             bootstrap_events: Vec::new(),
+            globals: Globals::default(),
         })
     }
 
@@ -292,6 +298,8 @@ impl AiScript {
                     players,
                     &mut self.scores,
                     &mut self.twiddle_thumbs,
+                    &mut self.globals,
+                    &mut |event| self.bootstrap_events.push(event),
                     id,
                     args,
                     current_hour,
@@ -306,6 +314,8 @@ impl AiScript {
                     players,
                     &mut self.scores,
                     &mut self.twiddle_thumbs,
+                    &mut self.globals,
+                    &mut |event| self.bootstrap_events.push(event),
                     id,
                     args,
                     current_hour,
@@ -375,6 +385,8 @@ impl AiScript {
                 players,
                 &mut self.scores,
                 &mut self.twiddle_thumbs,
+                &mut self.globals,
+                &mut |event| self.bootstrap_events.push(event),
                 id,
                 args,
                 current_hour,
@@ -451,9 +463,9 @@ impl AiScript {
         current_hour: i32,
         world: Option<&mut dyn selection::Context>,
     ) -> Result<(), String> {
-        if let Some(pending) =
-            self.trigger_in(profiles, players, event, argument, current_hour, world)?
-        {
+        let pending = self.trigger_in(profiles, players, event, argument, current_hour, world);
+        self.admit_pending(events);
+        if let Some(pending) = pending? {
             events.append_owned(crate::script_events::Owner::Ai, pending);
         }
         Ok(())
@@ -485,14 +497,12 @@ impl AiScript {
         }
         impl<P: Players> crate::script_events::Host for Host<'_, P> {
             fn admit_pending(&mut self, events: &mut crate::script_events::Events) {
-                for event in self.script.bootstrap_events.drain(..) {
-                    events.append_owned(crate::script_events::Owner::Ai, event);
-                }
+                self.script.admit_pending(events);
             }
             fn invoke(
                 &mut self,
                 event: crate::script_events::Event,
-                _: &mut crate::script_events::Events,
+                events: &mut crate::script_events::Events,
             ) -> Result<Option<f64>, String> {
                 self.script.runtime.call_reference(
                     event.reference,
@@ -504,6 +514,10 @@ impl AiScript {
                             self.players,
                             &mut self.script.scores,
                             &mut self.script.twiddle_thumbs,
+                            &mut self.script.globals,
+                            &mut |event| {
+                                events.append_owned(crate::script_events::Owner::Ai, event)
+                            },
                             id,
                             args,
                             self.hour,
@@ -522,6 +536,13 @@ impl AiScript {
             players,
             hour: current_hour,
             world,
+        }
+    }
+
+    /// Attach events admitted before a live shared queue was available.
+    pub(crate) fn admit_pending(&mut self, events: &mut crate::script_events::Events) {
+        for event in self.bootstrap_events.drain(..) {
+            events.append_owned(crate::script_events::Owner::Ai, event);
         }
     }
 
@@ -621,11 +642,16 @@ fn dispatch(
     players: &mut impl Players,
     scores: &mut crate::ai_parameters::Scores,
     twiddle_thumbs: &mut [bool; 10],
+    globals: &mut Globals,
+    admit: &mut dyn FnMut(crate::script_events::Event),
     id: u32,
     args: &[Value],
     current_hour: i32,
     world: &mut Option<&mut dyn selection::Context>,
 ) -> Result<Option<f64>, String> {
+    if id >= globals::FIRST_ID {
+        return globals::handle(globals, admit, id, args, current_hour);
+    }
     if id == 100 || id == 101 {
         let Some(Value::Bytes(key)) = args.first() else {
             return Err("AI score property requires a string key".into());
