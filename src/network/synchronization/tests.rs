@@ -44,6 +44,24 @@ fn retains_one_group_zero_task_and_reenables_without_resetting_accumulator() {
     assert_eq!(tasks[3][0], 0);
 }
 #[test]
+fn new_session_reuses_the_process_command_timer() {
+    let (_, binding, _) = owner();
+    let mut tasks = crate::timers::startup_tasks([0x5a; 20]);
+    let mut previous = Synchronization::new(binding, true, 0, vec![Some(0), Some(4)]).unwrap();
+    let id = previous.enable(&mut tasks).unwrap();
+    tasks[id][0] = 0;
+    tasks[id][12..16].copy_from_slice(&123f32.to_le_bytes());
+    let retained = tasks.clone();
+    drop(previous);
+    let mut next = Synchronization::new(binding, false, 4, vec![Some(0), Some(4)]).unwrap();
+    assert_eq!(next.enable(&mut tasks).unwrap(), id);
+    assert_eq!(tasks.len(), retained.len());
+    assert_eq!(&tasks[id][1..], &retained[id][1..]);
+    assert_eq!(tasks[id][0], 1);
+    assert!(!next.barrier.active);
+}
+
+#[test]
 fn barrier_waits_for_real_ack_excludes_inactive_and_uses_send_result() {
     let mut barrier = Barrier::default();
     let mut pause = crate::pause::State::default();
