@@ -251,6 +251,7 @@ impl Route {
                 let outcome = r.activate(id)?;
                 match outcome {
                     roster::Outcome::Back(_) => {
+                        //4a212a presents the same setup panel selected at4991a0.
                         self.setup.as_mut().ok_or("setup missing")?.visible = true;
                         self.keyboard = None;
                     }
@@ -450,6 +451,92 @@ mod tests {
 mod route_contract_tests {
     use super::*;
     #[test]
+    fn offline_lobby_back_returns_to_setup_and_skirmish_can_reopen() {
+        // A zeroed option table in a minimal PE; no original assets are needed.
+        let mut exe = vec![0; 0x200 + 7 * 24];
+        exe[..2].copy_from_slice(b"MZ");
+        exe[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+        exe[0x40..0x44].copy_from_slice(b"PE\0\0");
+        exe[0x44..0x46].copy_from_slice(&0x14cu16.to_le_bytes());
+        exe[0x46..0x48].copy_from_slice(&1u16.to_le_bytes());
+        exe[0x54..0x56].copy_from_slice(&32u16.to_le_bytes());
+        exe[0x58..0x5a].copy_from_slice(&0x10bu16.to_le_bytes());
+        exe[0x74..0x78].copy_from_slice(&openmt2001::skirmish::OPTION_BASE.to_le_bytes());
+        exe[0x88..0x8c].copy_from_slice(&(7u32 * 24).to_le_bytes());
+        exe[0x8c..0x90].copy_from_slice(&0x200u32.to_le_bytes());
+        let options =
+            openmt2001::skirmish::Options::from_pe(&PeImage::parse(&exe).unwrap()).unwrap();
+        let scripts = openmt2001::fixtures::scratch("SKIRMISH_ROUTE").join(format!(
+            "back-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(scripts.join("MAPS/Multiplayer")).unwrap();
+        let mut route = Route {
+            press: None,
+            keyboard: None,
+            setup_panel: setup::SetupPanel::inert(options),
+            roster_panel: roster::RosterPanel::inert(vec![]),
+            setup: None,
+            roster: None,
+            executable: exe,
+            scripts: scripts.clone(),
+            strings: vec![],
+            map: vec![],
+            profile: vec![],
+            token: 0,
+            save_root: PathBuf::new(),
+            metadata: [vec![], vec![]],
+            request: None,
+            busy: false,
+        };
+        route
+            .open(Catalog::default(), b"Player", 0, PathBuf::new())
+            .unwrap();
+        route.setup.as_mut().unwrap().visible = false;
+        let domain = openmt2001::skirmish::roster::Roster::new(
+            b"Player",
+            0,
+            std::array::from_fn(|_| b"AI".to_vec()),
+            [0; 6],
+        )
+        .unwrap();
+        route.roster = Some(
+            roster::State::open(
+                setup::Handoff {
+                    level_id: 300001,
+                    directory: b"net1".to_vec(),
+                    map: b"empty.lua".to_vec(),
+                    objective_kind: 6,
+                    objective_target: 3500.,
+                    difficulty: 1,
+                    session_name: b"Player".to_vec(),
+                },
+                domain,
+            )
+            .unwrap(),
+        );
+        assert!(route.visible());
+        route.keyboard = Some(PointerTarget::Roster(24));
+        route.activate_target(route.keyboard, None).unwrap();
+        assert!(route.visible());
+        assert!(route.setup.as_ref().unwrap().visible);
+        assert!(!route.roster.as_ref().unwrap().visible);
+        assert_eq!(route.keyboard, None);
+        assert!(route.request.is_none());
+        route
+            .open(Catalog::default(), b"Player", 0, PathBuf::new())
+            .unwrap();
+        assert!(route.visible());
+        assert!(route.setup.as_ref().unwrap().visible);
+        assert!(route.roster.is_none());
+        fs::remove_dir_all(scripts).unwrap();
+    }
+
+    #[test]
     fn roster_handoff_preserves_identity_and_back_then_compacts_explicit_ai() {
         let handoff = setup::Handoff {
             level_id: 300001,
@@ -468,8 +555,8 @@ mod route_contract_tests {
         state.activate(15).unwrap();
         assert!(state.enabled(25));
         state.activate(18).unwrap();
-        assert!(!state.enabled(25));
-        state.activate(18).unwrap();
+        assert!(state.roster.slots()[0].ready);
+        assert!(state.enabled(25));
         let roster::Outcome::Back(back) = state.activate(24).unwrap() else {
             panic!("Back")
         };

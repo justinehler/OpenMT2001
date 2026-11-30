@@ -13,6 +13,7 @@ struct AiEvents<'a, 'b> {
     roster: &'a std::cell::RefCell<&'b mut level_startup::Roster>,
     city: &'a std::cell::RefCell<&'b mut level_startup::City>,
     hour: i32,
+    image: &'a crate::pe::PeImage<'a>,
 }
 impl crate::script_events::Host for AiEvents<'_, '_> {
     fn invoke(
@@ -28,10 +29,46 @@ impl crate::script_events::Host for AiEvents<'_, '_> {
                 scripts,
                 profiles,
                 manager,
+                ai_ownership,
                 ..
             } = &mut **roster;
+            let city = &mut **city;
+            let mut planner = crate::ai_script::planning::World {
+                image: self.image,
+                parameters: city.building_parameters,
+                categories: &city.categories,
+                buildings: &city.buildings,
+                catalog: &city.catalog.info,
+                products: &city.catalog.products,
+                commodities: &city.commodities.rows,
+                residents: &city.ledgers.residents,
+                components: &mut city.construction_components,
+                hour: self.hour,
+                mode: city.objective.kind as u32,
+                allowance: i32::from_le_bytes(
+                    self.image
+                        .at(0x541c7c, 4)?
+                        .try_into()
+                        .map_err(|_| "AI allowance truncated")?,
+                ),
+                discount: self.image.f32_at(0x53be78)?,
+                affordability_override: false,
+            };
+            let mut context = crate::ai_script::selection::World {
+                planner: Some(&mut planner),
+                catalog: &city.catalog.info,
+                products: &city.catalog.products,
+                ownership: &*ai_ownership,
+                buildings: &city.buildings,
+                businesses: &mut city.ledgers.businesses,
+            };
             scripts
-                .event_host(profiles, &mut manager.players, self.hour)
+                .event_host_in(
+                    profiles,
+                    &mut manager.players,
+                    self.hour,
+                    Some(&mut context),
+                )
                 .invoke(event, events)
         };
         roster.collect_accounts(&mut city)?;
@@ -117,40 +154,9 @@ fn commit_outcomes(
     Ok(())
 }
 
-/// 0x4e1db0 and 0x4e10c0 close this peer's transport and clear networking:
-/// the game carries on as a local one (0x93bbb9 and the host flag cleared).
-/// Dropping the link ends its worker and transport.
-fn end_network(
-    connected: &mut Option<crate::network::SessionLink>,
-    scheduler: &mut scheduler::Controls,
-    hourly: &mut hourly::Controls,
-) {
-    if connected.take().is_some() {
-        scheduler.network_enabled = false;
-        scheduler.network_override = false;
-        hourly.network_enabled = false;
-        hourly.network_override = false;
-    }
-}
-
-/// `Session::end_connected` over the fields it uses, for a caller that holds
-/// other parts of the session (Options > Quit borrows the level catalog).
-/// Every quit path settles the network this way, so the other peers see this
-/// player leave as a lost connection (0x4e2740 -> 0x450670), and a client
-/// whose host quit loses its host.
-pub fn end_connected(
-    connected: &mut Option<crate::network::SessionLink>,
-    network_command_timer: Option<usize>,
-    timers: &mut [crate::timers::Task],
-    scheduler: &mut scheduler::Controls,
-    hourly: &mut hourly::Controls,
-) -> Result<(), String> {
-    if connected.is_none() {
-        return Ok(());
-    }
-    end_network(connected, scheduler, hourly);
-    crate::player_elimination::finish_local(network_command_timer, timers)
-}
+mod connected_end;
+use connected_end::elimination_end;
+pub use connected_end::end_connected;
 
 /// Finish the ordered role handoff before the Session reactivates its AI.
 pub(crate) fn promote_connection(
@@ -307,13 +313,12 @@ impl Session<'_> {
         // pending flags are retained, matching the original.
         self.reactivate_computer_players(image, false)
     }
-    /// Original 0x4ba1d0's network settlement when a result ends the game on
-    /// a peer that is still connected: 0x4e10c0 closes the transport, then
-    /// 0x450470 disables the network task. A peer whose own player was
-    /// removed already left at that removal (0x48ca40 -> 0x4e1db0, 0x450470).
+    /// Result and Options quit share 0x4ba1d0's roster-dependent network
+    /// settlement. Elimination uses only local end (0x48ca40 -> 0x4e1db0).
     pub fn end_connected(&mut self, policy: &mut Policy) -> Result<(), String> {
         end_connected(
             &mut self.connected,
+            &self.roster.manager.players,
             self.network_command_timer,
             &mut self.hooks.timers,
             &mut policy.scheduler,
@@ -429,6 +434,10 @@ impl Session<'_> {
                 .hooks
                 .script_prompt()
                 .is_some_and(|r| r.dismissal_id == argument as u32);
+        let procedural = std::cell::RefCell::new(crate::map_script::procedural::Context {
+            random: &mut self.procedural_random_state,
+            selected: &mut self.building_selection,
+        });
         let script_random = std::cell::RefCell::new(&mut self.script_random_state);
         let mut context = self.world.script_context(
             assets.image,
@@ -444,6 +453,7 @@ impl Session<'_> {
             },
         )?;
         context.script_random = Some(&script_random);
+        context.procedural = Some(&procedural);
         let mut geometry = crate::building_geometry::BuildingGeometry::new(
             assets.board,
             assets.file,
@@ -555,6 +565,10 @@ impl Session<'_> {
             ],
             prior: policy.player_message_prior,
         });
+        let procedural = std::cell::RefCell::new(crate::map_script::procedural::Context {
+            random: &mut self.procedural_random_state,
+            selected: &mut self.building_selection,
+        });
         let script_random = std::cell::RefCell::new(&mut self.script_random_state);
         let mut script_context = self.world.script_context(
             image,
@@ -570,6 +584,7 @@ impl Session<'_> {
             },
         )?;
         script_context.script_random = Some(&script_random);
+        script_context.procedural = Some(&procedural);
         let mut geometry = crate::building_geometry::BuildingGeometry::new(
             board,
             assets.file,
@@ -726,12 +741,13 @@ impl Session<'_> {
                                                 tutorial_state: self.tutorial_state,
                                                 result_present: self.result_presentation.is_some(),
                                                 script_random_state: **script_random.borrow(),
+                                                procedural_random_state: *procedural.borrow().random,
                                                 credit_random_state: self.credit_random_state,
                                                 particle_random_state: self.particle_random_state,
                                                 allocation_next: messages.borrow().arena.next,
                                                 static_rng_tail_next: self.static_rng_tail_next,
                                                 build_random_state: self.build_random_state,
-                                                building_selection: self.building_selection,
+                                                building_selection: *procedural.borrow().selected,
                                             };
                                             let mut request=crate::session_save::SaveRequest {projection:Some(projection),image};
                                             boundary(Event::Autosave(&mut request),clock)?;
@@ -1039,7 +1055,7 @@ impl Session<'_> {
                             let bindings = &mut self.scripts.bindings;
                             let roster = std::cell::RefCell::new(&mut self.roster);
                             let script_city = std::cell::RefCell::new(&mut *city);
-                            let mut ai = AiEvents { roster: &roster, city: &script_city, hour: clock.hour() as i32 };
+                            let mut ai = AiEvents { roster: &roster, city: &script_city, hour: clock.hour() as i32, image };
                             let result = self.scripts.runtime.tick_events_with_ai(&mut self.scripts.events, &mut |vm,invocation,events|{
                                     let mut city = script_city.borrow_mut();
                                     let city = &mut **city;
@@ -1138,7 +1154,6 @@ impl Session<'_> {
                             };
                             let mut outgoing_auctions=Vec::new();
                             let mut prepared_room=false;
-                            let mut network_ended=false;
                             self.live_commands.drain_scheduling(&mut clocks, |command,enqueue| {
                                 if self.connected.is_some() && !matches!(command,live_commands::Command::Auction{..}|live_commands::Command::CategoryReady{..}|live_commands::Command::PropertyTransfer {..}|live_commands::Command::Build(_)|live_commands::Command::Demolish(_)|live_commands::Command::Open(_)|live_commands::Command::Convert(_)|live_commands::Command::SellBusiness(_)|live_commands::Command::Takeover(_)|live_commands::Command::Terms(_)|live_commands::Command::EventCard(_)
                                     // Kind 9 status and kind 10 removal of a departed player (0x450670).
@@ -1189,13 +1204,11 @@ impl Session<'_> {
                                         enqueue(live_commands::Command::CategoryReady{category},crate::local_commands::Schedule::Normal{due:normal_tick})
                                     }else if let live_commands::Event::Outcome(crate::outcome_notice::Call::Timers(timers))=event {
                                         timers.apply(&mut hooks.borrow_mut().timers);Ok(())
-                                    }else if matches!(event,live_commands::Event::Elimination(crate::player_elimination::Call::NetworkFinalize)) {
-                                        // 0x48ca40 removing this peer's own player: 0x4e1db0 ends
-                                        // the network with keep-transport 0, after this drain.
-                                        network_ended=true;Ok(())
-                                    }else if matches!(event,live_commands::Event::Elimination(crate::player_elimination::Call::FinishLocal)) {
-                                        crate::player_elimination::finish_local(self.network_command_timer,&mut hooks.borrow_mut().timers)?;
-                                        boundary(Event::Command(event),clock).map(|_|())
+                                    }else if let live_commands::Event::Elimination(call @ (crate::player_elimination::Call::NetworkFinalize | crate::player_elimination::Call::FinishLocal))=event {
+                                        elimination_end(call,&mut self.connected,self.network_command_timer,&mut hooks.borrow_mut().timers,scheduler,&mut context.hourly)?;
+                                        if matches!(call,crate::player_elimination::Call::FinishLocal) {
+                                            boundary(Event::Command(event),clock).map(|_|())
+                                        }else{Ok(())}
                                     }else{
                                         command_modal_speed(&event, scheduler);
                                         boundary(Event::Command(event), clock).map(|_| ())
@@ -1212,9 +1225,6 @@ impl Session<'_> {
                                     connection.commands.submit_auction(&connection.worker,descriptor,additional,&mut self.live_commands,&mut runtime.city.categories,clock.timing[0])?;
                                 }
                             }
-                            if network_ended {
-                                end_network(&mut self.connected, scheduler, &mut context.hourly);
-                            }
                             // 0x481680 tests the pause latch 0x8b22d8 right after
                             // this drain. A pause raised earlier in the batch (a
                             // timed tip calling Game.Pause, say) still costs this
@@ -1230,7 +1240,7 @@ impl Session<'_> {
                                 city,
                                 roster: &self.roster,
                                 commands: &mut self.live_commands,
-                                selected: &mut self.building_selection,
+                                selected: procedural.borrow_mut().selected,
                             }
                             .advance_with_submission(
                                 clock.timing[0],

@@ -70,17 +70,28 @@ fn loads_supplied_original_saves_into_sessions() {
 fn native_targeted_save_load_matches_live_dispatch() {
     std::thread::Builder::new()
         .stack_size(32 * 1024 * 1024)
-        .spawn(|| loads_supplied_original_saves_into_sessions_inner_mode(true))
+        .spawn(|| loads_supplied_original_saves_into_sessions_inner_mode(true, false))
         .unwrap()
         .join()
         .unwrap();
 }
 
 fn loads_supplied_original_saves_into_sessions_inner() {
-    loads_supplied_original_saves_into_sessions_inner_mode(false);
+    loads_supplied_original_saves_into_sessions_inner_mode(false, false);
 }
 
-fn loads_supplied_original_saves_into_sessions_inner_mode(targeted_only: bool) {
+#[test]
+#[ignore = "requires original v1.4 assets and SAVE_ONE; rival modal native load continuation"]
+fn native_rival_modal_save_load_matches_live_dispatch() {
+    std::thread::Builder::new()
+        .stack_size(32 * 1024 * 1024)
+        .spawn(|| loads_supplied_original_saves_into_sessions_inner_mode(false, true))
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn loads_supplied_original_saves_into_sessions_inner_mode(targeted_only: bool, rival_only: bool) {
     let read = |name| fs::read(openmt2001::fixtures::path(name)).unwrap();
     let executable = read("OPENMT2001_EXE");
     let image = openmt2001::pe::PeImage::parse(&executable).unwrap();
@@ -139,9 +150,13 @@ fn loads_supplied_original_saves_into_sessions_inner_mode(targeted_only: bool) {
         };
         let load = |saved_bytes: &[u8]| Session::load_original(inputs(), policy(), saved_bytes);
         let session = load(&saved).unwrap();
-        if targeted_only {
+        if targeted_only || rival_only {
             if businesses != 0 {
-                targeted_native_load(&saved, &image, &board, &file, load);
+                if rival_only {
+                    rival_modal_test::rival_native_load(&saved, &image, &board, &file, load);
+                } else {
+                    targeted_native_load(&saved, &image, &board, &file, load);
+                }
             }
             continue;
         }
@@ -2340,3 +2355,6 @@ fn supplied_save_state_equal(
 #[path = "session_restore_targeted_test.rs"]
 mod targeted_test;
 use targeted_test::targeted_native_load;
+
+#[path = "session_restore_rival_modal_test.rs"]
+mod rival_modal_test;
