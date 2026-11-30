@@ -151,6 +151,14 @@ mod presentation_tests {
         world.controller(true);
         assert_eq!(world.category, Some(2), "UI return precedes cache footer");
         world.pointer.occupied = false;
+        world.pointer.strategic = false;
+        world.controller(true);
+        assert_eq!(
+            world.category,
+            Some(2),
+            "a nonstrategic miss retains the cache"
+        );
+        world.pointer.strategic = true;
         world.controller(true);
         assert_eq!(world.category, None, "empty strategic map retires cache");
     }

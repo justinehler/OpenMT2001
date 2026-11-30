@@ -196,7 +196,7 @@ impl Intro {
                     locator.world_frame(
                         world_visible,
                         openmt2001::strategic_inputs::activity::WorldPointer {
-                            strategic: view.strategic,
+                            strategic: world_visible,
                             occupied: world_occupied,
                             inside_report,
                             property: hovered.and_then(|hit| {
