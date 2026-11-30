@@ -123,7 +123,7 @@ impl Fixture {
                 self.args(
                     flag,
                     handle,
-                    HANDLES + (i / 2 & !3) as u32 * 16,
+                    HANDLES + ((i / 2) & !3) as u32 * 16,
                     CODE + 0xff30,
                 );
             }
