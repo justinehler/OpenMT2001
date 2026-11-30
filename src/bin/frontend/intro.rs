@@ -231,7 +231,10 @@ impl Assets {
         let build_file = read(paths.scene.join("BuildEditorModels/BuildFile.dat"))?;
         let executable = read(paths.executable)?;
         let game_data = Arc::new(openmt2001::executable::game_data::extract(
-            &openmt2001::pe::PeImage::parse(&executable)?,
+            &openmt2001::pe::PeImage::parse(&executable)?.with_native_text_rows(
+                openmt2001::packed_language::PackedLanguage::load(&paths.language.join("tycoon"))?
+                    .native_row_count(),
+            ),
             capabilities.clone(),
         )?);
         let (process_runtime, activity) =

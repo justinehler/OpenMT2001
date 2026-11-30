@@ -8,6 +8,7 @@ use crate::executable::{
 };
 
 pub struct PeImage<'a> {
+    native_text_rows: Option<usize>,
     view: View<'a>,
     retained_data: Option<&'a crate::game_data::GameDataStore>,
     named_data: std::sync::OnceLock<Result<crate::game_data::GameDataStore, String>>,
@@ -31,6 +32,7 @@ impl<'a> PeImage<'a> {
     /// This assumes the current 1.4 layout; it does not detect or adapt a build.
     pub fn parse(bytes: &'a [u8]) -> Result<Self, String> {
         Ok(Self {
+            native_text_rows: None,
             retained_data: None,
             named_data: std::sync::OnceLock::new(),
             registrations: std::sync::OnceLock::new(),
@@ -46,6 +48,7 @@ impl<'a> PeImage<'a> {
     /// Borrow validated raw/normalized/derived data from its shared owner.
     pub fn resolved(data: &'a ExecutableData) -> Self {
         Self {
+            native_text_rows: None,
             retained_data: None,
             named_data: std::sync::OnceLock::new(),
             view: View::Resolved(data),
@@ -120,6 +123,68 @@ impl<'a> PeImage<'a> {
             Some(namespace) => namespace
                 .canonical_key(NativeTextRow(native))
                 .map_or(i32::MAX as u32, |key| key.0),
+        }
+    }
+
+    /// The selected source bank supplies the extraction bound independently
+    /// of canonical key count (older banks can have inserted/deleted rows).
+    pub fn with_native_text_rows(mut self, rows: usize) -> Self {
+        self.native_text_rows = Some(rows);
+        self
+    }
+
+    pub(crate) fn checked_text_id(&self, native: u32) -> Option<u32> {
+        let key = self.canonical_text_id(native);
+        let source_rows = self
+            .text_namespace
+            .get()
+            .and_then(|ns| ns.as_ref())
+            .map(|ns| ns.native_row_count());
+        let limit = self
+            .native_text_rows
+            .or(source_rows)
+            .unwrap_or(crate::executable::text::UI_TEXT_KEYS);
+        (native <= i32::MAX as u32 && (native as usize) < limit && key != i32::MAX as u32)
+            .then_some(key)
+    }
+
+    /// A supplied resolver's family is authoritative, including explicit
+    /// absence. Structural extraction must never retry a failed located item
+    /// at the legacy native address.
+    pub(crate) fn located_family(
+        &self,
+        start: u32,
+        len: usize,
+    ) -> Option<Result<&[u8], crate::game_data::Absence>> {
+        match &self.view {
+            View::Resolved(data)
+                if data.resolution().bindings().iter().any(|b| {
+                    b.schema.span.start.0 == start && b.schema.span.len as usize == len
+                }) =>
+            {
+                use crate::{
+                    executable::{resolver::ResolveError, schema::DependencyState},
+                    game_data::Absence,
+                };
+                Some(
+                    data.span(CanonicalSpan {
+                        start: CanonicalVa(start),
+                        len: len as u32,
+                    })
+                    .map(|span| span.bytes)
+                    .map_err(|error| match error {
+                        ResolveError::Ambiguous(_) => Absence::Ambiguous,
+                        ResolveError::Unresolved(_) => Absence::Missing,
+                        ResolveError::Unavailable(value) => match value.state {
+                            DependencyState::Missing => Absence::Missing,
+                            DependencyState::Ambiguous => Absence::Ambiguous,
+                            DependencyState::Malformed => Absence::Malformed,
+                        },
+                        _ => Absence::Malformed,
+                    }),
+                )
+            }
+            _ => None,
         }
     }
 

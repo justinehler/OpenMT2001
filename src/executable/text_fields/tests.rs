@@ -44,6 +44,9 @@ fn fixture() -> Vec<u8> {
         for i in 0..count {
             let row = (base - 0x530000) as usize + 0x200 + i * stride;
             bytes[row..row + stride].fill(3);
+            if base == 0x53a960 || base == 0x53be98 {
+                put(&mut bytes, row, i as u32);
+            }
             for &offset in labels {
                 put(&mut bytes, row + offset, 3);
             }
@@ -134,6 +137,217 @@ fn inverse_identity_rejects_aliased_roles_and_unknowns_keep_existing_ids() {
         mapped.text_id(TextEntry::BusinessName(0)).unwrap(),
         i32::MAX as u32
     );
+}
+
+fn moved_fixture() -> Vec<u8> {
+    let mut bytes = fixture();
+    for (old, new, len) in [(0xab60, 0xd000, 45 * 116), (0xc098, 0xf000, 32 * 28)] {
+        bytes.copy_within(old..old + len, new);
+        bytes[old..old + len].fill(0);
+        // The legacy fields still contain valid IDs, but unrelated meanings.
+        for offset in [4, 8] {
+            put(&mut bytes, old + offset, 1);
+        }
+    }
+    bytes
+}
+
+#[test]
+fn moved_catalogues_resolve_all_labels_before_namespace_conversion() {
+    let bytes = moved_fixture();
+    let (ns, off, bin) = namespace();
+    let image = PeImage::parse(&bytes)
+        .unwrap()
+        .with_text_namespace(ns.clone());
+    let bank = PackedLanguage::parse_with_namespace(&off, bin, ns).unwrap();
+    for (count, entries) in [
+        (
+            45,
+            [
+                TextEntry::BusinessName as fn(u32) -> TextEntry<'static>,
+                TextEntry::BusinessPlural,
+            ],
+        ),
+        (
+            32,
+            [TextEntry::CommodityName, TextEntry::CommodityShortName],
+        ),
+    ] {
+        for i in 0..count {
+            for entry in entries {
+                let key = image.text_id(entry(i)).unwrap();
+                assert_eq!(key, 1);
+                assert_eq!(
+                    bank.row(key).unwrap(),
+                    bank.native_row(NativeTextRow(3)).unwrap()
+                );
+            }
+        }
+    }
+    // Retained named data wins even when a later facade has different bytes.
+    let data = image.game_data().unwrap();
+    let other = fixture();
+    let retained = PeImage::with_game_data(&other, data).unwrap();
+    assert_eq!(retained.text_id(TextEntry::BusinessName(44)).unwrap(), 1);
+}
+
+#[test]
+fn missing_ambiguous_and_out_of_bank_labels_degrade_once_without_city_failure() {
+    use crate::game_data::{Absence, Availability, BUSINESS_LABELS, COMMODITY_LABELS};
+    for reason in [Absence::Missing, Absence::Ambiguous, Absence::Malformed] {
+        let mut bytes = moved_fixture();
+        match reason {
+            Absence::Missing => bytes[0xd000..0xd000 + 45 * 116].fill(0),
+            Absence::Ambiguous => bytes.copy_within(0xd000..0xd000 + 45 * 116, 0x6000),
+            // Exactly the source-bank extent is invalid, though it fits the
+            // canonical key space. Validation must precede conversion.
+            _ => put(&mut bytes, 0xd000 + 44 * 116 + 8, 4),
+        }
+        let report = crate::executable::notice::Report::default();
+        let _scope = report.enter();
+        let image = PeImage::parse(&bytes).unwrap().with_native_text_rows(4);
+        let data = image.game_data().unwrap();
+        assert_eq!(
+            data.info(&BUSINESS_LABELS.id()).unwrap().availability,
+            Availability::Unavailable(reason)
+        );
+        assert!(data.get(COMMODITY_LABELS).is_ok());
+        for _ in 0..3 {
+            assert_eq!(
+                image.text_id(TextEntry::BusinessName(0)).unwrap(),
+                i32::MAX as u32
+            );
+        }
+        assert_eq!(
+            report
+                .notices()
+                .iter()
+                .filter(|n| n.feature == "Business labels")
+                .count(),
+            1
+        );
+        assert!(data.require_city("any_city").is_ok());
+    }
+}
+
+#[test]
+fn every_label_field_rejects_out_of_bank_and_negative_native_ids() {
+    use crate::game_data::{Absence, BUSINESS_LABELS, COMMODITY_LABELS};
+    for (offset, key) in [(0xd000, BUSINESS_LABELS), (0xf000, COMMODITY_LABELS)] {
+        for field in [4, 8] {
+            for native in [4, i32::MAX as u32, u32::MAX] {
+                let mut bytes = moved_fixture();
+                put(&mut bytes, offset + field, native);
+                let image = PeImage::parse(&bytes).unwrap().with_native_text_rows(4);
+                assert_eq!(
+                    image.game_data().unwrap().get(key).unwrap_err().reason,
+                    Absence::Malformed
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn located_absence_is_authoritative_even_when_native_tables_look_valid() {
+    use crate::game_data::{Absence, BUSINESS_LABELS};
+    for (state, reason) in [
+        (DependencyState::Missing, Absence::Missing),
+        (DependencyState::Ambiguous, Absence::Ambiguous),
+        (DependencyState::Malformed, Absence::Malformed),
+    ] {
+        let source = ExecutableData::resolve(
+            fixture(),
+            Resolution::new(
+                vec![Binding {
+                    schema: Schema {
+                        id: SchemaId(4000),
+                        span: CanonicalSpan {
+                            start: CanonicalVa(0x53a960),
+                            len: 45 * 116,
+                        },
+                        kind: SchemaKind::Table {
+                            count: 45,
+                            stride: 116,
+                        },
+                    },
+                    source: BindingSource::Unavailable(crate::executable::schema::Unavailable {
+                        feature: "Business labels".into(),
+                        state,
+                    }),
+                }],
+                vec![],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            source
+                .game_data()
+                .unwrap()
+                .get(BUSINESS_LABELS)
+                .unwrap_err()
+                .reason,
+            reason
+        );
+    }
+}
+
+/// Private driver supplies this copy's own bank and independently located raw
+/// table offsets. No later executable/bank is used as an oracle.
+#[test]
+#[ignore = "requires LABEL_EXE, LABEL_LANGUAGE and LABEL_TABLES"]
+fn supplied_catalogue_labels_match_own_bank() {
+    let bytes = std::fs::read(crate::fixtures::path("LABEL_EXE")).unwrap();
+    let bank =
+        PackedLanguage::load(&crate::fixtures::path("LABEL_LANGUAGE").join("tycoon")).unwrap();
+    let offsets = std::fs::read_to_string(crate::fixtures::path("LABEL_TABLES")).unwrap();
+    let offsets: Vec<usize> = offsets
+        .split_whitespace()
+        .map(|v| usize::from_str_radix(v, 16).unwrap())
+        .collect();
+    assert_eq!(offsets.len(), 2);
+    let image = PeImage::parse(&bytes)
+        .unwrap()
+        .with_native_text_rows(bank.native_row_count());
+    for (offset, count, stride, entries, table) in [
+        (
+            offsets[0],
+            45,
+            116,
+            [
+                TextEntry::BusinessName as fn(u32) -> TextEntry<'static>,
+                TextEntry::BusinessPlural,
+            ],
+            catalogs::BUSINESS,
+        ),
+        (
+            offsets[1],
+            32,
+            28,
+            [TextEntry::CommodityName, TextEntry::CommodityShortName],
+            catalogs::COMMODITY,
+        ),
+    ] {
+        // Force discovery independently of the authenticated-offset fast path.
+        let discovered = catalogs::discover(&image, table).unwrap();
+        assert!(discovered == &bytes[offset..offset + count * stride]);
+        for i in 0..count {
+            for (field, entry) in entries.into_iter().enumerate() {
+                let native = u32::from_le_bytes(
+                    bytes[offset + i * stride + 4 + field * 4..offset + i * stride + 8 + field * 4]
+                        .try_into()
+                        .unwrap(),
+                );
+                let key = image.text_id(entry(i as u32)).unwrap();
+                let own_meaning = bank.native_row(NativeTextRow(native)).unwrap();
+                assert!(
+                    key != i32::MAX as u32 && bank.row(key).unwrap() == own_meaning,
+                    "catalogue row {i} field {field} did not resolve its own native meaning"
+                );
+            }
+        }
+    }
 }
 
 fn compare_tables(image: &PeImage<'_>, bank: &PackedLanguage) {
