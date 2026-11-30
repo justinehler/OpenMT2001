@@ -50,6 +50,37 @@ impl Report {
             std::marker::PhantomData,
         )
     }
+    /// Record validated adapter products without retaining their payloads.
+    pub fn include_resolution(&self, resolution: &super::resolver::Resolution) {
+        use super::resolver::BindingSource;
+        for binding in resolution.bindings() {
+            let dependency = format!("Executable schema {}", binding.schema.id.0);
+            let (feature, state) = match &binding.source {
+                BindingSource::Unavailable(value) => (value.feature.clone(), value.state.into()),
+                BindingSource::Derived { .. } => (dependency.clone(), State::Derived),
+                _ => (dependency.clone(), State::Resolved),
+            };
+            self.record(
+                &feature,
+                &dependency,
+                state,
+                if matches!(state, State::Resolved | State::Derived) {
+                    ""
+                } else {
+                    "Check your game files or supply a patch."
+                },
+            );
+        }
+    }
+    pub fn notices(&self) -> Vec<Capability> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|row| row.degraded())
+            .cloned()
+            .collect()
+    }
     pub fn snapshot(&self) -> Vec<Capability> {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }

@@ -165,6 +165,8 @@ fn moved_sections_and_different_base_use_explicit_schema_bindings() {
 
 #[test]
 fn derived_and_normalized_slices_borrow_the_owner() {
+    let report = super::notice::Report::default();
+    let _scope = report.enter();
     let bytes = fixture(0x700000, &[SECTION]);
     let bindings = vec![
         Binding {
@@ -193,6 +195,15 @@ fn derived_and_normalized_slices_borrow_the_owner() {
     ];
     let data =
         ExecutableData::resolve(bytes.clone(), Resolution::new(bindings, vec![]).unwrap()).unwrap();
+    let states: Vec<_> = report.snapshot().into_iter().map(|row| row.state).collect();
+    assert_eq!(
+        states,
+        [
+            super::notice::State::Derived,
+            super::notice::State::Resolved
+        ]
+    );
+    assert!(report.notices().is_empty());
     drop(bytes); // both raw bytes and derived storage now belong to this owner
     fn borrow<'a>(view: &PeImage<'a>) -> &'a [u8] {
         view.at(0x402000, 4).unwrap()

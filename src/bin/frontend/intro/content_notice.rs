@@ -18,11 +18,7 @@ impl Overlay {
         renderer: &Renderer,
         target: &crate::frame_target::FrameTarget,
     ) -> Result<(), String> {
-        let notices: Vec<_> = report
-            .snapshot()
-            .into_iter()
-            .filter(Capability::degraded)
-            .collect();
+        let notices = report.notices();
         if notices.is_empty() {
             return Ok(());
         }
