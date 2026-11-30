@@ -2,6 +2,7 @@
 //! Every score is signed wrapping32-bit; RNG state advances only on the native
 //! weighted branch. Query callbacks remain ordered, with extended income ST0.
 use crate::{
+    game_data::ai::TARGET_PARAMETERS,
     pe::PeImage,
     player_manager::{Player, put, word},
     x87::Sum,
@@ -76,13 +77,14 @@ pub fn contribute(
                 return Ok(());
             }
             let income = query(Query::Income)?.extended;
-            let mut shortfall = Sum::from_f32(image.f32_at(0x525bb0)?)?;
+            let parameters = image.item(TARGET_PARAMETERS)?;
+            let mut shortfall = Sum::from_f32(parameters.shortfall_base)?;
             let mut minus_income = income;
             minus_income.mul_f32(-1.0)?;
             shortfall.add(minus_income);
             scores[1] = scores[1].wrapping_add(income_weight(shortfall, image)?);
             let mut surplus = income;
-            surplus.add_f32(-image.f32_at(0x525ca0)?)?;
+            surplus.add_f32(-parameters.surplus_bias)?;
             scores[0] = scores[0].wrapping_add(income_weight(surplus, image)?);
             return Ok(());
         }
@@ -141,8 +143,9 @@ pub fn contribute(
 }
 
 fn income_weight(mut amount: Sum, image: &PeImage<'_>) -> Result<i32, String> {
-    amount.mul_f32(image.f32_at(0x5250e0)?)?;
-    let floor = Sum::from_f32(image.f32_at(0x525040)?)?;
+    let parameters = image.item(TARGET_PARAMETERS)?;
+    amount.mul_f32(parameters.income_percent)?;
+    let floor = Sum::from_f32(parameters.income_floor)?;
     if amount.compare(floor).is_lt() {
         amount = floor;
     }

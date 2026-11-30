@@ -34,6 +34,29 @@ fn cash_recovery_with_availability(
     links: &[i32],
     missing_valuation: bool,
 ) -> Result<Vec<[u32; 3]>, String> {
+    let (player, targets) = recovery_tick(links, missing_valuation, |_| {})?;
+    if missing_valuation {
+        return Ok(vec![]);
+    }
+    assert_eq!(word(&player.bytes, 0x240), 3);
+    // Selection clears the category; production restores it after traversal.
+    assert_eq!(word(&player.bytes, 0xb68), u32::MAX);
+    let base = word(&player.bytes, 0x13e8);
+    Ok((0..word(&player.bytes, 0x13ec))
+        .map(|i| {
+            let row = &targets[&(base + i * 12)];
+            [word(row, 0), word(row, 4), word(row, 8)]
+        })
+        .collect())
+}
+
+/// One live controller tick (three when valuation is absent) from a prepared
+/// player, returning the player and the list rows it left.
+fn recovery_tick(
+    links: &[i32],
+    missing_valuation: bool,
+    prepare: impl FnOnce(&mut Player),
+) -> Result<(Player, std::collections::BTreeMap<u32, [u8; 12]>), String> {
     let bytes = image_bytes();
     let report = crate::executable::notice::Report::default();
     let data = if missing_valuation {
@@ -129,6 +152,7 @@ fn cash_recovery_with_availability(
     player.bytes[0x1bc] = 1;
     player.bytes[0x1401] = 1;
     player.bytes[0x1402] = 1;
+    prepare(&mut player);
     let mut manager = Manager {
         bytes: [0; 40],
         players: vec![player],
@@ -222,19 +246,140 @@ fn cash_recovery_with_availability(
                 .count(),
             1
         );
-        return Ok(vec![]);
     }
-    let player = &manager.players[0];
+    let targets = std::mem::take(world.liquidation_targets);
+    Ok((manager.players.remove(0), targets))
+}
+
+/// The real offer-history store for category 42 with no partner.
+fn overwrite_sell_list(player: &mut Player) {
+    crate::ai_messages::offers::negotiation::remember(
+        player,
+        42,
+        777f32.to_bits(),
+        -1,
+        &[[0; 0x650]],
+    )
+    .unwrap();
+}
+
+fn list_words(player: &Player) -> [u32; 3] {
+    [0x13e8, 0x13ec, 0x13f0].map(|at| word(&player.bytes, at))
+}
+
+fn set_list_words(player: &mut Player, words: [u32; 3]) {
+    for (at, value) in [0x13e8, 0x13ec, 0x13f0].into_iter().zip(words) {
+        put(&mut player.bytes, at, value);
+    }
+}
+
+#[test]
+fn overwritten_sell_list_is_treated_as_empty_when_next_built() {
+    let (player, targets) = recovery_tick(&[0, 1, 2], false, |player| {
+        overwrite_sell_list(player);
+        // The store itself is unchanged: amount bits, then the history age.
+        assert_eq!(list_words(player), [777f32.to_bits(), 20, 0]);
+    })
+    .unwrap();
     assert_eq!(word(&player.bytes, 0x240), 3);
-    // Selection clears the category; production restores it after traversal.
-    assert_eq!(word(&player.bytes, 0xb68), u32::MAX);
-    let base = word(&player.bytes, 0x13e8);
-    Ok((0..word(&player.bytes, 0x13ec))
-        .map(|i| {
-            let row = &world.liquidation_targets[&(base + i * 12)];
-            [word(row, 0), word(row, 4), word(row, 8)]
-        })
-        .collect())
+    assert_eq!(list_words(&player), [777f32.to_bits(), 20, 0]);
+    assert!(targets.is_empty());
+}
+
+#[test]
+fn other_broken_sell_lists_are_still_errors() {
+    for words in [
+        // An allocation reference whose rows are missing.
+        [0x2000_1000, 20, 20],
+        // Money-like pointers with counts no history age can be.
+        [777f32.to_bits(), 19, 20],
+        [777f32.to_bits(), 276, 300],
+    ] {
+        let error = recovery_tick(&[0, 1, 2], false, |player| set_list_words(player, words))
+            .map(drop)
+            .unwrap_err();
+        assert!(
+            error.contains("AI liquidation allocation truncated"),
+            "{words:x?}: {error}"
+        );
+    }
+}
+
+/// Sale continuation and target removal, the other two users of the list.
+fn use_sell_list(
+    words: [u32; 3],
+    records: &mut std::collections::BTreeMap<u32, [u8; 12]>,
+) -> (Result<Player, String>, Result<Player, String>) {
+    use crate::ai_actions::{continuation, liquidation};
+    let bytes = image_bytes();
+    let data = crate::game_data::testing::authored_ai(&bytes).unwrap();
+    let image = PeImage::with_game_data(&bytes, &data).unwrap();
+    let seller = || {
+        let mut player = Player {
+            reference: 0x10010000,
+            bytes: vec![0; 0x1e50],
+            auxiliaries: vec![],
+        };
+        put(&mut player.bytes, 4, (-100.0f32).to_bits());
+        put(&mut player.bytes, 0x240, 3);
+        set_list_words(&mut player, words);
+        player
+    };
+    let (mut sold, mut player) = (seller(), seller());
+    let continued = continuation::advance(
+        0x47c390,
+        &mut sold,
+        &mut [[0; 0x650]],
+        &image,
+        &mut continuation::World {
+            hour: 12,
+            cash_statuses: &[0; 6],
+            targets: records,
+        },
+        |call, player, _, _| {
+            let value = match call.address {
+                0x4753f0 => word(&player.bytes, 0x13e8),
+                _ => 0,
+            };
+            Ok(continuation::Reply {
+                value,
+                ..Default::default()
+            })
+        },
+    )
+    .map(|()| sold);
+    // Removal needs the target row itself to exist.
+    records.insert(0x2000_8000, [0; 12]);
+    let removed = liquidation::remove(&mut player, 0x2000_8000, records).map(|()| player);
+    (continued, removed)
+}
+
+#[test]
+fn overwritten_sell_list_is_empty_for_sale_and_removal() {
+    let words = [777f32.to_bits(), 21, 40];
+    let (continued, removed) = use_sell_list(words, &mut Default::default());
+    // As with an empty list, the sale strategy retires.
+    let continued = continued.unwrap();
+    assert_eq!(word(&continued.bytes, 0x240), 2);
+    assert_eq!(list_words(&continued), words);
+    assert_eq!(list_words(&removed.unwrap()), words);
+}
+
+#[test]
+fn sale_and_removal_still_reject_other_broken_sell_lists() {
+    let (continued, removed) = use_sell_list([0x2000_1000, 21, 40], &mut Default::default());
+    assert!(
+        continued
+            .map(drop)
+            .unwrap_err()
+            .contains("AI continuation target reference unresolved")
+    );
+    assert!(
+        removed
+            .map(drop)
+            .unwrap_err()
+            .contains("AI liquidation row missing")
+    );
 }
 
 #[test]

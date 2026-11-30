@@ -207,6 +207,7 @@ pub fn advance(
             let cash = f32::from_bits(word(&player.bytes, 4));
             if (f64::from(cash) <= f64::from(required) || cash.is_nan())
                 && word(&player.bytes, 0x13ec) as i32 > 0
+                && !super::liquidation_pool::lost_to_offer_history(player, world.targets)
             {
                 let target = call!(0x4753f0, [player.reference]).value;
                 if target == 0 {
