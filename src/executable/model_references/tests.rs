@@ -93,6 +93,10 @@ impl Fixture {
             let (flag, handle) = match f {
                 Family::People if i < 64 => ((i % 2) as u32, HANDLES + (i / 2) as u32 * 16),
                 Family::People => (0, HANDLES + 0x400 + (i - 64) as u32 * 16),
+                Family::RoadTextures => (
+                    ((i % 42) / 21) as u32,
+                    HANDLES + (i / 42 * 29 + i % 21) as u32 * 16,
+                ),
                 Family::Road => (
                     ((i % 58) / 29) as u32,
                     HANDLES + (i / 58 * 29 + i % 29) as u32 * 16,
@@ -103,7 +107,9 @@ impl Fixture {
             let path = if matches!(f, Family::People) && i == 68 {
                 bag
             } else {
-                self.name(if matches!(f, Family::Actors) {
+                self.name(if matches!(f, Family::RoadTextures) {
+                    i / 42 * 58 + i % 21 + ((i % 42) / 21) * 29
+                } else if matches!(f, Family::Actors) {
                     1000 + i
                 } else {
                     i
@@ -133,6 +139,7 @@ fn moved_families_preserve_order_and_aliases() {
     for family in [
         Family::People,
         Family::Road,
+        Family::RoadTextures,
         Family::Transport,
         Family::Actors,
     ] {
@@ -186,10 +193,12 @@ fn original_model_references_all_builds_match_oracle() {
     };
     let road = RoadModelReferences {
         vehicles: oracle::ROAD.map(|pair| pair.map(oracle_name)),
+        texture_registration: oracle::ROAD_TEXTURES.map(oracle_name),
     };
     let transport = TransportModelReferences {
         vehicles: std::array::from_fn(|i| oracle_name(oracle::TRANSPORT[i].1)),
         crane: std::array::from_fn(|i| oracle_name(oracle::TRANSPORT[i + 34].1)),
+        ambient: oracle::AMBIENT.map(oracle_name),
     };
     for (build, key) in ["EXE_10", "EXE_12", "EXE_13", "EXE"]
         .into_iter()
@@ -200,6 +209,7 @@ fn original_model_references_all_builds_match_oracle() {
         for family in [
             Family::People,
             Family::Road,
+            Family::RoadTextures,
             Family::Transport,
             Family::Actors,
         ] {
@@ -261,6 +271,7 @@ fn optional_appearances_and_crane_do_not_remove_simulation_bounds() {
     for family in [
         Family::People,
         Family::Road,
+        Family::RoadTextures,
         Family::Transport,
         Family::Actors,
     ] {
@@ -290,6 +301,31 @@ fn optional_appearances_and_crane_do_not_remove_simulation_bounds() {
         crate::traffic::models::Models::from_original(&image, &index, &archive).unwrap();
     assert!(!transport.crane_available());
     assert_eq!(transport.registered_meshes().count(), 34);
+    let mut scene = crate::traffic::scene::Scene {
+        hourly: crate::traffic::HourlyEffects {
+            tier: 0,
+            random: [7, 13, 17],
+            model_choice: 0,
+            variant: 0,
+            auxiliaries: [[0; 300]; 2],
+            effects: [[0; 20]; 9],
+            models: [0; 4],
+        },
+        aircraft: [[0; 304]; 8],
+        trains: [[0; 60]; 10],
+        environment: Default::default(),
+        first_frame: false,
+    };
+    for tick in 0..25 {
+        scene
+            .environment_tick(tick, &transport, |_, _| Ok(()))
+            .unwrap();
+        scene
+            .crane_frame(&transport, [0; 284], |_| {
+                panic!("unavailable crane was submitted")
+            })
+            .unwrap();
+    }
 }
 
 #[test]

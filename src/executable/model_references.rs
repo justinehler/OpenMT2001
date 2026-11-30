@@ -30,12 +30,25 @@ impl PeopleModelReferences {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoadModelReferences {
     pub vehicles: [[String; 2]; 87],
+    pub texture_registration: [String; 126],
 }
 impl RoadModelReferences {
     pub const NAME: &str = "transport.road_model_references";
     pub fn extract(raw: &RawPe<'_>) -> Result<Self, String> {
         let records = select(raw, Family::Road)?;
+        let textures = select(raw, Family::RoadTextures)?;
+        if !textures.iter().all(|t| {
+            records.iter().any(|r| {
+                r.handle == t.handle && r.flag == t.flag && r.path == t.path && r.target == t.target
+            })
+        }) {
+            return Err(format!(
+                "{}: texture registration disagrees with model roles",
+                Self::NAME
+            ));
+        }
         Ok(Self {
+            texture_registration: std::array::from_fn(|i| textures[i].path.clone()),
             vehicles: std::array::from_fn(|row| {
                 let group = row / 29 * 58;
                 std::array::from_fn(|lod| records[group + row % 29 + lod * 29].path.clone())
@@ -50,6 +63,7 @@ impl RoadModelReferences {
 pub struct TransportModelReferences {
     pub vehicles: [String; 34],
     pub crane: [String; 11],
+    pub ambient: [String; 19],
 }
 impl TransportModelReferences {
     pub const NAME: &str = "transport.vehicle_model_references";
@@ -62,6 +76,7 @@ impl TransportModelReferences {
         Ok(Self {
             vehicles: std::array::from_fn(|row| vehicles[row].path.clone()),
             crane: std::array::from_fn(|row| actors[row + 5].path.clone()),
+            ambient: std::array::from_fn(|row| actors[row].path.clone()),
         })
     }
 }
@@ -70,6 +85,7 @@ impl TransportModelReferences {
 enum Family {
     People,
     Road,
+    RoadTextures,
     Transport,
     Actors,
 }
@@ -77,7 +93,7 @@ impl Family {
     fn name(self) -> &'static str {
         match self {
             Self::People => PeopleModelReferences::NAME,
-            Self::Road => RoadModelReferences::NAME,
+            Self::Road | Self::RoadTextures => RoadModelReferences::NAME,
             Self::Transport | Self::Actors => TransportModelReferences::NAME,
         }
     }
@@ -85,6 +101,7 @@ impl Family {
         match self {
             Self::People => 72,
             Self::Road => 174,
+            Self::RoadTextures => 126,
             Self::Transport => 34,
             Self::Actors => 19,
         }
@@ -94,6 +111,7 @@ impl Family {
         match self {
             Self::People => [0x4b8d20, 0x4ba590, 0x4bcf50, 0x4be0f0],
             Self::Road => [0x4b9820, 0x4bb090, 0x4bda50, 0x4bebf0],
+            Self::RoadTextures => [0x4ba440, 0x4bbcb0, 0x4be670, 0x4bf810],
             Self::Transport => [0x4b9590, 0x4bae00, 0x4bd7c0, 0x4be960],
             Self::Actors => [0x4b8680, 0x4b9ef0, 0x4bc8b0, 0x4bda50],
         }
@@ -220,6 +238,17 @@ fn matches_family(routine: &Routine, family: Family) -> bool {
                         && Some(r[i].handle) == r[0].handle.checked_add(slot as u32 * 16)
                 })
         }
+        Family::RoadTextures => {
+            routine.transfers.is_empty()
+                && r.iter()
+                    .enumerate()
+                    .all(|(i, v)| v.flag == ((i % 42) / 21) as u32)
+                && r.iter()
+                    .map(|v| (v.handle, v.flag))
+                    .collect::<BTreeSet<_>>()
+                    .len()
+                    == 126
+        }
         Family::Transport => {
             routine.transfers.is_empty()
                 && r.iter().all(|v| v.flag == 0)
@@ -256,7 +285,7 @@ fn header(b: &[u8]) -> Option<usize> {
 fn routine(raw: &RawPe<'_>, start: u32) -> Option<Routine> {
     let section = raw.sections().iter().find(|s| {
         s.characteristics & EXECUTE != 0
-            && start >= raw.base().0 + s.rva
+            && u64::from(start) >= u64::from(raw.base().0) + u64::from(s.rva)
             && u64::from(start) < u64::from(raw.base().0) + u64::from(s.rva) + s.raw.len as u64
     })?;
     let available =
