@@ -1447,6 +1447,11 @@ mod tests {
                 message: Message::Lobby(selection.snapshot),
             })
             .unwrap();
+            // A nonsensical advertised row is rejected before presentation.
+            // The final byte is the sixth row's difficulty, bounded to 0..=2.
+            let mut invalid = bytes.clone();
+            *invalid.last_mut().unwrap() = u8::MAX;
+            assert!(codec::decode(&invalid).is_err());
             let Message::Lobby(snapshot) = codec::decode(&bytes).unwrap().message else {
                 panic!("expected lobby advertisement")
             };
