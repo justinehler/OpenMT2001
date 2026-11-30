@@ -58,6 +58,8 @@ pub struct Status {
     pub demolition_points: Vec<openmt2001::demolition_effect::Point>,
     /// Applied demolition commands, drained by the next interface status.
     pub demolished_buildings: Vec<u16>,
+    /// Completed sale/takeover callbacks, drained by the next interface status.
+    pub traded_buildings: Vec<usize>,
     pub stats: Option<openmt2001::stats_panel::Snapshot>,
     pub comparison: Option<openmt2001::comparison::Snapshot>,
     pub chat: Option<openmt2001::network::chat::View>,
@@ -376,6 +378,7 @@ pub struct Host {
     pub tutorial_interaction: openmt2001::tutorial_two_interaction::State,
     tutorial_camera_events: Vec<TutorialCameraAction>,
     demolished_buildings: Vec<u16>,
+    traded_buildings: Vec<usize>,
     tutorial_build_type: i32,
     tutorial_build_use: i32,
     direct_end: direct_end::State,
@@ -649,6 +652,7 @@ impl Host {
             tutorial_interaction: Default::default(),
             tutorial_camera_events: Vec::new(),
             demolished_buildings: Vec::new(),
+            traded_buildings: Vec::new(),
             tutorial_build_type: -1,
             tutorial_build_use: 999,
             direct_end: Default::default(),
@@ -1688,6 +1692,7 @@ impl Host {
             chimney_smoke: session.chimney_smoke.clone(),
             demolition_points: session.demolition_points.clone(),
             demolished_buildings: std::mem::take(&mut self.demolished_buildings),
+            traded_buildings: std::mem::take(&mut self.traded_buildings),
             stats,
             comparison: self.comparison.as_ref().map(|state| state.snapshot.clone()),
             chat: session
@@ -2363,6 +2368,7 @@ impl Host {
         let mut autosave_retired = false;
         let mut autosave_fatal = None;
         let demolished_buildings = &mut self.demolished_buildings;
+        let traded_buildings = &mut self.traded_buildings;
         let omitted = &mut self.pending_presentation;
         let transport_audio = self.transport_audio.clone();
         let auction_audio = self.auction_audio.clone();
@@ -2417,6 +2423,9 @@ impl Host {
             use openmt2001::session::tick::Event;
             if let Event::Tick(tick_event) = &event {
                 construction_sounds.observe_tick(*tick_event);
+            }
+            if let Some(building) = business_trade_panel_building(&event) {
+                traded_buildings.push(building);
             }
             match event {
                 Event::Autosave(request)=>{
@@ -2895,10 +2904,8 @@ impl Host {
                 | Event::Command(openmt2001::live_commands::Event::BusinessTakeover(
                     openmt2001::business_takeover::Call::BuildingPanel(_),
                 )) => {
-                    //407660's unconditional building+3e clear is already applied
-                    //by the transaction. Selected building controls refresh with
-                    //the next authoritative scene snapshot.
-                    omitted.insert(0x407660);
+                    // 407660's building+3e clear is already applied by the
+                    // transaction; the status delivers its selected-panel reset.
                     Ok(0)
                 }
                 Event::AccountPosted(posting)
@@ -4043,6 +4050,23 @@ impl Host {
         {
             self.pending_prompts.push(request);
         }
+    }
+}
+
+/// Applied sale/takeover callbacks through the shared 0x451448 call.
+/// Selection belongs to the interface, which consumes these pool identities.
+pub fn business_trade_panel_building(
+    event: &openmt2001::session::tick::Event<'_>,
+) -> Option<usize> {
+    use openmt2001::{business_sale, business_takeover, live_commands, session::tick::Event};
+    match event {
+        Event::Command(live_commands::Event::BusinessSale(business_sale::Call::BuildingPanel(
+            building,
+        )))
+        | Event::Command(live_commands::Event::BusinessTakeover(
+            business_takeover::Call::BuildingPanel(building),
+        )) => Some(*building),
+        _ => None,
     }
 }
 

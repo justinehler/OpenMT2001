@@ -880,6 +880,25 @@ impl View {
             };
         }
     }
+    /// Original 0x407660 keeps selection, leaves only trade mode, and resets
+    /// the information choice/subcontrols before refreshing the selected rows.
+    pub fn trade_completed(&mut self, building: usize) {
+        if self.building != Some(building) {
+            return;
+        }
+        if self.mode == 2 {
+            self.mode = 0;
+        }
+        self.info = 0;
+        self.selected = None;
+        self.pressed = None;
+        self.hovered = None;
+        self.scroll_capture = None;
+        self.action = None;
+        // Discard a pre-completion inspection; request the applied state.
+        self.pending = None;
+        self.refresh = true;
+    }
     pub fn poll(&mut self) {
         if let Some(rx) = &self.pending {
             match rx.try_recv() {
