@@ -172,6 +172,22 @@ pub struct Actors {
 }
 
 impl Actors {
+    /// 4d9fc3 reads pool 685968. Its first descriptor is appended at 465cbb;
+    /// the six scenery rows belong to the separate pool drawn at 4b461d.
+    pub fn script_actor_position(&self, actor: i32, component: usize) -> Result<f64, String> {
+        let actor = usize::try_from(actor).map_err(|_| "negative auction actor index")?;
+        let pose = self
+            .poses
+            .get(6..)
+            .and_then(|actors| actors.get(actor))
+            .ok_or("auction actor descriptor index outside scene")?;
+        pose.position
+            .get(component)
+            .copied()
+            .map(f64::from)
+            .ok_or_else(|| "invalid actor coordinate".into())
+    }
+
     pub fn from_original(
         image: &PeImage<'_>,
         assets: &Assets,
@@ -733,6 +749,66 @@ fn spotlight_geometry_uses_controller_seats_and_vertex_alpha() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn script_camera_actor_positions_exclude_scenery_and_retain_hidden_slots() {
+        let mut poses = initial_layout(&[9, 3]).unwrap();
+        for (index, pose) in poses.iter_mut().enumerate() {
+            let index = index as f32;
+            pose.position = [index + 0.25, index + 10.5, -index - 0.75];
+        }
+        poses[7].visible = false;
+        let expected = poses[6..].iter().map(|p| p.position).collect::<Vec<_>>();
+        let actors = Actors {
+            poses,
+            rows: Vec::new(),
+            bid_voice_suppressed: false,
+        };
+        for (actor, position) in expected.iter().enumerate() {
+            for (component, value) in position.iter().enumerate() {
+                assert_eq!(
+                    actors
+                        .script_actor_position(actor as i32, component)
+                        .unwrap(),
+                    f64::from(*value)
+                );
+            }
+        }
+        assert!(actors.script_actor_position(-1, 0).is_err());
+        assert!(
+            actors
+                .script_actor_position(expected.len() as i32, 0)
+                .is_err()
+        );
+        assert!(actors.script_actor_position(0, 3).is_err());
+
+        // Exercise the registered Lua tuple adapter used by the shipped auction
+        // camera, rather than substituting participant or scene-row indices.
+        let mut runtime = openmt2001::lua4::Runtime::new().unwrap();
+        openmt2001::level_script::camera::register(&mut runtime).unwrap();
+        let mut hooks = openmt2001::session::Hooks::new();
+        hooks.script_camera = Some(Box::new(move |request| {
+            let openmt2001::camera::script_api::Request::ActorPosition { actor, component } =
+                request
+            else {
+                return Err("unexpected camera request".into());
+            };
+            actors.script_actor_position(actor, component).map(Some)
+        }));
+        for actor in [0, 1, expected.len() - 1] {
+            runtime
+                .execute(
+                    "auction actor camera",
+                    format!("X,Y,Z,W=Camera.GetActorPosition({actor})").as_bytes(),
+                    &mut |id, args| openmt2001::level_script::camera::handle(id, args, &mut hooks),
+                )
+                .unwrap();
+            for (name, value) in ["X", "Y", "Z"].into_iter().zip(expected[actor]) {
+                assert_eq!(runtime.number(name).unwrap(), Some(f64::from(value)));
+            }
+            assert_eq!(runtime.number("W").unwrap(), None);
+        }
+    }
 
     #[test]
     fn auction_floor_markers_cover_every_slot_and_follow_the_smoothed_podium() {
@@ -1372,6 +1448,21 @@ mod tests {
             assert_eq!(layout.len(), static_rows.len() + dynamic.len());
             for (a, b) in layout.iter().zip(static_rows.iter().chain(&dynamic)) {
                 compare(a, b);
+            }
+            let actors = Actors {
+                poses: layout,
+                rows: Vec::new(),
+                bid_voice_suppressed: false,
+            };
+            for (actor, row) in dynamic.iter().enumerate() {
+                for component in 0..3 {
+                    assert_eq!(
+                        actors
+                            .script_actor_position(actor as i32, component)
+                            .unwrap(),
+                        f64::from(f32::from_bits(row.1[component]))
+                    );
+                }
             }
         }
         let camera = initial_camera();

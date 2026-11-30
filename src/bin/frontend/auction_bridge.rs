@@ -46,8 +46,8 @@ impl View {
         Ok(())
     }
 
-    /// 4d9fa0 indexes the current auction descriptor array directly. This is
-    /// the scene row index, not participant or character-number translation.
+    /// 4d9fa0 indexes the dynamic auction descriptor pool, independently of
+    /// the room scenery submitted before it.
     pub fn script_actor_position(
         &self,
         actor: i32,
@@ -56,18 +56,10 @@ impl View {
         let Some(actors) = &self.actors else {
             return Ok(None);
         };
-        let actor = usize::try_from(actor).map_err(|_| "negative auction actor index")?;
-        let state = &actors.state;
-        let pose = state
-            .poses
-            .get(actor)
-            .ok_or("auction actor descriptor index outside scene")?;
-        Ok(Some(f64::from(
-            *pose
-                .position
-                .get(component)
-                .ok_or("invalid actor coordinate")?,
-        )))
+        actors
+            .state
+            .script_actor_position(actor, component)
+            .map(Some)
     }
     /// Reframe the room at the same aspect as the city and participant labels.
     pub fn reframe(
