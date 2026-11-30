@@ -417,9 +417,7 @@ impl<'a> Located<'a> {
     fn templates(&self) -> Result<StrategyTemplates> {
         let bytes = self.bytes(self.address(Routine::Stage, Form::ScaledRow, 0)?, 7 * 788)?;
         let mut rows = [[0; 788]; 7];
-        for (row, source) in rows.iter_mut().zip(bytes.chunks_exact(788)) {
-            row.copy_from_slice(source);
-        }
+        rows.copy_from_slice(bytes.as_chunks().0);
         Ok(StrategyTemplates { rows })
     }
 }
