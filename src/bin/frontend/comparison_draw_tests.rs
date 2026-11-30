@@ -431,13 +431,13 @@ fn comparison_hover_respects_individual_tutorial_controls_in_both_frames() {
     for open in [false, true] {
         view.state.open = open;
         let [l, t, r, b] = assets.regions[usize::from(open)][57];
-        let point = Some([(l + r) as i32, (t + b) as i32]);
-        assert!(view.enabled_cursor_hover(&assets, point, None));
-        assert!(view.enabled_cursor_hover(&assets, point, Some(&[76])));
-        assert!(!view.enabled_cursor_hover(&assets, point, Some(&[])));
-        assert!(!view.enabled_cursor_hover(&assets, point, Some(&[77, 78])));
+        let point = [(l + r) as i32, (t + b) as i32];
+        assert!(view.enabled_cursor_hover(&assets, Some(point), None));
+        assert!(view.enabled_cursor_hover(&assets, Some(point), Some(&[76])));
+        assert!(!view.enabled_cursor_hover(&assets, Some(point), Some(&[])));
+        assert!(!view.enabled_cursor_hover(&assets, Some(point), Some(&[77, 78])));
         assert_eq!(
-            view.toggle_tooltip_at(&assets, point.unwrap()),
+            view.toggle_tooltip_at(&assets, point),
             Some(if open { 2 } else { 1 })
         );
         assert!(!view.enabled_cursor_hover(&assets, None, Some(&[76])));
