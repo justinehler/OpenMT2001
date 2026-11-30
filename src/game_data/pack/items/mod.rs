@@ -20,6 +20,7 @@ trait Value: GameItem + Sized {
 }
 struct SchemaCodec {
     id: ItemId,
+    type_id: TypeId,
     feature: &'static str,
     dependencies: &'static [ItemId],
     encode: fn(&data::Entry) -> Result<Vec<u8>>,
@@ -28,6 +29,7 @@ struct SchemaCodec {
 fn schema<T: Value>(key: ItemKey<T>, feature: &'static str) -> SchemaCodec {
     SchemaCodec {
         id: key.id(),
+        type_id: TypeId::of::<T>(),
         feature,
         dependencies: &[],
         encode: |entry| {
@@ -138,7 +140,8 @@ impl Pack {
                 .iter()
                 .find(|c| c.id == *id)
                 .ok_or(Error::Invalid("item has no encoding"))?;
-            if entry.info.schema_minor != 0
+            if entry.type_id != codec.type_id
+                || entry.info.schema_minor != 0
                 || entry.requirements != vec![Requirement::Optional(codec.feature)]
                 || entry.dependencies != codec.dependencies
             {

@@ -389,6 +389,24 @@ fn an_unencoded_registered_item_is_an_explicit_failure() {
     ));
 }
 #[test]
+fn unavailable_payloads_still_require_the_registered_rust_type() {
+    struct WrongType;
+    impl GameItem for WrongType {}
+    let wrong: ItemKey<WrongType> = ItemKey::new("ai", "offer_retry", 1);
+    let mut b = StoreBuilder::new(Report::default());
+    b.declare(
+        wrong,
+        SourceId(0),
+        0,
+        vec![Requirement::Optional("AI offer retry")],
+        vec![],
+    )
+    .unwrap();
+    b.unavailable(wrong, Absence::Missing).unwrap();
+    assert!(Pack::from_store(&b.finish().unwrap(), manifest(), 1).is_err());
+}
+
+#[test]
 fn every_production_item_key_has_an_explicit_encoding() {
     // Scan source declarations as well as the runtime extraction path: even a
     // conditional subsystem cannot register a key unseen by the completeness gate.
