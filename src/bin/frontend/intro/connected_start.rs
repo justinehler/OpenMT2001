@@ -143,6 +143,15 @@ impl SceneInputs {
                 None => return Err(format!("Missing connected content: {relative}")),
             }
         }
+        // Nested map helpers must agree between peers and remain available
+        // after validation, even when the source tree changes or disappears.
+        for relative in openmt2001::session::scenarios::map_sources() {
+            if let Some(path) = crate::campaign_store::original_path(scripts_root, &relative)? {
+                let bytes = fs::read(path)
+                    .map_err(|e| format!("Missing connected content {relative}: {e}"))?;
+                scripts.insert(relative.to_ascii_lowercase(), bytes);
+            }
+        }
         let objective = openmt2001::level_script::objective_selection::evaluate_setup(
             &image,
             level,
@@ -227,7 +236,7 @@ impl SceneInputs {
         hash_part(
             &mut hash,
             "startup-version",
-            concat!(env!("CARGO_PKG_VERSION"), "/connected-city-5").as_bytes(),
+            concat!(env!("CARGO_PKG_VERSION"), "/connected-city-6").as_bytes(),
         );
         for (name, bytes) in [
             ("original-executable", self.executable.as_slice()),

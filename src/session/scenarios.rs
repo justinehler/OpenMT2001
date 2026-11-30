@@ -2,8 +2,9 @@
 use crate::lua4::Runtime;
 use std::path::Path;
 
-pub fn register_maps(runtime: &mut Runtime, root: &Path) -> Result<(), String> {
-    for map in [
+/// Map dependencies shared by campaign, local and validated connected starts.
+pub fn map_sources() -> impl Iterator<Item = String> {
+    [
         "tempmap",
         "apartmentrim",
         "apartments2",
@@ -18,9 +19,27 @@ pub fn register_maps(runtime: &mut Runtime, root: &Path) -> Result<(), String> {
         "cheapbuiltbigmap",
         "monopolymap",
         "shoppingmap",
-    ] {
-        let relative = format!("MAPS/{map}.lua");
+    ]
+    .into_iter()
+    .map(|map| format!("MAPS/{map}.lua"))
+}
+
+pub fn register_maps(runtime: &mut Runtime, root: &Path) -> Result<(), String> {
+    for relative in map_sources() {
         register_optional(runtime, root, &relative)?;
+    }
+    Ok(())
+}
+
+/// Connected construction consumes only the content that passed validation.
+pub fn register_staged_maps(
+    runtime: &mut Runtime,
+    sources: &std::collections::BTreeMap<String, Vec<u8>>,
+) -> Result<(), String> {
+    for relative in map_sources() {
+        if let Some(bytes) = sources.get(&relative.to_ascii_lowercase()) {
+            runtime.script_buffer(&format!("scripts/{relative}"), bytes)?;
+        }
     }
     Ok(())
 }
@@ -76,6 +95,43 @@ mod older_content_tests {
                 &mut |_, _| unreachable!(),
             )
             .unwrap();
+        assert_eq!(runtime.warnings().count, 1);
+    }
+}
+
+#[cfg(test)]
+mod staged_tests {
+    use super::*;
+
+    #[test]
+    fn staged_map_dependencies_are_buffered_without_filesystem_access() {
+        let sources = std::collections::BTreeMap::from([
+            ("maps/tempmap.lua".into(), b"staged_map_value = 73".to_vec()),
+            (
+                "maps/not_registered.lua".into(),
+                b"staged_map_value = 99".to_vec(),
+            ),
+        ]);
+        let mut runtime = Runtime::new().unwrap();
+        runtime.register_script_loader("C_RunScript").unwrap();
+        register_staged_maps(&mut runtime, &sources).unwrap();
+        drop(sources);
+        runtime
+            .execute(
+                "staged map",
+                b"C_RunScript('scripts/maps/tempmap.lua')",
+                &mut |_, _| unreachable!(),
+            )
+            .unwrap();
+        assert_eq!(runtime.number("staged_map_value").unwrap(), Some(73.));
+        runtime
+            .execute(
+                "unregistered map",
+                b"C_RunScript('scripts/maps/not_registered.lua')",
+                &mut |_, _| unreachable!(),
+            )
+            .unwrap();
+        assert_eq!(runtime.number("staged_map_value").unwrap(), Some(73.));
         assert_eq!(runtime.warnings().count, 1);
     }
 }
