@@ -41,7 +41,8 @@ They contain only the engine; you still need your own game files.
    choose "More info", then "Run anyway" if SmartScreen warns. On Linux,
    install the ALSA and xkbcommon runtime libraries (`libasound2`,
    `libxkbcommon0`) if they are missing.
-3. Run `openmt2001` (or `openmt2001.exe`) from a terminal with the same
+3. On macOS, follow the application instructions below. On Linux or Windows,
+   run `openmt2001` (or `openmt2001.exe`) from a terminal with the same
    arguments as `game` below, pointing at your extracted v1.4 files, for
    example `./openmt2001 --menu --assets /path/to/installer --scene-root /path/to/max
    --executable /path/to/v1.4/mc.exe --intro-map /path/to/v1.4/scripts/MAPS/intromap.lua
@@ -53,7 +54,7 @@ They contain only the engine; you still need your own game files.
 
 ### macOS application
 
-Extract `OpenMT2001.app`, move it to a writable location of your choice (such
+Extract `OpenMT2001.app`, move it to a location of your choice (such
 as `~/Applications`), and double-click it in Finder. No Terminal window is
 needed. The app runs natively on Apple Silicon; its metadata records the
 minimum macOS version required by the packaged engine and decoder.
