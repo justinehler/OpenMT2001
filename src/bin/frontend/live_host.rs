@@ -319,7 +319,7 @@ pub enum CameraSupplierPolicy {
 pub enum CameraSuppliers {
     CameraOnly,
     Graph {
-        tables: std::sync::Arc<openmt2001::strategic_inputs::Tables>,
+        tables: Option<std::sync::Arc<openmt2001::strategic_inputs::Tables>>,
         upper: openmt2001::navigator_inputs::Producer,
     },
 }
@@ -784,7 +784,8 @@ impl Host {
         self.camera_suppliers = Some(match supplier_policy {
             CameraSupplierPolicy::CameraOnly => CameraSuppliers::CameraOnly,
             CameraSupplierPolicy::Graph { upper } => CameraSuppliers::Graph {
-                tables: std::sync::Arc::new(openmt2001::strategic_inputs::Tables::capture(image)?),
+                tables: openmt2001::strategic_inputs::Tables::capture_optional(image)?
+                    .map(std::sync::Arc::new),
                 upper,
             },
         });
@@ -981,7 +982,7 @@ impl Host {
         {
             CameraSuppliers::CameraOnly => {}
             CameraSuppliers::Graph { tables, upper } => {
-                if protected {
+                if protected && let Some(tables) = tables {
                     admission.strategic = Some(std::sync::Arc::new(
                         openmt2001::strategic_inputs::Inputs::capture(session, tables.clone())?,
                     ));
