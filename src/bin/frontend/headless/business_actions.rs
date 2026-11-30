@@ -141,7 +141,10 @@ pub(super) fn validate_local(script: &super::actions::Script) -> Result<(), Stri
     for timed in &script.actions {
         if !matches!(
             timed.action,
-            Action::Price { .. }
+            Action::Buy { .. }
+                | Action::Offer { .. }
+                | Action::PropertySell { .. }
+                | Action::Price { .. }
                 | Action::Stock { .. }
                 | Action::Rent { .. }
                 | Action::AuctionLeave
@@ -154,7 +157,7 @@ pub(super) fn validate_local(script: &super::actions::Script) -> Result<(), Stri
                 | Action::Rights { .. }
         ) {
             return Err(format!(
-                "--actions line {}: {} is unsupported in a local run; only price, stock, rent, sell, demolish, convert, build, card, card-target, rights and auction-leave are supported",
+                "--actions line {}: {} is unsupported in a local run; only buy, offer, property-sell, price, stock, rent, sell, demolish, convert, build, card, card-target, rights and auction-leave are supported",
                 timed.line,
                 timed.action.name()
             ));
@@ -180,6 +183,27 @@ pub(super) fn apply_local(
     action: &Action,
 ) -> Result<Outcome, String> {
     match action {
+        Action::Buy { category, amount } => super::property_actions::local(
+            session,
+            assets,
+            *category,
+            *amount,
+            super::property_actions::Owner::City,
+        ),
+        Action::Offer { category, amount } => super::property_actions::local(
+            session,
+            assets,
+            *category,
+            *amount,
+            super::property_actions::Owner::Other,
+        ),
+        Action::PropertySell { category } => super::property_actions::local(
+            session,
+            assets,
+            *category,
+            None,
+            super::property_actions::Owner::Ours,
+        ),
         Action::Price {
             category,
             slot,
@@ -378,10 +402,10 @@ mod tests {
     #[test]
     fn local_actions_reject_unsupported_commands_before_running() {
         let script =
-            super::super::actions::Script::parse("10000 rent 30 +1\n20000 buy 30").unwrap();
+            super::super::actions::Script::parse("10000 rent 30 +1\n20000 chat hello").unwrap();
         assert_eq!(
             validate_local(&script).unwrap_err(),
-            "--actions line 2: buy is unsupported in a local run; only price, stock, rent, sell, demolish, convert, build, card, card-target, rights and auction-leave are supported"
+            "--actions line 2: chat is unsupported in a local run; only buy, offer, property-sell, price, stock, rent, sell, demolish, convert, build, card, card-target, rights and auction-leave are supported"
         );
         assert!(
             validate_local(

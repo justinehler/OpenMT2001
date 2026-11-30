@@ -5,7 +5,7 @@
 //! writes city state itself; in a connected game each submission travels to
 //! the authority and back as a click's does.
 use super::actions::{Action, Outcome};
-use super::business_actions::{APARTMENT, RETAIL, edit, edit_terms, local_owner, owned_business};
+use super::business_actions::{APARTMENT, RETAIL, edit, edit_terms, owned_business};
 use crate::fresh_city::{CommandAssets, Session};
 use crate::live_host::Host;
 
@@ -24,12 +24,30 @@ pub fn apply(
     }
     match action {
         Action::AuctionLeave => super::auction_actions::leave(host, session, assets),
-        Action::Buy { category, amount } => {
-            property_offer(host, session, assets, *category, *amount, false)
-        }
-        Action::Offer { category, amount } => {
-            property_offer(host, session, assets, *category, *amount, true)
-        }
+        Action::Buy { category, amount } => property_offer(
+            host,
+            session,
+            assets,
+            *category,
+            *amount,
+            super::property_actions::Owner::City,
+        ),
+        Action::Offer { category, amount } => property_offer(
+            host,
+            session,
+            assets,
+            *category,
+            *amount,
+            super::property_actions::Owner::Other,
+        ),
+        Action::PropertySell { category } => property_offer(
+            host,
+            session,
+            assets,
+            *category,
+            None,
+            super::property_actions::Owner::Ours,
+        ),
         Action::Build {
             category,
             business,
@@ -121,61 +139,18 @@ fn property_offer(
     assets: &CommandAssets<'_, '_>,
     category: u32,
     amount: Option<u32>,
-    owned_by_other: bool,
+    owner: super::property_actions::Owner,
 ) -> Result<Outcome, String> {
-    let owner = session.world.categories[category as usize][5];
-    let local = local_owner(session)?;
-    let refusal = match (owned_by_other, owner) {
-        (false, 0) => None,
-        (false, _) => Some(format!("block {category} is owned by player {owner}")),
-        (true, 0) => Some(format!("block {category} has no owner")),
-        (true, _) if owner == local => Some(format!("block {category} is already ours")),
-        (true, _) => None,
-    };
-    if let Some(reason) = refusal {
-        return Ok(Outcome::Refused(reason));
-    }
-    let panel = openmt2001::property_offer::Panel::default();
-    let inspection = match host.inspect_property_offer(session, assets, category, panel, true) {
-        Ok(inspection) => inspection,
-        Err(error) => return Ok(Outcome::Refused(format!("panel: {error}"))),
-    };
-    let mut panel = inspection.panel;
-    if panel.visible == 0 || panel.action_visible == 0 {
-        return Ok(Outcome::Refused(
-            "the property panel shows no offer action".into(),
-        ));
-    }
-    if let Some(amount) = amount {
-        // Each arrow click is one panel step, clamped to the panel's range,
-        // and the worker re-inspects the panel after it (adjust_property_amount).
-        let target = amount as f32;
-        let mut clicks = 0;
-        while panel.amount_visible != 0 && panel.amount != target && clicks < 10_000 {
-            let increase = panel.amount < target;
-            let delta = if increase { panel.step } else { -panel.step };
-            let next = (panel.amount + delta).max(panel.minimum).min(panel.maximum);
-            if next == panel.amount || (increase && next > target) || (!increase && next < target) {
-                break;
+    super::property_actions::apply(session, category, amount, owner, |session, control| {
+        match control {
+            super::property_actions::Control::Inspect { panel, initialize } => {
+                host.inspect_property_offer(session, assets, category, panel, initialize)
             }
-            panel.amount = next;
-            clicks += 1;
-            panel = match host.inspect_property_offer(session, assets, category, panel, false) {
-                Ok(inspection) => inspection.panel,
-                Err(error) => return Ok(Outcome::Refused(format!("panel: {error}"))),
-            };
+            super::property_actions::Control::Submit(panel) => {
+                host.property_offer(session, assets, category, panel)
+            }
         }
-    }
-    let offered = panel.amount;
-    match host.property_offer(session, assets, category, panel) {
-        Ok(result) if result.submitted => Ok(Outcome::Applied(format!(
-            "offer {offered} on block {category}"
-        ))),
-        Ok(_) => Ok(Outcome::Refused(format!(
-            "offer {offered} on block {category} was not admitted"
-        ))),
-        Err(error) => Ok(Outcome::Refused(error)),
-    }
+    })
 }
 
 /// The building panel's Sell/Takeover, Demolish and Convert buttons
