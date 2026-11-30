@@ -58,7 +58,9 @@ impl Property {
     pub fn encode(self, value: f64) -> u32 {
         match self {
             Self::InertiaValue => crate::economy::ftol_low_word(value) as u32,
-            Self::PositionInertia | Self::TargetInertia => u32::from(value != 0.),
+            Self::PositionInertia | Self::TargetInertia => {
+                u32::from(!value.is_nan() && value != 0.)
+            }
             _ => (value as f32).to_bits(),
         }
     }
@@ -203,6 +205,9 @@ impl Default for State {
     }
 }
 impl State {
+    pub fn has_writes(&self) -> bool {
+        self.written != 0
+    }
     pub fn from_bank(bank: &Bank, paths: Paths) -> Self {
         Self {
             values: PROPERTIES.map(|property| {
@@ -319,6 +324,19 @@ fn cubic(path: &[u32; 12], t: f32) -> Result<[f32; 3], String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_boolean_comparison_treats_unordered_as_zero() {
+        for property in [Property::PositionInertia, Property::TargetInertia] {
+            // 4d6a5d tests C3: both zero and unordered store byte zero.
+            for value in [0., -0., f64::NAN] {
+                assert_eq!(property.encode(value), 0);
+            }
+            for value in [1., -0.5, f64::INFINITY] {
+                assert_eq!(property.encode(value), 1);
+            }
+        }
+    }
 
     #[test]
     fn headless_save_roundtrip_keeps_writes_and_opaque_bytes() {

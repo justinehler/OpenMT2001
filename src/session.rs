@@ -2714,7 +2714,7 @@ impl level_script::Hooks for Hooks {
     }
     fn camera_mode(&mut self, arguments: &[Value]) -> Result<(), String> {
         if arguments.first().is_some_and(
-            |v| matches!(v, Value::Number(mode) if crate::economy::ftol_low_word(*mode) == 12),
+            |v| matches!(v, Value::Number(mode) if matches!(crate::economy::ftol_low_word(*mode), 12 | 13)),
         ) {
             let (command, args) = level_script::camera::command(arguments)?;
             return self.command(command, args);

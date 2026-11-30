@@ -15,6 +15,7 @@ pub struct View {
     pub spotlights: Option<openmt2001::render::PreparedScene>,
     spotlight_key: Vec<openmt2001::auction_spotlights::Spotlight>,
     world_size: Option<[f32; 2]>,
+    camera: Option<openmt2001::flyby::CameraSample>,
 }
 struct ActorView {
     assets: crate::auction_scene::Assets,
@@ -36,6 +37,8 @@ impl View {
                 &actors.state.poses,
                 scene,
                 self.world_size.unwrap_or([1280., 960.]),
+                self.camera
+                    .unwrap_or_else(crate::auction_scene::initial_camera),
             )?;
         }
         Ok(())
@@ -69,17 +72,26 @@ impl View {
         &mut self,
         renderer: &openmt2001::render::Renderer,
         size: [f32; 2],
+        camera: openmt2001::flyby::CameraSample,
     ) -> Result<(), String> {
-        if self.world_size == Some(size) {
+        if self.world_size == Some(size)
+            && self.camera.is_some_and(|old| {
+                old.eye == camera.eye
+                    && old.target == camera.target
+                    && old.up == camera.up
+                    && old.vertical_fov == camera.vertical_fov
+            })
+        {
             return Ok(());
         }
         if let Some(actors) = &self.actors {
             let scene = &mut self.scene.as_mut().ok_or("Auction actor scene missing")?.0;
             actors
                 .assets
-                .refresh(renderer, &actors.state.poses, scene, size)?;
+                .refresh(renderer, &actors.state.poses, scene, size, camera)?;
         }
         self.world_size = Some(size);
+        self.camera = Some(camera);
         // Rebuild the spotlight camera too, even if the light list is unchanged.
         self.spotlight_key.clear();
         self.spotlights = None;
@@ -100,7 +112,9 @@ impl View {
             self.spotlights = None;
         } else {
             let draw = crate::auction_scene::spotlight_draw(&actors.state.poses, lights)?;
-            let camera = crate::auction_scene::Assets::camera_matrix_for_size(
+            let camera = crate::auction_scene::Assets::camera_matrix_for_pose(
+                self.camera
+                    .unwrap_or_else(crate::auction_scene::initial_camera),
                 self.world_size.unwrap_or([1280., 960.]),
             )?;
             if let Some(scene) = &mut self.spotlights {
@@ -147,6 +161,8 @@ impl View {
                 &actors.state.poses,
                 scene,
                 self.world_size.unwrap_or([1280., 960.]),
+                self.camera
+                    .unwrap_or_else(crate::auction_scene::initial_camera),
             )?;
         }
         Ok(())

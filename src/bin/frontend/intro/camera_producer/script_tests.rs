@@ -1,0 +1,228 @@
+// Synthetic level VM -> Bindings::handle -> Session hooks -> production camera
+// request service -> the exact owner sampler consumed by city/auction rendering.
+use super::*;
+use openmt2001::{level_startup, lua4, pe::PeImage};
+use std::sync::{Arc, Mutex};
+
+fn put(bytes: &mut [u8], at: usize, value: u32) {
+    bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+}
+fn image_bytes() -> Vec<u8> {
+    let mut bytes = vec![0; 0x200200];
+    bytes[..2].copy_from_slice(b"MZ");
+    put(&mut bytes, 0x3c, 0x80);
+    bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
+    bytes[0x84..0x86].copy_from_slice(&0x14cu16.to_le_bytes());
+    bytes[0x86..0x88].copy_from_slice(&1u16.to_le_bytes());
+    bytes[0x94..0x96].copy_from_slice(&32u16.to_le_bytes());
+    bytes[0x98..0x9a].copy_from_slice(&0x10bu16.to_le_bytes());
+    put(&mut bytes, 0xb4, 0x400000);
+    put(&mut bytes, 0xc8, 0x200000);
+    put(&mut bytes, 0xcc, 0x200);
+    for y in 1..4 {
+        for x in 1..3 {
+            bytes[0x1368b8 + y * 113 + x] = b'+';
+        }
+    }
+    // Authored names and inert instruction shapes for registration readers.
+    // No original executable bytes or strings are fixtures.
+    let offset = |address: u32| (address - 0x400000 + 0x200) as usize;
+    for id in 0..32u32 {
+        let code = 0x5c0000 + id * 8;
+        let name = 0x5d0000 + id * 64;
+        put(&mut bytes, offset(0x4706e0 + id * 4), code);
+        bytes[offset(code)] = 0xb8;
+        put(&mut bytes, offset(code + 1), name);
+        bytes[offset(code + 5)] = 0xc3;
+        let text = format!("Commodity{id}");
+        bytes[offset(name)..offset(name) + text.len()].copy_from_slice(text.as_bytes());
+    }
+    let mut address = 0x4d90a2;
+    for id in 0..45u32 {
+        let name = 0x5d1000 + id * 64;
+        bytes[offset(address)] = 0x68;
+        put(&mut bytes, offset(address + 1), name);
+        bytes[offset(address + 5)] = 0x68;
+        put(&mut bytes, offset(address + 6), (id as f32).to_bits());
+        bytes[offset(address + 10)..offset(address + 16)]
+            .copy_from_slice(&[0xb9, 0xb0, 0xaa, 0x93, 0, 0xe8]);
+        put(
+            &mut bytes,
+            offset(address + 16),
+            0x4d64a0u32.wrapping_sub(address + 20),
+        );
+        let text = format!("Business{id}");
+        bytes[offset(name)..offset(name) + text.len()].copy_from_slice(text.as_bytes());
+        address += 20;
+    }
+    for (count, base, names) in [(52u32, 0x4d8254u32, 0x5d2000u32), (97, 0x4dc6f5, 0x5d3000)] {
+        let mut address = base;
+        for id in 0..count {
+            let short = count == 52 && id == 0;
+            let size = if short { 17 } else { 20 };
+            let mov = if short { 7 } else { 10 };
+            let name = names + id * 64;
+            bytes[offset(address)] = 0x68;
+            put(&mut bytes, offset(address + 1), name);
+            bytes[offset(address + 5)] = if short { 0x6a } else { 0x68 };
+            if !short {
+                put(&mut bytes, offset(address + 6), (id as f32).to_bits());
+            }
+            bytes[offset(address + mov)..offset(address + mov + 6)]
+                .copy_from_slice(&[0xb9, 0xb0, 0xaa, 0x93, 0, 0xe8]);
+            put(
+                &mut bytes,
+                offset(address + mov + 6),
+                0x4d64a0u32.wrapping_sub(address + size),
+            );
+            let text = format!("Constant{count}_{id}");
+            bytes[offset(name)..offset(name) + text.len()].copy_from_slice(text.as_bytes());
+            address += size;
+        }
+    }
+    bytes
+}
+struct Geometry;
+impl openmt2001::building_pool::GeometryBinding for Geometry {
+    fn prepare(&mut self, _: usize, _: &mut [u8; 916]) -> Result<(), String> {
+        Err("unexpected geometry".into())
+    }
+    fn model_height(&mut self, _: u32) -> Result<f32, String> {
+        Err("unexpected geometry".into())
+    }
+}
+
+#[test]
+fn production_level_camera_dispatch_moves_city_and_auction_samples_and_reloads_fixed()
+-> Result<(), String> {
+    let _warnings = lua4::deny_warnings();
+    let bytes = image_bytes();
+    let image = PeImage::parse(&bytes)?;
+    let board = openmt2001::board::Board::from_v14(&image)?;
+    let timetable = [
+        "ADULT",
+        "UNHOUSED",
+        "SENIOR_CITIZENS",
+        "CHILDREN_SCHOOL",
+        "TEENAGER_UNI",
+        "TOURIST",
+    ]
+    .map(|name| format!("Add_Daily_Objective 0 {name}\n"))
+    .concat();
+    let config = openmt2001::resident::Configuration::before_defaults("", &timetable, &image)?;
+    let creation = openmt2001::startup_rng::Snapshot::from_seed(17)
+        .resident_creation(openmt2001::resident::AuxiliaryPool::for_residents());
+    let mut world = level_startup::World::fresh(&image, &board, config, creation)?;
+    let mut scripts = level_startup::Scripts::new(&image)?;
+    let models = std::array::from_fn(|_| openmt2001::economy::ResidentModelBinding {
+        reference: 0,
+        definition: [0; 0x74],
+    });
+    let context = world.script_context(
+        &image,
+        &models,
+        level_startup::HostContext {
+            precision: openmt2001::x87::Precision::Pc53,
+            difficulty: 0,
+            notifications: false,
+            accounting_enabled: false,
+            auxiliary_template: [0; 0x11c],
+            category_base: 0x617628,
+            building_base: 0x591318,
+        },
+    )?;
+    let mut owner = Some(new_process_owner()?);
+    let initial = Initial::prepare(None, None, super::tests::fresh())?;
+    let (publisher, _reader) =
+        openmt2001::save_menu::camera_source::channel(world.topology.epoch());
+    let producer = Producer::attach(&mut owner, publisher, &initial)?;
+    let view = View {
+        active: initial.active,
+        strategic: false,
+        normal_return: None,
+    };
+    let selection = crate::selection::Assets::descriptor_test_assets(vec![], [0; 116]);
+    let shared = Arc::new(Mutex::new((producer, view)));
+    let camera = shared.clone();
+    let mut hooks = openmt2001::session::Hooks::new();
+    hooks.script_camera = Some(Box::new(move |request| {
+        let mut camera = camera.lock().map_err(|_| "camera test poisoned")?;
+        let (producer, view) = &mut *camera;
+        script::apply(
+            producer,
+            view,
+            request,
+            &selection,
+            super::tests::fresh().camera,
+        )
+    }));
+    let mut execute = |source: &[u8]| {
+        scripts
+            .runtime
+            .execute("ordinary camera event", source, &mut |id, args| {
+                scripts.bindings.handle(
+                    id,
+                    args,
+                    &mut world.script_state(&[]),
+                    &mut scripts.events,
+                    &context,
+                    &mut Geometry,
+                    &mut hooks,
+                )
+            })
+    };
+    execute(b"Camera.SetMode(FREECAM); Camera.x=80; Camera.y=40; Camera.z=100; Camera.lx=1; Camera.ly=2; Camera.lz=3; Camera.posinertia=0; Camera.targinertia=0")?;
+    let idle = || {
+        script::input(
+            super::super::CameraCallbackInput {
+                keys: [false; 4],
+                drag: [0; 2],
+                buttons: [false; 2],
+            },
+            false,
+            50,
+            false,
+            false,
+        )
+    };
+    let before =
+        crate::auction_scene::Assets::camera_matrix_for_pose(initial.active.camera, [1280., 960.])?;
+    {
+        let mut shared = shared.lock().unwrap();
+        let (producer, view) = &mut *shared;
+        assert!(producer.raw_camera_enabled(false));
+        producer.raw_central(idle())?;
+        producer.sample_camera(&mut view.active.camera, 0.5)?;
+        assert_eq!(view.active.camera.eye, [80., 40., 100.]);
+        assert_eq!(view.active.camera.target, [1., 2., 3.]);
+        assert_ne!(
+            crate::auction_scene::Assets::camera_matrix_for_pose(
+                view.active.camera,
+                [1280., 960.]
+            )?,
+            before
+        );
+        producer.commit(view.active.camera, 0)?;
+    }
+    execute(b"Camera.SetPositionPath(0,20,30, 0,20,30, 0,20,30, 0,20,30); Camera.BezCalcPosition(0.5); Camera.inertiavalue=4; Camera.posinertia=1; Camera.SetMode(FIXEDCAM)")?;
+    {
+        let mut shared = shared.lock().unwrap();
+        let (producer, view) = &mut *shared;
+        producer.raw_central(idle())?;
+        producer.sample_camera(&mut view.active.camera, 0.)?;
+        assert_eq!(view.active.camera.eye, [60., 35., 82.5]);
+        producer.commit(view.active.camera, 0)?;
+        let saved = producer.capture();
+        for metadata in [Some(0), None] {
+            let reloaded = Initial::prepare(Some(saved), metadata, super::tests::fresh())?;
+            let mut next_owner = Some(new_process_owner()?);
+            let (publisher, _) =
+                openmt2001::save_menu::camera_source::channel(world.topology.epoch());
+            let loaded = Producer::attach(&mut next_owner, publisher, &reloaded)?;
+            assert_eq!(loaded.kind(), 3);
+            assert_eq!(loaded.capture(), saved);
+            assert_eq!(reloaded.active.camera.eye, view.active.camera.eye);
+        }
+    }
+    Ok(())
+}

@@ -23,7 +23,7 @@ fn core(capture: Capture) -> Core {
         0x5a,
     ))
 }
-fn fresh() -> Controls {
+pub(super) fn fresh() -> Controls {
     let (camera, controls) = super::super::fresh_city_camera();
     Controls {
         camera,

@@ -128,8 +128,8 @@ impl Primary {
         }
     }
     fn validate(&self) -> Result<()> {
-        if !matches!(self.word(0) as i32, 0 | 4 | 6 | 12 | 13 | 17) {
-            return Err("primary core supports only mode0/4/6/12/13/17");
+        if !matches!(self.word(0) as i32, 0 | 3 | 4 | 6 | 12 | 13 | 17) {
+            return Err("primary core supports only mode0/3/4/6/12/13/17");
         }
         for at in (4..0x1c)
             .step_by(4)

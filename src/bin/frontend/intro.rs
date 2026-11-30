@@ -2548,6 +2548,7 @@ impl Intro {
                 }
                 if !view.camera_producer.as_ref().map_or(!view.strategic, |p| {
                     p.legacy_callback_enabled(view.strategic)
+                        || p.raw_camera_enabled(view.strategic)
                 }) {
                     // Passive kinds still finish the physical poll. Otherwise
                     // entering flight replays mouse motion from the old view.
@@ -2592,6 +2593,22 @@ impl Intro {
                     continue;
                 }
                 let gameplay = view.settings_menu.gameplay;
+                if let Some(producer) = &mut view.camera_producer
+                    && producer.raw_camera_enabled(view.strategic)
+                {
+                    producer.raw_central(camera_producer::script::input(
+                        input,
+                        !input_disabled,
+                        i32::from(gameplay.mouse_sensitivity),
+                        gameplay.invert_vertical,
+                        low_height,
+                    ))?;
+                    self.camera_physical.consumed();
+                    view.drag = [0; 2];
+                    view.taps = [false; 4];
+                    view.tick += 1;
+                    continue;
+                }
                 legacy_camera_callback(
                     LegacyCamera {
                         controls: &mut view.controls,
@@ -2615,15 +2632,12 @@ impl Intro {
             // Original4b9c94 samples4e0590 using the camera scheduler's remainder
             // fraction (4eb7f0). Host monotonic time supplies the50Hz interval.
             if view.camera_producer.as_ref().map_or(!view.strategic, |p| {
-                p.legacy_callback_enabled(view.strategic)
+                p.legacy_callback_enabled(view.strategic) || p.raw_camera_enabled(view.strategic)
             }) {
                 if let Some(producer) = &mut view.camera_producer
-                    && producer.kind() == 0
+                    && producer.raw_camera_enabled(view.strategic)
                 {
-                    let pose = producer.flight_sample(callback_time.fract() as f32)?;
-                    view.camera.eye = pose.eye.map(f32::from_bits);
-                    view.camera.target = pose.target.map(f32::from_bits);
-                    view.camera.up = pose.up.map(f32::from_bits);
+                    producer.sample_camera(&mut view.camera, callback_time.fract() as f32)?;
                 } else {
                     let (eye, target) = view.inertia.sample(callback_time.fract() as f32)?;
                     view.camera.eye = eye;

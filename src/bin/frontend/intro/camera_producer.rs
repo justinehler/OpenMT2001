@@ -81,7 +81,7 @@ impl Controls {
     }
     pub(super) fn from_raw(raw: &RawRecord, strategic: bool) -> Result<Self, String> {
         let kind = u32::from_le_bytes(raw[..4].try_into().unwrap());
-        if (strategic && kind != 4) || (!strategic && !matches!(kind, 0 | 6 | 12 | 13)) {
+        if (strategic && kind != 4) || (!strategic && !matches!(kind, 0 | 3 | 6 | 12 | 13)) {
             return Err(format!(
                 "Raw camera kind{kind} has no supported legacy return/control projection"
             ));
@@ -214,6 +214,7 @@ pub(super) struct Navigation {
 /// Only this value owns the process Owner while the legacy UI is active.
 pub(super) struct Core {
     owner: camera_live::owner::Owner,
+    script_driven: bool,
 }
 impl Core {
     fn legacy_callback_enabled(&self, ui_strategic: bool) -> bool {
@@ -223,7 +224,10 @@ impl Core {
         !ui_strategic && !matches!(self.kind(), 3 | 4 | 6)
     }
     pub(super) fn new(owner: camera_live::owner::Owner) -> Self {
-        Self { owner }
+        Self {
+            owner,
+            script_driven: false,
+        }
     }
     pub(super) fn capture(&self) -> Capture {
         self.owner.capture()
@@ -339,7 +343,14 @@ impl Producer {
         &mut self,
         request: openmt2001::camera::script_api::Request,
     ) -> Result<Option<f64>, String> {
-        if matches!(request, openmt2001::camera::script_api::Request::Adopt(_)) {
+        use openmt2001::camera::script_api::Request;
+        let writes = match &request {
+            Request::Adopt(state) => state.has_writes(),
+            Request::Set(..) | Request::CalculatePosition(_) | Request::CalculateLookat(_) => true,
+            _ => false,
+        };
+        self.core.script_driven |= writes;
+        if matches!(request, Request::Adopt(_)) {
             self.core.owner.adopt_script(request)
         } else {
             self.core.owner.script(request)
@@ -357,14 +368,32 @@ impl Producer {
     pub(super) fn kind(&self) -> u32 {
         self.core.kind()
     }
+    pub(super) fn raw_camera_enabled(&self, strategic: bool) -> bool {
+        !strategic && (matches!(self.kind(), 0 | 3) || self.core.script_driven)
+    }
+    pub(super) fn raw_central(&mut self, input: camera_live::owner::Input) -> Result<(), String> {
+        self.core.owner.central(input).map(|_| ())
+    }
     pub(super) fn flight_central(
         &mut self,
         input: openmt2001::camera::primary::FlightInput,
     ) -> Result<(), String> {
         self.core.owner.flight_central(input)
     }
+    #[cfg(test)]
     pub(super) fn flight_sample(&mut self, ratio: f32) -> Result<camera_live::owner::Pose, String> {
         self.core.owner.sample(ratio)
+    }
+    pub(super) fn sample_camera(
+        &mut self,
+        camera: &mut CameraSample,
+        ratio: f32,
+    ) -> Result<(), String> {
+        let pose = self.core.owner.sample(ratio)?;
+        camera.eye = pose.eye.map(f32::from_bits);
+        camera.target = pose.target.map(f32::from_bits);
+        camera.up = pose.up.map(f32::from_bits);
+        Ok(())
     }
     pub(super) fn error(&self) -> Option<&str> {
         self.failure.as_deref()
@@ -418,6 +447,9 @@ pub(super) fn transfer(
     Ok(())
 }
 
+#[cfg(test)]
+#[path = "camera_producer/script_tests.rs"]
+mod script_tests;
 #[cfg(test)]
 #[path = "camera_producer_tests.rs"]
 mod tests;
@@ -950,6 +982,9 @@ impl Core {
         assets: &crate::selection::Assets,
     ) -> Result<(), String> {
         let prepared = self.prepare_event(*view, event, input, assets)?;
+        if matches!(event, Event::ScriptKind(_)) {
+            self.script_driven = true;
+        }
         match prepared.raw {
             RawCommit::None => {}
             RawCommit::ReturnSecondary => self.owner.copy_secondary_to_primary(),

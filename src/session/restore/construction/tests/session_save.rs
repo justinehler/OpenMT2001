@@ -181,6 +181,35 @@ fn encode_with_cards(
 }
 
 #[test]
+fn no_script_camera_activity_keeps_main_save_bytes() -> Result<(), String> {
+    let bytes = image_bytes();
+    let image = crate::pe::PeImage::parse(&bytes)?;
+    for autosave in [false, true] {
+        let encode_state = |state: Option<&crate::camera::script_api::State>| {
+            let (mut world, mut roster) = world(&image);
+            encode_with_cards(
+                &mut world,
+                &mut roster,
+                &live_commands::Queue::default(),
+                &image,
+                autosave,
+                &crate::event_cards::Deck::new([1, 2, 3]),
+                state,
+            )
+        };
+        // None is main's existing SaveProjection path; readonly Camera access
+        // must not add a field, extension or alter either raw camera record.
+        let main = encode_state(None)?;
+        let mut state = crate::camera::script_api::State::default();
+        state.apply(crate::camera::script_api::Request::Get(
+            crate::camera::script_api::Property::X,
+        ))?;
+        assert_eq!(encode_state(Some(&state))?, main);
+    }
+    Ok(())
+}
+
+#[test]
 fn headless_camera_writes_reach_manual_and_autosave_records() -> Result<(), String> {
     use crate::camera::{
         bank::Capture,

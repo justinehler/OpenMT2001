@@ -771,7 +771,15 @@ impl Host {
         };
         self.camera_bridge = Some(worker);
         match result.and_then(|mut observation| {
-            script_result?;
+            if let Err(error) = script_result {
+                if self.camera_retired() {
+                    // Install committed; retirement during the subsequent Adopt
+                    // is the same benign stop as retirement after any request.
+                    self.stop_retired_camera();
+                    return Ok(());
+                }
+                return Err(camera_bridge::RequestError::Failed(error));
+            }
             Self::check_camera_finalization(&observation)?;
             if let Some(writeback) = observation.strategic_writeback.take() {
                 writeback.commit(session)?;

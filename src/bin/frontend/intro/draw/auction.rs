@@ -14,6 +14,34 @@ impl Intro {
                 .as_ref()
                 .is_some_and(|(_, active)| *active)
         {
+            // 4e02d0/4e0590 also run while interface mode 2 presents the room.
+            // Use the ordinary owner's requested/current/sampled records.
+            let callback_time = view.started.elapsed().as_secs_f64() * 50.;
+            if let Some(producer) = &mut view.camera_producer
+                && producer.raw_camera_enabled(false)
+            {
+                while view.tick <= callback_time.floor() as usize {
+                    producer.raw_central(camera_producer::script::input(
+                        CameraCallbackInput {
+                            keys: [false; 4],
+                            drag: [0; 2],
+                            buttons: [false; 2],
+                        },
+                        false,
+                        50,
+                        false,
+                        false,
+                    ))?;
+                    view.tick += 1;
+                }
+                producer.sample_camera(&mut view.camera, callback_time.fract() as f32)?;
+            } else {
+                view.tick = callback_time.floor() as usize + 1;
+            }
+            let camera = CameraSample {
+                vertical_fov: crate::auction_scene::initial_camera().vertical_fov,
+                ..view.camera
+            };
             // Preparation is synchronous, while the completed controller cut
             // arrives through Status. Present the room only with that cut.
             let Some(auction) = view
@@ -27,7 +55,8 @@ impl Intro {
                     .map_err(|e| e.to_string())?;
                 return Ok(true);
             };
-            view.auction.reframe(&self.renderer, self.world_size)?;
+            view.auction
+                .reframe(&self.renderer, self.world_size, camera)?;
             view.auction
                 .update_participants(&self.renderer, &auction.participants)?;
             view.auction_panel.set_world_size(self.world_size);
