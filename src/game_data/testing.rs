@@ -175,3 +175,26 @@ pub fn authored_ai_reset(image: &crate::pe::PeImage<'_>) -> Result<GameDataStore
     builder.insert(GROUP_MEMBERSHIP, GroupMembership { categories }, false)?;
     builder.finish()
 }
+
+/// Keep the other authored AI inputs available while removing valuation, so
+/// controller tests exercise that feature's production absence boundary alone.
+pub fn authored_ai_without_business_valuation(
+    bytes: &[u8],
+    report: Report,
+) -> Result<GameDataStore, String> {
+    use economy::BUSINESS_VALUATION;
+    let mut builder = StoreBuilder {
+        store: authored_ai(bytes)?,
+    };
+    builder.store.capabilities = report;
+    builder.store.entries.remove(&BUSINESS_VALUATION.id());
+    builder.declare(
+        BUSINESS_VALUATION,
+        SourceId(0),
+        0,
+        vec![Requirement::Optional("business valuation")],
+        vec![],
+    )?;
+    builder.unavailable(BUSINESS_VALUATION, Absence::Missing)?;
+    builder.finish()
+}
