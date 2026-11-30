@@ -1,0 +1,88 @@
+// Process checks isolate configuration with APPDATA/XDG_CONFIG_HOME.
+// The macOS location and common setup service are covered by library tests.
+#![cfg(all(feature = "native", not(target_os = "macos")))]
+use openmt2001::{fixtures::ScratchDirectory, player_config::Config};
+use std::{fs, path::Path, process::Command};
+
+fn command(root: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_game"));
+    command
+        .env("CI", "1")
+        .env("APPDATA", root.join("config"))
+        .env("LOCALAPPDATA", root.join("data"))
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("XDG_DATA_HOME", root.join("data"))
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("DBUS_SESSION_BUS_ADDRESS")
+        .arg("--profile-dir")
+        .arg(root.join("profile"))
+        .arg("--non-interactive")
+        .args(["--exit-after", "5"]);
+    command
+}
+fn config(root: &Path) -> std::path::PathBuf {
+    root.join("config/OpenMT2001/config.json")
+}
+fn synthetic(root: &Path) {
+    for name in [
+        "mc.exe",
+        "parameters/example.prm",
+        "scripts/DEFAULT/example.lua",
+        "scripts/MAPS/intromap.lua",
+        "language/usa/tycoon.off",
+        "language/usa/tycoon.bin",
+        "language/usa/Warning.tga",
+        "language/usa/loading.tga",
+        "max/archive.DIR",
+        "max/archive.bin",
+        "max/BuildEditorModels/BuildFile.dat",
+        "gamedata/Screens/DeepRed.tga",
+        "gamedata/infogrames.mpg",
+        "gamedata/sound/high/spot_any_ui_lightclick.wav",
+    ] {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"invented setup fixture; not playable media").unwrap();
+    }
+}
+#[test]
+fn unattended_valid_source_reports_once_exits_without_loading_media_and_saves_only_on_request() {
+    let scratch = ScratchDirectory::new("SOURCE_SETUP_PROCESS");
+    let root = &scratch.0;
+    let source = root.join("source");
+    synthetic(&source);
+    for save in [false, true] {
+        let mut command = command(root);
+        command.arg("--source").arg(&source);
+        if save {
+            command.arg("--setup");
+        }
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(stdout.lines().count(), 1);
+        let result = Config::parse(&format!(r#"{{"version":1,"result":{stdout}}}"#)).unwrap();
+        assert_eq!(
+            result.extensions["result"]["effective_version"],
+            "unrecognized"
+        );
+        assert_eq!(config(root).exists(), save);
+    }
+    assert!(Config::load(&config(root)).unwrap().game.is_some());
+}
+#[test]
+fn unattended_incomplete_source_returns_usage_status_and_one_json_error_without_a_dialog() {
+    let scratch = ScratchDirectory::new("SOURCE_SETUP_PROCESS");
+    let output = command(&scratch.0).arg("--setup").output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(stdout.lines().count(), 1);
+    let result = Config::parse(&format!(r#"{{"version":1,"result":{stdout}}}"#)).unwrap();
+    assert_eq!(result.extensions["result"]["status"], "error");
+    assert!(!config(&scratch.0).exists());
+}

@@ -5,6 +5,7 @@
 //! so a slow connect completion cannot install into or retire its replacement.
 mod ingress;
 mod migration;
+mod pulse;
 
 /// How long a startup may take. It outlasts the transport's silence limit, so a
 /// peer that has gone quiet is dropped and the others start without it.
@@ -81,6 +82,9 @@ pub struct Ticket {
 enum Command {
     #[cfg(test)]
     FlushGameplay(mpsc::Sender<()>),
+    /// Hold the worker as a stopped process would.
+    #[cfg(test)]
+    Pause(Box<dyn FnOnce() + Send>),
     Chat(Vec<u8>, Option<network::chat::Recipients>),
     Gameplay(network::SessionBinding, Option<Connection>, Box<Message>),
     /// An authority player message for the peer that owns its recipient.
@@ -537,6 +541,12 @@ impl Drop for Handle {
         retire(self.owner, self.attempt);
     }
 }
+/// Keep the attempt's transport valid until its Handle is dropped.
+fn wait_for_drop(cancel: &AtomicBool) {
+    while !cancel.load(Ordering::Relaxed) {
+        thread::sleep(Duration::from_millis(10));
+    }
+}
 struct Retirement {
     owner: &'static Owner,
     attempt: Attempt,
@@ -714,6 +724,7 @@ fn run(
     let mut map = MapState::Idle;
     let mut uploads: Vec<(Connection, network::map_transfer::Source)> = Vec::new();
     while !cancel.load(Ordering::Relaxed) {
+        pulse::beat();
         if start_deadline.is_some_and(|d| !committed && Instant::now() > d) {
             return Err("Timed out validating connected startup content.".into());
         }
@@ -1151,9 +1162,7 @@ fn run(
                             // NetworkFinalize drops the Handle at its due tick.
                             // Returning now would retire the owner before the
                             // simulation can consume the removal and its grant.
-                            while !cancel.load(Ordering::Relaxed) {
-                                thread::sleep(Duration::from_millis(10));
-                            }
+                            wait_for_drop(cancel);
                             return Ok(());
                         }
                         if !lost_authority {
@@ -1164,7 +1173,7 @@ fn run(
                         peers[usize::from(old_authority)] = None;
                         departed[usize::from(old_authority)] = true;
                         let world = binding.ok_or("Migration without a world")?;
-                        authority = migration::Coordinator {
+                        let resumed = migration::Coordinator {
                             owner,
                             binding: world,
                             local_peer,
@@ -1176,10 +1185,23 @@ fn run(
                             gameplay,
                         }
                         .resume()?;
+                        let Some(successor) = resumed else {
+                            // The other players moved on without this peer:
+                            // end it as a lost host rather than act alone.
+                            eprintln!(
+                                "Multiplayer session lost: this peer was not \
+                                 responding while the host was replaced."
+                            );
+                            host_lost.store(true, Ordering::Relaxed);
+                            // The city still plays out its granted ticks and
+                            // their state samples before it drops the Handle.
+                            wait_for_drop(cancel);
+                            return Ok(());
+                        };
+                        authority = successor;
                         if authority != local_peer {
                             continue;
                         }
-                        authority = local_peer;
                         host = true;
                         promoting = true;
                         gameplay
@@ -1247,6 +1269,11 @@ fn run(
                 other => other,
             };
             let action = match command {
+                #[cfg(test)]
+                Command::Pause(pause) => {
+                    pause();
+                    continue;
+                }
                 #[cfg(test)]
                 Command::FlushGameplay(done) => {
                     done.send(()).map_err(|_| "Gameplay test waiter closed")?;
@@ -1727,6 +1754,7 @@ fn stage_content(
     thread::scope(|scope| {
         let staging = scope.spawn(stage);
         while !staging.is_finished() {
+            pulse::beat();
             owner.flush(attempt).map_err(|e| e.to_string())?;
             thread::sleep(Duration::from_millis(10));
         }

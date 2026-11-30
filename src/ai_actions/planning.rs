@@ -11,7 +11,7 @@ fn group(catalog: &BusinessCatalog, kind: u32) -> Result<usize, String> {
         .ok_or("AI planning catalog type missing")?[0x5e] as usize)
 }
 fn profile<'a>(player: &Player, profiles: &'a [[u8; 0x650]]) -> Result<&'a [u8; 0x650], String> {
-    profiles
+    crate::ai_profiles::characters(profiles)
         .get(word(&player.bytes, 0x150) as usize)
         .ok_or_else(|| "AI planning profile missing".into())
 }
@@ -32,7 +32,7 @@ pub fn preferred_area_from_catalog(
     profiles: &[[u8; 0x650]],
     catalog: &BusinessCatalog,
 ) -> Result<u32, String> {
-    Ok(*profiles
+    Ok(*crate::ai_profiles::characters(profiles)
         .get(character as usize)
         .ok_or("AI planning profile missing")?
         .get(0x42 + group(catalog, kind)? * 35)
@@ -54,7 +54,7 @@ pub fn floor_count_from_catalog(
             word(&player.bytes, 0x224),
         );
     }
-    let weights = profiles
+    let weights = crate::ai_profiles::characters(profiles)
         .get(character as usize)
         .ok_or("AI floor profile missing")?
         .get(0x36..0x40)
@@ -91,13 +91,14 @@ pub fn floor_count_from_catalog(
 ///474080/474100 housing footprint/floor limits, retaining chained PC64 products.
 pub fn housing_limit(character: u32, floors: bool, image: &PeImage<'_>) -> Result<u32, String> {
     let mut value = Sum::from_i32(crate::ai_profiles::adjustment(character).wrapping_add(1000));
-    for a in [
-        0x525058,
-        0x525c94,
-        if floors { 0x5250a0 } else { 0x525030 },
-        0x5250e0,
-    ] {
-        value.mul_f32(image.f32_at(a)?)?;
+    let choice = image.item(crate::game_data::ai_behaviour::CONSTRUCTION_CHOICE)?;
+    let factors = if floors {
+        choice.floor_factors
+    } else {
+        choice.footprint_factors
+    };
+    for factor in factors {
+        value.mul_f32(factor)?;
     }
     let value = value.ftol_low_word();
     if floors {
@@ -220,7 +221,11 @@ pub fn reserve_blocked(player: &Player, cost: i32, image: &PeImage<'_>) -> Resul
         return Ok(true);
     }
     let mut available = Sum::from_f32(cash)?;
-    available.add_f32(-image.f32_at(0x525ca0)?)?;
+    available.add_f32(
+        -image
+            .item(crate::game_data::ai_behaviour::CONSTRUCTION_CHOICE)?
+            .cash_reserve,
+    )?;
     Ok(available.compare(Sum::from_i32(cost)) == std::cmp::Ordering::Less)
 }
 ///46ba80 writes only the selected pairs and count, retaining all tail bytes.

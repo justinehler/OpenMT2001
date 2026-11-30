@@ -52,13 +52,26 @@ fn execute(kind: u32, raw: u32, current: usize, zero_price: bool) -> Vec<Observe
         let at = 0x200 + (address - 0x525000) as usize;
         bytes[at..at + value.len()].copy_from_slice(value);
     };
-    image_put(0x5250e8, &0.5f64.to_le_bytes());
     image_put(0x534200, &1f32.to_le_bytes());
     // Authored row in the original table layout: target subtype8 is buyout.
     let card = 73;
     image_put(0x534208 + card * 20 + 8, &raw.to_le_bytes());
     image_put(0x534208 + card * 20 + 12, &kind.to_le_bytes());
     image_put(0x534208 + card * 20 + 16, &1u32.to_le_bytes());
+    openmt2001::game_data::cards::testing::seed_card_effects(
+        &mut bytes,
+        &openmt2001::game_data::cards::EffectParameters {
+            lowest_cash_start: 1e9,
+            highest_cash_start: -1e9,
+            buyout_factor: 0.5,
+            transport_categories: [1, 2, 3, 4],
+            utility_categories: [5, 6, 7, 8],
+        },
+        &openmt2001::game_data::cards::NoticePortraits {
+            textures: std::array::from_fn(|i| 900 + i as u32),
+        },
+        0,
+    );
     let image = PeImage::parse(&bytes).unwrap();
     let mut accounts: Vec<_> = [1000., 300., 500.]
         .map(|cash| {

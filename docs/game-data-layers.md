@@ -267,6 +267,16 @@ Native vtables become checked method-role/entity references, never code payload.
 Use the same mutable owner for preimage checks and later mutation. Then remove
 all whole-section imports; do not hide one inside an item called “process data.”
 
+N3 migration status: AI behaviour outside valuation and candidate scoring reads
+named items (`ai.controller_parameters`, `ai.finance_parameters`,
+`ai.maintenance_parameters`, `ai.construction_choice`, `ai.offer_parameters`,
+`ai.profile_factors`, `ai.strategy_scripts` and `ai.plan_records`), each located
+by the instruction shapes around its use. Utility income and the auction
+evaluation scale come from valuation's `ai.target_parameters` and
+`ai.valuation_limits`. Disc 1.0 has no routine for the auction gate's cash
+comparison or the speculative retry's two scales; those take the same constants
+from other uses and are marked derived.
+
 N11 migration status: `interface.text_literals@1` (version label format,
 separator, row colours) and `interface.image_collection@1` (640x480 interface
 image archive name) are located in the supported builds. The rest of the window
@@ -318,6 +328,15 @@ native method-role normalization and the generic PE/Cells helpers. Startup's sep
 bulk-allocation compatibility branch is compiled only for authored tests. These
 partial migrations do not establish older-version menu/setup/city rendering or
 N10/N12 closure.
+
+Three more front-end inputs are named. `render.scaffold_models` is found by the
+shape of the twelve scaffold model loads, the same way on every copy.
+`render.firework_fades` holds each result-firework opacity curve with the 256
+bytes the game reaches before it, from the copy's own positions.
+`interface.map_transfer_notices` is carried by 1.4 only; on the other supplied
+versions it is reported missing, the map popup shows its title and buttons
+without a line, and the two failure notices are not shown. Planning, auction and
+AI-probe affordability use `economy.construction_allowance`.
 
 **Common gate for every Layer 1 subsystem PR:** behavior-neutral on actual 1.4
 files; existing original-backed tests still pass on the final head, including

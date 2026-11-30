@@ -52,6 +52,7 @@ impl Decoder {
                 | Message::Welcome { .. }
                 | Message::Resume { .. }
                 | Message::ResumeTail { .. }
+                | Message::ResumeVerdict { .. }
         ) {
             return Err(Error::Tag);
         }
@@ -122,7 +123,9 @@ fn validate(message: &Message) -> Result<()> {
                 return Err(Error::Peer);
             }
         }
-        Message::ResumeRejected { .. } | Message::ResumeTail { .. } => {}
+        Message::ResumeRejected { .. }
+        | Message::ResumeTail { .. }
+        | Message::ResumeVerdict { .. } => {}
         Message::CommandRequest(request) => {
             if request.payload.len() > 128 {
                 return Err(Error::Oversized);
@@ -287,6 +290,10 @@ pub fn encode(frame: &Frame) -> Result<Vec<u8>> {
         }
         Message::Ping => 31,
         Message::Pong => 32,
+        Message::ResumeVerdict { follow } => {
+            payload.push(u8::from(*follow));
+            30
+        }
         Message::StartCommit => 11,
         Message::StartFailure => 12,
         Message::LobbyDenied => 8,
@@ -629,6 +636,9 @@ pub fn decode(bytes: &[u8]) -> Result<Frame> {
         27 => Message::ResumeRejected {
             ahead: reader.boolean()?,
         },
+        30 => Message::ResumeVerdict {
+            follow: reader.boolean()?,
+        },
         10 => Message::StartReady {
             content: reader.content()?,
             standby_port: u16::from_le_bytes(reader.take()?),
@@ -741,6 +751,7 @@ fn envelope(frame: &Frame) -> Result<()> {
             | Message::Welcome { .. }
             | Message::Resume { .. }
             | Message::ResumeTail { .. }
+            | Message::ResumeVerdict { .. }
     ) && frame.sequence != 0
     {
         return Err(Error::Sequence);

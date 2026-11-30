@@ -252,6 +252,7 @@ impl State {
             }
             Message::Resume { .. }
             | Message::ResumeTail { .. }
+            | Message::ResumeVerdict { .. }
             | Message::Hello
             | Message::Probe
             | Message::Welcome { .. } => {
@@ -585,6 +586,12 @@ pub enum Message {
     Ping,
     /// The answer to a ping, or sent unasked while a peer is not reading.
     Pong,
+    /// Standby handshake. A survivor says whether it follows this candidate or
+    /// has given up on it; a successor sends `follow: false` when its session
+    /// is lost.
+    ResumeVerdict {
+        follow: bool,
+    },
     /// The retained prefix cannot repair this survivor (ahead or too far behind).
     ResumeRejected {
         ahead: bool,
