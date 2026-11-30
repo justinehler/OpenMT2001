@@ -30,6 +30,7 @@ fn checked_name(image: &PeImage<'_>, address: u32, expected: &str) -> Result<(),
 }
 
 #[derive(Clone)]
+#[cfg_attr(any(test, feature = "test-support"), derive(Default))]
 pub struct Assets {
     songs: [PathBuf; 7],
     before_six: Vec<f32>,

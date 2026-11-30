@@ -6,6 +6,7 @@ use std::{collections::BTreeMap, path::Path};
 pub use openmt2001::audio_requests::auction::{Kind, Operation, Request, enqueue, request};
 
 #[derive(Clone)]
+#[cfg_attr(any(test, feature = "test-support"), derive(Default))]
 pub struct Assets {
     announcement: Vec<f32>,
     turn_timer: Vec<f32>,
