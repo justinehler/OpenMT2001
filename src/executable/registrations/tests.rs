@@ -466,3 +466,5 @@ fn legacy_v14(bytes: &[u8]) -> (Vec<Registration>, Vec<Registration>) {
     };
     (read(0x4d8254, 52), read(0x4d90a2, 45))
 }
+
+mod script_numbers;
