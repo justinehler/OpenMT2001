@@ -39,6 +39,8 @@ pub fn register_staged_maps(
     for relative in map_sources() {
         if let Some(bytes) = sources.get(&relative.to_ascii_lowercase()) {
             runtime.script_buffer(&format!("scripts/{relative}"), bytes)?;
+        } else {
+            missing_optional_notice();
         }
     }
     Ok(())
@@ -68,15 +70,19 @@ pub fn register_sources(runtime: &mut Runtime, root: &Path) -> Result<(), String
 // chosen hub actually includes it, the VM still reports its missing input.
 fn register_optional(runtime: &mut Runtime, root: &Path, relative: &str) -> Result<(), String> {
     let Some(path) = crate::campaign_store::original_path(root, relative)? else {
-        crate::content_notice::once(
-            crate::content_notice::Feature::Scenarios,
-            "Some optional scenario files are absent; only installed scenarios are available.",
-        );
+        missing_optional_notice();
         return Ok(());
     };
     let bytes = crate::stall::read(path, crate::stall_site!("scenario script file read"))
         .map_err(|e| format!("{relative}: {e}"))?;
     runtime.script_buffer(&format!("scripts/{relative}"), &bytes)
+}
+
+fn missing_optional_notice() {
+    crate::content_notice::once(
+        crate::content_notice::Feature::Scenarios,
+        "Some optional scenario files are absent; only installed scenarios are available.",
+    );
 }
 
 #[cfg(test)]
